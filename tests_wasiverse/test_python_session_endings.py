@@ -1,0 +1,562 @@
+"""How a Python session ends: a close runs the program's shutdown and the files it leaves
+open reach the host, a shutdown that never ends is stopped, a session whose turn was stopped
+skips it, and what a session holds across turns (files, folders, limits) holds to its end."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import wasiverse
+
+from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._python_session_cases import (
+    LOOP,
+    LoggingSource,
+    blocking_tool,
+    handler_writing,
+)
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
+BUFFERED = "f = open('{path}', 'w'); f.write('x' * 100)\ndef g(): pass"
+
+
+def test_a_close_runs_the_programs_shutdown(artifacts_ready: Path, tmp_path: Path) -> None:
+    """A close runs the exit handlers and writes out a file left open, still in Python's own
+    buffer, beside a function the program defined; with no time for a shutdown it is skipped,
+    and neither happens."""
+    with wasiverse.open_session(
+        "python", grants=[wasiverse.Grant(tmp_path, "/w", writable=True)], shutdown_timeout_s=60
+    ) as s:
+        assert s.run(handler_writing("/w/atexit.txt")).exit_code == 0
+        assert s.run(BUFFERED.format(path="/w/buffered.txt")).exit_code == 0
+        assert (tmp_path / "buffered.txt").stat().st_size == 0
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "finished")
+    assert (tmp_path / "atexit.txt").read_text() == "ran"
+    assert (tmp_path / "buffered.txt").stat().st_size == 100
+
+    source = LoggingSource()
+    with wasiverse.open_session(
+        "python", mounts=[wasiverse.Mount(source, "/m", writable=True)], shutdown_timeout_s=60
+    ) as s:
+        assert s.run(BUFFERED.format(path="/m/buffered.txt")).exit_code == 0
+        assert b"x" * 100 not in source.writes("/buffered.txt")
+    assert source.writes("/buffered.txt")[-1] == b"x" * 100, source.log
+
+    skip = tmp_path / "skip"
+    skip.mkdir()
+    with wasiverse.open_session(
+        "python", grants=[wasiverse.Grant(skip, "/w", writable=True)], shutdown_timeout_s=0
+    ) as s:
+        s.run(handler_writing("/w/atexit.txt"))
+        s.run(BUFFERED.format(path="/w/buffered.txt"))
+    assert s.shutdown_outcome == "skipped"
+    assert not (skip / "atexit.txt").exists()
+    assert (skip / "buffered.txt").stat().st_size == 0
+
+
+def test_a_close_ends_the_session_once(artifacts_ready: Path) -> None:
+    """A second close changes nothing, a turn after a close is told the session closed, a
+    session that never ran a turn closes too, and leaving a `with` block on an exception
+    closes the session."""
+    before = wasiverse.stats()["sessions_open"]
+    s = wasiverse.open_session("python", root=True, shutdown_timeout_s=60)
+    assert wasiverse.stats()["sessions_open"] == before + 1
+    assert s.run("pass").exit_code == 0
+    s.close()
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "finished")
+    assert wasiverse.stats()["sessions_open"] == before
+    s.close()
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "finished")
+    with pytest.raises(wasiverse.SessionEnded) as e:
+        s.run("pass")
+    assert e.value.reason == "closed"
+    never = wasiverse.open_session("python")
+    never.close()
+    assert never.ended_reason == "closed"
+    with pytest.raises(ZeroDivisionError):
+        with wasiverse.open_session("python") as w:
+            raise ZeroDivisionError
+    assert w.ended_reason == "closed"
+
+
+HOG = "import atexit\natexit.register(lambda: [0 for _ in iter(int, 1)])\n"
+BURN = "def burn():\n    t = 0\n    for i in range(N):\n        t += i\n"
+
+
+def _closes(s: wasiverse.Session, want: str, before: int) -> None:
+    s.close()
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", want)
+    assert wasiverse.stats()["sessions_open"] == before
+
+
+def test_a_shutdown_is_bounded_by_the_sessions_fuel(artifacts_ready: Path) -> None:
+    """With a fuel limit, an exit handler that never ends is stopped by it, one that fits the
+    limit runs to its end, and one past it is stopped; the time bound is far off, so only the
+    fuel can stop them, and the session closes in every case."""
+    before = wasiverse.stats()["sessions_open"]
+    s = wasiverse.open_session("python", max_fuel=10**9, shutdown_timeout_s=600)
+    s.run(HOG)
+    _closes(s, "stopped", before)
+    with wasiverse.open_session("python", max_fuel=10**11) as probe:
+        probe.run(BURN.replace("N", "100_000"))
+        per = (probe.run("burn()").fuel_used or 0) / 100_000
+    handler = BURN.replace("N", str(int(10**9 / per))) + "import atexit\natexit.register(burn)\n"
+    s = wasiverse.open_session("python", max_fuel=4 * 10**9, shutdown_timeout_s=600)
+    assert s.run(handler).exit_code == 0
+    _closes(s, "finished", before)
+    s = wasiverse.open_session("python", max_fuel=10**9, shutdown_timeout_s=600)
+    assert s.run(handler).exit_code == 0
+    _closes(s, "stopped", before)
+
+
+def test_a_shutdown_is_bounded_by_its_time(artifacts_ready: Path) -> None:
+    """Without a fuel limit, an exit handler that computes past the shutdown's time is stopped
+    there, and the session closes."""
+    before = wasiverse.stats()["sessions_open"]
+    s = wasiverse.open_session("python", shutdown_timeout_s=0.5)
+    s.run("import atexit\ndef spin():\n    while True:\n        pass\natexit.register(spin)\n")
+    _closes(s, "stopped", before)
+
+
+def test_a_sleep_in_a_shutdown_waits_or_is_stopped(artifacts_ready: Path, tmp_path: Path) -> None:
+    """A sleep in an exit handler is a real wait: one longer than the shutdown's time is
+    stopped there, and does not return early for the handlers after it to run."""
+    s = wasiverse.open_session(
+        "python", grants=[wasiverse.Grant(tmp_path, "/w", writable=True)], shutdown_timeout_s=0.5
+    )
+    s.run(
+        "import atexit, time\n"
+        "def after():\n    open('/w/after.txt', 'w').write(repr(time.monotonic() - t0))\n"
+        "atexit.register(after)\n"
+        "def nap():\n    global t0\n    t0 = time.monotonic()\n    time.sleep(10**6)\n"
+        "atexit.register(nap)\n"
+    )
+    s.close()
+    assert not (tmp_path / "after.txt").exists(), (tmp_path / "after.txt").read_text()
+    assert s.shutdown_outcome == "stopped"
+
+
+def test_an_exit_handler_that_exits_ends_the_shutdown_there(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A handler that raises `SystemExit` lets the shutdown finish; handlers run last registered
+    first, so an `os._exit` registered last ends the shutdown before the handler that writes."""
+    before = wasiverse.stats()["sessions_open"]
+    s = wasiverse.open_session("python", shutdown_timeout_s=60)
+    s.run(
+        "import atexit, sys\ndef h():\n    atexit.register(print, 'b')\n    sys.exit(7)\n"
+        "atexit.register(h)\n"
+    )
+    _closes(s, "finished", before)
+    s = wasiverse.open_session(
+        "python", grants=[wasiverse.Grant(tmp_path, "/w", writable=True)], shutdown_timeout_s=60
+    )
+    s.run(handler_writing("/w/h.txt") + "import os\natexit.register(os._exit, 5)\n")
+    s.close()
+    assert s.ended_reason == "closed"
+    assert wasiverse.stats()["sessions_open"] == before
+    assert not (tmp_path / "h.txt").exists()
+
+
+def test_a_stopped_shutdown_calls_the_caller_no_more(artifacts_ready: Path) -> None:
+    """Once a shutdown is stopped, the program is gone: none of its host calls or tool calls
+    reaches the caller while another session runs."""
+    count = [0]
+
+    def host(frame: bytes) -> bytes:
+        count[0] += 1
+        return b""
+
+    s = wasiverse.open_session("python", on_host_call=host, shutdown_timeout_s=0.5)
+    s.run(
+        "import atexit, _host\ndef again():\n    while True:\n        try:\n"
+        "            _host.call(b'x')\n        except OSError:\n            pass\n"
+        "atexit.register(again)\n"
+    )
+    s.close()
+    assert s.shutdown_outcome == "stopped"
+    seen = count[0]
+    with wasiverse.open_session("python") as other:
+        other.run("print(1)")
+    assert count[0] == seen
+
+    calls = [0]
+
+    def ping() -> str:
+        """Count."""
+        calls[0] += 1
+        return "p"
+
+    s = wasiverse.open_session("python", tools=[ping], shutdown_timeout_s=0.5)
+    s.run(
+        "import atexit\nfrom host import tools\n"
+        "def again():\n    while True:\n        try:\n            tools.ping()\n"
+        "        except Exception:\n            pass\n"
+        "atexit.register(again)\n"
+    )
+    s.close()
+    assert s.shutdown_outcome == "stopped"
+    seen = calls[0]
+    with wasiverse.open_session("python") as other:
+        other.run("print(1)")
+    assert calls[0] == seen
+
+
+@pytest.mark.parametrize("case", ["exit", "fuel", "close during a turn"])
+def test_no_shutdown_runs_after_a_stopped_turn_or_an_exit(
+    artifacts_ready: Path, tmp_path: Path, case: str
+) -> None:
+    """A session whose program exited, or whose turn was stopped, has no program left to shut
+    down: its exit handlers never run."""
+    grants = [wasiverse.Grant(tmp_path, "/w", writable=True)]
+    started, release = threading.Event(), threading.Event()
+    if case == "exit":
+        s = wasiverse.open_session("python", grants=grants, shutdown_timeout_s=60)
+        s.run(handler_writing("/w/h.txt"))
+        s.run("import os; os._exit(4)")
+    elif case == "fuel":
+        s = wasiverse.open_session("python", grants=grants, shutdown_timeout_s=60, max_fuel=10**9)
+        s.run(handler_writing("/w/h.txt"))
+        s.run(LOOP)
+    else:
+        s = wasiverse.open_session(
+            "python", grants=grants, shutdown_timeout_s=60, tools=[blocking_tool(started, release)]
+        )
+        s.run(handler_writing("/w/h.txt"))
+
+        def turn() -> None:
+            try:
+                s.run("from host import tools\ntools.block()")
+            except wasiverse.SessionEnded:
+                pass
+
+        t = threading.Thread(target=turn)
+        t.start()
+        assert started.wait(60)
+        s.close()
+        release.set()
+        t.join(60)
+    s.close()
+    assert (s.shutdown_outcome, (tmp_path / "h.txt").exists()) == ("skipped", False), case
+
+
+def test_a_close_from_the_turns_own_host_call_ends_the_session(artifacts_ready: Path) -> None:
+    """A close made inside the caller's answer to a host call, on the turn's own thread, ends
+    the session `closed` there: the turn does not run on, and comes back stopped or told the
+    session ended."""
+    holder: dict[str, wasiverse.Session] = {}
+
+    def host(frame: bytes) -> bytes:
+        holder["s"].close()
+        return b""
+
+    s = wasiverse.open_session("python", on_host_call=host)
+    holder["s"] = s
+    try:
+        r = s.run("import _host\n_host.call(b'x')\n" + LOOP, max_fuel=10**11)
+        assert r.stopped == "cancelled", r
+    except wasiverse.SessionEnded as e:
+        assert e.reason == "closed"
+    assert s.ended_reason == "closed"
+
+
+def test_a_turn_asked_for_inside_a_host_call_fails_that_call(artifacts_ready: Path) -> None:
+    """The caller's answer to a host call that asks the same session for a turn is refused as
+    busy; the program sees its host call fail, and the turn and the session go on."""
+    holder: dict[str, wasiverse.Session] = {}
+    caught: list[BaseException] = []
+
+    def host(frame: bytes) -> bytes:
+        try:
+            holder["h"].run("1")
+        except BaseException as e:
+            caught.append(e)
+            raise
+        return b"no"
+
+    with wasiverse.open_session("python", on_host_call=host) as h:
+        holder["h"] = h
+        code = "import _host\ntry:\n    _host.call(b'x')\nexcept OSError:\n    print('fault')\n"
+        r = h.run(code)
+        assert (r.exit_code, r.stdout) == (0, b"fault\n"), r
+        assert [type(e) for e in caught] == [wasiverse.SessionBusy]
+        assert h.run("print(2)").stdout == b"2\n"
+
+
+def test_two_sessions_on_two_threads_share_nothing(artifacts_ready: Path) -> None:
+    before = wasiverse.stats()["sessions_open"]
+    a = wasiverse.open_session("python", root=True)
+    b = wasiverse.open_session("python", root=True)
+    assert wasiverse.stats()["sessions_open"] == before + 2
+    outs: list[bytes] = []
+
+    def turns(s: wasiverse.Session, x: int) -> None:
+        s.run(f"x = {x}\n_ = open('/mine.txt', 'w').write('{x}')")
+        outs.append(s.run("print(x, open('/mine.txt').read())").stdout)
+
+    ta = threading.Thread(target=turns, args=(a, 1))
+    tb = threading.Thread(target=turns, args=(b, 2))
+    ta.start(), tb.start()
+    ta.join(120), tb.join(120)
+    assert sorted(outs) == [b"1 1\n", b"2 2\n"], outs
+    a.close(), b.close()
+    assert wasiverse.stats()["sessions_open"] == before
+
+
+def test_files_and_limits_carry_across_turns(artifacts_ready: Path, tmp_path: Path) -> None:
+    """A file a turn opened on a mount stays open for the next turn to write, a grant's file is
+    on the host when the turn returns, and the file call limit counts across turns: the turn
+    that passes it ends the session."""
+    source = LoggingSource()
+    with wasiverse.open_session(
+        "python", mounts=[wasiverse.Mount(source, "/m", writable=True)]
+    ) as s:
+        r = s.run(
+            "import os\nfd = os.open('/m/out.txt', os.O_WRONLY | os.O_CREAT)\nos.write(fd, b'a')"
+        )
+        assert r.exit_code == 0, r
+        r = s.run("os.write(fd, b'b')\nos.close(fd)")
+        assert r.exit_code == 0, r
+        assert source.files["/out.txt"] == b"ab", source.log
+    with wasiverse.open_session(
+        "python", grants=[wasiverse.Grant(tmp_path, "/w", writable=True)]
+    ) as s:
+        assert s.run("open('/w/one.txt', 'w').write('1')").exit_code == 0
+        assert (tmp_path / "one.txt").read_text() == "1"
+    s = wasiverse.open_session(
+        "python", mounts=[wasiverse.Mount(LoggingSource(), "/m", writable=True)], max_file_calls=3
+    )
+    r = s.run("import os\nfor i in range(10):\n    os.path.exists(f'/m/{i}')\n")
+    assert (r.stopped, s.ended_reason) == ("out of file calls", "out of file calls"), r
+    s.close()
+
+
+def test_the_cap_on_open_files_counts_across_turns_and_the_shutdown(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A session's cap on open files counts the files every turn left open: a later turn may
+    open none until one is closed, and a shutdown that tries to pass the cap finishes."""
+    with wasiverse.open_session(
+        "python",
+        grants=[wasiverse.Grant(tmp_path, "/w", writable=True)],
+        max_open_files=8,
+        shutdown_timeout_s=60,
+    ) as s:
+        first = s.run(
+            "import errno\nkept = []\n"
+            "try:\n    while True:\n        kept.append(open(f'/w/{len(kept)}.txt', 'w'))\n"
+            "except OSError as e:\n    print(len(kept), e.errno == errno.EMFILE)\n"
+        )
+        count, emfile = first.stdout.split()
+        assert emfile == b"True" and 0 < int(count) <= 8, first
+        second = s.run(
+            "try:\n    open('/w/more.txt', 'w')\n    print('opened')\n"
+            "except OSError as e:\n    print(e.errno == errno.EMFILE)\n"
+        )
+        assert second.stdout == b"True\n", second
+        third = s.run("kept.pop().close()\nkept.append(open('/w/again.txt', 'w'))\nprint('ok')")
+        assert third.stdout == b"ok\n", third
+        s.run(
+            "import atexit\n"
+            "def fill():\n    try:\n        while True:\n"
+            "            kept.append(open('/w/x', 'w'))\n"
+            "    except OSError:\n        pass\n"
+            "atexit.register(fill)\n"
+        )
+        assert s.ended_reason is None
+    assert s.shutdown_outcome == "finished"
+
+
+def test_a_sessions_import_path_and_its_refusal(artifacts_ready: Path, tmp_path: Path) -> None:
+    """A module imported from the session's import path raises with the turn named in its
+    traceback; the path is last on `sys.path`; and a writable folder inside the import path
+    is refused before the session opens."""
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "mylib.py").write_text("def boom():\n    raise ValueError('boom')\n")
+    with wasiverse.open_session(
+        "python", grants=[wasiverse.Grant(lib, "/lib")], import_path=["/lib"]
+    ) as s:
+        r = s.run("import sys, mylib\nmylib.boom()")
+        assert r.exit_code == 1 and b'File "<turn 1>", line 2' in r.stderr, r.stderr
+        assert r.stdout == b""
+        assert s.run("print(sys.path[-1])").stdout == b"/lib\n"
+    w = lib / "w"
+    w.mkdir()
+    before = wasiverse.stats()["sessions_open"]
+    with pytest.raises(ValueError, match="writable"):
+        wasiverse.open_session(
+            "python",
+            grants=[wasiverse.Grant(lib, "/lib"), wasiverse.Grant(w, "/lib/w", writable=True)],
+            import_path=["/lib"],
+        )
+    assert wasiverse.stats()["sessions_open"] == before
+
+
+def test_a_turn_cancelled_before_its_worker_starts_leaves_the_session_open(
+    artifacts_ready: Path,
+) -> None:
+    """An async turn cancelled while it waits for a worker of a busy executor never started:
+    the session is not ended, and its next turn runs."""
+
+    async def main() -> None:
+        pool = concurrent.futures.ThreadPoolExecutor(1)
+        busy = threading.Event()
+        blocker = pool.submit(busy.wait, 60)
+        try:
+            with wasiverse.open_session("python") as q:
+                queued = asyncio.ensure_future(q.run_async("print(5)", executor=pool))
+                await asyncio.sleep(0)
+                queued.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await queued
+                busy.set()
+                blocker.result(60)
+                assert q.ended_reason is None
+                assert (await q.run_async("print(6)", executor=pool)).stdout == b"6\n"
+        finally:
+            busy.set()
+            pool.shutdown()
+
+    asyncio.run(main())
+
+
+def _child(script: str, *args: str) -> list[str]:
+    done = subprocess.run(
+        [sys.executable, "-c", script, *args],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+        timeout=300,
+        cwd=REPO_ROOT,
+        env={**os.environ},
+    )
+    assert done.returncode == 0, (done.returncode, done.stderr[-1500:])
+    return done.stdout.splitlines()
+
+
+FORK = r"""
+import os
+import wasiverse
+s = wasiverse.open_session("python", root=True)
+s.run("open('/kept.txt', 'w').write('k')")
+pid = os.fork()
+if pid == 0:
+    try:
+        s.run("pass")
+        print("child ran", flush=True)
+    except RuntimeError:
+        print("child refused", flush=True)
+    s.close()
+    os._exit(0)
+os.waitpid(pid, 0)
+print(s.run("print(open('/kept.txt').read())").stdout.decode().strip())
+s.close()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this system")
+def test_a_forked_child_leaves_the_parents_session_whole(artifacts_ready: Path) -> None:
+    """The child of a fork is refused a turn of its parent's session, and its close does not
+    end the session for the parent, which runs on with its files."""
+    assert _child(FORK) == ["child refused", "k"]
+
+
+AT_EXIT = r"""
+import sys
+import wasiverse
+grant = sys.argv[1]
+s = wasiverse.open_session(
+    "python",
+    shutdown_timeout_s=60,
+    grants=[wasiverse.Grant(grant, "/g", writable=True)],
+)
+s.run(HANDLER)
+print("exiting")
+"""
+
+
+def test_a_session_left_open_at_process_exit_runs_its_shutdown(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A process that ends with a session still open runs the program's shutdown first, so its
+    exit handlers write what they hold."""
+    script = AT_EXIT.replace("HANDLER", repr(handler_writing("/g/handler.txt")))
+    assert _child(script, str(tmp_path)) == ["exiting"]
+    assert (tmp_path / "handler.txt").read_text() == "ran"
+
+
+AT_EXIT_MOUNT = r"""
+import asyncio, sys
+import wasiverse
+from wasiverse import Errno, Mount, Stat
+
+log = sys.argv[1]
+
+
+class Source:
+    "A writable source that logs every write to a file the parent reads."
+
+    def __init__(self):
+        self.files = {}
+
+    def stat(self, path):
+        if path == "/":
+            return Stat("dir", 0)
+        return Stat("file", len(self.files[path])) if path in self.files else Errno.ENOENT
+
+    def list(self, path):
+        return [(p[1:], "file") for p in self.files] if path == "/" else Errno.ENOTDIR
+
+    def read(self, path):
+        return self.files.get(path, Errno.ENOENT)
+
+    def write(self, path, data):
+        self.files[path] = bytes(data)
+        with open(log, "a") as f:
+            f.write(f"{path} {bytes(data)!r}\n")
+
+    def mkdir(self, path):
+        return Errno.EPERM
+
+    def remove(self, path):
+        self.files.pop(path, None)
+
+    def rmdir(self, path):
+        return Errno.EPERM
+
+    def rename(self, src, dst):
+        self.files[dst] = self.files.pop(src)
+
+
+asyncio.run(wasiverse.run_async("python", ["-c", "pass"]))
+s = wasiverse.open_session(
+    "python", mounts=[Mount(Source(), "/m", writable=True)], shutdown_timeout_s=60
+)
+s.run(
+    "import os, atexit\n"
+    "def h():\n    late = os.open('/m/late.txt', os.O_WRONLY | os.O_CREAT)\n"
+    "    os.write(late, b'late')\n"
+    "atexit.register(h)\n"
+)
+print("exiting")
+"""
+
+
+def test_a_shutdown_at_process_exit_still_writes_to_a_mount(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """After an async run in the same process, a session left open at exit runs its shutdown,
+    and a file its exit handler wrote and never closed reaches the caller's mount."""
+    log = tmp_path / "writes.log"
+    assert _child(AT_EXIT_MOUNT, str(log)) == ["exiting"]
+    assert "/late.txt b'late'" in log.read_text().splitlines(), log.read_text()
