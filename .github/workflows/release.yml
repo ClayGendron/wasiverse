@@ -680,19 +680,21 @@ jobs:
           (cd incoming/guests && sha256sum -c GUEST_SHA256SUMS)
           actual="$(sha256sum incoming/stage1-manifest/artifacts.toml | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_MANIFEST_SHA" ] || { echo "ERROR: stage1 artifacts.toml SHA-256 mismatch" >&2; exit 1; }
-          # The catalog these checks read is the one the release publishes, so the first run
-          # of a program meets the bytes the release pins.
-          cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml
-          cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-manifest/artifacts.toml
           mkdir -p build/guests build/artifacts
+          # The catalog these checks read pins every guest file as the release's does, so the
+          # first run of a program meets the bytes the release pins. It names no precompiled
+          # module: the checks serve the guests from one folder and count each request, and a
+          # platform's packed command is what fetches that platform's precompiled module.
+          python3 -I release/catalog_without_precompiled.py incoming/stage1-manifest/artifacts.toml build/guest-pins.toml
+          cp build/guest-pins.toml manifests/artifacts.toml
+          cp build/guest-pins.toml crates/wasiverse-manifest/artifacts.toml
           for f in incoming/guests/*; do
             base="$(basename "$f")"
             case "$base" in
               GUEST_SHA256SUMS) ;;
-              python-snapshot.wasm|python.wasm|python-stdlib.zip) cp "$f" "build/artifacts/$base" ;;
+              python-snapshot.wasm|python.wasm|python-stdlib.zip|python-notices.zip) cp "$f" "build/artifacts/$base" ;;
               python-MANIFEST) cp "$f" build/artifacts/MANIFEST ;;
               python-SHA256SUMS) cp "$f" build/artifacts/SHA256SUMS ;;
-              python-notices.zip) ;;
               *) cp "$f" "build/guests/$base" ;;
             esac
           done
@@ -920,6 +922,14 @@ jobs:
           mkdir -p "$out"
           exe=""
           case "$RUST_TARGET" in *-windows-*) exe=".exe" ;; esac
+          # A musl row's shared library is refused when it asks for glibc or its loader: it
+          # would load on the runner and fail on every musl system.
+          needs_glibc() {
+            if readelf -d "$1" | grep -E 'NEEDED.*(libc\.so\.6|ld-linux)'; then
+              echo "ERROR: $1 is linked against glibc" >&2
+              exit 1
+            fi
+          }
           # The notices read every crate's manifest offline, so every crate is fetched first.
           cargo fetch --locked
           py release/third_party_notices.py --target "$RUST_TARGET" --binary command --out "${out}/notices-command.md"
@@ -955,12 +965,17 @@ jobs:
             cp "target/${RUST_TARGET}/release/libwasiverse_node.so" "${out}/wasiverse.node"
           elif [ "$IS_MUSL" = "true" ]; then
             # The command is static; the addon is a shared library Node loads, so for its build
-            # alone the C runtime is linked dynamically.
+            # alone the C runtime is linked dynamically. zig links it against musl. The runner's
+            # own linker would link it against the runner's glibc, which a musl system lacks.
             cargo build --release --locked --target "$RUST_TARGET" -p wasiverse
             cp "target/${RUST_TARGET}/release/wasiverse" "${out}/wasiverse"
+            uv venv build/linker-venv
+            uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
+            export PATH="$PWD/build/linker-venv/bin:$PATH"
             RUSTFLAGS="-C target-feature=-crt-static" \
-              cargo build -p wasiverse-node --release --locked --target "$RUST_TARGET"
+              cargo zigbuild -p wasiverse-node --release --locked --target "$RUST_TARGET"
             cp "target/${RUST_TARGET}/release/libwasiverse_node.so" "${out}/wasiverse.node"
+            needs_glibc "${out}/wasiverse.node"
           else
             cargo build --release --locked --target "$RUST_TARGET" -p wasiverse
             cp "target/${RUST_TARGET}/release/wasiverse${exe}" "${out}/wasiverse${exe}"
@@ -987,7 +1002,8 @@ jobs:
             fi
             MATURIN_EXTRA=(--target "$RUST_TARGET")
             if [ "$IS_MUSL" = "true" ]; then
-              MATURIN_EXTRA+=(--compatibility musllinux_1_2)
+              # zig links the wheel's library against musl, as it links the addon.
+              MATURIN_EXTRA+=(--compatibility musllinux_1_2 --zig)
             fi
             if [ -n "$GLIBC_FLOOR" ]; then
               if [ ! -d build/linker-venv ]; then
@@ -998,6 +1014,13 @@ jobs:
               MATURIN_EXTRA+=(--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig)
             fi
             (cd python && "$MATURIN_BIN" build --release --locked "${MATURIN_EXTRA[@]}" -o "../${out}")
+            if [ "$IS_MUSL" = "true" ]; then
+              mkdir -p build/musl-wheel
+              unzip -q -o "${out}"/wasiverse-*.whl 'wasiverse/_native*.so' -d build/musl-wheel
+              for lib in build/musl-wheel/wasiverse/_native*.so; do
+                needs_glibc "$lib"
+              done
+            fi
           fi
       - name: Check that the Android files load with 16 KB pages
         if: matrix.android == 'true'
@@ -1999,11 +2022,11 @@ jobs:
             PY_STORE="$(mktemp -d)"
             PY_CACHE="$(mktemp -d)"
             chmod 700 "$PY_CACHE"
-            WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" W3_BASE_URL="http://127.0.0.1:18941" \
+            # The library downloads from the mirror the environment names.
+            WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" WASIVERSE_BASE_URL="http://127.0.0.1:18941" \
               uv run --no-sync python - <<'PY'
-          import os
           import wasiverse
-          wasiverse.download("python", base_url=os.environ["W3_BASE_URL"])
+          wasiverse.download("python")
           before = wasiverse.stats()
           r = wasiverse.run("python", ["-c", "print(6 * 7)"])
           after = wasiverse.stats()
@@ -2077,8 +2100,9 @@ jobs:
           trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
           sleep 1
 
-          WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
-            uv run --no-sync python -c 'import wasiverse; wasiverse.download("python", base_url="http://127.0.0.1:18942")'
+          # The library downloads from the mirror the environment names.
+          WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" WASIVERSE_BASE_URL="http://127.0.0.1:18942" \
+            uv run --no-sync python -c 'import wasiverse; wasiverse.download("python")'
           PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
           [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing Python set at ${PY_SET_DIR}" >&2; exit 1; }
 

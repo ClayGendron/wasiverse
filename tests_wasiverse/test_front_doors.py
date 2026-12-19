@@ -74,7 +74,9 @@ def _download(surface: str, env: dict[str, str], tmp_path: Path) -> None:
         script = _node_script(tmp_path, 'await api.download(["jq"]);')
         done = _run([_node(), str(script)], env, tmp_path)
     else:
-        done = _run([str(built_example("first_program"))], env, tmp_path)
+        # The Rust page's first example downloads jq and runs it; the crate's first program
+        # downloads Python, which the folder of built guests does not serve.
+        done = _run([str(built_example("rust_page")), "download_then_run"], env, tmp_path)
     assert done.returncode == 0, (surface, done.stderr.decode())
 
 

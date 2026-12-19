@@ -26,13 +26,15 @@ from tests_wasiverse.manual_examples import (
 MANIFEST = REPO_ROOT / "crates" / "wasiverse-manifest" / "artifacts.toml"
 EXPECTED = Path(__file__).resolve().parent / "expected" / "first_examples.json"
 
-# The Python set's files as this tree stages them, by their release asset names.
+# The Python set's files as this tree stages them, by their release asset names. The catalog says
+# which of them a store holds: a release's catalog pins the notices, and the tree's own need not.
 PYTHON_STAGED = {
     "python-snapshot.wasm": "python-snapshot.wasm",
     "python.wasm": "python.wasm",
     "python-stdlib.zip": "python-stdlib.zip",
     "python-MANIFEST": "MANIFEST",
     "python-SHA256SUMS": "SHA256SUMS",
+    "python-notices.zip": "python-notices.zip",
 }
 
 
@@ -76,19 +78,23 @@ def missing_files(program: str) -> list[str]:
     """The files of `program` this tree has not built or staged: empty when it can be run."""
     if program == "python":
         return [
-            f"build/artifacts/{staged}"
-            for staged in PYTHON_STAGED.values()
-            if not (TEST_ARTIFACTS_DIR / staged).is_file()
+            f"build/artifacts/{PYTHON_STAGED[asset]}"
+            for asset in asset_names(program)
+            if not (TEST_ARTIFACTS_DIR / PYTHON_STAGED[asset]).is_file()
         ]
     return [f"build/guests/{n}" for n in asset_names(program) if not (GUESTS_DIR / n).is_file()]
 
 
 def _local_paths(program: str) -> dict[str, str]:
+    """Where a store keeps each file of `program`. A precompiled module is kept in the cache of
+    compiled modules, not in a store."""
     for prog in programs():
         if prog["name"] == program:
             files = prog["files"]
             assert isinstance(files, list)
-            return {str(f["asset_name"]): str(f["local_path"]) for f in files}
+            return {
+                str(f["asset_name"]): str(f["local_path"]) for f in files if f["role"] != "cwasm"
+            }
     raise KeyError(program)
 
 

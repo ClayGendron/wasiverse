@@ -58,7 +58,10 @@ for wheel in "$packed"/*.whl; do
   "$work/venv/bin/python" -m pip install --quiet --no-index --no-deps "$wheel"
   got="$("$work/venv/bin/wasiverse" --version)" || fail "the wheel's command did not run"
   [ "$got" = "$want" ] || fail "the wheel's command says '$got', the bare binary '$want'"
-  "$work/venv/bin/python" -c 'import wasiverse; print("wheel: import wasiverse", wasiverse.__version__)'
+  # The package loads its compiled library at the first call that needs it, so one is made: a
+  # library linked for another C library imports here and fails only then.
+  "$work/venv/bin/python" -c 'import wasiverse; wasiverse.stats(); print("wheel: import wasiverse", wasiverse.__version__)' \
+    || fail "the wheel's library did not load"
 done
 
 modules="$work/project/node_modules"

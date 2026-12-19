@@ -577,7 +577,8 @@ def install_guest_driver_shim() -> None:
                 {
                     "entrypoint": "reactor",
                     "root": str(root) if root_writable else False,
-                    "grants": [wasiverse.Grant(*g) for g in runtime] + caller_grants,
+                    "grants": [wasiverse.Grant(h, g, writable=w) for h, g, w in runtime]
+                    + caller_grants,
                     "allow_host_call": True,
                     **common,
                 },

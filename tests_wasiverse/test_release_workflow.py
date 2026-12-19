@@ -755,7 +755,10 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
     guests = scripts(job(wf, "test-built-guests"))
     assert in_order(
         guests,
-        "cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml",
+        "release/catalog_without_precompiled.py incoming/stage1-manifest/artifacts.toml"
+        " build/guest-pins.toml",
+        "cp build/guest-pins.toml manifests/artifacts.toml",
+        "cp build/guest-pins.toml crates/wasiverse-manifest/artifacts.toml",
         "WASIVERSE_REQUIRE_BUILT_GUESTS=1",
         "tests_wasiverse/test_packaging.py tests_wasiverse/test_first_run.py",
         "tests_wasiverse/test_first_examples.py tests_wasiverse/test_front_doors.py",
@@ -765,6 +768,62 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
         "WASIVERSE_REQUIRE_PROGRAM_CASES=1 WASIVERSE_REQUIRE_BUILT_GUESTS=1",
         "uv run --no-sync python conformance/sessions.py",
     )
+    # The release's own catalog names precompiled modules these checks do not hold.
+    assert "cp incoming/stage1-manifest/artifacts.toml" not in guests
+    # Every file the catalog pins for Python is staged, the notices among them.
+    assert "python-stdlib.zip|python-notices.zip) cp" in guests
+
+
+def test_the_built_guests_catalog_keeps_every_pin_and_names_no_precompiled_module() -> None:
+    cut = _release_module("catalog_without_precompiled").without_precompiled
+    row = '[[programs.files]]\nrole = "{role}"\nlocal_path = "jq/{name}"\nasset_name = "{name}"\n'
+    row += 'sha256 = "{sha}"\nsize_bytes = 7\n'
+    head = 'schema_version = 1\nrelease_tag = "t"\n\n[[programs]]\nname = "jq"\ntools = false\n'
+    guest = row.format(role="plain", name="jq.wasm.zst", sha="a" * 64)
+    notices = row.format(role="notices", name="jq-notices.zip", sha="b" * 64)
+    compiled = row.format(role="cwasm", name="jq-linux-x86_64-portable.cwasm.zst", sha="c" * 64)
+    compiled += 'platform = "linux-x86_64"\n'
+    patch = '[[programs.patches]]\npath = "p.patch"\nsha256 = "' + "d" * 64 + '"\n'
+    full = "\n".join([head, guest, compiled, notices, compiled.replace("x86_64", "aarch64"), patch])
+    assert cut(full) == "\n".join([head, guest, notices, patch])
+    assert cut(cut(full)) == cut(full)
+    # A catalog laid out another way is refused, not passed through with its rows in place.
+    with pytest.raises(ValueError, match="not laid out"):
+        cut(full.replace(compiled, "# a note\n" + compiled, 1))
+    with pytest.raises(ValueError, match="pins no file"):
+        cut("\n".join([head, compiled]))
+
+
+def test_a_musl_rows_libraries_are_linked_by_zig_and_refused_when_they_need_glibc(
+    wf: dict[str, Any],
+) -> None:
+    built = scripts(job(wf, "build-runners"))
+    musl = built.split('elif [ "$IS_MUSL" = "true" ]; then', 1)[1].split("\nelse\n", 1)[0]
+    # The command stays static; the addon alone is linked dynamically, by zig, then read.
+    assert in_order(
+        musl,
+        'cargo build --release --locked --target "$RUST_TARGET" -p wasiverse\n',
+        "release/linker.txt",
+        'RUSTFLAGS="-C target-feature=-crt-static"',
+        'cargo zigbuild -p wasiverse-node --release --locked --target "$RUST_TARGET"',
+        'needs_glibc "${out}/wasiverse.node"',
+    )
+    assert "cargo build -p wasiverse-node" not in musl
+    assert "MATURIN_EXTRA+=(--compatibility musllinux_1_2 --zig)" in built
+    assert in_order(
+        built,
+        "needs_glibc() {",
+        "NEEDED.*(libc\\.so\\.6|ld-linux)",
+        '"$MATURIN_BIN" build --release --locked',
+        "unzip -q -o \"${out}\"/wasiverse-*.whl 'wasiverse/_native*.so'",
+        'needs_glibc "$lib"',
+    )
+
+
+def test_the_container_check_loads_the_wheels_library() -> None:
+    check = (REPO_ROOT / "release" / "container_check.sh").read_text(encoding="utf-8")
+    assert "import wasiverse; wasiverse.stats(); print(" in check
+    assert "the wheel's library did not load" in check
 
 
 def test_stage_1_runs_the_session_checks_on_the_programs_it_built(wf: dict[str, Any]) -> None:
