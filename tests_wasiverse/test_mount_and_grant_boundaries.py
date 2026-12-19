@@ -228,3 +228,34 @@ def test_a_named_pipe_or_a_socket_in_a_grant_is_refused_without_waiting(
         sock.close()
     assert done.exit_code == 0, done
     assert done.stdout.decode().splitlines() == ["fifo ENXIO", "link ENXIO", "sock ENXIO"]
+
+
+MISSING_WITH_A_SLASH = r"""
+import errno, os
+for path in ("/w/missing/", "/w/sub/missing/"):
+    for mode in ("wb", "rb", "ab", "xb"):
+        try:
+            open(path, mode).close()
+            print(path, mode, "opened")
+        except OSError as e:
+            print(path, mode, errno.errorcode.get(e.errno))
+print(sorted(os.listdir("/w")), os.listdir("/w/sub"))
+"""
+
+
+def test_a_missing_name_with_a_trailing_slash_is_no_such_file(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A trailing slash asks for a folder. Where the name is missing, a writable grant answers
+    that there is no such file, whatever the host's own kernel would answer, and makes
+    nothing."""
+    (tmp_path / "sub").mkdir()
+    done = wasiverse.run(
+        "python",
+        ["-c", MISSING_WITH_A_SLASH],
+        grants=[wasiverse.Grant(tmp_path, "/w", writable=True)],
+    )
+    assert done.exit_code == 0, done
+    lines = done.stdout.decode().splitlines()
+    assert lines[-1] == "['sub'] []", done
+    assert [line.split()[2] for line in lines[:-1]] == ["ENOENT"] * 8, done
