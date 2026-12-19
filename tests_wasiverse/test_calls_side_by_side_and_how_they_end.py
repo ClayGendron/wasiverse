@@ -30,6 +30,11 @@ __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 def _child(script: str, *args: str) -> list[str]:
     """`script` in a fresh Python process that finds the same store and cache; its stdout lines."""
+    return _child_process(script, *args).stdout.splitlines()
+
+
+def _child_process(script: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """`script` in a fresh Python process that finds the same store and cache, which exits 0."""
     env = {
         **os.environ,
         "WASIVERSE_STORE": str(TEST_ARTIFACTS_DIR),
@@ -43,7 +48,7 @@ def _child(script: str, *args: str) -> list[str]:
         env=env,
     )
     assert out.returncode == 0, (out.returncode, out.stdout[-1500:], out.stderr[-1500:])
-    return out.stdout.splitlines()
+    return out
 
 
 def test_calls_on_one_root_from_four_threads_get_their_own_output(
@@ -433,6 +438,113 @@ def test_the_process_exits_while_async_programs_run(artifacts_ready: Path) -> No
     """At interpreter exit the programs `run_async` started on its own workers, with no
     deadline, are stopped, so the process exits."""
     assert _child(AT_EXIT) == ["exiting"]
+
+
+AT_EXIT_IN_A_SESSION = r"""
+import asyncio, threading
+import wasiverse
+
+started = threading.Event()
+
+
+def host(frame):
+    started.set()
+    return b""
+
+
+loop = asyncio.new_event_loop()
+threading.Thread(target=loop.run_forever, daemon=True).start()
+session = wasiverse.open_session("python", on_host_call=host)
+turn = session.run_async("import _host\n_host.call(b'x')\nwhile True: pass", timeout_s=None)
+asyncio.run_coroutine_threadsafe(turn, loop)
+started.wait(120)
+print("exiting")
+"""
+
+
+def test_the_process_exits_while_an_async_session_turn_runs(artifacts_ready: Path) -> None:
+    """At interpreter exit a session's async turn, with no deadline, is stopped, so the process
+    exits."""
+    assert _child(AT_EXIT_IN_A_SESSION) == ["exiting"]
+
+
+AT_EXIT_FROM_THE_MAIN_LOOP = r"""
+import asyncio, sys, threading
+import wasiverse
+
+started = threading.Event()
+
+
+def host(frame):
+    started.set()
+    return b""
+
+
+code = "import _host\n_host.call(b'x')\nwhile True: pass"
+loop = asyncio.new_event_loop()
+if sys.argv[1] == "run":
+    call = wasiverse.run_async("python", ["-c", code], on_host_call=host, timeout_s=None)
+else:
+    session = wasiverse.open_session("python", on_host_call=host)
+    call = session.run_async(code, timeout_s=None)
+loop.create_task(call)
+
+
+async def wait():
+    while not started.is_set():
+        await asyncio.sleep(0.05)
+
+
+loop.run_until_complete(wait())
+print("exiting")
+"""
+
+
+@pytest.mark.parametrize("call", ["run", "session"])
+def test_the_process_exits_quietly_with_a_call_left_on_the_main_loop(
+    artifacts_ready: Path, call: str
+) -> None:
+    """A call left pending on a loop the main thread ran is stopped at exit, and wasiverse
+    prints nothing as Python lets the call go."""
+    out = _child_process(AT_EXIT_FROM_THE_MAIN_LOOP, call)
+    assert out.stdout.splitlines() == ["exiting"]
+    assert "Traceback" not in out.stderr, out.stderr
+    assert "Exception ignored" not in out.stderr, out.stderr
+
+
+AT_EXIT_FROM_A_THREAD_PYTHON_WAITS_FOR = r"""
+import asyncio, threading
+import wasiverse
+
+started = threading.Event()
+
+
+def host(frame):
+    started.set()
+    return b""
+
+
+code = "import _host, time\n_host.call(b'x')\nt = time.monotonic()\n"
+code += "while time.monotonic() - t < 2: pass\nprint('done')"
+
+
+async def main():
+    r = await wasiverse.run_async("python", ["-c", code], on_host_call=host, timeout_s=None)
+    print(r.stopped, r.stdout.decode().strip(), flush=True)
+
+
+threading.Thread(target=asyncio.run, args=(main(),)).start()
+started.wait(120)
+print("exiting", flush=True)
+"""
+
+
+def test_an_async_call_on_a_thread_python_waits_for_runs_to_its_end(
+    artifacts_ready: Path,
+) -> None:
+    """The main thread ends while a thread that is no daemon awaits a call: Python waits for
+    that thread, so the call runs to its end and is not stopped."""
+    assert _child(AT_EXIT_FROM_A_THREAD_PYTHON_WAITS_FOR) == ["exiting", "None done"]
 
 
 FORK = r"""

@@ -1,5 +1,6 @@
 """Single owner of Python-side process state, locks, wasiverse instances, executors, the
-open sessions the exit hook closes, and fork hooks.
+open sessions the exit hook closes, the async runs stopped as the main thread ends, and fork
+hooks.
 
 Documented lock acquisition order (never acquire out of order):
 1. `_process.lock` (wasiverse map, executor, open session weakset)
@@ -56,6 +57,10 @@ class _Process:
         self._warning_installed: bool = False
         # The process that installed the warning bridge; only it clears the bridge at its exit.
         self._warning_pid: int | None = None
+        # The runs whose steps go on an executor, each with the thread whose loop drives it. The
+        # exit hook stops them, and once it has, a run that begins stepping is stopped at once.
+        self._stepping: dict[Any, threading.Thread] = {}
+        self._exiting = False
 
     def load_native(self) -> Any:
         """Lazily import `wasiverse._native` and install the lock-free warning bridge once."""
@@ -154,6 +159,32 @@ class _Process:
             return int(native.native_set_tool_threads_delta(delta))
         return self._tool_threads_running
 
+    def stepping(self, run: Any) -> None:
+        """Note that `run` steps on an executor, driven from this thread's loop."""
+        driver = threading.current_thread()
+        with self.lock:
+            self._stepping[run] = driver
+            exiting = self._exiting
+        if exiting and not _waited_for(driver):
+            run.cancel()
+
+    def stepped(self, run: Any) -> None:
+        with self.lock:
+            self._stepping.pop(run, None)
+
+    def stop_stepping_runs(self) -> None:
+        """Stop the runs that step on an executor, as the main thread ends. Python joins every
+        executor's workers then, and a worker in a step of a run with no deadline never returns.
+        A run driven from a thread Python waits for is left to end as that thread would."""
+        with self.lock:
+            self._exiting = True
+            runs = [run for run, driver in self._stepping.items() if not _waited_for(driver)]
+        for run in runs:
+            try:
+                run.cancel()
+            except Exception:
+                pass
+
     def shutdown_all(self) -> None:
         with self.lock:
             sessions = list(self._sessions)
@@ -212,7 +243,9 @@ def _translate_snapshot_failed(exc: BaseException, msg: str) -> SnapshotFailed:
 
 def translate_native_error(exc: BaseException) -> BaseException:
     """Translate `_native` exception classes into public `wasiverse` exception types."""
-    if _STATE._native_mod is None:
+    # Every native error is an `Exception`. A coroutine closed as the interpreter ends sees a
+    # `GeneratorExit` here, and the import below would fail by then.
+    if _STATE._native_mod is None or not isinstance(exc, Exception):
         return exc
     from wasiverse import _native as native
 
@@ -258,8 +291,30 @@ def _reset_after_fork() -> None:
     _STATE._warning_pid = parent._warning_pid
 
 
+def _waited_for(thread: threading.Thread) -> bool:
+    """Whether Python waits for `thread` at exit: a live thread, not the main one, that is no
+    daemon."""
+    return thread is not threading.main_thread() and not thread.daemon and thread.is_alive()
+
+
+def _stop_stepping_runs() -> None:
+    _STATE.stop_stepping_runs()
+
+
 def _install_process_hooks() -> None:
     atexit.register(lambda: _STATE.shutdown_all())
+    # Python joins the executors' workers as the main thread ends, before atexit's handlers run,
+    # from a hook the executors' module adds when it is imported. Hooks added there run last
+    # first, so the runs are stopped before that join. The hook is not public, and where it is
+    # missing the exit is left as it was.
+    import concurrent.futures.thread  # noqa: F401
+
+    register_before_join = getattr(threading, "_register_atexit", None)
+    if callable(register_before_join):
+        try:
+            register_before_join(_stop_stepping_runs)
+        except RuntimeError:
+            pass  # wasiverse imported while the process already exits
     register_at_fork = getattr(os, "register_at_fork", None)
     if callable(register_at_fork):
         register_at_fork(after_in_child=_reset_after_fork)

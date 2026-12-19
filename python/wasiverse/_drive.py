@@ -242,6 +242,17 @@ async def drive_async(
 ) -> dict[str, Any]:
     """Step `run` to its end, each step on the executor and each answer on the loop. A cancelled
     task stops the program and waits for the step in flight before it raises."""
+    state = process()
+    state.stepping(run)
+    try:
+        return await _drive_async(run, answers, executor=executor)
+    finally:
+        state.stepped(run)
+
+
+async def _drive_async(
+    run: Any, answers: Answers, *, executor: concurrent.futures.Executor | None
+) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     pool = executor if executor is not None else process().get_executor()
     while True:
