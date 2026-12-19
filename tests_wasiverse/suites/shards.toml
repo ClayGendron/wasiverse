@@ -1,0 +1,1197 @@
+# The suites' shards, in run order. `python -m tests_wasiverse.suites --shard <name>` runs one;
+# the release workflow runs each on Linux, one job a shard, after
+# `python -m tests_wasiverse.suites.fetch --shard <name>` fetches its sources.
+#
+# A shard names its groups: each group runs once, and with it every class, trap, deselection,
+# environment and host entry of that group is checked. Every group of every plan is in exactly one
+# shard, and `upstream-meta` (no groups) checks that every plan is well formed instead.
+# `minutes` is about how long the shard took on a release runner, which packs the shards so that
+# none is far past the others; a shard without `minutes` is a short one.
+
+[shard.upstream-meta]
+groups = []
+
+[shard.upstream-groupby]
+groups = ["pandas-groupby"]
+
+[shard.upstream-frame]
+groups = ["pandas-frame", "cpython-b"]
+
+[shard.upstream-numpy-a]
+groups = ["numpy-core", "numpy-lib", "cpython-a", "cpython-fs"]
+
+[shard.upstream-numpy-b]
+groups = ["numpy-others", "pandas-reshape", "cpython-archives"]
+
+[shard.upstream-pandas-small]
+groups = [
+  "pandas-io-parser",
+  "pandas-io-formats",
+  "pandas-tslibs",
+  "pandas-libs",
+  "pandas-internals",
+  "cpython-c",
+]
+
+[shard.upstream-plot-a]
+groups = ["matplotlib-axes", "contourpy-1"]
+
+[shard.upstream-plot-b]
+groups = ["pillow", "regex"]
+
+[shard.upstream-plot-c]
+groups = ["matplotlib-rest-b2", "matplotlib-render-2b"]
+
+[shard.upstream-plot-d]
+groups = ["matplotlib-rest-a", "matplotlib-render-2a", "lxml"]
+
+[shard.upstream-plot-e]
+groups = ["matplotlib-rest-b1", "contourpy-filled-12", "mpl-axes_grid1"]
+
+[shard.upstream-plot-f]
+groups = ["contourpy-config-1", "mpl-mplot3d"]
+
+[shard.upstream-plot-g]
+groups = ["contourpy-lines-8", "contourpy-filled-8"]
+
+[shard.upstream-plot-h]
+groups = ["matplotlib-mathtext", "matplotlib-render-1", "mpl-axisartist", "kiwisolver"]
+
+[shard.upstream-plot-i]
+groups = ["contourpy-rest", "contourpy-config-2", "matplotlib-render-3"]
+
+[shard.upstream-release-001]
+groups = [
+  "pandas-slow-a",
+  "contourpy-filled-11",
+  "contourpy-lines-4",
+  "cpython-release-math-2",
+  "cpython-release-archives",
+  "cpython-release-b-inline",
+  "numpy-slow-linalg",
+]
+minutes = 10.4
+
+[shard.upstream-release-002]
+groups = [
+  "contourpy-filled-1",
+  "numpy-slow-a",
+  "contourpy-lines-6",
+  "contourpy-lines-3",
+  "contourpy-filled-7",
+  "contourpy-filled-5",
+  "contourpy-slow-rest",
+  "cpython-release-a",
+  "contourpy-filled-10",
+  "contourpy-filled-9",
+  "cpython-release-hashlib-2",
+  "cpython-release-math-1",
+  "cpython-release-fs",
+]
+minutes = 12.0
+
+[shard.upstream-release-003]
+groups = [
+  "contourpy-lines-1",
+  "cpython-release-c",
+  "numpy-slow-b",
+  "cpython-release-b",
+  "cpython-release-unicodedata",
+  "contourpy-filled-6",
+  "cpython-release-hashlib-1",
+  "contourpy-filled-3",
+  "contourpy-filled-4",
+  "contourpy-lines-2",
+  "pandas-slow-b",
+  "cpython-release-hashlib-3",
+  "contourpy-filled-2",
+  "contourpy-lines-7",
+  "contourpy-lines-5",
+  "cpython-release-int",
+]
+minutes = 9.6
+
+[shard.upstream-sci-smoke-a]
+groups = ["scipy-smoke-a", "scipy-smoke-b"]
+
+[shard.upstream-sci-smoke-b]
+groups = ["scikit-learn-smoke", "statsmodels-smoke"]
+
+[shard.upstream-release-004]
+groups = [
+  "scipy-stats-1-stats-4",
+  "scipy-special-mpmath-5",
+  "scipy-smoke-slow-propack-2",
+  "statsmodels-multivariate",
+]
+minutes = 12.0
+
+[shard.upstream-release-005]
+groups = ["scipy-special-precompute-gammainc-2", "scipy-optimize-1-1", "scipy-special-mpmath-2"]
+minutes = 12.0
+
+[shard.upstream-release-006]
+groups = [
+  "scipy-stats-continuous-basic-14",
+  "scipy-optimize-2",
+  "scipy-stats-continuous-basic-21",
+  "scipy-stats-1-2-kdeoth-3",
+]
+minutes = 11.8
+
+[shard.upstream-release-007]
+groups = ["scipy-stats-fit-4", "scipy-stats-continuous-basic-15"]
+minutes = 11.7
+
+[shard.upstream-release-008]
+groups = ["scipy-stats-continuous-basic-8", "scipy-stats-1-stats-3"]
+minutes = 11.3
+
+[shard.upstream-release-009]
+groups = [
+  "scipy-sparse-64bit-1",
+  "scikit-learn-loss-to-cross_decomposition",
+  "scipy-stats-continuous-basic-5",
+  "scipy-special-precompute-gammainc-4",
+]
+minutes = 12.0
+
+[shard.upstream-release-010]
+groups = [
+  "statsmodels-tsa-ardl",
+  "scikit-learn-experimental-to-gaussian_process",
+  "scipy-stats-1-1",
+  "scipy-stats-axis-nan-policy-6",
+  "scipy-stats-continuous-8",
+  "scikit-learn-datasets",
+  "statsmodels-discrete-count-model-2",
+  "statsmodels-stats-proportion-2",
+]
+minutes = 12.0
+
+[shard.upstream-release-011]
+groups = [
+  "scikit-learn-tests-metaestimators-metadata-routing-1",
+  "scipy-special-mpmath-35",
+  "statsmodels-tsa-stl",
+  "scipy-integrate-1",
+  "scipy-stats-axis-nan-policy-1",
+  "statsmodels-sandbox-distributions-to-stats-libqsturng",
+  "scipy-stats-continuous-basic-11",
+  "scipy-stats-axis-nan-policy-2",
+  "scipy-special-cdflib-1",
+  "scikit-learn-tests-metaestimators-metadata-routing-2",
+  "scipy-stats-fit-17",
+  "scikit-learn-utils",
+]
+minutes = 12.0
+
+[shard.upstream-release-012]
+groups = [
+  "scipy-sparse-base-1",
+  "statsmodels-nonparametric-1",
+  "scipy-stats-axis-nan-policy-4",
+  "scipy-special-mpmath-36",
+  "scipy-stats-continuous-2",
+  "scipy-stats-continuous-3",
+]
+minutes = 12.0
+
+[shard.upstream-release-013]
+groups = [
+  "scipy-special-mpmath-17",
+  "scipy-stats-continuous-basic-4",
+  "statsmodels-stats-2-knockoff-1",
+  "statsmodels-tsa-interp-to-tsa-regime_switching",
+  "statsmodels-stats-1-corrpsd-2",
+  "scipy-fftpack-to-integrate-ivp",
+  "scipy-special-mpmath-betainc",
+  "statsmodels-regression-1",
+  "statsmodels-tsa-arima-estimators-to-tsa-base",
+  "scipy-sparse-1",
+  "scipy-stats-1-stats-1",
+  "scipy-sparse-64bit-3",
+  "scipy-special-mpmath-24",
+  "scipy-stats-fit-2",
+  "scipy-smoke-slow-9",
+  "scikit-learn-tree",
+]
+minutes = 12.0
+
+[shard.upstream-release-014]
+groups = [
+  "scikit-learn-tests-common-1",
+  "statsmodels-gam",
+  "statsmodels-regression-2",
+  "scikit-learn-ensemble-2",
+  "statsmodels-regression-3",
+  "statsmodels-tsa-vector_ar",
+  "scikit-learn-neighbors-to-neural_network",
+]
+minutes = 12.0
+
+[shard.upstream-release-015]
+groups = [
+  "statsmodels-robust",
+  "scipy-lib-to-fft",
+  "scipy-special-mpmath-19",
+  "scipy-special-mpmath-6",
+  "scipy-stats-1-resampling-2",
+  "statsmodels-discrete-discrete-2",
+  "scipy-stats-1-3",
+  "statsmodels-graphics-to-multivariate-factor_rotation",
+]
+minutes = 11.8
+
+[shard.upstream-release-016]
+groups = [
+  "scipy-stats-continuous-basic-12",
+  "scipy-signal-signaltools",
+  "scipy-stats-1-mgc-2",
+  "scipy-stats-1-2-kdeoth-1",
+  "scipy-stats-continuous-basic-16",
+  "scipy-stats-fit-11",
+]
+minutes = 11.6
+
+[shard.upstream-release-017]
+groups = [
+  "statsmodels-discrete-discrete-1",
+  "scipy-sparse-64bit-2",
+  "scipy-special-cdflib-2",
+  "scipy-stats-continuous-4",
+  "scikit-learn-preprocessing-to-semi_supervised",
+  "scipy-special-mpmath-31",
+  "scipy-stats-fit-16",
+  "scipy-integrate-cubature-2",
+  "scipy-stats-continuous-basic-18",
+]
+minutes = 11.3
+
+[shard.upstream-release-018]
+groups = [
+  "statsmodels-tsa-forecasting",
+  "scipy-stats-distributions-1",
+  "scipy-smoke-slow-propack-4",
+  "scikit-learn-model_selection-3",
+  "statsmodels-base-to-datasets",
+  "statsmodels-discrete-1",
+  "scipy-stats-fit-1",
+  "scipy-stats-continuous-basic-17",
+  "scipy-special-mpmath-11",
+  "scipy-special-mpmath-3",
+]
+minutes = 12.0
+
+[shard.upstream-release-019]
+groups = [
+  "statsmodels-tsa-statespace-3",
+  "statsmodels-regression-lme-2",
+  "statsmodels-emplike",
+  "scipy-stats-continuous-5",
+  "scikit-learn-linear_model-1",
+  "statsmodels-tsa-holtwinters",
+  "scipy-stats-fit-12",
+  "scipy-special-mpmath-20",
+]
+minutes = 12.0
+
+[shard.upstream-release-020]
+groups = [
+  "statsmodels-genmod",
+  "scipy-stats-continuous-6",
+  "scipy-linalg",
+  "scipy-sparse-linalg-1",
+  "scipy-interpolate-fitpack2-3",
+  "scipy-stats-fit-8",
+  "scipy-special-mpmath-34",
+  "scipy-ndimage-to-optimize-trustregion_constr",
+  "scikit-learn-mixture",
+  "scikit-learn-decomposition-pca-1",
+  "scikit-learn-ensemble-hist_gradient_boosting",
+  "scipy-stats-distributions-4",
+  "scikit-learn-decomposition-2",
+]
+minutes = 12.0
+
+[shard.upstream-release-021]
+groups = [
+  "scikit-learn-tests-common-4",
+  "scikit-learn-manifold",
+  "scipy-stats-continuous-basic-3",
+  "scipy-stats-fit-13",
+  "scipy-stats-continuous-1",
+  "scipy-interpolate-fitpack2-2",
+  "scipy-special-1",
+]
+minutes = 11.9
+
+[shard.upstream-release-022]
+groups = [
+  "scipy-stats-fit-18",
+  "scipy-stats-1-mgc-1",
+  "scipy-special-mpmath-8",
+  "scikit-learn-linear_model-glm",
+  "scipy-special-mpmath-33",
+  "scikit-learn-ensemble-1",
+  "scipy-smoke-slow-propack-6",
+  "statsmodels-tsa-1",
+]
+minutes = 12.0
+
+[shard.upstream-release-023]
+groups = [
+  "scikit-learn-tests-common-2",
+  "statsmodels-stats-proportion-1",
+  "scipy-stats-distributions-3",
+  "scipy-stats-fit-6",
+  "scipy-stats-continuous-basic-6",
+  "scipy-stats-continuous-basic-2",
+  "scipy-stats-axis-nan-policy-5",
+  "scipy-stats-continuous-basic-1",
+  "statsmodels-tsa-statespace-2",
+  "scipy-signal",
+  "scipy-smoke-slow-8",
+  "scipy-special-cdflib-3",
+]
+minutes = 11.7
+
+[shard.upstream-release-024]
+groups = [
+  "scipy-special-mpmath-7",
+  "scipy-stats-continuous-basic-7",
+  "scipy-stats-continuous-7",
+  "scipy-stats-1-4",
+  "scikit-learn-metrics-plot",
+  "statsmodels-tsa-statespace-4",
+  "scikit-learn-model_selection-2",
+  "scikit-learn-ensemble-forest-2",
+  "scipy-stats-continuous-basic-13",
+  "scipy-smoke-slow-propack-7",
+  "scipy-signal-conv-method",
+  "scipy-io-harwell_boeing-to-io",
+  "statsmodels-othermod",
+  "scipy-sparse-linalg-isolve-iterative-2",
+  "statsmodels-stats-2-knockoff-3",
+  "statsmodels-stats-2-1",
+  "scipy-sparse-base-2",
+  "scipy-special-mpmath-betaincc",
+  "scipy-sparse-linalg-3",
+  "scipy-special-2",
+  "scipy-special-precompute-gammainc-3",
+  "scipy-special-mpmath-9",
+  "scipy-special-precompute-gammainc-1",
+  "scipy-sparse-linalg-isolve-1",
+  "scipy-interpolate-fitpack2-5",
+]
+minutes = 11.4
+
+[shard.upstream-release-025]
+groups = [
+  "scipy-special-mpmath-32",
+  "scipy-stats-1-mgc-3",
+  "scipy-special-mpmath-4",
+  "scipy-spatial",
+  "scipy-stats-fit-9",
+  "scipy-stats-1-resampling-1",
+  "scikit-learn-impute-to-inspection-plot",
+  "scipy-special-mpmath-18",
+  "scipy-stats-1-stats-5",
+]
+minutes = 11.1
+
+[shard.upstream-release-026]
+groups = [
+  "scipy-interpolate-fitpack2-4",
+  "scipy-sparse-csgraph-to-sparse-linalg-eigen",
+  "scikit-learn-model_selection-1",
+  "scipy-special-mpmath-26",
+  "scipy-optimize-3",
+  "scipy-stats-continuous-basic-19",
+  "statsmodels-tsa-2",
+  "scikit-learn-ensemble-forest-1",
+  "statsmodels-tsa-statespace-1",
+]
+minutes = 10.8
+
+[shard.upstream-release-027]
+groups = [
+  "scipy-smoke-slow-sampling-1",
+  "scipy-special-mpmath-1-a",
+  "statsmodels-stats-4",
+  "scipy-optimize-1-2",
+  "scipy-stats-fit-5",
+  "scipy-special-mpmath-13",
+  "scipy-smoke-slow-sampling-2",
+  "scikit-learn-tests-1-1",
+  "scikit-learn-metrics",
+  "scipy-interpolate-gil",
+  "scipy-special-mpmath-16",
+]
+minutes = 11.8
+
+[shard.upstream-release-028]
+groups = [
+  "scikit-learn-decomposition-pca-2",
+  "statsmodels-discrete-2",
+  "statsmodels-stats-1-1",
+  "statsmodels-stats-1-corrpsd-1",
+  "scipy-stats-fit-14",
+  "statsmodels-tsa-3",
+  "statsmodels-stats-3",
+  "scikit-learn-tests-common-5",
+  "scipy-special-3",
+  "scipy-special-mpmath-15",
+  "scipy-special-4",
+  "scipy-smoke-slow-propack-3",
+  "statsmodels-discrete-count-model-1",
+  "scipy-special-mpmath-12",
+]
+minutes = 11.8
+
+[shard.upstream-release-029]
+groups = [
+  "scipy-stats-fit-3",
+  "statsmodels-distributions-copula-to-duration",
+  "scipy-stats-1-stats-2",
+  "scipy-interpolate-1",
+  "scipy-stats-distributions-2",
+  "scipy-special-mpmath-23",
+  "scipy-stats-fit-10",
+  "scikit-learn-inspection",
+  "statsmodels-stats-2-knockoff-2",
+  "scikit-learn-linear_model-3",
+  "scipy-stats-continuous-basic-20",
+  "scikit-learn-linear_model-2",
+]
+minutes = 12.0
+
+[shard.upstream-release-030]
+groups = [
+  "statsmodels-regression-lme-1",
+  "statsmodels-discrete-count-model-3",
+  "scipy-special-mpmath-14",
+  "scipy-integrate-cubature-1",
+  "scipy-special-mpmath-22",
+  "scipy-stats-fit-15",
+  "scipy-special-mpmath-30",
+  "scipy-special-mpmath-1-b",
+  "scipy-special-mpmath-10",
+  "scipy-special-mpmath-37",
+]
+minutes = 12.0
+
+[shard.upstream-release-031]
+groups = [
+  "scikit-learn-tests-common-3",
+  "statsmodels-nonparametric-2",
+  "scipy-sparse-linalg-isolve-iterative-1",
+  "scipy-interpolate-fitpack2-1",
+  "scipy-special-mpmath-25",
+  "scipy-stats-1-2-kdeoth-2",
+  "scipy-stats-fit-7",
+  "scipy-stats-continuous-basic-9",
+  "scipy-special-mpmath-29",
+  "scikit-learn-decomposition-1",
+]
+minutes = 10.4
+
+[shard.upstream-release-032]
+groups = [
+  "scipy-special-mpmath-27",
+  "scipy-special-mpmath-21",
+  "scipy-stats-continuous-basic-10",
+  "scipy-smoke-slow-propack-1",
+  "scipy-special-mpmath-28",
+  "statsmodels-stats-proportion-3",
+  "scipy-smoke-slow-propack-5",
+  "statsmodels-tests-to-treatment",
+  "scipy-interpolate-2",
+  "scikit-learn-tests-1-2",
+  "scipy-sparse-linalg-2",
+  "scipy-stats-axis-nan-policy-3",
+]
+minutes = 10.6
+
+[shard.upstream-pure-smoke-a]
+groups = [
+  "pyyaml-smoke",
+  "mpmath-smoke",
+  "seaborn-smoke",
+  "sympy-smoke",
+  "formulaic-smoke",
+  "networkx-smoke",
+  "pypdf-smoke",
+  "reportlab-smoke",
+  "wrapt-smoke",
+  "tqdm-smoke",
+  "narwhals-smoke",
+  "soupsieve-smoke",
+  "html5lib-smoke",
+  "toolz-smoke",
+  "openpyxl-smoke",
+  "jinja2-smoke",
+  "fonttools-smoke",
+  "xmltodict-smoke",
+  "packaging-smoke",
+  "patsy-smoke",
+  "typing-extensions-smoke",
+  "joblib-smoke",
+  "tabulate-smoke",
+  "python-dateutil-smoke",
+  "beautifulsoup4-smoke",
+  "et-xmlfile-smoke",
+  "xlsxwriter-smoke",
+  "pyparsing-smoke",
+  "threadpoolctl-smoke",
+  "six-smoke",
+  "attrs-smoke",
+]
+
+[shard.upstream-pure-smoke-b]
+groups = [
+  "tomli-w-smoke",
+  "charset-normalizer-smoke",
+  "markupsafe-smoke",
+  "more-itertools-smoke",
+  "tzdata-smoke",
+  "defusedxml-smoke",
+  "interface-meta-smoke",
+  "xlrd-smoke",
+  "webencodings-smoke",
+  "cycler-smoke",
+  "cloudpickle-smoke",
+  "python-docx-smoke",
+  "python-pptx-smoke",
+  "pdfplumber-smoke",
+  "pdfminer-six-smoke",
+  "xarray-smoke",
+  "tinycss2-smoke",
+  "cssselect2-smoke",
+  "cairocffi-smoke",
+  "cairosvg-smoke",
+  "imageio-smoke",
+  "plotly-smoke",
+  "pydantic-core-smoke",
+  "pydantic-smoke",
+  "annotated-types-smoke",
+  "typing-inspection-smoke",
+  "rpds-py-smoke",
+  "referencing-smoke",
+  "jsonschema-specifications-smoke",
+  "jsonschema-smoke",
+  "python-calamine-smoke",
+]
+
+[shard.upstream-pure-smoke-c]
+groups = ["segno-smoke", "qrcode-artistic-smoke", "python-barcode-smoke", "icalendar-smoke"]
+
+[shard.upstream-release-034]
+groups = ["sympy-r-polys-2-s11-1", "sympy-slow-17141"]
+minutes = 11.9
+
+[shard.upstream-release-035]
+groups = [
+  "sympy-r-solvers-5-3a",
+  "sympy-r-solvers-16-2a",
+  "sympy-r-solvers-16-7",
+  "sympy-r-polys-3-s20-2a",
+  "sympy-r-solvers-7-3c",
+  "sympy-r-polys-3-s6-1",
+  "pyparsing-r-unit-6",
+  "sympy-r-integrals-11",
+  "pyparsing-r-unit-3",
+  "sympy-r-calculus-4",
+]
+minutes = 12.0
+
+[shard.upstream-release-036]
+groups = ["sympy-r-physics-5-bicycle", "sympy-r-docfiles-8c", "sympy-r-utilities-5-wester-8"]
+minutes = 12.0
+
+[shard.upstream-release-037]
+groups = [
+  "sympy-r-solvers-17-solveset-2",
+  "sympy-r-functions-1",
+  "packaging-r-version",
+  "sympy-r-solvers-12",
+  "sympy-r-doc-3",
+  "sympy-r-solvers-17-solveset-1",
+  "sympy-r-integrals-12-s2-3c",
+  "sympy-r-polys-3-p2",
+  "networkx-r-approximation-2",
+  "sympy-r-combinatorics-1-s2-2",
+]
+minutes = 12.0
+
+[shard.upstream-release-038]
+groups = [
+  "sympy-r-solvers-13",
+  "mpmath-r-doc-rest",
+  "sympy-r-solvers-15",
+  "formulaic-r",
+  "sympy-r-matrices-3-p1",
+  "sympy-r-integrals-8",
+  "sympy-r-plotting-1-p2-plot-implicit-1",
+  "sympy-r-calculus-5-util-2",
+  "sympy-r-logic-2",
+  "sympy-r-doc-14",
+  "sympy-r-physics-2",
+  "beautifulsoup4-r",
+  "sympy-r-stats-9",
+  "sympy-r-tensor-3",
+  "sympy-r-stats-2",
+  "fonttools-r-doc",
+  "sympy-r-physics-3-p1",
+  "sympy-r-solvers-4-2",
+  "sympy-r-combinatorics-1-p1",
+  "sympy-r-simplify-2",
+  "sympy-r-utilities-1",
+  "sympy-r-solvers-7-1c",
+  "sympy-r-codegen-2",
+  "sympy-r-polys-5-s1-2a",
+  "sympy-r-discrete-1",
+  "sympy-r-polys-3-p3",
+  "sympy-r-functions-2",
+  "sympy-r-ntheory-2-s1-1",
+  "sympy-r-utilities-4",
+  "sympy-r-crypto-1",
+  "sympy-r-docfiles-2",
+  "sympy-r-polys-2-s4-2c",
+  "sympy-r-polys-3-s6-2",
+  "mpmath-r-2",
+  "sympy-r-stats-1",
+  "sympy-r-utilities-2",
+  "sympy-r-utilities-5-wester-7",
+  "sympy-r-stats-10",
+  "sympy-r-solvers-5-5",
+  "sympy-r-polys-2-p3",
+]
+minutes = 12.0
+
+[shard.upstream-release-039]
+groups = [
+  "sympy-r-integrals-9",
+  "soupsieve-r",
+  "jinja2-r",
+  "sympy-r-solvers-8",
+  "charset-normalizer-r",
+  "sympy-r-calculus-1",
+  "sympy-r-physics-1",
+  "sympy-r-plotting-1-p1",
+  "sympy-r-stats-11",
+  "sympy-r-integrals-12-p1",
+  "mpmath-r-doc-matrices",
+  "sympy-r-doc-12",
+  "sympy-r-integrals-1",
+  "sympy-r-solvers-4-3",
+  "sympy-r-simplify-1",
+  "sympy-r-unify-1",
+  "sympy-r-polys-2-s11-2",
+  "joblib-r",
+  "sympy-r-solvers-11",
+  "sympy-r-assumptions-4",
+  "sympy-r-stats-6",
+  "sympy-r-calculus-3",
+  "sympy-r-calculus-2",
+  "sympy-r-strategies-1",
+  "sympy-r-liealgebras-1",
+  "sympy-r-simplify-4-3a",
+  "sympy-r-series-1",
+  "sympy-r-polys-4-s1-2",
+]
+minutes = 12.0
+
+[shard.upstream-release-040]
+groups = [
+  "sympy-r-stats-4-continuous-rv-1",
+  "packaging-r-property-7",
+  "sympy-r-sandbox-1",
+  "sympy-r-concrete-2-1",
+  "packaging-r-property-5",
+  "sympy-r-geometry-2",
+  "sympy-r-simplify-4-1",
+]
+minutes = 12.0
+
+[shard.upstream-release-041]
+groups = [
+  "sympy-r-stats-4-continuous-rv-3",
+  "fonttools-r-rest",
+  "sympy-r-solvers-5-1c",
+  "packaging-r-property-3",
+  "networkx-r-doc",
+  "sympy-r-matrices-6-2",
+  "sympy-r-combinatorics-1-s2-1",
+  "sympy-r-series-5",
+  "networkx-r-approximation-1",
+  "sympy-r-integrals-7-1",
+  "sympy-r-solvers-16-14",
+  "sympy-r-doc-13",
+  "sympy-r-physics-6",
+]
+minutes = 12.0
+
+[shard.upstream-release-042]
+groups = [
+  "sympy-r-functions-6",
+  "sympy-r-utilities-5-wester-4",
+  "seaborn-r-5b",
+  "sympy-r-tensor-2",
+  "sympy-r-solvers-5-7b",
+  "sympy-r-solvers-7-6c",
+  "sympy-r-physics-8",
+  "packaging-r-property-2",
+]
+minutes = 11.9
+
+[shard.upstream-release-043]
+groups = [
+  "seaborn-r-6",
+  "sympy-r-matrices-3-s2-1",
+  "sympy-r-integrals-2-3a",
+  "sympy-r-series-4",
+  "sympy-r-solvers-7-7",
+  "sympy-r-holonomic-1",
+  "sympy-r-polys-4-s6-1",
+  "sympy-r-solvers-16-15",
+  "sympy-r-sets-2",
+  "sympy-r-solvers-16-12",
+  "sympy-r-ntheory-2-s2-2",
+  "sympy-r-solvers-17-solveset-3",
+  "networkx-r-alg-2",
+  "networkx-r-flow-1",
+  "openpyxl-r",
+  "sympy-r-ntheory-2-s2-1",
+  "sympy-r-doc-12b",
+  "sympy-r-physics-7",
+]
+minutes = 11.6
+
+[shard.upstream-release-044]
+groups = [
+  "pyparsing-r-unit-2",
+  "sympy-r-integrals-2-2",
+  "sympy-r-solvers-7-2a",
+  "pyparsing-r-unit-4",
+  "sympy-r-functions-7-1",
+  "sympy-r-combinatorics-1-s1-2",
+  "sympy-r-core-3",
+  "sympy-r-docfiles-7",
+  "sympy-r-doc-8",
+  "seaborn-r-7",
+  "sympy-r-docfiles-9",
+  "packaging-r-property-4",
+]
+minutes = 11.4
+
+[shard.upstream-release-045]
+groups = [
+  "sympy-r-utilities-5-wester-5",
+  "sympy-r-solvers-7-9",
+  "pyparsing-r-unit-5",
+  "sympy-r-sets-1",
+  "sympy-r-doc-11",
+  "sympy-r-polys-2-s4-2a",
+  "sympy-r-ntheory-2-s1-2",
+  "sympy-r-core-2-p4",
+  "sympy-r-categories-1",
+  "sympy-r-solvers-5-8b",
+  "sympy-r-doc-6",
+  "sympy-r-series-2-1",
+  "sympy-r-solvers-5-11",
+]
+minutes = 11.3
+
+[shard.upstream-release-046]
+groups = [
+  "sympy-r-integrals-7-2",
+  "sympy-r-integrals-4-1",
+  "sympy-r-assumptions-2-2",
+  "sympy-r-solvers-2",
+  "sympy-r-solvers-5-4",
+  "sympy-r-polys-4-s6-2",
+  "sympy-r-stats-8",
+  "sympy-r-physics-3-p4",
+  "sympy-r-integrals-12-s2-2a",
+  "sympy-r-polys-5-s1-2c",
+]
+minutes = 11.3
+
+[shard.upstream-release-047]
+groups = [
+  "sympy-r-concrete-2-3",
+  "sympy-r-solvers-7-2b",
+  "sympy-r-integrals-6-3",
+  "sympy-r-polys-2-p1",
+  "sympy-r-integrals-7-3",
+  "sympy-r-stats-13",
+  "sympy-r-stats-5",
+  "sympy-r-integrals-5",
+  "sympy-r-solvers-7-5c",
+]
+minutes = 11.2
+
+[shard.upstream-release-048]
+groups = [
+  "sympy-r-solvers-17-solveset-6",
+  "fonttools-r-varlib",
+  "sympy-r-solvers-16-1a",
+  "sympy-r-functions-7-2",
+  "sympy-r-utilities-5-wester-3",
+  "mpmath-r-1",
+  "seaborn-r-5c",
+]
+minutes = 11.1
+
+[shard.upstream-release-049]
+groups = [
+  "sympy-r-simplify-4-4",
+  "networkx-r-root-1",
+  "sympy-r-core-2-p2",
+  "sympy-r-solvers-16-9",
+  "sympy-r-solvers-7-2c",
+  "sympy-r-solvers-6-1",
+  "fonttools-r-ttlib",
+  "sympy-r-solvers-5-8a",
+  "sympy-r-polys-3-p1",
+]
+minutes = 11.0
+
+[shard.upstream-release-050]
+groups = [
+  "sympy-r-doc-12c",
+  "sympy-r-testing-1",
+  "sympy-r-integrals-6-2",
+  "sympy-r-solvers-5-1a",
+  "networkx-r-alg-1",
+  "sympy-r-doc-10",
+]
+minutes = 10.9
+
+[shard.upstream-release-051]
+groups = [
+  "sympy-r-solvers-7-4c",
+  "sympy-r-solvers-7-5a",
+  "sympy-r-printing-1",
+  "more-itertools-r",
+  "sympy-r-core-2-p3",
+  "packaging-r-property-5b",
+  "sympy-r-integrals-6-1",
+  "sympy-r-simplify-6",
+  "sympy-r-solvers-5-9a",
+  "sympy-r-doc-4",
+]
+minutes = 10.8
+
+[shard.upstream-release-052]
+groups = [
+  "sympy-r-solvers-5-2b",
+  "sympy-r-integrals-4-5",
+  "sympy-r-concrete-2-2",
+  "sympy-r-physics-5-p1",
+  "sympy-r-integrals-2-1b",
+  "sympy-r-doc-5",
+  "sympy-r-solvers-5-3c",
+  "sympy-r-plotting-1-p2-plot-implicit-2",
+]
+minutes = 10.6
+
+[shard.upstream-release-053]
+groups = [
+  "pypdf-r",
+  "sympy-r-solvers-17-solveset-7",
+  "sympy-r-matrices-6-1",
+  "patsy-r-inline",
+  "sympy-r-assumptions-2-1",
+  "sympy-r-docfiles-8b",
+  "sympy-r-solvers-4-1",
+]
+minutes = 11.9
+
+[shard.upstream-release-054]
+groups = [
+  "sympy-r-solvers-17-solveset-5",
+  "sympy-r-ntheory-2-p1-residue-1",
+  "sympy-r-functions-7-3",
+  "sympy-r-polys-5-s1-2b",
+  "seaborn-r-1",
+  "sympy-r-integrals-12-s2-3a",
+  "sympy-r-physics-10",
+  "sympy-r-docfiles-3",
+  "xlsxwriter-r",
+  "sympy-r-matrices-3-s2-2",
+  "sympy-r-polys-4-s1-1",
+  "sympy-r-solvers-9",
+  "sympy-r-multipledispatch-1",
+  "mpmath-r-doc-libmp",
+  "sympy-r-matrices-4",
+  "sympy-r-interactive-1",
+  "sympy-r-doc-13b",
+  "sympy-r-doc-top",
+  "sympy-r-plotting-1-p2-plot-implicit-3",
+]
+minutes = 11.8
+
+[shard.upstream-release-055]
+groups = [
+  "mpmath-r-doc-calculus",
+  "sympy-r-solvers-7-8",
+  "networkx-r-flow-2",
+  "sympy-r-functions-4",
+  "sympy-r-ntheory-1",
+  "networkx-r-tree",
+  "sympy-r-integrals-3",
+  "mpmath-r-doc-functions-3",
+]
+minutes = 12.0
+
+[shard.upstream-release-056]
+groups = [
+  "sympy-r-solvers-7-1a",
+  "sympy-r-series-3",
+  "sympy-r-solvers-16-6",
+  "narwhals-r",
+  "sympy-r-integrals-2-4",
+  "sympy-r-core-2-p1",
+  "sympy-r-logic-1",
+  "sympy-r-doc-2",
+  "sympy-r-ntheory-2-p1-residue-2",
+  "sympy-r-solvers-7-3b",
+  "sympy-r-functions-7-4",
+  "sympy-r-solvers-17-solveset-4",
+  "sympy-r-utilities-5-wester-2",
+]
+minutes = 12.0
+
+[shard.upstream-release-057]
+groups = [
+  "sympy-r-integrals-2-5",
+  "sympy-r-combinatorics-2",
+  "sympy-r-plotting-1-p3",
+  "sympy-r-integrals-4-3",
+  "sympy-r-physics-5-s9-2",
+  "sympy-r-solvers-6-2",
+  "sympy-r-matrices-3-p2",
+  "sympy-r-docfiles-8",
+  "sympy-r-matrices-7",
+  "mpmath-r-4",
+  "sympy-r-simplify-3",
+  "sympy-r-docfiles-1",
+  "sympy-r-physics-5-p2",
+  "sympy-r-codegen-1",
+  "sympy-r-polys-3-s20-2c",
+  "sympy-r-solvers-14",
+  "sympy-r-utilities-5-wester-9",
+  "sympy-r-solvers-4-4",
+  "sympy-r-polys-3-s20-2b",
+  "sympy-r-doc-9",
+  "sympy-r-physics-3-p3",
+  "mpmath-r-3",
+  "sympy-r-utilities-3",
+  "sympy-r-polys-2-p2",
+  "sympy-r-simplify-5",
+  "sympy-r-tensor-1",
+  "sympy-r-polys-2-s4-1",
+]
+minutes = 12.0
+
+[shard.upstream-release-058]
+groups = [
+  "seaborn-r-3",
+  "sympy-r-simplify-4-2",
+  "sympy-r-doc-2b",
+  "sympy-r-solvers-16-10",
+  "packaging-r-rest",
+  "sympy-r-polys-1",
+  "sympy-r-assumptions-3",
+  "sympy-r-combinatorics-3",
+  "mpmath-r-bessel-zeros",
+  "sympy-r-simplify-7",
+  "sympy-r-solvers-16-1b",
+  "sympy-r-matrices-3-s5-2",
+]
+minutes = 12.0
+
+[shard.upstream-release-059]
+groups = [
+  "seaborn-r-8",
+  "sympy-r-solvers-16-3",
+  "sympy-r-geometry-1",
+  "packaging-r-property-6",
+  "more-itertools-r-doc",
+  "sympy-r-solvers-5-1b",
+  "sympy-r-integrals-2-1a",
+  "sympy-r-solvers-5-3b",
+  "sympy-r-polys-2-s4-2b",
+]
+minutes = 11.7
+
+[shard.upstream-release-060]
+groups = [
+  "sympy-r-integrals-2-6",
+  "sympy-r-stats-3",
+  "sympy-r-docfiles-4",
+  "reportlab-r",
+  "networkx-r-generators",
+  "networkx-r-classes",
+  "networkx-r-other",
+  "sympy-r-stats-12",
+  "sympy-r-utilities-5-wester-1",
+  "sympy-r-assumptions-2-4",
+  "sympy-r-integrals-6-4",
+  "sympy-r-matrices-3-s5-1",
+  "patsy-r",
+  "sympy-r-series-2-2",
+  "sympy-r-matrices-5",
+]
+minutes = 11.3
+
+[shard.upstream-release-061]
+groups = [
+  "sympy-r-integrals-4-8",
+  "packaging-r-property-1",
+  "sympy-r-combinatorics-1-p2",
+  "sympy-r-solvers-1",
+  "sympy-r-plotting-1-p2",
+  "sympy-r-algebras-1",
+  "sympy-r-solvers-5-7c",
+  "sympy-r-functions-8",
+  "sympy-r-functions-3",
+  "sympy-r-doc-7",
+  "seaborn-r-2",
+  "sympy-r-core-1",
+  "sympy-r-integrals-2-3b",
+  "sympy-r-diffgeom-1",
+  "networkx-r-tests",
+  "sympy-r-solvers-16-11",
+  "python-dateutil-r",
+  "networkx-r-approximation-3",
+  "sympy-r-external-1",
+  "sympy-r-integrals-10",
+  "sympy-r-core-2-p5",
+  "sympy-r-parsing-1",
+  "sympy-r-integrals-12-s2-3b",
+]
+minutes = 10.8
+
+[shard.upstream-release-062]
+groups = [
+  "mpmath-r-doc-ctx",
+  "sympy-r-integrals-6-5",
+  "sympy-r-simplify-4-3b",
+  "sympy-r-physics-3-p2",
+  "sympy-r-utilities-5-wester-6",
+  "sympy-r-vector-1",
+  "sympy-r-solvers-7-1b",
+]
+minutes = 10.5
+
+[shard.upstream-release-063]
+groups = [
+  "sympy-r-docfiles-5",
+  "sympy-r-physics-4",
+  "sympy-r-solvers-16-2c",
+  "sympy-r-stats-7",
+  "sympy-r-physics-9",
+  "sympy-r-doc-15",
+  "sympy-r-solvers-16-2b",
+  "sympy-r-solvers-5-7a",
+  "sympy-r-matrices-6-3",
+  "attrs-r",
+  "mpmath-r-5",
+  "pyparsing-r-unit-1",
+  "cloudpickle-r",
+  "sympy-r-solvers-10",
+  "sympy-r-polys-5-p1",
+  "sympy-r-stats-14",
+  "sympy-r-doc-1",
+  "sympy-r-solvers-16-13",
+  "sympy-r-solvers-16-5",
+  "sympy-r-functions-5",
+  "sympy-r-assumptions-1",
+]
+minutes = 11.4
+
+[shard.upstream-release-064]
+groups = [
+  "sympy-r-integrals-12-s2-1",
+  "sympy-r-solvers-7-4a",
+  "sympy-r-calculus-5-util-1",
+  "sympy-r-matrices-1",
+  "sympy-r-integrals-4-4",
+  "sympy-r-polys-4-p1",
+  "mpmath-r-doc-functions-2",
+  "sympy-r-concrete-1",
+  "seaborn-r-5",
+  "mpmath-r-doc-functions-1",
+  "sympy-r-solvers-16-4",
+  "sympy-r-polys-3-s20-1",
+  "sympy-r-physics-5-s9-1",
+  "sympy-r-solvers-3",
+  "sympy-r-solvers-5-10",
+  "sympy-r-solvers-5-6",
+  "pyparsing-r",
+  "sympy-r-combinatorics-1-s1-1",
+  "joblib-r-doc",
+]
+minutes = 12.0
+
+[shard.upstream-release-065]
+groups = [
+  "sympy-r-integrals-4-6",
+  "sympy-r-solvers-7-4b",
+  "sympy-r-assumptions-2-3",
+  "sympy-r-integrals-4-2",
+  "sympy-r-integrals-4-7",
+  "sympy-r-matrices-2",
+  "sympy-r-functions-9",
+  "sympy-r-simplify-4-6",
+  "sympy-r-solvers-5-2c",
+  "sympy-r-docfiles-6",
+  "sympy-r-solvers-5-2a",
+  "sympy-r-solvers-16-8",
+  "sympy-r-solvers-7-5b",
+  "sympy-r-polys-5-s1-1",
+  "sympy-r-simplify-4-5",
+]
+minutes = 9.4
+
+[shard.upstream-release-066]
+groups = ["python-docx-r", "python-pptx-r"]
+minutes = 1.9
+
+[shard.upstream-release-067]
+groups = ["xarray-r-plot", "xarray-r-arrays", "pdfplumber-r", "pdfminer-six-r", "plotly-r"]
+minutes = 9.5
+
+[shard.upstream-release-068]
+groups = [
+  "xarray-r-rest",
+  "xarray-r-rolling",
+  "xarray-r-dataset",
+  "xarray-r-coding",
+  "xarray-r-backends",
+  "xarray-r-dataarray",
+]
+minutes = 5.1
+
+[shard.upstream-release-069]
+groups = ["cairocffi-r", "imageio-r"]
+minutes = 2.1
+
+[shard.upstream-release-070]
+groups = ["pydantic-core-r", "pydantic-r"]
+minutes = 1.95
+
+[shard.upstream-release-071]
+groups = ["jsonschema-r"]
+minutes = 0.8
+
+[shard.upstream-release-072]
+groups = ["segno-r"]
+minutes = 1.0
+
+[shard.upstream-release-073]
+groups = ["icalendar-r"]
+minutes = 3.3
