@@ -1,2 +1,0 @@
-CHANGELOG.md
-context/progress/history.jsonl

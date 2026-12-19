@@ -1,6 +1,0 @@
--c             plain     exit 0 kept  100  
--c             snapshot  exit 0 kept    0  
-script         plain     exit 0 kept    0  
-script         snapshot  exit 0 kept    0  
--m (prelude)   plain     exit 0 kept    0  
--m (prelude)   snapshot  exit 0 kept    0  

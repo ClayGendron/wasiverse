@@ -1,3 +1,0 @@
-prototype, embedder handler that raises, run 1: exit 133 | Exception ignored while calling ctypes callback function <function trampoline at 0x10511de80>:
-prototype, embedder handler that raises, run 2: exit 134 | Exception ignored while calling ctypes callback function <function trampoline at 0x10530de80>:
-prototype, embedder handler that raises, run 3: exit 133 | Exception ignored while calling ctypes callback function <function trampoline at 0x103679e80>:

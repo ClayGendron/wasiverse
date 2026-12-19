@@ -1,3 +1,0 @@
-main: open+close pair median 55.09 us (runs [52.32, 51.16, 55.09, 65.49, 61.83]); os.stat control median 41.29 us
-main: snapshot=True fuel_used [111054538, 110964186, 111055894] stdout 100 51 ["python315.zip"]
-main: snapshot=False fuel_used [439231908, 439269990, 439459107] stdout 100 51 ["python315.zip"]

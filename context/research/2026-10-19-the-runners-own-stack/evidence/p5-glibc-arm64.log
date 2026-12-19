@@ -1,8 +1,0 @@
-{"platform": "linux", "machine": "aarch64", "libc": ["glibc", "2.41"], "python": "3.14.2", "main_thread_stack": 8388608, "rlimit_stack_soft": 8388608, "threading_stack_size_default": 0, "default_thread_stack": 8388608}
-RESULT W=8388608 T=33554432 list-door: last depth that completes = 37401
-RESULT W=8388608 list-door:37401: smallest surviving T = 8437760 (+48 KiB over W)
-RESULT W=8388608 T=33554432 list: last depth that completes = 37433
-RESULT W=8388608 list:37433: smallest surviving T = 8400896 (+12 KiB over W)
-RESULT W=8388608 free100k: smallest surviving T = 8400896 (+12 KiB over W)
-W=8388608 T=main shape=free100k: exit -11 trapped=None stdout='' thread_stack=None
-W=8388608 T=1048576 shape=free100k: exit -11 trapped=None stdout='' thread_stack=None

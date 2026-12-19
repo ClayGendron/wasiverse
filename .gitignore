@@ -32,18 +32,15 @@ crates/wasiverse-node/npm/*/THIRD-PARTY-NOTICES.md
 dist/
 .idea/
 
-# Logs from the build scripts land in build/; keep any copied beside the research.
-!context/research/**/*.log
-
-# Prior art is studied in place and never committed; only its index is tracked.
-context/prior_art/*
-!context/prior_art/README.md
+# Clones of other projects, kept on a machine for study and never committed.
+context/
 
 # What an operating system writes into folders a person browses (spec 090): never a source file.
 # The Icon line ends in two carriage returns (git strips one), so it matches Finder's "Icon\r".
 .DS_Store
 ._*
-Icon
+Icon
+
 
 # The documentation site mkdocs builds; the workflow uploads it, git never holds it.
 site/

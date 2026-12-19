@@ -1,3 +1,0 @@
-blas scipy-openblas True 0.3.34.0.0 OpenBLAS 0.3.34.0.0  USE64BITINT DYNAMIC_ARCH NO_AFFINITY neoversen1 MAX_THREADS=64
-lapack scipy-openblas True 0.3.34.0.0 OpenBLAS 0.3.34.0.0  USE64BITINT DYNAMIC_ARCH NO_AFFINITY neoversen1 MAX_THREADS=64
-ilp64 True

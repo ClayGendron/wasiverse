@@ -1,6 +1,0 @@
-wasi_python v1: 476/554 pass · 1 gap · 25 blocked · 1 fail · 51 deselected   (unit suite 1503/1511, 8 skipped)
-FAIL tests/checks/test_v1_1_artifact_set.py::test_manifest_recipes_match_the_tree — AssertionError: findings: 4 finding(s), digest 0e68988ea311: stale artifact: scripts/refuse-python is not in MANIFEST; stale artifact: scripts/build.sh changed 
-ratchet vs 9a446e03f6: lost 1 · absent 0 · unrun 0 · unrun locally 23 · gained 0 · grew 0 · upstream unrun 31 · not selected 37 · judge changed: tests/checks/conftest.py, tests/checks/test_v1_3_lxml.py, tests/harness/guest.py and 1 more
-FAILED tests/checks/test_v1_1_artifact_set.py::test_manifest_recipes_match_the_tree
-====== 1 failed, 1979 passed, 33 skipped, 1 xfailed in 210.12s (0:03:30) =======
-fast exit 1

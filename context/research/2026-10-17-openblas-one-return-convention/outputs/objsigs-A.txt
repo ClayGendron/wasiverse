@@ -1,5 +1,0 @@
-objects: 3782  function names: 3867  names with more than one type: 1
-
-xerbla_
-  (i32, i32, i32) -> void  [1760 objects; defined in xerbla.o:D]  e.g. sgemv.o:U, sger.o:U, strsv.o:U, strmv.o:U
-  (i32, i32) -> void  [20 objects; defined in none]  e.g. sgeqp3rk.o:U, sgedmd.o:U, sgedmdq.o:U, dgeqp3rk.o:U

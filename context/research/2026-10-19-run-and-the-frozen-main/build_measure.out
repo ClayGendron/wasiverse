@@ -1,8 +1,0 @@
-bare           snapshot  main      15,631,800 (kept   -)  built      43,758,719 (kept   -)  rise +28,126,919 (+179.93%)
-bare           plain     main     167,481,449 (kept   -)  built     167,554,032 (kept   -)  rise +72,583 (+0.04%)
-gap            snapshot  main      16,185,307 (kept   0)  built      44,327,424 (kept 100)  rise +28,142,117 (+173.87%)
-gap            plain     main     168,035,395 (kept 100)  built     168,143,290 (kept 100)  rise +107,895 (+0.06%)
-import pandas  snapshot  main   4,600,244,415 (kept   -)  built   4,661,618,091 (kept   -)  rise +61,373,676 (+1.33%)
-import pandas  plain     main   4,917,428,497 (kept   -)  built   4,917,525,126 (kept   -)  rise +96,629 (+0.00%)
-check (b) on main: plain 167,481,449 / snapshot 15,631,800 = 10.714
-check (b) on built: plain 167,554,032 / snapshot 43,758,719 = 3.829

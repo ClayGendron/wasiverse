@@ -1,3 +1,0 @@
-wasm-ld: warning: function signature mismatch: xerbla_
->>> defined as (i32, i32) -> void in work/wasm-A/libopenblas_wasm128-r0.3.34.a(sgeqp3rk.o)
->>> defined as (i32, i32, i32) -> void in work/wasm-A/libopenblas_wasm128-r0.3.34.a(xerbla.o)

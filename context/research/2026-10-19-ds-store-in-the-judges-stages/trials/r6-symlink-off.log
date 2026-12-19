@@ -1,5 +1,0 @@
-start 15:48:04 mode=off writer=no
-wasi_python v1: 1/1 pass · 0 gap · 0 blocked · 0 fail   (unit suite 0/0)
-GREW tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[cpython-archives]: fuel 164602698738 -> 164648434127
-======================== 1 passed in 185.09s (0:03:05) =========================
-end 15:51:11 exit=0

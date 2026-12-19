@@ -1,3 +1,0 @@
-bound method schema: {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"], "additionalProperties": false}
-Acct _fixed: []
-threads alive at end: 1

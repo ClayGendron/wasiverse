@@ -1,2 +1,0 @@
-hardware_concurrency=1
-system_error: thread constructor failed: Not supported

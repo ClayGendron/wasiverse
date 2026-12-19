@@ -1,9 +1,0 @@
-# nlink_fuel.py: main's driver
-stat the zip                   host links 1+run: guest nlink 2, fuel 15,905,176 | 1,101+run: guest nlink 1104, fuel 15,905,476 | difference +300
-import json and stat the zip   host links 1+run: guest nlink 3, fuel 16,031,925 | 1,101+run: guest nlink 1105, fuel 16,032,446 | difference +521
-# the revised prototype (times and inode numbers answered; the zip still linked)
-stat the zip                   host links 1+run: guest nlink 2, fuel 15,905,001 | 1,101+run: guest nlink 1104, fuel 15,905,301 | difference +300
-import json and stat the zip   host links 1+run: guest nlink 3, fuel 16,031,517 | 1,101+run: guest nlink 1105, fuel 16,032,038 | difference +521
-# the revised prototype with the zip copied into each run (the amendment)
-stat the zip                   host links 1+run: guest nlink 1, fuel 15,905,001 | 1,101+run: guest nlink 1, fuel 15,905,001 | difference +0
-import json and stat the zip   host links 1+run: guest nlink 1, fuel 16,031,517 | 1,101+run: guest nlink 1, fuel 16,031,517 | difference +0

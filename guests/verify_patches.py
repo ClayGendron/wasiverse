@@ -17,7 +17,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUESTS_DIR = REPO_ROOT / "guests"
 DOWNLOADS_DIR = REPO_ROOT / "downloads"
-DRAFTS_DIR = REPO_ROOT / "context" / "upstream" / "wasiverse-patches"
+DRAFTS_DIR = GUESTS_DIR / "upstream-drafts"
 
 # Map each guest directory to its pinned tarball (or list of pinned raw files) under downloads/.
 GUEST_SOURCES: dict[str, tuple[str, list[str]]] = {

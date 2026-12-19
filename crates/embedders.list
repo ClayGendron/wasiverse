@@ -1,0 +1,3 @@
+# Embedder names that no code, name, default, test, manual, or example in this repository may
+# use. One name a line, matched case-insensitively as a part of a word. This file is data.
+vfs

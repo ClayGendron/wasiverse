@@ -1,3 +1,0 @@
-run 1: exit 134 | Exception ignored while calling ctypes callback function <function func_impl at 0x1039c0a90>: Traceback (most recent call last):   File "/private/tmp/claude-501
-run 2: exit 134 | Exception ignored while calling ctypes callback function <function func_impl at 0x10552ca90>: Traceback (most recent call last):   File "/private/tmp/claude-501
-run 3: exit 134 | Exception ignored while calling ctypes callback function <function func_impl at 0x1051b8a90>: Traceback (most recent call last):   File "/private/tmp/claude-501

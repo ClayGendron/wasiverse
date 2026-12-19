@@ -1,6 +1,0 @@
-1. provider raises FileNotFoundError(ENOENT) -> b'FileNotFoundError 44\n' b''
-2. sync run(), async provider -> exit 1 b'' b' File "<string>", line 1, in <module>\n    print(open(\'/work/data.txt\').read())\n          ~~~~^^^^^^^^^^^^^^^^^^\nOSError: [Errno 29] I/O error: \'/work/data.txt\'\n' saw []
-   warnings: []
-3. cancel -> CancelledError
-   stats after cancel: {'sessions_open': 0, 'tool_threads_running': 0}
-4. stdin bytes -> b'PIPED\n\n'

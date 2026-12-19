@@ -1,3 +1,0 @@
-# native CPython 3.15.0, pandas 3.0.6 and jinja2 3.1.6 installed as directories: the patched style_render.py run with the installed module's __file__
-loader on a directory install: FileSystemLoader | template_dir.is_dir(): True
-PackageLoader on a directory install finds html.tpl: True

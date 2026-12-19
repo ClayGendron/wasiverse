@@ -1,3 +1,0 @@
-FAILED numpy-venv/lib/python3.14/site-packages/numpy/lib/tests/test_format.py::test_save_load_without_dup[arr0]
-FAILED numpy-venv/lib/python3.14/site-packages/numpy/lib/tests/test_format.py::test_save_load_without_dup[arr1]
-149 failed, 12 passed, 44 deselected in 3.91s

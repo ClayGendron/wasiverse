@@ -1,4 +1,0 @@
-[[claim]]
-spec = "216"
-passes = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[plotly-r]"]
-fewer = "removing orjson 3.13.0 in 215 caused plotly's 55 orjson-specific tests to skip, returning plotly-r from 2,117 to its exact pre-orjson count of 2,062 passes (0 new failures; run 48877949673, job 150327581019)"

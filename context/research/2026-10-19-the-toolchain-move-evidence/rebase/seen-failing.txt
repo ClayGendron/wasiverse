@@ -1,3 +1,0 @@
-S5 check seen failing on aac927dc set (wasi-sdk 34, FNV), 2026-10-19: both binaries 'AssertionError: fnv 32 32 64' (want 'siphash13 32 64 128')
-zip-file check seen failing on aac927dc set: 'ModuleNotFoundError: Standard library module '_tkinter' was not found'
-check (c), the 4586ce2a set before the record changed (macOS, and linux/arm64 and linux/amd64 at 45efcc3): +Py_HASH_ALGORITHM 3 (built, not recorded)

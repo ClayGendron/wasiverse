@@ -1,7 +1,0 @@
-Traceback (most recent call last):
-  File "<string>", line 1, in <module>
-    import seaborn; print('ok')
-    ^^^^^^^^^^^^^^
-  File "seaborn/__init__.py", line 2, in <module>
-  File "seaborn/rcmod.py", line 3, in <module>
-ModuleNotFoundError: No module named 'matplotlib'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to enable your virtual environment?

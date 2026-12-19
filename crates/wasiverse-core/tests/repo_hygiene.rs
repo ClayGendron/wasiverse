@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 //! Repository hygiene checks for the Rust workspace (`crates/`, `manifests/`, `examples/`):
-//! enforces embedder neutrality (`context/embedders.txt`) and keeps internal archive citations
-//! out of production code and comments, the program manuals and their example files.
+//! enforces embedder neutrality (the names in `crates/embedders.list`) and keeps internal
+//! archive citations out of production code and comments, the program manuals and their
+//! example files.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,8 +17,8 @@ fn repo_root() -> PathBuf {
 }
 
 fn load_forbidden_embedders(root: &Path) -> Vec<String> {
-    let path = root.join("context").join("embedders.txt");
-    let text = fs::read_to_string(&path).expect("context/embedders.txt must exist");
+    let path = root.join("crates").join("embedders.list");
+    let text = fs::read_to_string(&path).expect("crates/embedders.list must exist");
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
