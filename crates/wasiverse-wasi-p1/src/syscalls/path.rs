@@ -286,6 +286,32 @@ fn resolve_dir_and_path<T: WasiHostAccess>(
     Ok((ctx, resolved))
 }
 
+/// Whether a path that names a folder, by a last `/` or `.`, names one: a folder is `Ok`,
+/// anything else `ENOTDIR`, and a path that is not there gives its lookup's own error.
+async fn named_folder<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    resolved: &ResolvedPath,
+) -> WasmtimeResult<Result<(), Errno>> {
+    // The descriptor's own folder is one, and costs the file system no call to say so.
+    if resolved.rel == ctx.dir_rel {
+        return Ok(Ok(()));
+    }
+    let req = FsRequest::StatPath {
+        mount_id: ctx.mount_id,
+        path: resolved.rel.clone(),
+        follow_symlinks: true,
+    };
+    let paths = vec![resolved.guest_abs.clone()];
+    let reply = dispatch_fs(caller, ctx.mount_idx, req, paths, false).await?;
+    Ok(match reply {
+        Ok(FsReply::Stat(st)) if st.file_type == FileType::Directory => Ok(()),
+        Ok(FsReply::Stat(_)) => Err(Errno::NotDir),
+        Ok(_) => Err(Errno::Io),
+        Err(e) => Err(e),
+    })
+}
+
 async fn close_abandoned_handle<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     mount_idx: usize,
@@ -579,6 +605,13 @@ async fn handle_path_filestat_set_times<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_FILESTAT_SET_TIMES) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
+    // The file system is handed the path without its last `/` or `.`, so it would set the times
+    // of a file the path cannot name.
+    if resolved.trailing_slash
+        && let Err(e) = named_folder(caller, &ctx, &resolved).await?
+    {
+        return Ok(e.as_i32());
+    }
     let follow = (flags & lookupflags::SYMLINK_FOLLOW) != 0 || resolved.trailing_slash;
     let req = FsRequest::SetTimes {
         mount_id: ctx.mount_id,
@@ -625,6 +658,15 @@ async fn handle_path_readlink<T: WasiHostAccess>(
         Ok(r) => r,
         Err(e) => return Ok(e.as_i32()),
     };
+    // A path that names a folder names what a link points to, never the link: a folder is no
+    // link, and anything else is not the folder the path asks for.
+    if resolved.trailing_slash {
+        let e = match named_folder(caller, &ctx, &resolved).await? {
+            Ok(()) => Errno::Inval,
+            Err(e) => e,
+        };
+        return Ok(e.as_i32());
+    }
     let req = FsRequest::Readlink {
         mount_id: ctx.mount_id,
         path: resolved.rel,
@@ -674,6 +716,15 @@ async fn handle_path_create_directory<T: WasiHostAccess>(
     }
     if resolved.rel.is_empty() {
         return Ok(Errno::Exist.as_i32());
+    }
+    // A last `.` names a folder that is already there, which the path joined without it would
+    // otherwise create.
+    if resolved.last_is_dot {
+        let e = match named_folder(caller, &ctx, &resolved).await? {
+            Ok(()) => Errno::Exist,
+            Err(e) => e,
+        };
+        return Ok(e.as_i32());
     }
     let req = FsRequest::Mkdir {
         mount_id: ctx.mount_id,
@@ -764,6 +815,15 @@ async fn handle_path_remove_directory<T: WasiHostAccess>(
     if resolved.rel.is_empty() || blocks_nested_mount(&resolved.guest_abs, &ctx.nested_mounts) {
         return Ok(Errno::Busy.as_i32());
     }
+    // A folder cannot remove itself through its own `.`, which the path joined without it
+    // would otherwise remove.
+    if resolved.last_is_dot {
+        let e = match named_folder(caller, &ctx, &resolved).await? {
+            Ok(()) => Errno::Inval,
+            Err(e) => e,
+        };
+        return Ok(e.as_i32());
+    }
     let removed_rel = resolved.rel.clone();
     let req = FsRequest::Rmdir {
         mount_id: ctx.mount_id,
@@ -828,6 +888,18 @@ async fn handle_path_rename<T: WasiHostAccess>(
         || blocks_nested_mount(&old_res.guest_abs, &old_ctx.nested_mounts)
         || blocks_nested_mount(&new_res.guest_abs, &new_ctx.nested_mounts)
     {
+        return Ok(Errno::Busy.as_i32());
+    }
+    // A folder named by its own `.` is in use as the path's folder, so it is neither moved nor
+    // replaced. A side that names no folder says so first.
+    if old_res.last_is_dot || new_res.last_is_dot {
+        for (ctx, res) in [(&old_ctx, &old_res), (&new_ctx, &new_res)] {
+            if res.last_is_dot
+                && let Err(e) = named_folder(caller, ctx, res).await?
+            {
+                return Ok(e.as_i32());
+            }
+        }
         return Ok(Errno::Busy.as_i32());
     }
     if new_res.rel.starts_with(&format!("{}/", old_res.rel)) {

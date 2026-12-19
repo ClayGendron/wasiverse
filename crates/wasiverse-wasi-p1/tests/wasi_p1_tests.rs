@@ -3754,3 +3754,176 @@ fn normalized_file_times_are_the_fixed_clocks_start_and_never_1970() {
     );
     assert!(FIXED_REALTIME_START_NS > year_1980_ns);
 }
+
+/// Each path call on a path whose last part is `.`, in `/w` over a file `f` and an empty folder
+/// `d`: the call, its paths, and the errno it gives. A path that ends in `.` names a folder, so
+/// after a file it is `ENOTDIR`; a folder it names is there already, so it is never made,
+/// removed, or moved.
+const DOT_ROWS: &[(&str, &[&str], Errno)] = &[
+    ("open", &["f/."], Errno::NotDir),
+    ("open", &["f/./"], Errno::NotDir),
+    ("open", &["f/././"], Errno::NotDir),
+    ("open", &["f//."], Errno::NotDir),
+    ("open", &["d/."], Errno::Success),
+    ("open", &["d/./"], Errno::Success),
+    ("create", &["new/."], Errno::NoEnt),
+    ("stat", &["f/."], Errno::NotDir),
+    ("stat", &["d/."], Errno::Success),
+    ("utime", &["f/."], Errno::NotDir),
+    ("utime", &["f/"], Errno::NotDir),
+    ("utime", &["d/."], Errno::Success),
+    ("readlink", &["f/."], Errno::NotDir),
+    ("readlink", &["d/."], Errno::Inval),
+    ("mkdir", &["new/."], Errno::NoEnt),
+    ("mkdir", &["f/."], Errno::NotDir),
+    ("mkdir", &["d/."], Errno::Exist),
+    ("unlink", &["f/."], Errno::IsDir),
+    ("rmdir", &["d/."], Errno::Inval),
+    ("rmdir", &["f/."], Errno::NotDir),
+    ("rmdir", &["new/."], Errno::NoEnt),
+    ("rename", &["f/.", "g"], Errno::NotDir),
+    ("rename", &["d/.", "e"], Errno::Busy),
+    ("rename", &["d", "e/."], Errno::NoEnt),
+    ("rename", &["d", "f/."], Errno::NotDir),
+    ("link", &["f/.", "h"], Errno::NoEnt),
+    ("symlink", &["f", "s/."], Errno::Exist),
+];
+
+/// A program that makes each of `DOT_ROWS`' calls in order and stores its errno at `4 * row`.
+fn dot_rows_wat() -> String {
+    let mut data = String::new();
+    let mut calls = String::new();
+    let mut at = 4096;
+    for (row, (call, paths, _)) in DOT_ROWS.iter().enumerate() {
+        let mut args = Vec::new();
+        for path in *paths {
+            data.push_str(&format!("(data (i32.const {at}) \"{path}\")\n"));
+            args.push(format!("(i32.const {at}) (i32.const {})", path.len()));
+            at += 64;
+        }
+        let call = match *call {
+            "open" => format!(
+                "(call $path_open (i32.const 3) (i32.const 0) {} (i32.const 0) (i64.const {}) \
+                 (i64.const 0) (i32.const 0) (i32.const 2048))",
+                args[0],
+                rights::FILE_RO
+            ),
+            "create" => format!(
+                "(call $path_open (i32.const 3) (i32.const 0) {} (i32.const {}) (i64.const {}) \
+                 (i64.const 0) (i32.const 0) (i32.const 2048))",
+                args[0],
+                oflags::CREAT,
+                rights::FILE_RW
+            ),
+            "stat" => format!(
+                "(call $path_filestat_get (i32.const 3) (i32.const 1) {} (i32.const 2048))",
+                args[0]
+            ),
+            "utime" => format!(
+                "(call $path_filestat_set_times (i32.const 3) (i32.const 1) {} (i64.const 0) \
+                 (i64.const 0) (i32.const {}))",
+                args[0],
+                wasiverse_wasi_p1::types::fstflags::ATIM_NOW
+            ),
+            "readlink" => format!(
+                "(call $path_readlink (i32.const 3) {} (i32.const 2048) (i32.const 64) \
+                 (i32.const 2112))",
+                args[0]
+            ),
+            "mkdir" => format!("(call $path_create_directory (i32.const 3) {})", args[0]),
+            "unlink" => format!("(call $path_unlink_file (i32.const 3) {})", args[0]),
+            "rmdir" => format!("(call $path_remove_directory (i32.const 3) {})", args[0]),
+            "rename" => format!(
+                "(call $path_rename (i32.const 3) {} (i32.const 3) {})",
+                args[0], args[1]
+            ),
+            "link" => format!(
+                "(call $path_link (i32.const 3) (i32.const 0) {} (i32.const 3) {})",
+                args[0], args[1]
+            ),
+            "symlink" => format!("(call $path_symlink {} (i32.const 3) {})", args[0], args[1]),
+            other => unreachable!("no row calls {other}"),
+        };
+        calls.push_str(&format!("(i32.store (i32.const {}) {call})\n", row * 4));
+    }
+    format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $path_filestat_get (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_set_times" (func $path_filestat_set_times (param i32 i32 i32 i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_readlink" (func $path_readlink (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_create_directory" (func $path_create_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_unlink_file" (func $path_unlink_file (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_remove_directory" (func $path_remove_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_rename" (func $path_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_link" (func $path_link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_symlink" (func $path_symlink (param i32 i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      {data}
+      (func (export "_start")
+        {calls}
+      )
+    )
+    "#
+    )
+}
+
+/// Run `DOT_ROWS` against `fs` mounted writable at `/w`, which holds `f` and `d`, and check each
+/// row's errno and that the tree is as it was.
+fn check_dot_rows(fs: Arc<dyn HandleFs>) {
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/w".into(),
+            writable: true,
+            backend: MountBackend::Inline(Arc::clone(&fs)),
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let (res, _, mem) = run_wat(&dot_rows_wat(), cfg);
+    res.unwrap();
+    let got: Vec<_> = DOT_ROWS
+        .iter()
+        .enumerate()
+        .map(|(row, (call, paths, _))| (*call, paths.to_vec(), read_u32_le(&mem, row * 4)))
+        .collect();
+    let want: Vec<_> = DOT_ROWS
+        .iter()
+        .map(|(call, paths, errno)| (*call, paths.to_vec(), errno.as_u16() as u32))
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!(
+        fs.stat_path("f", false).unwrap().file_type,
+        FileType::RegularFile
+    );
+    assert_eq!(
+        fs.stat_path("d", false).unwrap().file_type,
+        FileType::Directory
+    );
+    for gone in ["new", "g", "e", "h", "s"] {
+        let errno = fs.stat_path(gone, false).map(|_| ()).map_err(|e| e.errno);
+        assert_eq!(errno, Err(Errno::NoEnt), "{gone}");
+    }
+}
+
+#[test]
+fn a_path_whose_last_part_is_dot_names_a_folder_on_memfs() {
+    let fs = MemFs::new(true, 1024 * 1024);
+    fs.add_file_bytes("f", b"x".to_vec());
+    fs.add_dir("d");
+    check_dot_rows(fs.into_arc());
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn a_path_whose_last_part_is_dot_names_a_folder_on_a_host_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("f"), b"x").unwrap();
+    std::fs::create_dir(tmp.path().join("d")).unwrap();
+    check_dot_rows(
+        HostDirFs::open_ambient(tmp.path(), true)
+            .unwrap()
+            .into_arc(),
+    );
+}

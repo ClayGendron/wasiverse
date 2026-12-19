@@ -10,8 +10,12 @@ pub struct ResolvedPath {
     pub rel: String,
     /// Absolute guest path (`mount_guest + "/" + rel`), bounded to `MAX_PATH_BYTES`.
     pub guest_abs: String,
-    /// True if the caller's raw path ended with `/` (requires a directory target).
+    /// True if the caller's raw path ends with `/` or its last part is `.`: either way it names
+    /// a folder, so a target that is not one is `ENOTDIR`.
     pub trailing_slash: bool,
+    /// True if the raw path's last part is `.`. It names a folder that is already there, so it
+    /// is never one to create, remove, or rename.
+    pub last_is_dot: bool,
 }
 
 /// Normalize a guest preopen path such as `"/"`, `"/work/"`, or `"work"` into canonical form.
@@ -74,7 +78,9 @@ pub fn resolve_guest_path(
         return Err(Errno::Perm);
     }
 
-    let trailing_slash = raw.ends_with('/');
+    // The parts are joined without the `.`, so the folder it names is kept as a fact here.
+    let last_is_dot = raw.trim_end_matches('/').rsplit('/').next() == Some(".");
+    let trailing_slash = raw.ends_with('/') || last_is_dot;
     let mut parts: Vec<&str> = if dir_rel.is_empty() {
         Vec::new()
     } else {
@@ -117,6 +123,7 @@ pub fn resolve_guest_path(
         rel,
         guest_abs,
         trailing_slash,
+        last_is_dot,
     })
 }
 
@@ -231,5 +238,33 @@ mod tests {
         assert_eq!(ok.rel, "sub/file.txt");
         assert_eq!(ok.guest_abs, "/work/sub/file.txt");
         assert!(!ok.trailing_slash);
+    }
+
+    #[test]
+    fn a_last_dot_names_a_folder_as_a_last_slash_does() {
+        for raw in [
+            "a.txt/.",
+            "a.txt/./",
+            "a.txt/././",
+            "a.txt//.",
+            "a.txt/.//",
+            ".",
+        ] {
+            let r = resolve_guest_path("/w", "", raw.as_bytes(), &[]).unwrap();
+            assert!(r.trailing_slash && r.last_is_dot, "{raw}");
+        }
+        assert_eq!(
+            resolve_guest_path("/w", "", b"a.txt/./", &[]).unwrap().rel,
+            "a.txt"
+        );
+        let slash = resolve_guest_path("/w", "", b"a.txt/", &[]).unwrap();
+        assert!(slash.trailing_slash && !slash.last_is_dot);
+        // `..` keeps its meaning: it climbs, and names no folder of its own here.
+        for raw in ["d/..", "d/x/..", "a.txt", "a.txt/..."] {
+            let r = resolve_guest_path("/w", "", raw.as_bytes(), &[]).unwrap();
+            assert!(!r.trailing_slash && !r.last_is_dot, "{raw}");
+        }
+        let back = resolve_guest_path("/w", "", b"a.txt/../d/.", &[]).unwrap();
+        assert_eq!((back.rel.as_str(), back.last_is_dot), ("d", true));
     }
 }
