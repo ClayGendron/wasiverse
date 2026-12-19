@@ -1030,3 +1030,17 @@ The owner, asking for help with the release's admin work: "Mainly the apple sign
 ## The release workflow's name is wasiverse's (2026-12-19)
 
 The owner: "can we change the wasiverse release yml to just release and update wasi-python to be wasi-python release yml?" So `.github/workflows/wasiverse-release.yml` becomes `release.yml`, and wasi-python's `release.yml` becomes `wasi-python-release.yml`. PyPI's pending publisher for `wasiverse` names `release.yml`, and wasi-python's publisher must name the new file before its next release. Releases already published stay signed by the name they had. Specification 247 is the change.
+
+## Wasiverse 0.1.0 is not rushed, and its suite stands on its own (2026-12-19)
+
+The day began with "we need to release this today". By the evening the release workflow's first full run had finished red and the older product's suite, run through wasiverse by an adapter, had found seven real differences in the engine. The owner dismissed a question about three of them and asked instead for the state: "I thought that it was in a spot where the core code was ready to go, but I'm starting to feel like it's not", "Maybe we should break this down into a set of milestones that need to be done before we tag version 0.1.0. I'm okay pushing things out. I do not want to rush just to say we're done."
+
+Given seven milestones, the owner answered: "Okay, let's do this as you recommended. One thing I want to make sure is that the test suites between wasi python and wasiverse are not dependent on each other. There should be no parity tests between wasi python and wasiverse. Each should stand on its own. So let's go through the milestones one by one. Until we're ready to publish. Please work autonomously on this. If you have questions, write them down and keep working until you can't go forward. And then I'll come back and answer any questions."
+
+What this decides:
+
+- **The tag waits on the milestones**, which are in `roadmap.md` under "Wasiverse 0.1.0: the milestones before the tag". The dates of 2026-12-19 are gone.
+- **No parity tests.** This replaces ruling (2) of 2026-12-14, which ran the unmodified `tests/checks/` files on wasiverse through `tests_wasiverse/run_legacy_parity.py`, and returns to the ruling of 2026-12-13, "New API, judge ported". The agent's reading, for the owner to correct: wasiverse's tests may not import, run, or read wasi-python's tests, harness, or records, and wasi-python's may not read wasiverse's; what the older suite proved (each package's own tests, CPython's, and the product's behaviours) is proved for wasiverse by tests of its own, started from a copy made once and owned by wasiverse from then on. The pinned inputs under `downloads/` and the build recipe under `scripts/` build the Python set for both and are not a test suite.
+- **Every named platform runs a program in the release run.** The owner's "No, keep the rows as they are" of the same day was given under the deadline; the milestone list said the agent would revisit it, and the owner took the list.
+- **Questions are written down while the agent works** and asked when the owner is back. They are in `handoff.md`.
+

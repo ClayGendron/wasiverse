@@ -10,6 +10,19 @@ The runtime is embedder-neutral (constitution §4.5): its consumers are not on t
 
 **0.1.1**, tagged 2026-10-27: the pin on wasmtime 50; the module cache read through the descriptor it was checked by; output read from a pipe on macOS and Linux; the platform module split in three; fixes at the door, in `poll_oneoff`, in `env=` and for a missing root's folders; and work merged into `dev` by pull requests that CI judges and accepts, with each release a pull request into `main`.
 
+## Wasiverse 0.1.0: the milestones before the tag
+
+Set by the owner on 2026-12-19, after the release workflow's first full run finished red (run 50531320153: 120 jobs green, 21 red) and the day's runs found seven real differences in the engine. The owner: "I do not want to rush just to say we're done", and, given this list, "let's do this as you recommended", with one addition, which is milestone 3. The tag waits on all eight. The state of each is in `handoff.md`; the detail is in specifications 249 and 251.
+
+1. **What is in hand lands.** The two fork fixes, their review, and the adapter's fixes are committed, pushed, and green in CI.
+2. **A complete list of differences.** One table of every red check from a full run on Linux at the current head, each row marked as a fault of the test's driver, a fault of the product, or an intended difference, with no row unread. It is `research/2026-12-19-what-wasi-pythons-suite-found-in-wasiverse.md`, and it is the input to milestones 3 and 4.
+3. **Wasiverse's suite stands on its own.** The owner: "the test suites between wasi python and wasiverse are not dependent on each other. There should be no parity tests between wasi python and wasiverse. Each should stand on its own." Wasiverse's tests run each package's own tests and CPython's, and hold the product's behaviours, through wasiverse's own harness, expectations, and records. No wasiverse test, workflow, or script reads `tests/`, `src/wasi_python`, or wasi-python's records, and no wasi-python test reads wasiverse's. The adapter, its map, and the parity tests are deleted, and a check holds the separation. Specification 251.
+4. **Every difference is fixed or decided.** Each product row of milestone 2 has a fix with a test seen failing first, or the owner's written decision to ship it as a known difference, named in the release notes.
+5. **The suite is green and steady.** One full dry run of the release workflow is green on the candidate commit, on wasiverse's own suite, and each check seen to fail once and pass on a second run is explained.
+6. **Every named platform runs a program.** The release run executes at least `python` from the built wheel on all six platforms. The owner declined this on 2026-12-19 under the day's deadline and took it back with the list.
+7. **The reviews read the candidate commit.** The security review and the structural review are read again against the final head, every product change since them is reviewed, and no High stands.
+8. **Publish.** A rehearsal, or the owner's decision to go without one; then `main` moves, the tag is pushed, and the proofs of origin are read back. These steps are the owner's.
+
 ## Reserved, not yet scheduled
 
 Reserved for wasiverse after 0.1.0, from `reviews/wasiverse-0.1.0-structural-review-2026-12-19.md` (M1 to M4): split `crates/wasiverse-core/src/session.rs` below 1,500 lines and add a size and function-length check for Rust and JavaScript (M1); move `python/wasiverse/cli.py` out of the wheel, put a check's catalog on Python's process object, take `allow_unattested_test_manifest` and Node's test-catalog key off the published surfaces, and count uses of `wasiverse::internal` in a list that may only shrink (M2); write mount staging once and remove `PathFsAdapter` and `WasiState::staged_budget` if no binding uses them (M3); carry a failed snapshot's details and a session's reason across PyO3 and N-API as values, not inside a message (M4).
