@@ -14,7 +14,6 @@ from __future__ import annotations
 import importlib.machinery
 import itertools
 import os
-import shutil
 import sys
 import types
 from collections.abc import Callable, Mapping, Sequence
@@ -512,13 +511,9 @@ def install_guest_driver_shim() -> None:
         lib_dir = base / "lib"
         lib_dir.mkdir(parents=True, exist_ok=True)
         dest_name = legacy_guest.stdlib_name(python_version, stdlib)
-        if stdlib.is_dir():
-            shutil.copytree(stdlib, lib_dir / dest_name)
-        else:
-            try:
-                os.link(stdlib, lib_dir / dest_name)
-            except OSError:
-                shutil.copyfile(stdlib, lib_dir / dest_name)
+        # The stdlib is placed as the checks' own driver places it, with an inode of its own:
+        # a hard link would share the set's file, and the program would see its link count.
+        legacy_guest._place(stdlib, lib_dir / dest_name)
         out = [(str(lib_dir), "/usr/local/lib", False)]
         if mpl_data and stdlib.is_file():
             mpl_dir = legacy_guest.mpl_data_dir(stdlib, workdir)
@@ -581,7 +576,10 @@ def install_guest_driver_shim() -> None:
             monotonic_start_ns=0,
             tick_per_call_ns=clock_step_ns,
             sort_readdir=True,
-            normalize_filestat=True,
+            # The checks' own driver let a file's times, device and link count show: a time the
+            # program sets with utime reads back, and a second hard link counts. One fixed time
+            # and one link for every file would hide both.
+            normalize_filestat=False,
         )
         wasm_path = Path(wasm).resolve()
         caller_grants = [
