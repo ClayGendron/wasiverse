@@ -1,0 +1,17 @@
+# python-calamine's own tests in the guest, from its test source: the pinned sdist, the tree the
+# Rust build compiles, whose tests/ (with the workbooks under tests/data) the zip leaves out. The whole suite is the smoke group, in the normal tier:
+# each test in exactly one tier. It reads through pandas, xlrd and openpyxl from the zip.
+
+package = "python-calamine"
+driver = "package"
+grant = "/upstream-python-calamine"
+test_source = true
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "tree"
+markers = []
+
+[groups.python-calamine-smoke]
+paths = ["tests"]
+smoke = "the whole suite: every format's reader from paths, files and bytes, its errors, sheet types, tables, workbook properties and pandas' calamine engine"
+fuel = 26_000_000_000

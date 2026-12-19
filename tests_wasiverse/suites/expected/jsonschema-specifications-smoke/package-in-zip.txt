@@ -1,0 +1,2 @@
+jsonschema_specifications/tests/test_jsonschema_specifications.py::test_it_copes_with_dotfiles[schemas/.DS_Store]
+jsonschema_specifications/tests/test_jsonschema_specifications.py::test_it_copes_with_dotfiles[schemas/draft7/.DS_Store]

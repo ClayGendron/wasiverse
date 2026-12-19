@@ -1,0 +1,19 @@
+tests/test_init.py::test_generate_with_file
+tests/test_init.py::test_generate_with_file_and_writer
+tests/test_init.py::test_generate_with_filepath
+tests/test_manually.py::test_generating_barcodes[code128-Example Code 128 998866]
+tests/test_manually.py::test_generating_barcodes[code39-Example Code 39]
+tests/test_manually.py::test_generating_barcodes[ean13-5901234123457]
+tests/test_manually.py::test_generating_barcodes[ean13-guard-5901234123457]
+tests/test_manually.py::test_generating_barcodes[ean14-12345678911230]
+tests/test_manually.py::test_generating_barcodes[ean8-40267708]
+tests/test_manually.py::test_generating_barcodes[ean8-guard-40267708]
+tests/test_manually.py::test_generating_barcodes[isbn10-3-12-517154-7]
+tests/test_manually.py::test_generating_barcodes[isbn13-978-3-16-148410-0]
+tests/test_manually.py::test_generating_barcodes[issn-1144875X]
+tests/test_manually.py::test_generating_barcodes[itf-12341234]
+tests/test_manually.py::test_generating_barcodes[jan-4901234567894]
+tests/test_manually.py::test_generating_barcodes[pzn-487780]
+tests/test_manually.py::test_generating_barcodes[upca-36000291453]
+tests/test_writers.py::test_saving_svg_to_byteio
+tests/test_writers.py::test_saving_svg_to_byteio_with_guardbar

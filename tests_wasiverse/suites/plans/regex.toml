@@ -1,0 +1,20 @@
+# regex's own tests in the guest.
+# The keys are matplotlib.toml's.
+
+package = "regex"
+driver = "package"
+grant = "/upstream-regex"
+stage_folders = ["regex/tests"]
+cwd = "/tmp/work"
+markers = []
+
+[package_paths]
+"regex" = "regex"
+
+[groups.regex]
+paths = ["regex/tests"]
+fuel = 25_000_000_000
+
+[[not_selected]]
+files = ["regex/tests/test_regex.py::test_main"]
+reason = "regex's own unittest.main() entry point, which pytest collects by its name; inside pytest it parses the driver's argv and exits 1; its tests run as collected"

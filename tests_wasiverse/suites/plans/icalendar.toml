@@ -1,0 +1,105 @@
+# icalendar's own tests in the guest, from its test source, the pinned sdist, whose
+# src/icalendar/tests the zip leaves out. The smoke
+# group runs in the normal tier, every other test file in the release tier: each test in exactly
+# one tier. The tests folder is staged alone and joins the package's path, so the package comes
+# from the zip; the test that runs every module's docstrings finds the staged test modules only,
+# and the documentation's files are not staged, so their examples run in no tier.
+
+package = "icalendar"
+driver = "package"
+grant = "/upstream-icalendar"
+test_source = true
+wheel = "icalendar-7.3.2-py3-none-any.whl"
+stage_folders = ["src/icalendar/tests"]
+support_files = ["funding.json"]
+cwd = "tree"
+markers = []
+
+[package_paths]
+"icalendar" = "src/icalendar"
+
+[groups.icalendar-smoke]
+paths = [
+    "src/icalendar/tests/attr/test_rrule.py",
+    "src/icalendar/tests/prop/test_unit.py",
+    "src/icalendar/tests/prop/test_vDatetime.py",
+    "src/icalendar/tests/prop/test_vPeriod.py",
+    "src/icalendar/tests/prop/test_windows_to_olson_mapping.py",
+    "src/icalendar/tests/rfc_6350_vcard/test_vAdr.py",
+    "src/icalendar/tests/rfc_6350_vcard/test_vN.py",
+    "src/icalendar/tests/rfc_7265_jcal/test_section_3_5_parameters.py",
+    "src/icalendar/tests/rfc_7265_jcal/test_section_3_6_values.py",
+    "src/icalendar/tests/rfc_7265_jcal/test_section_5_3_examples.py",
+    "src/icalendar/tests/test_cli_tool.py",
+    "src/icalendar/tests/test_custom_components.py",
+    "src/icalendar/tests/test_encoding.py",
+    "src/icalendar/tests/test_error_tolerant_parsing.py",
+    "src/icalendar/tests/test_ghsa_qjcq_q7h7_r74v_repeat_dos.py",
+    "src/icalendar/tests/test_issue_1050_lazy_calendar.py",
+    "src/icalendar/tests/test_issue_313_globally_unique_tzid.py",
+    "src/icalendar/tests/test_parsing.py",
+    "src/icalendar/tests/test_period.py",
+    "src/icalendar/tests/test_recurrence.py",
+    "src/icalendar/tests/test_rfc_7529.py",
+    "src/icalendar/tests/test_rfc_7953.py",
+    "src/icalendar/tests/test_rfc_9074.py",
+    "src/icalendar/tests/test_timezoned.py",
+    "src/icalendar/tests/test_unit_cal.py",
+]
+smoke = "parsing and writing calendars, components, recurrence, periods, time zones, Windows zone names, jCal, vCard values, the command line and the error-tolerant parser, the package from the zip"
+fuel = 94_000_000_000
+
+[groups.icalendar-r]
+paths = ["src/icalendar/tests"]
+tier = "release"
+release_by = "path"
+fuel = 860_000_000_000
+
+[[expected]]
+id = "examples-beside-the-package"
+group = "icalendar-r"
+outcome = "failed"
+match = "Not a directory: '\\S*\\.zip/icalendar/tests/"
+reason = "Component.example() reads its .ics files from icalendar/tests/ beside the package; the zip leaves the tests out and a path into the zip is not a folder, so it raises (README)"
+
+[[expected]]
+id = "examples-beside-the-package-error"
+group = "icalendar-r"
+outcome = "error"
+match = "Not a directory: '\\S*\\.zip/icalendar/tests/"
+reason = "these tests' fixtures read an example calendar beside the package, as Component.example() does, which the zip does not carry (README)"
+
+[[expected]]
+id = "sdist-lacks-data"
+group = "icalendar-r"
+outcome = "failed"
+match = "No such file or directory: '/upstream-icalendar/tree/generate_windows_to_olson_mapping.py'"
+reason = "the icalendar sdist does not carry generate_windows_to_olson_mapping.py, the script these tests run; only a git checkout has it (README)"
+
+[[expected]]
+id = "no-threads"
+group = "icalendar-r"
+outcome = "failed"
+match = "can't start new thread"
+reason = "no threads: the test starts several to import the zones at once, and starting one raises RuntimeError (README)"
+
+[[expected]]
+id = "dateutil-bundled-zones"
+group = "icalendar-r"
+outcome = "failed"
+match = "Atlantic/Jan_Mayen"
+reason = "the guest has no system zone folder, so dateutil's gettz reads the zone tarball dateutil bundles, where Arctic/Longyearbyen is a link that keeps its target's name, Atlantic/Jan_Mayen; natively the system's file keeps its own name (README)"
+
+[[expected]]
+id = "module-named-by-its-stage"
+group = "icalendar-r"
+outcome = "failed"
+match = "assert 'tests\\.test_with_doctest' in \\["
+reason = "the test expects its own module among the package's modules; the tests folder is staged without the package's source above it, so pytest's importlib mode names it tests.test_with_doctest (README)"
+
+[[expected]]
+id = "docs-not-staged"
+group = "icalendar-r"
+outcome = "failed"
+match = "^assert False$"
+reason = "the test looks for README.rst and docs/index.rst beside the test source's src folder; the documentation is not staged, so its examples are not run in the guest (README)"

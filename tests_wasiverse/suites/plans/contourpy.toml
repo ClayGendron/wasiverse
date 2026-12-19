@@ -1,0 +1,340 @@
+# contourpy's own tests in the guest.
+# The keys are matplotlib.toml's. A [[split]] names one file too big for one group, its groups in
+# order, and one -k expression fewer than groups: group i runs "(e_i) and not (e_1 or ... e_i-1)",
+# the last "not (e_1 or ... e_n-1)", so every collected test of the file is in exactly one group
+# of the split. Every test of every package we build runs (the owner, 2026-10-20).
+#
+# Two tiers. The normal tier runs at every check; the release tier only before a publication.
+# Which tests are slow is the project's choice, and nothing is left out of both (the owner,
+# 2026-10-20). contourpy's are its own `slow` marker (--runslow's 1000 by 1000 cases) and its
+# `random_big` cases, which its own CI leaves out of its emulated legs (-k "not big"). Normal
+# groups run `marker`; marker release groups `release_marker`; keyword release groups `marker`
+# with the [[release_select]] keyword, and a normal group over one of its files the keyword's
+# negation. A split's groups share one tier and one kind.
+
+package = "contourpy"
+driver = "package"
+grant = "/upstream-contourpy"
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+# compare_images opens tests/baseline_images/... by a relative path and, when an image differs,
+# writes result_images/ beside it: a writable folder holding a copy of the baselines (with the
+# read-only tree root, a differing text image failed on the write instead)
+cwd = "/tmp/work"
+cwd_files = [
+    "tests/baseline_images/bokeh_renderer_filled.png",
+    "tests/baseline_images/bokeh_renderer_filled_no_text.png",
+    "tests/baseline_images/bokeh_renderer_lines.png",
+    "tests/baseline_images/bokeh_renderer_lines_no_text.png",
+    "tests/baseline_images/config_filled.png",
+    "tests/baseline_images/config_filled_corner.png",
+    "tests/baseline_images/config_filled_corner_no_text.png",
+    "tests/baseline_images/config_filled_no_text.png",
+    "tests/baseline_images/config_filled_quad_as_tri.png",
+    "tests/baseline_images/config_filled_quad_as_tri_no_text.png",
+    "tests/baseline_images/config_lines.png",
+    "tests/baseline_images/config_lines_corner.png",
+    "tests/baseline_images/config_lines_corner_no_text.png",
+    "tests/baseline_images/config_lines_no_text.png",
+    "tests/baseline_images/config_lines_quad_as_tri.png",
+    "tests/baseline_images/config_lines_quad_as_tri_no_text.png",
+    "tests/baseline_images/debug_renderer_filled.png",
+    "tests/baseline_images/debug_renderer_filled_no_text.png",
+    "tests/baseline_images/debug_renderer_lines.png",
+    "tests/baseline_images/debug_renderer_lines_no_text.png",
+    "tests/baseline_images/filled_random.png",
+    "tests/baseline_images/filled_random_chunk.png",
+    "tests/baseline_images/filled_random_corner_mask.png",
+    "tests/baseline_images/filled_random_corner_mask_chunk.png",
+    "tests/baseline_images/filled_random_no_corner_mask.png",
+    "tests/baseline_images/filled_random_no_corner_mask_chunk.png",
+    "tests/baseline_images/filled_random_quad_as_tri.png",
+    "tests/baseline_images/filled_simple.png",
+    "tests/baseline_images/filled_simple_chunk.png",
+    "tests/baseline_images/filled_simple_corner_mask.png",
+    "tests/baseline_images/filled_simple_corner_mask_chunk.png",
+    "tests/baseline_images/filled_simple_no_corner_mask.png",
+    "tests/baseline_images/filled_simple_no_corner_mask_chunk.png",
+    "tests/baseline_images/filled_simple_quad_as_tri.png",
+    "tests/baseline_images/lines_random.png",
+    "tests/baseline_images/lines_random_chunk.png",
+    "tests/baseline_images/lines_random_corner_mask.png",
+    "tests/baseline_images/lines_random_corner_mask_chunk.png",
+    "tests/baseline_images/lines_random_no_corner_mask.png",
+    "tests/baseline_images/lines_random_no_corner_mask_chunk.png",
+    "tests/baseline_images/lines_random_quad_as_tri.png",
+    "tests/baseline_images/lines_simple.png",
+    "tests/baseline_images/lines_simple_chunk.png",
+    "tests/baseline_images/lines_simple_corner_mask.png",
+    "tests/baseline_images/lines_simple_corner_mask_chunk.png",
+    "tests/baseline_images/lines_simple_no_corner_mask.png",
+    "tests/baseline_images/lines_simple_no_corner_mask_chunk.png",
+    "tests/baseline_images/lines_simple_quad_as_tri.png",
+    "tests/baseline_images/renderer_filled.png",
+    "tests/baseline_images/renderer_filled_no_text.png",
+    "tests/baseline_images/renderer_lines.png",
+    "tests/baseline_images/renderer_lines_no_text.png",
+]
+markers = []
+# Every test (the owner, "Every test of every package we build"): contourpy's own opt-in slow
+# and text cases run too. --runslow stays so its conftest does not skip a slow case before -m
+# sees it; the tier decides where each runs.
+args = ["--runslow", "--runtext"]
+marker = "not slow"
+release_marker = "slow"
+
+[[release_select]]
+files = ["tests/test_filled.py", "tests/test_lines.py"]
+keyword = "random_big"
+reason = "contourpy's own selection of its big random cases, which its CI leaves out on slow (emulated) hosts; about 2.8 T of guest fuel; the owner moved them to the release tier, 2026-10-20"
+
+[groups.contourpy-1]
+paths = [
+    "tests/test_array.py",
+    "tests/test_build_config.py",
+    "tests/test_chunk.py",
+    "tests/test_constructor.py",
+    "tests/test_convert.py",
+    "tests/test_dechunk.py",
+    "tests/test_enum.py",
+]
+fuel = 37_000_000_000
+
+[groups.contourpy-config-1]
+# test_config.py's text cases (show_text True, --runtext)
+paths = ["tests/test_config.py"]
+fuel = 570_000_000_000
+
+[groups.contourpy-config-2]
+paths = ["tests/test_config.py"]
+fuel = 310_000_000_000
+
+[[split]]
+file = "tests/test_config.py"
+groups = ["contourpy-config-1", "contourpy-config-2"]
+keywords = ["True"]
+
+[groups.contourpy-rest]
+paths = [
+    "tests/test_bokeh_renderer.py",
+    "tests/test_codebase.py",
+    "tests/test_internal.py",
+    "tests/test_minimal.py",
+    "tests/test_misc.py",
+    "tests/test_renderer.py",
+    "tests/test_static.py",
+    "tests/test_typecheck.py",
+    "tests/test_z_interp.py",
+]
+fuel = 310_000_000_000
+
+[groups.contourpy-filled-1]
+paths = ["tests/test_filled.py"]
+fuel = 370_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-filled-2]
+paths = ["tests/test_filled.py"]
+fuel = 400_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-filled-3]
+paths = ["tests/test_filled.py"]
+fuel = 370_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-filled-4]
+paths = ["tests/test_filled.py"]
+fuel = 370_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-filled-5]
+paths = ["tests/test_filled.py"]
+fuel = 400_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-filled-6]
+paths = ["tests/test_filled.py"]
+fuel = 370_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-filled-7]
+paths = ["tests/test_filled.py"]
+fuel = 660_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-filled-8]
+paths = ["tests/test_filled.py"]
+fuel = 370_000_000_000
+
+[groups.contourpy-filled-9]
+paths = ["tests/test_filled.py"]
+fuel = 570_000_000_000
+tier = "release"
+release_by = "marker"
+
+[groups.contourpy-filled-10]
+paths = ["tests/test_filled.py"]
+fuel = 440_000_000_000
+tier = "release"
+release_by = "marker"
+
+[groups.contourpy-filled-11]
+paths = ["tests/test_filled.py"]
+fuel = 440_000_000_000
+tier = "release"
+release_by = "marker"
+
+[groups.contourpy-filled-12]
+paths = ["tests/test_filled.py"]
+fuel = 490_000_000_000
+
+# test_filled.py, split per tier and kind: its random_big cases (the keyword release tier), its
+# ten slow cases (the marker release tier, about 91 G each), and the rest (the normal tier).
+[[split]]
+file = "tests/test_filled.py"
+groups = [
+    "contourpy-filled-1",
+    "contourpy-filled-2",
+    "contourpy-filled-3",
+    "contourpy-filled-4",
+    "contourpy-filled-5",
+    "contourpy-filled-6",
+    "contourpy-filled-7",
+]
+keywords = [
+    "random_big and serial and None",
+    "random_big and serial and False",
+    "random_big and serial and True",
+    "random_big and threaded and None",
+    "random_big and threaded and False",
+    "random_big and threaded and True",
+]
+
+[[split]]
+file = "tests/test_filled.py"
+groups = ["contourpy-filled-9", "contourpy-filled-10", "contourpy-filled-11"]
+keywords = [
+    "compare_slow and (seed0 or seed1 or seed2 or seed3)",
+    "compare_slow and (seed4 or seed5 or seed6)",
+]
+
+[[split]]
+file = "tests/test_filled.py"
+groups = ["contourpy-filled-8", "contourpy-filled-12"]
+keywords = ["serial"]
+
+# A guard: the marker release tier over every other file, so a slow case contourpy adds there runs
+# before a publication, never in no tier. It selects nothing today.
+[groups.contourpy-slow-rest]
+paths = [
+    "tests/test_array.py",
+    "tests/test_bokeh_renderer.py",
+    "tests/test_build_config.py",
+    "tests/test_chunk.py",
+    "tests/test_codebase.py",
+    "tests/test_config.py",
+    "tests/test_constructor.py",
+    "tests/test_convert.py",
+    "tests/test_dechunk.py",
+    "tests/test_enum.py",
+    "tests/test_internal.py",
+    "tests/test_lines.py",
+    "tests/test_minimal.py",
+    "tests/test_misc.py",
+    "tests/test_renderer.py",
+    "tests/test_static.py",
+    "tests/test_typecheck.py",
+    "tests/test_z_interp.py",
+]
+fuel = 28_000_000_000
+tier = "release"
+release_by = "marker"
+selects_nothing = "a guard for a slow case contourpy adds outside test_filled.py; contourpy 1.4.0 marks none there"
+
+[groups.contourpy-lines-1]
+paths = ["tests/test_lines.py"]
+fuel = 200_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-lines-2]
+paths = ["tests/test_lines.py"]
+fuel = 220_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-lines-3]
+paths = ["tests/test_lines.py"]
+fuel = 210_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-lines-4]
+paths = ["tests/test_lines.py"]
+fuel = 200_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-lines-5]
+paths = ["tests/test_lines.py"]
+fuel = 220_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-lines-6]
+paths = ["tests/test_lines.py"]
+fuel = 210_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-lines-7]
+paths = ["tests/test_lines.py"]
+fuel = 390_000_000_000
+tier = "release"
+release_by = "keyword"
+
+[groups.contourpy-lines-8]
+paths = ["tests/test_lines.py"]
+fuel = 710_000_000_000
+
+[[split]]
+file = "tests/test_lines.py"
+groups = [
+    "contourpy-lines-1",
+    "contourpy-lines-2",
+    "contourpy-lines-3",
+    "contourpy-lines-4",
+    "contourpy-lines-5",
+    "contourpy-lines-6",
+    "contourpy-lines-7",
+]
+keywords = [
+    "random_big and serial and None",
+    "random_big and serial and False",
+    "random_big and serial and True",
+    "random_big and threaded and None",
+    "random_big and threaded and False",
+    "random_big and threaded and True",
+]
+
+[[expected]]
+id = "no-processes"
+group = "contourpy-rest"
+outcome = "failed"
+match = "does not support processes"
+reason = "no processes: test_cppcheck and test_mypy run their tools through subprocess, which WASI lacks (README)"
+
+[[expected]]
+id = "text-rendering"
+group = "contourpy-config-1"
+outcome = "failed"
+match = "^AssertionError$"
+reason = "contourpy's --runtext baselines differ from the text matplotlib 3.11.2 with FreeType 2.14.3 draws here, past contourpy's thresholds (max 100, mean 0.02): the same images without text match (max at most 52 of 255, mean at most 0.0003), with text max 255 and mean 3.5 to 8.4 (contourpy's own image-difference log, the build); contourpy's own CI runs --runtext on one pinned configuration; native matplotlib at the same pins fails the same way (checked natively)"

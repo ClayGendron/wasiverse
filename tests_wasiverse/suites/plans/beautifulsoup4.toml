@@ -1,0 +1,24 @@
+# beautifulsoup4's own tests in the guest, from its test source. The whole suite runs in the release tier, a smoke group in the normal
+# tier: each test in exactly one tier.
+
+package = "beautifulsoup4"
+driver = "package"
+grant = "/upstream-beautifulsoup4"
+test_source = true
+wheel = "beautifulsoup4-4.15.0-py3-none-any.whl"
+stage_folders = ["bs4/tests"]
+cwd = "tree"
+markers = []
+package_inits = true
+
+[groups.beautifulsoup4-smoke]
+paths = ["bs4/tests/test_soup.py", "bs4/tests/test_htmlparser.py", "bs4/tests/test_css.py"]
+smoke = "a few files that import the package from the zip and run its core paths"
+fuel = 24_000_000_000
+
+[groups.beautifulsoup4-r]
+paths = ["bs4/tests"]
+tier = "release"
+release_by = "path"
+fuel = 51_000_000_000
+

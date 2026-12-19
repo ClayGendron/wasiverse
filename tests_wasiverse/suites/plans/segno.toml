@@ -1,0 +1,87 @@
+# segno's own tests in the guest, from its test source, the pinned sdist, whose tests/ the wheel
+# leaves out. The smoke group runs in the normal tier,
+# every other test file in the release tier: each test in exactly one tier. Its PNG tests read
+# the codes back with pypng, a test-only wheel.
+
+package = "segno"
+driver = "package"
+grant = "/upstream-segno"
+test_source = true
+wheel = "segno-1.6.6-py3-none-any.whl"
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "tree"
+markers = []
+kit_extra = ["pypng"]
+
+[groups.segno-smoke]
+paths = [
+    "tests/test_boosterror.py",
+    "tests/test_cli.py",
+    "tests/test_cli_colorful.py",
+    "tests/test_colors.py",
+    "tests/test_covid_cert.py",
+    "tests/test_data_uri.py",
+    "tests/test_encoder.py",
+    "tests/test_eps.py",
+    "tests/test_hanzi.py",
+    "tests/test_helpers.py",
+    "tests/test_helpers_epcqr.py",
+    "tests/test_issue124_trailing_geo_dot.py",
+    "tests/test_issue18.py",
+    "tests/test_issue23_boosterror.py",
+    "tests/test_issue3.py",
+    "tests/test_issue32_svg2.py",
+    "tests/test_issue33_microcode.py",
+    "tests/test_issue34_errorlevel.py",
+    "tests/test_issue35_maskcheck.py",
+    "tests/test_issue39_unquoted.py",
+    "tests/test_issue4.py",
+    "tests/test_issue45_cli_returncodes.py",
+    "tests/test_issue54_png_greyscale.py",
+    "tests/test_issue65_colorful_datauris.py",
+    "tests/test_issue71_colormap.py",
+    "tests/test_issue72_epc_encoding_name.py",
+    "tests/test_issue82_svg_inline.py",
+    "tests/test_issue84_cli_encoding.py",
+    "tests/test_issue95_wifi.py",
+    "tests/test_issue_105_epc_slash.py",
+    "tests/test_issue_125.py",
+    "tests/test_kanji.py",
+    "tests/test_make.py",
+    "tests/test_output.py",
+    "tests/test_pam.py",
+    "tests/test_pbm.py",
+    "tests/test_pdf.py",
+    "tests/test_plugin.py",
+    "tests/test_png.py",
+    "tests/test_png_colorful.py",
+    "tests/test_png_plte.py",
+    "tests/test_ppm.py",
+    "tests/test_pyqrcode_issue10_17.py",
+    "tests/test_pyqrcode_issue50.py",
+    "tests/test_pyqrcodeng_issue13.py",
+    "tests/test_pyqrcodeng_issue15.py",
+    "tests/test_svg.py",
+    "tests/test_svg_colorful.py",
+    "tests/test_terminal.py",
+    "tests/test_tex.py",
+    "tests/test_txt.py",
+    "tests/test_utils.py",
+    "tests/test_utils_iterverbose.py",
+    "tests/test_writers.py",
+    "tests/test_xbm.py",
+    "tests/test_xpm.py",
+]
+smoke = "every test file but the two that encode the whole of QR's version and mode tables: the writers, the helpers, the command line, Micro QR codes and the plugin entry points, the package from the zip"
+fuel = 93_000_000_000
+
+[groups.segno-r]
+paths = ["tests"]
+tier = "release"
+release_by = "path"
+fuel = 260_000_000_000
+
+[[not_selected]]
+files = ["tests/test_encode_decode.py", "tests/test_issue_109_bytes.py"]
+reason = "they decode each code with pyzbar, a binding to the zbar C library the set does not carry, and skip themselves without it; first they call platform.libc_ver() at import, which opens sys.executable, a file the guest does not have, so in the guest they fail to collect instead"

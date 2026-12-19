@@ -1,0 +1,17 @@
+# annotated-types's own tests in the guest, from its test source. The whole suite is the smoke group, in the normal tier: each test in exactly one
+# tier.
+
+package = "annotated-types"
+driver = "package"
+grant = "/upstream-annotated-types"
+test_source = true
+wheel = "annotated_types-0.8.0-py3-none-any.whl"
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "tree"
+markers = []
+
+[groups.annotated-types-smoke]
+paths = ["tests"]
+smoke = "the whole suite: a smaller smoke group would cost as much, a session's start being most of it"
+fuel = 18_000_000_000

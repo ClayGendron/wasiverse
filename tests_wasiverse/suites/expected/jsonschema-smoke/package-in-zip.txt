@@ -1,0 +1,1 @@
+jsonschema/tests/test_deprecations.py::TestDeprecations::test_import_cli

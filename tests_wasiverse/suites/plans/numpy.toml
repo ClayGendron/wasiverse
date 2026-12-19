@@ -1,0 +1,233 @@
+# numpy's own tests in the guest.
+#
+# marker        upstream's fast selection, numpy.test()'s default (numpy/_pytesttester.py:164)
+# path_packages the packages whose __path__ gains the staged test folders
+# markers       registered by the driver, as numpy's conftest.py does
+# [groups.*]    one guest session and one check each; paths under the tree, fuel cap
+# not_selected  files left out of their group, each with its reason
+# trap          tests that end the guest in a trap: deselected from their group, each run alone
+#               by its own check, which expects the trap the entry records
+# expected      the classes of known failures, each listed by node id under expected/<group>/
+# fuel_fact     tests run alone: deselected from their group and run in a second session inside
+#               the group's check, within a cap of their own (`fuel`); their outcomes count with
+#               the group's
+
+package = "numpy"
+marker = "not slow"
+release_marker = "slow"
+args = []
+path_packages = [
+    "numpy",
+    "numpy._core",
+    "numpy.lib",
+    "numpy.linalg",
+    "numpy.fft",
+    "numpy.random",
+    "numpy.ma",
+    "numpy.polynomial",
+    "numpy.matrixlib",
+    "numpy.testing",
+]
+markers = [
+    "valgrind_error: Tests that are known to error under valgrind.",
+    "leaks_references: Tests that are known to leak references.",
+    "slow: Tests that are very slow.",
+    "parallel_threads(n): run the given test function in parallel using `n` threads.",
+    "iterations(n): run the given test function `n` times in each thread",
+    "thread_unsafe: mark the test function as single-threaded",
+]
+support = []
+
+[groups.numpy-core]
+paths = ["numpy/_core/tests"]
+fuel = 310_000_000_000
+
+[groups.numpy-lib]
+paths = ["numpy/lib/tests"]
+fuel = 200_000_000_000
+
+[groups.numpy-others]
+paths = [
+    "numpy/fft/tests",
+    "numpy/linalg/tests",
+    "numpy/ma/tests",
+    "numpy/matrixlib/tests",
+    "numpy/polynomial/tests",
+    "numpy/random/tests",
+    "numpy/testing/tests",
+    "numpy/tests",
+]
+fuel = 270_000_000_000
+
+[groups.numpy-slow-a]
+paths = ["numpy/_core/tests", "numpy/lib/tests"]
+fuel = 220_000_000_000
+tier = "release"
+
+[groups.numpy-slow-linalg]
+paths = ["numpy/linalg/tests"]
+fuel = 380_000_000_000
+tier = "release"
+
+[groups.numpy-slow-b]
+paths = [
+    "numpy/fft/tests",
+    "numpy/ma/tests",
+    "numpy/matrixlib/tests",
+    "numpy/polynomial/tests",
+    "numpy/random/tests",
+    "numpy/testing/tests",
+    "numpy/tests",
+]
+fuel = 130_000_000_000
+tier = "release"
+
+[[not_selected]]
+files = [
+    "numpy/_core/tests/test_api.py",
+    "numpy/_core/tests/test_argparse.py",
+    "numpy/_core/tests/test_array_coercion.py",
+    "numpy/_core/tests/test_arrayobject.py",
+    "numpy/_core/tests/test_arrayprint.py",
+    "numpy/_core/tests/test_conversion_utils.py",
+    "numpy/_core/tests/test_cpu_dispatcher.py",
+    "numpy/_core/tests/test_deprecations.py",
+    "numpy/_core/tests/test_dtype.py",
+    "numpy/_core/tests/test_extint128.py",
+    "numpy/_core/tests/test_getlimits.py",
+    "numpy/_core/tests/test_hashtable.py",
+    "numpy/_core/tests/test_indexing.py",
+    "numpy/_core/tests/test_mem_overlap.py",
+    "numpy/_core/tests/test_multiarray.py",
+    "numpy/_core/tests/test_multithreading.py",
+    "numpy/_core/tests/test_nditer.py",
+    "numpy/_core/tests/test_numeric.py",
+    "numpy/_core/tests/test_scalarbuffer.py",
+    "numpy/_core/tests/test_scalarmath.py",
+    "numpy/_core/tests/test_ufunc.py",
+    "numpy/_core/tests/test_umath.py",
+    "numpy/lib/tests/test_stride_tricks.py",
+]
+reason = "imports numpy's C test modules (_multiarray_tests, _umath_tests, _rational_tests, _operand_flag_tests), which the product does not link (scripts/gen_inittab.py)"
+
+[[not_selected]]
+files = ["numpy/_core/tests/test_simd.py", "numpy/_core/tests/test_simd_module.py"]
+reason = "imports _simd, which the product does not link"
+
+[[not_selected]]
+files = ["numpy/_core/tests/test_memmap.py"]
+reason = "every test needs mmap, which WASI lacks"
+
+[[not_selected]]
+files = ["numpy/tests/test_ctypeslib.py"]
+reason = "it reads _multiarray_umath.__file__, which a builtin module has not"
+
+# The tests that trap the guest would be [[trap]] entries here: id, node, reason and the
+# expected end; each deselected from its group and run alone by its own check. None today: the seven that trapped on numpy 2.5.2 (four C callbacks called through
+# pointers of another signature) run in numpy-core since the carried patch 0002.
+
+# The tests run alone, each in a session and a cap of its own, with its reason.
+
+[[fuel_fact]]
+id = "string-comparisons"
+group = "numpy-core"
+node = "numpy/_core/tests/test_strings.py::test_string_comparisons"
+fuel = 140_000_000_000
+reason = "each of its 84 cases turns six lists of 32,768 Python bools into arrays, and numpy finds each bool's DType in _global_pytype_to_type_dict, a dict keyed by the bool type object's address, which moves with the data segment at every rebuild: numpy-core moved +1.28 G at 047, +1.08 G at 071, +4.29 G at 073's build and with 086's toolchain, each time from this test"
+
+# The classes of known failures: a failed or errored test goes to the first class
+# of its group whose outcome and `match` (a regular expression searched in the one-line reason)
+# fit. Each class's members are listed in expected/<group>/<id>.txt, and its check passes only
+# when the class's members are exactly that list. A class a fix emptied keeps its id and an empty
+# list, as a record, so that a failure that comes back is caught by its cause.
+
+[[expected]]
+id = "no-dup"
+group = "numpy-core"
+outcome = "failed"
+match = 'OSError: \[Errno 58\] Not supported'
+reason = "no dup: tofile and fromfile on a real file need a duplicated descriptor, which WASI lacks (README: the platform's facts)"
+
+[[expected]]
+id = "no-dup-file-left-open"
+group = "numpy-core"
+outcome = "error"
+match = 'PytestUnraisableExceptionWarning: Exception ignored while finalizing file'
+reason = 'no dup: the file a failed fromfile left open is reported when it is finalized, on whichever test runs then'
+
+[[expected]]
+id = "no-processes"
+group = "numpy-core"
+outcome = "failed"
+match = 'wasi does not support processes'
+reason = 'no processes: subprocess is unavailable on WASI'
+
+[[expected]]
+id = "no-ctypes"
+group = "numpy-core"
+outcome = "failed"
+match = 'ctypes is unavailable'
+reason = "no ctypes calls: the stand-in raises OSError (test_object_casts_NULL_None_equivalence)"
+
+[[expected]]
+id = "test-only-modules"
+group = "numpy-core"
+outcome = "failed"
+match = "No module named 'numpy\\._core\\._rational_tests'"
+reason = "numpy's C test modules are not linked into the product"
+
+[[expected]]
+id = "no-mmap"
+group = "numpy-lib"
+outcome = "failed"
+match = 'mmap is unavailable'
+reason = 'no mmap on WASI'
+
+[[expected]]
+id = "no-dev-null"
+group = "numpy-lib"
+outcome = "failed"
+match = "No such file or directory: '/dev/null'"
+reason = 'no /dev/null on WASI: os.devnull names a path that does not exist'
+
+[[expected]]
+id = "patch-0001-truncated-message"
+group = "numpy-lib"
+outcome = "failed"
+match = 'Regex pattern did not match'
+reason = 'carried patch 0001: reading a truncated .npy takes the buffer path, whose message differs'
+
+[[expected]]
+id = "no-ctypes"
+group = "numpy-others"
+outcome = "failed"
+match = 'ctypes is unavailable'
+reason = "closed: the ctypes stand-in holds numeric and c_void_p values, so these tests no longer meet its OSError (an empty class, kept so that a test that meets it again is classed)"
+
+[[expected]]
+id = "patch-0001-masked-save"
+group = "numpy-others"
+outcome = "failed"
+match = "DID NOT RAISE <class 'NotImplementedError'>"
+reason = 'carried patch 0001: np.save of a masked array writes its data instead of raising'
+
+[[expected]]
+id = "no-conftest"
+group = "numpy-others"
+outcome = "failed"
+match = "looked public and can not be imported: \\['numpy\\.conftest'\\]$"
+reason = "the product's zip carries no tests and no conftest.py, so numpy.conftest, listed in numpy's module list, does not import (README)"
+
+[[expected]]
+id = "test-only-modules"
+group = "numpy-others"
+outcome = "failed"
+match = "has no attribute '_multiarray_tests'"
+reason = '_multiarray_tests, a numpy C test module, is not in the product'
+
+[[expected]]
+id = "zip-code-names"
+group = "numpy-others"
+outcome = "failed"
+match = '^AssertionError: ?$'
+reason = "the zip's code objects carry relative file names, so a filter by module file misses (test_suppress_warnings_module)"

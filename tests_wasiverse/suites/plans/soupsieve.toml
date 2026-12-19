@@ -1,0 +1,37 @@
+# soupsieve's own tests in the guest, from its test source. The whole suite runs in the release tier, a smoke group in the normal
+# tier: each test in exactly one tier.
+
+package = "soupsieve"
+driver = "package"
+grant = "/upstream-soupsieve"
+test_source = true
+wheel = "soupsieve-4.1.1-py3-none-any.whl"
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "tree"
+markers = []
+
+[groups.soupsieve-smoke]
+paths = ["tests/test_level1"]
+smoke = "the level 1 selector files, which import the package from the zip and run its core paths; test_api.py runs in the release tier since soupsieve 3.0.4 added two tests that match a selector for each of about 63,000 code points (about 141 G of guest fuel)"
+fuel = 23_000_000_000
+
+[groups.soupsieve-r]
+paths = ["tests"]
+tier = "release"
+release_by = "path"
+fuel = 280_000_000_000
+
+[[expected]]
+id = "no-alarm"
+group = "soupsieve-r"
+outcome = "failed"
+match = "has no attribute 'alarm'"
+reason = "WASI has no signal.alarm (README)"
+
+[[expected]]
+id = "no-threads"
+group = "soupsieve-r"
+outcome = "failed"
+match = "can't start new thread"
+reason = "the guest cannot start a thread (README)"

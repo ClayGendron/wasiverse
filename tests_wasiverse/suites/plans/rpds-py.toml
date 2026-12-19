@@ -1,0 +1,18 @@
+# rpds-py's own tests in the guest, from its test source: the pinned sdist, the tree the Rust
+# build compiles, which the set has no wheel of. The
+# whole suite, five files, is the smoke group, in the normal tier: each test in exactly one tier.
+# pytest alone runs it; pytest-run-parallel, which its tests may use, is optional.
+
+package = "rpds-py"
+driver = "package"
+grant = "/upstream-rpds-py"
+test_source = true
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "/tmp/work"
+markers = []
+
+[groups.rpds-py-smoke]
+paths = ["tests"]
+smoke = "the whole suite: the four persistent types and the stack, compiled from Rust into the interpreter"
+fuel = 22_000_000_000

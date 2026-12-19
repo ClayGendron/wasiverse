@@ -1,0 +1,2 @@
+test.test_zipfile.test_core.ExtractTests.test_extract_hackers_arcnames_posix_only
+test.test_zipfile.test_core.TestWithDirectory.test_extract_dir_backslash

@@ -1,0 +1,46 @@
+# python-barcode's own tests in the guest, from its test source, the pinned sdist. The whole suite is the smoke group, in the normal tier: each test
+# in exactly one tier. No wheel tie: the wheel's barcode/version.py names no commit, where the
+# sdist's names the tag's, so the two differ in that one generated file, and every other file of
+# the wheel is the sdist's (compared once, by hand, when the pin was set).
+
+package = "python-barcode"
+driver = "package"
+grant = "/upstream-python-barcode"
+test_source = true
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "tree"
+markers = []
+
+[groups.python-barcode-smoke]
+paths = ["tests"]
+smoke = "the whole suite: every barcode's checksum, build and SVG, and ImageWriter through Pillow, the package from the zip"
+fuel = 17_000_000_000
+
+[[expected]]
+id = "read-only-source"
+group = "python-barcode-smoke"
+outcome = "failed"
+match = "PermissionError: \\[Errno \\d+\\] Operation not permitted: '/upstream-|Read-only file system"
+reason = "the test writes its barcode into tests/test_outputs/ beside its own files in the test source, a read-only grant (README)"
+
+[[expected]]
+id = "read-only-source-error"
+group = "python-barcode-smoke"
+outcome = "error"
+match = "PermissionError: \\[Errno \\d+\\] Operation not permitted: '/upstream-|Read-only file system"
+reason = "test_manually.py's module fixture writes its index.html into tests/test_outputs/ at teardown, in the read-only test source (README)"
+
+[[expected]]
+id = "pillow-no-freetype"
+group = "python-barcode-smoke"
+outcome = "failed"
+match = "cannot import name '_imagingft' from 'PIL'"
+reason = "ImageWriter draws a barcode's text through Pillow's FreeType module, which the set's Pillow is built without (limitations); a PNG without its text, and the SVG writer's text, work"
+
+[[expected]]
+id = "no-dev-null"
+group = "python-barcode-smoke"
+outcome = "failed"
+match = "No such file or directory: '/dev/null'"
+reason = "WASI has no /dev/null, so the test that writes a barcode there fails (README)"

@@ -1,0 +1,1 @@
+jsonschema/tests/test_validators.py::TestThreading::test_validation_across_a_second_thread

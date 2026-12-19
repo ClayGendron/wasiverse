@@ -1,0 +1,2252 @@
+# scipy's own tests in the guest.
+#
+# The suite runs whole in the release tier, before a publication; two smoke groups run in the
+# normal tier at every check, chosen to touch every compiled subpackage and every carried patch
+# (smoke_cover says which file covers each, or why none does). Every test runs in exactly one
+# tier: the smoke groups run upstream's normal marker, a marker release group runs their slow and
+# very slow cases, and the path release groups run every other staged file whole.
+#
+# stage_folders   every top-level tests folder of the sdist but scipy.odr's (out of this line:
+#                 the product's scipy.odr is a stand-in module)
+# package_inits   the ancestors' __init__.py are staged too, so pytest names every module by its
+#                 package; the generated package_paths entries are the product's own packages
+# derived         the three tables scipy's build makes from its text data for special's tests,
+#                 made in the guest from staged members, before derived_row's group runs
+# env             set for every run of the family, each with its reason
+# [groups.*]      one guest session and one check each, within its fuel cap
+
+package = "scipy"
+driver = "package"
+grant = "/upstream-scipy"
+stage_folders = [
+    "scipy/_lib/tests",
+    "scipy/cluster/hierarchy/tests",
+    "scipy/cluster/vq/tests",
+    "scipy/constants/tests",
+    "scipy/datasets/tests",
+    "scipy/differentiate/tests",
+    "scipy/fft/_duccfft/tests",
+    "scipy/fft/tests",
+    "scipy/fftpack/tests",
+    "scipy/integrate/_ivp/tests",
+    "scipy/integrate/tests",
+    "scipy/interpolate/tests",
+    "scipy/io/_harwell_boeing/tests",
+    "scipy/io/arff/tests",
+    "scipy/io/matlab/tests",
+    "scipy/io/tests",
+    "scipy/linalg/tests",
+    "scipy/ndimage/tests",
+    "scipy/optimize/_trustregion_constr/tests",
+    "scipy/optimize/tests",
+    "scipy/signal/tests",
+    "scipy/sparse/csgraph/tests",
+    "scipy/sparse/linalg/_dsolve/tests",
+    "scipy/sparse/linalg/_eigen/arpack/tests",
+    "scipy/sparse/linalg/_eigen/lobpcg/tests",
+    "scipy/sparse/linalg/_eigen/tests",
+    "scipy/sparse/linalg/_isolve/tests",
+    "scipy/sparse/linalg/tests",
+    "scipy/sparse/tests",
+    "scipy/spatial/tests",
+    "scipy/spatial/transform/tests",
+    "scipy/special/tests",
+    "scipy/stats/tests",
+]
+package_inits = true
+support_files = [
+    "scipy/conftest.py",
+    "scipy/special/utils/makenpz.py",
+]
+marker = "not slow and not xslow"
+release_marker = "slow or xslow"
+derived_row = "scipy-special-1"
+cwd = "/tmp/work"
+markers = []
+
+[env.SCIPY_XSLOW]
+value = "1"
+reason = "scipy's very slow cases run, in whichever tier their file is in; its tests read the variable outside their marker too, so it is set for every group"
+
+[[derived]]
+script = "scipy/special/utils/makenpz.py"
+args = ["boost"]
+inputs = "scipy/special/tests/data/boost"
+output = "scipy/special/tests/data/boost.npz"
+fuel = 8_700_000_000
+
+[[derived]]
+script = "scipy/special/utils/makenpz.py"
+args = ["gsl"]
+inputs = "scipy/special/tests/data/gsl"
+output = "scipy/special/tests/data/gsl.npz"
+fuel = 1_900_000_000
+
+[[derived]]
+script = "scipy/special/utils/makenpz.py"
+args = ["local"]
+inputs = "scipy/special/tests/data/local"
+output = "scipy/special/tests/data/local.npz"
+fuel = 2_400_000_000
+
+[smoke_cover]
+"scipy" = "scipy/special/tests/test_cython_special.py"
+"scipy._lib" = "release-only: imported by every session; the files that test its compiled paths (test_ccallback.py, the deprecation calls) need scipy's test-only C modules"
+"scipy._lib._uarray" = "scipy/fft/tests/test_basic.py"
+"scipy.cluster.hierarchy" = "scipy/cluster/hierarchy/tests"
+"scipy.cluster.vq" = "scipy/cluster/vq/tests"
+"scipy.fft._duccfft" = "scipy/fft/tests/test_basic.py"
+"scipy.fftpack" = "scipy/fftpack/tests/test_pseudo_diffs.py"
+"scipy.integrate" = "scipy/integrate/tests/test_integrate.py"
+"scipy.interpolate" = "scipy/interpolate/tests/test_fitpack.py"
+"scipy.io._fast_matrix_market" = "scipy/io/tests/test_mmio.py"
+"scipy.io.matlab" = "scipy/io/matlab/tests"
+"scipy.linalg" = "scipy/linalg/tests/test_decomp_cholesky.py"
+"scipy.ndimage" = "scipy/ndimage/tests/test_measurements.py"
+"scipy.optimize" = "scipy/optimize/tests/test_minpack.py"
+"scipy.optimize._highspy" = "scipy/optimize/tests/test_milp.py"
+"scipy.optimize._lsq" = "scipy/optimize/tests/test_lsq_linear.py"
+"scipy.optimize._trlib" = "scipy/optimize/tests/test_trustregion_krylov.py"
+"scipy.optimize.cython_optimize" = "scipy/optimize/tests/test_cython_optimize.py"
+"scipy.signal" = "scipy/signal/tests/test_upfirdn.py"
+"scipy.sparse" = "scipy/sparse/tests/test_sparsetools.py"
+"scipy.sparse.csgraph" = "release-only: no smoke file reaches it at a smoke file's cost, so its own tests run in the release tier"
+"scipy.sparse.linalg" = "scipy/sparse/linalg/tests/test_propack.py"
+"scipy.sparse.linalg._dsolve" = "scipy/sparse/linalg/_dsolve/tests"
+"scipy.sparse.linalg._eigen.arpack" = "release-only: no smoke file reaches it at a smoke file's cost, so its own tests run in the release tier"
+"scipy.spatial" = "scipy/spatial/tests/test_qhull.py"
+"scipy.spatial.transform" = "scipy/spatial/transform/tests"
+"scipy.special" = "scipy/special/tests/test_cython_special.py"
+"scipy.stats" = "scipy/stats/tests/test_qmc.py"
+"scipy.stats._levy_stable" = "release-only: its tests live in test_distributions.py, 680 test functions, past a smoke file's reach"
+"scipy.stats._rcont" = "scipy/stats/tests/test_contingency.py"
+"scipy.stats._unuran" = "scipy/stats/tests/test_sampling.py"
+
+[[not_selected]]
+files = [
+    "scipy/_lib/tests/test_ccallback.py",
+    "scipy/integrate/tests/test_quadpack.py",
+    "scipy/ndimage/tests/test_c_api.py",
+    "scipy/special/tests/test_dd.py",
+    "scipy/special/tests/test_round.py",
+]
+reason = "each imports one of scipy's test-only C modules (_test_ccallback, _test_multivariate, _ctest, _cytest, _test_internal), which the product leaves out on purpose; the judge-only binary the roadmap reserves (088) links them; it fails to load without them"
+
+[[not_selected]]
+files = [
+    "scipy/linalg/tests/test_cython_abi.py",
+    "scipy/optimize/tests/test_cython_abi.py",
+    "scipy/special/tests/test_cython_abi.py",
+]
+reason = "each reads capsule names through ctypes.pythonapi at import, which the ctypes stand-in lacks; the stand-ins' names at import (reserved in the roadmap as 074) would let them load, their tests then a no-ctypes class"
+
+[[not_selected]]
+files = [
+    "scipy/linalg/tests/_cython_examples/ilp64_test_package/tests/test_direct.py",
+    "scipy/linalg/tests/_cython_examples/ilp64_test_package/tests/test_wrappers.py",
+]
+reason = "an example package test_extending.py would build with meson in a subprocess; scipy installs only its extending.pyx and meson.build, so it is not part of the installed suite"
+
+[[trap]]
+id = "scipy-hypothesis-hyp1f1"
+node = "scipy/special/tests/test_support_alternative_backends.py::test_support_alternative_backends_hypothesis[numpy-hyp1f1]"
+group = "scipy-special-3"
+reason = "the hypothesis case for hyp1f1 does not finish in the guest: a derandomized example draws intp (32-bit on wasm32) values near plus or minus 2**31 as the function's integer parameters, and the call runs past the trap's 50 G cap; no example fails (README)"
+ends = "out of fuel"
+
+[[trap]]
+id = "scipy-hypothesis-lpmv"
+node = "scipy/special/tests/test_support_alternative_backends.py::test_support_alternative_backends_hypothesis[numpy-lpmv]"
+group = "scipy-special-3"
+reason = "the hypothesis case for lpmv does not finish in the guest: in its group it ran to the group's 2 T cap, and alone it runs out of the trap's 50 G; it was not probed further, and yn's and hyp1f1's cases end this way on intp parameters near plus or minus 2**31 (README)"
+ends = "out of fuel"
+
+[[trap]]
+id = "scipy-hypothesis-yn"
+node = "scipy/special/tests/test_support_alternative_backends.py::test_support_alternative_backends_hypothesis[numpy-yn]"
+group = "scipy-special-3"
+reason = "the hypothesis case for yn does not finish in the guest: a derandomized example draws intp (32-bit on wasm32) values near plus or minus 2**31 as the function's integer parameters, and the call runs past the trap's 50 G cap; no example fails (README)"
+ends = "out of fuel"
+
+[groups.scipy-smoke-a]
+paths = [
+    "scipy/special/tests/test_cython_special.py",
+    "scipy/special/tests/test_boost_ufuncs.py",
+    "scipy/special/tests/test_ellip_harm.py",
+    "scipy/special/tests/test_sph_harm.py",
+    "scipy/special/tests/test_specfun.py",
+    "scipy/sparse/tests/test_sparsetools.py",
+    "scipy/sparse/tests/test_csr.py",
+    "scipy/sparse/tests/test_construct.py",
+    "scipy/sparse/linalg/_dsolve/tests",
+    "scipy/sparse/linalg/tests/test_propack.py",
+    "scipy/spatial/tests/test_qhull.py",
+    "scipy/spatial/tests/test_hausdorff.py",
+    "scipy/spatial/tests/test_spherical_voronoi.py",
+    "scipy/spatial/transform/tests",
+    "scipy/linalg/tests/test_decomp_cholesky.py",
+    "scipy/linalg/tests/test_solve_toeplitz.py",
+    "scipy/linalg/tests/test_matfuncs.py",
+    "scipy/linalg/tests/test_cython_blas.py",
+    "scipy/linalg/tests/test_cython_lapack.py",
+    "scipy/linalg/tests/test_cythonized_array_utils.py",
+    "scipy/linalg/tests/test_decomp_lu.py",
+]
+smoke = "scipy.special, sparse, spatial and linalg: each compiled family touched, qhull's and sqrtm's patches"
+fuel = 320_000_000_000
+
+[groups.scipy-smoke-b]
+paths = [
+    "scipy/cluster/hierarchy/tests",
+    "scipy/cluster/vq/tests",
+    "scipy/fft/tests/test_basic.py",
+    "scipy/fftpack/tests/test_pseudo_diffs.py",
+    "scipy/integrate/tests/test_integrate.py",
+    "scipy/interpolate/tests/test_fitpack.py",
+    "scipy/interpolate/tests/test_interpnd.py",
+    "scipy/io/tests/test_mmio.py",
+    "scipy/io/matlab/tests",
+    "scipy/ndimage/tests/test_measurements.py",
+    "scipy/optimize/tests/test_minpack.py",
+    "scipy/optimize/tests/test_lbfgsb_setulb.py",
+    "scipy/optimize/tests/test_lbfgsb_hessinv.py",
+    "scipy/optimize/tests/test_slsqp.py",
+    "scipy/optimize/tests/test_zeros.py",
+    "scipy/optimize/tests/test_linear_assignment.py",
+    "scipy/optimize/tests/test_tnc.py",
+    "scipy/optimize/tests/test_direct.py",
+    "scipy/optimize/tests/test_isotonic_regression.py",
+    "scipy/optimize/tests/test__numdiff.py",
+    "scipy/optimize/tests/test_milp.py",
+    "scipy/optimize/tests/test_trustregion_krylov.py",
+    "scipy/optimize/tests/test_cython_optimize.py",
+    "scipy/optimize/tests/test_lsq_linear.py",
+    "scipy/signal/tests/test_max_len_seq.py",
+    "scipy/signal/tests/test_upfirdn.py",
+    "scipy/signal/tests/test_splines.py",
+    "scipy/signal/tests/test_bsplines.py",
+    "scipy/stats/tests/test_qmc.py",
+    "scipy/stats/tests/test_contingency.py",
+    "scipy/stats/tests/test_discrete_distns.py",
+    "scipy/stats/tests/test_sampling.py",
+]
+smoke = "the other compiled families of scipy, HiGHS, and the uarray, Matrix Market and Sobol patches"
+fuel = 390_000_000_000
+
+[groups.scipy-smoke-slow-propack-1]
+paths = ["scipy/sparse/linalg/tests/test_propack.py"]
+tier = "release"
+release_by = "marker"
+fuel = 270_000_000_000
+
+[groups.scipy-smoke-slow-propack-2]
+paths = ["scipy/sparse/linalg/tests/test_propack.py"]
+tier = "release"
+release_by = "marker"
+fuel = 430_000_000_000
+
+[groups.scipy-smoke-slow-propack-3]
+paths = ["scipy/sparse/linalg/tests/test_propack.py"]
+tier = "release"
+release_by = "marker"
+fuel = 420_000_000_000
+
+[groups.scipy-smoke-slow-propack-4]
+paths = ["scipy/sparse/linalg/tests/test_propack.py"]
+tier = "release"
+release_by = "marker"
+fuel = 290_000_000_000
+
+[groups.scipy-smoke-slow-propack-5]
+# One test past the 480 G bound (841.6 G measured), kept a group of its own: test_examples[True-complex64]
+paths = ["scipy/sparse/linalg/tests/test_propack.py"]
+tier = "release"
+release_by = "marker"
+fuel = 1_300_000_000_000
+
+[groups.scipy-smoke-slow-propack-6]
+paths = ["scipy/sparse/linalg/tests/test_propack.py"]
+tier = "release"
+release_by = "marker"
+fuel = 720_000_000_000
+
+[groups.scipy-smoke-slow-propack-7]
+paths = ["scipy/sparse/linalg/tests/test_propack.py"]
+tier = "release"
+release_by = "marker"
+fuel = 59_000_000_000
+
+[groups.scipy-smoke-slow-sampling-1]
+paths = ["scipy/stats/tests/test_sampling.py"]
+tier = "release"
+release_by = "marker"
+fuel = 310_000_000_000
+
+[groups.scipy-smoke-slow-sampling-2]
+paths = ["scipy/stats/tests/test_sampling.py"]
+tier = "release"
+release_by = "marker"
+fuel = 260_000_000_000
+
+[groups.scipy-smoke-slow-8]
+paths = ["scipy/optimize/tests/test_milp.py"]
+tier = "release"
+release_by = "marker"
+fuel = 210_000_000_000
+
+[groups.scipy-smoke-slow-9]
+paths = [
+    "scipy/optimize/tests/test_direct.py",
+    "scipy/sparse/linalg/_dsolve/tests",
+    "scipy/stats/tests/test_contingency.py",
+    "scipy/spatial/tests/test_qhull.py",
+    "scipy/optimize/tests/test_lsq_linear.py",
+    "scipy/special/tests/test_sph_harm.py",
+    "scipy/special/tests/test_cython_special.py",
+    "scipy/special/tests/test_boost_ufuncs.py",
+    "scipy/special/tests/test_ellip_harm.py",
+    "scipy/special/tests/test_specfun.py",
+    "scipy/sparse/tests/test_sparsetools.py",
+    "scipy/sparse/tests/test_csr.py",
+    "scipy/sparse/tests/test_construct.py",
+    "scipy/spatial/tests/test_hausdorff.py",
+    "scipy/spatial/tests/test_spherical_voronoi.py",
+    "scipy/spatial/transform/tests",
+    "scipy/linalg/tests/test_decomp_cholesky.py",
+    "scipy/linalg/tests/test_solve_toeplitz.py",
+    "scipy/linalg/tests/test_matfuncs.py",
+    "scipy/linalg/tests/test_cython_blas.py",
+    "scipy/linalg/tests/test_cython_lapack.py",
+    "scipy/linalg/tests/test_cythonized_array_utils.py",
+    "scipy/linalg/tests/test_decomp_lu.py",
+    "scipy/cluster/hierarchy/tests",
+    "scipy/cluster/vq/tests",
+    "scipy/fft/tests/test_basic.py",
+    "scipy/fftpack/tests/test_pseudo_diffs.py",
+    "scipy/integrate/tests/test_integrate.py",
+    "scipy/interpolate/tests/test_fitpack.py",
+    "scipy/interpolate/tests/test_interpnd.py",
+    "scipy/io/tests/test_mmio.py",
+    "scipy/io/matlab/tests",
+    "scipy/ndimage/tests/test_measurements.py",
+    "scipy/optimize/tests/test_minpack.py",
+    "scipy/optimize/tests/test_lbfgsb_setulb.py",
+    "scipy/optimize/tests/test_lbfgsb_hessinv.py",
+    "scipy/optimize/tests/test_slsqp.py",
+    "scipy/optimize/tests/test_zeros.py",
+    "scipy/optimize/tests/test_linear_assignment.py",
+    "scipy/optimize/tests/test_tnc.py",
+    "scipy/optimize/tests/test_isotonic_regression.py",
+    "scipy/optimize/tests/test__numdiff.py",
+    "scipy/optimize/tests/test_trustregion_krylov.py",
+    "scipy/optimize/tests/test_cython_optimize.py",
+    "scipy/signal/tests/test_max_len_seq.py",
+    "scipy/signal/tests/test_upfirdn.py",
+    "scipy/signal/tests/test_splines.py",
+    "scipy/signal/tests/test_bsplines.py",
+    "scipy/stats/tests/test_qmc.py",
+    "scipy/stats/tests/test_discrete_distns.py",
+]
+tier = "release"
+release_by = "marker"
+fuel = 440_000_000_000
+
+[groups.scipy-lib-to-fft]
+paths = [
+    "scipy/_lib/tests",
+    "scipy/constants/tests",
+    "scipy/datasets/tests",
+    "scipy/differentiate/tests",
+    "scipy/fft/_duccfft/tests",
+    "scipy/fft/tests",
+]
+tier = "release"
+release_by = "path"
+fuel = 450_000_000_000
+
+[groups.scipy-fftpack-to-integrate-ivp]
+paths = [
+    "scipy/fftpack/tests",
+    "scipy/integrate/_ivp/tests",
+]
+tier = "release"
+release_by = "path"
+fuel = 96_000_000_000
+
+[groups.scipy-integrate-cubature-1]
+paths = ["scipy/integrate/tests/test_cubature.py"]
+tier = "release"
+release_by = "path"
+fuel = 530_000_000_000
+
+[groups.scipy-integrate-cubature-2]
+paths = ["scipy/integrate/tests/test_cubature.py"]
+tier = "release"
+release_by = "path"
+fuel = 400_000_000_000
+
+[groups.scipy-integrate-1]
+paths = [
+    "scipy/integrate/tests/test__quad_vec.py",
+    "scipy/integrate/tests/test_banded_ode_solvers.py",
+    "scipy/integrate/tests/test_bvp.py",
+    "scipy/integrate/tests/test_quadrature.py",
+    "scipy/integrate/tests/test_tanhsinh.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 190_000_000_000
+
+[groups.scipy-interpolate-fitpack2-1]
+paths = ["scipy/interpolate/tests/test_fitpack2.py"]
+tier = "release"
+release_by = "path"
+fuel = 370_000_000_000
+
+[groups.scipy-interpolate-fitpack2-2]
+# One test past the 480 G bound (488.8 G measured), kept a group of its own: TestRectBivariateSpline::test_spline_large_2d[spl_apis1-s_tols1-shape1]
+paths = ["scipy/interpolate/tests/test_fitpack2.py"]
+tier = "release"
+release_by = "path"
+fuel = 740_000_000_000
+
+[groups.scipy-interpolate-fitpack2-3]
+paths = ["scipy/interpolate/tests/test_fitpack2.py"]
+tier = "release"
+release_by = "path"
+fuel = 250_000_000_000
+
+[groups.scipy-interpolate-fitpack2-4]
+paths = ["scipy/interpolate/tests/test_fitpack2.py"]
+tier = "release"
+release_by = "path"
+fuel = 690_000_000_000
+
+[groups.scipy-interpolate-fitpack2-5]
+paths = ["scipy/interpolate/tests/test_fitpack2.py"]
+tier = "release"
+release_by = "path"
+fuel = 35_000_000_000
+
+[groups.scipy-interpolate-gil]
+paths = ["scipy/interpolate/tests/test_gil.py"]
+tier = "release"
+release_by = "path"
+fuel = 540_000_000_000
+
+[groups.scipy-interpolate-1]
+paths = [
+    "scipy/interpolate/tests/test_bary_rational.py",
+    "scipy/interpolate/tests/test_bsplines.py",
+    "scipy/interpolate/tests/test_interpolate.py",
+    "scipy/interpolate/tests/test_ndgriddata.py",
+    "scipy/interpolate/tests/test_pade.py",
+    "scipy/interpolate/tests/test_polyint.py",
+    "scipy/interpolate/tests/test_rbf.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 200_000_000_000
+
+[groups.scipy-interpolate-2]
+paths = [
+    "scipy/interpolate/tests/test_rbfinterp.py",
+    "scipy/interpolate/tests/test_rgi.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 400_000_000_000
+
+[groups.scipy-io-harwell_boeing-to-io]
+paths = [
+    "scipy/io/_harwell_boeing/tests",
+    "scipy/io/arff/tests",
+    "scipy/io/tests",
+]
+tier = "release"
+release_by = "path"
+fuel = 55_000_000_000
+
+[groups.scipy-linalg]
+paths = ["scipy/linalg/tests"]
+tier = "release"
+release_by = "path"
+fuel = 710_000_000_000
+
+[groups.scipy-ndimage-to-optimize-trustregion_constr]
+paths = [
+    "scipy/ndimage/tests",
+    "scipy/optimize/_trustregion_constr/tests",
+]
+tier = "release"
+release_by = "path"
+fuel = 240_000_000_000
+
+[groups.scipy-optimize-1-1]
+paths = [
+    "scipy/optimize/tests/test__basinhopping.py",
+    "scipy/optimize/tests/test__differential_evolution.py",
+    "scipy/optimize/tests/test__dual_annealing.py",
+    "scipy/optimize/tests/test__linprog_clean_inputs.py",
+    "scipy/optimize/tests/test__remove_redundancy.py",
+    "scipy/optimize/tests/test__root.py",
+    "scipy/optimize/tests/test__shgo.py",
+    "scipy/optimize/tests/test__spectral.py",
+    "scipy/optimize/tests/test_bracket.py",
+    "scipy/optimize/tests/test_chandrupatla.py",
+    "scipy/optimize/tests/test_cobyla.py",
+    "scipy/optimize/tests/test_cobyqa.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 590_000_000_000
+
+[groups.scipy-optimize-1-2]
+paths = [
+    "scipy/optimize/tests/test_constraint_conversion.py",
+    "scipy/optimize/tests/test_constraints.py",
+    "scipy/optimize/tests/test_differentiable_functions.py",
+    "scipy/optimize/tests/test_extending.py",
+    "scipy/optimize/tests/test_hessian_update_strategy.py",
+    "scipy/optimize/tests/test_least_squares.py",
+    "scipy/optimize/tests/test_linesearch.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 170_000_000_000
+
+[groups.scipy-optimize-2]
+paths = [
+    "scipy/optimize/tests/test_linprog.py",
+    "scipy/optimize/tests/test_lsq_common.py",
+    "scipy/optimize/tests/test_minimize_constrained.py",
+    "scipy/optimize/tests/test_nnls.py",
+    "scipy/optimize/tests/test_nonlin.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 530_000_000_000
+
+[groups.scipy-optimize-3]
+paths = [
+    "scipy/optimize/tests/test_optimize.py",
+    "scipy/optimize/tests/test_quadratic_assignment.py",
+    "scipy/optimize/tests/test_regression.py",
+    "scipy/optimize/tests/test_trustregion.py",
+    "scipy/optimize/tests/test_trustregion_exact.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 210_000_000_000
+
+[groups.scipy-signal]
+paths = [
+    "scipy/signal/tests/test_array_tools.py",
+    "scipy/signal/tests/test_cont2discrete.py",
+    "scipy/signal/tests/test_czt.py",
+    "scipy/signal/tests/test_dltisys.py",
+    "scipy/signal/tests/test_filter_design.py",
+    "scipy/signal/tests/test_fir_filter_design.py",
+    "scipy/signal/tests/test_ltisys.py",
+    "scipy/signal/tests/test_peak_finding.py",
+    "scipy/signal/tests/test_result_type.py",
+    "scipy/signal/tests/test_savitzky_golay.py",
+    "scipy/signal/tests/test_short_time_fft.py",
+    "scipy/signal/tests/test_spectral.py",
+    "scipy/signal/tests/test_waveforms.py",
+    "scipy/signal/tests/test_wavelets.py",
+    "scipy/signal/tests/test_whittaker.py",
+    "scipy/signal/tests/test_windows.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 220_000_000_000
+
+[groups.scipy-signal-conv-method]
+paths = ["scipy/signal/tests/test_signaltools.py"]
+tier = "release"
+release_by = "path"
+fuel = 57_000_000_000
+clock_step_ns = 1_000_000
+clock_reason = "the test repeats a call until the clock has advanced 0.5 ms; the judge's clock advances only when read"
+
+[groups.scipy-signal-signaltools]
+paths = ["scipy/signal/tests/test_signaltools.py"]
+tier = "release"
+release_by = "path"
+fuel = 420_000_000_000
+
+[groups.scipy-sparse-csgraph-to-sparse-linalg-eigen]
+paths = [
+    "scipy/sparse/csgraph/tests",
+    "scipy/sparse/linalg/_eigen/arpack/tests",
+    "scipy/sparse/linalg/_eigen/lobpcg/tests",
+    "scipy/sparse/linalg/_eigen/tests",
+]
+tier = "release"
+release_by = "path"
+fuel = 390_000_000_000
+
+[groups.scipy-sparse-linalg-isolve-iterative-1]
+paths = ["scipy/sparse/linalg/_isolve/tests/test_iterative.py"]
+tier = "release"
+release_by = "path"
+fuel = 710_000_000_000
+
+[groups.scipy-sparse-linalg-isolve-iterative-2]
+paths = ["scipy/sparse/linalg/_isolve/tests/test_iterative.py"]
+tier = "release"
+release_by = "path"
+fuel = 52_000_000_000
+
+[groups.scipy-sparse-linalg-isolve-1]
+paths = [
+    "scipy/sparse/linalg/_isolve/tests/test_gcrotmk.py",
+    "scipy/sparse/linalg/_isolve/tests/test_lgmres.py",
+    "scipy/sparse/linalg/_isolve/tests/test_lsmr.py",
+    "scipy/sparse/linalg/_isolve/tests/test_lsqr.py",
+    "scipy/sparse/linalg/_isolve/tests/test_minres.py",
+    "scipy/sparse/linalg/_isolve/tests/test_utils.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 36_000_000_000
+
+[groups.scipy-sparse-linalg-1]
+paths = [
+    "scipy/sparse/linalg/tests/test_expm_multiply.py",
+    "scipy/sparse/linalg/tests/test_funm_multiply_krylov.py",
+    "scipy/sparse/linalg/tests/test_interface.py",
+    "scipy/sparse/linalg/tests/test_matfuncs.py",
+    "scipy/sparse/linalg/tests/test_norm.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 370_000_000_000
+
+[groups.scipy-sparse-linalg-2]
+paths = [
+    "scipy/sparse/linalg/tests/test_onenormest.py",
+    "scipy/sparse/linalg/tests/test_pydata_sparse.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 680_000_000_000
+
+[groups.scipy-sparse-linalg-3]
+paths = ["scipy/sparse/linalg/tests/test_special_sparse_arrays.py"]
+tier = "release"
+release_by = "path"
+fuel = 40_000_000_000
+
+[groups.scipy-sparse-64bit-1]
+paths = ["scipy/sparse/tests/test_64bit.py"]
+tier = "release"
+release_by = "path"
+fuel = 570_000_000_000
+
+[groups.scipy-sparse-64bit-2]
+paths = ["scipy/sparse/tests/test_64bit.py"]
+tier = "release"
+release_by = "path"
+fuel = 380_000_000_000
+
+[groups.scipy-sparse-64bit-3]
+paths = ["scipy/sparse/tests/test_64bit.py"]
+tier = "release"
+release_by = "path"
+fuel = 450_000_000_000
+
+[groups.scipy-sparse-base-1]
+paths = ["scipy/sparse/tests/test_base.py"]
+tier = "release"
+release_by = "path"
+fuel = 580_000_000_000
+
+[groups.scipy-sparse-base-2]
+paths = ["scipy/sparse/tests/test_base.py"]
+tier = "release"
+release_by = "path"
+fuel = 46_000_000_000
+
+[groups.scipy-sparse-1]
+paths = [
+    "scipy/sparse/tests/test_arithmetic1d.py",
+    "scipy/sparse/tests/test_array_api.py",
+    "scipy/sparse/tests/test_common1d.py",
+    "scipy/sparse/tests/test_coo.py",
+    "scipy/sparse/tests/test_csc.py",
+    "scipy/sparse/tests/test_dok.py",
+    "scipy/sparse/tests/test_extract.py",
+    "scipy/sparse/tests/test_indexing1d.py",
+    "scipy/sparse/tests/test_matrix_io.py",
+    "scipy/sparse/tests/test_minmax1d.py",
+    "scipy/sparse/tests/test_spfuncs.py",
+    "scipy/sparse/tests/test_sputils.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 68_000_000_000
+
+[groups.scipy-spatial]
+paths = ["scipy/spatial/tests"]
+tier = "release"
+release_by = "path"
+fuel = 410_000_000_000
+
+[groups.scipy-special-cdflib-1]
+paths = ["scipy/special/tests/test_cdflib.py"]
+tier = "release"
+release_by = "path"
+fuel = 330_000_000_000
+
+[groups.scipy-special-cdflib-2]
+paths = ["scipy/special/tests/test_cdflib.py"]
+tier = "release"
+release_by = "path"
+fuel = 320_000_000_000
+
+[groups.scipy-special-cdflib-3]
+paths = ["scipy/special/tests/test_cdflib.py"]
+tier = "release"
+release_by = "path"
+fuel = 200_000_000_000
+
+[groups.scipy-special-mpmath-betainc]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 96_000_000_000
+clock_step_ns = 100_000
+clock_reason = "mpmath's reference value for each point is limited to 0.5 s by a clock read on every trace event; at the judge's 1 us step the test runs past 16 T; at 100 us a read it ends, comparing 114 of the 240 points where scipy's value is not nan (16 raise in mpmath, 110 time out, each dropped as nan, as the test allows); natively a SIGALRM limit over untraced time drops far fewer"
+
+[groups.scipy-special-mpmath-betaincc]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 41_000_000_000
+clock_step_ns = 100_000
+clock_reason = "mpmath's reference value for each point is limited to 0.5 s by a clock read on every trace event; at the judge's 1 us step the test runs past 16 T; at 100 us a read it ends, comparing 91 of the 240 points where scipy's value is not nan (149 time out, each dropped as nan, as the test allows); natively a SIGALRM limit over untraced time drops far fewer"
+
+[groups.scipy-special-mpmath-1-a]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 300_000_000_000
+
+[groups.scipy-special-mpmath-1-b]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 470_000_000_000
+
+[groups.scipy-special-mpmath-2]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 490_000_000_000
+
+[groups.scipy-special-mpmath-3]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 460_000_000_000
+
+[groups.scipy-special-mpmath-4]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 680_000_000_000
+
+[groups.scipy-special-mpmath-5]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 430_000_000_000
+
+[groups.scipy-special-mpmath-6]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 310_000_000_000
+
+[groups.scipy-special-mpmath-7]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 570_000_000_000
+
+[groups.scipy-special-mpmath-8]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 670_000_000_000
+
+[groups.scipy-special-mpmath-9]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 37_000_000_000
+
+[groups.scipy-special-mpmath-10]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 660_000_000_000
+
+[groups.scipy-special-mpmath-11]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 620_000_000_000
+
+[groups.scipy-special-mpmath-12]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 250_000_000_000
+
+[groups.scipy-special-mpmath-13]
+# One test past the 480 G bound (539.5 G measured), kept a group of its own: TestSystematic::test_e1_complex
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 810_000_000_000
+
+[groups.scipy-special-mpmath-14]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 560_000_000_000
+
+[groups.scipy-special-mpmath-15]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 340_000_000_000
+
+[groups.scipy-special-mpmath-16]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 540_000_000_000
+
+[groups.scipy-special-mpmath-17]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 170_000_000_000
+
+[groups.scipy-special-mpmath-18]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 380_000_000_000
+
+[groups.scipy-special-mpmath-19]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 310_000_000_000
+
+[groups.scipy-special-mpmath-20]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 500_000_000_000
+
+[groups.scipy-special-mpmath-21]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 530_000_000_000
+
+[groups.scipy-special-mpmath-22]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 530_000_000_000
+
+[groups.scipy-special-mpmath-23]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 490_000_000_000
+
+[groups.scipy-special-mpmath-24]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 200_000_000_000
+
+[groups.scipy-special-mpmath-25]
+# One test past the 480 G bound (714.3 G measured), kept a group of its own: TestSystematic::test_gamma_complex
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 1_100_000_000_000
+
+[groups.scipy-special-mpmath-26]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 430_000_000_000
+
+[groups.scipy-special-mpmath-27]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 550_000_000_000
+
+[groups.scipy-special-mpmath-28]
+# One test past the 480 G bound (634.0 G measured), kept a group of its own: TestSystematic::test_rgamma_complex
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 960_000_000_000
+
+[groups.scipy-special-mpmath-29]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 350_000_000_000
+
+[groups.scipy-special-mpmath-30]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 610_000_000_000
+
+[groups.scipy-special-mpmath-31]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 340_000_000_000
+
+[groups.scipy-special-mpmath-32]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 670_000_000_000
+
+[groups.scipy-special-mpmath-33]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 660_000_000_000
+
+[groups.scipy-special-mpmath-34]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 250_000_000_000
+
+[groups.scipy-special-mpmath-35]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 190_000_000_000
+
+[groups.scipy-special-mpmath-36]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 430_000_000_000
+
+[groups.scipy-special-mpmath-37]
+paths = ["scipy/special/tests/test_mpmath.py"]
+tier = "release"
+release_by = "path"
+fuel = 420_000_000_000
+
+[groups.scipy-special-1]
+paths = [
+    "scipy/special/tests/test_basic.py",
+    "scipy/special/tests/test_bdtr.py",
+    "scipy/special/tests/test_boxcox.py",
+    "scipy/special/tests/test_cdft_asymptotic.py",
+    "scipy/special/tests/test_cephes_intp_cast.py",
+    "scipy/special/tests/test_cosine_distr.py",
+    "scipy/special/tests/test_data.py",
+    "scipy/special/tests/test_digamma.py",
+    "scipy/special/tests/test_erfinv.py",
+    "scipy/special/tests/test_exponential_integrals.py",
+    "scipy/special/tests/test_extending.py",
+    "scipy/special/tests/test_faddeeva.py",
+    "scipy/special/tests/test_gamma.py",
+    "scipy/special/tests/test_gammainc.py",
+    "scipy/special/tests/test_gen_harmonic.py",
+    "scipy/special/tests/test_hyp2f1.py",
+    "scipy/special/tests/test_hypergeometric.py",
+    "scipy/special/tests/test_iv_ratio.py",
+    "scipy/special/tests/test_kolmogorov.py",
+    "scipy/special/tests/test_lambertw.py",
+    "scipy/special/tests/test_legendre.py",
+    "scipy/special/tests/test_log1mexp.py",
+    "scipy/special/tests/test_loggamma.py",
+    "scipy/special/tests/test_logit.py",
+    "scipy/special/tests/test_logsumexp.py",
+    "scipy/special/tests/test_nan_inputs.py",
+    "scipy/special/tests/test_ndtr.py",
+    "scipy/special/tests/test_ndtri_exp.py",
+    "scipy/special/tests/test_orthogonal.py",
+    "scipy/special/tests/test_orthogonal_eval.py",
+    "scipy/special/tests/test_owens_t.py",
+    "scipy/special/tests/test_pcf.py",
+    "scipy/special/tests/test_pdtr.py",
+    "scipy/special/tests/test_powm1.py",
+    "scipy/special/tests/test_precompute_expn_asy.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 340_000_000_000
+
+[groups.scipy-special-precompute-gammainc-1]
+paths = ["scipy/special/tests/test_precompute_gammainc.py"]
+tier = "release"
+release_by = "path"
+fuel = 37_000_000_000
+
+[groups.scipy-special-precompute-gammainc-2]
+# One test past the 480 G bound (2847.6 G measured), kept a group of its own: test_d
+paths = ["scipy/special/tests/test_precompute_gammainc.py"]
+tier = "release"
+release_by = "path"
+fuel = 4_300_000_000_000
+
+[groups.scipy-special-precompute-gammainc-3]
+paths = ["scipy/special/tests/test_precompute_gammainc.py"]
+tier = "release"
+release_by = "path"
+fuel = 37_000_000_000
+
+[groups.scipy-special-precompute-gammainc-4]
+# One test past the 480 G bound (1537.7 G measured), kept a group of its own: test_gammaincc
+paths = ["scipy/special/tests/test_precompute_gammainc.py"]
+tier = "release"
+release_by = "path"
+fuel = 2_400_000_000_000
+
+[groups.scipy-special-2]
+paths = [
+    "scipy/special/tests/test_precompute_utils.py",
+    "scipy/special/tests/test_sf_error.py",
+    "scipy/special/tests/test_sici.py",
+    "scipy/special/tests/test_spence.py",
+    "scipy/special/tests/test_spfun_stats.py",
+    "scipy/special/tests/test_spherical_bessel.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 39_000_000_000
+
+[groups.scipy-special-3]
+paths = ["scipy/special/tests/test_support_alternative_backends.py"]
+tier = "release"
+release_by = "path"
+fuel = 350_000_000_000
+
+[groups.scipy-special-4]
+paths = [
+    "scipy/special/tests/test_trig.py",
+    "scipy/special/tests/test_ufunc_infra.py",
+    "scipy/special/tests/test_ufunc_signatures.py",
+    "scipy/special/tests/test_wright_bessel.py",
+    "scipy/special/tests/test_wrightomega.py",
+    "scipy/special/tests/test_zeta.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 46_000_000_000
+
+[groups.scipy-stats-axis-nan-policy-1]
+paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
+tier = "release"
+release_by = "path"
+fuel = 170_000_000_000
+
+[groups.scipy-stats-axis-nan-policy-2]
+paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
+tier = "release"
+release_by = "path"
+fuel = 340_000_000_000
+
+[groups.scipy-stats-axis-nan-policy-3]
+paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
+tier = "release"
+release_by = "path"
+fuel = 400_000_000_000
+
+[groups.scipy-stats-axis-nan-policy-4]
+paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
+tier = "release"
+release_by = "path"
+fuel = 430_000_000_000
+
+[groups.scipy-stats-axis-nan-policy-5]
+paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
+tier = "release"
+release_by = "path"
+fuel = 540_000_000_000
+
+[groups.scipy-stats-axis-nan-policy-6]
+paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
+tier = "release"
+release_by = "path"
+fuel = 330_000_000_000
+
+[groups.scipy-stats-continuous-1]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 540_000_000_000
+
+[groups.scipy-stats-continuous-2]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 230_000_000_000
+
+[groups.scipy-stats-continuous-3]
+# One test past the 480 G bound (1287.4 G measured), kept a group of its own: TestMakeDistribution::test_rv_generic[100-distdata100]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 2_000_000_000_000
+
+[groups.scipy-stats-continuous-4]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 370_000_000_000
+
+[groups.scipy-stats-continuous-5]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 400_000_000_000
+
+[groups.scipy-stats-continuous-6]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 490_000_000_000
+
+[groups.scipy-stats-continuous-7]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 460_000_000_000
+
+[groups.scipy-stats-continuous-8]
+paths = ["scipy/stats/tests/test_continuous.py"]
+tier = "release"
+release_by = "path"
+fuel = 330_000_000_000
+
+[groups.scipy-stats-continuous-basic-1]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 230_000_000_000
+
+[groups.scipy-stats-continuous-basic-2]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 540_000_000_000
+
+[groups.scipy-stats-continuous-basic-3]
+# One test past the 480 G bound (1035.5 G measured), kept a group of its own: test_cont_basic[500-studentized_range-arg99]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 1_600_000_000_000
+
+[groups.scipy-stats-continuous-basic-4]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 130_000_000_000
+
+[groups.scipy-stats-continuous-basic-5]
+# One test past the 480 G bound (709.4 G measured), kept a group of its own: test_cont_basic_fit[200-argus-arg15-MM-False]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 1_100_000_000_000
+
+[groups.scipy-stats-continuous-basic-6]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 130_000_000_000
+
+[groups.scipy-stats-continuous-basic-7]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 510_000_000_000
+
+[groups.scipy-stats-continuous-basic-8]
+# One test past the 480 G bound (996.6 G measured), kept a group of its own: test_cont_basic_fit[200-exponpow-arg83-MM-False]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 1_500_000_000_000
+
+[groups.scipy-stats-continuous-basic-9]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 350_000_000_000
+
+[groups.scipy-stats-continuous-basic-10]
+# One test past the 480 G bound (536.4 G measured), kept a group of its own: test_cont_basic_fit[200-genhalflogistic-arg135-MM-False]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 810_000_000_000
+
+[groups.scipy-stats-continuous-basic-11]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 340_000_000_000
+
+[groups.scipy-stats-continuous-basic-12]
+# One test past the 480 G bound (1615.1 G measured), kept a group of its own: test_cont_basic_fit[200-gompertz-arg167-MM-False]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 2_500_000_000_000
+
+[groups.scipy-stats-continuous-basic-13]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 66_000_000_000
+
+[groups.scipy-stats-continuous-basic-14]
+# One test past the 480 G bound (2055.8 G measured), kept a group of its own: test_cont_basic_fit[200-johnsonsb-arg214-MM-True]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 3_100_000_000_000
+
+[groups.scipy-stats-continuous-basic-15]
+# One test past the 480 G bound (1596.0 G measured), kept a group of its own: test_cont_basic_fit[200-johnsonsb-arg215-MM-False]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 2_400_000_000_000
+
+[groups.scipy-stats-continuous-basic-16]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 560_000_000_000
+
+[groups.scipy-stats-continuous-basic-17]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 480_000_000_000
+
+[groups.scipy-stats-continuous-basic-18]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 300_000_000_000
+
+[groups.scipy-stats-continuous-basic-19]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 650_000_000_000
+
+[groups.scipy-stats-continuous-basic-20]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 610_000_000_000
+
+[groups.scipy-stats-continuous-basic-21]
+paths = ["scipy/stats/tests/test_continuous_basic.py"]
+tier = "release"
+release_by = "path"
+fuel = 520_000_000_000
+
+[groups.scipy-stats-distributions-1]
+paths = ["scipy/stats/tests/test_distributions.py"]
+tier = "release"
+release_by = "path"
+fuel = 540_000_000_000
+
+[groups.scipy-stats-distributions-2]
+paths = ["scipy/stats/tests/test_distributions.py"]
+tier = "release"
+release_by = "path"
+fuel = 590_000_000_000
+
+[groups.scipy-stats-distributions-3]
+paths = ["scipy/stats/tests/test_distributions.py"]
+tier = "release"
+release_by = "path"
+fuel = 480_000_000_000
+
+[groups.scipy-stats-distributions-4]
+paths = ["scipy/stats/tests/test_distributions.py"]
+tier = "release"
+release_by = "path"
+fuel = 340_000_000_000
+
+[groups.scipy-stats-fit-1]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 600_000_000_000
+
+[groups.scipy-stats-fit-2]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 440_000_000_000
+
+[groups.scipy-stats-fit-3]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 300_000_000_000
+
+[groups.scipy-stats-fit-4]
+# One test past the 480 G bound (1677.6 G measured), kept a group of its own: TestFit::test_basic_fit_mle[nchypergeom_fisher]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 2_600_000_000_000
+
+[groups.scipy-stats-fit-5]
+# One test past the 480 G bound (1479.7 G measured), kept a group of its own: TestFit::test_basic_fit_mle[nchypergeom_wallenius]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 2_300_000_000_000
+
+[groups.scipy-stats-fit-6]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 470_000_000_000
+
+[groups.scipy-stats-fit-7]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 420_000_000_000
+
+[groups.scipy-stats-fit-8]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 250_000_000_000
+
+[groups.scipy-stats-fit-9]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 600_000_000_000
+
+[groups.scipy-stats-fit-10]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 530_000_000_000
+
+[groups.scipy-stats-fit-11]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 520_000_000_000
+
+[groups.scipy-stats-fit-12]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 580_000_000_000
+
+[groups.scipy-stats-fit-13]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 540_000_000_000
+
+[groups.scipy-stats-fit-14]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 460_000_000_000
+
+[groups.scipy-stats-fit-15]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 530_000_000_000
+
+[groups.scipy-stats-fit-16]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 400_000_000_000
+
+[groups.scipy-stats-fit-17]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 580_000_000_000
+
+[groups.scipy-stats-fit-18]
+paths = ["scipy/stats/tests/test_fit.py"]
+tier = "release"
+release_by = "path"
+fuel = 570_000_000_000
+
+[groups.scipy-stats-1-1]
+paths = [
+    "scipy/stats/tests/test_binned_statistic.py",
+    "scipy/stats/tests/test_censored_data.py",
+    "scipy/stats/tests/test_continued_fraction.py",
+    "scipy/stats/tests/test_continuous_fit_censored.py",
+    "scipy/stats/tests/test_correlation.py",
+    "scipy/stats/tests/test_crosstab.py",
+    "scipy/stats/tests/test_device_dtype.py",
+    "scipy/stats/tests/test_discrete_basic.py",
+    "scipy/stats/tests/test_entropy.py",
+    "scipy/stats/tests/test_fast_gen_inversion.py",
+    "scipy/stats/tests/test_hypotests.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 330_000_000_000
+
+[groups.scipy-stats-1-mgc-1]
+paths = ["scipy/stats/tests/test_mgc.py"]
+tier = "release"
+release_by = "path"
+fuel = 490_000_000_000
+
+[groups.scipy-stats-1-mgc-2]
+paths = ["scipy/stats/tests/test_mgc.py"]
+tier = "release"
+release_by = "path"
+fuel = 420_000_000_000
+
+[groups.scipy-stats-1-mgc-3]
+paths = ["scipy/stats/tests/test_mgc.py"]
+tier = "release"
+release_by = "path"
+fuel = 410_000_000_000
+
+[groups.scipy-stats-1-2-kdeoth-1]
+paths = ["scipy/stats/tests/test_kdeoth.py"]
+tier = "release"
+release_by = "path"
+fuel = 240_000_000_000
+
+[groups.scipy-stats-1-2-kdeoth-2]
+paths = ["scipy/stats/tests/test_kdeoth.py"]
+tier = "release"
+release_by = "path"
+fuel = 660_000_000_000
+
+[groups.scipy-stats-1-2-kdeoth-3]
+paths = ["scipy/stats/tests/test_kdeoth.py"]
+tier = "release"
+release_by = "path"
+fuel = 31_000_000_000
+
+[groups.scipy-stats-1-3]
+paths = [
+    "scipy/stats/tests/test_marray.py",
+    "scipy/stats/tests/test_morestats.py",
+    "scipy/stats/tests/test_mstats_basic.py",
+    "scipy/stats/tests/test_mstats_extras.py",
+    "scipy/stats/tests/test_multicomp.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 660_000_000_000
+
+[groups.scipy-stats-1-resampling-1]
+paths = ["scipy/stats/tests/test_resampling.py"]
+tier = "release"
+release_by = "path"
+fuel = 480_000_000_000
+
+[groups.scipy-stats-1-resampling-2]
+paths = ["scipy/stats/tests/test_resampling.py"]
+tier = "release"
+release_by = "path"
+fuel = 310_000_000_000
+
+[groups.scipy-stats-1-stats-1]
+paths = ["scipy/stats/tests/test_stats.py"]
+tier = "release"
+release_by = "path"
+fuel = 450_000_000_000
+
+[groups.scipy-stats-1-stats-2]
+paths = ["scipy/stats/tests/test_stats.py"]
+tier = "release"
+release_by = "path"
+fuel = 290_000_000_000
+
+[groups.scipy-stats-1-stats-3]
+# One test past the 480 G bound (1480.9 G measured), kept a group of its own: TestKSTwoSamples::test_gh12999[numpy]
+paths = ["scipy/stats/tests/test_stats.py"]
+tier = "release"
+release_by = "path"
+fuel = 2_300_000_000_000
+
+[groups.scipy-stats-1-stats-4]
+# One test past the 480 G bound (3023.3 G measured), kept a group of its own: TestKSTwoSamples::testLargeBoth[numpy]
+paths = ["scipy/stats/tests/test_stats.py"]
+tier = "release"
+release_by = "path"
+fuel = 4_600_000_000_000
+
+[groups.scipy-stats-1-stats-5]
+paths = ["scipy/stats/tests/test_stats.py"]
+tier = "release"
+release_by = "path"
+fuel = 330_000_000_000
+
+[groups.scipy-stats-1-4]
+paths = [
+    "scipy/stats/tests/test_multivariate.py",
+    "scipy/stats/tests/test_new_distributions.py",
+    "scipy/stats/tests/test_odds_ratio.py",
+    "scipy/stats/tests/test_quantile.py",
+    "scipy/stats/tests/test_rank.py",
+    "scipy/stats/tests/test_relative_risk.py",
+    "scipy/stats/tests/test_sensitivity_analysis.py",
+    "scipy/stats/tests/test_survival.py",
+    "scipy/stats/tests/test_tukeylambda_stats.py",
+    "scipy/stats/tests/test_variation.py",
+]
+tier = "release"
+release_by = "path"
+fuel = 450_000_000_000
+
+[[split]]
+file = "scipy/signal/tests/test_signaltools.py"
+groups = [
+    "scipy-signal-conv-method",
+    "scipy-signal-signaltools",
+]
+keywords = ["test_choose_conv_method and not _2"]
+
+[[split]]
+file = "scipy/sparse/linalg/tests/test_propack.py"
+groups = [
+    "scipy-smoke-slow-propack-1",
+    "scipy-smoke-slow-propack-2",
+    "scipy-smoke-slow-propack-3",
+    "scipy-smoke-slow-propack-4",
+    "scipy-smoke-slow-propack-5",
+    "scipy-smoke-slow-propack-6",
+    "scipy-smoke-slow-propack-7",
+]
+keywords = [
+    "test_examples[False-f",
+    "test_examples[False-complex6",
+    "test_examples[F",
+    "test_examples[True-f",
+    "test_examples[True-complex64]",
+    "test_examples[True-complex128]",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_sampling.py"
+groups = [
+    "scipy-smoke-slow-sampling-1",
+    "scipy-smoke-slow-sampling-2",
+]
+keywords = ["TestNumericalInversePolynomial"]
+
+[[split]]
+file = "scipy/integrate/tests/test_cubature.py"
+groups = [
+    "scipy-integrate-cubature-1",
+    "scipy-integrate-cubature-2",
+]
+keywords = [
+    "test_pass_str or test_pass_array_like_not_array or test_stops_after_max_subdivisions or test_a_and_b_must_be_1d or test_a_and_b_must_be_nonempty or test_zero_width_limits or test_limits_other_way_around or test_result_dtype_promoted_correctly or test_scalar_output or test_array_output or test_break_points or test_infinite_limits[numpy-problem0 or test_infinite_limits[numpy-problem1 or test_infinite_limits[numpy-problem2 or test_infinite_limits[numpy-problem3 or test_infinite_limits[numpy-problem4 or test_infinite_limits[numpy-problem5 or test_infinite_limits[numpy-problem6 or test_infinite_limits[numpy-problem7 or test_infinite_limits[numpy-problem8 or test_infinite_limits[numpy-problem9-gk1",
+]
+
+[[split]]
+file = "scipy/interpolate/tests/test_fitpack2.py"
+groups = [
+    "scipy-interpolate-fitpack2-1",
+    "scipy-interpolate-fitpack2-2",
+    "scipy-interpolate-fitpack2-3",
+    "scipy-interpolate-fitpack2-4",
+    "scipy-interpolate-fitpack2-5",
+]
+keywords = [
+    "TestUnivariateSpline or TestLSQBivariateSpline or TestSmoothBivariateSpline or test_bivariate_spline_noncontiguous_input or TestLSQSphereBivariateSpline or TestSmoothSphereBivariateSpline or test_defaults or test_interpolated_offgrid_points or test_midpoints or test_custom_matches_reference or test_evaluate or test_derivatives_grid or test_derivatives or test_partial_derivative_method_grid or test_partial_derivative_method or test_partial_derivative_order_too_large or test_broadcast or test_invalid_input or test_array_like_input or test_not_increasing_input or test_grid_sparse_meshgrid or test_grid_sparse_meshgrid_values or test_not_increasing_input_2d or test_spline_large_2d[spl_apis0 or test_spline_large_2d[spl_apis1-s_tols0 or test_spline_large_2d[spl_apis1-s_tols1-shape0]",
+    "test_spline_large_2d[spl_apis1-s_tols1-shape1]",
+    "test_spline_large_2d[spl_apis1-s_tols2-shape0]",
+    "test_spline_large_2d[spl_apis1-s_tols2-shape1]",
+]
+
+[[split]]
+file = "scipy/sparse/linalg/_isolve/tests/test_iterative.py"
+groups = [
+    "scipy-sparse-linalg-isolve-iterative-1",
+    "scipy-sparse-linalg-isolve-iterative-2",
+]
+keywords = [
+    "test_maxiter or test_convergence or test_precond_dummy or test_precond_inverse or test_atol or test_zero_rhs or test_maxiter_worsening or test_x0_working or test_x0_solves_problem_exactly or test_positional_error or test_invalid_atol or test_nD",
+]
+
+[[split]]
+file = "scipy/sparse/tests/test_64bit.py"
+groups = [
+    "scipy-sparse-64bit-1",
+    "scipy-sparse-64bit-2",
+    "scipy-sparse-64bit-3",
+]
+keywords = [
+    "Test64BitArray",
+    "test_no_64 or test_resiliency_limit_10",
+]
+
+[[split]]
+file = "scipy/sparse/tests/test_base.py"
+groups = [
+    "scipy-sparse-base-1",
+    "scipy-sparse-base-2",
+]
+keywords = [
+    "TestCSR or TestCSRMatrix or test_spmatrix_subscriptable or TestCSC or TestCSCMatrix or TestDOK or TestDOKMatrix or TestLIL or TestLILMatrix or TestCOO or TestCOOMatrix or test_sparray_subscriptable or TestDIA or TestDIAMatrix or TestBSR or TestBSRMatrix or TestCSRNonCanonical or TestCSRNonCanonicalMatrix or TestCSCNonCanonical or TestCSCNonCanonicalMatrix or TestBSRNonCanonical or TestBSRNonCanonicalMatrix",
+]
+
+[[split]]
+file = "scipy/special/tests/test_cdflib.py"
+groups = [
+    "scipy-special-cdflib-1",
+    "scipy-special-cdflib-2",
+    "scipy-special-cdflib-3",
+]
+keywords = [
+    "test_bdtrin or test_btdtria or test_btdtrib or test_fdtridfd or test_gdtria or test_gdtrib or test_gdtrix or test_nrdtrimn or test_nrdtrisd",
+    "test_stdtr or test_stdtridf or test_stdtrit or test_chdtriv or test_chndtridf or test_chndtrinc or test_chndtrix",
+]
+
+[[split]]
+file = "scipy/special/tests/test_mpmath.py"
+groups = [
+    "scipy-special-mpmath-betainc",
+    "scipy-special-mpmath-betaincc",
+    "scipy-special-mpmath-1-a",
+    "scipy-special-mpmath-1-b",
+    "scipy-special-mpmath-2",
+    "scipy-special-mpmath-3",
+    "scipy-special-mpmath-4",
+    "scipy-special-mpmath-5",
+    "scipy-special-mpmath-6",
+    "scipy-special-mpmath-7",
+    "scipy-special-mpmath-8",
+    "scipy-special-mpmath-9",
+    "scipy-special-mpmath-10",
+    "scipy-special-mpmath-11",
+    "scipy-special-mpmath-12",
+    "scipy-special-mpmath-13",
+    "scipy-special-mpmath-14",
+    "scipy-special-mpmath-15",
+    "scipy-special-mpmath-16",
+    "scipy-special-mpmath-17",
+    "scipy-special-mpmath-18",
+    "scipy-special-mpmath-19",
+    "scipy-special-mpmath-20",
+    "scipy-special-mpmath-21",
+    "scipy-special-mpmath-22",
+    "scipy-special-mpmath-23",
+    "scipy-special-mpmath-24",
+    "scipy-special-mpmath-25",
+    "scipy-special-mpmath-26",
+    "scipy-special-mpmath-27",
+    "scipy-special-mpmath-28",
+    "scipy-special-mpmath-29",
+    "scipy-special-mpmath-30",
+    "scipy-special-mpmath-31",
+    "scipy-special-mpmath-32",
+    "scipy-special-mpmath-33",
+    "scipy-special-mpmath-34",
+    "scipy-special-mpmath-35",
+    "scipy-special-mpmath-36",
+    "scipy-special-mpmath-37",
+]
+keywords = [
+    "TestSystematic and test_betainc and not test_betaincc",
+    "TestSystematic and test_betaincc",
+    "(test_expi_complex or test_expn_large_n or test_hyp0f1_gh5764 or test_hyp0f1_gh_1609 or test_hyperu_around_0 or test_hyp2f1_strange_points or test_hyp2f1_real_some_points or test_hyp2f1_some_points_2 or test_hyp2f1_real_some and not (test_hyp2f1_real_some_points) or test_hyp2f1_real_random or test_erf_complex or test_lpmv or test_beta and not (test_betainc or test_betaincc) or test_loggamma_taylor_transition or test_loggamma_taylor and not (test_loggamma_taylor_transition) or test_rgamma_zeros or test_digamma_roots or test_digamma_negreal or test_digamma_boundary) and (test_expi_complex or test_expn_large_n or test_hyp0f1_gh5764 or test_hyp0f1_gh_1609 or test_hyperu_around_0 or test_hyp2f1_strange_points or test_hyp2f1_real_some_points or test_hyp2f1_some_points_2 or test_hyp2f1_real_some and not (test_hyp2f1_real_some_points) or test_hyp2f1_real_random or test_erf_complex or test_lpmv)",
+    "test_expi_complex or test_expn_large_n or test_hyp0f1_gh5764 or test_hyp0f1_gh_1609 or test_hyperu_around_0 or test_hyp2f1_strange_points or test_hyp2f1_real_some_points or test_hyp2f1_some_points_2 or test_hyp2f1_real_some and not (test_hyp2f1_real_some_points) or test_hyp2f1_real_random or test_erf_complex or test_lpmv or test_beta and not (test_betainc or test_betaincc) or test_loggamma_taylor_transition or test_loggamma_taylor and not (test_loggamma_taylor_transition) or test_rgamma_zeros or test_digamma_roots or test_digamma_negreal or test_digamma_boundary",
+    "test_gammainc_boundary or test_spence_circle or test_sinpi_zeros or test_cospi_zeros or test_dn_quarter_period or test_wrightomega_branch or test_wrightomega_region1 or test_wrightomega_region2 or test_lambertw_smallz or test_airyai and not (test_airyai_complex or test_airyai_prime or test_airyai_prime_complex) or test_airyai_complex or test_airyai_prime and not (test_airyai_prime_complex) or test_airyai_prime_complex or test_airybi and not (test_airybi_complex or test_airybi_prime or test_airybi_prime_complex) or test_airybi_complex or test_airybi_prime and not (test_airybi_prime_complex)",
+    "test_airybi_prime_complex or test_bei or test_ber and not (test_bernoulli) or test_bernoulli or test_besseli and not (test_besseli_complex) or test_besseli_complex or test_besselj and not (test_besselj_complex) or test_besselj_complex",
+    "TestSystematic and (test_besselk and not (test_besselk_complex or test_besselk_int))",
+    "test_besselk_int",
+    "test_besselk_complex or test_bessely and not (test_bessely_complex or test_bessely_int) or test_bessely_complex or test_bessely_int",
+    "test_binom or test_chebyt_int or test_chebyt and not (test_chebyt_int) or test_chebyu_int or test_chebyu and not (test_chebyu_int) or test_chi and not (test_chi_complex)",
+    "TestSystematic and (test_chi_complex)",
+    "test_ci and not (test_ci_complex)",
+    "TestSystematic and (test_ci_complex)",
+    "test_cospi and not (test_cospi_complex or test_cospi_zeros) or test_cospi_complex or test_digamma and not (test_digamma_boundary or test_digamma_complex or test_digamma_negreal or test_digamma_roots)",
+    "test_digamma_complex or test_e1 and not (test_e1_complex)",
+    "TestSystematic and (test_e1_complex)",
+    "test_exprel or test_expm1_complex or test_log1p_complex or test_log1pmx",
+    "test_ei and not (test_ei_complex)",
+    "test_ei_complex or test_ellipe and not (test_ellipeinc or test_ellipeinc_largephi)",
+    "test_ellipeinc and not (test_ellipeinc_largephi)",
+    "test_ellipeinc_largephi or test_ellipf and not (test_ellipf_largephi or test_ellipfun_cn or test_ellipfun_dn or test_ellipfun_sn)",
+    "test_ellipf_largephi or test_ellipk and not (test_ellipkinc or test_ellipkinc_largephi) or test_ellipkinc and not (test_ellipkinc_largephi)",
+    "TestSystematic and (test_ellipkinc_largephi)",
+    "test_ellipfun_sn or test_ellipfun_cn or test_ellipfun_dn or test_erf and not (test_erf_complex or test_erfc or test_erfc_complex or test_erfi or test_erfi_complex) or test_erfc and not (test_erfc_complex) or test_erfc_complex",
+    "test_erfi and not (test_erfi_complex) or test_erfi_complex or test_ndtr and not (test_ndtr_complex) or test_ndtr_complex or test_log_ndtr and not (test_log_ndtr_complex) or test_log_ndtr_complex or test_eulernum",
+    "test_expint or test_fresnels or test_fresnelc",
+    "test_gamma and not (test_gamma_complex or test_gammainc or test_gammainc_boundary or test_gammaincc or test_gammaln)",
+    "TestSystematic and (test_gamma_complex)",
+    "test_gammainc and not (test_gammainc_boundary or test_gammaincc) or test_gammaincc or test_gammaln or test_gegenbauer and not (test_gegenbauer_complex or test_gegenbauer_complex_general or test_gegenbauer_int) or test_gegenbauer_int or test_gegenbauer_complex and not (test_gegenbauer_complex_general) or test_gegenbauer_complex_general or test_hankel1 or test_hankel2 or test_hermite or test_hyp0f1 and not (test_hyp0f1_complex or test_hyp0f1_gh5764 or test_hyp0f1_gh_1609) or test_hyp0f1_complex or test_hyp1f1 and not (test_hyp1f1_complex) or test_hyp1f1_complex or test_hyp2f1_complex or test_hyperu and not (test_hyperu_around_0) or test_igam_fac or test_j0 or test_j1 or test_jacobi and not (test_jacobi_int) or test_jacobi_int or test_kei or test_ker or test_laguerre and not (test_laguerre_int) or test_laguerre_int or test_lambertw_real",
+    "test_lanczos_sum_expg_scaled or test_legendre and not (test_legendre_int) or test_legendre_int or test_legenq and not (test_legenq_complex) or test_legenq_complex or test_lgam1p or test_loggamma and not (test_loggamma_taylor or test_loggamma_taylor_transition) or test_pcfd or test_pcfv or test_pcfw or test_polygamma or test_rgamma and not (test_rgamma_complex or test_rgamma_zeros)",
+    "TestSystematic and (test_rgamma_complex)",
+    "test_rf or test_sinpi and not (test_sinpi_complex or test_sinpi_zeros)",
+    "test_sinpi_complex",
+    "test_shi and not (test_shi_complex)",
+    "test_shi_complex or test_si and not (test_si_complex or test_sinpi or test_sinpi_complex or test_sinpi_zeros)",
+    "TestSystematic and (test_si_complex)",
+    "test_spence and not (test_spence_circle or test_spence_complex) or test_spence_complex or test_struveh",
+    "test_struvel or test_wrightomega_real",
+    "test_wrightomega and not (test_wrightomega_branch or test_wrightomega_real or test_wrightomega_region1 or test_wrightomega_region2) or test_hurwitz_zeta or test_riemann_zeta or test_zetac",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_axis_nan_policy.py"
+groups = [
+    "scipy-stats-axis-nan-policy-1",
+    "scipy-stats-axis-nan-policy-2",
+    "scipy-stats-axis-nan-policy-3",
+    "scipy-stats-axis-nan-policy-4",
+    "scipy-stats-axis-nan-policy-5",
+    "scipy-stats-axis-nan-policy-6",
+]
+keywords = [
+    "test_axis_nan_policy_fast",
+    "test_axis_nan_policy_full[a",
+    "test_axis_nan_policy_full[mixed--",
+    "test_axis_nan_policy_full[mixed-0 or test_axis_nan_policy_full[mixed-1 or test_axis_nan_policy_full[mixed-2 or test_axis_nan_policy_axis_is_None",
+    "test_keepdims or test_hypotest_back_compat_no_axis or test_axis_nan_policy_decorated_positional_axis or test_axis_nan_policy_decorated_positional_args or test_axis_nan_policy_decorated_keyword_samples or test_axis_nan_policy_decorated_pickled or test_check_empty_inputs or test_empty[k or test_empty[r or test_empty[m or test_empty[w or test_empty[g or test_empty[h or test_empty[p or test_empty[t or test_empty[s or test_empty[i or test_empty[j or test_empty[d or test_empty[v",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_continuous.py"
+groups = [
+    "scipy-stats-continuous-1",
+    "scipy-stats-continuous-2",
+    "scipy-stats-continuous-3",
+    "scipy-stats-continuous-4",
+    "scipy-stats-continuous-5",
+    "scipy-stats-continuous-6",
+    "scipy-stats-continuous-7",
+    "scipy-stats-continuous-8",
+]
+keywords = [
+    "Test_RealInterval or test_support_moments_sample",
+    "test_funcs or test_plot or test_complement_safe or test_icomplement_safe or test_subtraction_safe or test_logentropy_safe or test_logcdf2_safe or test_logexp_safe or test_sample_against_cdf or test_input_validation or test_rng_deepcopy_pickle or TestAttributes or test_rv_generic[0 or test_rv_generic[1- or test_rv_generic[10-",
+    "test_rv_generic[100",
+    "test_rv_generic[101 or test_rv_generic[102 or test_rv_generic[103 or test_rv_generic[104 or test_rv_generic[105 or test_rv_generic[106 or test_rv_generic[107 or test_rv_generic[108 or test_rv_generic[109 or test_rv_generic[11 or test_rv_generic[12 or test_rv_generic[13 or test_rv_generic[14 or test_rv_generic[15 or test_rv_generic[16 or test_rv_generic[17 or test_rv_generic[18 or test_rv_generic[19 or test_rv_generic[2 or test_rv_generic[3 or test_rv_generic[4",
+    "test_rv_generic[5 or test_rv_generic[6-",
+    "test_rv_generic[60",
+    "test_rv_generic[61 or test_rv_generic[62 or test_rv_generic[63 or test_rv_generic[64 or test_rv_generic[65 or test_rv_generic[66 or test_rv_generic[67 or test_rv_generic[68 or test_rv_generic[69 or test_rv_generic[7 or test_rv_generic[8",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_continuous_basic.py"
+groups = [
+    "scipy-stats-continuous-basic-1",
+    "scipy-stats-continuous-basic-2",
+    "scipy-stats-continuous-basic-3",
+    "scipy-stats-continuous-basic-4",
+    "scipy-stats-continuous-basic-5",
+    "scipy-stats-continuous-basic-6",
+    "scipy-stats-continuous-basic-7",
+    "scipy-stats-continuous-basic-8",
+    "scipy-stats-continuous-basic-9",
+    "scipy-stats-continuous-basic-10",
+    "scipy-stats-continuous-basic-11",
+    "scipy-stats-continuous-basic-12",
+    "scipy-stats-continuous-basic-13",
+    "scipy-stats-continuous-basic-14",
+    "scipy-stats-continuous-basic-15",
+    "scipy-stats-continuous-basic-16",
+    "scipy-stats-continuous-basic-17",
+    "scipy-stats-continuous-basic-18",
+    "scipy-stats-continuous-basic-19",
+    "scipy-stats-continuous-basic-20",
+    "scipy-stats-continuous-basic-21",
+]
+keywords = [
+    "test_cont_basic[500-a or test_cont_basic[500-b or test_cont_basic[500-c or test_cont_basic[500-d or test_cont_basic[500-e or test_cont_basic[500-f or test_cont_basic[500-g or test_cont_basic[500-h or test_cont_basic[500-i or test_cont_basic[500-j",
+    "test_cont_basic[500-k or test_cont_basic[500-l or test_cont_basic[500-m or test_cont_basic[500-n or test_cont_basic[500-p or test_cont_basic[500-r or test_cont_basic[500-se or test_cont_basic[500-sk",
+    "test_cont_basic[500-st",
+    "test_cont_basic[500-t or test_cont_basic[500-u or test_cont_basic[500-v or test_cont_basic[500-w or test_cont_basic_fit_cases or test_cont_basic_fit[200-al or test_cont_basic_fit[200-an or test_cont_basic_fit[200-arc or test_cont_basic_fit[200-argus-arg12 or test_cont_basic_fit[200-argus-arg13 or test_cont_basic_fit[200-argus-arg14",
+    "test_cont_basic_fit[200-argus-arg15",
+    "test_cont_basic_fit[200-b or test_cont_basic_fit[200-c or test_cont_basic_fit[200-d or test_cont_basic_fit[200-er or test_cont_basic_fit[200-expon- or test_cont_basic_fit[200-exponn or test_cont_basic_fit[200-exponpow-arg80 or test_cont_basic_fit[200-exponpow-arg81",
+    "test_cont_basic_fit[200-exponpow-arg82",
+    "test_cont_basic_fit[200-exponpow-arg83",
+    "test_cont_basic_fit[200-exponw or test_cont_basic_fit[200-f or test_cont_basic_fit[200-ga or test_cont_basic_fit[200-gene or test_cont_basic_fit[200-geng or test_cont_basic_fit[200-genhalflogistic-arg132 or test_cont_basic_fit[200-genhalflogistic-arg133 or test_cont_basic_fit[200-genhalflogistic-arg134",
+    "test_cont_basic_fit[200-genhalflogistic-arg135",
+    "test_cont_basic_fit[200-genhy or test_cont_basic_fit[200-geni or test_cont_basic_fit[200-genl or test_cont_basic_fit[200-genn or test_cont_basic_fit[200-genp or test_cont_basic_fit[200-gi or test_cont_basic_fit[200-gompertz-arg164 or test_cont_basic_fit[200-gompertz-arg165 or test_cont_basic_fit[200-gompertz-arg166",
+    "test_cont_basic_fit[200-gompertz-arg167",
+    "test_cont_basic_fit[200-gu or test_cont_basic_fit[200-h or test_cont_basic_fit[200-i or test_cont_basic_fit[200-jf or test_cont_basic_fit[200-johnsonsb-arg212 or test_cont_basic_fit[200-johnsonsb-arg213",
+    "test_cont_basic_fit[200-johnsonsb-arg214",
+    "test_cont_basic_fit[200-johnsonsb-arg215",
+    "test_cont_basic_fit[200-johnsonsu or test_cont_basic_fit[200-k or test_cont_basic_fit[200-l or test_cont_basic_fit[200-m or test_cont_basic_fit[200-n or test_cont_basic_fit[200-p",
+    "test_cont_basic_fit[200-r or test_cont_basic_fit[200-s or test_cont_basic_fit[200-t or test_cont_basic_fit[200-u or test_cont_basic_fit[200-v",
+    "test_cont_basic_fit[200-w or test_rvs_scalar or test_levy_stable_random_state_property or test_moments[a or test_moments[b or test_moments[c or test_moments[d or test_moments[e or test_moments[f or test_moments[g or test_moments[h or test_moments[i or test_moments[j",
+    "test_moments[k or test_moments[l or test_moments[m or test_moments[n or test_moments[p or test_moments[r",
+    "test_moments[s or test_moments[t or test_moments[u",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_distributions.py"
+groups = [
+    "scipy-stats-distributions-1",
+    "scipy-stats-distributions-2",
+    "scipy-stats-distributions-3",
+    "scipy-stats-distributions-4",
+]
+keywords = [
+    "test_api_regression or test_distributions_submodule or TestVonMises or test_support or TestRandInt or TestBinom or TestArcsine or TestBernoulli or TestBradford or TestCauchy or TestChi or TestCrystalBall or TestNBinom or TestGenInvGauss or TestGenHyperbolic or TestHypSecant or TestNormInvGauss or TestGeom or TestPlanck or TestGennorm or TestGibrat or TestGompertz or TestFoldNorm or TestHalfNorm or TestHalfCauchy or TestHalfLogistic or TestHalfgennorm or TestLaplaceasymmetric or TestTruncnorm or TestGenLogistic or TestHypergeom or TestLoggamma or TestJohnsonsu or TestJohnsonb or TestLogistic or TestLogser or TestGumbel_r_l or TestPareto or TestGenpareto or TestPearson3 or TestKappa4 or TestPoisson or TestKSTwo or TestZipf or TestDLaplace or TestInvgauss or TestLandau or TestLaplace or TestLogLaplace or TestPowerlaw or TestPowerLogNorm or TestPowerNorm or TestInvGamma or TestF or TestStudentT or TestRvDiscrete or TestSkewCauchy or TestJFSkewT or TestSkewNorm or TestExpon or TestNorm or TestUniform or TestExponNorm or TestGenExpon or TestTruncexpon or TestExponpow or TestSkellam or TestLognorm or TestBeta or TestBetaPrime or TestGamma or test_pdf_overflow_gh19616 or TestDgamma or TestChi2 or TestGumbelL or TestGumbelR",
+    "TestLevyStable or TestArrayArgument or TestDocstring or test_args_reduce or TestFitMethod or TestFrozen or TestExpect or TestNct or TestRecipInvGauss or TestRice or TestErlang or TestRayleigh or TestExponWeib or TestFatigueLife or TestWeibull or TestDweibull or TestTruncWeibull or TestRdist or TestTrapezoid or TestTriang or TestMaxwell or TestMielke or TestBurr or TestBurr12",
+    "test_cdf_against_tables or test_ppf_against_tables or test_cdf_against_mp or test_pdf_against_mp or test_moment_against_mp or test_pdf_integration or test_pdf_against_cdf",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_fit.py"
+groups = [
+    "scipy-stats-fit-1",
+    "scipy-stats-fit-2",
+    "scipy-stats-fit-3",
+    "scipy-stats-fit-4",
+    "scipy-stats-fit-5",
+    "scipy-stats-fit-6",
+    "scipy-stats-fit-7",
+    "scipy-stats-fit-8",
+    "scipy-stats-fit-9",
+    "scipy-stats-fit-10",
+    "scipy-stats-fit-11",
+    "scipy-stats-fit-12",
+    "scipy-stats-fit-13",
+    "scipy-stats-fit-14",
+    "scipy-stats-fit-15",
+    "scipy-stats-fit-16",
+    "scipy-stats-fit-17",
+    "scipy-stats-fit-18",
+]
+keywords = [
+    "test_cont_fit[MLE-a or test_cont_fit[MLE-b or test_cont_fit[MLE-c or test_cont_fit[MLE-d or test_cont_fit[MLE-e or test_cont_fit[MLE-f or test_cont_fit[MLE-g or test_cont_fit[MLE-h or test_cont_fit[MLE-i or test_cont_fit[MLE-j or test_cont_fit[MLE-k or test_cont_fit[MLE-l or test_cont_fit[MLE-m",
+    "test_cont_fit[MLE-n or test_cont_fit[MLE-p or test_cont_fit[MLE-r or test_cont_fit[MLE-s or test_cont_fit[MLE-t or test_cont_fit[MLE-u or test_cont_fit[MLE-v or test_cont_fit[MLE-w or test_cont_fit[MM or test_non_default_loc_scale_mle_fit or test_expon_fit or test_fit_error or test_nnlf_and_related_methods or test_fitstart or test_dist_iv or test_data_iv or test_bounds_iv or test_guess_iv",
+    "test_basic_fit_mle[b or test_basic_fit_mle[d or test_basic_fit_mle[geo or test_basic_fit_mle[h",
+    "test_basic_fit_mle[nchypergeom_fisher]",
+    "test_basic_fit_mle[nchypergeom_wallenius]",
+    "test_basic_fit_mle[l or test_basic_fit_mle[n or test_basic_fit_mle[p",
+    "test_basic_fit_mle[r or test_basic_fit_mle[s or test_basic_fit_mle[z or test_basic_fit_mle[y or test_basic_fit_mle[a or test_basic_fit_mle[c or test_basic_fit_mle[e or test_basic_fit_mle[f]",
+    "test_basic_fit_mle[f or test_basic_fit_mle[i or test_basic_fit_mle[j or test_basic_fit_mle[k or test_basic_fit_mle[m or test_basic_fit_mle[t] or test_basic_fit_mle[tr",
+    "test_basic_fit_mle[t",
+    "test_basic_fit_mle[u or test_basic_fit_mle[v or test_basic_fit_mle[w or test_basic_fit_mse[b or test_basic_fit_mse[d",
+    "test_basic_fit_mse[g or test_basic_fit_mse[h or test_basic_fit_mse[nchypergeom_f",
+    "test_basic_fit_mse[n",
+    "test_basic_fit_mse[l or test_basic_fit_mse[p or test_basic_fit_mse[r or test_basic_fit_mse[s or test_basic_fit_mse[z or test_basic_fit_mse[y or test_basic_fit_mse[a",
+    "test_basic_fit_mse[c or test_basic_fit_mse[e or test_basic_fit_mse[f] or test_basic_fit_mse[f or test_basic_fit_mse[i or test_basic_fit_mse[j",
+    "test_basic_fit_mse or test_arcsine or test_argus or test_beta or test_foldnorm or test_nakagami or test_powerlaw or test_truncpareto or test_truncweibull_min or test_missing_shape_bounds or test_fit_only_loc_scale or test_everything_fixed or test_failure",
+    "test_guess and not (test_guess_iv) or test_mse_accuracy_1 or test_mse_accuracy_2 or TestGoodnessOfFit or TestFitResult",
+    "test_basic_fit_mle[ga",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_mgc.py"
+groups = [
+    "scipy-stats-1-mgc-1",
+    "scipy-stats-1-mgc-2",
+    "scipy-stats-1-mgc-3",
+]
+keywords = [
+    "TestMGCErrorWarnings or test_oned or test_fived",
+    "TestMGCStat and (test_twosamp)",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_resampling.py"
+groups = [
+    "scipy-stats-1-resampling-1",
+    "scipy-stats-1-resampling-2",
+]
+keywords = ["TestBootstrap or TestMonteCarloHypothesisTest or TestPower"]
+
+[[split]]
+file = "scipy/stats/tests/test_stats.py"
+groups = [
+    "scipy-stats-1-stats-1",
+    "scipy-stats-1-stats-2",
+    "scipy-stats-1-stats-3",
+    "scipy-stats-1-stats-4",
+    "scipy-stats-1-stats-5",
+]
+keywords = [
+    "TestTrimmedStats or TestPearsonrWilkinson or TestPearsonr or TestFisherExact or TestCorrSpearmanr or TestKendallTau or TestWeightedTau or TestRegression or TestCumfreq or TestRelfreq or TestScoreatpercentile or TestMode or TestSEM or TestZmap or TestZscore or TestGZscore or TestMedianAbsDeviation or TestIQR or TestMoments or TestSkew or TestKurtosis or TestTTest_1samp or TestPercentileOfScore or TestPowerDivergence or TestChisquare or TestFriedmanChiSquare or TestKSTest or TestKSOneSample or testSmall or testTwoVsThree or testTwoVsFour or test100_100 or test100_110 or testRepeatedValues or testEqualSizes or testMiddlingBoth or testMediumBoth or testLarge and not (testLargeBoth) or test_gh11184 and not (test_gh11184_bigger)",
+    "test_gh11184_bigger",
+    "test_gh12999[numpy]",
+    "testLargeBoth[numpy]",
+]
+
+[[split]]
+file = "scipy/special/tests/test_precompute_gammainc.py"
+groups = [
+    "scipy-special-precompute-gammainc-1",
+    "scipy-special-precompute-gammainc-2",
+    "scipy-special-precompute-gammainc-3",
+    "scipy-special-precompute-gammainc-4",
+]
+keywords = [
+    "test_g and not (test_gammainc or test_gammaincc) or test_alpha",
+    "test_d",
+    "test_gammainc and not (test_gammaincc)",
+]
+
+[[split]]
+file = "scipy/stats/tests/test_kdeoth.py"
+groups = [
+    "scipy-stats-1-2-kdeoth-1",
+    "scipy-stats-1-2-kdeoth-2",
+    "scipy-stats-1-2-kdeoth-3",
+]
+keywords = [
+    "test_kde_1d and not (test_kde_1d_weighted) or test_kde_1d_weighted or test_kde_2d and not (test_kde_2d_weighted) or test_kde_2d_weighted or test_kde_bandwidth_method and not (test_kde_bandwidth_method_weighted) or test_kde_bandwidth_method_weighted or test_gaussian_kde_subclassing or test_gaussian_kde_covariance_caching or test_gaussian_kde_monkeypatch or test_kde_integer_input or test_kde_output_dtype or test_pdf_logpdf_validation or test_pdf_logpdf and not (test_pdf_logpdf_validation or test_pdf_logpdf_weighted) or test_pdf_logpdf_weighted or test_marginal_1_axis or test_marginal_2_axis or test_marginal_iv",
+    "test_logpdf_overflow",
+]
+
+[[expected]]
+id = "no-processes"
+group = "scipy-integrate-1"
+outcome = "failed"
+match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
+reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
+
+[[expected]]
+id = "no-native-id-test-names"
+group = "scipy-interpolate-1"
+outcome = "failed"
+match = "has no attribute 'get_native_id'"
+reason = "the runtime's threading names no native thread id on WASI, and these tests make their temporary file names from it (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-interpolate-1"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-interpolate-2"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-interpolate-fitpack2-1"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "enotsup-io"
+group = "scipy-io-harwell_boeing-to-io"
+outcome = "failed"
+match = "OSError: \\[Errno 58\\] Not supported"
+reason = "numpy's fromfile and tofile duplicate the file's descriptor, which WASI preview1 refuses, so scipy.io's FortranFile and wavfile fail (README)"
+
+[[expected]]
+id = "enotsup-io-file-left-open-at-setup"
+group = "scipy-io-harwell_boeing-to-io"
+outcome = "error"
+match = "Exception ignored while finalizing file <_io\\.FileIO name='/upstream-scipy/tree/scipy/io/tests/data/"
+reason = "a file that a failed FortranFile read left open (numpy's fromfile cannot duplicate its descriptor on WASI) is reported when it is finalized, during whichever test runs then, at setup or teardown (README)"
+
+[[expected]]
+id = "enotsup-io-no-warning"
+group = "scipy-io-harwell_boeing-to-io"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'scipy\\.io\\.wavfile\\.WavFileWarning'>"
+reason = "wavfile's read fails with ENOTSUP inside the test's warning block (numpy's fromfile cannot duplicate the descriptor on WASI), so the warning the test expects never comes (README)"
+
+[[expected]]
+id = "no-mmap"
+group = "scipy-io-harwell_boeing-to-io"
+outcome = "failed"
+match = "mmap is unavailable"
+reason = "no mmap: the stand-in raises OSError (README)"
+
+[[expected]]
+id = "no-native-id-test-names"
+group = "scipy-io-harwell_boeing-to-io"
+outcome = "failed"
+match = "has no attribute 'get_native_id'"
+reason = "the runtime's threading names no native thread id on WASI, and these tests make their temporary file names from it (README)"
+
+[[expected]]
+id = "wasm32-memory"
+group = "scipy-io-harwell_boeing-to-io"
+outcome = "failed"
+match = "array is too big|MemoryError|Unable to allocate"
+reason = "wasm32's 4 GiB address space bounds the guest; these tests ask for more (README)"
+
+[[expected]]
+id = "no-native-id-uarray"
+group = "scipy-lib-to-fft"
+outcome = "failed"
+match = "has no attribute 'get_native_id'"
+reason = "uarray's set_backend and skip_backend read threading.get_native_id(), which the runtime's threading lacks on WASI, so switching scipy.fft's backend fails (README)"
+
+[[expected]]
+id = "no-processes"
+group = "scipy-lib-to-fft"
+outcome = "failed"
+match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
+reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
+
+[[expected]]
+id = "odr-stand-in-visible"
+group = "scipy-lib-to-fft"
+outcome = "failed"
+match = "Found unexpected modules: \\['scipy\\.odr'\\]"
+reason = "scipy's public-API check finds the product's scipy.odr stand-in module, which upstream removes in 1.19 and the product keeps as a stand-in"
+
+[[expected]]
+id = "test-only-modules"
+group = "scipy-lib-to-fft"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'DeprecationWarning'>"
+reason = "the test imports scipy's test-only C module _test_deprecation_call, which the product leaves out on purpose; the judge-only binary the roadmap reserves (088) links it"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-ndimage-to-optimize-trustregion_constr"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-processes"
+group = "scipy-optimize-1-1"
+outcome = "failed"
+match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
+reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
+
+[[expected]]
+id = "no-processes"
+group = "scipy-optimize-1-2"
+outcome = "failed"
+match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
+reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
+
+[[expected]]
+id = "no-fp-exceptions"
+group = "scipy-optimize-2"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
+reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
+
+[[expected]]
+id = "no-processes"
+group = "scipy-optimize-3"
+outcome = "failed"
+match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
+reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-optimize-3"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "float32-rounding"
+group = "scipy-signal"
+outcome = "failed"
+match = "^AssertionError:$"
+reason = "two of 483 float32 values miss the test's 1e-5 absolute tolerance by about one float32 step (1.19e-5): wasm's float rounding differs from native's (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-signal-signaltools"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-smoke-a"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-fp-exceptions"
+group = "scipy-smoke-b"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
+reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
+
+[[expected]]
+id = "no-native-id-test-names"
+group = "scipy-smoke-b"
+outcome = "failed"
+match = "has no attribute 'get_native_id'"
+reason = "the runtime's threading names no native thread id on WASI, and these tests make their temporary file names from it (README)"
+
+[[expected]]
+id = "no-native-id-test-names-at-setup"
+group = "scipy-smoke-b"
+outcome = "error"
+match = "has no attribute 'get_native_id'"
+reason = "the runtime's threading names no native thread id on WASI, and these tests make their temporary file names from it, at setup or teardown (README)"
+
+[[expected]]
+id = "no-processes"
+group = "scipy-smoke-b"
+outcome = "failed"
+match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
+reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-smoke-b"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-threads-results"
+group = "scipy-smoke-b"
+outcome = "failed"
+match = "^AssertionError:$"
+reason = "a check of work that would run on threads: Matrix Market's parallelism stays 1 (the carried patch reads and writes serially) and qmc's C++ workers cannot start, so their result is unset (README)"
+
+[[expected]]
+id = "no-threads-unraisable-at-setup"
+group = "scipy-smoke-b"
+outcome = "error"
+match = "PytestUnraisableExceptionWarning: Exception ignored in: 'scipy\\.stats\\._qmc_cy\\.threaded_loops'"
+reason = "no threads: qmc's C++ workers fail to start and the exception they leave is reported when pytest collects it, at setup or teardown (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-smoke-slow-9"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "wasm32-memory"
+group = "scipy-smoke-slow-9"
+outcome = "failed"
+match = "array is too big|MemoryError|Unable to allocate"
+reason = "wasm32's 4 GiB address space bounds the guest; these tests ask for more (README)"
+
+[[expected]]
+id = "no-fp-exceptions"
+group = "scipy-sparse-1"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
+reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-sparse-csgraph-to-sparse-linalg-eigen"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-threads"
+group = "scipy-spatial"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed"
+reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
+
+[[expected]]
+id = "no-fp-exceptions"
+group = "scipy-special-2"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
+reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
+
+[[expected]]
+id = "mpmath-tolerance"
+group = "scipy-special-mpmath-10"
+outcome = "failed"
+match = "^AssertionError:$"
+reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
+
+[[expected]]
+id = "mpmath-tolerance"
+group = "scipy-special-mpmath-2"
+outcome = "failed"
+match = "^AssertionError:$"
+reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
+
+[[expected]]
+id = "mpmath-tolerance"
+group = "scipy-special-mpmath-37"
+outcome = "failed"
+match = "^AssertionError:$"
+reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
+
+[[expected]]
+id = "mpmath-tolerance"
+group = "scipy-special-mpmath-6"
+outcome = "failed"
+match = "^AssertionError:$"
+reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
+
+[[expected]]
+id = "no-processes"
+group = "scipy-stats-1-mgc-3"
+outcome = "failed"
+match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
+reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
+
+[[expected]]
+id = "no-fp-exceptions"
+group = "scipy-stats-1-stats-5"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
+reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
+
+[[expected]]
+id = "fit-flat-likelihood"
+group = "scipy-stats-fit-1"
+outcome = "failed"
+match = "^AssertionError:$"
+reason = "fitting the f distribution to interval-censored data, the first shape parameter barely moves the likelihood: the guest's optimizer stops at 341.2 where native's stops at 290.5 (the other three within 3%), since wasm rounds differently (README)"
+
+[[expected]]
+id = "no-fp-exceptions"
+group = "scipy-stats-fit-2"
+outcome = "failed"
+match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
+reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"

@@ -1,0 +1,1 @@
+src/icalendar/tests/test_issue_1073_pyodide_import.py::test_zoneinfo_thread_safe_initialization

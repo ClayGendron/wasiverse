@@ -1,0 +1,18 @@
+# referencing's own tests in the guest, from its test source. The whole suite is the smoke group, in the normal tier: each test in exactly one tier.
+# Its suite test reads the referencing suite three folders up from itself, so `suite` is staged
+# beside the tests. Its `subtests` fixture is the kit's pytest's own.
+
+package = "referencing"
+driver = "package"
+grant = "/upstream-referencing"
+test_source = true
+wheel = "referencing-0.37.0-py3-none-any.whl"
+stage_folders = ["referencing/tests", "suite"]
+cwd = "tree"
+markers = []
+package_inits = true
+
+[groups.referencing-smoke]
+paths = ["referencing/tests"]
+smoke = "the whole suite: a smaller smoke group would cost as much, a session's start being most of it"
+fuel = 24_000_000_000

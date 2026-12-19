@@ -1,0 +1,64 @@
+# jsonschema's own tests in the guest, from its test source. The smoke group runs in the normal tier, the rest in the release tier: each test in
+# exactly one tier. The JSON Schema Test Suite, which the release group runs, sits in `json` beside
+# the package in the sdist; the tests look for it beside the package unless told where, and the
+# package is in the zip, so the stage holds it and the environment names it. The tests import
+# jsonpath-ng, a test-only wheel, and attrs and referencing, which the set ships.
+
+package = "jsonschema"
+driver = "package"
+grant = "/upstream-jsonschema"
+test_source = true
+wheel = "jsonschema-4.26.0-py3-none-any.whl"
+stage_folders = ["jsonschema/tests", "json"]
+cwd = "tree"
+markers = []
+kit_extra = ["jsonpath-ng"]
+package_inits = true
+
+[env.JSON_SCHEMA_TEST_SUITE]
+value = "/upstream-jsonschema/tree/json"
+reason = "the tests find the JSON Schema Test Suite beside the package unless it names the suite's folder; the package is in the zip, so it names the staged one, as jsonschema's own runs do from a checkout elsewhere"
+
+[groups.jsonschema-smoke]
+paths = [
+    "jsonschema/tests/test_cli.py",
+    "jsonschema/tests/test_deprecations.py",
+    "jsonschema/tests/test_exceptions.py",
+    "jsonschema/tests/test_format.py",
+    "jsonschema/tests/test_types.py",
+    "jsonschema/tests/test_utils.py",
+    "jsonschema/tests/test_validators.py",
+]
+smoke = "the validators, their errors, formats, types and the command line's parsing, the package and referencing from the zip and rpds' maps from Rust"
+fuel = 25_000_000_000
+
+[groups.jsonschema-r]
+paths = ["jsonschema/tests"]
+tier = "release"
+release_by = "path"
+fuel = 210_000_000_000
+
+[[not_selected]]
+files = ["jsonschema/tests/typing"]
+reason = "a module a type checker reads, assigning each validator class to a variable of the protocol's type; it holds no test, and nothing of it runs when a program does"
+
+[[expected]]
+id = "no-processes"
+group = "jsonschema-smoke"
+outcome = "failed"
+match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
+reason = "no processes: the guest cannot start one (README); these tests run `python -m jsonschema` in another process for its version and its usage notes"
+
+[[expected]]
+id = "no-threads"
+group = "jsonschema-smoke"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed|start_new_thread"
+reason = "no threads: the guest cannot start one (README); the test validates a document in a second thread"
+
+[[expected]]
+id = "package-in-zip"
+group = "jsonschema-smoke"
+outcome = "failed"
+match = "!= '/usr/local/lib/python\\d+\\.zip/importlib/__init__\\.pyc'"
+reason = "the standard library is bytecode in the stdlib zip, so importlib's `__file__` names its `.pyc` while a warning raised from its code names the `.py` it was compiled from (README); the test compares the two"

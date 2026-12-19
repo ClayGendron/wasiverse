@@ -1,0 +1,47 @@
+# wrapt's own tests in the guest, from its test source. The whole suite runs in the release tier, a smoke group in the normal
+# tier: each test in exactly one tier.
+
+package = "wrapt"
+driver = "package"
+grant = "/upstream-wrapt"
+test_source = true
+wheel = "wrapt-2.5.2-py3-none-any.whl"
+stage_folders = ["tests/core"]
+support_files = ["tests/conftest.py"]
+extra_sys_path = ["tests/core"]
+cwd = "tree"
+markers = []
+
+[groups.wrapt-smoke]
+paths = ["tests/core"]
+smoke = "the whole suite: a smaller smoke group would cost as much, a session's start being most of it"
+fuel = 38_000_000_000
+
+[[expected]]
+id = "importlib-module-names"
+group = "wrapt-smoke"
+outcome = "failed"
+match = "'Tests\\.misc\\.l.*gTools_test\\.A' == 'loggingTools_test\\.A'|'tests\\.test_utils\\.X object' == 'test_utils\\.X object'|<FunctionWrapper at \\w+ for function at \\w+> is not None|No module named 'test_platypus_xref'"
+reason = "the driver imports test modules with pytest's importlib mode, so no test folder goes on sys.path and a test module is named by its package path; a test that checks its own module's name, or imports itself by that name, sees the longer one (README)"
+
+[[expected]]
+id = "no-asyncio-loop"
+group = "wrapt-smoke"
+outcome = "failed"
+match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator"
+reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at teardown (README)"
+
+[[expected]]
+id = "no-threads"
+group = "wrapt-smoke"
+outcome = "failed"
+match = "can't start new thread|thread constructor failed|start_new_thread|unable to start watchdog thread|TqdmMonitorWarning|instances still in existence|'NoneType' object does not support the context manager protocol"
+reason = "no threads: the guest cannot start one (README), so tqdm's monitor and write locks are absent too"
+
+[[expected]]
+id = "zip-importer"
+group = "wrapt-smoke"
+outcome = "failed"
+match = "zipimporter object"
+reason = "the product's modules come from the stdlib zip, loaded by zipimport, not by a file finder (README)"
+

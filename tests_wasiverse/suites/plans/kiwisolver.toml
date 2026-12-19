@@ -1,0 +1,14 @@
+# kiwisolver's own tests in the guest.
+# The keys are matplotlib.toml's. kiwisolver's C++ tests (tests/*.cpp) need a C++ test binary
+# built for the guest and are not staged (Scope).
+
+package = "kiwisolver"
+driver = "package"
+grant = "/upstream-kiwisolver"
+stage_folders = ["py/tests"]
+cwd = "/tmp/work"
+markers = []
+
+[groups.kiwisolver]
+paths = ["py/tests"]
+fuel = 20_000_000_000

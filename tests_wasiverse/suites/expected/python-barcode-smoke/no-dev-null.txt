@@ -1,0 +1,1 @@
+tests/test_ean.py::test_ean_checksum_supplied_placeholder

@@ -1,0 +1,174 @@
+# pandas' own tests in the guest.
+# The keys are numpy.toml's. `support` names files staged for import but not collected: tests in
+# two groups import pandas.tests.extension.decimal (groupby/aggregate/test_other.py,
+# reshape/concat/test_concat.py). The Styler's eight templates are staged where pandas' own tests
+# read them by path, beside the tests as in pandas' source tree (style/test_html.py's `env`
+# fixture and `test_html_template_extends_options`): the product reads its own copies
+# from the zip, through the carried patch.
+
+package = "pandas"
+marker = "not slow and not network and not db"
+release_marker = "slow and not network and not db"
+excluded_marker = "network or db"
+excluded_reason = "no tier runs pandas' network and database tests: the guest has no network and no database server (README.md)"
+args = ["--no-strict-data-files"]
+path_packages = ["pandas"]
+markers = []
+support = [
+    "pandas/conftest.py",
+    "pandas/tests/extension/__init__.py",
+    "pandas/tests/extension/decimal/__init__.py",
+    "pandas/tests/extension/decimal/array.py",
+    "pandas/io/formats/templates/html.tpl",
+    "pandas/io/formats/templates/html_style.tpl",
+    "pandas/io/formats/templates/html_table.tpl",
+    "pandas/io/formats/templates/latex.tpl",
+    "pandas/io/formats/templates/latex_longtable.tpl",
+    "pandas/io/formats/templates/latex_table.tpl",
+    "pandas/io/formats/templates/string.tpl",
+    "pandas/io/formats/templates/typst.tpl",
+]
+
+[groups.pandas-frame]
+paths = ["pandas/tests/frame"]
+fuel = 520_000_000_000
+
+[groups.pandas-groupby]
+paths = ["pandas/tests/groupby"]
+fuel = 720_000_000_000
+
+[groups.pandas-reshape]
+paths = ["pandas/tests/reshape"]
+fuel = 160_000_000_000
+
+[groups.pandas-io-parser]
+paths = ["pandas/tests/io/parser"]
+fuel = 261_000_000_000
+
+[groups.pandas-io-formats]
+paths = ["pandas/tests/io/formats"]
+fuel = 120_000_000_000
+
+[groups.pandas-tslibs]
+paths = ["pandas/tests/tslibs"]
+fuel = 59_000_000_000
+
+[groups.pandas-internals]
+paths = ["pandas/tests/internals"]
+fuel = 28_000_000_000
+
+[groups.pandas-libs]
+paths = ["pandas/tests/libs"]
+fuel = 35_000_000_000
+
+[groups.pandas-slow-a]
+paths = ["pandas/tests/frame", "pandas/tests/groupby"]
+fuel = 460_000_000_000
+tier = "release"
+
+[groups.pandas-slow-b]
+paths = [
+    "pandas/tests/reshape",
+    "pandas/tests/io/parser",
+    "pandas/tests/io/formats",
+    "pandas/tests/tslibs",
+    "pandas/tests/internals",
+    "pandas/tests/libs",
+]
+fuel = 130_000_000_000
+tier = "release"
+
+# The classes of known failures: a failed or errored test goes to the first class
+# of its group whose outcome and `match` (a regular expression searched in the one-line reason)
+# fit. Each class's members are listed in expected/<group>/<id>.txt, and its check passes only
+# when the class's members are exactly that list. A class a fix emptied keeps its id and an empty
+# list, as a record, so that a failure that comes back is caught by its cause.
+
+[[expected]]
+id = "zip-code-names"
+group = "pandas-frame"
+outcome = "failed"
+match = 'Warning not set with correct stacklevel'
+reason = "the zip's code objects carry relative file names, so pandas' warnings point inside pandas"
+
+[[expected]]
+id = "zip-code-names"
+group = "pandas-groupby"
+outcome = "failed"
+match = 'Warning not set with correct stacklevel'
+reason = 'the same'
+
+[[expected]]
+id = "zip-code-names"
+group = "pandas-reshape"
+outcome = "failed"
+match = 'Warning not set with correct stacklevel'
+reason = 'the same'
+
+[[expected]]
+id = "zip-code-names"
+group = "pandas-io-parser"
+outcome = "failed"
+match = 'Warning not set with correct stacklevel'
+reason = 'the same'
+
+[[expected]]
+id = "no-mmap"
+group = "pandas-io-parser"
+outcome = "failed"
+match = 'mmap is unavailable'
+reason = 'no mmap on WASI'
+
+[[expected]]
+id = "zip-code-names"
+group = "pandas-io-formats"
+outcome = "failed"
+match = 'Warning not set with correct stacklevel'
+reason = "the zip's code objects carry relative file names, so pandas' warnings point inside pandas"
+
+[[expected]]
+id = "no-processes"
+group = "pandas-tslibs"
+outcome = "failed"
+match = 'wasi does not support processes'
+reason = 'no processes: subprocess is unavailable on WASI'
+
+# pandas' Styler, and `to_latex`, which renders through it: the tests that import jinja2 ran as
+# skips before it was in the zip, and failed where the Styler loaded its templates by path from
+# the zip. The carried patch that reads them from the zip emptied both classes;
+# its eleven Styler files that stopped at collection are selected again.
+
+[[expected]]
+id = "styler-templates"
+group = "pandas-frame"
+outcome = "failed"
+match = 'TemplateNotFound'
+reason = "pandas' Styler loads html.tpl with jinja2's FileSystemLoader by path from the zip (inspect.getmembers and the LaTeX repr reach it)"
+
+[[expected]]
+id = "styler-templates"
+group = "pandas-io-formats"
+outcome = "failed"
+match = 'TemplateNotFound|Regex pattern did not match'
+reason = "the same; jinja2's TemplateNotFound is a LookupError, so test_filepath_or_buffer_arg's pytest.raises(LookupError, match='unknown encoding') for to_latex catches it with another message"
+
+[[expected]]
+id = "no-threads"
+group = "pandas-slow-b"
+outcome = "failed"
+match = "module 'os' has no attribute 'pipe'"
+reason = "no threads: pandas' multi-thread reader starts a thread pool, which needs os.pipe (README)"
+
+[[expected]]
+id = "no-mmap"
+group = "pandas-slow-b"
+outcome = "failed"
+match = 'mmap is unavailable'
+reason = "no mmap on WASI: pandas 3.1.0's parallel read_csv maps the file, and its slow tests call it directly"
+
+[[expected]]
+id = "wasm32-int32"
+group = "pandas-slow-b"
+outcome = "failed"
+match = 'Attributes of DataFrame\.iloc\[:, 0\] \(column name="a"\) are different'
+reason = "numpy's default integer is 32 bits on wasm32: pandas 3.1.0's test builds its expected categories with numpy's default integer, while read_csv infers int64 categories, as it does natively (README)"

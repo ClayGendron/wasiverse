@@ -1,0 +1,25 @@
+# qrcode-artistic's own tests in the guest, from its test source, the pinned sdist. The whole suite is the smoke group, in the normal tier: each test
+# in exactly one tier. The sdist leaves out tests/artistic/, the four pictures the background
+# tests draw on, so those tests fail on the missing file, a class.
+
+package = "qrcode-artistic"
+driver = "package"
+grant = "/upstream-qrcode-artistic"
+test_source = true
+wheel = "qrcode_artistic-3.0.2-py3-none-any.whl"
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "tree"
+markers = []
+
+[groups.qrcode-artistic-smoke]
+paths = ["tests"]
+smoke = "the whole suite: Pillow images of QR and Micro QR codes, and codes over a picture, through segno's plugin entry points from the zip"
+fuel = 36_000_000_000
+
+[[expected]]
+id = "sdist-lacks-data"
+group = "qrcode-artistic-smoke"
+outcome = "failed"
+match = "No such file or directory: '/upstream-qrcode-artistic/tree/tests/artistic/"
+reason = "the qrcode-artistic sdist does not carry tests/artistic/, the pictures these tests put a code over; only a git checkout has them (README)"

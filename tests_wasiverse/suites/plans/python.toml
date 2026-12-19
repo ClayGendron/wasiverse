@@ -1,0 +1,637 @@
+# CPython's own tests in the guest.
+#
+# runner        regrtest: CPython's own runner, run in one guest process per group
+# component     the source component whose pinned tarball holds Lib/test (the need and the tie)
+# grant         the stage's own read-only grant, apart from numpy's and pandas'
+# resources     -u for regrtest: CPython's own `make test` less largefile
+# options       --fail-env-changed, as CPython's CI
+# warnings      "error": the warnings half of CI's `-W error -bb`
+# [groups.*]    one guest session and one check each: `list` names the plan file (one module per
+#               line, in run order) and `fuel` the cap
+# not_selected  modules that fail to load, listed nowhere, each with its reason
+# trap          tests that end the guest in a trap: deselected from their group on every host by
+#               full id, each run alone by its own check
+# expected      classes of known failures, listed by test id under expected/<group>/
+# deselected    tests that must not run, by full id
+# environment   modules allowed to leave the environment altered, by kind of change
+# host_dependent results that differ by host, recorded per system
+#
+# The driver's adaptations, with their reasons, are in in_sandbox/regrtest_drive.py: A2 (make
+# /tmp), A1 (single.clear_caches gives the ctypes stand-in a no-op _reset_cache, until the
+# stand-in has one), and -W error.
+
+package = "python"
+runner = "regrtest"
+component = "cpython"
+grant = "/cpython"
+resources = "all,-cpu,-gui,-largefile"
+# The release tier enables what the normal tier leaves off: the cpu resource and largefile. Its
+# groups' lists name each test (or module) a normal group skips for want of one, `gated`, and
+# each module that reads cpu itself to do less work without it, `inline`; the normal groups prove
+# the lists on every run.
+release_resources = "all,-gui"
+options = ["--fail-env-changed"]
+warnings = "error"
+
+[groups.cpython-fs]
+list = "python/cpython-fs.txt"
+fuel = 100_000_000_000
+
+[groups.cpython-archives]
+list = "python/cpython-archives.txt"
+fuel = 250_000_000_000
+
+[groups.cpython-a]
+list = "python/cpython-a.txt"
+fuel = 410_000_000_000
+
+[groups.cpython-b]
+list = "python/cpython-b.txt"
+fuel = 490_000_000_000
+
+[groups.cpython-c]
+list = "python/cpython-c.txt"
+fuel = 560_000_000_000
+
+[groups.cpython-release-fs]
+list = "python/cpython-release-fs.txt"
+fuel = 12_000_000_000
+tier = "release"
+
+[groups.cpython-release-archives]
+list = "python/cpython-release-archives.txt"
+fuel = 380_000_000_000
+tier = "release"
+
+[groups.cpython-release-a]
+list = "python/cpython-release-a.txt"
+fuel = 660_000_000_000
+tier = "release"
+
+[groups.cpython-release-b]
+list = "python/cpython-release-b.txt"
+fuel = 120_000_000_000
+tier = "release"
+
+[groups.cpython-release-c]
+list = "python/cpython-release-c.txt"
+fuel = 170_000_000_000
+tier = "release"
+
+[groups.cpython-release-int]
+list = "python/cpython-release-int.txt"
+fuel = 82_000_000_000
+tier = "release"
+
+[groups.cpython-release-math-1]
+list = "python/cpython-release-math-1.txt"
+fuel = 13_000_000_000
+tier = "release"
+
+[groups.cpython-release-math-2]
+list = "python/cpython-release-math-2.txt"
+fuel = 940_000_000_000
+tier = "release"
+
+[groups.cpython-release-unicodedata]
+list = "python/cpython-release-unicodedata.txt"
+fuel = 390_000_000_000
+tier = "release"
+
+[groups.cpython-release-b-inline]
+list = "python/cpython-release-b-inline.txt"
+fuel = 710_000_000_000
+tier = "release"
+
+[groups.cpython-release-hashlib-1]
+list = "python/cpython-release-hashlib-1.txt"
+fuel = 340_000_000_000
+tier = "release"
+
+[groups.cpython-release-hashlib-2]
+list = "python/cpython-release-hashlib-2.txt"
+fuel = 500_000_000_000
+tier = "release"
+
+[groups.cpython-release-hashlib-3]
+list = "python/cpython-release-hashlib-3.txt"
+fuel = 1_300_000_000_000
+tier = "release"
+
+[[not_selected]]
+modules = ["test_ctypes"]
+reason = "the ctypes stand-in imports, then every use raises OSError (README: no ctypes)"
+
+[[not_selected]]
+modules = ["test_code", "test_genericalias"]
+reason = "they name ctypes.pythonapi, py_object and Array at import, which the stand-in lacks"
+
+[[not_selected]]
+modules = ["test_class", "test_with", "test_getpath"]
+reason = "an unguarded import of _testinternalcapi, which --disable-test-modules leaves out"
+
+[[not_selected]]
+modules = ["test_ensurepip", "test_venv", "test_sysconfig"]
+reason = "ensurepip and venv are not in the zip (no pip, no venv: constitution section 3); test_sysconfig imports test.support.venv"
+
+[[not_selected]]
+modules = ["test_ast"]
+reason = "one module-level line lists the stdlib's folder (test_ast/test_ast.py:41), which is a zip"
+
+[[not_selected]]
+modules = ["test_time", "test_calendar", "test_strptime", "test_os.test_posix"]
+reason = "platform.libc_ver() at import opens sys.executable, a file the guest does not have"
+
+# The trap entries. The runtime's C-stack window closed the four
+# test_recursive_pickle entries; a stack of its own for each guest (8 MiB) closed the nine that
+# trapped at 512 KiB, and their tests run in their groups. None is open.
+
+[[host_dependent]]
+id = "trailing-slash"
+group = "cpython-fs"
+test = "test.test_shutil.TestCopy.test_copyfile_nonexistent_dir"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "open('<dir>/missing/', 'wb'): wasiverse reads a trailing slash itself, as 'a folder only', and answers ENOENT for a missing one (the test's expectation) on macOS and Linux alike; a Windows host answered ENOTDIR in the dry run 39192207869, which no shard here runs"
+
+# Windows (the branch dry run 39194284100, upstream-windows): each test whose outcome there differs.
+[[host_dependent]]
+id = "win-archives-unpack-archive-zip-badpaths"
+group = "cpython-fs"
+test = "test.test_shutil.TestArchives.test_unpack_archive_zip_badpaths"
+darwin = "error"
+linux = "error"
+win32 = "error"
+reason = "the archive holds a name with a backslash, and wasiverse refuses a backslash in a file name on every system, so that a name means the same file wherever the sandbox runs; the test expects the name to be made (on a Windows host a name with a colon, E:abspath, cannot be made either)"
+
+[[host_dependent]]
+id = "win-copy-copyfile-copy-dir"
+group = "cpython-fs"
+test = "test.test_shutil.TestCopy.test_copyfile_copy_dir"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "opening a folder for reading gives EINVAL on a Windows host, IsADirectoryError elsewhere (the branch dry run 39194284100)"
+
+[[host_dependent]]
+id = "win-logging-emit-reopen-error"
+group = "cpython-fs"
+test = "test.test_logging.FileHandlerTest.test_emit_reopen_error"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "new in CPython 3.15.2, which skips it on Windows itself: a Windows host refuses to remove a folder that holds a file the guest still holds open, so the test's rmtree of the log's folder fails (EACCES; a Windows grant's rule, README: On Windows; run 41170628147: PermissionError: [Errno 2] Permission denied: '/tmp/tmpwvpymtpo/sub/b.log')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-bound-methods"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_bound_methods"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/oue5b76l')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-context-manager-after-rollover"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_context_manager_after_rollover"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmpgmr7pzr4')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-context-manager-during-rollover"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_context_manager_during_rollover"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp6bf4_6fg')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-del-on-close"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_del_on_close"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: OSError: [Errno 55] Directory not empty: '/tmp/tmp7l8om7v_')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-del-rolled-file"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_del_rolled_file"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/lh637mqu')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-fileno"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_fileno"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/g6vd57m0')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-multiple-close-after-rollover"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_multiple_close_after_rollover"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp7u1c7f72')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-properties"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_properties"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp39yiz35h')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-sparse"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_sparse"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/6ueog67p')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-text-mode"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_text_mode"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp_aa0h8p_')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-text-newline-and-encoding"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_text_newline_and_encoding"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp8qrds_7u')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-truncate-with-size-parameter"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_truncate_with_size_parameter"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp__aiv4j_')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-write-sequential"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_write_sequential"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/inwat6g_')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-writelines-fast-path"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_writelines_fast_path"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/235dm5z6')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-writelines-rollover"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_writelines_rollover"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/kac503sg')"
+
+[[host_dependent]]
+id = "win-spooledtemporaryfile-writelines-sequential"
+group = "cpython-fs"
+test = "test.test_tempfile.TestSpooledTemporaryFile.test_writelines_sequential"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/va_2yxov')"
+
+[[host_dependent]]
+id = "win-temporarydirectory-del-on-collection-ignore-errors"
+group = "cpython-fs"
+test = "test.test_tempfile.TestTemporaryDirectory.test_del_on_collection_ignore_errors"
+darwin = "passed"
+linux = "passed"
+win32 = "failed"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: AssertionError: 1 != 0 : Unexpected number of files in TemporaryDirectory /tmp/tmpbnr_pimg)"
+
+[[host_dependent]]
+id = "win-temporarydirectory-explicit-cleanup-ignore-errors"
+group = "cpython-fs"
+test = "test.test_tempfile.TestTemporaryDirectory.test_explicit_cleanup_ignore_errors"
+darwin = "passed"
+linux = "passed"
+win32 = "failed"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: AssertionError: 1 != 0 : Unexpected number of files in TemporaryDirectory /tmp/tmpg5frae1o)"
+
+[[host_dependent]]
+id = "win-temporaryfile-bad-encoding"
+group = "cpython-fs"
+test = "test.test_tempfile.TestTemporaryFile.test_bad_encoding"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmps02v_l5g/tmpjt13i26r')"
+
+[[host_dependent]]
+id = "win-temporaryfile-basic"
+group = "cpython-fs"
+test = "test.test_tempfile.TestTemporaryFile.test_basic"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmpmrbb3nbh')"
+
+[[host_dependent]]
+id = "win-temporaryfile-has-no-name"
+group = "cpython-fs"
+test = "test.test_tempfile.TestTemporaryFile.test_has_no_name"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp08rtbuwh/tmp4ld_6k_r')"
+
+[[host_dependent]]
+id = "win-temporaryfile-mode-and-encoding"
+group = "cpython-fs"
+test = "test.test_tempfile.TestTemporaryFile.test_mode_and_encoding"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmpexgygbqq')"
+
+[[host_dependent]]
+id = "win-temporaryfile-multiple-close"
+group = "cpython-fs"
+test = "test.test_tempfile.TestTemporaryFile.test_multiple_close"
+darwin = "passed"
+linux = "passed"
+win32 = "error"
+reason = "a Windows host refuses to remove a file the guest still holds open, so tempfile's unlink-after-open fails (EACCES) or leaves the file behind (a Windows grant's rule, README: On Windows; the branch dry run 39194284100: PermissionError: [Errno 2] Permission denied: '/tmp/tmp30k2i62_')"
+
+[[deselected]]
+id = "capi-event-generation"
+group = "cpython-b"
+tests = [
+    "test.test_monitoring.TestCApiEventGeneration.test_disable_event",
+    "test.test_monitoring.TestCApiEventGeneration.test_enter_scope_two_events",
+    "test.test_monitoring.TestCApiEventGeneration.test_fire_event",
+    "test.test_monitoring.TestCApiEventGeneration.test_fire_event_failing_callback",
+    "test.test_monitoring.TestCApiEventGeneration.test_missing_exception",
+]
+reason = "needs _testcapi; its setUp leaves three monitoring tools registered when it skips, which fails every later MonitoringTestBase test"
+
+[[environment]]
+id = "sys-path-doctest"
+group = "cpython-b"
+modules = ["test_doctest"]
+changes = ["sys.path"]
+reason = "sys.path was modified: test.support's forget() meets PermissionError under the read-only grant before the test restores sys.path (read-only-eperm)"
+
+[[environment]]
+id = "sys-path-bdb"
+group = "cpython-c"
+modules = ["test_bdb"]
+changes = ["sys.path"]
+reason = "sys.path was modified: test.support's forget() meets PermissionError under the read-only grant before test_bdb restores sys.path (read-only-eperm)"
+
+[[environment]]
+id = "zipfile-backslash-leftovers"
+group = "cpython-archives"
+modules = ["test_zipfile"]
+changes = ["files"]
+reason = "files was modified: the two extractions that meet a backslash name (the class backslash-names) stop part way, and what they had made is left in the test's folder"
+
+[[environment]]
+id = "pydoc-imports-scipy"
+group = "cpython-c"
+modules = ["test_pydoc.test_pydoc"]
+changes = ["os.environ", "logging._handlerList"]
+reason = "pydoc's apropos imports every builtin, scipy's 95 among them, and their imports bring in threadpoolctl, which sets KMP_DUPLICATE_LIB_OK in os.environ, and charset_normalizer, whose api module makes a logging StreamHandler and NullHandler, both as natively; a native run without scipy imports neither"
+
+# The classes of known failures: a failed or errored test goes to the first class of
+# its group whose outcome and `match` (a regular expression searched in the one-line reason) fit.
+
+[[expected]]
+id = "no-ctypes"
+group = "cpython-fs"
+outcome = "error"
+match = 'ctypes is unavailable'
+reason = "no ctypes calls: the stand-in imports, so the tests run, and every call raises OSError (README)"
+
+[[expected]]
+id = "no-mmap"
+group = "cpython-fs"
+outcome = "error"
+match = "mmap is unavailable|cannot access local variable 'm'"
+reason = "no mmap: pandas imports mmap unconditionally, so the stand-in imports, and every map raises OSError (README)"
+
+[[expected]]
+id = "mmap-stand-in-surface"
+group = "cpython-fs"
+outcome = "error"
+match = "module 'mmap' has no attribute|object\\.__new__\\(\\) takes exactly one"
+reason = "the mmap stand-in lacks mmap.error and ACCESS_DEFAULT, and its class takes no arguments"
+
+[[expected]]
+id = "sqlite-lock"
+group = "cpython-fs"
+outcome = "error"
+match = 'database is locked'
+reason = "SQLite's lock directory gives a second connection 'database is locked' (README)"
+
+[[expected]]
+id = "no-file-modes"
+group = "cpython-fs"
+outcome = "failed"
+match = 'error not raised'
+reason = "WASI has no permission bits: os.chmod succeeds and changes nothing (README)"
+
+[[expected]]
+id = "stdlib-zip"
+group = "cpython-fs"
+outcome = "failed"
+match = "Lists differ: \\['/usr/local/lib/python315\\.zip/|0 not greater than 0|TypeError not raised by getline|\\[\\] is not true"
+reason = "the stdlib is bytecode in a zip: linecache has no source for it (README)"
+
+[[expected]]
+id = "stdlib-zip-error"
+group = "cpython-fs"
+outcome = "error"
+match = "No module named 'c_resources'"
+reason = "the stdlib is bytecode in a zip: importlib.resources' compiled-package test finds no source package (README)"
+
+[[expected]]
+id = "stepped-clock"
+group = "cpython-fs"
+outcome = "failed"
+match = 'No rotated files found'
+reason = "the judge's stepped clock: it steps a microsecond a call, so a timed rotation's second never passes (file times follow it)"
+
+[[expected]]
+id = "host-file-times"
+group = "cpython-fs"
+outcome = "failed"
+match = 'st_time=[0-9.]+, current=[0-9.]+'
+reason = "the sandbox's clock is virtual and starts at 2026-01-01, while a file's times are the host's (file details are not normalized): os.utime(path) with no times sets the host's time now, which the test compares with time.time(), the virtual clock"
+
+[[expected]]
+id = "backslash-names"
+group = "cpython-archives"
+outcome = "error"
+match = '\[Errno 28\] Invalid argument: .*\\'
+reason = "wasiverse refuses a backslash in a file name on every system, so that a name means the same file wherever the sandbox runs: extracting a member whose name holds one raises EINVAL, where the tests expect the backslash kept as a character of the name on a POSIX host"
+
+[[expected]]
+id = "trailing-slash-einval"
+group = "cpython-fs"
+outcome = "error"
+match = "\\[Errno 28\\] Invalid argument: .*/'$"
+reason = "opening a missing path with a trailing slash gives EINVAL, not ENOENT (wasmtime's answer)"
+
+[[expected]]
+id = "no-ctypes"
+group = "cpython-a"
+outcome = "error"
+match = 'ctypes is unavailable'
+reason = "closed: the ctypes stand-in holds numeric and c_void_p values, so these tests no longer meet its OSError (an empty class, kept so that a test that meets it again is classed)"
+
+[[expected]]
+id = "no-test-modules"
+group = "cpython-a"
+outcome = "error"
+match = "get_stack_pointer|No module named '_testcapi'"
+reason = "CPython's C test modules are not built (--disable-test-modules)"
+
+[[expected]]
+id = "read-only-eperm"
+group = "cpython-a"
+outcome = "error"
+match = '^PermissionError: '
+reason = "under a read-only grant, removing a missing path gives EPERM before ENOENT (wasmtime's answer)"
+
+[[expected]]
+id = "stdlib-zip"
+group = "cpython-a"
+outcome = "failed"
+match = "Lists differ: \\[\\('te|pyc'>\" != |raise self\\.failureException\\(msg\\)' not found"
+reason = "the stdlib is bytecode in a zip: tracebacks into it have no source lines (README)"
+
+[[expected]]
+id = "stdlib-zip-error"
+group = "cpython-a"
+outcome = "error"
+match = '_path_normpath: path should be string'
+reason = "the stdlib is bytecode in a zip: os.path.exists of os.__file__ is false, so test_stdlib_dir expects None (README)"
+
+[[expected]]
+id = "no-missing-stdlib-info"
+group = "cpython-a"
+outcome = "failed"
+match = "Unsupported platform for Windows-only standard library module"
+reason = "closed: the stdlib zip carries the build's generated _missing_stdlib_info.py, so traceback names a missing stdlib module as natively (it was 'not found' while scripts/steps/70_zip.sh copied only _sysconfigdata; test_traceback runs since spec 078)"
+
+[[expected]]
+id = "no-executable-file"
+group = "cpython-a"
+outcome = "error"
+match = "No such file or directory: '/usr/local/bin/python\\.wasm'"
+reason = "sys.executable names a file the guest does not have, so platform.libc_ver() raises"
+
+[[expected]]
+id = "no-ctypes"
+group = "cpython-b"
+outcome = "error"
+match = 'ctypes is unavailable'
+reason = "no ctypes calls: the stand-in raises OSError (README)"
+
+[[expected]]
+id = "no-test-modules"
+group = "cpython-b"
+outcome = "error"
+match = "No module named '_testcapi'|deprecated to return a value that is not None from a test case"
+reason = "CPython's C test modules are not built; test_c_cleandoc returns unittest.skip instead of raising it, an error under -W error"
+
+[[expected]]
+id = "read-only-eperm"
+group = "cpython-b"
+outcome = "error"
+match = '^PermissionError: '
+reason = "under a read-only grant, removing a missing path gives EPERM before ENOENT (wasmtime's answer)"
+
+[[expected]]
+id = "stdlib-zip"
+group = "cpython-b"
+outcome = "failed"
+match = "Lists differ: \\[\\('te|Items in the first set but not the second"
+reason = "the stdlib is bytecode in a zip: tracebacks and inspect's CLI have no source for it (README)"
+
+[[expected]]
+id = "stdlib-zip-error"
+group = "cpython-b"
+outcome = "error"
+match = 'could not get source code'
+reason = "the stdlib is bytecode in a zip: inspect.getsource has no source for it (README)"
+
+[[expected]]
+id = "no-ctypes"
+group = "cpython-c"
+outcome = "error"
+match = 'ctypes is unavailable'
+reason = "closed: the ctypes stand-in holds numeric and c_void_p values, so these tests no longer meet its OSError (an empty class, kept so that a test that meets it again is classed)"
+
+[[expected]]
+id = "ctypes-stand-in-surface"
+group = "cpython-c"
+outcome = "error"
+match = "module 'ctypes' has no attribute 'pythonapi'"
+reason = "the ctypes stand-in has no pythonapi"
+
+[[expected]]
+id = "read-only-eperm"
+group = "cpython-c"
+outcome = "error"
+match = '^PermissionError: '
+reason = "under a read-only grant, removing a missing path gives EPERM before ENOENT (wasmtime's answer)"
+
+[[expected]]
+id = "stdlib-zip"
+group = "cpython-c"
+outcome = "failed"
+match = 'Failed example:|Pydoc: Error|^AssertionError: 1 != 0$'
+reason = "the stdlib is bytecode in a zip: pdb and pydoc have no source for it (README)"
+
+[[expected]]
+id = "stdlib-zip-error"
+group = "cpython-c"
+outcome = "error"
+match = "NotADirectoryError: \\[Errno 54\\]|argument of type 'NoneType' is not a container"
+reason = "the stdlib is bytecode in a zip: pydoc's sourceless paths are not folders (README)"
+
+[[expected]]
+id = "stdlib-zip-error"
+group = "cpython-release-a"
+outcome = "error"
+match = 'NotADirectoryError: \[Errno 54\]'
+reason = "the stdlib is bytecode in a zip: trace's coverage report opens a stdlib module's source by its path inside the zip (README)"

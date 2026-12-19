@@ -1,0 +1,18 @@
+# interface-meta's own tests in the guest, from its test source. The whole suite runs in the release tier, a smoke group in the normal
+# tier: each test in exactly one tier.
+
+package = "interface-meta"
+driver = "package"
+grant = "/upstream-interface-meta"
+test_source = true
+wheel = "interface_meta-2.0.1-py3-none-any.whl"
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "tree"
+markers = []
+
+[groups.interface-meta-smoke]
+paths = ["tests"]
+smoke = "the whole suite: a smaller smoke group would cost as much, a session's start being most of it"
+fuel = 17_000_000_000
+

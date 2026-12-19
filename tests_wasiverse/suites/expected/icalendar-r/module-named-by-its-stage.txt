@@ -1,0 +1,1 @@
+src/icalendar/tests/test_with_doctest.py::test_this_module_is_among_them

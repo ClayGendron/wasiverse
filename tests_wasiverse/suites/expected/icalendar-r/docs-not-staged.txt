@@ -1,0 +1,2 @@
+src/icalendar/tests/test_with_doctest.py::test_files_is_included[README.rst]
+src/icalendar/tests/test_with_doctest.py::test_files_is_included[index.rst]

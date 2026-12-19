@@ -1,0 +1,1 @@
+tests/test_manually.py::test_generating_barcodes[itf-12341234]

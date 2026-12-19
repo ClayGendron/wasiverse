@@ -1,0 +1,2 @@
+tests/test_writers.py::test_saving_image_to_byteio
+tests/test_writers.py::test_saving_rgba_image

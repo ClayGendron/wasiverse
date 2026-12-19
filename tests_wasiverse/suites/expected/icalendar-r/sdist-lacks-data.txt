@@ -1,0 +1,2 @@
+src/icalendar/tests/test_generate_windows_to_olson_mapping.py::test_generator_pins_mapping_to_latest_cldr_commit
+src/icalendar/tests/test_generate_windows_to_olson_mapping.py::test_generator_rejects_invalid_cldr_version

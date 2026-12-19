@@ -1,0 +1,4 @@
+scipy/optimize/tests/test__differential_evolution.py::TestDifferentialEvolutionSolver::test_immediate_updating
+scipy/optimize/tests/test__differential_evolution.py::TestDifferentialEvolutionSolver::test_parallel_processes
+scipy/optimize/tests/test__differential_evolution.py::TestDifferentialEvolutionSolver::test_parallel_threads
+scipy/optimize/tests/test__shgo.py::TestShgoArguments::test_19_parallelization

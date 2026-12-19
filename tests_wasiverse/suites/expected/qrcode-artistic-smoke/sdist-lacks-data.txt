@@ -1,0 +1,9 @@
+tests/test_to_artistic.py::test_animated
+tests/test_to_artistic.py::test_deprecated_format
+tests/test_to_artistic.py::test_issue_11
+tests/test_to_artistic.py::test_issue_12
+tests/test_to_artistic.py::test_jpeg
+tests/test_to_artistic.py::test_jpeg_to_png
+tests/test_to_artistic.py::test_svg_to_png
+tests/test_to_artistic.py::test_transparency
+tests/test_to_artistic.py::test_transparency_to_rgb

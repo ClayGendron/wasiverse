@@ -1,0 +1,3 @@
+jsonschema/tests/test_cli.py::TestCLIIntegration::test_no_arguments_shows_usage_notes
+jsonschema/tests/test_cli.py::TestCLIIntegration::test_version
+jsonschema/tests/test_deprecations.py::TestDeprecations::test_cli
