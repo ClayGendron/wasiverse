@@ -347,7 +347,22 @@ impl NativeRun {
         }
     }
 
+    /// Whether this process is a forked copy of the one that started the run.
+    fn in_a_child(&self) -> bool {
+        std::process::id() != self.made_in
+    }
+
+    /// Refuse a forked child before it touches the run: the run is its parent's, and the lock
+    /// over it may have been held by a thread of the parent at the fork.
+    fn refuse_a_child(&self) -> PyResult<()> {
+        if self.in_a_child() {
+            return Err(error_to_py(wasiverse::internal::fork_refusal()));
+        }
+        Ok(())
+    }
+
     fn take(&self) -> PyResult<Run> {
+        self.refuse_a_child()?;
         self.inner
             .lock()
             .map_err(|_| PyRuntimeError::new_err("the run's lock is poisoned"))?
@@ -362,6 +377,7 @@ impl NativeRun {
     }
 
     fn answer(&self, answer: Answer) -> PyResult<()> {
+        self.refuse_a_child()?;
         let mut slot = self
             .inner
             .lock()
@@ -446,6 +462,7 @@ impl NativeRun {
     /// How long, in seconds, Python may wait on the gate or the tool the last step handed out;
     /// `None` when nothing bounds it.
     fn wait_limit(&self) -> PyResult<Option<f64>> {
+        self.refuse_a_child()?;
         let slot = self
             .inner
             .lock()
@@ -466,15 +483,19 @@ impl NativeRun {
         self.answer(front_tools::ended_answer(kind, message, fault, abandoned))
     }
 
-    /// Stop the run from any thread; it ends with `stopped` set to `"cancelled"`.
+    /// Stop the run from any thread; it ends with `stopped` set to `"cancelled"`. A forked
+    /// child stops nothing: the run is its parent's.
     fn cancel(&self) {
+        if self.in_a_child() {
+            return;
+        }
         self.cancel.cancel();
     }
 
     /// Stop the run and let go of all it holds. A forked child's copy is kept, not ended: the
     /// run and its private folder are the parent's.
     fn close(&self) {
-        if std::process::id() != self.made_in {
+        if self.in_a_child() {
             if let Ok(mut slot) = self.inner.try_lock()
                 && let Some(run) = slot.take()
             {

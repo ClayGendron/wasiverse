@@ -724,6 +724,9 @@ impl Run {
 
     /// Run the program until it asks for something the caller answers, or until it ends.
     pub fn step(&mut self) -> Result<Next, Error> {
+        // A forked child is refused before it is handed anything: an event that waited here
+        // would otherwise reach the child's caller, and its tool would run in both processes.
+        crate::internal::check_not_forked()?;
         if self.done {
             return Err(invalid_state("the run has ended"));
         }
@@ -766,6 +769,7 @@ impl Run {
 
     /// Answer the event the last step returned.
     pub fn answer(&mut self, answer: Answer) -> Result<(), Error> {
+        crate::internal::check_not_forked()?;
         self.host.answer(answer)
     }
 

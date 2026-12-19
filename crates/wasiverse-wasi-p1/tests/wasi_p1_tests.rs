@@ -3103,6 +3103,7 @@ fn big_write_wat(body: &str) -> String {
       (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
       (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pread" (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
       (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "fd_tell" (func $fd_tell (param i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
@@ -3241,6 +3242,322 @@ fn a_write_stores_the_whole_of_its_first_buffer() {
     assert!(
         state.stdout_bytes() == expected,
         "standard output is not what was written"
+    );
+}
+
+/// A file system whose `big.bin` under `/work` already holds the 1 MiB pattern.
+fn big_file_config() -> WasiConfig {
+    let files = MemFs::new(true, 8 * BIG);
+    files.add_file_bytes("big.bin", big_pattern());
+    WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(files.into_arc()),
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    }
+}
+
+const READ_ONE: usize = 0x20_0000;
+const READ_AT: usize = 0x30_0000;
+const READ_TWO_A: usize = 0x40_0000;
+const READ_TWO_B: usize = 0x42_0000;
+const READ_SHORT: usize = 0x44_0000;
+const READ_LONG: usize = 0x46_0000;
+
+#[test]
+fn a_read_fills_the_whole_of_its_first_buffer() {
+    let body = format!(
+        r#"
+        ;; One buffer as long as the file.
+        (i32.store (i32.const 216) (i32.const {one}))
+        (i32.store (i32.const 220) (i32.const {big}))
+        (i32.store (i32.const 0) (call $fd_read (local.get $fd) (i32.const 216) (i32.const 1) (i32.const 100)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 128)))
+        ;; At the file's end a read gives nothing and is no error.
+        (i32.store (i32.const 20) (call $fd_read (local.get $fd) (i32.const 216) (i32.const 1) (i32.const 124)))
+        ;; The same length by offset, five bytes in: it stops at the file's end, and the
+        ;; descriptor's place stays.
+        (i32.store (i32.const 216) (i32.const {at}))
+        (i32.store (i32.const 4)
+          (call $fd_pread (local.get $fd) (i32.const 216) (i32.const 1) (i64.const 5) (i32.const 104)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 136)))
+        ;; Two long buffers: the first is filled whole and the call stops there.
+        (i32.store (i32.const 216) (i32.const {two_a}))
+        (i32.store (i32.const 220) (i32.const 100000))
+        (i32.store (i32.const 224) (i32.const {two_b}))
+        (i32.store (i32.const 228) (i32.const 100000))
+        (i32.store (i32.const 8)
+          (call $fd_pread (local.get $fd) (i32.const 216) (i32.const 2) (i64.const 0) (i32.const 108)))
+        ;; A short buffer and a long one: filled together, up to one piece.
+        (i32.store (i32.const 216) (i32.const {short}))
+        (i32.store (i32.const 220) (i32.const 10))
+        (i32.store (i32.const 224) (i32.const {long}))
+        (i32.store (i32.const 12)
+          (call $fd_pread (local.get $fd) (i32.const 216) (i32.const 2) (i64.const 0) (i32.const 112)))
+        (drop (call $fd_close (local.get $fd)))
+        "#,
+        one = READ_ONE,
+        at = READ_AT,
+        two_a = READ_TWO_A,
+        two_b = READ_TWO_B,
+        short = READ_SHORT,
+        long = READ_LONG,
+        big = BIG,
+    );
+    let (res, _, mem) = run_wat(&big_write_wat(&body), big_file_config());
+    res.unwrap();
+    let pattern = big_pattern();
+
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(
+        read_u32_le(&mem, 100) as usize,
+        BIG,
+        "fd_read gave less than the buffer holds and the file has"
+    );
+    assert_eq!(read_u64_le(&mem, 128), BIG as u64);
+    assert!(
+        mem[READ_ONE..READ_ONE + BIG] == pattern[..],
+        "the buffer is not the file"
+    );
+    assert_eq!(read_u32_le(&mem, 20), 0);
+    assert_eq!(read_u32_le(&mem, 124), 0);
+
+    assert_eq!(read_u32_le(&mem, 4), 0);
+    assert_eq!(
+        read_u32_le(&mem, 104) as usize,
+        BIG - 5,
+        "fd_pread gave less than the file has"
+    );
+    assert_eq!(read_u64_le(&mem, 136), BIG as u64);
+    assert!(
+        mem[READ_AT..READ_AT + BIG - 5] == pattern[5..],
+        "the buffer is not the file from its fifth byte"
+    );
+    assert!(
+        mem[READ_AT + BIG - 5..READ_AT + BIG]
+            .iter()
+            .all(|&b| b == 0)
+    );
+
+    assert_eq!(read_u32_le(&mem, 8), 0);
+    assert_eq!(read_u32_le(&mem, 108), 100_000);
+    assert!(mem[READ_TWO_A..READ_TWO_A + 100_000] == pattern[..100_000]);
+    assert!(
+        mem[READ_TWO_B..READ_TWO_B + 100_000]
+            .iter()
+            .all(|&b| b == 0),
+        "the second buffer was written"
+    );
+
+    assert_eq!(read_u32_le(&mem, 12), 0);
+    assert_eq!(read_u32_le(&mem, 112) as usize, PREAD_CHUNK_BYTES);
+    assert_eq!(&mem[READ_SHORT..READ_SHORT + 10], &pattern[..10]);
+    assert!(mem[READ_LONG..READ_LONG + PREAD_CHUNK_BYTES - 10] == pattern[10..PREAD_CHUNK_BYTES]);
+    assert!(
+        mem[READ_LONG + PREAD_CHUNK_BYTES - 10..READ_LONG + 100_000]
+            .iter()
+            .all(|&b| b == 0)
+    );
+}
+
+#[test]
+fn a_read_reads_the_interrupt_between_its_pieces() {
+    let body = format!(
+        r#"
+        (i32.store (i32.const 216) (i32.const {one}))
+        (i32.store (i32.const 220) (i32.const {big}))
+        (drop (call $fd_read (local.get $fd) (i32.const 216) (i32.const 1) (i32.const 100)))
+        "#,
+        one = READ_ONE,
+        big = BIG,
+    );
+    // The interrupt is read before each piece but the first, so the third reading stops the
+    // read with three pieces in the buffer.
+    let (res, _, mem) = run_wat_interrupted(&big_write_wat(&body), big_file_config(), 3, |req| {
+        panic!("unexpected host yield: {req:?}")
+    });
+    assert!(res.is_err(), "an interrupted read goes on");
+    let pattern = big_pattern();
+    let held = 3 * PREAD_CHUNK_BYTES;
+    assert!(mem[READ_ONE..READ_ONE + held] == pattern[..held]);
+    assert!(mem[READ_ONE + held..READ_ONE + BIG].iter().all(|&b| b == 0));
+}
+
+#[test]
+fn a_read_asks_the_host_for_one_piece_at_a_time() {
+    let backend = MemFs::new(true, 8 * BIG);
+    backend.add_file_bytes("big.bin", big_pattern());
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Host { mount_id: 7 },
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let body = format!(
+        r#"
+        (i32.store (i32.const 216) (i32.const {one}))
+        (i32.store (i32.const 220) (i32.const {big}))
+        (i32.store (i32.const 0) (call $fd_read (local.get $fd) (i32.const 216) (i32.const 1) (i32.const 100)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 128)))
+        "#,
+        one = READ_ONE,
+        big = BIG,
+    );
+    // The host gives the third piece short, as a file that is being cut may: the read ends
+    // there with what it has.
+    let mut asked = Vec::new();
+    let (res, _, mem) = run_wat_with_host(&big_write_wat(&body), cfg, |req| match req {
+        WasiHostRequest::Fs(fs_req) => WasiHostReply::Fs(match fs_req {
+            FsRequest::Open {
+                path,
+                folder_only,
+                follow_symlinks,
+                open_flags,
+                access,
+                fd_flags,
+                ..
+            } => backend
+                .open(
+                    &path,
+                    folder_only,
+                    follow_symlinks,
+                    open_flags,
+                    access,
+                    fd_flags,
+                )
+                .map(FsReply::Opened),
+            FsRequest::ReadAt {
+                handle,
+                offset,
+                max_bytes,
+                ..
+            } => {
+                asked.push((offset, max_bytes));
+                let give = if asked.len() == 3 { 100 } else { max_bytes };
+                backend.read_at(handle, offset, give).map(FsReply::Bytes)
+            }
+            other => panic!("unexpected fs req {other:?}"),
+        }),
+        other => panic!("unexpected req {other:?}"),
+    });
+    res.unwrap();
+    let piece = PREAD_CHUNK_BYTES;
+    assert_eq!(
+        asked,
+        vec![(0, piece), (piece as u64, piece), (2 * piece as u64, piece)]
+    );
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 100) as usize, 2 * piece + 100);
+    assert_eq!(read_u64_le(&mem, 128), (2 * piece + 100) as u64);
+    let pattern = big_pattern();
+    assert!(mem[READ_ONE..READ_ONE + 2 * piece + 100] == pattern[..2 * piece + 100]);
+    assert!(
+        mem[READ_ONE + 2 * piece + 100..READ_ONE + BIG]
+            .iter()
+            .all(|&b| b == 0)
+    );
+}
+
+#[test]
+fn a_read_a_later_piece_fails_reports_what_it_read() {
+    let backend = MemFs::new(true, 8 * BIG);
+    backend.add_file_bytes("big.bin", big_pattern());
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Host { mount_id: 7 },
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let body = format!(
+        r#"
+        (i32.store (i32.const 216) (i32.const {one}))
+        (i32.store (i32.const 220) (i32.const {big}))
+        (i32.store (i32.const 0) (call $fd_read (local.get $fd) (i32.const 216) (i32.const 1) (i32.const 100)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 128)))
+        ;; The next read meets the refusal itself.
+        (i32.store (i32.const 4) (call $fd_read (local.get $fd) (i32.const 216) (i32.const 1) (i32.const 104)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 136)))
+        "#,
+        one = READ_ONE,
+        big = BIG,
+    );
+    // The host refuses the third piece and every one after it: the read that had two pieces
+    // reports them and is no error, and the read that has nothing reports the refusal.
+    let mut asked = Vec::new();
+    let (res, _, mem) = run_wat_with_host(&big_write_wat(&body), cfg, |req| match req {
+        WasiHostRequest::Fs(fs_req) => WasiHostReply::Fs(match fs_req {
+            FsRequest::Open {
+                path,
+                folder_only,
+                follow_symlinks,
+                open_flags,
+                access,
+                fd_flags,
+                ..
+            } => backend
+                .open(
+                    &path,
+                    folder_only,
+                    follow_symlinks,
+                    open_flags,
+                    access,
+                    fd_flags,
+                )
+                .map(FsReply::Opened),
+            FsRequest::ReadAt {
+                handle,
+                offset,
+                max_bytes,
+                ..
+            } => {
+                asked.push((offset, max_bytes));
+                if asked.len() >= 3 {
+                    Err(FsError::errno(Errno::Io))
+                } else {
+                    backend
+                        .read_at(handle, offset, max_bytes)
+                        .map(FsReply::Bytes)
+                }
+            }
+            other => panic!("unexpected fs req {other:?}"),
+        }),
+        other => panic!("unexpected req {other:?}"),
+    });
+    res.unwrap();
+    let piece = PREAD_CHUNK_BYTES;
+    assert_eq!(
+        asked,
+        vec![
+            (0, piece),
+            (piece as u64, piece),
+            (2 * piece as u64, piece),
+            (2 * piece as u64, piece)
+        ]
+    );
+    assert_eq!(
+        read_u32_le(&mem, 0),
+        0,
+        "a read that got some bytes is no error"
+    );
+    assert_eq!(read_u32_le(&mem, 100) as usize, 2 * piece);
+    assert_eq!(read_u64_le(&mem, 128), 2 * piece as u64);
+    assert_eq!(read_u32_le(&mem, 4), Errno::Io.as_u16() as u32);
+    assert_eq!(read_u64_le(&mem, 136), 2 * piece as u64);
+    let pattern = big_pattern();
+    assert!(mem[READ_ONE..READ_ONE + 2 * piece] == pattern[..2 * piece]);
+    assert!(
+        mem[READ_ONE + 2 * piece..READ_ONE + BIG]
+            .iter()
+            .all(|&b| b == 0)
     );
 }
 

@@ -431,6 +431,95 @@ def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
     assert (out / "atexit.txt").read_text(encoding="utf-8") == "flushed"
 
 
+def test_a_forked_child_leaves_the_parents_warning_bridge_alone() -> None:
+    """A forked child neither installs the warning bridge again nor clears it at its exit. The
+    parent's bridge is still in place in the child, and setting it takes a lock that a thread of
+    the parent may have held at the fork."""
+    import os
+
+    from wasiverse import _process
+
+    if not hasattr(os, "fork"):
+        pytest.skip("os.fork not available on this platform")
+
+    native = _process.process().load_native()
+    real = native.native_set_warning_callback
+    calls: list[object] = []
+    native.native_set_warning_callback = calls.append
+    try:
+        pid = os.fork()
+        if pid == 0:
+            code = 99
+            try:
+                state = _process.process()
+                state.load_native()
+                state.shutdown_all()
+                code = len(calls)
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+    finally:
+        native.native_set_warning_callback = real
+    assert os.WIFEXITED(status), f"child did not exit cleanly: status={status}"
+    assert os.WEXITSTATUS(status) == 0, (
+        f"the child set the warning bridge {os.WEXITSTATUS(status)} time(s)"
+    )
+
+
+def test_a_forked_child_that_steps_its_parents_run_is_refused_and_the_run_goes_on() -> None:
+    """A child forked inside an output callback returns into the loop that drives the run. Its
+    step is refused in the front door's words, and nothing of the run is ended there: the
+    parent's private root folder stays, and the parent's program finishes."""
+    import glob
+    import os
+    import tempfile
+
+    _skip_without_python()
+    if not hasattr(os, "fork"):
+        pytest.skip("os.fork not available on this platform")
+
+    parent = os.getpid()
+
+    def roots() -> list[str]:
+        return sorted(glob.glob(os.path.join(tempfile.gettempdir(), f"wasiverse-root-{parent}-*")))
+
+    seen: dict[str, object] = {}
+
+    def on_output(_chunk: object) -> None:
+        if "before" in seen:
+            return
+        seen["before"] = roots()
+        pid = os.fork()
+        if pid == 0:
+            return
+        _, seen["status"] = os.waitpid(pid, 0)
+        seen["after"] = roots()
+
+    code = (
+        "print('a', flush=True)\n"
+        "open('/f.txt', 'w').write('hi')\n"
+        "print(open('/f.txt').read(), flush=True)\n"
+    )
+    try:
+        res = wasiverse.run("python", ["-c", code], root=True, on_output=on_output)
+    except BaseException as exc:
+        if os.getpid() != parent:
+            words = str(exc).lower()
+            told = isinstance(exc, RuntimeError) and "fork" in words and "spawn" in words
+            os._exit(0 if told else 3)
+        raise
+    if os.getpid() != parent:
+        os._exit(4)
+
+    status = seen["status"]
+    assert isinstance(status, int) and os.WIFEXITED(status), f"child status {status}"
+    assert os.WEXITSTATUS(status) == 0, f"child left with {os.WEXITSTATUS(status)}"
+    assert seen["before"], "the run has no private root folder to watch"
+    assert seen["after"] == seen["before"], "the child removed the parent's root folder"
+    assert res.exit_code == 0, res.stderr
+    assert res.stdout == b"a\nhi\n"
+
+
 def test_post_fork_refuses_a_run_and_an_inherited_session(tmp_path: Path) -> None:
     """In a forked child on POSIX, a run and a session the parent opened refuse to start, with
     the front door's words: they name the fork and say what to do instead."""

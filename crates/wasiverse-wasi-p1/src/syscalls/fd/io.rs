@@ -186,15 +186,14 @@ async fn handle_read<T: WasiHostAccess>(
         Ok(src) => src,
         Err(e) => return Ok(e.as_i32()),
     };
-    let capped = iovecs
-        .iter()
-        .fold(0usize, |acc, &(_, l)| acc.saturating_add(l))
-        .min(PREAD_CHUNK_BYTES);
-
     match source {
         ReadSource::Stdin => {
+            let capped = iovecs
+                .iter()
+                .fold(0usize, |acc, &(_, l)| acc.saturating_add(l))
+                .min(PREAD_CHUNK_BYTES);
             let chunk = caller.data_mut().wasi_mut().read_stdin(capped).to_vec();
-            let written = scatter_to_iovecs(caller, mem, &iovecs, &chunk);
+            let written = scatter_to_iovecs(caller, mem, &iovecs, 0, &chunk);
             if let Err(e) = write_u32(caller, mem, nread_ptr, written as u32, "nread")? {
                 return Ok(e.as_i32());
             }
@@ -207,31 +206,46 @@ async fn handle_read<T: WasiHostAccess>(
             read_off,
             rel_path,
         } => {
-            if capped == 0 {
-                if let Err(e) = write_u32(caller, mem, nread_ptr, 0, "nread")? {
-                    return Ok(e.as_i32());
+            let goal = call_goal(&iovecs);
+            let mut done = 0usize;
+            // The host reads one bounded piece at a time and hands it to the program before it
+            // reads the next, so it never holds more than a piece. A piece that comes short is
+            // the file's end, or all there is for now, and ends the call. The first piece's
+            // refusal is the call's error, and a later one leaves the count of what was read,
+            // as a short read does.
+            while done < goal {
+                if done > 0 {
+                    caller.data().check_interrupted()?;
                 }
-                return Ok(Errno::Success.as_i32());
+                let asked = PREAD_CHUNK_BYTES.min(goal - done);
+                let req = FsRequest::ReadAt {
+                    mount_id,
+                    handle,
+                    offset: read_off.saturating_add(done as u64),
+                    max_bytes: asked,
+                };
+                let bytes = match dispatch_fs(caller, mount_idx, req, vec![rel_path.clone()], false)
+                    .await?
+                {
+                    Ok(FsReply::Bytes(b)) => b,
+                    Ok(_) if done == 0 => return Ok(Errno::Io.as_i32()),
+                    Err(e) if done == 0 => return Ok(e.as_i32()),
+                    Ok(_) | Err(_) => break,
+                };
+                let piece = &bytes[..bytes.len().min(asked)];
+                let placed = scatter_to_iovecs(caller, mem, &iovecs, done, piece);
+                done = done.saturating_add(placed);
+                if explicit_offset.is_none()
+                    && let Some(FdEntry::File { offset, .. }) =
+                        caller.data_mut().wasi_mut().fds.get_mut(&fd)
+                {
+                    *offset = offset.saturating_add(placed as u64);
+                }
+                if placed < asked {
+                    break;
+                }
             }
-            let req = FsRequest::ReadAt {
-                mount_id,
-                handle,
-                offset: read_off,
-                max_bytes: capped,
-            };
-            let bytes = match dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await? {
-                Ok(FsReply::Bytes(b)) => b,
-                Ok(_) => return Ok(Errno::Io.as_i32()),
-                Err(e) => return Ok(e.as_i32()),
-            };
-            let nread = scatter_to_iovecs(caller, mem, &iovecs, &bytes);
-            if explicit_offset.is_none()
-                && let Some(FdEntry::File { offset, .. }) =
-                    caller.data_mut().wasi_mut().fds.get_mut(&fd)
-            {
-                *offset = offset.saturating_add(nread as u64);
-            }
-            if let Err(e) = write_u32(caller, mem, nread_ptr, nread as u32, "nread")? {
+            if let Err(e) = write_u32(caller, mem, nread_ptr, done as u32, "nread")? {
                 return Ok(e.as_i32());
             }
             Ok(Errno::Success.as_i32())
@@ -332,10 +346,11 @@ fn resolve_write_dest(
     }
 }
 
-/// How many bytes one write call stores: the whole of its first buffer that holds any, or its
-/// buffers together up to one piece where that is more. A program that writes one buffer to a
-/// file finds all of it stored, and one that names the same bytes in many buffers gains nothing.
-fn write_goal(iovecs: &[(u32, usize)]) -> usize {
+/// How many bytes one read or write call moves: the whole of its first buffer that holds any,
+/// or its buffers together up to one piece where that is more. A program that hands one buffer
+/// to a file finds all of it stored, or filled as far as the file goes, and one that names the
+/// same bytes in many buffers gains nothing.
+fn call_goal(iovecs: &[(u32, usize)]) -> usize {
     let total = iovecs
         .iter()
         .fold(0usize, |acc, &(_, len)| acc.saturating_add(len));
@@ -361,7 +376,7 @@ async fn handle_write<T: WasiHostAccess>(
         Ok(v) => v,
         Err(e) => return Ok(e.as_i32()),
     };
-    let goal = write_goal(&iovecs);
+    let goal = call_goal(&iovecs);
     let mut done = 0usize;
     // The host copies one bounded piece at a time and stores it before it copies the next, so
     // it never holds more than a piece. A piece the file system refuses or stores short ends

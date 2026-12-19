@@ -177,6 +177,19 @@ pub struct NativeDoorSession {
     forgotten: AtomicBool,
     running: wasiverse::tools::RunningCalls,
     turn_cancel: Mutex<Option<CancelHandle>>,
+    /// The process that opened the session.
+    made_in: u32,
+}
+
+impl Drop for NativeDoorSession {
+    /// A forked child never ends its parent's session. Ending one takes the session's lock,
+    /// which a thread of the parent may have held at the fork, and runs the program's shutdown
+    /// in the wrong process. The child keeps its copy for its whole life instead.
+    fn drop(&mut self) {
+        if std::process::id() != self.made_in && !*self.forgotten.get_mut() {
+            std::mem::forget(Arc::clone(&self.session));
+        }
+    }
 }
 
 impl NativeDoorSession {
@@ -189,12 +202,18 @@ impl NativeDoorSession {
             session: Arc::new(session),
             forgotten: AtomicBool::new(false),
             turn_cancel: Mutex::new(None),
+            made_in: std::process::id(),
         }
     }
 
-    /// The session, or `None` once a forked child let go of it.
+    /// The session, or `None` in a forked child and once one let go of it. A child never
+    /// reaches into its parent's session: the session's lock may have been held by a thread of
+    /// the parent at the fork, and that thread is not in the child to release it.
     fn session(&self) -> Option<&Arc<Session>> {
-        (!self.forgotten.load(Ordering::Acquire)).then_some(&self.session)
+        if self.forgotten.load(Ordering::Acquire) || std::process::id() != self.made_in {
+            return None;
+        }
+        Some(&self.session)
     }
 
     /// Call `f` on the session with Python's lock released.
@@ -203,6 +222,9 @@ impl NativeDoorSession {
         py: Python<'_>,
         f: impl FnOnce(&Session) -> Result<T, wasiverse::Error> + Send,
     ) -> PyResult<T> {
+        if !self.forgotten.load(Ordering::Acquire) && std::process::id() != self.made_in {
+            return Err(error_to_py(wasiverse::internal::fork_refusal()));
+        }
         let session = self
             .session()
             .ok_or_else(|| PyRuntimeError::new_err("the session is gone"))?;
@@ -311,8 +333,12 @@ impl NativeDoorSession {
         self.with(py, move |s| s.answer(answer))
     }
 
-    /// Stop the turn under way, from any thread.
+    /// Stop the turn under way, from any thread. A forked child stops nothing: the turn is its
+    /// parent's.
     fn cancel(&self) {
+        if std::process::id() != self.made_in {
+            return;
+        }
         if let Ok(slot) = self.turn_cancel.lock()
             && let Some(cancel) = slot.as_ref()
         {

@@ -120,6 +120,22 @@ pub fn check_cwd<'a>(
     wasiverse_core::cwd::check_cwd(cwd, env, served).map_err(Error::from)
 }
 
+/// Refuse in a forked copy of a process whose engine had started, in the words every other
+/// refusal of a fork uses. A binding asks this before it touches anything a parent made: it
+/// reads two atomics and takes no lock, where a thread of the parent may have held any lock at
+/// the fork.
+pub fn check_not_forked() -> Result<(), Error> {
+    wasiverse_core::process::process()
+        .check_not_forked()
+        .map_err(Error::from)
+}
+
+/// The refusal a forked child is given, for a binding that knows by its own record that a run
+/// or a session is another process's.
+pub fn fork_refusal() -> Error {
+    Error::from(wasiverse_core::error::CoreError::ForkAfterEngine)
+}
+
 /// The process's counters, as [`Wasiverse::stats`] gives them, for a binding that reads them
 /// with no `Wasiverse` at hand.
 pub fn stats() -> Stats {

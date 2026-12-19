@@ -104,6 +104,8 @@ pub(crate) fn mounts(
 /// A private folder made for one run or session as its `/`, removed when it is dropped.
 pub(crate) struct Scratch {
     path: PathBuf,
+    /// The process that made the folder.
+    made_in: u32,
 }
 
 impl Scratch {
@@ -124,7 +126,10 @@ impl Scratch {
                 Err(e) => return Err(invalid(format!("root: {}: {e}", path.display()))),
             }
         };
-        let scratch = Self { path };
+        let scratch = Self {
+            path,
+            made_in: std::process::id(),
+        };
         let inner = |e: std::io::Error| invalid(format!("root: {e}"));
         std::fs::create_dir_all(scratch.path.join("usr").join("local").join("lib"))
             .map_err(inner)?;
@@ -145,8 +150,12 @@ fn scratch_name(attempt: u32) -> String {
 }
 
 impl Drop for Scratch {
+    /// The folder is removed by the process that made it. A forked copy leaves it: the folder
+    /// is its parent's and may still be in use there.
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if std::process::id() == self.made_in {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
 
@@ -897,5 +906,27 @@ mod tests {
         assert!(!root_serves_tmp(root, &[], &[mount("/tmp/inner")]));
         let grant = Grant::writable("/somewhere", "/tmp");
         assert!(!root_serves_tmp(root, &[grant], &[]));
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::Scratch;
+
+    #[test]
+    fn a_private_root_is_removed_where_it_was_made_and_kept_in_any_other_process() {
+        let own = Scratch::new().expect("a private root");
+        let path = own.path().to_path_buf();
+        assert!(path.is_dir());
+        drop(own);
+        assert!(!path.exists(), "the root outlived its owner");
+
+        let mut inherited = Scratch::new().expect("a private root");
+        let path = inherited.path().to_path_buf();
+        inherited.made_in = inherited.made_in.wrapping_add(1);
+        drop(inherited);
+        let kept = path.is_dir();
+        let _ = std::fs::remove_dir_all(&path);
+        assert!(kept, "a forked copy removed its parent's root");
     }
 }

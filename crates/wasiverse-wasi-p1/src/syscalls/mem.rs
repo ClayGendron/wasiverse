@@ -153,23 +153,29 @@ pub(crate) fn gather_from_iovecs<T: WasiHostAccess>(
     out
 }
 
+/// Copy bytes into validated guest iovecs, passing over the first `skip` bytes they name. The
+/// count is how many bytes found room.
 pub(crate) fn scatter_to_iovecs<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     mem: Memory,
     iovecs: &[(u32, usize)],
+    skip: usize,
     src: &[u8],
 ) -> usize {
     let data = mem.data_mut(caller);
+    let mut to_skip = skip;
     let mut pos = 0usize;
     for &(ptr, len) in iovecs {
         if pos >= src.len() {
             break;
         }
-        let take = len.min(src.len() - pos);
+        let passed = len.min(to_skip);
+        to_skip -= passed;
+        let take = (len - passed).min(src.len() - pos);
         if take == 0 {
             continue;
         }
-        let start = ptr as usize;
+        let start = ptr as usize + passed;
         data[start..start + take].copy_from_slice(&src[pos..pos + take]);
         pos += take;
     }

@@ -54,6 +54,8 @@ class _Process:
         self._catalog: Any = None
         self._tool_threads_running: int = 0
         self._warning_installed: bool = False
+        # The process that installed the warning bridge; only it clears the bridge at its exit.
+        self._warning_pid: int | None = None
 
     def load_native(self) -> Any:
         """Lazily import `wasiverse._native` and install the lock-free warning bridge once."""
@@ -66,6 +68,7 @@ class _Process:
             if not self._warning_installed:
                 native.native_set_warning_callback(_forward_core_warning)
                 self._warning_installed = True
+                self._warning_pid = os.getpid()
             if self._tool_threads_running > 0:
                 native.native_set_tool_threads_delta(self._tool_threads_running)
         return native
@@ -157,7 +160,7 @@ class _Process:
             self._sessions.clear()
             executors = [] if self._executor is None else [self._executor]
             self._executor = None
-            native = self._native_mod
+            native = self._native_mod if self._warning_pid == os.getpid() else None
         for s in sessions:
             try:
                 s.close()
@@ -244,8 +247,15 @@ def process() -> _Process:
 
 
 def _reset_after_fork() -> None:
+    """Give a forked child a state of its own. The native library and the warning bridge the
+    parent installed are still in place in the child, so the child keeps them as they are:
+    setting the bridge takes a lock, and a thread of the parent may have held it at the fork."""
     global _STATE
+    parent = _STATE
     _STATE = _Process()
+    _STATE._native_mod = parent._native_mod
+    _STATE._warning_installed = parent._warning_installed
+    _STATE._warning_pid = parent._warning_pid
 
 
 def _install_process_hooks() -> None:
