@@ -235,8 +235,20 @@ jobs:
         with:
           path: build/python-layer-cache
           key: wasiverse-py-layers-${{ matrix.arch }}-${{ hashFiles('downloads/SHA256SUMS', 'scripts/steps/*.sh', 'guests/python/build_layered.sh') }}
+          # A cache is saved under this name and the name of the layers it holds, so the bare
+          # name finds none and the newest cache of the same inputs is taken.
           restore-keys: |
+            wasiverse-py-layers-${{ matrix.arch }}-${{ hashFiles('downloads/SHA256SUMS', 'scripts/steps/*.sh', 'guests/python/build_layered.sh') }}-
             wasiverse-py-layers-${{ matrix.arch }}-
+      - name: Name the layers the cache gave
+        id: layers-before
+        if: needs.plan-lane.outputs.build_python_guest == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/python-layer-cache
+          set="$(find build/python-layer-cache -type f | LC_ALL=C sort | sha256sum | cut -c1-16)"
+          echo "set=$set" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.13.5"
@@ -345,12 +357,23 @@ jobs:
             [ -s GUEST_SHA256SUMS ] || { echo "ERROR: GUEST_SHA256SUMS is empty" >&2; exit 1; }
             sha256sum -c GUEST_SHA256SUMS
           )
+      # The layers are saved whatever the job's end: the Python build is the long part, and a
+      # step after it that fails would otherwise cost the next run the whole build again.
+      - name: Name the layers this job holds
+        id: layers
+        if: ${{ !cancelled() && needs.plan-lane.outputs.build_python_guest == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/python-layer-cache
+          set="$(find build/python-layer-cache -type f | LC_ALL=C sort | sha256sum | cut -c1-16)"
+          echo "set=$set" >> "$GITHUB_OUTPUT"
       - name: Save Python 28-step layer cache
-        if: needs.plan-lane.outputs.build_python_guest == 'true'
+        if: ${{ !cancelled() && needs.plan-lane.outputs.build_python_guest == 'true' && steps.layers-before.outputs.set != '' && steps.layers.outputs.set != steps.layers-before.outputs.set }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/python-layer-cache
-          key: wasiverse-py-layers-${{ matrix.arch }}-${{ hashFiles('downloads/SHA256SUMS', 'scripts/steps/*.sh', 'guests/python/build_layered.sh') }}
+          key: wasiverse-py-layers-${{ matrix.arch }}-${{ hashFiles('downloads/SHA256SUMS', 'scripts/steps/*.sh', 'guests/python/build_layered.sh') }}-${{ steps.layers.outputs.set }}
       - name: Upload Stage 1 guest build set
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

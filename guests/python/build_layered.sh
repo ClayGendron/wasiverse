@@ -370,7 +370,8 @@ for step in "${SELECTED_STEPS[@]}"; do
   case "$EXECUTED_BACKING" in
     *" $backing "*) ;;
     *)
-      "$REPO_ROOT/$backing"
+      # Handed to sh, as scripts/build.sh hands each step: some are not executable in the tree.
+      sh "$REPO_ROOT/$backing"
       EXECUTED_BACKING="$EXECUTED_BACKING$backing "
       # Re-overlay any sibling layers in the same split group that hit cache earlier
       # so the backing script's clean-prefix removal never discards cached siblings.

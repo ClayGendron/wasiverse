@@ -1036,6 +1036,55 @@ def test_the_plan_reads_wasi_pythons_own_workflow() -> None:
         assert re.search(rf"^  {name}: ", top, re.MULTILINE), name
 
 
+def test_the_python_build_starts_each_step_as_the_products_own_build_does() -> None:
+    """Some step scripts are not executable in the tree, and the product's build never needed them
+    to be: it hands each to `sh`. Started by its path alone, such a step stops the release."""
+    layered = (REPO_ROOT / "guests" / "python" / "build_layered.sh").read_text(encoding="utf-8")
+    assert 'sh "$REPO_ROOT/$backing"' in layered
+    assert not re.search(r'^\s*"\$REPO_ROOT/\$backing"\s*$', layered, re.MULTILINE)
+    assert re.search(r'^\s*sh "\$script" ', (REPO_ROOT / "scripts" / "build.sh").read_text(), re.M)
+
+
+def test_a_failed_guest_build_keeps_the_python_layers_it_made(wf: dict[str, Any]) -> None:
+    """The Python build is the long part of the guest job, and the steps after it can fail. A
+    layer built once is saved whatever the job's end, under a name that says which layers the
+    cache holds, so the next run builds only what is missing."""
+    steps = job(wf, "build-guests-linux")["steps"]
+    by_name = {s.get("name", ""): s for s in steps}
+    restore = by_name["Restore Python 28-step layer cache"]
+    before = by_name["Name the layers the cache gave"]
+    after = by_name["Name the layers this job holds"]
+    save = by_name["Save Python 28-step layer cache"]
+    order = [s.get("name", "") for s in steps]
+    assert in_order(
+        "\n".join(order), restore["name"], before["name"], "Verify pinned downloads", after["name"]
+    )
+    assert order.index(save["name"]) == order.index(after["name"]) + 1
+    assert (before["id"], after["id"]) == ("layers-before", "layers")
+    base = restore["with"]["key"]
+    assert "hashFiles(" in base and "github.run" not in base
+    # No cache has the bare name, so the newest one of this build's inputs is taken.
+    assert restore["with"]["restore-keys"].splitlines() == [
+        f"{base}-",
+        "wasiverse-py-layers-${{ matrix.arch }}-",
+    ]
+    assert save["with"]["key"] == f"{base}-${{{{ steps.layers.outputs.set }}}}"
+    for step in (after, save):
+        assert "!cancelled()" in step["if"], step["name"]
+    # A set the cache already holds is not saved twice: a cache's name is taken once.
+    assert "steps.layers.outputs.set != steps.layers-before.outputs.set" in save["if"]
+    # A job that failed before the cache was read holds no layers, and must not save that.
+    assert "steps.layers-before.outputs.set != ''" in save["if"]
+    for step in (before, after):
+        assert in_order(
+            step["run"],
+            "find build/python-layer-cache -type f",
+            "LC_ALL=C sort",
+            "sha256sum",
+            'echo "set=$set" >> "$GITHUB_OUTPUT"',
+        )
+
+
 def test_the_npm_token_lives_in_the_publish_step_alone(wf: dict[str, Any]) -> None:
     npm = job(wf, "publish-npm")
     with_token = [s for s in npm["steps"] if "NODE_AUTH_TOKEN" in str(s.get("env", {}))]
