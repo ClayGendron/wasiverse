@@ -50,7 +50,7 @@ The Python program is upstream CPython, and most code runs unchanged. A few thin
 - **No processes or sockets.** Starting a process or opening a socket raises `OSError`, and a `urllib` request raises `URLError`.
 - **32-bit integers by default.** WebAssembly here is a 32-bit platform, and NumPy's default integer is 32-bit. Pass `dtype="int64"` where a sum may grow large.
 - **Only the files you grant.** A file outside the grants does not exist for the program.
-- **A writable folder for Matplotlib.** Matplotlib keeps its settings and a cache of its fonts in a folder it can write. Without a writable one, `import matplotlib` raises `OSError`. Pass `root=True`, which gives the program a private writable `/` with an empty `/tmp`. Or grant a writable folder and name it in `MPLCONFIGDIR`, as `env={"MPLCONFIGDIR": "/mpl"}` with a grant at `/mpl`.
+- **A writable folder for Matplotlib.** Matplotlib keeps its settings and a cache of its fonts in a folder it can write. Without a writable one, `import matplotlib` raises `OSError`. Pass `root=True`, which gives the program a private writable `/` with an empty `/tmp`. Or grant a writable folder and name it in `MPLCONFIGDIR`, as `env={"MPLCONFIGDIR": "/mpl"}` with a grant at `/mpl`. A snapshot that imports Matplotlib needs a writable folder when it is made, as `make_snapshot("python", packages=True, root=True)`. A run that starts from that snapshot imports Matplotlib without one.
 
 ## Code of Your Own
 

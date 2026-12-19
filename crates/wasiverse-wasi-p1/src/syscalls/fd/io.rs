@@ -12,7 +12,7 @@ use crate::fs::{
 };
 use crate::state::{FdEntry, WasiState};
 use crate::types::{Errno, PREAD_CHUNK_BYTES, rights, whence};
-use wasmtime::{Caller, Linker, Memory, Result as WasmtimeResult};
+use wasmtime::{Caller, Linker, Result as WasmtimeResult};
 
 pub(super) fn register<T: WasiHostAccess + 'static>(linker: &mut Linker<T>) -> WasmtimeResult<()> {
     linker.func_wrap_async(
@@ -332,6 +332,21 @@ fn resolve_write_dest(
     }
 }
 
+/// How many bytes one write call stores: the whole of its first buffer that holds any, or its
+/// buffers together up to one piece where that is more. A program that writes one buffer to a
+/// file finds all of it stored, and one that names the same bytes in many buffers gains nothing.
+fn write_goal(iovecs: &[(u32, usize)]) -> usize {
+    let total = iovecs
+        .iter()
+        .fold(0usize, |acc, &(_, len)| acc.saturating_add(len));
+    let first = iovecs
+        .iter()
+        .map(|&(_, len)| len)
+        .find(|&len| len > 0)
+        .unwrap_or(0);
+    total.min(first.max(PREAD_CHUNK_BYTES))
+}
+
 async fn handle_write<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     fd: u32,
@@ -346,37 +361,55 @@ async fn handle_write<T: WasiHostAccess>(
         Ok(v) => v,
         Err(e) => return Ok(e.as_i32()),
     };
-    let dest = match resolve_write_dest(caller.data_mut().wasi_mut(), fd, explicit_offset) {
-        Ok(d) => d,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    // Copy only after validating descriptor and writability, capped to a single bounded chunk.
-    let payload = gather_from_iovecs(caller, mem, &iovecs, PREAD_CHUNK_BYTES);
-    match dest {
-        WriteDest::Stdio(stream) => write_stdio(caller, mem, stream, payload, nwritten_ptr).await,
-        WriteDest::File(file) => {
-            write_file(
-                caller,
-                mem,
-                fd,
-                file,
-                payload,
-                explicit_offset,
-                nwritten_ptr,
-            )
-            .await
+    let goal = write_goal(&iovecs);
+    let mut done = 0usize;
+    // The host copies one bounded piece at a time and stores it before it copies the next, so
+    // it never holds more than a piece. A piece the file system refuses or stores short ends
+    // the call: the first piece's refusal is the call's error, and a later one leaves the count
+    // of what was stored, as a short write does.
+    loop {
+        if done > 0 {
+            caller.data().check_interrupted()?;
+        }
+        let at = explicit_offset.map(|off| off.saturating_add(done as u64));
+        let dest = match resolve_write_dest(caller.data_mut().wasi_mut(), fd, at) {
+            Ok(d) => d,
+            Err(e) if done == 0 => return Ok(e.as_i32()),
+            Err(_) => break,
+        };
+        // Copy only after validating descriptor and writability.
+        let piece = PREAD_CHUNK_BYTES.min(goal - done);
+        let payload = gather_from_iovecs(caller, mem, &iovecs, done, piece);
+        let asked = payload.len();
+        let stored = match dest {
+            WriteDest::Stdio(stream) => write_stdio(caller, stream, payload).await?,
+            WriteDest::File(file) => write_file(caller, fd, file, payload, at.is_some()).await?,
+        };
+        match stored {
+            Ok(n) => {
+                done = done.saturating_add(n);
+                if n < asked || done >= goal {
+                    break;
+                }
+            }
+            Err(e) if done == 0 => return Ok(e.as_i32()),
+            Err(_) => break,
         }
     }
+    if let Err(e) = write_u32(caller, mem, nwritten_ptr, done as u32, "nwritten")? {
+        return Ok(e.as_i32());
+    }
+    Ok(Errno::Success.as_i32())
 }
 
+/// Hand one piece to an output stream. The count is the piece's length: a stream at its limit
+/// keeps what its limit allows and the program is told all of it went.
 async fn write_stdio<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
-    mem: Memory,
     stream: OutputStream,
     payload: Vec<u8>,
-    nwritten_ptr: u32,
-) -> WasmtimeResult<i32> {
-    let total_len = payload.len() as u32;
+) -> WasmtimeResult<Result<usize, Errno>> {
+    let total_len = payload.len();
     let should_stream = match stream {
         OutputStream::Stdout => caller.data_mut().wasi_mut().push_stdout(&payload),
         OutputStream::Stderr => caller.data_mut().wasi_mut().push_stderr(&payload),
@@ -389,24 +422,21 @@ async fn write_stdio<T: WasiHostAccess>(
         let reply = yield_to_host(caller, req).await;
         caller.data().check_interrupted()?;
         if let WasiHostReply::OutputFlushed { broken_pipe: true } = reply {
-            return Ok(Errno::Pipe.as_i32());
+            return Ok(Err(Errno::Pipe));
         }
     }
-    if let Err(e) = write_u32(caller, mem, nwritten_ptr, total_len, "nwritten")? {
-        return Ok(e.as_i32());
-    }
-    Ok(Errno::Success.as_i32())
+    Ok(Ok(total_len))
 }
 
+/// Store one piece in a file and move the descriptor's place past it, unless the call named
+/// its own offset.
 async fn write_file<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
-    mem: Memory,
     fd: u32,
     file: FileWriteTarget,
     payload: Vec<u8>,
-    explicit_offset: Option<u64>,
-    nwritten_ptr: u32,
-) -> WasmtimeResult<i32> {
+    positional: bool,
+) -> WasmtimeResult<Result<usize, Errno>> {
     let req = FsRequest::Write {
         mount_id: file.mount_id,
         handle: file.handle,
@@ -415,10 +445,10 @@ async fn write_file<T: WasiHostAccess>(
     };
     let written = match dispatch_fs(caller, file.mount_idx, req, vec![file.rel_path], true).await? {
         Ok(FsReply::Written(n)) => n,
-        Ok(_) => return Ok(Errno::Io.as_i32()),
-        Err(e) => return Ok(e.as_i32()),
+        Ok(_) => return Ok(Err(Errno::Io)),
+        Err(e) => return Ok(Err(e)),
     };
-    if explicit_offset.is_none() {
+    if !positional {
         let append_end = if matches!(file.target, WriteTarget::Append) {
             match dispatch_raw(
                 caller,
@@ -446,10 +476,7 @@ async fn write_file<T: WasiHostAccess>(
     {
         *dirty = true;
     }
-    if let Err(e) = write_u32(caller, mem, nwritten_ptr, written as u32, "nwritten")? {
-        return Ok(e.as_i32());
-    }
-    Ok(Errno::Success.as_i32())
+    Ok(Ok(written as usize))
 }
 
 async fn handle_fd_seek<T: WasiHostAccess>(

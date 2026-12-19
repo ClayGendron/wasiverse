@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use wasiverse_wasi_p1::types::{clockid, eventtype, fdflags, oflags, rights, whence};
 use wasiverse_wasi_p1::{
-    ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, Determinism, DirEntry, DirPage, Errno, FdFlags,
-    FileStat, FileType, FsError, FsHandle, FsReply, FsRequest, HandleFs, MAX_IOVECS, MemFs,
-    MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep, OutputStream, PREAD_CHUNK_BYTES,
-    PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget, WasiConfig, WasiExit,
-    WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget, ZipFs,
-    register_wasi_p1,
+    ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, Determinism, DirEntry, DirPage, Errno,
+    FIXED_REALTIME_START_NS, FdFlags, FileStat, FileType, FsError, FsHandle, FsReply, FsRequest,
+    HandleFs, MAX_IOVECS, MemFs, MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep,
+    OutputStream, PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget,
+    WasiConfig, WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget,
+    ZipFs, register_wasi_p1,
 };
 use wasmtime::{Config, Engine, Linker, Module, Store};
 use zip::CompressionMethod;
@@ -1683,7 +1683,8 @@ fn remaining_fd_and_path_syscalls_and_normalized_filestat() {
     // Normalized filestat checks
     assert_eq!(read_u64_le(&mem, 512), 0); // dev normalized to 0
     assert_eq!(read_u64_le(&mem, 512 + 32), 12); // size == 12
-    assert_eq!(read_u64_le(&mem, 512 + 48), 0); // mtim normalized to 0
+    // mtim normalized to the fixed preset's start, the clock here being the host's
+    assert_eq!(read_u64_le(&mem, 512 + 48), FIXED_REALTIME_START_NS);
     // Rights narrowing succeeded; expanding failed with ENOTCAPABLE
     assert_eq!(read_u32_le(&mem, 12), 0);
     assert_eq!(read_u32_le(&mem, 16), Errno::NotCapable.as_u16() as u32);
@@ -3054,4 +3055,273 @@ fn fd_read_and_fd_readdir_rights_enforced_on_memfs_and_host_dir_fs() {
         assert_eq!(read_u32_le(&mem_h, 24), Errno::NotCapable.as_u16() as u32);
         assert_eq!(read_u32_le(&mem_h, 32), Errno::NotCapable.as_u16() as u32);
     }
+}
+
+// ---------------------------------------------------------------------------
+// A write stores the whole of its first buffer, however long
+// ---------------------------------------------------------------------------
+
+const BIG: usize = 1 << 20;
+const BIG_SRC: usize = 0x10_0000;
+const BIG_BACK: usize = 0x20_0000;
+
+/// A module that fills 1 MiB with a pattern, leaves `body` to write it, and keeps its results in
+/// the first page. `$fd` is the open file `big.bin` under `/work`.
+fn big_write_wat(body: &str) -> String {
+    format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_tell" (func $fd_tell (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 80)
+      (data (i32.const 1024) "big.bin")
+      (func (export "_start")
+        (local $i i32)
+        (local $fd i32)
+        (local $total i32)
+        (local $n i32)
+        ;; A pattern that repeats nowhere near a piece's length, so a piece stored out of place shows.
+        (block $filled
+          (loop $fill
+            (br_if $filled (i32.ge_u (local.get $i) (i32.const {words})))
+            (i32.store
+              (i32.add (i32.const {src}) (i32.shl (local.get $i) (i32.const 2)))
+              (i32.mul (i32.add (local.get $i) (i32.const 1)) (i32.const 0x9E3779B1)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $fill)
+          )
+        )
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 7)
+          (i32.const {creat}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 96)))
+        (local.set $fd (i32.load (i32.const 96)))
+        ;; One buffer, the whole pattern.
+        (i32.store (i32.const 200) (i32.const {src}))
+        (i32.store (i32.const 204) (i32.const {big}))
+        {body}
+      )
+    )
+    "#,
+        words = BIG / 4,
+        src = BIG_SRC,
+        big = BIG,
+        creat = oflags::CREAT,
+        r_rw = rights::FILE_RW,
+    )
+}
+
+fn big_pattern() -> Vec<u8> {
+    (0..BIG as u32 / 4)
+        .flat_map(|i| (i + 1).wrapping_mul(0x9E37_79B1).to_le_bytes())
+        .collect()
+}
+
+#[test]
+fn a_write_stores_the_whole_of_its_first_buffer() {
+    let cfg = WasiConfig {
+        stdout_limit: Some(8 * BIG),
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(MemFs::new(true, 8 * BIG).into_arc()),
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let body = format!(
+        r#"
+        (i32.store (i32.const 0) (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 100)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 128)))
+        ;; The same buffer again, five bytes in, by offset: the descriptor's place stays.
+        (i32.store (i32.const 4)
+          (call $fd_pwrite (local.get $fd) (i32.const 200) (i32.const 1) (i64.const 5) (i32.const 104)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 136)))
+        (drop (call $fd_filestat_get (local.get $fd) (i32.const 256)))
+        ;; Read the file back, a piece a call.
+        (drop (call $fd_seek (local.get $fd) (i64.const 0) (i32.const {w_set}) (i32.const 152)))
+        (block $eof
+          (loop $more
+            (i32.store (i32.const 216) (i32.add (i32.const {back}) (local.get $total)))
+            (i32.store (i32.const 220) (i32.const {big}))
+            (br_if $eof (call $fd_read (local.get $fd) (i32.const 216) (i32.const 1) (i32.const 160)))
+            (local.set $n (i32.load (i32.const 160)))
+            (br_if $eof (i32.eqz (local.get $n)))
+            (local.set $total (i32.add (local.get $total) (local.get $n)))
+            (br $more)
+          )
+        )
+        (i32.store (i32.const 108) (local.get $total))
+        (drop (call $fd_close (local.get $fd)))
+        ;; Standard output takes the whole buffer as well.
+        (i32.store (i32.const 8) (call $fd_write (i32.const 1) (i32.const 200) (i32.const 1) (i32.const 112)))
+        ;; Two long buffers: the first is stored whole and the call stops there.
+        (i32.store (i32.const 204) (i32.const 100000))
+        (i32.store (i32.const 208) (i32.const {src}))
+        (i32.store (i32.const 212) (i32.const 100000))
+        (i32.store (i32.const 12) (call $fd_write (i32.const 1) (i32.const 200) (i32.const 2) (i32.const 116)))
+        ;; A short buffer and a long one: gathered together, up to one piece.
+        (i32.store (i32.const 204) (i32.const 10))
+        (i32.store (i32.const 16) (call $fd_write (i32.const 1) (i32.const 200) (i32.const 2) (i32.const 120)))
+        "#,
+        w_set = whence::SET,
+        back = BIG_BACK,
+        big = BIG,
+        src = BIG_SRC,
+    );
+    let (res, state, mem) = run_wat(&big_write_wat(&body), cfg);
+    res.unwrap();
+    let pattern = big_pattern();
+    assert_eq!(&mem[BIG_SRC..BIG_SRC + BIG], &pattern[..]);
+
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(
+        read_u32_le(&mem, 100) as usize,
+        BIG,
+        "fd_write stored less than it was given"
+    );
+    assert_eq!(read_u64_le(&mem, 128), BIG as u64);
+    assert_eq!(read_u32_le(&mem, 4), 0);
+    assert_eq!(
+        read_u32_le(&mem, 104) as usize,
+        BIG,
+        "fd_pwrite stored less than it was given"
+    );
+    assert_eq!(read_u64_le(&mem, 136), BIG as u64);
+    assert_eq!(read_u64_le(&mem, 256 + 32), (BIG + 5) as u64);
+    assert_eq!(read_u32_le(&mem, 108) as usize, BIG + 5);
+    assert_eq!(&mem[BIG_BACK..BIG_BACK + 5], &pattern[..5]);
+    assert!(
+        mem[BIG_BACK + 5..BIG_BACK + 5 + BIG] == pattern[..],
+        "the file is not the buffer"
+    );
+
+    assert_eq!(read_u32_le(&mem, 8), 0);
+    assert_eq!(read_u32_le(&mem, 112) as usize, BIG);
+    assert_eq!(read_u32_le(&mem, 12), 0);
+    assert_eq!(read_u32_le(&mem, 116), 100_000);
+    assert_eq!(read_u32_le(&mem, 16), 0);
+    assert_eq!(read_u32_le(&mem, 120) as usize, PREAD_CHUNK_BYTES);
+    let mut expected = pattern.clone();
+    expected.extend_from_slice(&pattern[..100_000]);
+    expected.extend_from_slice(&pattern[..10]);
+    expected.extend_from_slice(&pattern[..PREAD_CHUNK_BYTES - 10]);
+    assert!(
+        state.stdout_bytes() == expected,
+        "standard output is not what was written"
+    );
+}
+
+#[test]
+fn a_write_the_file_system_stops_reports_what_it_stored() {
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(MemFs::new(true, 200_000).into_arc()),
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let body = r#"
+        (i32.store (i32.const 0) (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 100)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 128)))
+        (drop (call $fd_filestat_get (local.get $fd) (i32.const 256)))
+        ;; The next write meets the refusal itself.
+        (i32.store (i32.const 104) (i32.const 0x12345678))
+        (i32.store (i32.const 4) (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 104)))
+        (drop (call $fd_close (local.get $fd)))
+        "#;
+    let (res, _, mem) = run_wat(&big_write_wat(body), cfg);
+    res.unwrap();
+    let stored = read_u32_le(&mem, 100) as usize;
+    assert_eq!(
+        read_u32_le(&mem, 0),
+        0,
+        "a write that stored some bytes is no error"
+    );
+    assert!(stored > 0 && stored < BIG, "stored {stored}");
+    assert_eq!(stored % PREAD_CHUNK_BYTES, 0, "stored {stored}");
+    assert_eq!(read_u64_le(&mem, 128), stored as u64);
+    assert_eq!(read_u64_le(&mem, 256 + 32), stored as u64);
+    assert_ne!(
+        read_u32_le(&mem, 4),
+        0,
+        "a write that stored nothing is an error"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Normalized file times are the fixed clock's start, and never 1970
+// ---------------------------------------------------------------------------
+
+/// The three times `fd_filestat_get` and `path_filestat_get` report for one file under `clocks`
+/// with file details normalized.
+fn normalized_times(clocks: ClockMode) -> [u64; 6] {
+    let mem_fs = MemFs::new(true, 65536);
+    mem_fs.add_file_bytes("base.txt", b"0123456789".to_vec());
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(mem_fs.into_arc()),
+            count_calls: true,
+        }],
+        determinism: Determinism {
+            clocks,
+            normalize_filestat: true,
+            ..Determinism::default()
+        },
+        ..WasiConfig::default()
+    };
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $path_filestat_get (param i32 i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "base.txt")
+      (func (export "_start")
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 8)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 96)))
+        (i32.store (i32.const 0) (call $fd_filestat_get (i32.load (i32.const 96)) (i32.const 256)))
+        (i32.store (i32.const 4)
+          (call $path_filestat_get (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 8) (i32.const 512)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+    );
+    let (res, _, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), 0);
+    assert_eq!(read_u64_le(&mem, 256 + 32), 10);
+    assert_eq!(read_u64_le(&mem, 512 + 32), 10);
+    [256 + 40, 256 + 48, 256 + 56, 512 + 40, 512 + 48, 512 + 56].map(|at| read_u64_le(&mem, at))
+}
+
+#[test]
+fn normalized_file_times_are_the_fixed_clocks_start_and_never_1970() {
+    let year_2000_ns = 946_684_800_000_000_000;
+    let virtual_clock = ClockMode::Virtual {
+        realtime_start_ns: year_2000_ns,
+        monotonic_start_ns: 0,
+        tick_per_call_ns: 1_000,
+        advance_on_poll_sleep: true,
+    };
+    assert_eq!(normalized_times(virtual_clock), [year_2000_ns; 6]);
+
+    // With the host's clock the files still share one time, and it is one an archive can hold.
+    let year_1980_ns = 315_532_800_000_000_000;
+    assert_eq!(
+        normalized_times(ClockMode::Host),
+        [FIXED_REALTIME_START_NS; 6]
+    );
+    assert!(FIXED_REALTIME_START_NS > year_1980_ns);
 }

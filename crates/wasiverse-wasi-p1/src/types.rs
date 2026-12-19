@@ -371,17 +371,18 @@ impl FileStat {
         }
     }
 
-    /// Return a deterministic copy with normalized device, link count, and timestamps.
-    pub fn normalized(&self) -> Self {
+    /// Return a deterministic copy with normalized device and link count, and `time_ns` as each
+    /// of its timestamps.
+    pub fn normalized(&self, time_ns: u64) -> Self {
         Self {
             dev: 0,
             ino: self.ino,
             file_type: self.file_type,
             nlink: 1,
             size: self.size,
-            atim_ns: 0,
-            mtim_ns: 0,
-            ctim_ns: 0,
+            atim_ns: time_ns,
+            mtim_ns: time_ns,
+            ctim_ns: time_ns,
         }
     }
 }

@@ -535,8 +535,9 @@ async fn handle_path_filestat_get<T: WasiHostAccess>(
     if resolved.trailing_slash && stat.file_type != FileType::Directory {
         return Ok(Errno::NotDir.as_i32());
     }
-    let final_stat = if caller.data().wasi().determinism().normalize_filestat() {
-        stat.normalized()
+    let determinism = caller.data().wasi().determinism();
+    let final_stat = if determinism.normalize_filestat() {
+        stat.normalized(determinism.normalized_file_time_ns())
     } else {
         stat
     };

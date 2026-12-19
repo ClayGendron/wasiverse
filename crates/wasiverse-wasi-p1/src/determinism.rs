@@ -44,13 +44,16 @@ pub struct Determinism {
     pub normalize_filestat: bool,
 }
 
+/// Where the fixed preset starts its realtime clock: 2026-01-01 00:00:00 UTC.
+pub const FIXED_REALTIME_START_NS: u64 = 1_767_225_600_000_000_000;
+
 impl Determinism {
     /// Preset for fully deterministic replay runs with a 32-byte seed and fixed virtual clock.
     pub fn deterministic(seed: [u8; 32]) -> Self {
         Self {
             random: RandomMode::Seeded(seed),
             clocks: ClockMode::Virtual {
-                realtime_start_ns: 1_767_225_600_000_000_000,
+                realtime_start_ns: FIXED_REALTIME_START_NS,
                 monotonic_start_ns: 0,
                 tick_per_call_ns: 1_000,
                 advance_on_poll_sleep: true,
@@ -166,6 +169,19 @@ impl DeterminismState {
 
     pub fn normalize_filestat(&self) -> bool {
         self.config.normalize_filestat
+    }
+
+    /// The one time every file reports when file details are normalized: where a virtual clock
+    /// starts, or where the fixed preset starts its clock when the clock is not virtual. A
+    /// program then reads a file's time as no earlier than its clock, and never as 1970, a date
+    /// an archive format that starts at 1980 cannot hold.
+    pub fn normalized_file_time_ns(&self) -> u64 {
+        match self.config.clocks {
+            ClockMode::Virtual {
+                realtime_start_ns, ..
+            } => realtime_start_ns,
+            _ => FIXED_REALTIME_START_NS,
+        }
     }
 
     /// Fill `buf` synchronously if `RandomMode` is `Host` or `Seeded`; return `false` if

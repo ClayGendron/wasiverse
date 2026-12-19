@@ -308,8 +308,9 @@ async fn handle_fd_filestat_get<T: WasiHostAccess>(
         Ok(st) => st,
         Err(e) => return Ok(e.as_i32()),
     };
-    let final_stat = if caller.data().wasi().determinism().normalize_filestat() {
-        stat.normalized()
+    let determinism = caller.data().wasi().determinism();
+    let final_stat = if determinism.normalize_filestat() {
+        stat.normalized(determinism.normalized_file_time_ns())
     } else {
         stat
     };

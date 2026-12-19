@@ -118,29 +118,35 @@ pub(crate) fn read_iovecs<T: WasiHostAccess>(
     Ok(Ok(out))
 }
 
-/// Copy bytes out of validated guest iovecs, capped strictly to `max_bytes`.
+/// Copy bytes out of validated guest iovecs, passing over the first `skip` bytes they name and
+/// taking no more than `max_bytes`.
 pub(crate) fn gather_from_iovecs<T: WasiHostAccess>(
     caller: &Caller<'_, T>,
     mem: Memory,
     iovecs: &[(u32, usize)],
+    skip: usize,
     max_bytes: usize,
 ) -> Vec<u8> {
     let total = iovecs
         .iter()
         .fold(0usize, |acc, &(_, len)| acc.saturating_add(len))
+        .saturating_sub(skip)
         .min(max_bytes);
     let mut out = Vec::with_capacity(total);
     let data = mem.data(caller);
+    let mut to_skip = skip;
     let mut remaining = total;
     for &(ptr, len) in iovecs {
         if remaining == 0 {
             break;
         }
-        let take = len.min(remaining);
+        let passed = len.min(to_skip);
+        to_skip -= passed;
+        let take = (len - passed).min(remaining);
         if take == 0 {
             continue;
         }
-        let start = ptr as usize;
+        let start = ptr as usize + passed;
         out.extend_from_slice(&data[start..start + take]);
         remaining -= take;
     }
