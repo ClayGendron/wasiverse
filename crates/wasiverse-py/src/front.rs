@@ -103,6 +103,19 @@ pub(crate) fn parse_catalog(json: &str) -> PyResult<Catalog> {
 #[pyclass(name = "NativeWasiverse", module = "wasiverse._native", frozen)]
 pub struct NativeWasiverse {
     inner: Arc<Wasiverse>,
+    /// The process that made the front door.
+    made_in: u32,
+}
+
+impl Drop for NativeWasiverse {
+    /// A forked child never frees its parent's front door. Freeing one takes locks, and a thread
+    /// of the parent may have held one at the fork; that thread is not in the child, so the wait
+    /// would never end. The child keeps the front door for its whole life instead.
+    fn drop(&mut self) {
+        if std::process::id() != self.made_in {
+            std::mem::forget(Arc::clone(&self.inner));
+        }
+    }
 }
 
 #[pymethods]
@@ -136,6 +149,7 @@ impl NativeWasiverse {
         .map_err(error_to_py)?;
         Ok(Self {
             inner: Arc::new(door),
+            made_in: std::process::id(),
         })
     }
 
