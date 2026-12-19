@@ -16,3 +16,7 @@ package_inits = true
 paths = ["referencing/tests"]
 smoke = "the whole suite: a smaller smoke group would cost as much, a session's start being most of it"
 fuel = 24_000_000_000
+
+[[not_selected]]
+files = ["suite/test_sanity.py"]
+reason = "the referencing suite folder is staged as data for referencing's own suite test, and ships its own check of that data, which is no test of referencing"

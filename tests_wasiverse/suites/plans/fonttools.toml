@@ -88,6 +88,13 @@ match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessin
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
+id = "host-file-times"
+group = "fonttools-r-rest"
+outcome = "failed"
+match = "assert 3850070400 > \\d{10}$"
+reason = "the sandbox's clock is virtual and starts at 2026-01-01, while a file's times are the host's (file details are not normalized): ttx stamps the font with the clock's time and the test expects it newer than the source file's modification time, which is the host's time now"
+
+[[expected]]
 id = "counted-clock"
 group = "fonttools-r-rest"
 outcome = "failed"
