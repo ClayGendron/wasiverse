@@ -681,8 +681,8 @@ jobs:
           mkdir -p build/guests build/artifacts
           # The catalog these checks read pins every guest file as the release's does, so the
           # first run of a program meets the bytes the release pins. It names no precompiled
-          # module: the checks serve the guests from one folder and count each request, and a
-          # platform's packed command is what fetches that platform's precompiled module.
+          # module: the checks serve the guests from one folder and count each request. The
+          # download gate and the run of the macOS command load a precompiled module.
           python3 -I release/catalog_without_precompiled.py incoming/stage1-manifest/artifacts.toml build/guest-pins.toml
           cp build/guest-pins.toml manifests/artifacts.toml
           cp build/guest-pins.toml crates/wasiverse-manifest/artifacts.toml
@@ -1642,7 +1642,8 @@ jobs:
           [ -d "$vbin" ] || vbin="build/test-venv/Scripts"
           got="$("$vbin/wasiverse" --version)"
           [ "$got" = "$want" ] || { echo "ERROR: the wheel's command says '$got'" >&2; exit 1; }
-          "$vbin/python" -c 'import wasiverse; print("wheel: import wasiverse", wasiverse.__version__)'
+          # Importing the package does not load its library; asking for the counts does.
+          "$vbin/python" -c 'import wasiverse; wasiverse.stats(); print("wheel: import wasiverse", wasiverse.__version__)'
 
           # The root and this row's platform package from their packed files; the other
           # platforms' packages are optional and left out.
@@ -2252,6 +2253,16 @@ jobs:
             echo
             echo "Every file of this release is listed with its SHA-256 in SHA256SUMS, and each has"
             echo "a GitHub attestation: gh attestation verify <file> --repo ${REPO}"
+            if [ "$BUILD_RUNNERS" = "true" ]; then
+              echo
+              echo "This release is built for Linux with glibc, macOS, and Windows, each on x86-64 and arm64."
+              echo
+              echo "Known in this release:"
+              echo "- A snapshot that imports Matplotlib needs a writable folder when it is made, such as root=True."
+              echo "- With no output limit, a display frame of 4 MiB or more fails as a host fault."
+              echo "- With the open-file limit set to 128, a folder tree 256 levels deep cannot be walked."
+              echo "- With a grant at /tmp, HOME is /tmp itself."
+            fi
             if [ "$BUILD_RUNNERS" = "true" ] && [ "$SIGN_WINDOWS" = "false" ]; then
               echo
               echo "The Windows command is not signed. Windows may warn about it or block it."

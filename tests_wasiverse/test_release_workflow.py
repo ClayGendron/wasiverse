@@ -316,6 +316,10 @@ def test_the_release_notes_say_when_the_windows_command_is_unsigned(
         notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
         assert "gh attestation verify <file> --repo o/r" in notes
         assert ("The Windows command is not signed." in notes) is said, (signs, runners)
+        built = runners == "true"
+        assert ("built for Linux with glibc, macOS, and Windows" in notes) is built, runners
+        assert ("Known in this release:" in notes) is built, runners
+        assert notes.count("\n- ") == (4 if built else 0), notes
 
 
 SIGN_JOBS = ("sign-macos", "sign-windows")
@@ -823,6 +827,12 @@ def test_the_container_check_loads_the_wheels_library() -> None:
     assert "the wheel's library did not load" in check
 
 
+def test_the_hosted_rows_load_the_wheels_library(wf: dict[str, Any]) -> None:
+    hosted = scripts(job(wf, "test-hosted"))
+    assert "import wasiverse; wasiverse.stats(); print(" in hosted
+    assert "'import wasiverse; print(" not in hosted
+
+
 def test_the_sums_step_stages_a_windows_rows_files_and_the_winget_folders(
     wf: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -1053,7 +1063,7 @@ def test_a_runner_lane_renders_no_install_script_or_package_manifest(wf: dict[st
         "cargo binstall finds no archive",
         "  else\n    python3 -I release/render_install_scripts.py",
         "release/package_manifests.py",
-        'build/package-manifests/*; do stage_file "$f"; done\n  fi\n',
+        "done < <(find build/package-manifests -type f | LC_ALL=C sort)\n  fi\n",
     )
 
 

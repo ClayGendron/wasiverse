@@ -3,8 +3,8 @@
 
 The checks that run on the guests a release has just built serve those guests from one folder and
 count every request. A catalog that names a precompiled module for the host makes the command fetch
-that module as well, from a folder that does not hold it. The precompiled modules are fetched and
-run where each platform's packed command is tested.
+that module as well, from a folder that does not hold it. A precompiled module is loaded where the
+release downloads a program with the packed command.
 
     python3 -I release/catalog_without_precompiled.py <release catalog> <out>
 """
