@@ -143,7 +143,11 @@ testCase("every_platform_package_states_its_os_cpu_and_contents", () => {
 
 testCase("the_shim_without_its_platform_package_says_which_to_install", () => {
   const runtime = process.execPath;
-  const done = spawnSync(runtime, [path.join(PKG_DIR, "bin", "wasiverse.cjs"), "--version"], {
+  // Bun fetches a package it cannot find from the registry by itself, and this case is about
+  // the package being absent: once the name is on the registry, Bun would find it there.
+  const flags = process.versions.bun ? ["--no-install"] : [];
+  const shim = path.join(PKG_DIR, "bin", "wasiverse.cjs");
+  const done = spawnSync(runtime, [...flags, shim, "--version"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
