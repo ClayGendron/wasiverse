@@ -14,6 +14,10 @@ set -eu
 packed="$1"
 folder="$2"
 tools="$3"
+# Both folders are made whole paths: the addon is loaded from another directory further down,
+# where a path from the starting directory would name nothing.
+case "$packed" in /*) ;; *) packed="$PWD/$packed" ;; esac
+case "$tools" in /*) ;; *) tools="$PWD/$tools" ;; esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

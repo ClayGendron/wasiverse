@@ -286,3 +286,55 @@ def test_the_same_command_names_the_copy_that_differs(tmp_path: Path) -> None:
     files["npm"] = _npm_tgz(target, b"bytes\n")
     (tmp_path / "npm").write_bytes(files["npm"])
     assert a.main(args) == 0
+
+
+CONTAINER_CHECK = REPO_ROOT / "release" / "container_check.sh"
+
+
+def _script(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _tgz(path: Path, members: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755
+            tar.addfile(info, io.BytesIO(data))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the check is a POSIX shell script")
+def test_the_container_check_runs_from_folders_named_by_relative_paths(tmp_path: Path) -> None:
+    """The release names the packed files and the tools by paths from the working directory, and
+    the check changes directory to load the addon. A tool found only from where it started
+    would be lost there, and every container row would fail."""
+    import shutil
+    import subprocess
+
+    if shutil.which("sha256sum") is None:
+        pytest.skip("sha256sum is not on PATH")
+    line = "wasiverse 9.9.9 (stand-in)"
+    says = f'case " $* " in *" --version "*) echo "{line}" ;; esac\n'
+    packed = tmp_path / "check" / "packed"
+    _script(packed / "wasiverse-9.9.9-stand-in", says)
+    _tgz(packed / "wasiverse-9.9.9-stand-in.tar.gz", {"wasiverse": ("#!/bin/sh\n" + says).encode()})
+    _tgz(packed / "wasiverse-9.9.9.tgz", {"package/bin/wasiverse.cjs": b""})
+    _tgz(packed / "wasiverse-native-linux-x86_64-9.9.9.tgz", {"package/package.json": b"{}"})
+    names = sorted(p.name for p in packed.iterdir())
+    sums = subprocess.run(
+        ["sha256sum", *names], cwd=packed, check=True, capture_output=True, text=True
+    ).stdout
+    (packed / "PACKED_SHA256SUMS").write_text(sums, encoding="utf-8")
+    tools = tmp_path / "check" / "tools"
+    _script(tools / "node" / "bin" / "node", says)
+    _script(tools / "bun" / "bun", says)
+    done = subprocess.run(
+        ["sh", str(CONTAINER_CHECK), "check/packed", "linux-x86_64", "check/tools"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "ok: every packed copy of the command runs here" in done.stdout

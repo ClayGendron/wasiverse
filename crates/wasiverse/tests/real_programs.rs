@@ -66,12 +66,24 @@ fn pinned_to_built(mut manifest: CatalogManifest) -> CatalogManifest {
 fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
     let manifest = CatalogManifest::embedded().unwrap();
     let mut missing = Vec::new();
+    let mut required = false;
     for name in names {
         let entry = manifest.resolve_program(name).unwrap();
+        let before = missing.len();
         for file in entry.files.iter().filter(|f| f.role != "cwasm") {
             if !guests().join(&file.asset_name).is_file() {
                 missing.push(file.asset_name.clone());
             }
+        }
+        // Python is built by a recipe of its own, and a job that built none says so by
+        // leaving Python's variable unset: the other programs are still required of it.
+        let variable = if *name == "python" {
+            "WASIVERSE_REQUIRE_TREE_PYTHON_SET"
+        } else {
+            "WASIVERSE_REQUIRE_BUILT_GUESTS"
+        };
+        if missing.len() > before && std::env::var(variable).as_deref() == Ok("1") {
+            required = true;
         }
     }
     if !missing.is_empty() {
@@ -79,7 +91,7 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
             "not built under build/guests: {}; build the programs first",
             missing.join(", ")
         );
-        if std::env::var("WASIVERSE_REQUIRE_BUILT_GUESTS").as_deref() == Ok("1") {
+        if required {
             panic!("{reason}");
         }
         eprintln!("skipped: {reason}");

@@ -1085,15 +1085,83 @@ def test_a_failed_guest_build_keeps_the_python_layers_it_made(wf: dict[str, Any]
         )
 
 
-def test_the_npm_token_lives_in_the_publish_step_alone(wf: dict[str, Any]) -> None:
+def _npm_setup(j: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The job's Node step and the guard step right after it."""
+    steps = j["steps"]
+    node = [s for s in steps if str(s.get("uses", "")).startswith("actions/setup-node@")]
+    assert len(node) == 1
+    return node[0], steps[steps.index(node[0]) + 1]
+
+
+def test_npm_takes_the_release_with_no_stored_token(wf: dict[str, Any]) -> None:
+    """Each package trusts this repository's release workflow in the npm environment, and npm
+    proves the run by its identity token. A stored token would be a second way in."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for word in ("NPM_TOKEN", "NODE_AUTH_TOKEN", "_authToken"):
+        assert word not in text, word
     npm = job(wf, "publish-npm")
-    with_token = [s for s in npm["steps"] if "NODE_AUTH_TOKEN" in str(s.get("env", {}))]
-    assert len(with_token) == 1
-    run = with_token[0]["run"]
-    assert in_order(run, "trap 'rm -f \"$HOME/.npmrc\"' EXIT", "_authToken=${NODE_AUTH_TOKEN}")
-    assert "npm_release.py publish" in run and "npm_release.py readback" not in run
-    back = [s for s in npm["steps"] if "npm_release.py readback" in str(s.get("run", ""))]
-    assert len(back) == 1 and "NODE_AUTH_TOKEN" not in str(back[0])
+    assert "secrets." not in str(npm)
+    assert npm["environment"] == "npm"
+    assert npm["permissions"] == {"contents": "read", "id-token": "write"}
+    steps = npm["steps"]
+    node, guard = _npm_setup(npm)
+    # The action by its commit and Node by its exact version: its npm is the one that publishes.
+    assert re.fullmatch(r"actions/setup-node@[0-9a-f]{40}", node["uses"])
+    assert re.fullmatch(r"\d+\.\d+\.\d+", node["with"]["node-version"])
+    assert node["with"]["package-manager-cache"] is False
+    # A registry address given here would write a settings file that names a token.
+    assert "registry-url" not in node["with"]
+    # npm below 11.5.1 cannot prove the run, and would ask for a token it does not have.
+    assert in_order(
+        guard["run"],
+        f'[ "$(node --version)" = "v{node["with"]["node-version"]}" ]',
+        'printf \'%s\\n\' 11.5.1 "$npm_version" | sort -V | head -n 1)" = "11.5.1" ]',
+        '[ -z "${NPM_CONFIG_USERCONFIG:-}" ]',
+        '[ ! -e "$HOME/.npmrc" ]',
+    )
+    publish = [s for s in steps if "npm_release.py publish" in str(s.get("run", ""))]
+    assert len(publish) == 1 and steps.index(guard) < steps.index(publish[0])
+    run = publish[0]["run"]
+    assert in_order(run, '[ ! -e "$HOME/.npmrc" ]', "npm_release.py publish")
+    assert "npm_release.py readback" not in run
+    back = [s for s in steps if "npm_release.py readback" in str(s.get("run", ""))]
+    assert len(back) == 1 and '[ ! -e "$HOME/.npmrc" ]' in back[0]["run"]
+
+
+def test_a_run_with_no_tag_sets_up_the_npm_publisher_as_the_publish_job_does(
+    wf: dict[str, Any],
+) -> None:
+    """The publish job runs on a publishing tag alone, after the release is out. Its Node step
+    and its guards run, word for word, in a job that every run with runners reaches."""
+    rehearsal = job(wf, "rehearse-npm-publisher")
+    assert rehearsal["if"] == "needs.plan-lane.outputs.build_runners == 'true'"
+    assert rehearsal["needs"] == ["plan-lane"]
+    assert rehearsal["permissions"] == {"contents": "read"}
+    assert "environment" not in rehearsal
+    assert list(_npm_setup(rehearsal)) == rehearsal["steps"]
+    assert _npm_setup(rehearsal) == _npm_setup(job(wf, "publish-npm"))
+
+
+def test_the_front_doors_test_finds_python_beside_the_other_programs(wf: dict[str, Any]) -> None:
+    """The Rust test reads every program from one folder, and this job builds Python into
+    another. The copies are taken away again, since the loop after it would count them twice."""
+    run = "\n".join(str(s.get("run", "")) for s in job(wf, "build-guests-linux")["steps"])
+    names = "python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS"
+    assert run.count(f"for f in {names}; do") == 2
+    # Python is required of the test only where this job built it.
+    both = (
+        r'WASIVERSE_REQUIRE_TREE_PYTHON_SET="\$python_set" \\\n\s+WASIVERSE_REQUIRE_BUILT_GUESTS=1 '
+    )
+    assert re.search(both + "cargo test", run)
+    assert in_order(
+        run,
+        'if [ -n "$python_set" ]; then',
+        f"for f in {names}; do",
+        'cp "build/release-guests/$f" "build/guests/$f"',
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs",
+        'rm "build/guests/$f"',
+        "done < <(find build/guests -maxdepth 1 -type f",
+    )
 
 
 def test_no_expression_reaches_a_shell_but_through_env(wf: dict[str, Any]) -> None:

@@ -106,10 +106,10 @@ def verify_awk_upstream_slice(
                 if pname in ("p.49", "p.50"):
                     res = wasiverse.run_wasm(
                         wasm,
-                        argv=["awk", "-f", pname, "test.countries"],
+                        args=["awk", "-f", pname, "test.countries"],
                         root=str(root),
                     )
-                    assert not res.trapped, f"awk {pname} trapped: {res.trapped}"
+                    assert not res.stopped, f"awk {pname} trapped: {res.stopped}"
                 continue
             nat = subprocess.run(
                 ["awk", "-f", pname, "test.countries", "test.countries"],
@@ -118,10 +118,10 @@ def verify_awk_upstream_slice(
             )
             w = wasiverse.run_wasm(
                 wasm,
-                argv=["awk", "-f", pname, "test.countries", "test.countries"],
+                args=["awk", "-f", pname, "test.countries", "test.countries"],
                 root=str(root),
             )
-            assert not w.trapped, f"awk {pname} trapped"
+            assert not w.stopped, f"awk {pname} trapped"
             assert nat.returncode == w.exit_code, (pname, nat.returncode, w.exit_code, w.stderr)
             if pname == "p.43":
                 assert sorted(nat.stdout.splitlines()) == sorted(w.stdout.splitlines()), (
@@ -168,8 +168,8 @@ def verify_sed_regression_slice(wasm: bytes) -> int:
         (["-n", "/[135]$/{s/ /=/;p;}"], sample),
     ]
     for args, inp in cases:
-        w = wasiverse.run_wasm(wasm, argv=["sed", *args], stdin=inp)
-        assert w.exit_code == 0 and not w.trapped, (args, w.exit_code, w.stderr)
+        w = wasiverse.run_wasm(wasm, args=["sed", *args], stdin=inp)
+        assert w.exit_code == 0 and not w.stopped, (args, w.exit_code, w.stderr)
         if has_nat:
             nat = subprocess.run(["sed", *args], input=inp, capture_output=True)
             assert nat.returncode == w.exit_code and nat.stdout == w.stdout, (
@@ -183,12 +183,12 @@ def verify_sed_regression_slice(wasm: bytes) -> int:
         (root / "ins.txt").write_text("INSERTED\n")
         g = [wasiverse.Grant(str(root), "/work", writable=True)]
         rf = wasiverse.run_wasm(
-            wasm, argv=["sed", "-f", "/work/script.sed"], stdin=b"foo bar foo\n", grants=g
+            wasm, args=["sed", "-f", "/work/script.sed"], stdin=b"foo bar foo\n", grants=g
         )
         assert rf.exit_code == 0 and rf.stdout == b"FOO bar FOO\n"
         assert (root / "out.txt").read_text() == "FOO bar FOO\n"
         rr = wasiverse.run_wasm(
-            wasm, argv=["sed", "1r /work/ins.txt"], stdin=b"line1\nline2\n", grants=g
+            wasm, args=["sed", "1r /work/ins.txt"], stdin=b"line1\nline2\n", grants=g
         )
         assert rr.exit_code == 0 and rr.stdout == b"line1\nINSERTED\nline2\n"
     return len(cases) + 2
@@ -208,10 +208,10 @@ def verify_utils_differential_slice(wasm: bytes) -> int:
         g = [wasiverse.Grant(str(root), "/work", writable=True)]
 
         # Intermediate directory symlink resolution and chained symlinks
-        r_mid = wasiverse.run_wasm(wasm, argv=["realpath", "/work/dirlink/target.txt"], grants=g)
+        r_mid = wasiverse.run_wasm(wasm, args=["realpath", "/work/dirlink/target.txt"], grants=g)
         assert r_mid.exit_code == 0 and r_mid.stdout.decode().strip() == "/work/realdir/target.txt"
         r_chain = wasiverse.run_wasm(
-            wasm, argv=["realpath", "/work/nestlink/../dirlink/target.txt"], grants=g
+            wasm, args=["realpath", "/work/nestlink/../dirlink/target.txt"], grants=g
         )
         assert (
             r_chain.exit_code == 0 and r_chain.stdout.decode().strip() == "/work/realdir/target.txt"
@@ -219,8 +219,8 @@ def verify_utils_differential_slice(wasm: bytes) -> int:
         checked += 2
 
         # Unknown command name fails cleanly without trap
-        r_unk = wasiverse.run_wasm(wasm, argv=["nonexistent-util"])
-        assert r_unk.exit_code != 0 and not r_unk.trapped
+        r_unk = wasiverse.run_wasm(wasm, args=["nonexistent-util"])
+        assert r_unk.exit_code != 0 and not r_unk.stopped
         checked += 1
 
         # Differential checks against host Linux utilities when available
@@ -243,7 +243,7 @@ def verify_utils_differential_slice(wasm: bytes) -> int:
             if subprocess.run(["which", h_argv[0]], capture_output=True).returncode != 0:
                 continue
             nat = subprocess.run(h_argv, cwd=root, input=inp, capture_output=True)
-            w = wasiverse.run_wasm(wasm, argv=w_argv, stdin=inp, grants=g)
+            w = wasiverse.run_wasm(wasm, args=w_argv, stdin=inp, grants=g)
             assert nat.returncode == w.exit_code and nat.stdout == w.stdout, (
                 w_argv,
                 nat.returncode,
@@ -275,8 +275,8 @@ def verify_sqlite3_sql_and_refusals(wasm: bytes) -> int:
         "WITHOUT ROWID;"
         "INSERT INTO kv(k, v) VALUES ('x', 21); SELECT k, v2 FROM kv;"
     )
-    r = wasiverse.run_wasm(wasm, argv=["sqlite3", "-batch", ":memory:", sql])
-    assert r.exit_code == 0 and not r.trapped, (r.exit_code, r.stderr)
+    r = wasiverse.run_wasm(wasm, args=["sqlite3", "-batch", ":memory:", sql])
+    assert r.exit_code == 0 and not r.stopped, (r.exit_code, r.stderr)
     assert r.stdout.decode().splitlines() == [
         "0,1,1,2,3,5,8",
         "a|10",
@@ -288,8 +288,8 @@ def verify_sqlite3_sql_and_refusals(wasm: bytes) -> int:
 
     refusals = (b".shell echo hi\n", b".system echo hi\n", b".output |cat\n", b".read |echo hi\n")
     for cmd in refusals:
-        rr = wasiverse.run_wasm(wasm, argv=["sqlite3", "-batch", ":memory:"], stdin=cmd)
-        assert not rr.trapped, (cmd, rr.trapped)
+        rr = wasiverse.run_wasm(wasm, args=["sqlite3", "-batch", ":memory:"], stdin=cmd)
+        assert not rr.stopped, (cmd, rr.stopped)
         err_txt = rr.stderr.decode().lower()
         assert "not available" in err_txt or "error" in err_txt or "cannot" in err_txt, (
             cmd,
@@ -323,8 +323,8 @@ def verify_rg_differential_slice(wasm: bytes) -> int:
             ["-A", "1", "-n", "--sort", "path", "--no-heading", "alpha", "src/a.txt"],
         ]
         for args in flag_sets:
-            w = wasiverse.run_wasm(wasm, argv=["rg", *args], root=str(root))
-            assert w.exit_code == 0 and not w.trapped, (args, w.exit_code, w.stderr)
+            w = wasiverse.run_wasm(wasm, args=["rg", *args], root=str(root))
+            assert w.exit_code == 0 and not w.stopped, (args, w.exit_code, w.stderr)
             if has_nat:
                 nat = subprocess.run(["rg", *args], cwd=root, capture_output=True)
                 assert nat.returncode == w.exit_code and nat.stdout == w.stdout, (
@@ -335,9 +335,9 @@ def verify_rg_differential_slice(wasm: bytes) -> int:
 
         # --json structured match events
         wj = wasiverse.run_wasm(
-            wasm, argv=["rg", "--json", "--sort", "path", "needle", "."], root=str(root)
+            wasm, args=["rg", "--json", "--sort", "path", "needle", "."], root=str(root)
         )
-        assert wj.exit_code == 0 and not wj.trapped
+        assert wj.exit_code == 0 and not wj.stopped
         w_matches = [
             (ev["data"]["path"]["text"], ev["data"]["line_number"], ev["data"]["lines"]["text"])
             for line in wj.stdout.decode().splitlines()
@@ -362,25 +362,25 @@ def verify_jq_formats_and_conformance(wasm: bytes) -> int:
     env = {"NO_COLOR": "1"}
     # CSV & TSV round-trips (in addition to JSON/YAML/TOML/XML/CBOR/raw/raw0)
     r_csv_in = wasiverse.run_wasm(
-        wasm, argv=["jq", "--from", "csv", "-c", "."], stdin=b"a,b\n1,2\n", env=env
+        wasm, args=["jq", "--from", "csv", "-c", "."], stdin=b"a,b\n1,2\n", env=env
     )
     assert r_csv_in.exit_code == 0 and r_csv_in.stdout.decode().splitlines() == [
         '["a","b"]',
         "[1,2]",
     ], r_csv_in.stdout
     r_csv_out = wasiverse.run_wasm(
-        wasm, argv=["jq", "--to", "csv", "."], stdin=b'["x","y,z"]\n', env=env
+        wasm, args=["jq", "--to", "csv", "."], stdin=b'["x","y,z"]\n', env=env
     )
     assert r_csv_out.exit_code == 0 and r_csv_out.stdout.decode().strip() == '"x","y,z"'
     r_tsv_in = wasiverse.run_wasm(
-        wasm, argv=["jq", "--from", "tsv", "-c", "."], stdin=b"k\tv\n10\t20\n", env=env
+        wasm, args=["jq", "--from", "tsv", "-c", "."], stdin=b"k\tv\n10\t20\n", env=env
     )
     assert r_tsv_in.exit_code == 0 and r_tsv_in.stdout.decode().splitlines() == [
         '["k","v"]',
         "[10,20]",
     ]
     r_tsv_out = wasiverse.run_wasm(
-        wasm, argv=["jq", "--to", "tsv", "."], stdin=b'["p","q"]\n', env=env
+        wasm, args=["jq", "--to", "tsv", "."], stdin=b'["p","q"]\n', env=env
     )
     assert r_tsv_out.exit_code == 0 and r_tsv_out.stdout.decode().strip() == "p\tq"
 
@@ -413,8 +413,8 @@ def verify_jq_formats_and_conformance(wasm: bytes) -> int:
         (["-c", "--arg", "k", "v", "--argjson", "n", "7", "{($k): $n}"], b"null"),
     ]
     for args, inp in cases:
-        w = wasiverse.run_wasm(wasm, argv=["jq", *args], stdin=inp, env=env)
-        assert w.exit_code == 0 and not w.trapped, (args, w.exit_code, w.stderr)
+        w = wasiverse.run_wasm(wasm, args=["jq", *args], stdin=inp, env=env)
+        assert w.exit_code == 0 and not w.stopped, (args, w.exit_code, w.stderr)
         if has_nat:
             nat = subprocess.run(["jq", *args], input=inp, capture_output=True)
             assert nat.returncode == w.exit_code and nat.stdout == w.stdout, (
@@ -482,14 +482,14 @@ def verify_perl_full_oneliners(
             w_grants = [*lib_grants, wasiverse.Grant(str(wasi_dir), "/work", writable=True)]
             w = wasiverse.run_wasm(
                 cmd_wasm,
-                argv=["perl", *w_argv],
+                args=["perl", *w_argv],
                 grants=w_grants,
                 env=case_env,
                 cwd="/work",
                 stdin=stdin_bytes,
-                allow_host_door=True,
+                allow_host_call=True,
             )
-            assert not w.trapped, f"perl case {cid} trapped: {w.trapped}"
+            assert not w.stopped, f"perl case {cid} trapped: {w.stopped}"
             if case.get("group") == "cpan":
                 assert w.exit_code == 0 and len(w.stdout) > 0, (cid, w.exit_code, w.stderr)
                 passed += 1
@@ -552,12 +552,12 @@ def verify_perl_base_t_suite(
             rel = f"base/{tfile.name}"
             r = wasiverse.run_wasm(
                 cmd_wasm,
-                argv=["perl", rel],
+                args=["perl", rel],
                 root=str(tdir),
                 grants=lib_grants,
-                allow_host_door=True,
+                allow_host_call=True,
             )
-            assert not r.trapped, f"perl t/{rel} trapped: {r.trapped}"
+            assert not r.stopped, f"perl t/{rel} trapped: {r.stopped}"
             out_txt = r.stdout.decode("utf-8", errors="replace")
             combined = out_txt + r.stderr.decode("utf-8", errors="replace")
             ok_count = len(re.findall(r"^ok \d+", out_txt, flags=re.M))
@@ -587,7 +587,7 @@ def verify_perl_base_t_suite(
 def verify_perl_reactor_and_mounts(
     reactor_wasm: bytes,
     lib_grants: list[wasiverse.Grant],
-    det_config: wasiverse.DeterminismConfig,
+    det_config: wasiverse.Determinism,
 ) -> int:
     """Verify perl-reactor.wasm under Entrypoint::ReactorRun + mount isolation."""
     with tempfile.TemporaryDirectory() as td:
@@ -596,18 +596,20 @@ def verify_perl_reactor_and_mounts(
         (ro / "keep.txt").write_text("readonly\n")
         grants = [*lib_grants, wasiverse.Grant(str(ro), "/ro", writable=False)]
 
-        def run_rx(code: str, **kw: Any) -> wasiverse.RunResult:
+        def run_rx(code: str, **kw: Any) -> wasiverse.Completed:
             return wasiverse.run_wasm(
-                reactor_wasm, argv=["perl", "-e", code], entrypoint="reactor", grants=grants, **kw
+                reactor_wasm, args=["perl", "-e", code], entrypoint="reactor", grants=grants, **kw
             )
 
-        r_ok = run_rx("print 6 * 7", allow_host_door=True)
-        assert r_ok.exit_code == 0 and not r_ok.trapped and r_ok.stdout == b"42", (
+        r_ok = run_rx("print 6 * 7", allow_host_call=True)
+        assert r_ok.exit_code == 0 and not r_ok.stopped and r_ok.stdout == b"42", (
             r_ok.exit_code,
-            r_ok.trapped,
+            r_ok.stopped,
             r_ok.stderr,
         )
-        r_door = run_rx("use Host::Door; print Host::Door::call('rx');", host=lambda b: b"ok:" + b)
+        r_door = run_rx(
+            "use Host::Door; print Host::Door::call('rx');", on_host_call=lambda b: b"ok:" + b
+        )
         assert r_door.exit_code == 0 and r_door.stdout == b"ok:rx", (r_door.stdout, r_door.stderr)
 
         for snippet, expected in (
@@ -620,18 +622,18 @@ def verify_perl_reactor_and_mounts(
                 b"NO_ESC",
             ),
         ):
-            r = run_rx(snippet, allow_host_door=True)
-            assert r.exit_code == 0 and not r.trapped and r.stdout == expected, (snippet, r.stdout)
+            r = run_rx(snippet, allow_host_call=True)
+            assert r.exit_code == 0 and not r.stopped and r.stdout == expected, (snippet, r.stdout)
 
         replay_code = "srand(1); printf '%.6f\\n', rand()"
-        rr1 = run_rx(replay_code, allow_host_door=True, determinism=det_config)
-        rr2 = run_rx(replay_code, allow_host_door=True, determinism=det_config)
-        assert not rr1.trapped and not rr2.trapped and rr1.exit_code == rr2.exit_code == 0
+        rr1 = run_rx(replay_code, allow_host_call=True, determinism=det_config)
+        rr2 = run_rx(replay_code, allow_host_call=True, determinism=det_config)
+        assert not rr1.stopped and not rr2.stopped and rr1.exit_code == rr2.exit_code == 0
         assert rr1.stdout == rr2.stdout and rr1.fuel_used == rr2.fuel_used
         return int(rr1.fuel_used)
 
 
-def _verify_js_regressions(wasm: bytes, det_config: wasiverse.DeterminismConfig) -> int:
+def _verify_js_regressions(wasm: bytes, det_config: wasiverse.Determinism) -> int:
     sqlite_reg = (
         'import { Database } from "bun:sqlite";'
         "const out = [];"
@@ -646,18 +648,18 @@ def _verify_js_regressions(wasm: bytes, det_config: wasiverse.DeterminismConfig)
         "String(row.c === Infinity), String(row.d));"
         'console.log(out.join("|"));'
     )
-    rsq = wasiverse.run_wasm(wasm, argv=["bun", "-e", sqlite_reg], allow_host_door=True)
+    rsq = wasiverse.run_wasm(wasm, args=["bun", "-e", sqlite_reg], allow_host_call=True)
     expected = "Error|TypeError|RangeError|true|true|true|9007199254740991"
-    assert rsq.exit_code == 0 and not rsq.trapped and rsq.stdout.decode().strip() == expected, (
+    assert rsq.exit_code == 0 and not rsq.stopped and rsq.stdout.decode().strip() == expected, (
         rsq.exit_code,
-        rsq.trapped,
+        rsq.stopped,
         rsq.stdout,
         rsq.stderr,
     )
 
     rt = wasiverse.run_wasm(
         wasm,
-        argv=[
+        args=[
             "node",
             "-e",
             "setTimeout(() => console.log('nan'), NaN);"
@@ -666,9 +668,9 @@ def _verify_js_regressions(wasm: bytes, det_config: wasiverse.DeterminismConfig)
             "console.log('done');",
         ],
         determinism=det_config,
-        allow_host_door=True,
+        allow_host_call=True,
     )
-    assert rt.exit_code == 0 and not rt.trapped and "done" in rt.stdout.decode(), (
+    assert rt.exit_code == 0 and not rt.stopped and "done" in rt.stdout.decode(), (
         rt.exit_code,
         rt.stdout,
         rt.stderr,
@@ -691,7 +693,7 @@ def _verify_js_regressions(wasm: bytes, det_config: wasiverse.DeterminismConfig)
         )
         g = [wasiverse.Grant(str(root), "/work", writable=True)]
         rh = wasiverse.run_wasm(
-            wasm, argv=["bun", "test", "/work/hooks.test.ts"], grants=g, allow_host_door=True
+            wasm, args=["bun", "test", "/work/hooks.test.ts"], grants=g, allow_host_call=True
         )
         assert (
             rh.exit_code == 0
@@ -724,8 +726,8 @@ def _verify_js_es_and_apis(wasm: bytes) -> int:
         "Promise.all([Promise.resolve('P1'), Promise.resolve('P2')])"
         ".then(xs => console.log(JSON.stringify([...res, ...xs])));"
     )
-    w_es = wasiverse.run_wasm(wasm, argv=["node", "-e", es_script], allow_host_door=True)
-    assert w_es.exit_code == 0 and not w_es.trapped, (w_es.exit_code, w_es.stderr)
+    w_es = wasiverse.run_wasm(wasm, args=["node", "-e", es_script], allow_host_call=True)
+    assert w_es.exit_code == 0 and not w_es.stopped, (w_es.exit_code, w_es.stderr)
     if subprocess.run(["which", "node"], capture_output=True).returncode == 0:
         n_es = subprocess.run(["node", "-e", es_script], capture_output=True)
         assert n_es.returncode == w_es.exit_code and n_es.stdout == w_es.stdout, (
@@ -752,16 +754,14 @@ def _verify_js_es_and_apis(wasm: bytes) -> int:
         'console.log(JSON.stringify([hits, hm, parsed.b, b, util.format("%s:%d", "x", 3), '
         "os.EOL.length, bh, de, gl, so]));"
     )
-    w_api = wasiverse.run_wasm(wasm, argv=["bun", "-e", api_script], allow_host_door=True)
-    assert w_api.exit_code == 0 and not w_api.trapped, (w_api.exit_code, w_api.stderr)
+    w_api = wasiverse.run_wasm(wasm, args=["bun", "-e", api_script], allow_host_call=True)
+    assert w_api.exit_code == 0 and not w_api.stopped, (w_api.exit_code, w_api.stderr)
     parsed_api = json.loads(w_api.stdout.decode())
     assert parsed_api[0] == 1 and parsed_api[2] == "two" and parsed_api[3] == "hi!", parsed_api
     assert parsed_api[4] == "x:3" and parsed_api[6:10] == [True, True, True, -1], parsed_api
     return 18 + 10
 
 
-def verify_js_conformance_and_regressions(
-    wasm: bytes, det_config: wasiverse.DeterminismConfig
-) -> int:
+def verify_js_conformance_and_regressions(wasm: bytes, det_config: wasiverse.Determinism) -> int:
     """Verify SQLite/hook/timer regressions and ES2023/Web/Node/Bun conformance."""
     return _verify_js_regressions(wasm, det_config) + _verify_js_es_and_apis(wasm)

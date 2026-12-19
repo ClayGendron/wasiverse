@@ -61,10 +61,10 @@ def verify_sed_freebsd_upstream(
         expected = golden_path.read_bytes()
         r = wasiverse.run_wasm(
             wasm,
-            argv=["sed", *args],
+            args=["sed", *args],
             stdin=regress_in if inp is None else inp,
         )
-        assert r.exit_code == 0 and not r.trapped, (name, r.exit_code, r.trapped, r.stderr)
+        assert r.exit_code == 0 and not r.stopped, (name, r.exit_code, r.stopped, r.stderr)
         assert r.stdout == expected, (name, r.stdout[:200], expected[:200])
         passed += 1
 
@@ -81,18 +81,18 @@ def verify_sed_freebsd_upstream(
             (root / script_name).write_bytes(src.read_bytes())
             r = wasiverse.run_wasm(
                 wasm,
-                argv=["sed", "-f", f"/work/{script_name}"],
+                args=["sed", "-f", f"/work/{script_name}"],
                 stdin=inp,
                 grants=[wasiverse.Grant(str(root), "/work", writable=False)],
             )
-            assert r.exit_code == 0 and not r.trapped, (script_name, r.exit_code, r.stderr)
+            assert r.exit_code == 0 and not r.stopped, (script_name, r.exit_code, r.stderr)
             assert r.stdout == golden.read_bytes(), (script_name, r.stdout[:200])
             passed += 1
 
     # FreeBSD `not` test: `compile.c` sets `cmd->nonsel = 1` on repeated `!`, so line 1 is
     # unselected and line 2 is substituted.
-    r_not = wasiverse.run_wasm(wasm, argv=["sed", "1!!s/foo/bar/"], stdin=b"foo\nfoo\n")
-    assert r_not.exit_code == 0 and not r_not.trapped and r_not.stdout == b"foo\nbar\n", (
+    r_not = wasiverse.run_wasm(wasm, args=["sed", "1!!s/foo/bar/"], stdin=b"foo\nfoo\n")
+    assert r_not.exit_code == 0 and not r_not.stopped and r_not.stdout == b"foo\nbar\n", (
         r_not.stdout
     )
     passed += 1
@@ -112,21 +112,21 @@ def verify_sed_freebsd_upstream(
                 ins_guest.append(f"/work/lines.in.{n}")
                 _ins_guest.append(f"/work/lines._in.{n}")
                 concat_in.extend(body)
-                r_ref = wasiverse.run_wasm(wasm, argv=["sed", expr], stdin=body)
-                assert r_ref.exit_code == 0 and not r_ref.trapped
+                r_ref = wasiverse.run_wasm(wasm, args=["sed", expr], stdin=body)
+                assert r_ref.exit_code == 0 and not r_ref.stopped
                 expected_per_file[f"lines.in.{n}"] = r_ref.stdout
 
-            r_ref_all = wasiverse.run_wasm(wasm, argv=["sed", expr], stdin=bytes(concat_in))
-            assert r_ref_all.exit_code == 0 and not r_ref_all.trapped
+            r_ref_all = wasiverse.run_wasm(wasm, args=["sed", expr], stdin=bytes(concat_in))
+            assert r_ref_all.exit_code == 0 and not r_ref_all.stopped
             g = [wasiverse.Grant(str(root), "/work", writable=True)]
 
-            r_i = wasiverse.run_wasm(wasm, argv=["sed", "-i", "", expr, *ins_guest], grants=g)
-            assert r_i.exit_code == 0 and not r_i.trapped, (expr, r_i.exit_code, r_i.stderr)
+            r_i = wasiverse.run_wasm(wasm, args=["sed", "-i", "", expr, *ins_guest], grants=g)
+            assert r_i.exit_code == 0 and not r_i.stopped, (expr, r_i.exit_code, r_i.stderr)
             for fname, exp in expected_per_file.items():
                 assert (root / fname).read_bytes() == exp, (expr, fname)
 
-            r_big_i = wasiverse.run_wasm(wasm, argv=["sed", "-I", "", expr, *_ins_guest], grants=g)
-            assert r_big_i.exit_code == 0 and not r_big_i.trapped, (expr, r_big_i.stderr)
+            r_big_i = wasiverse.run_wasm(wasm, args=["sed", "-I", "", expr, *_ins_guest], grants=g)
+            assert r_big_i.exit_code == 0 and not r_big_i.stopped, (expr, r_big_i.stderr)
             combined = b"".join((root / f"lines._in.{n}").read_bytes() for n in range(1, 6))
             assert combined == r_ref_all.stdout, (expr, combined[:120], r_ref_all.stdout[:120])
             passed += 1
@@ -210,8 +210,8 @@ def verify_jaq_upstream_suite(
     env = {"NO_COLOR": "1"}
     passed = 0
     for name, args, inp, expected in _JAQ_GOLDEN_CASES:
-        r = wasiverse.run_wasm(wasm, argv=["jq", *args], stdin=inp.encode("utf-8"), env=env)
-        assert r.exit_code == 0 and not r.trapped, (name, r.exit_code, r.stderr)
+        r = wasiverse.run_wasm(wasm, args=["jq", *args], stdin=inp.encode("utf-8"), env=env)
+        assert r.exit_code == 0 and not r.stopped, (name, r.exit_code, r.stderr)
         actual = r.stdout.decode("utf-8").replace("\r", "").strip()
         assert actual == expected.strip(), (name, actual, expected)
         passed += 1
@@ -237,7 +237,7 @@ def verify_jaq_upstream_suite(
         # Upstream golden.rs: rawfile (`tests/256.bin`)
         r_rf = wasiverse.run_wasm(
             wasm,
-            argv=[
+            args=[
                 "jq",
                 "--rawfile",
                 "a",
@@ -258,7 +258,7 @@ def verify_jaq_upstream_suite(
         # Upstream golden.rs: module resolution (`-L tests`, a.jq -> b.jq + data.json + mods/)
         r_mods = wasiverse.run_wasm(
             wasm,
-            argv=["jq", "-c", "-L", "/work/jaq/tests", 'include "a"; [a, data, d]'],
+            args=["jq", "-c", "-L", "/work/jaq/tests", 'include "a"; [a, data, d]'],
             stdin=b"0",
             grants=g,
             env=env,
@@ -291,11 +291,11 @@ def verify_jaq_upstream_suite(
         ):
             r_fmt = wasiverse.run_wasm(
                 wasm,
-                argv=["jq", "--from", fmt, "-c", "."],
+                args=["jq", "--from", fmt, "-c", "."],
                 stdin=(root / src_rel).read_bytes(),
                 env=env,
             )
-            assert r_fmt.exit_code == 0 and not r_fmt.trapped, (fmt, r_fmt.exit_code, r_fmt.stderr)
+            assert r_fmt.exit_code == 0 and not r_fmt.stopped, (fmt, r_fmt.exit_code, r_fmt.stderr)
             expected_stream = _parse_json_stream((root / exp_rel).read_text(encoding="utf-8"))
             actual_stream = _parse_json_stream(r_fmt.stdout.decode("utf-8"))
             assert actual_stream == expected_stream, (fmt, actual_stream, expected_stream)
@@ -375,15 +375,15 @@ def verify_quickjs_upstream_suite(
             assert (root / test_name).is_file(), f"missing quickjs upstream test {test_name}"
             r = wasiverse.run_wasm(
                 wasm,
-                argv=["node", f"/work/{test_name}"],
+                args=["node", f"/work/{test_name}"],
                 grants=g,
-                allow_host_door=True,
-                fuel=500_000_000,
+                allow_host_call=True,
+                max_fuel=500_000_000,
             )
-            assert r.exit_code == 0 and not r.trapped, (
+            assert r.exit_code == 0 and not r.stopped, (
                 test_name,
                 r.exit_code,
-                r.trapped,
+                r.stopped,
                 r.stdout[:200],
                 r.stderr[:200],
             )
@@ -459,14 +459,14 @@ def verify_perl_escapes_and_mounts(
         for name, code in checks:
             r = wasiverse.run_wasm(
                 cmd_wasm,
-                argv=["perl", "-e", code],
+                args=["perl", "-e", code],
                 grants=grants,
-                allow_host_door=True,
+                allow_host_call=True,
             )
-            assert r.exit_code == 0 and not r.trapped and r.stdout == b"OK", (
+            assert r.exit_code == 0 and not r.stopped and r.stdout == b"OK", (
                 name,
                 r.exit_code,
-                r.trapped,
+                r.stopped,
                 r.stdout,
                 r.stderr,
             )

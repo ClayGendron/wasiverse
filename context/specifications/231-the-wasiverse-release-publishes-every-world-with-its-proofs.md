@@ -58,7 +58,7 @@ build -> sign (233) -> pack -> tests -> ARCHIVE_SHA256SUMS -> scripts, manifests
 
 ## Scope
 
-In: Decisions 1 to 12, the scripts and their checks. Out: signing itself and what the owner does before the first tag (233); pushing to a tap, winget or Scoop (232, the owner's); trusted publishing for npm and crates.io in place of `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN`, a later specification at the owner's word once each name has published; arm64 Android in CI.
+In: Decisions 1 to 12, the scripts and their checks. Out: signing itself and what the owner does before the first tag (233); pushing to a tap, winget or Scoop (232, the owner's); trusted publishing for npm and crates.io in place of `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN`, a later specification at the owner's word once each name has published; arm64 Android in CI. (npm's came on 2026-12-19: 250.)
 
 ## Build order
 
@@ -111,7 +111,7 @@ What only a run can show (each INFERRED until then):
 - Every attestation and its verification, the draft release and its publish, each registry upload and read-back, and the registries' answers in the shapes the scripts read.
 - The `rust-core` Windows leg's time with its two checks, under the 45-minute limit.
 - npm's rule that a package's `repository.url` match its provenance's repository, and whether npm compares the two case-folded, as stage 2's check does.
-- npm reading `${NODE_AUTH_TOKEN}` in `~/.npmrc` from its environment.
+- npm reading `${NODE_AUTH_TOKEN}` in `~/.npmrc` from its environment. (Gone since 250, 2026-12-19: npm takes the run's identity and no token.)
 - What `gh api --paginate` prints for the list of releases.
 - PyPI, npm and crates.io answering the read-backs with no redirect off their host.
 - A re-run of failed jobs keeping the packed artifacts and their bytes.

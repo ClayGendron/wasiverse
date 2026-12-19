@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import apiDefault, {
   Wasiverse,
@@ -183,7 +183,10 @@ testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   const fuelWasmPath = path.join(tmpWasmDir, "fuel_loop.wasm");
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
   const script = `
-    import { Wasiverse } from ${JSON.stringify(path.resolve(__dirname, "../index.mjs"))};
+    import { Wasiverse } from ${JSON.stringify(
+      // An address, not a path: on Windows a path's drive letter reads as a scheme.
+      pathToFileURL(path.resolve(__dirname, "../index.mjs")).href,
+    )};
     const wv = new Wasiverse({ store: ${JSON.stringify(storeDir)}, disableCache: true });
     const r = await wv.runWasmAsync(${JSON.stringify(fuelWasmPath)}, ["fuel"]);
     if (r.exitCode !== 0) process.exit(9);

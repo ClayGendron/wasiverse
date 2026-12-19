@@ -337,7 +337,21 @@ jobs:
                 tests_wasiverse/test_program_sessions.py -q
               # The catalog's programs run by name through the Rust front door, from the bytes
               # this job built: sessions, snapshots, and tools in JavaScript and Perl among them.
-              WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs
+              # Python's files are set beside the other programs' for this test alone, under the
+              # names the release gives them, and taken away again: the copy loop below would
+              # count them twice. A job that built no Python says so, and the test skips it.
+              if [ -n "$python_set" ]; then
+                for f in python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS; do
+                  cp "build/release-guests/$f" "build/guests/$f"
+                done
+              fi
+              WASIVERSE_REQUIRE_TREE_PYTHON_SET="$python_set" \
+                WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs
+              if [ -n "$python_set" ]; then
+                for f in python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS; do
+                  rm "build/guests/$f"
+                done
+              fi
             fi
             while IFS= read -r art; do
               [ -f "$art" ] || continue
@@ -2467,6 +2481,38 @@ jobs:
               verify pypi --repository "https://github.com/${REPOSITORY}" "$url"
           done < pypi-wheel-urls.txt
 
+  rehearse-npm-publisher:
+    name: Stage 2 - Set up the Node that publishes to npm, as the publish job will
+    needs: [plan-lane]
+    # The publish job runs on a publishing tag alone. Its Node, its npm and its guards are
+    # proven here on every run with runners, so a fault in them is found before a tag.
+    if: needs.plan-lane.outputs.build_runners == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Node by its exact version, for the npm it carries: npm from 11.5.1 proves a run to the
+      # registry by the run's identity token. No registry address is given here, since that
+      # would write a settings file that names a token.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: This Node's npm can prove a run by its identity, and no settings file stands
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(node --version)" = "v24.24.0" ] || { echo "ERROR: node is $(node --version), not the pinned one" >&2; exit 1; }
+          npm_version="$(npm --version)"
+          [ "$(printf '%s\n' 11.5.1 "$npm_version" | sort -V | head -n 1)" = "11.5.1" ] || {
+            echo "ERROR: npm $npm_version cannot publish by the run's identity; 11.5.1 is the first that can" >&2
+            exit 1
+          }
+          [ -z "${NPM_CONFIG_USERCONFIG:-}" ] || { echo "ERROR: npm is pointed at a settings file, $NPM_CONFIG_USERCONFIG" >&2; exit 1; }
+          [ ! -e "$HOME/.npmrc" ] || { echo "ERROR: an ~/.npmrc stands before the publish" >&2; exit 1; }
+          echo "node $(node --version), npm $npm_version"
+
   publish-npm:
     name: Publish the npm packages, the root last, and read back each with its provenance
     needs: [plan-lane, stage2-attest-and-verify, publish-github-release]
@@ -2486,22 +2532,38 @@ jobs:
           name: release-assets
           path: release-assets
           digest-mismatch: error
+      # Node by its exact version, for the npm it carries: npm from 11.5.1 proves a run to the
+      # registry by the run's identity token. No registry address is given here, since that
+      # would write a settings file that names a token.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: This Node's npm can prove a run by its identity, and no settings file stands
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(node --version)" = "v24.24.0" ] || { echo "ERROR: node is $(node --version), not the pinned one" >&2; exit 1; }
+          npm_version="$(npm --version)"
+          [ "$(printf '%s\n' 11.5.1 "$npm_version" | sort -V | head -n 1)" = "11.5.1" ] || {
+            echo "ERROR: npm $npm_version cannot publish by the run's identity; 11.5.1 is the first that can" >&2
+            exit 1
+          }
+          [ -z "${NPM_CONFIG_USERCONFIG:-}" ] || { echo "ERROR: npm is pointed at a settings file, $NPM_CONFIG_USERCONFIG" >&2; exit 1; }
+          [ ! -e "$HOME/.npmrc" ] || { echo "ERROR: an ~/.npmrc stands before the publish" >&2; exit 1; }
+          echo "node $(node --version), npm $npm_version"
       - name: Publish the attested .tgz files with provenance
         shell: bash
         env:
           EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           actual="$(sha256sum release-assets/SHA256SUMS | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: SHA256SUMS digest mismatch" >&2; exit 1; }
           (cd release-assets && sha256sum -c SHA256SUMS)
-          # npm reads the token from its environment when the file names it; the file holds no
-          # token and is gone when this step ends, whichever way it ends.
-          trap 'rm -f "$HOME/.npmrc"' EXIT
-          umask 077
-          # shellcheck disable=SC2016
-          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$HOME/.npmrc"
+          # Each package trusts this repository's release.yml in the npm environment, and npm
+          # proves the run by its identity token. No token is stored, and none is read.
+          [ ! -e "$HOME/.npmrc" ] || { echo "ERROR: an ~/.npmrc stands before the publish" >&2; exit 1; }
           python3 -I release/npm_release.py publish --dir release-assets \
             --sums release-assets/SHA256SUMS --root crates/wasiverse-node
       - name: Read each npm package back with its provenance
