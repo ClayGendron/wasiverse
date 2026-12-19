@@ -23,10 +23,9 @@ const PLATFORMS = [
   { platform: "darwin", arch: "arm64", libc: null, key: "macos-aarch64" },
   { platform: "win32", arch: "x64", libc: null, key: "windows-x86_64" },
   { platform: "win32", arch: "arm64", libc: null, key: "windows-aarch64" },
-  { platform: "android", arch: "x64", libc: null, key: "android-x86_64" },
-  { platform: "android", arch: "arm64", libc: null, key: "android-aarch64" },
 ];
 
+// Android has no package in this release. Its names stay for the message that says so.
 const OS_NAMES = { linux: "Linux", darwin: "macOS", win32: "Windows", android: "Android" };
 const ARCH_NAMES = { x64: "x86-64", arm64: "aarch64" };
 const LIBC_NAMES = { darwin: "libSystem", win32: "MSVC runtime", android: "Bionic" };

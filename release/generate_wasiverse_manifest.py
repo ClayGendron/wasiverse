@@ -1,7 +1,7 @@
 """Generate a pinned wasiverse catalog manifest from Stage 1 guest and .cwasm outputs.
 
 Reads the canonical catalog metadata from a template `manifests/artifacts.toml`, hashes every
-staged guest binary, stdlib/notice archive, and 8-platform precompiled `.cwasm.zst` + `.cwasm.json`
+staged guest binary, stdlib/notice archive, and 6-platform precompiled `.cwasm.zst` + `.cwasm.json`
 record produced by Stage 1, and writes identical pinned TOML to `manifests/artifacts.toml` and any
 requested mirror paths (such as `crates/wasiverse-manifest/artifacts.toml`).
 """
@@ -23,8 +23,6 @@ REQUIRED_CWASM_PLATFORMS: tuple[str, ...] = (
     "macos-aarch64",
     "windows-x86_64",
     "windows-aarch64",
-    "android-x86_64",
-    "android-aarch64",
 )
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")

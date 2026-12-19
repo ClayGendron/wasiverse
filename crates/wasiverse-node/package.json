@@ -52,8 +52,6 @@
     "@wasiverse/native-macos-x86_64": "0.1.0",
     "@wasiverse/native-macos-aarch64": "0.1.0",
     "@wasiverse/native-windows-x86_64": "0.1.0",
-    "@wasiverse/native-windows-aarch64": "0.1.0",
-    "@wasiverse/native-android-x86_64": "0.1.0",
-    "@wasiverse/native-android-aarch64": "0.1.0"
+    "@wasiverse/native-windows-aarch64": "0.1.0"
   }
 }

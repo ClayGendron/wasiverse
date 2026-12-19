@@ -4,8 +4,8 @@
     python3 -I release/release_pins.py fetch <name> --out <folder>
 
 The release's test jobs run its files inside container images (Alpine for musl, AlmaLinux 8 for
-the glibc floor) and give each container Node, Bun and Python, and the Android emulator a system
-image. Each is pinned in `guests/SHA256SUMS`, beside the toolchains, and read only from there:
+the glibc floor) and give each container Node, Bun and Python. Each is pinned in
+`guests/SHA256SUMS`, beside the toolchains, and read only from there:
 
     <sha256>  <name>  docker://<registry>/<image>:<tag>     an image, by its index digest
     <sha256>  <name>  https://<host>/<path>                 a file, by the SHA-256 of its bytes

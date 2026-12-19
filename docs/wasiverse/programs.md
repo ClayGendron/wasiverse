@@ -146,7 +146,7 @@ The `$` line is a shell command, and a leading `printf '...' |` gives the standa
 
 ## Compiled Ahead of Time
 
-Each release compiles every program to native code for eight platforms, Linux, macOS, Windows, and Android, each on x86-64 and aarch64. The compiled programs are pinned in the catalog beside the programs. On those platforms, a download includes the compiled program, and the first run compiles nothing. On another platform, which only the Rust crate and `cargo install` reach, the first run compiles the program and keeps the result in a private cache. `wasiverse download --compile` does that work at download time instead.
+Each release compiles every program to native code for six platforms, Linux, macOS, and Windows, each on x86-64 and aarch64. The compiled programs are pinned in the catalog beside the programs. On those platforms, a download includes the compiled program, and the first run compiles nothing. On another platform, which only the Rust crate and `cargo install` reach, the first run compiles the program and keeps the result in a private cache. `wasiverse download --compile` does that work at download time instead.
 
 ## In One Line
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the wasiverse command on Linux, macOS or Android (Termux), without root.
+# Install the wasiverse command on Linux or macOS, without root.
 #
 #   curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v<version>/install.sh | sh
 #   sh install.sh --help
@@ -78,14 +78,13 @@ main() {
         say '  --print-target              print the archive target for this machine and stop'
         say '  -h, --help                  print this help'
         say ''
-        say 'The default folder is $PREFIX/bin in Termux and ~/.local/bin elsewhere.'
+        say 'The default folder is ~/.local/bin.'
     }
 
     contract() {
         say 'wasiverse publishes archives for:' >&2
         say '  Linux x86-64 and aarch64, with glibc 2.28 or later, or with musl' >&2
         say '  macOS x86-64 and aarch64' >&2
-        say '  Android (Termux) x86-64 and aarch64' >&2
         say '  Windows x86-64 and aarch64, through install.ps1' >&2
         say 'On any other platform, build the command from source: cargo install wasiverse' >&2
     }
@@ -97,12 +96,12 @@ main() {
     }
 
     # Work out the release target of this machine: from `uname -s` and `uname -m`; on Linux,
-    # Android when `uname -o` prints it, else the C library from musl's loader, else from
-    # `ldd --version`, else from `getconf`. Sets `target` and `is_android`, or refuses.
+    # the C library from musl's loader, else from `ldd --version`, else from `getconf`. Sets
+    # `target`, or refuses. Android says so through `uname -o`, and this release has no build
+    # for it: it is refused before its C library is read as Linux's.
     detect() {
         d_os=$(uname -s 2>/dev/null || true)
         d_machine=$(uname -m 2>/dev/null || true)
-        is_android=0
         case $d_machine in
             x86_64 | amd64) d_arch=x86_64 ;;
             aarch64 | arm64) d_arch=aarch64 ;;
@@ -110,14 +109,12 @@ main() {
         esac
         case $d_os in
             Linux)
-                if [ -z "$d_arch" ]; then
-                    refuse_platform "wasiverse publishes no archive for Linux on $d_machine."
-                fi
                 d_kernel_os=$(uname -o 2>/dev/null || true)
                 if [ "$d_kernel_os" = Android ]; then
-                    is_android=1
-                    target="$d_arch-linux-android"
-                    return 0
+                    fail 'this release of wasiverse has no build for Android.'
+                fi
+                if [ -z "$d_arch" ]; then
+                    refuse_platform "wasiverse publishes no archive for Linux on $d_machine."
                 fi
                 detect_libc
                 if [ "$d_libc" = musl ]; then
@@ -361,11 +358,6 @@ main() {
 
     if [ -n "$install_dir" ]; then
         dir=$install_dir
-    elif [ "$is_android" = 1 ]; then
-        if [ -z "${PREFIX:-}" ]; then
-            fail 'PREFIX is empty, so the Termux folder is unknown; give --to <folder>.'
-        fi
-        dir=$PREFIX/bin
     else
         if [ -z "${HOME:-}" ]; then
             fail 'HOME is empty, so ~/.local/bin is unknown; give --to <folder> or set WASIVERSE_INSTALL_DIR.'

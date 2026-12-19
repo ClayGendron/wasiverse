@@ -29,8 +29,6 @@ CONTRACT = {
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
-    "x86_64-linux-android",
-    "aarch64-linux-android",
 }
 
 
@@ -168,7 +166,7 @@ def test_each_row_names_its_npm_package_and_whether_it_has_a_wheel() -> None:
         folder = NPM / "npm" / a.npm_folder(t)
         names[t] = json.loads((folder / "package.json").read_text(encoding="utf-8"))["name"]
         assert names[t] == f"@wasiverse/native-{a.npm_folder(t)}"
-        assert a.has_wheel(t) == (not t.endswith("-linux-android"))
+        assert a.has_wheel(t)
     assert sorted(root["optionalDependencies"]) == sorted(names.values())
     assert sorted(p.name for p in (NPM / "npm").iterdir()) == sorted(a.NPM_FOLDERS.values())
     with pytest.raises(ValueError):
@@ -244,15 +242,18 @@ def test_every_packed_copy_of_the_command_is_the_bare_binary(target: str) -> Non
     ]
 
 
-def test_an_android_row_has_no_wheel_to_check() -> None:
+@pytest.mark.parametrize("target", ["aarch64-linux-android", "x86_64-linux-android"])
+def test_android_is_not_a_row_of_the_release(target: str) -> None:
     a = archives()
-    target = "aarch64-linux-android"
-    binary = b"\x7fELF android\n"
-    archive = a.make_archive(target, binary, b"l", b"r", b"n")
-    assert a.same_binary(target, binary, archive, _npm_tgz(target, binary), None) == []
-    assert a.same_binary(target, binary, archive, _npm_tgz(target, binary), b"x") == [
-        f"{target} has no wheel"
-    ]
+    refused = "is not a target the command is published for"
+    for name in (a.archive_name, a.binary_name):
+        with pytest.raises(ValueError, match=refused):
+            name(VERSION, target)
+    for of_row in (a.npm_folder, a.has_wheel):
+        with pytest.raises(ValueError, match=refused):
+            of_row(target)
+    with pytest.raises(ValueError, match=refused):
+        a.same_binary(target, b"x", b"x", b"x", None)
 
 
 def test_the_wheels_record_line_and_mode_must_say_the_same() -> None:

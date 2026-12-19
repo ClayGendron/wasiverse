@@ -101,7 +101,7 @@ def test_npm_publishes_every_package_the_root_last_and_reads_each_back(tmp_path:
     assert sorted(uploads[:-1]) == sorted(
         json.loads((NODE / "package.json").read_text())["optionalDependencies"]
     )
-    assert sum(line.startswith("ok: ") for line in lines) == 11
+    assert sum(line.startswith("ok: ") for line in lines) == 9
 
 
 @pytest.mark.parametrize(
@@ -291,11 +291,13 @@ def _root_copy(tmp: Path, edit: Any) -> Path:
     return root
 
 
-def test_the_npm_set_is_the_ten_platform_packages_and_the_root() -> None:
+def test_the_npm_set_is_the_eight_platform_packages_and_the_root() -> None:
     npm = load("npm_release")
     names = [name for name, _ in npm.package_set(NODE)]
-    assert len(names) == 11 and names[-1] == "wasiverse"
-    assert len(set(names)) == 11
+    assert len(names) == 9 and names[-1] == "wasiverse"
+    assert len(set(names)) == 9
+    # This release publishes no package for Android.
+    assert not [name for name in names if "android" in name]
 
 
 def test_a_package_in_the_root_without_a_build_row_stops_the_set(tmp_path: Path) -> None:
@@ -312,9 +314,9 @@ def test_a_build_row_whose_package_the_root_lacks_stops_the_set(tmp_path: Path) 
     npm = load("npm_release")
 
     def drop(doc: dict[str, Any]) -> None:
-        del doc["optionalDependencies"]["@wasiverse/native-android-x86_64"]
+        del doc["optionalDependencies"]["@wasiverse/native-windows-aarch64"]
 
-    with pytest.raises(npm.SetError, match="native-android-x86_64 is not in the root's set"):
+    with pytest.raises(npm.SetError, match="native-windows-aarch64 is not in the root's set"):
         npm.package_set(_root_copy(tmp_path, drop))
 
 

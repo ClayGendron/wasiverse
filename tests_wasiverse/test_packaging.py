@@ -92,7 +92,7 @@ def test_every_licence_copy_is_the_roots() -> None:
     copies = [REPO_ROOT / "python" / "LICENSE", REPO_ROOT / "crates" / "wasiverse-node" / "LICENSE"]
     copies += [REPO_ROOT / "crates" / name / "LICENSE" for name in PUBLISHED]
     copies += sorted((REPO_ROOT / "crates" / "wasiverse-node" / "npm").glob("*/LICENSE"))
-    assert len(copies) == 2 + len(PUBLISHED) + 10
+    assert len(copies) == 2 + len(PUBLISHED) + 8
     for path in copies:
         assert path.read_bytes() == root, path
 

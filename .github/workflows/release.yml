@@ -195,7 +195,7 @@ jobs:
   # =========================================================================
   # STAGE 1: Build reproducible guests (real Python + 8 non-Python), check
   # them against their digests, cross-compile portable .cwasm for the six
-  # desktop and server platforms and the two Android ones, generate the exact
+  # desktop and server platforms, generate the exact
   # pinned artifacts.toml and attest Stage 1. Its files reach the GitHub
   # release with Stage 2's, in one draft published once it is whole.
   # =========================================================================
@@ -421,7 +421,7 @@ jobs:
           echo "guest_sums_sha256=$sums_sha" >> "$GITHUB_OUTPUT"
 
   precompile-cwasm:
-    name: Stage 1 - Precompile portable .cwasm for 8 platforms
+    name: Stage 1 - Precompile portable .cwasm for 6 platforms
     needs: [plan-lane, verify-guest-digests]
     if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
     runs-on: ubuntu-24.04
@@ -458,7 +458,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked -p wasiverse --features all-arch
-      - name: Cross-compile portable .cwasm for the desktop, server and Android platforms
+      - name: Cross-compile portable .cwasm for the desktop and server platforms
         id: pack
         shell: bash
         run: |
@@ -471,11 +471,9 @@ jobs:
             ["macos-aarch64"]="aarch64-apple-darwin"
             ["windows-x86_64"]="x86_64-pc-windows-msvc"
             ["windows-aarch64"]="aarch64-pc-windows-msvc"
-            ["android-x86_64"]="x86_64-linux-android"
-            ["android-aarch64"]="aarch64-linux-android"
           )
           compiled=0
-          for platform in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64 windows-aarch64 android-x86_64 android-aarch64; do
+          for platform in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64 windows-aarch64; do
             triple="${TARGET_MAP[$platform]}"
             for wasm in staged-guests/*.wasm; do
               [ -f "$wasm" ] || continue
@@ -734,8 +732,8 @@ jobs:
             uv run --no-sync python conformance/sessions.py
 
   # =========================================================================
-  # STAGE 2: Build the host files of every platform (eight hosted rows and the
-  # two Android ones) embedding Stage 1's exact artifacts.toml; sign the macOS
+  # STAGE 2: Build the host files of every platform (eight rows)
+  # embedding Stage 1's exact artifacts.toml; sign the macOS
   # and Windows commands; pack each row's archive, npm package and wheel from
   # its one binary; test the packed files where each row runs; write the sums,
   # the install scripts and the package manifests; attest and verify every
@@ -796,16 +794,6 @@ jobs:
             runner: windows-11-arm
             rust_target: aarch64-pc-windows-msvc
             uv_checksum: "09f47edf90726084a70f9426f6e3ca4f46e9bf7cbf23b1716ec64d60b055fae3"
-          - platform: android-x86_64
-            runner: ubuntu-24.04
-            rust_target: x86_64-linux-android
-            android: "true"
-            uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
-          - platform: android-aarch64
-            runner: ubuntu-24.04
-            rust_target: aarch64-linux-android
-            android: "true"
-            uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -864,8 +852,6 @@ jobs:
               "macos-aarch64",
               "windows-x86_64",
               "windows-aarch64",
-              "android-x86_64",
-              "android-aarch64",
           }
           doc = tomllib.loads(Path("manifests/artifacts.toml").read_text(encoding="utf-8"))
           for prog in doc.get("programs") or []:
@@ -913,7 +899,6 @@ jobs:
           TARGET_PLATFORM: ${{ matrix.platform }}
           RUST_TARGET: ${{ matrix.rust_target }}
           IS_MUSL: ${{ matrix.is_musl }}
-          IS_ANDROID: ${{ matrix.android }}
           GLIBC_FLOOR: ${{ matrix.glibc_floor }}
         run: |
           set -euo pipefail
@@ -935,25 +920,7 @@ jobs:
           py release/third_party_notices.py --target "$RUST_TARGET" --binary command --out "${out}/notices-command.md"
           py release/third_party_notices.py --target "$RUST_TARGET" --binary command --binary node --out "${out}/notices-npm.md"
 
-          if [ "$IS_ANDROID" = "true" ]; then
-            # The NDK is pinned by SHA-256 in guests/SHA256SUMS and verified before it is unpacked.
-            # Both files are linked for 16 KB pages, which Android 15 devices may use.
-            py release/release_pins.py fetch android-ndk-r27c-linux.zip --out build/android
-            unzip -q build/android/android-ndk-r27c-linux.zip -d build/android
-            ndk_bin="$PWD/build/android/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin"
-            triple="${RUST_TARGET//-/_}"
-            upper="$(printf '%s' "$triple" | tr '[:lower:]' '[:upper:]')"
-            export "CC_${triple}=${ndk_bin}/${RUST_TARGET}26-clang"
-            export "CXX_${triple}=${ndk_bin}/${RUST_TARGET}26-clang++"
-            export "AR_${triple}=${ndk_bin}/llvm-ar"
-            export "CARGO_TARGET_${upper}_LINKER=${ndk_bin}/${RUST_TARGET}26-clang"
-            export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
-            cargo build --release --locked --target "$RUST_TARGET" -p wasiverse
-            cp "target/${RUST_TARGET}/release/wasiverse" "${out}/wasiverse"
-            cargo build --release --locked --target "$RUST_TARGET" -p wasiverse-node
-            cp "target/${RUST_TARGET}/release/libwasiverse_node.so" "${out}/wasiverse.node"
-            echo "$ndk_bin/llvm-readelf" > "${out}.readelf"
-          elif [ -n "$GLIBC_FLOOR" ]; then
+          if [ -n "$GLIBC_FLOOR" ]; then
             # A glibc row links against an old glibc through zig, so its files run on that glibc
             # and later, not only on the runner's own.
             uv venv build/linker-venv
@@ -992,47 +959,34 @@ jobs:
 
           # The wheel is built without the command; the pack job adds the command it receives,
           # signed where the row is signed, so every copy of the command is the same bytes.
-          if [ "$IS_ANDROID" != "true" ]; then
-            py release/third_party_notices.py --target "$RUST_TARGET" --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
-            uv venv build/maturin-venv
-            uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
-            MATURIN_BIN="../build/maturin-venv/bin/maturin"
-            if [ -f build/maturin-venv/Scripts/maturin.exe ]; then
-              MATURIN_BIN="../build/maturin-venv/Scripts/maturin.exe"
-            fi
-            MATURIN_EXTRA=(--target "$RUST_TARGET")
-            if [ "$IS_MUSL" = "true" ]; then
-              # zig links the wheel's library against musl, as it links the addon.
-              MATURIN_EXTRA+=(--compatibility musllinux_1_2 --zig)
-            fi
-            if [ -n "$GLIBC_FLOOR" ]; then
-              if [ ! -d build/linker-venv ]; then
-                uv venv build/linker-venv
-                uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
-              fi
-              export PATH="$PWD/build/linker-venv/bin:$PATH"
-              MATURIN_EXTRA+=(--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig)
-            fi
-            (cd python && "$MATURIN_BIN" build --release --locked "${MATURIN_EXTRA[@]}" -o "../${out}")
-            if [ "$IS_MUSL" = "true" ]; then
-              mkdir -p build/musl-wheel
-              unzip -q -o "${out}"/wasiverse-*.whl 'wasiverse/_native*.so' -d build/musl-wheel
-              for lib in build/musl-wheel/wasiverse/_native*.so; do
-                needs_glibc "$lib"
-              done
-            fi
+          py release/third_party_notices.py --target "$RUST_TARGET" --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
+          uv venv build/maturin-venv
+          uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
+          MATURIN_BIN="../build/maturin-venv/bin/maturin"
+          if [ -f build/maturin-venv/Scripts/maturin.exe ]; then
+            MATURIN_BIN="../build/maturin-venv/Scripts/maturin.exe"
           fi
-      - name: Check that the Android files load with 16 KB pages
-        if: matrix.android == 'true'
-        shell: bash
-        env:
-          TARGET_PLATFORM: ${{ matrix.platform }}
-        run: |
-          set -euo pipefail
-          out="dist/runners/${TARGET_PLATFORM}"
-          readelf="$(cat "${out}.readelf")"
-          python3 -I release/check_page_size.py --readelf "$readelf" --min 0x4000 \
-            "${out}/wasiverse" "${out}/wasiverse.node"
+          MATURIN_EXTRA=(--target "$RUST_TARGET")
+          if [ "$IS_MUSL" = "true" ]; then
+            # zig links the wheel's library against musl, as it links the addon.
+            MATURIN_EXTRA+=(--compatibility musllinux_1_2 --zig)
+          fi
+          if [ -n "$GLIBC_FLOOR" ]; then
+            if [ ! -d build/linker-venv ]; then
+              uv venv build/linker-venv
+              uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
+            fi
+            export PATH="$PWD/build/linker-venv/bin:$PATH"
+            MATURIN_EXTRA+=(--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig)
+          fi
+          (cd python && "$MATURIN_BIN" build --release --locked "${MATURIN_EXTRA[@]}" -o "../${out}")
+          if [ "$IS_MUSL" = "true" ]; then
+            mkdir -p build/musl-wheel
+            unzip -q -o "${out}"/wasiverse-*.whl 'wasiverse/_native*.so' -d build/musl-wheel
+            for lib in build/musl-wheel/wasiverse/_native*.so; do
+              needs_glibc "$lib"
+            done
+          fi
       - name: Check that the Linux glibc files run on the glibc floor
         if: matrix.glibc_floor != ''
         shell: bash
@@ -1454,16 +1408,6 @@ jobs:
             rust_target: aarch64-pc-windows-msvc
             signed: "true"
             uv_checksum: "09f47edf90726084a70f9426f6e3ca4f46e9bf7cbf23b1716ec64d60b055fae3"
-          - platform: android-x86_64
-            runner: ubuntu-24.04
-            rust_target: x86_64-linux-android
-            android: "true"
-            uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
-          - platform: android-aarch64
-            runner: ubuntu-24.04
-            rust_target: aarch64-linux-android
-            android: "true"
-            uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1494,7 +1438,6 @@ jobs:
           RUST_TARGET: ${{ matrix.rust_target }}
           IS_SIGNED: ${{ matrix.signed }}
           SIGN_WINDOWS: ${{ needs.plan-lane.outputs.sign_windows }}
-          IS_ANDROID: ${{ matrix.android }}
           PACK_ROOT: ${{ matrix.pack_root }}
         run: |
           set -euo pipefail
@@ -1544,39 +1487,35 @@ jobs:
           npm_file="$(py -c 'import json, sys; print(json.load(open(sys.argv[1]))[0]["filename"])' build/npm-pack.json | tr -d '\r')"
 
           same=(--target "$RUST_TARGET" --binary "${out}/${binary_name}" --archive "${out}/${archive_name}" --npm "${out}/${npm_file}")
-          if [ "$IS_ANDROID" != "true" ]; then
-            plain=(incoming/built/wasiverse-*.whl)
-            [ "${#plain[@]}" -eq 1 ] || { echo "ERROR: expected one wheel, found ${#plain[@]}" >&2; exit 1; }
-            py release/pack_wheel.py "${plain[0]}" "${out}/${binary_name}" --out "$out"
-            wheel="${out}/$(basename "${plain[0]}")"
-            same+=(--wheel "$wheel")
-          fi
+          plain=(incoming/built/wasiverse-*.whl)
+          [ "${#plain[@]}" -eq 1 ] || { echo "ERROR: expected one wheel, found ${#plain[@]}" >&2; exit 1; }
+          py release/pack_wheel.py "${plain[0]}" "${out}/${binary_name}" --out "$out"
+          wheel="${out}/$(basename "${plain[0]}")"
+          same+=(--wheel "$wheel")
           # Every packed copy of the command is the bare binary's bytes, and the wheel's RECORD
           # line and mode say so too.
           py release/archives.py same "${same[@]}"
 
-          if [ "$IS_ANDROID" != "true" ]; then
-            want="$("${out}/${binary_name}" --version)"
-            case "$RUST_TARGET" in
-              *-linux-musl)
-                arch="${RUST_TARGET%%-*}"
-                uv pip install --target build/pack-check --python-platform "${arch}-unknown-linux-musl" \
-                  --no-deps --no-index "$wheel"
-                got="$(build/pack-check/bin/wasiverse --version)"
-                ;;
-              *)
-                uv venv build/pack-venv
-                uv pip install --python build/pack-venv --no-deps --no-index "$wheel"
-                if [ -f build/pack-venv/Scripts/wasiverse.exe ]; then
-                  got="$(build/pack-venv/Scripts/wasiverse.exe --version)"
-                else
-                  got="$(build/pack-venv/bin/wasiverse --version)"
-                fi
-                ;;
-            esac
-            [ "$got" = "$want" ] || { echo "ERROR: the installed wheel's command says '$got', the bare binary '$want'" >&2; exit 1; }
-            echo "the wheel installs with uv and its command runs: $got"
-          fi
+          want="$("${out}/${binary_name}" --version)"
+          case "$RUST_TARGET" in
+            *-linux-musl)
+              arch="${RUST_TARGET%%-*}"
+              uv pip install --target build/pack-check --python-platform "${arch}-unknown-linux-musl" \
+                --no-deps --no-index "$wheel"
+              got="$(build/pack-check/bin/wasiverse --version)"
+              ;;
+            *)
+              uv venv build/pack-venv
+              uv pip install --python build/pack-venv --no-deps --no-index "$wheel"
+              if [ -f build/pack-venv/Scripts/wasiverse.exe ]; then
+                got="$(build/pack-venv/Scripts/wasiverse.exe --version)"
+              else
+                got="$(build/pack-venv/bin/wasiverse --version)"
+              fi
+              ;;
+          esac
+          [ "$got" = "$want" ] || { echo "ERROR: the installed wheel's command says '$got', the bare binary '$want'" >&2; exit 1; }
+          echo "the wheel installs with uv and its command runs: $got"
 
           if [ "$PACK_ROOT" = "true" ]; then
             # The set is read from the tree's package files, so it is checked before anything is
@@ -1881,75 +1820,6 @@ jobs:
           docker run --rm -v "$PWD:/w:ro" -w /w "$image" sh -c \
             "${prep}sh release/container_check.sh build/check/packed ${TARGET_PLATFORM} build/check/tools"
 
-  test-android-emulator:
-    name: Stage 2 - Test the Android x86-64 command on an emulator
-    needs: [plan-lane, stage1-manifest-and-attest, pack]
-    if: always() && needs.pack.result == 'success' && (needs.plan-lane.outputs.lane == 'full' || needs.plan-lane.outputs.lane == 'class_a_runner')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: packed-android-x86_64
-          path: build/android/packed
-          digest-mismatch: error
-      - name: Download Stage 1 verified assets when Stage 1 ran
-        if: needs.stage1-manifest-and-attest.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: verified-stage1-assets
-          path: build/android/stage1
-          digest-mismatch: error
-      - name: Enable KVM for the emulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Stage the command, jq's release files and the pinned system image
-        id: stage
-        shell: bash
-        env:
-          VERSION: ${{ needs.plan-lane.outputs.release_version }}
-        run: |
-          set -euo pipefail
-          (cd build/android/packed && sha256sum -c PACKED_SHA256SUMS)
-          binary="build/android/packed/wasiverse-${VERSION}-x86_64-linux-android"
-          [ -f "$binary" ] || { echo "ERROR: no ${binary}" >&2; exit 1; }
-          from=""
-          if [ -f build/android/stage1/STAGE1_SHA256SUMS ]; then
-            (cd build/android/stage1 && sha256sum -c STAGE1_SHA256SUMS)
-            from=build/android/jq
-            mkdir -p "$from"
-            cp build/android/stage1/jq.wasm.zst build/android/stage1/jq-notices.zip \
-              build/android/stage1/jq-android-x86_64-portable.cwasm.zst "$from/"
-          fi
-          python3 -I release/release_pins.py fetch android-sysimg-x86_64-34_r04.zip --out build/android
-          {
-            echo "binary=$binary"
-            echo "from=$from"
-          } >> "$GITHUB_OUTPUT"
-      - name: Boot the emulator and run the command from adb's shell
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        env:
-          BINARY: ${{ steps.stage.outputs.binary }}
-          FROM: ${{ steps.stage.outputs.from }}
-        with:
-          api-level: 34
-          arch: x86_64
-          target: default
-          force-avd-creation: true
-          disable-animations: true
-          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
-          pre-emulator-launch-script: sh release/android_system_image.sh build/android/android-sysimg-x86_64-34_r04.zip 34 x86_64
-          script: sh release/android_emulator_check.sh "$BINARY" "$FROM"
-
   verify-w3-live-download-and-upstream:
     name: Stage 2 - W3 download gate and 1,399 upstream Python suites (pre-publish)
     needs: [plan-lane, stage1-manifest-and-attest, pack]
@@ -2118,7 +1988,7 @@ jobs:
 
   stage2-attest-and-verify:
     name: Stage 2 - Write the sums, the install scripts and manifests; attest and verify every file
-    needs: [plan-lane, stage1-manifest-and-attest, test-built-guests, build-runners, pack, test-hosted, test-containers, test-android-emulator, verify-w3-live-download-and-upstream, verify-upstream-python-shards]
+    needs: [plan-lane, stage1-manifest-and-attest, test-built-guests, build-runners, pack, test-hosted, test-containers, verify-w3-live-download-and-upstream, verify-upstream-python-shards]
     if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan-lane.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -2141,7 +2011,6 @@ jobs:
           PACK_RES: ${{ needs.pack.result }}
           HOSTED_RES: ${{ needs.test-hosted.result }}
           CONTAINERS_RES: ${{ needs.test-containers.result }}
-          EMULATOR_RES: ${{ needs.test-android-emulator.result }}
           W3_RES: ${{ needs.verify-w3-live-download-and-upstream.result }}
           UPSTREAM_RES: ${{ needs.verify-upstream-python-shards.result }}
         run: |
@@ -2153,7 +2022,7 @@ jobs:
           }
           host=(
             "build-runners=$RUNNERS_RES" "pack=$PACK_RES" "test-hosted=$HOSTED_RES"
-            "test-containers=$CONTAINERS_RES" "test-android-emulator=$EMULATOR_RES"
+            "test-containers=$CONTAINERS_RES"
             "verify-w3-live-download-and-upstream=$W3_RES"
           )
           case "$LANE" in
@@ -2252,7 +2121,7 @@ jobs:
             done < <(python3 -I release/archives.py names "$VERSION")
             (cd "$assets" && sha256sum -- "${names[@]}") > build-archive-sums
             mv build-archive-sums "$assets/ARCHIVE_SHA256SUMS"
-            [ "$(wc -l < "$assets/ARCHIVE_SHA256SUMS")" -eq 20 ] || { echo "ERROR: ARCHIVE_SHA256SUMS does not hold 20 files" >&2; exit 1; }
+            [ "$(wc -l < "$assets/ARCHIVE_SHA256SUMS")" -eq 16 ] || { echo "ERROR: ARCHIVE_SHA256SUMS does not hold 16 files" >&2; exit 1; }
 
             if [ "$LANE" = "class_a_runner" ]; then
               # A runner lane's release is not wasiverse-v<version>, the address the install
@@ -2311,15 +2180,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I release/signing/check_secrets.py --ref "$GITHUB_REF" --summary "$GITHUB_STEP_SUMMARY"
-      - name: Compare the Android files with the owner's device record
-        if: startsWith(github.ref, 'refs/tags/wasiverse-v')
-        shell: bash
-        env:
-          TAG: ${{ needs.plan-lane.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-          python3 -I release/device_record.py --tag "$TAG" --records context/device-records \
-            --sums release-assets/SHA256SUMS --summary "$GITHUB_STEP_SUMMARY"
       - name: Generate GitHub provenance attestations for every release file
         if: startsWith(github.ref, 'refs/tags/')
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

@@ -14,8 +14,8 @@ const PKG_DIR = path.resolve(__dirname, "..");
 
 const SUPPORTED =
   "Supported: Linux x86-64 (glibc), Linux aarch64 (glibc), Linux x86-64 (musl), " +
-  "Linux aarch64 (musl), macOS x86-64, macOS aarch64, Windows x86-64, Windows aarch64, " +
-  "Android x86-64, Android aarch64. See https://claygendron.github.io/wasiverse/install/";
+  "Linux aarch64 (musl), macOS x86-64, macOS aarch64, Windows x86-64, Windows aarch64. " +
+  "See https://claygendron.github.io/wasiverse/install/";
 
 const ROWS = [
   [{ platform: "linux", arch: "x64", libc: "glibc" }, "linux-x86_64", "Linux x86-64 (glibc)"],
@@ -26,8 +26,6 @@ const ROWS = [
   [{ platform: "darwin", arch: "arm64", libc: "libSystem" }, "macos-aarch64", "macOS aarch64"],
   [{ platform: "win32", arch: "x64", libc: "MSVC runtime" }, "windows-x86_64", "Windows x86-64"],
   [{ platform: "win32", arch: "arm64", libc: "MSVC runtime" }, "windows-aarch64", "Windows aarch64"],
-  [{ platform: "android", arch: "x64", libc: "Bionic" }, "android-x86_64", "Android x86-64"],
-  [{ platform: "android", arch: "arm64", libc: "Bionic" }, "android-aarch64", "Android aarch64"],
 ];
 
 const OUT_OF_CONTRACT = [
@@ -35,6 +33,9 @@ const OUT_OF_CONTRACT = [
   [{ platform: "linux", arch: "ia32", libc: "glibc" }, "Linux ia32 (glibc)"],
   [{ platform: "linux", arch: "riscv64", libc: "musl" }, "Linux riscv64 (musl)"],
   [{ platform: "win32", arch: "ia32", libc: "MSVC runtime" }, "Windows ia32 (MSVC runtime)"],
+  // Android has no package in this release. It is told what is supported, as the others are.
+  [{ platform: "android", arch: "x64", libc: "Bionic" }, "Android x86-64 (Bionic)"],
+  [{ platform: "android", arch: "arm64", libc: "Bionic" }, "Android aarch64 (Bionic)"],
   [{ platform: "android", arch: "arm", libc: "Bionic" }, "Android arm (Bionic)"],
   [{ platform: "freebsd", arch: "x64", libc: "unknown libc" }, "freebsd x86-64 (unknown libc)"],
   [{ platform: "sunos", arch: "x64", libc: "unknown libc" }, "sunos x86-64 (unknown libc)"],

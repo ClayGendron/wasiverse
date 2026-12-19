@@ -142,10 +142,10 @@ def test_generate_wasiverse_manifest_pins_all_guests_and_six_cwasm_platforms(
     assert "manifest" in py_roles and "checksums" in py_roles and "notices" in py_roles
     snap_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "snapshot"]
     plain_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "plain"]
-    # Six desktop platforms and the two Android ones.
-    assert len(snap_cwasm) == 8
-    assert len(plain_cwasm) == 8
-    assert {"android-x86_64", "android-aarch64"} <= {f["platform"] for f in snap_cwasm}
+    # The six desktop and server platforms, and none for Android.
+    assert len(snap_cwasm) == 6
+    assert len(plain_cwasm) == 6
+    assert not [f["platform"] for f in snap_cwasm + plain_cwasm if "android" in f["platform"]]
     assert {f["platform"] for f in snap_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
     assert {f["platform"] for f in plain_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
     for prog in parsed["programs"]:
@@ -412,7 +412,7 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
 
 
 def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
-    """Release workflow enforces two-stage ordering, 8+2 host targets, and pinned SHAs."""
+    """Release workflow enforces two-stage ordering, 8 host targets, and pinned SHAs."""
     import re
 
     wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
@@ -492,7 +492,6 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "pack:",
         "test-hosted:",
         "test-containers:",
-        "test-android-emulator:",
         "verify-w3-live-download-and-upstream:",
         "verify-upstream-python-shards:",
         "stage2-attest-and-verify:",
@@ -514,10 +513,10 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "windows-aarch64",
         "linux-x86_64-musl",
         "linux-aarch64-musl",
-        "android-x86_64",
-        "android-aarch64",
     ):
         assert f"platform: {target_key}" in wf, f"missing host matrix target {target_key}"
+    # This release has no Android row.
+    assert "platform: android" not in wf
 
     # Every third-party GitHub Action reference must be pinned to a 40-hex commit SHA.
     for match in re.finditer(r"^\s*-?\s*uses:\s*([^\s#]+)", wf, re.MULTILINE):
@@ -536,8 +535,6 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "windows-aarch64": "@wasiverse/native-windows-aarch64",
         "linux-x86_64-musl": "@wasiverse/native-linux-x86_64-musl",
         "linux-aarch64-musl": "@wasiverse/native-linux-aarch64-musl",
-        "android-x86_64": "@wasiverse/native-android-x86_64",
-        "android-aarch64": "@wasiverse/native-android-aarch64",
     }
     assert set(opt_deps.keys()) == set(expected_npm.values())
     for folder, pkg_name in expected_npm.items():

@@ -21,7 +21,7 @@ npm install wasiverse
 cargo install wasiverse
 ```
 
-Or install the command alone on Linux, macOS, and Android.
+Or install the command alone on Linux and macOS.
 
 ```sh
 curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh
@@ -390,12 +390,11 @@ wasiverse is not a container or a virtual machine. A program in the sandbox cann
 
 ## The Platforms
 
-The command and the npm package are prebuilt for each platform below, and installing one compiles nothing. The Python wheel is published for each but Android.
+The command, the npm package, and the Python wheel are prebuilt for each platform below, and installing one compiles nothing.
 
 - Linux x86-64 and aarch64
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
-- Android x86-64 and aarch64
 
 `cargo install wasiverse` and the Rust crate compile from source. They build on each platform above, and on any other that Rust and Wasmtime support.
 

@@ -70,7 +70,7 @@ def test_rendering_writes_the_release_and_changes_nothing_else(
     # each archive it installs with its digest, in the order the archive names are listed.
     sums = a.read_sums(made_up_sums())
     names = [a.archive_name(VERSION, t) for t in a.TARGETS if a.is_windows(t) == windows]
-    assert len(names) == (2 if windows else 8)
+    assert len(names) == (2 if windows else 6)
     listing = [f"{sums[n]}  {n}" for n in names]
     if windows:
         assert [line.strip() for line in inside_block(template)] == [

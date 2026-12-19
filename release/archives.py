@@ -18,7 +18,7 @@ header with no name or time. `names` prints one line per row: the target, the ar
 the binary's name, separated by tabs.
 
 Each row also names its npm platform package, by its folder under `crates/wasiverse-node/npm/`,
-and says whether it has a wheel (Android has none yet). `same` reads one row's packed files, the
+and says whether it has a wheel (every row has one). `same` reads one row's packed files, the
 bare binary, the archive, the wheel and the npm package, and passes only when the command inside
 each has the bare binary's SHA-256: one build, one set of bytes, whichever way a user installs it.
 Standard library only.
@@ -47,8 +47,6 @@ TARGETS: tuple[str, ...] = (
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
-    "x86_64-linux-android",
-    "aarch64-linux-android",
 )
 
 # Each row's npm platform package, by its folder under crates/wasiverse-node/npm/.
@@ -61,8 +59,6 @@ NPM_FOLDERS: dict[str, str] = {
     "aarch64-apple-darwin": "macos-aarch64",
     "x86_64-pc-windows-msvc": "windows-x86_64",
     "aarch64-pc-windows-msvc": "windows-aarch64",
-    "x86_64-linux-android": "android-x86_64",
-    "aarch64-linux-android": "android-aarch64",
 }
 
 # 1980-01-01 00:00:00 UTC, the earliest time a zip member can carry; tar members carry the same.
@@ -102,14 +98,10 @@ def member_name(target: str) -> str:
     return "wasiverse.exe" if is_windows(target) else "wasiverse"
 
 
-def is_android(target: str) -> bool:
-    return target.endswith("-linux-android")
-
-
 def has_wheel(target: str) -> bool:
-    """Whether the row publishes a wheel: every row but Android's, whose wheel tag is not known."""
+    """Whether the row publishes a wheel: every row does."""
     _check("0", target)
-    return not is_android(target)
+    return True
 
 
 def npm_folder(target: str) -> str:

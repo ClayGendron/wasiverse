@@ -413,8 +413,6 @@ ROWS = [
     ("Darwin", "x86_64", "", None, None, "x86_64-apple-darwin"),
     ("Darwin", "arm64", "", None, None, "aarch64-apple-darwin"),
     ("Darwin", "x86_64", "", None, "1", "aarch64-apple-darwin"),
-    ("Linux", "aarch64", "Android", None, None, "aarch64-linux-android"),
-    ("Linux", "x86_64", "Android", None, None, "x86_64-linux-android"),
 ]
 REFUSED = [
     ("FreeBSD", "amd64", "FreeBSD", None, None, "no archive for FreeBSD on amd64"),
@@ -466,7 +464,7 @@ def print_target(
 def test_each_published_platform_maps_to_its_archive(
     tmp_path: Path, row: tuple[str, str, str, str | None, str | None, str], sh: str
 ) -> None:
-    if MUSL_HOST and row[0] == "Linux" and row[2] != "Android" and "GNU libc" in str(row[3]):
+    if MUSL_HOST and row[0] == "Linux" and "GNU libc" in str(row[3]):
         pytest.skip("this host has a musl loader, which install.sh reads before ldd")
     done = print_target(tmp_path, row[:5], sh)
     assert (done.returncode, done.stdout, done.stderr) == (0, row[5] + "\n", "")
@@ -477,7 +475,6 @@ CONTRACT_LINES = [
     "wasiverse publishes archives for:",
     "  Linux x86-64 and aarch64, with glibc 2.28 or later, or with musl",
     "  macOS x86-64 and aarch64",
-    "  Android (Termux) x86-64 and aarch64",
     "  Windows x86-64 and aarch64, through install.ps1",
     "On any other platform, build the command from source: cargo install wasiverse",
 ]
@@ -506,13 +503,13 @@ def test_glibc_below_the_floor_is_refused(tmp_path: Path) -> None:
     ]
 
 
-def test_prefix_without_android_is_not_termux(release: Release) -> None:
+def test_prefix_does_not_move_the_default_folder(release: Release) -> None:
     if MUSL_HOST:
         pytest.skip("this host has a musl loader, which install.sh reads before ldd")
     row = ("Linux", "x86_64", "GNU/Linux", GLIBC_LDD.format(v="2.39"), None)
     done = print_target(release.tmp, row, PREFIX="/data/data/com.termux/files/usr")
     assert done.stdout == "x86_64-unknown-linux-gnu\n"
-    # The folder follows the platform, not the variable: without --to it is ~/.local/bin.
+    # PREFIX names no folder to the script: without --to it is ~/.local/bin.
     prefix = release.tmp / "prefix"
     served = publish(release.tmp / "served", release.files)
     with serving(served, f"wasiverse-v{OWN}") as server:
@@ -523,23 +520,29 @@ def test_prefix_without_android_is_not_termux(release: Release) -> None:
     assert not prefix.exists()
 
 
-def test_termux_installs_into_prefix_bin(tmp_path: Path) -> None:
-    # A machine that says it is Android gets the Android archive and installs into $PREFIX/bin;
-    # the stand-in command is a shell script, so it runs here as it would on a device.
-    target = "x86_64-linux-android"
-    android = Release(tmp_path, target)
-    row = ("Linux", "x86_64", "Android", None, None)
-    path = machine(tmp_path / "machine", *row) + os.pathsep + os.environ["PATH"]
-    prefix = tmp_path / "prefix"
-    done, server = android.install(path=path, PREFIX=str(prefix))
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines()[0] == f"target: {target}"
-    assert (prefix / "bin" / "wasiverse").read_bytes() == FAKE_BINARY
-    assert not (android.home / ".local").exists()
+NO_ANDROID = "error: this release of wasiverse has no build for Android.\n"
 
-    done, server = android.install(path=path, PREFIX="")
-    assert done.returncode == 1
-    assert "PREFIX is empty" in done.stderr and server.hits == 0
+
+@pytest.mark.parametrize("sh", SHELLS)
+@pytest.mark.parametrize("arch", ["aarch64", "x86_64", "armv7l"])
+def test_android_is_told_this_release_has_no_build_for_it(
+    tmp_path: Path, arch: str, sh: str
+) -> None:
+    # A machine that says it is Android is refused before its C library is read as Linux's,
+    # and is not sent to build from source.
+    row = ("Linux", arch, "Android", GLIBC_LDD.format(v="2.39"), None)
+    done = print_target(tmp_path, row, sh)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_ANDROID)
+
+
+def test_android_downloads_and_installs_nothing(release: Release) -> None:
+    row = ("Linux", "aarch64", "Android", None, None)
+    path = machine(release.tmp / "machine", *row) + os.pathsep + os.environ["PATH"]
+    prefix = release.tmp / "prefix"
+    done, server = release.install(path=path, PREFIX=str(prefix))
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_ANDROID)
+    assert server.hits == 0
+    assert not prefix.exists() and not (release.home / ".local").exists()
 
 
 # --- options and folders ----------------------------------------------------------------------

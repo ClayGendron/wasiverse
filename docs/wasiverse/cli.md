@@ -128,7 +128,7 @@ With no program named, it lists the catalog on standard error and exits 2.
 
 A download that cannot reach a file, or cannot write it to the store, names the file and the reason and exits 1. A file that arrives and does not match its pin is refused, and the store keeps nothing of it.
 
-A mirror must be `https://`, or `http://` on a loopback address. A release has compiled programs for Linux, macOS, Windows, and Android on x86-64 and aarch64. On those platforms, a download includes the compiled program, and the first run compiles nothing.
+A mirror must be `https://`, or `http://` on a loopback address. A release has compiled programs for Linux, macOS, and Windows on x86-64 and aarch64. On those platforms, a download includes the compiled program, and the first run compiles nothing.
 
 ## Catalog, Manual, and Packages
 

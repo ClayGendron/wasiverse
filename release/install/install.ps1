@@ -132,7 +132,7 @@ $WasiverseInstall = {
     }
 
     if ((Get-Variable -Name IsWindows -ErrorAction SilentlyContinue) -and -not $IsWindows) {
-        throw 'install.ps1 installs the Windows command; on Linux, macOS or Android use install.sh from the same release.'
+        throw 'install.ps1 installs the Windows command; on Linux or macOS use install.sh from the same release.'
     }
 
     $arch = ''

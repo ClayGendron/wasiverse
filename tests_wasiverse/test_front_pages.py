@@ -345,17 +345,20 @@ def no_wheel_platforms(root: Path) -> list[str]:
     return sorted({r[0].split()[0] for r in rows if r[2] == "no"})
 
 
-def test_the_readme_says_where_the_python_wheel_is_not_published() -> None:
-    """The README lists every platform the command runs on, so it says once which have no
-    Python wheel, as the install page's table does, and never puts pip beside them."""
+def test_the_readme_says_the_python_wheel_is_published_for_every_platform() -> None:
+    """The README lists every platform the command runs on. Each has a Python wheel, as the
+    install page's table says, so the README names no platform without one. Neither page
+    offers Android, which this release does not build for."""
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    missing = no_wheel_platforms(ROOT)
-    assert missing == ["Android"]
+    assert no_wheel_platforms(ROOT) == []
     platforms = " ".join(section(text, "The Platforms"))
-    assert f"The Python wheel is published for each but {' and '.join(missing)}." in platforms
-    for name in missing:
-        for line in text.splitlines():
-            assert not (name in line and "pip install" in line), line
+    assert "the Python wheel are prebuilt for each platform below" in platforms
+    assert "published for each but" not in platforms
+    page = (ROOT / "docs" / "wasiverse" / "install.md").read_text(encoding="utf-8")
+    assert "Android" not in text
+    # The install page names Android once, to say so.
+    assert page.count("Android") == 1
+    assert "This release does not support Android." in section(page, "Platforms")[-2:]
 
 
 def test_the_wordmark_is_three_outline_drawings() -> None:
@@ -394,7 +397,7 @@ def test_the_published_fields_name_the_new_addresses() -> None:
 
     node = ROOT / "crates" / "wasiverse-node"
     manifests = [node / "package.json", *sorted((node / "npm").glob("*/package.json"))]
-    assert len(manifests) >= 11
+    assert len(manifests) >= 9
     for path in manifests:
         pkg = json.loads(path.read_text(encoding="utf-8"))
         got = (pkg["homepage"], pkg["repository"]["url"], pkg["bugs"]["url"])

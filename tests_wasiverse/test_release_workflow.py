@@ -5,11 +5,11 @@ scripts and the package manifests, then attest and verify, then one draft GitHub
 published once whole, then the registries.
 Every test job is in the attest job's `needs`, so a red test publishes nothing. A dispatch run
 publishes nothing; a `sec-runner-*` tag signs as a release tag does; a `sec-guest-*` tag builds,
-signs and packs no host file. Images are pinned by digest, the Android rows are linked and
-checked for 16 KB pages, and the crates are named exactly. The CI workflow's Windows leg runs
-the closed-pipe check and install.ps1's checks, where a skip is a failure. The linters' check
-runs actionlint (which runs shellcheck on every `run:` step) on both workflows and shellcheck on
-the release's shell scripts.
+signs and packs no host file. Images are pinned by digest, nothing is built for Android, and
+the crates are named exactly. The CI workflow's Windows leg runs the closed-pipe check and
+install.ps1's checks, where a skip is a failure. The linters' check runs actionlint (which
+runs shellcheck on every `run:` step) on both workflows and shellcheck on the release's shell
+scripts.
 
 PyYAML, actionlint and shellcheck come from the `release-lint` dependency group. Where they are
 absent the checks skip, naming what is missing; where `WASIVERSE_REQUIRE_RELEASE_LINT` is 1, as
@@ -41,7 +41,6 @@ TEST_JOBS = (
     "test-built-guests",
     "test-hosted",
     "test-containers",
-    "test-android-emulator",
     "verify-w3-live-download-and-upstream",
     "verify-upstream-python-shards",
 )
@@ -121,33 +120,39 @@ def test_every_contract_row_is_built_and_packed_on_its_runner(wf: dict[str, Any]
     for platform in build:
         assert build[platform]["runner"] == pack[platform]["runner"], platform
     assert build["macos-x86_64"]["runner"] == "macos-15-intel"
-    assert {p for p, r in build.items() if r.get("android") == "true"} == {
-        "android-x86_64",
-        "android-aarch64",
-    }
 
 
-def test_android_is_linked_and_checked_for_16k_pages(wf: dict[str, Any]) -> None:
-    build = job(wf, "build-runners")
-    assert "-C link-arg=-Wl,-z,max-page-size=16384" in scripts(build)
-    assert "android-ndk-r27c-linux.zip" in scripts(build)
-    i = step_index(build, "release/check_page_size.py")
-    assert i >= 0
-    step = build["steps"][i]
-    assert step["if"] == "matrix.android == 'true'"
-    assert '--min 0x4000 \\\n  "${out}/wasiverse" "${out}/wasiverse.node"' in step["run"]
-    assert i < step_index(build, "Upload Stage 2 runner artifacts")
+def test_the_release_makes_nothing_for_android(wf: dict[str, Any]) -> None:
+    """No Android device has run the command, so this release builds, precompiles, packs,
+    tests, and publishes nothing for Android, and no job waits on an Android test."""
+    assert "android" not in WORKFLOW.read_text(encoding="utf-8").lower()
+    assert not [name for name in wf["jobs"] if "emulator" in name]
+    archives = _release_module("archives")
+    assert not [t for t in archives.TARGETS if "android" in t]
+    assert not [f for f in archives.NPM_FOLDERS.values() if "android" in f]
+    manifest = _release_module("generate_wasiverse_manifest")
+    assert not [p for p in manifest.REQUIRED_CWASM_PLATFORMS if "android" in p]
 
 
-def test_the_precompile_list_holds_both_android_triples(wf: dict[str, Any]) -> None:
+def test_the_precompile_list_is_the_platforms_the_catalog_requires(wf: dict[str, Any]) -> None:
     text = scripts(job(wf, "precompile-cwasm"))
     assert "--features all-arch" in text
-    for platform, triple in (
-        ("android-x86_64", "x86_64-linux-android"),
-        ("android-aarch64", "aarch64-linux-android"),
-    ):
-        assert f'["{platform}"]="{triple}"' in text
-        assert re.search(rf"for platform in [^\n]*\b{platform}\b", text), platform
+    triples = {
+        "linux-x86_64": "x86_64-unknown-linux-gnu",
+        "linux-aarch64": "aarch64-unknown-linux-gnu",
+        "macos-x86_64": "x86_64-apple-darwin",
+        "macos-aarch64": "aarch64-apple-darwin",
+        "windows-x86_64": "x86_64-pc-windows-msvc",
+        "windows-aarch64": "aarch64-pc-windows-msvc",
+    }
+    manifest = _release_module("generate_wasiverse_manifest")
+    assert set(triples) == set(manifest.REQUIRED_CWASM_PLATFORMS)
+    assert dict(re.findall(r'\["([\w-]+)"\]="([\w-]+)"', text)) == triples
+    listed = re.search(r"for platform in ([^\n;]*); do", text)
+    assert listed and sorted(listed[1].split()) == sorted(triples)
+    # A lane without Stage 1 holds the committed catalog to the same platforms.
+    check = scripts(job(wf, "build-runners")).split("want_plats = {", 1)[1].split("}", 1)[0]
+    assert sorted(re.findall(r'"([\w-]+)"', check)) == sorted(triples)
 
 
 def test_build_then_sign_then_pack(wf: dict[str, Any]) -> None:
@@ -725,11 +730,6 @@ def test_images_are_pinned_by_digest(wf: dict[str, Any]) -> None:
     for r in rows(containers):
         for tool in (r["node"], r["bun"], r["python"]):
             pins.pin(tool, text)
-    emulator = job(wf, "test-android-emulator")
-    assert "release_pins.py fetch android-sysimg-x86_64-34_r04.zip" in scripts(emulator)
-    action = [s["uses"] for s in emulator["steps"] if "emulator-runner" in s.get("uses", "")]
-    commit = "a421e43855164a8197daf9d8d40fe71c6996bb0d"
-    assert action == [f"reactivecircus/android-emulator-runner@{commit}"]
 
 
 def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
@@ -749,9 +749,6 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
     ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s["run"]]
     assert len(ps1) == 1
     assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
-    emulator = job(wf, "test-android-emulator")
-    assert "needs.plan-lane.outputs.lane == 'full'" in emulator["if"]
-    assert "needs.plan-lane.outputs.lane == 'class_a_runner'" in emulator["if"]
     guests = scripts(job(wf, "test-built-guests"))
     assert in_order(
         guests,
@@ -913,12 +910,6 @@ def test_a_guest_lane_builds_signs_and_packs_no_host_file(wf: dict[str, Any]) ->
         assert "needs.plan-lane.outputs.build_runners == 'true'" in job(wf, name)["if"], name
     # A runner lane's tag publishes the workspace's version, so that version must be new.
     assert "a sec-runner tag needs an unpublished version" in plan
-
-
-def test_the_device_record_is_read_on_a_release_tag_only(wf: dict[str, Any]) -> None:
-    attest = job(wf, "stage2-attest-and-verify")
-    i = step_index(attest, "release/device_record.py")
-    assert attest["steps"][i]["if"] == "startsWith(github.ref, 'refs/tags/wasiverse-v')"
 
 
 def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, Any]) -> None:

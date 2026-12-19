@@ -18,9 +18,10 @@ Installing wasiverse does not install its programs. A program is downloaded on i
 | Linux x86-64 and aarch64, musl 1.2 or later | yes | yes | `@wasiverse/native-linux-x86_64-musl`, `-aarch64-musl` |
 | macOS x86-64 and aarch64 | yes | yes | `@wasiverse/native-macos-x86_64`, `-aarch64` |
 | Windows x86-64 and aarch64 | yes | yes | `@wasiverse/native-windows-x86_64`, `-aarch64` |
-| Android x86-64 and aarch64 | yes | no | `@wasiverse/native-android-x86_64`, `-aarch64` |
 
 On another platform that Rust and Wasmtime support, build the command from source with `cargo install wasiverse`.
+
+This release does not support Android.
 
 ## Python
 
@@ -55,7 +56,7 @@ As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to
 
 ## Install Script
 
-On Linux, macOS, and Android (Termux), one line installs the command from the release archive for your machine.
+On Linux and macOS, one line installs the command from the release archive for your machine.
 
 ```sh
 curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh
@@ -69,7 +70,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasive
 
 The script checks the archive's SHA-256 against the release's `SHA256SUMS` and against the digests written into the script itself. It unpacks nothing until both match. It prints the platform, the address, the digest, and which check it made.
 
-It needs no root and no administrator. It installs `wasiverse` into `~/.local/bin`, into `$PREFIX/bin` in Termux, and into `%LOCALAPPDATA%\Programs\wasiverse\bin` on Windows. It changes no shell file. When the folder is not on your path, it says how to add it. On Windows, `-AddToPath` adds it to your user path and leaves the path's other entries as they are.
+It needs no root and no administrator. It installs `wasiverse` into `~/.local/bin`, or into `%LOCALAPPDATA%\Programs\wasiverse\bin` on Windows. It changes no shell file. When the folder is not on your path, it says how to add it. On Windows, `-AddToPath` adds it to your user path and leaves the path's other entries as they are.
 
 Each release's script installs that release. For another version, use that release's script by changing the version in the address.
 
@@ -135,7 +136,7 @@ Windows archives end in `.zip`. The command, `wasiverse`, sits at the archive's 
 
 ## Signatures
 
-The macOS command is signed. The Windows, Linux, and Android commands are not. Every route that downloads the command installs the same bytes for your platform. `cargo install wasiverse` builds the command on your machine, and that copy does not carry the project's signature.
+The macOS command is signed. The Windows and Linux commands are not. Every route that downloads the command installs the same bytes for your platform. `cargo install wasiverse` builds the command on your machine, and that copy does not carry the project's signature.
 
 On macOS, `wasiverse` is signed with a Developer ID certificate, for the hardened runtime, and notarized by Apple. A bare command cannot carry Apple's ticket. When a browser has downloaded it, macOS checks the notarization online the first time it opens, and offline that first launch is refused.
 
@@ -150,10 +151,6 @@ spctl --assess --type execute -vv wasiverse
 On Windows, `wasiverse.exe` is not signed. SmartScreen may warn about a copy a browser downloaded, and runs it once you choose "Run anyway". Where Smart App Control is on, Windows 11 may block the command, and it has no setting that allows one program.
 
 `SHA256SUMS` and the attestation check every file, signed or not.
-
-## Android
-
-In Termux, the release archive for `aarch64-linux-android` or `x86_64-linux-android` runs as it is. To build from source instead, run `pkg install rust` and then `cargo install wasiverse`. Termux's Node installs the Android npm package with `npm install wasiverse`.
 
 ## The First Run
 
