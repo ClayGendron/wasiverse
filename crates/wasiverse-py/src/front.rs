@@ -316,6 +316,25 @@ pub struct NativeRun {
     cancel: CancelHandle,
     running: wasiverse::tools::RunningCalls,
     inner: Mutex<Option<Run>>,
+    /// The process that started the run.
+    made_in: u32,
+}
+
+impl Drop for NativeRun {
+    /// A forked child never ends its parent's run. Ending one removes the run's private folder,
+    /// which is the parent's and still in use, and takes locks a thread of the parent may have
+    /// held at the fork. The child keeps its copy of the run for its whole life instead.
+    fn drop(&mut self) {
+        if std::process::id() != self.made_in {
+            let slot = match self.inner.get_mut() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(run) = slot.take() {
+                std::mem::forget(run);
+            }
+        }
+    }
 }
 
 impl NativeRun {
@@ -324,6 +343,7 @@ impl NativeRun {
             cancel: run.cancel_handle(),
             running: run.running_calls(),
             inner: Mutex::new(Some(run)),
+            made_in: std::process::id(),
         }
     }
 
@@ -451,8 +471,17 @@ impl NativeRun {
         self.cancel.cancel();
     }
 
-    /// Stop the run and let go of all it holds.
+    /// Stop the run and let go of all it holds. A forked child's copy is kept, not ended: the
+    /// run and its private folder are the parent's.
     fn close(&self) {
+        if std::process::id() != self.made_in {
+            if let Ok(mut slot) = self.inner.try_lock()
+                && let Some(run) = slot.take()
+            {
+                std::mem::forget(run);
+            }
+            return;
+        }
         self.cancel.cancel();
         if let Ok(mut slot) = self.inner.lock() {
             *slot = None;
@@ -778,4 +807,35 @@ pub fn deterministic_preset(py: Python<'_>, seed: Vec<u8>) -> PyResult<PyObject>
     d.set_item("normalize_filestat", p.normalize_filestat)?;
     d.set_item("canonicalize_nans", p.canonicalize_nans)?;
     Ok(d.into_any().unbind())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A front door over an empty folder, with no compile cache.
+    fn door(folder: &std::path::Path) -> NativeWasiverse {
+        std::fs::create_dir_all(folder).expect("the folder is made");
+        let store = Some(folder.to_string_lossy().into_owned());
+        NativeWasiverse::new(store, None, true, false, None)
+            .unwrap_or_else(|_| panic!("a front door over an empty folder opens"))
+    }
+
+    #[test]
+    fn a_front_door_is_freed_where_it_was_made_and_kept_in_any_other_process() {
+        let folder = std::env::temp_dir().join(format!("wasiverse-door-{}", std::process::id()));
+
+        let made_here = door(&folder);
+        let held = Arc::downgrade(&made_here.inner);
+        drop(made_here);
+        assert_eq!(held.strong_count(), 0, "the process that made it frees it");
+
+        let mut made_elsewhere = door(&folder);
+        made_elsewhere.made_in = std::process::id().wrapping_add(1);
+        let held = Arc::downgrade(&made_elsewhere.inner);
+        drop(made_elsewhere);
+        assert_eq!(held.strong_count(), 1, "another process keeps it");
+
+        let _ = std::fs::remove_dir(&folder);
+    }
 }
