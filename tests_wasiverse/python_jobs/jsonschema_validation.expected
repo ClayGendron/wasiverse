@@ -1,0 +1,17 @@
+versions 4.26.0 0.37.0 2025.9.1 2026.9.1
+schema is valid -> 4 b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b true
+good -> 2 4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945 []
+bad -> 546 99bd305d2cf6ef64ff62ab84e7bbdfa947722241cbfb5cfccf1409cf9b89e3f2 ...
+is_valid -> 13 180c67426bd12add66bac48181939b7d9467d64a0a0eeea4604059a9af50c7d1 [true, false]
+best_match -> 96 19184cb476ea353279641a288c7a99f4280668fe21814a61e7566c47fec083d5 [[], "unevaluatedProperties", "Unevaluated properties are not allowed ('extra' was unexpected)"]
+error tree -> 349 19f459fdd6d9ad637dbf983f6adc0933f08a5c7eac95e70b3212511f38784b38 ...
+formats -> 401 2a21526d69992e44fd2bbbae57c4b534b1fe17bdeec02d331479247223feee51 ...
+check_schema refuses -> RAISES SchemaError 12 is not valid under any of the given schemas\n\nFailed validating 'anyOf' in metaschema['allOf'][3]['properties']['type']:\n    {'anyOf': [{'$ref': '#/$defs/simpleTypes'},\n               {'type': 'arra
+schema error -> 88 998dc735ebd434f2438d88483506de982663d36fcd653cfc03730bc1c90dae2f [["required"], ["allOf", 3, "properties", "required"], "'query' is not of type 'array'"]
+draft 7 -> 196 3b916b01e7330710bd93eca8f9ea2d27794dd46e1d9f3160d3a34c9c2866c4a7 [[[1], "exclusiveMinimum", "0 is less than or equal to the minimum of 0"], [[2], "exclusiveMinimum", "-1 is less than or equal to the minimum of 0"], [[3], "type", "'x' is not of type 'integer'"]]
+draft 4 -> 67 d8a72e37b5ffc6bdfc6f4dfe770529b712b418af213a8c415de3fcd5632313bb [[["n"], "minimum", "1 is less than or equal to the minimum of 1"]]
+validator for -> 15 dcee3c42d14533db050b2517402e149e77a0f43703ac2754bbb63a2dcf98261c Draft4Validator
+registry -> 287 e96aeb820930530b75f8f9498252bc020397c405961438278b0c5eb710f01761 {"bad": [[[], "minItems", "[{'x': '1'}] is too short"], [[0], "required", "'y' is a required property"], [[0, "x"], "type", "'1' is not of type 'number'"]], "good": [], "resolved": {"$ref": "https://example.com/point"}, "uris": ["https://example.com/point", "https://example.com/shape"]}
+metaschemas -> 1052 f52359dbb66fdc33091c4c5dbc6e256bc19bded790837be84e35842078491805 ...
+dialect -> 12 1fb7b059fbb854718c692f71c8aff5bb45777a04b8a4a4dd1071773f310fc066 draft2020-12
+persistent -> 325 cfd1b04c486a1d549ae01b15703913fd3494e354f67e918455cbcdbbf29f428d ...

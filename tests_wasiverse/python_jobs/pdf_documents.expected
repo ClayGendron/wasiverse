@@ -1,0 +1,117 @@
+versions fpdf2=2.9.0 pypdf=6.21.4 pillow=13.0.0 fonttools=4.67.0
+letter uncompressed bytes 4261 d86be9f849690702
+letter pages 1
+letter page 1 'helvetica regular: Grüße, café, ½ £\nhelvetica B: Grüße, café, ½ £\nhelvetica I: Grüße, café, ½ £\nhelvetica BI: Grüße, café, ½ £\ntimes regular: Grüße, café, ½ £\ntimes B: Grüße, café, ½ £\ntimes I: Grüße, café, ½ £\ntimes BI: Grüße, café, ½ £\ncourier regular: Grüße, café, ½ £\ncourier B: Grüße, café, ½ £\ncourier I: Grüße, café, ½ £\ncourier BI: Grüße, café, ½ £\nA paragraph that wraps over several lines. A paragraph that wraps over several lines. A paragraph that wraps\nover several lines. A paragraph that wraps over several lines. A paragraph that wraps over several lines. A\nparagraph that wraps over several lines. \nRead more at example.org'
+letter outline []
+letter object 1 ['/Count', '/Kids', '/MediaBox', '/Type']
+letter object 2 ['/OpenAction', '/PageLayout', '/Pages', '/Type']
+letter object 3 ['/Annots', '/Contents', '/Parent', '/Resources', '/Type']
+letter object 4 [] stream 1720 69e03d5019cbd9ef
+letter object 5 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 6 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 7 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 8 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 9 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 10 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 11 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 12 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 13 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 14 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 15 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 16 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+letter object 17 ['/Font', '/ProcSet']
+letter object 18 ['/Author', '/CreationDate', '/Title']
+report uncompressed pages 2
+report uncompressed page 1 'Quarterly report\nRegion Q1 Q2\nNorth 120 131\nSouth 95 102\nNotes\nThis quarter\nSales rose in every region, most in the east.\n \n1. North\n2. South\n \n• East\n• West\nSee the full report.\nItem Count\napples 3\npears 5\nPage 1 of 2'
+report uncompressed page 2 'Quarterly report\nsvg\nUnicode: Ελληνικά, Кириллица, ∑ ∫ √ ≠, → ← ↑ ↓\nPage 2 of 2'
+report uncompressed outline ['Sales', 'Notes', 'Notes', 'Pictures']
+report uncompressed object 1 ['/Count', '/Kids', '/MediaBox', '/Type']
+report uncompressed object 2 ['/OpenAction', '/Outlines', '/PageLayout', '/Pages', '/Type']
+report uncompressed object 3 ['/Annots', '/Contents', '/Group', '/Parent', '/Resources', '/Type']
+report uncompressed object 4 [] stream 2738 ac93a6f2b7333074
+report uncompressed object 5 ['/Contents', '/Group', '/Parent', '/Resources', '/Type']
+report uncompressed object 6 [] stream 1014 a73bf22ae07f68fb
+report uncompressed object 7 ['/BitsPerComponent', '/ColorSpace', '/Height', '/Subtype', '/Type', '/Width'] stream 9216 e9e26176224c229d
+report uncompressed object 8 ['/BitsPerComponent', '/ColorSpace', '/Height', '/Subtype', '/Type', '/Width'] stream 1680 71ee4902ee2b597c
+report uncompressed object 9 ['/LC', '/Type']
+report uncompressed object 10 ['/LW', '/Type']
+report uncompressed object 11 ['/LW', '/Type']
+report uncompressed object 12 ['/LW', '/Type']
+report uncompressed object 13 ['/BaseFont', '/DescendantFonts', '/Encoding', '/Subtype', '/ToUnicode', '/Type']
+report uncompressed object 14 ['/BaseFont', '/CIDSystemInfo', '/CIDToGIDMap', '/DW', '/FontDescriptor', '/Subtype', '/Type', '/W']
+report uncompressed object 15 [] stream 771 580af5314f04f903
+report uncompressed object 16 ['/Ordering', '/Registry', '/Supplement']
+report uncompressed object 17 ['/Ascent', '/CapHeight', '/Descent', '/Flags', '/FontBBox', '/FontFile2', '/FontName', '/ItalicAngle', '/MissingWidth', '/StemV', '/Type']
+report uncompressed object 18 [] stream 131072 12989cf4d026283f
+report uncompressed object 19 ['/Length1'] stream 8224 eb0da880ded9eaa5
+report uncompressed object 20 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+report uncompressed object 21 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+report uncompressed object 22 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+report uncompressed object 23 ['/Font', '/ProcSet']
+report uncompressed object 24 ['/ExtGState', '/Font', '/ProcSet', '/XObject']
+report uncompressed object 25 ['/Count', '/First', '/Last', '/Type']
+report uncompressed object 26 ['/Count', '/Dest', '/Next', '/Parent', '/Title']
+report uncompressed object 27 ['/Count', '/Dest', '/Next', '/Parent', '/Prev', '/Title']
+report uncompressed object 28 ['/Count', '/Dest', '/First', '/Last', '/Next', '/Parent', '/Prev', '/Title']
+report uncompressed object 29 ['/Count', '/Dest', '/Parent', '/Title']
+report uncompressed object 30 ['/Count', '/Dest', '/Parent', '/Prev', '/Title']
+report uncompressed object 31 ['/CreationDate']
+report compressed pages 2
+report compressed page 1 'Quarterly report\nRegion Q1 Q2\nNorth 120 131\nSouth 95 102\nNotes\nThis quarter\nSales rose in every region, most in the east.\n \n1. North\n2. South\n \n• East\n• West\nSee the full report.\nItem Count\napples 3\npears 5\nPage 1 of 2'
+report compressed page 2 'Quarterly report\nsvg\nUnicode: Ελληνικά, Кириллица, ∑ ∫ √ ≠, → ← ↑ ↓\nPage 2 of 2'
+report compressed outline ['Sales', 'Notes', 'Notes', 'Pictures']
+report compressed object 1 ['/Count', '/Kids', '/MediaBox', '/Type']
+report compressed object 2 ['/OpenAction', '/Outlines', '/PageLayout', '/Pages', '/Type']
+report compressed object 3 ['/Annots', '/Contents', '/Group', '/Parent', '/Resources', '/Type']
+report compressed object 4 [] stream 2738 ac93a6f2b7333074
+report compressed object 5 ['/Contents', '/Group', '/Parent', '/Resources', '/Type']
+report compressed object 6 [] stream 1014 a73bf22ae07f68fb
+report compressed object 7 ['/BitsPerComponent', '/ColorSpace', '/Height', '/Subtype', '/Type', '/Width'] stream 9216 e9e26176224c229d
+report compressed object 8 ['/BitsPerComponent', '/ColorSpace', '/Height', '/Subtype', '/Type', '/Width'] stream 1680 71ee4902ee2b597c
+report compressed object 9 ['/LC', '/Type']
+report compressed object 10 ['/LW', '/Type']
+report compressed object 11 ['/LW', '/Type']
+report compressed object 12 ['/LW', '/Type']
+report compressed object 13 ['/BaseFont', '/DescendantFonts', '/Encoding', '/Subtype', '/ToUnicode', '/Type']
+report compressed object 14 ['/BaseFont', '/CIDSystemInfo', '/CIDToGIDMap', '/DW', '/FontDescriptor', '/Subtype', '/Type', '/W']
+report compressed object 15 [] stream 771 580af5314f04f903
+report compressed object 16 ['/Ordering', '/Registry', '/Supplement']
+report compressed object 17 ['/Ascent', '/CapHeight', '/Descent', '/Flags', '/FontBBox', '/FontFile2', '/FontName', '/ItalicAngle', '/MissingWidth', '/StemV', '/Type']
+report compressed object 18 [] stream 131072 12989cf4d026283f
+report compressed object 19 ['/Length1'] stream 8224 eb0da880ded9eaa5
+report compressed object 20 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+report compressed object 21 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+report compressed object 22 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+report compressed object 23 ['/Font', '/ProcSet']
+report compressed object 24 ['/ExtGState', '/Font', '/ProcSet', '/XObject']
+report compressed object 25 ['/Count', '/First', '/Last', '/Type']
+report compressed object 26 ['/Count', '/Dest', '/Next', '/Parent', '/Title']
+report compressed object 27 ['/Count', '/Dest', '/Next', '/Parent', '/Prev', '/Title']
+report compressed object 28 ['/Count', '/Dest', '/First', '/Last', '/Next', '/Parent', '/Prev', '/Title']
+report compressed object 29 ['/Count', '/Dest', '/Parent', '/Title']
+report compressed object 30 ['/Count', '/Dest', '/Parent', '/Prev', '/Title']
+report compressed object 31 ['/CreationDate']
+rc4 encrypted True decrypt USER_PASSWORD
+rc4 pages 1
+rc4 page 1 'helvetica regular: Grüße, café, ½ £\nhelvetica B: Grüße, café, ½ £\nhelvetica I: Grüße, café, ½ £\nhelvetica BI: Grüße, café, ½ £\ntimes regular: Grüße, café, ½ £\ntimes B: Grüße, café, ½ £\ntimes I: Grüße, café, ½ £\ntimes BI: Grüße, café, ½ £\ncourier regular: Grüße, café, ½ £\ncourier B: Grüße, café, ½ £\ncourier I: Grüße, café, ½ £\ncourier BI: Grüße, café, ½ £\nA paragraph that wraps over several lines. A paragraph that wraps over several lines. A paragraph that wraps\nover several lines. A paragraph that wraps over several lines. A paragraph that wraps over several lines. A\nparagraph that wraps over several lines. \nRead more at example.org'
+rc4 outline []
+rc4 object 1 ['/Count', '/Kids', '/MediaBox', '/Type']
+rc4 object 2 ['/OpenAction', '/PageLayout', '/Pages', '/Type']
+rc4 object 3 ['/Annots', '/Contents', '/Group', '/Parent', '/Resources', '/Type']
+rc4 object 4 [] stream 1720 69e03d5019cbd9ef
+rc4 object 5 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 6 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 7 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 8 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 9 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 10 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 11 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 12 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 13 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 14 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 15 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 16 ['/BaseFont', '/Encoding', '/Subtype', '/Type']
+rc4 object 17 ['/Font', '/ProcSet']
+rc4 object 18 ['/Author', '/CreationDate', '/Title']
+rc4 object 19 ['/EncryptMetadata', '/Filter', '/Length', '/O', '/P', '/R', '/StmF', '/StrF', '/U', '/V']
+jpeg 1680 71ee4902ee2b597c

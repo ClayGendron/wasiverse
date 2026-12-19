@@ -1,0 +1,36 @@
+versions python-barcode=0.16.1
+provided ['codabar', 'code128', 'code39', 'ean', 'ean13', 'ean13-guard', 'ean14', 'ean8', 'ean8-guard', 'gs1', 'gs1_128', 'gtin', 'isbn', 'isbn10', 'isbn13', 'issn', 'itf', 'jan', 'nw-7', 'pzn', 'upc', 'upca']
+codabar CODABAR A40156B 3155 dd0be6f0a4a347f6
+code128 Code128 Example Code 128 998866 7438 6c95d9fac9407eef
+code39 Code39 EXAMPLE CODE 39W 9045 b79df520d657b649
+ean EuropeanArticleNumber13 5901234123457 3350 b0b85137a60a3ebf
+ean13 EuropeanArticleNumber13 5901234123457 3350 b0b85137a60a3ebf
+ean13-guard EuropeanArticleNumber13WithGuard 5 901234 123457 > 3659 55a1459a04ae2f63
+ean14 EuropeanArticleNumber14 12345678911230 3541 00a3936ea451d417
+ean8 EuropeanArticleNumber8 40267708 2585 fe85ebefbe7b773d
+ean8-guard EuropeanArticleNumber8WithGuard < 4026 7708 > 2898 c044f5bb2143d406
+gs1 InternationalStandardBookNumber13 9783161484100 3350 568521ae4dc4b1dd
+gs1_128 Gs1_128 (01)09501101530003(17)261231 8013 3244905ca80cb334
+gtin EuropeanArticleNumber14 12345678911230 3541 00a3936ea451d417
+isbn InternationalStandardBookNumber13 9783161484100 3350 568521ae4dc4b1dd
+isbn10 InternationalStandardBookNumber10 9783125177 2777 9c73fd3b9f774b24
+isbn13 InternationalStandardBookNumber13 9783161484100 3350 568521ae4dc4b1dd
+issn InternationalStandardSerialNumber 97703174 2395 d9802a762f86d3ea
+itf ITF 12341234 2772 0ba55324ee451f65
+jan JapanArticleNumber 4901234567894 3350 fc00fc26d4a70e7d
+nw-7 CODABAR A40156B 3155 dd0be6f0a4a347f6
+pzn PZN7 PZN-4877800 6665 7a4efb6d61f6e204
+upc UniversalProductCodeA 036000291452 3349 4ae210c63d4c2939
+upca UniversalProductCodeA 036000291452 3349 4ae210c63d4c2939
+png PNG RGB (523, 141) bd53a153525e0034
+isbn10 3125171547 9783125177
+gs1_128 '(01)09501101530003' 'ñ'
+error ean13 5901234123458 5901234123457
+error ean13 590123412345X 5901234123457
+error ean13 59012341234X IllegalCharacterError EAN code can only contain numbers 59012341234X.
+error itf 1234123 01234123
+error ean8 4026770 40267708
+error upca 03600029145 036000291452
+error pzn 48778 NumberOfDigitsError PZN must have 6 digits, not 5.
+error code39 lower-case ä KeyError 'Ä'
+error codabar 40156 40156

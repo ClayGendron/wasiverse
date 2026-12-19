@@ -1,0 +1,77 @@
+versions altair=6.3.0 jsonschema=4.26.0 narwhals=2.27.1
+vega-lite schema v6.4.1 https://vega.github.io/schema/vega-lite/v6.4.1.json
+bar keys ['$schema', 'config', 'data', 'datasets', 'encoding', 'mark', 'title', 'width']
+bar spec 1077 c270ed764f9c1e97
+bar json 1643 4705d991c6e92690
+bar html 2333 090973de9008c040
+bar mark {'type': 'bar'} encoding ['color', 'tooltip', 'x', 'y']
+linked keys ['$schema', 'config', 'data', 'datasets', 'hconcat', 'params']
+linked spec 4502 bfd1da209d1431d8
+linked json 7280 7d94340f1f769574
+linked html 5758 a0ad9b31d25150b7
+linked params ['param_c97a99acfc68b794'] views 2
+linked filter [{"filter": {"param": "param_c97a99acfc68b794"}}]
+facet keys ['$schema', 'config', 'data', 'datasets', 'facet', 'spec']
+facet spec 4184 4b9006bf6fbae131
+facet json 6672 42604f2f80de3f29
+facet html 5440 8406a6a24d74ee55
+facet {"column": {"field": "kind", "type": "nominal"}}
+window keys ['$schema', 'config', 'data', 'datasets', 'encoding', 'mark', 'transform']
+window spec 999 b2b2f1600327a1bd
+window json 1635 9b521c06eee58c9f
+window html 2255 4993a2eedc2ce7c9
+window transforms [{"aggregate": [{"as": "total", "field": "sales", "op": "sum"}], "groupby": ["quarter"]}, {"sort": [{"field": "quarter"}], "window": [{"as": "running", "field": "total", "op": "sum"}]}]
+months keys ['$schema', 'config', 'data', 'datasets', 'encoding', 'mark']
+months spec 4124 6fbf53a34ba8d41e
+months json 6540 ca69ba9c8e7f7e9b
+months html 5380 fa72d668af5f326d
+months x {"field": "date", "timeUnit": "month", "title": "month", "type": "ordinal"}
+from_dict Chart True
+bad bin SchemaValidationError 'ten' is an invalid value for `bin`. Valid values are of type `bool | Mapping[str, Any] | None`.
+save html 5758 a0ad9b31d25150b7
+save html cdn True
+save json 4502 5390f4dc364183a3
+=== bar.html
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <style>
+    #vis.vega-embed {
+      width: 100%;
+      display: flex;
+    }
+
+    #vis.vega-embed details,
+    #vis.vega-embed details summary {
+      position: relative;
+    }
+  </style>
+  <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/vega@6"></script>
+  <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/vega-lite@6.4.1"></script>
+  <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/vega-embed@7"></script>
+</head>
+<body>
+  <div id="vis"></div>
+  <script>
+    (function(vegaEmbed) {
+      var spec = {"config": {"view": {"continuousWidth": 300, "continuousHeight": 300}}, "data": {"name": "data-549cde6a9d467431158988e5612ba08e"}, "mark": {"type": "bar"}, "encoding": {"color": {"field": "quarter", "type": "nominal"}, "tooltip": [{"field": "region", "type": "nominal"}, {"field": "quarter", "type": "nominal"}, {"field": "sales", "type": "quantitative"}], "x": {"field": "region", "sort": "-y", "type": "nominal"}, "y": {"aggregate": "sum", "field": "sales", "title": "sales", "type": "quantitative"}}, "title": "Sales by region", "width": 240, "$schema": "https://vega.github.io/schema/vega-lite/v6.4.1.json", "datasets": {"data-549cde6a9d467431158988e5612ba08e": [{"region": "north", "quarter": "Q1", "sales": 120}, {"region": "south", "quarter": "Q1", "sales": 95}, {"region": "east", "quarter": "Q1", "sales": 143}, {"region": "west", "quarter": "Q1", "sales": 88}, {"region": "north", "quarter": "Q2", "sales": 131}, {"region": "south", "quarter": "Q2", "sales": 102}, {"region": "east", "quarter": "Q2", "sales": 150}, {"region": "west", "quarter": "Q2", "sales": 79}]}};
+      var embedOpt = {"mode": "vega-lite"};
+
+      function showError(el, error){
+          el.innerHTML = ('<div style="color:red;">'
+                          + '<p>JavaScript Error: ' + error.message + '</p>'
+                          + "<p>This usually means there's a typo in your chart specification. "
+                          + "See the javascript console for the full traceback.</p>"
+                          + '</div>');
+          throw error;
+      }
+      const el = document.getElementById('vis');
+      vegaEmbed("#vis", spec, embedOpt)
+        .catch(error => showError(el, error));
+    })(vegaEmbed);
+
+  </script>
+</body>
+</html>=== bar.json
+{"config": {"view": {"continuousWidth": 300, "continuousHeight": 300}}, "data": {"name": "data-549cde6a9d467431158988e5612ba08e"}, "mark": {"type": "bar"}, "encoding": {"color": {"field": "quarter", "type": "nominal"}, "tooltip": [{"field": "region", "type": "nominal"}, {"field": "quarter", "type": "nominal"}, {"field": "sales", "type": "quantitative"}], "x": {"field": "region", "sort": "-y", "type": "nominal"}, "y": {"aggregate": "sum", "field": "sales", "title": "sales", "type": "quantitative"}}, "title": "Sales by region", "width": 240, "$schema": "https://vega.github.io/schema/vega-lite/v6.4.1.json", "datasets": {"data-549cde6a9d467431158988e5612ba08e": [{"region": "north", "quarter": "Q1", "sales": 120}, {"region": "south", "quarter": "Q1", "sales": 95}, {"region": "east", "quarter": "Q1", "sales": 143}, {"region": "west", "quarter": "Q1", "sales": 88}, {"region": "north", "quarter": "Q2", "sales": 131}, {"region": "south", "quarter": "Q2", "sales": 102}, {"region": "east", "quarter": "Q2", "sales": 150}, {"region": "west", "quarter": "Q2", "sales": 79}]}}

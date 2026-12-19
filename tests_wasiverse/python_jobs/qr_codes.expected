@@ -1,0 +1,62 @@
+versions segno=1.6.6 qrcode-artistic=3.0.2
+qr-l 2-L 2 L 5 byte (33, 33)
+matrix 649 84081636a3d518fc
+qr-m 3-M 3 M 0 byte (37, 37)
+matrix 869 6fe73c43c7983e96
+qr-q 3-Q 3 Q 3 byte (37, 37)
+matrix 869 a9b84782bac18ea0
+qr-h 4-H 4 H 3 byte (41, 41)
+matrix 1121 b66099ab66d500ef
+hello 1-Q 1 Q 1 alphanumeric (29, 29)
+#######....#..#######
+#.....#..#....#.....#
+#.###.#..#..#.#.###.#
+#.###.#.##.#..#.###.#
+#.###.#..###..#.###.#
+#.....#.####..#.....#
+#######.#.#.#.#######
+........##.#.........
+.##...#..#.##.##.#...
+...#.#.##.#..#.###.##
+.##...#...##.####..#.
+..###....##.......#..
+##.########.###.#####
+........#....###.####
+#######..###.#....##.
+#.....#.....###....#.
+#.###.#..###.##.#.#.#
+#.###.#..........#...
+#.###.#.##....#....##
+#.....#.###.#..#....#
+#######..#....#..#.##
+micro M1 M1 None 2 numeric (15, 15)
+micro matrix 131 c674bf1236b3b2a8
+sequence 3 ['5-L', '5-L', '5-L']
+svg 1206 0ad0c6ba48107d6e
+svg-inline 1105 d7faa84d7e9735cb
+txt 1122 662431d690545b90
+data-uri 1612 9dd3b38648df352f
+png-uri data:image/png;base64,
+pam 4478 fbfa425fcd2e2ca0
+pbm 656 56724f6f0a077a02
+ppm 13134 99c233c89c706170
+xbm 3909 c66c794dcc647d0c
+xpm 4698 2f53f74546fd7fd1
+eps 2216 553a83a692d784dc
+png P (165, 165) 226e25ededbd6ca0
+wifi 34 8341f771921c6e4d
+wifi 3-M 3 M 7 byte (37, 37)
+vcard BEGIN:VCARD | VERSION:3.0 | N:Doe;Jane | FN:Jane Doe | EMAIL:jane@example.org | TEL:+49 30 1234 | URL:https://example.org | END:VCARD | 
+vcard 5-L 5 L 4 byte (45, 45)
+mecard MECARD:N:Doe,Jane;TEL:+4930;EMAIL:jane@example.org;;
+geo 2-Q 2 Q 4 byte (33, 33)
+email mailto:jane@example.org?subject=Hi&body=%C3%87a%20va%3F
+epc 5-M 5 M 3 byte (45, 45)
+plugins ['artistic', 'pil']
+logo 3-H 3 H 5 byte (37, 37)
+logo-image RGBA (296, 296) 0e7777bbd2f72f6f
+artistic GIF 4 80 0
+frame 0 RGB (132, 132) c5d295355694e04b
+frame 1 RGB (132, 132) da3f905dfdd5b670
+frame 2 RGB (132, 132) 2854035f0df43767
+frame 3 RGB (132, 132) 5b78344ff96db1d7

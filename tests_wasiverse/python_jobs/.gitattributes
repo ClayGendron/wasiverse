@@ -1,0 +1,3 @@
+# Goldens and the CSV the jobs read are kept byte for byte: the jobs hash what they read and print.
+*.expected -text
+data/** -text

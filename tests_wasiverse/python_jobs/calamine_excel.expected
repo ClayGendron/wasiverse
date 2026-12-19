@@ -1,0 +1,24 @@
+versions python-calamine=0.10.0 pandas=3.1.0 openpyxl=3.1.5 xlsxwriter=3.2.9
+sheet names -> 19 19183aed8d4d64eee93552c2a94ce15e635aeb34adbe8c31a9a9023e09168600 ['cells', 'merged']
+sheets metadata -> 133 1b654e4a47d5b518a2cb6fe6c24ae154e75c33d61a0ddac63ef2e16dcbb22234 [('cells', 'SheetTypeEnum.WorkSheet', 'SheetVisibleEnum.Visible'), ('merged', 'SheetTypeEnum.WorkSheet', 'SheetVisibleEnum.Visible')]
+cells rows -> 461 533ac2a586c45e8e0ee1c32513fa311beadf7c9678299356ec59438470c92506 ...
+cells rows, empty area kept -> 461 533ac2a586c45e8e0ee1c32513fa311beadf7c9678299356ec59438470c92506 ...
+cells size -> 22 7d3aa427ac9a5acf5c764e70095f2e9a2e9c40d3ed184cda774d50e23cbf4cee (5, 7, (0, 0), (4, 6))
+cells merged -> 2 4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945 []
+merged rows -> 80 9b94ebf3c64be116ca9c5d98167af0b202718d405ceda1a2293bbf2ffd1f6691 [['a merged range', '', ''], ['', '', ''], ['after', 1.0, ''], ['', '', 'last']]
+merged rows, empty area kept -> 80 9b94ebf3c64be116ca9c5d98167af0b202718d405ceda1a2293bbf2ffd1f6691 [['a merged range', '', ''], ['', '', ''], ['after', 1.0, ''], ['', '', 'last']]
+merged size -> 22 6159a6359f5f58afa59c15e789bee331b597060f6b5bd2daf81adbe068d0fabd (4, 3, (0, 0), (3, 2))
+merged merged -> 18 c987050b50d0fd126557628f9a72886d1758313123708757c9c6c48a787f9575 [((0, 0), (1, 2))]
+first two rows -> 183 05d17033efd8741cc6c804b2ed8acc7a6b577ca315d859cece49012f272ca600 [['name', 'count', 'share', 'kept', 'day', 'stamp', 'clock'], ['north', 3.0, 2.5, True, datetime.date(2026, 3, 1), datetime.datetime(2026, 3, 1, 9, 30, 15), datetime.time(9, 30, 15)]]
+iter rows -> 461 533ac2a586c45e8e0ee1c32513fa311beadf7c9678299356ec59438470c92506 ...
+missing sheet -> RAISES python_calamine WorksheetNotFound
+pandas calamine dtypes -> 86 f47877b9e4392482d18100a209eb5a6ecd4625aeeef582865806005571f3da16 ['str', 'float64', 'float64', 'float64', 'datetime64[us]', 'datetime64[us]', 'object']
+pandas calamine csv -> 244 b16af6d0313a468c3a73f320c49e0df7a9338218e87b349e35207f164b4714db ...
+pandas openpyxl dtypes -> 86 f47877b9e4392482d18100a209eb5a6ecd4625aeeef582865806005571f3da16 ['str', 'float64', 'float64', 'float64', 'datetime64[us]', 'datetime64[us]', 'object']
+pandas openpyxl csv -> 244 b16af6d0313a468c3a73f320c49e0df7a9338218e87b349e35207f164b4714db ...
+pandas calamine merged -> 71 e07a308bac5cbc12488d37f53554bd9e3ef7b2ef474c1b65d6c8d9428f88d865 ',a merged range,Unnamed: 1,Unnamed: 2\n0,,,\n1,after,1.0,\n2,,,last\n'
+pandas ExcelFile sheets -> 19 19183aed8d4d64eee93552c2a94ce15e635aeb34adbe8c31a9a9023e09168600 ['cells', 'merged']
+openpyxl's workbook rows -> 103 257fd2ef29d07b791fed4d1c152abac985af23fbee185e9790aec59db5183907 [['a', 1.0, 2.5, True], ['b', '', -1.0, False], [datetime.datetime(2026, 1, 2, 3, 4, 5), 'x', 0.0, '']]
+openpyxl's workbook, pandas calamine -> 55 c1d54a8e3aa4466320cfcabd33c5308172b1ad6c7a520907be76754dd48d9f77 'a,1,2.5,True.1\nb,,-1,0.0\n2026-01-02 03:04:05,x,0,\n'
+not a workbook -> RAISES python_calamine CalamineError
+empty bytes -> RAISES python_calamine CalamineError

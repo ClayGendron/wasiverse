@@ -1,0 +1,64 @@
+versions holidays=0.109 pandas=3.1.0
+us 38 1166 36c2a96a6dd358eb
+us-2026 2026-01-01 New Year's Day
+us-2026 2026-01-19 Martin Luther King Jr. Day
+us-2026 2026-02-16 Washington's Birthday
+us-2026 2026-05-25 Memorial Day
+us-2026 2026-06-19 Juneteenth National Independence Day
+us-2026 2026-07-03 Independence Day (observed)
+us-2026 2026-07-04 Independence Day
+us-2026 2026-09-07 Labor Day
+us-2026 2026-10-12 Columbus Day
+us-2026 2026-11-11 Veterans Day
+us-2026 2026-11-26 Thanksgiving Day
+us-2026 2026-12-25 Christmas Day
+de-by-de 36 974 2cc6c31997e75f38
+de-by-de Neujahr | Heilige Drei Könige
+de-by-en_US 36 926 33f2ff5ebb763617
+de-by-en_US New Year's Day | Epiphany
+de-by-uk 36 1652 747508cad06b832a
+de-by-uk Новий рік | Богоявлення
+ua-uk 19 1184 f0e639033356ef9a
+ua-uk Новий рік | День незалежності України
+ua-en_US 19 740 2d4aa71ad0e773d8
+ua-en_US New Year's Day | Independence Day
+th 74 7878 455e4323e848d4c7
+th-2026 2026-01-01 New Year's Day
+th-2026 2026-01-02 Bridge Public Holiday
+th-2026 2026-01-10 National Children's Day
+th-2026 2026-03-03 Makha Bucha
+th-2026 2026-04-06 Chakri Memorial Day
+th-2026 2026-04-13 Songkran Festival
+th-2026 2026-04-14 Songkran Festival
+th-2026 2026-04-15 Songkran Festival
+sa 38 1254 00babb83081a49be
+sa-2026 2026-02-22 يوم التأسيس
+sa-2026 2026-03-19 عطلة عيد الفطر
+sa-2026 2026-03-20 عطلة عيد الفطر
+sa-2026 2026-03-21 عطلة عيد الفطر
+cn 60 2148 af38200bd26a9db6
+cn-2026 2026-01-01 元旦
+cn-2026 2026-01-02 休息日（由 2026-01-04 调休）
+cn-2026 2026-02-16 农历除夕
+cn-2026 2026-02-17 春节
+nyse 31 995 f4e841d21319805e
+supported 501 localized 429
+financial ['ASX', 'B3', 'BIST', 'BME', 'BMV', 'BSE', 'BVC', 'BVMF', 'BYMA', 'CME', 'ECB', 'ENX', 'FED', 'GPW', 'HKEX', 'IFEU', 'JPX', 'JSE', 'KRX', 'LSE', 'NSE', 'NYSE', 'NZX', 'OSE', 'PSX', 'SEHK', 'SGX', 'SIX', 'SSE', 'SZSE', 'TAR', 'TSE', 'TSX', 'TWSE', 'USGS', 'USNY', 'XAMS', 'XASX', 'XATH', 'XBOG', 'XBOM', 'XBRU', 'XBUE', 'XCME', 'XDUB', 'XECB', 'XETR', 'XFED', 'XFRA', 'XHKG', 'XIST', 'XJPX', 'XJSE', 'XKAR', 'XKRX', 'XLIS', 'XLON', 'XMAD', 'XMEX', 'XMIL', 'XNAS', 'XNSE', 'XNYS', 'XNZE', 'XOSL', 'XPAR', 'XSAU', 'XSES', 'XSHE', 'XSHG', 'XSIF', 'XSWX', 'XTAI', 'XTSE', 'XWAR']
+named ['2025-12-25', '2026-12-25', '2027-12-24', '2027-12-25']
+in True True False
+observed ['2027-06-18 Juneteenth National Independence Day (observed)', '2027-07-05 Independence Day (observed)', '2027-12-24 Christmas Day (observed)', "2027-12-31 New Year's Day (observed)"]
+not observed 15 11
+business days 28 ['11-25', '11-27', '11-30', '12-01', '12-02']
+ics 69 1814 5c5913f8bd076107
+| BEGIN:VCALENDAR
+| PRODID:-//Vacanza//Open World Holidays Framework v0.109//EN
+| VERSION:2.0
+| CALSCALE:GREGORIAN
+| X-WR-CALNAME:Germany Public Holidays [en-US]
+| BEGIN:VEVENT
+| UID:77940a5b-e5f9-57f2-a44a-d47ebc9830ea@holidays.vacanza.dev
+| SUMMARY;LANGUAGE=en-US:New Year's Day
+| DTSTART;VALUE=DATE:20260101
+| DURATION:P1D
+| CATEGORIES:PUBLIC
+| END:VEVENT
