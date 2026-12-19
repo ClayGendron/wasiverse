@@ -175,7 +175,11 @@ jobs:
             done
           fi
           if [ "$BUILD_PYTHON" = "true" ] && [ "$BUILD_RUNNERS" = "true" ]; then
-            UPSTREAM_SHARDS="$(python3 -I tests_wasiverse/run_legacy_parity.py --list-upstream-shards)"
+            # The suites' own shards (package and CPython suites), then the adapter's legacy and
+            # own-guest shards, which still run through it.
+            SUITE_SHARDS="$(python3 -I tests_wasiverse/suites/shards.py --list)"
+            ADAPTER_SHARDS="$(python3 -I tests_wasiverse/run_legacy_parity.py --list-upstream-shards)"
+            UPSTREAM_SHARDS="$(python3 -I -c 'import json, sys; suites = json.loads(sys.argv[1]); kept = [s for s in json.loads(sys.argv[2]) if s.startswith(("legacy-", "own-guest-"))]; print(json.dumps(suites + kept))' "$SUITE_SHARDS" "$ADAPTER_SHARDS")"
           else
             UPSTREAM_SHARDS='["none"]'
           fi
@@ -1892,15 +1896,20 @@ jobs:
           PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
           [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing Python set at ${PY_SET_DIR}" >&2; exit 1; }
 
-          # Fetch and verify the exact upstream source trees and pytest kit required by this shard.
           case "$SHARD" in
-            upstream-meta|legacy-*) ;;
-            *) uv run --no-sync python tests/upstream/fetch.py --shard "$SHARD" ;;
+            upstream-*)
+              # The suites' own shard: fetch and verify its source trees and pytest kit by their
+              # pins, then run it on wasiverse. A group that cannot run fails; nothing is skipped.
+              uv run --no-sync python -m tests_wasiverse.suites.fetch --shard "$SHARD"
+              WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
+                uv run --no-sync python -m tests_wasiverse.suites --shard "$SHARD"
+              ;;
+            *)
+              # A legacy or own-guest shard, through the adapter; fails closed on any skip.
+              WASIVERSE_STORE="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
+                uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream-shard "$SHARD"
+              ;;
           esac
-
-          # Execute this shard directly on wasiverse; fails closed on any skipped or blocked test.
-          WASIVERSE_STORE="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
-            uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream-shard "$SHARD"
 
   stage2-attest-and-verify:
     name: Stage 2 - Write the sums, the install scripts and manifests; attest and verify every file

@@ -439,9 +439,15 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     assert "packs to {got} here, not the attested" in crates_release
     assert "is on {registry} with the attested digest" in publish_common
     assert "release/npm_release.py publish" in wf
-    assert 'tests/upstream/fetch.py --shard "$SHARD"' in wf
+    # The package and CPython suites' shards are wasiverse's own: listed, fetched and run by
+    # tests_wasiverse/suites; the legacy and own-guest shards still run through the adapter.
+    assert "python3 -I tests_wasiverse/suites/shards.py --list" in wf
+    assert 'python -m tests_wasiverse.suites.fetch --shard "$SHARD"' in wf
+    assert 'python -m tests_wasiverse.suites --shard "$SHARD"' in wf
+    assert "tests/upstream/fetch.py" not in wf
     assert '--upstream-shard "$SHARD"' in wf
     assert "--list-upstream-shards" in wf
+    assert 'startswith(("legacy-", "own-guest-"))' in wf
     assert "max-parallel: 18" in wf
     assert "sec-runner publish refused" in wf
     assert 'WASI_PYTHON_ARTIFACTS="$PY_SET_DIR"' in wf
