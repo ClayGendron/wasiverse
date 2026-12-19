@@ -1,2 +1,0 @@
-Tests/test_file_dds.py::test_not_enough_image_data[Tests/images/timeout-52d106579505547091ef69b58341351a37c23e31.dds]
-Tests/test_file_dds.py::test_not_enough_image_data[Tests/images/timeout-755a4d204f4208e3597ac3391edebee196462bd0.dds]
