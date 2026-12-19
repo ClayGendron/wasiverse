@@ -110,8 +110,8 @@ No High.
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1. Medium 1 —
-2. Medium 2 —
+1. Medium 1 — the pre-approval is removed. Asked on 2026-12-19, the owner said "yes, remove the settings line", and `.claude/settings.json` no longer names `gh workflow run`. The workflow itself is unchanged: nobody dispatches on the tag while its run is in flight, and the owner unsets `ENABLE_WASIVERSE_PUBLISH` after the release, as the finding's steps for the day say. A guard in the workflow is a change to the release recipe and is reserved for after 0.1.0.
+2. Medium 2 — the ruleset is widened. The owner ran `gh api -X PUT repos/ClayGendron/wasiverse/rulesets/25363091` on 2026-12-19; its answer lists `refs/tags/v*`, `refs/tags/wasiverse-v*`, `refs/tags/sec-runner-*` and `refs/tags/sec-guest-*` under creation, deletion, non-fast-forward and update, with the admin role alone bypassing (READ, the answer; `updated_at` 2026-12-19T10:56:19-05:00). The ancestor check still runs only when publishing is on.
 3. Lows 3 to 8 —
 
 ## Verdict

@@ -12,7 +12,6 @@
       "Bash(gh run list:*)",
       "Bash(gh run view:*)",
       "Bash(gh run watch:*)",
-      "Bash(gh workflow run release.yml:*)",
       "Bash(uv run pytest:*)",
       "Bash(uv run python tests/harness/sameness.py:*)",
       "Bash(uv run python tests/upstream/fetch.py:*)",
