@@ -122,6 +122,23 @@ fn check_writable_walked(
     Ok(())
 }
 
+/// Make the folders a walked path lacks. On Unix each is for this user alone: a root holds what
+/// a program wrote, so a folder made for one is not left open to the machine's other users,
+/// whatever the process's umask would give. On Windows each takes its parent's permissions.
+fn create_missing_folders(walked: &WalkedPath) -> std::io::Result<()> {
+    let mut path = walked.existing_path.clone();
+    for part in &walked.missing {
+        path.push(part);
+        match crate::platform::create_private_dir(&path) {
+            Ok(()) => {}
+            // Another run made it first. The walk after this one judges what is there.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Validate host grants and register writable grant identities for the lifetime of the returned guard.
 ///
 /// Even when `ctx.explicit_cache_dir` is `None`, EVERY cache directory computable by this user's
@@ -177,7 +194,7 @@ pub fn judge_host_grants_with_identities(
     let mut final_entries: Vec<(&HostGrant, WalkedPath)> = Vec::with_capacity(walked_entries.len());
     for (grant, walked) in walked_entries {
         let final_walked = if grant.writable && !walked.missing.is_empty() {
-            std::fs::create_dir_all(&grant.host_path).map_err(|e| {
+            create_missing_folders(&walked).map_err(|e| {
                 CoreError::InvalidGrant(format!(
                     "cannot create the root folder '{}': {e}",
                     grant.host_path.display()
@@ -368,4 +385,29 @@ fn missing_first_matches_existing_child(
                         == prot_first.to_lowercase()
                 })
         })
+}
+
+#[cfg(all(test, unix))]
+mod missing_folder_tests {
+    use super::create_missing_folders;
+    use crate::platform::walk_host_path;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn folders_made_for_a_root_are_for_this_user_alone() {
+        let base = tempfile::tempdir().expect("a folder");
+        let root = base.path().join("made").join("root");
+        let walked = walk_host_path(&root, true, true).expect("the walk");
+        assert_eq!(walked.missing, ["made", "root"]);
+        create_missing_folders(&walked).expect("the folders are made");
+        for folder in [base.path().join("made"), root] {
+            let mode = std::fs::metadata(&folder)
+                .expect("it is there")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
+        }
+        // A folder another run made first is left as it is.
+        create_missing_folders(&walked).expect("made twice");
+    }
 }

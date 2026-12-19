@@ -286,7 +286,7 @@ snapshot -> SnapshotFailed (open file)
 |---|---|
 | `closed` | You called `close()`, or left the `with` block |
 | `idle` | No turn ran for `idle_timeout_s` seconds |
-| `lifetime` | The session was open for `lifetime_s` seconds |
+| `lifetime` | The session was open for `lifetime_s` seconds. A turn running then is stopped with `timeout`, and the session's reason is `lifetime` |
 | A `stopped` value, such as `timeout`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it |
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |

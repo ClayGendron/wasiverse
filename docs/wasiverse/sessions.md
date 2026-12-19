@@ -126,7 +126,7 @@ fork     4.0 million instructions 210
 
 A session started from a snapshot is a fork. Each fork has its own copy of the memory. The second fork prints 210 because it never sees the first fork's change.
 
-A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working directory it was opened with.
+A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working directory it was opened with. Its tools are the ones it was opened with too, not the ones the snapshot's session had. A tool function the program saved in a variable before the snapshot still calls by its name, and the call fails as an unknown tool if the fork was not given that tool.
 
 A Perl session cannot be snapshotted while a file it opened is still open. The snapshot is refused with `SnapshotFailed`. Close the file, and the next snapshot is taken.
 
@@ -212,7 +212,7 @@ A session holds its interpreter's memory until it ends. It ends for one of these
 
 - **You close it.** Call `close()`, or leave a `with` block.
 - **It sits idle.** A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off. A timer ends the session at its idle limit in every library, with no call from you, and its memory goes back then. Its program's shutdown does not run.
-- **It reaches its lifetime.** A session has no lifetime limit unless you set one.
+- **It reaches its lifetime.** A session has no lifetime limit unless you set one. A turn still running at the lifetime is stopped there for time.
 - **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error, `MemoryError` included, does not end the session.
 
 The session records why it ended. A turn on an ended session raises `SessionEnded`, which gives the reason.

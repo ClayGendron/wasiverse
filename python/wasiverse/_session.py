@@ -16,10 +16,11 @@ import threading
 import weakref
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from wasiverse import _door_tools, _drive, _run, _validate
 from wasiverse._process import process, translate_native_error
+from wasiverse._snapshot import Snapshot
 from wasiverse._types import (
     _UNSET,
     Completed,
@@ -33,10 +34,7 @@ from wasiverse._types import (
     _check_seconds,
     _check_text,
 )
-
-if TYPE_CHECKING:
-    from wasiverse._snapshot import Snapshot
-    from wasiverse.tools import Tool, ToolCall
+from wasiverse.tools import Tool, ToolCall
 
 
 def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any) -> None:

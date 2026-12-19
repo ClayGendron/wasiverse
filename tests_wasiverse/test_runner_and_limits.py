@@ -8,7 +8,9 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
@@ -355,6 +357,39 @@ def test_determinism_replay_produces_identical_output_and_fuel(artifacts_ready: 
     assert r1.exit_code == 0 and r2.exit_code == 0
     assert r1.stdout == r2.stdout
     assert r1.fuel_used == r2.fuel_used
+
+
+def test_a_virtual_clock_does_not_date_files(artifacts_ready: Path) -> None:
+    """A virtual clock is what the program reads as the time. A file's times stay the host's
+    unless file details are normalized, and then every file shows one fixed time."""
+    start_s = 1_767_225_600
+    code = (
+        "import os, time\n"
+        "open('/tmp/f', 'w').write('x')\n"
+        "made = os.stat('/tmp/f').st_mtime\n"
+        "os.utime('/tmp/f')\n"
+        "stamped = os.stat('/tmp/f').st_mtime\n"
+        "os.utime('/tmp/f', (5, 7))\n"
+        "print(int(time.time()), int(made), int(stamped), int(os.stat('/tmp/f').st_mtime))\n"
+    )
+
+    def times(**fields: Any) -> list[int]:
+        det = wasiverse.Determinism(
+            seed=bytes(32), realtime_start_ns=start_s * 10**9, monotonic_start_ns=0, **fields
+        )
+        done = wasiverse.run("python", ["-c", code], root=True, determinism=det)
+        assert done.exit_code == 0, done.stderr
+        return [int(n) for n in done.stdout.split()]
+
+    before = int(time.time())
+    clock, made, stamped, given = times()
+    after = int(time.time())
+    assert clock == start_s
+    assert before - 2 <= made <= after + 2
+    assert before - 2 <= stamped <= after + 2
+    assert given == 7
+
+    assert times(normalize_filestat=True) == [start_s] * 4
 
 
 def test_cancel_event_pre_set_and_mid_loop(artifacts_ready: Path) -> None:

@@ -397,27 +397,25 @@ def test_a_file_left_open_is_written_back_when_the_program_exits(
 
 
 @pytest.mark.parametrize("ending", ["out of fuel", "timeout", "cancelled"])
-def test_a_file_left_open_is_written_back_when_the_run_is_stopped(
+def test_a_file_left_open_is_thrown_away_when_the_run_is_stopped(
     artifacts_ready: Path, tmp_path: Path, ending: str
 ) -> None:
-    """A file written with `os.write` and never closed keeps its bytes when the run is stopped
-    from outside, by its fuel cap, its deadline or a cancel, as the same file in a writable
-    grant keeps them: the provider gets the create at open and then the bytes, and nothing is
-    refused. The deadline case takes about three seconds."""
+    """A mount holds the writes to a file the program has open, and a run stopped from outside,
+    by its fuel limit, its deadline or a cancel, throws them away: the provider got the create
+    at open and is called no more. A writable grant is a real folder, so the same file there
+    keeps its bytes. The deadline case takes about three seconds."""
     provider = MemoryProvider({})
     done, written = _end_with(ending, {"mounts": [Mount(provider, "/work", writable=True)]})
     assert written and (done.exit_code, done.stopped) == (None, ending), done
+    assert provider.log == [("write", "/f.txt", b"")]
     granted, _ = _end_with(ending, {"grants": [Grant(tmp_path, "/work", writable=True)]})
     assert (granted.exit_code, granted.stopped) == (None, ending), granted
     assert (tmp_path / "f.txt").read_bytes() == b"data"
-    assert provider.log == [("write", "/f.txt", b""), ("write", "/f.txt", b"data")]
-    assert done.files is not None and (done.files.refused, done.files.refused_total) == ((), 0)
 
 
-def test_a_file_left_open_at_the_file_call_limit_is_recorded(artifacts_ready: Path) -> None:
-    """At the file-call limit no content write is made, so the bytes of a file left open are
-    not written back; the record names that file once, at "exit", with cause "limit", so the
-    caller knows what was not kept."""
+def test_a_file_left_open_at_the_file_call_limit_is_thrown_away(artifacts_ready: Path) -> None:
+    """A run stopped at its file-call limit is stopped at a limit like any other: the bytes of
+    a file left open are not written back, and the provider is called no more."""
     provider = MemoryProvider({})
     done = wasiverse.run(
         "python",
@@ -427,12 +425,7 @@ def test_a_file_left_open_at_the_file_call_limit_is_recorded(artifacts_ready: Pa
         max_file_calls=5,
     )
     assert (done.exit_code, done.stopped) == (None, "out of file calls"), done
-    assert provider.writes() == [b""]
-    assert done.files is not None
-    assert done.files.refused == (
-        RefusedWrite("/work", "write", ("/f.txt",), Errno.EIO, "exit", "limit"),
-    ), done.files.refused
-    assert done.files.refused_total == 1
+    assert provider.log == [("write", "/f.txt", b"")]
 
 
 THREE_LEFT_OPEN = r"""

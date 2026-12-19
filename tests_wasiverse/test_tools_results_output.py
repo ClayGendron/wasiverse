@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 from pathlib import Path
 from typing import Any
@@ -239,6 +240,49 @@ def test_the_process_counts_the_tool_calls_it_left_running(artifacts_ready: Path
             break
         threading.Event().wait(0.01)
     assert wasiverse.stats()["tool_calls_left_running"] == before
+
+
+def test_the_gate_never_sees_a_call_that_names_a_bound_keyword(artifacts_ready: Path) -> None:
+    """A keyword a tool binds is not the program's to set. A call that names one is refused
+    as the arguments are checked, before the gate is asked, so no gate judges or records a
+    value the tool would never be given."""
+    seen: list[dict[str, object]] = []
+    ran: list[str] = []
+
+    def transfer(to: str, amount: int, account: str) -> str:
+        ran.append(account)
+        return "sent"
+
+    bound = tool(
+        functools.partial(transfer, account="ops"),
+        name="transfer",
+        input_schema={"type": "object"},
+    )
+
+    def _gate(call: ToolCall) -> bool:
+        seen.append(dict(call.arguments))
+        return True
+
+    done = wasiverse.run(
+        "python",
+        [
+            "-c",
+            "import _host, json\n"
+            "def call(args):\n"
+            "    frame = {'v': 1, 'id': 1, 'op': 'call', 'tool': 'transfer', 'args': args}\n"
+            "    return json.loads(_host.call(json.dumps(frame).encode()))\n"
+            "print(json.dumps(call({'to': 'x', 'amount': 5, 'account': 'mine'})))\n"
+            "print(json.dumps(call({'to': 'x', 'amount': 5})))\n",
+        ],
+        tools=[bound],
+        gate=_gate,
+    )
+    assert done.exit_code == 0, done.stderr
+    refused, sent = done.stdout.decode().splitlines()
+    assert "invalid_arguments" in refused and "unknown argument" in refused, refused
+    assert "sent" in sent and "invalid_arguments" not in sent, sent
+    assert seen == [{"to": "x", "amount": 5}]
+    assert ran == ["ops"]
 
 
 def test_async_gate_with_sync_tool_runs_sync_tool_off_event_loop(artifacts_ready: Path) -> None:

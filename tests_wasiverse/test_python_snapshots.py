@@ -188,8 +188,10 @@ def test_a_snapshot_of_a_fork_holds_both_turns_and_names_its_parent(
 
 
 def test_a_hook_carries_and_the_tools_are_each_starts_own(artifacts_ready: Path) -> None:
-    """A turn's hook on `print` runs in every fork. A fork's tools are its own: a tool only the
-    session had answers `unknown_tool`, and the fork's own tool is offered to its program."""
+    """A turn's hook on `print` runs in every fork. A fork's tools are its own caller's: a tool
+    only the session had is not offered, as in a fresh session, and the fork's own tool is. A
+    function the program kept from before the snapshot still calls by name, and the fork's
+    caller answers that it has no such tool."""
 
     def ping() -> str:
         """Answer pong."""
@@ -202,15 +204,18 @@ def test_a_hook_carries_and_the_tools_are_each_starts_own(artifacts_ready: Path)
     hook = (
         "import builtins\nfrom host import tools\n_print = builtins.print\n"
         "def hooked(*a, **k):\n    _print('hooked', *a, **k)\n"
-        "builtins.print = hooked\nprint(tools.ping())"
+        "builtins.print = hooked\nkept = tools.ping\nprint(tools.ping())"
     )
     with wasiverse.open_session("python", tools=[ping]) as live:
         assert _ok(live.run(hook)) == "hooked pong\n"
         made = live.snapshot()
     with wasiverse.open_session("python", snapshot=made, tools=[other]) as fork:
-        done = fork.run("try:\n    tools.ping()\nexcept Exception as e:\n    print(e.kind)")
-        assert _ok(done) == "hooked unknown_tool\n"
+        done = fork.run("try:\n    tools.ping()\nexcept AttributeError as e:\n    print(e)")
+        assert _ok(done).startswith("hooked module 'host.tools' has no tool 'ping'"), done
+        assert "this run offers: other" in _ok(done)
         assert _ok(fork.run("print(tools.other())")) == "hooked other\n"
+        done = fork.run("try:\n    kept()\nexcept Exception as e:\n    print(e.kind)")
+        assert _ok(done) == "hooked unknown_tool\n"
 
 
 # A snapshot made from code

@@ -77,7 +77,7 @@ A folder that does not exist ends the run with exit status 125 and one line on s
 
 A program's `/` holds only the folders you grant or mount. A program that writes a temporary file to `/tmp` then fails, because there is no `/tmp`. `root` gives the program a writable folder as its `/`.
 
-- `True` makes a new private folder, readable only by your user, with an empty `tmp`. It is removed when the run or the session ends.
+- `True` makes a new private folder, readable only by your user, with an empty `tmp`. It is removed when the run or the session ends. It is made in your system's temporary folder, under a name that starts with `wasiverse-root-`. A process that is killed cannot remove its folders, and no other process removes them for it.
 - A path uses that folder of yours, writable.
 
 Grants and mounts sit on top of the root at their own paths. The root is checked as a writable grant is. A read-only grant of a folder inside it is refused, because the program could change that folder through `/`. In Python and Node the option is `root`, `True` or a path. In Rust it is `root: Some(Root::Private)` or `Some(Root::Folder(path))`.

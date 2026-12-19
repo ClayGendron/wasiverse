@@ -16,10 +16,9 @@ import os
 import types
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import Any, Literal, Protocol
 
-if TYPE_CHECKING:
-    from wasiverse.tools import ToolRecord
+from wasiverse.tools import ToolRecord
 
 _UNSET: Any = object()
 

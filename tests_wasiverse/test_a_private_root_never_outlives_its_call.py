@@ -169,20 +169,19 @@ def test_a_live_calls_folders_are_never_removed_by_another_process(
     assert _roots(temp) == []
 
 
-def test_a_process_killed_during_a_call_leaves_nothing_after_the_next_call(
-    artifacts_ready: Path, tmp_path: Path
-) -> None:
+def test_a_killed_processes_root_is_left_as_it_was(artifacts_ready: Path, tmp_path: Path) -> None:
     """A process killed while its call waits in the door cannot remove its private root, which
-    may hold what the program wrote. Once another process has made a call, nothing of the killed
-    call is left in the temporary folder."""
+    may hold what the program wrote. No other process removes it either: a process clears only
+    the folders it made, so a call elsewhere leaves the killed call's root as it was."""
     temp = tmp_path / "temp"
     temp.mkdir()
     child = _held_child(temp)
     child.kill()
     child.wait()
-    assert _roots(temp) != []
+    left = _roots(temp)
+    assert left != []
     assert _child(temp, ONE_CALL) == ["0"]
-    assert _roots(temp) == []
+    assert _roots(temp) == left
 
 
 def _read_only(path: Path, on: bool) -> None:

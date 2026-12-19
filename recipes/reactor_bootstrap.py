@@ -182,6 +182,15 @@ def _refresh(unbuffered):
         sys.stdout.reconfigure(line_buffering=True)
 
 
+def _forget_tools():
+    # A snapshot holds the tools of the session it was made in. A start's tools are its own
+    # caller's, so the list is dropped at the start and asked for again when the program
+    # reaches for it. A run the program starts itself has the same caller and keeps its list.
+    tools = sys.modules.get("host.tools")
+    if tools is not None:
+        tools._forget()
+
+
 def _exit_code(exc):
     code = exc.code
     if code is None:
@@ -422,6 +431,8 @@ def run(argv, environ):
             return parsed
         mode, target, rest, unbuffered = parsed
         _refresh(unbuffered)
+        if outermost:
+            _forget_tools()
         try:
             _set_mode(results)
             _local_imports(local)
@@ -521,6 +532,7 @@ def _setup(environ):
         eof = getattr(old, "eof", "Ctrl-D (i.e. EOF)")
         setattr(builtins, name, _SessionQuitter(name, eof))
     _refresh(False)
+    _forget_tools()
     _set_mode(mode)
     return local
 

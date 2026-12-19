@@ -342,19 +342,21 @@ class DoorTools:
             message = f"{t.name}: its arguments cannot be read: {event['unreadable']}"
             return _Outcome("answer_ended", "invalid_arguments", message, None, False)
         args: dict[str, Any] = event["arguments"]
+        # An open schema lets a bound keyword through. It is refused as unknown here, before
+        # the gate is asked, so no gate judges a value the tool would never be given.
+        for k in args:
+            if k in t._fixed:
+                message = (
+                    f"{t.name}: {_tool_schema._where(None)}: unknown argument "
+                    f"{_tool_schema._echo(k)}"
+                )
+                return _Outcome("answer_ended", "invalid_arguments", message, None, False)
         if event["kind"] == "gate":
             gate = self._gate
             if gate is None:
                 return _Outcome("answer_gate", True)
             call = ToolCall(int(event["seq"]), t, args, int(event["request_bytes"]))
             return (lambda: gate(call)), _gate_outcome, _gate_raised
-        for k in args:
-            if k in t._fixed:  # an open schema let a bound keyword through: refused as unknown
-                message = (
-                    f"{t.name}: {_tool_schema._where(None)}: unknown argument "
-                    f"{_tool_schema._echo(k)}"
-                )
-                return _Outcome("answer_ended", "invalid_arguments", message, None, False)
         return (lambda: t.fn(**args)), (lambda v: _Outcome("answer_tool", v)), _tool_raised
 
     def _calls_of(self, run: Any) -> Any:

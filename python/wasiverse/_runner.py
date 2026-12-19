@@ -10,10 +10,11 @@ import concurrent.futures
 import os
 import threading
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from wasiverse import _run
 from wasiverse._process import process
+from wasiverse._snapshot import Snapshot
 from wasiverse._types import (
     _UNSET,
     Completed,
@@ -22,10 +23,7 @@ from wasiverse._types import (
     Mount,
     OutputChunk,
 )
-
-if TYPE_CHECKING:
-    from wasiverse._snapshot import Snapshot
-    from wasiverse.tools import Tool, ToolCall
+from wasiverse.tools import Tool, ToolCall
 
 
 def stats() -> dict[str, int]:

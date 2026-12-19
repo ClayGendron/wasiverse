@@ -171,6 +171,8 @@ pub struct SessionMachine {
     /// The directory the session names, until its first turn finishes: that turn's setup enters
     /// it, and a failure there ends the session with the guest's line.
     entering_cwd: Option<String>,
+    /// The turn under way has the session's lifetime as its deadline, not a time of its own.
+    turn_ends_at_lifetime: bool,
 }
 
 impl SessionMachine {
@@ -307,6 +309,7 @@ impl SessionMachine {
             last_activity: now,
             counted_open: true,
             entering_cwd,
+            turn_ends_at_lifetime: false,
             close_requested: false,
             stopping_reason: None,
             queued: false,
@@ -606,6 +609,7 @@ impl SessionMachine {
             timeout: self.shutdown_timeout,
             fuel: self.default_fuel_limit,
             slice: self.fuel_slice,
+            cancel: self.cancel.clone(),
         }
     }
 
@@ -696,8 +700,11 @@ impl SessionMachine {
         } else {
             turn.deadline.or(self.default_deadline)
         };
+        self.turn_ends_at_lifetime = false;
         if let Some(life) = self.lifetime {
             let rem = life.saturating_sub(self.opened_at.elapsed());
+            // Remembered for the turn's end: stopped for time, the session ended at its lifetime.
+            self.turn_ends_at_lifetime = deadline.is_none_or(|d| rem <= d);
             deadline = Some(match deadline {
                 Some(d) => d.min(rem),
                 None => rem,
@@ -922,7 +929,15 @@ impl SessionMachine {
                 (output, Some(shutdown))
             }
             Some(reason) => {
-                self.mark_ended_and_drop(&reason, ShutdownOutcome::Skipped);
+                // A turn's time is cut to the session's lifetime. A turn stopped at that cut
+                // ended the session at its lifetime, the bound its caller set, and the
+                // session says so. The turn's own result still says `timeout`.
+                let reason = if reason == "timeout" && self.turn_ends_at_lifetime {
+                    "lifetime"
+                } else {
+                    reason.as_str()
+                };
+                self.mark_ended_and_drop(reason, ShutdownOutcome::Skipped);
                 (output, None)
             }
             None => {
@@ -976,6 +991,7 @@ pub struct ShutdownWork {
     timeout: Duration,
     fuel: Option<u64>,
     slice: u64,
+    cancel: CancelHandle,
 }
 
 /// How a shutdown went, for [`SessionMachine::end_shutdown`].
@@ -1003,13 +1019,26 @@ impl ShutdownWork {
                 live.store.data_mut().wasi.close_all_inline_handles(false);
                 ShutdownOutcome::Skipped
             }
-            Some(live) => run_shutdown(
-                live,
-                &self.slot,
-                self.timeout,
-                (self.fuel, self.slice),
-                host_handler,
-            ),
+            Some(live) => {
+                // A sleep in the shutdown is a real wait, cut at the shutdown's own bound or by
+                // a cancel, whatever the handler does with the requests it is handed.
+                let until = Instant::now().checked_add(self.timeout);
+                let cancel = self.cancel;
+                let mut waiting = |seq: u64, request: HostRequest| match request {
+                    HostRequest::Sleep { duration_ns } => {
+                        crate::step::sleep_bounded(duration_ns, until, &cancel);
+                        HostReply::Slept { seq }
+                    }
+                    other => host_handler(seq, other),
+                };
+                run_shutdown(
+                    live,
+                    &self.slot,
+                    self.timeout,
+                    (self.fuel, self.slice),
+                    &mut waiting,
+                )
+            }
         };
         ShutdownDone {
             reason: self.reason,

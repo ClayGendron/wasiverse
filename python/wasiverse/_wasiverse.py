@@ -6,7 +6,7 @@ from __future__ import annotations
 import inspect
 import os
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from wasiverse import (
     _artifacts,
@@ -18,12 +18,10 @@ from wasiverse import (
     _snapshot,
     _wasm_run,
 )
+from wasiverse._packages import Package
+from wasiverse._session import Session
+from wasiverse._snapshot import Snapshot
 from wasiverse._types import Completed, DownloadedFile, Program
-
-if TYPE_CHECKING:
-    from wasiverse._packages import Package
-    from wasiverse._session import Session
-    from wasiverse._snapshot import Snapshot
 
 
 def _bound(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
