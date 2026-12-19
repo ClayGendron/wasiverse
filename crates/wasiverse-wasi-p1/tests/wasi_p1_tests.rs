@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use wasiverse_wasi_p1::types::{clockid, eventtype, fdflags, oflags, rights, whence};
@@ -52,6 +53,10 @@ impl Future for YieldFuture {
 struct TestStoreData {
     wasi: WasiState,
     slot: Arc<Mutex<PendingSlot>>,
+    /// The reading of the interrupt that finds the run interrupted, counted from one; zero for
+    /// a run nothing interrupts.
+    interrupt_at: usize,
+    interrupt_readings: AtomicUsize,
 }
 
 impl WasiHostAccess for TestStoreData {
@@ -72,6 +77,14 @@ impl WasiHostAccess for TestStoreData {
             req: Some(req),
         })
     }
+
+    fn check_interrupted(&self) -> wasmtime::Result<()> {
+        let reading = self.interrupt_readings.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.interrupt_at != 0 && reading >= self.interrupt_at {
+            return Err(wasmtime::Error::msg("the run was interrupted"));
+        }
+        Ok(())
+    }
 }
 
 fn test_engine() -> Engine {
@@ -81,6 +94,19 @@ fn test_engine() -> Engine {
 fn run_wat_with_host<F>(
     wat_src: &str,
     config: WasiConfig,
+    host_handler: F,
+) -> (Result<(), wasmtime::Error>, WasiState, Vec<u8>)
+where
+    F: FnMut(WasiHostRequest) -> WasiHostReply,
+{
+    run_wat_interrupted(wat_src, config, 0, host_handler)
+}
+
+/// Run a module whose run is found interrupted at the reading `interrupt_at`, or never at zero.
+fn run_wat_interrupted<F>(
+    wat_src: &str,
+    config: WasiConfig,
+    interrupt_at: usize,
     mut host_handler: F,
 ) -> (Result<(), wasmtime::Error>, WasiState, Vec<u8>)
 where
@@ -102,6 +128,8 @@ where
         TestStoreData {
             wasi,
             slot: Arc::clone(&slot),
+            interrupt_at,
+            interrupt_readings: AtomicUsize::new(0),
         },
     );
 
@@ -3253,6 +3281,90 @@ fn a_write_the_file_system_stops_reports_what_it_stored() {
         0,
         "a write that stored nothing is an error"
     );
+}
+
+#[test]
+fn a_write_reads_the_interrupt_between_its_pieces() {
+    let cfg = WasiConfig {
+        stdout_limit: Some(8 * BIG),
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(MemFs::new(true, 8 * BIG).into_arc()),
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let body = r#"
+        (drop (call $fd_write (i32.const 1) (i32.const 200) (i32.const 1) (i32.const 100)))
+        "#;
+    // The interrupt is read before each piece but the first, so the third reading stops the
+    // write with three pieces out.
+    let (res, state, _) = run_wat_interrupted(&big_write_wat(body), cfg, 3, |req| {
+        panic!("unexpected host yield: {req:?}")
+    });
+    assert!(res.is_err(), "an interrupted write goes on");
+    assert_eq!(state.stdout_total_bytes(), 3 * PREAD_CHUNK_BYTES as u64);
+}
+
+#[test]
+fn a_write_stops_at_a_piece_the_host_stores_short() {
+    let backend = MemFs::new(true, 8 * BIG);
+    let mut writes = 0;
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Host { mount_id: 7 },
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let body = r#"
+        (i32.store (i32.const 0) (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 100)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 128)))
+        "#;
+    let (res, _, mem) = run_wat_with_host(&big_write_wat(body), cfg, |req| match req {
+        WasiHostRequest::Fs(fs_req) => WasiHostReply::Fs(match fs_req {
+            FsRequest::Open {
+                path,
+                folder_only,
+                follow_symlinks,
+                open_flags,
+                access,
+                fd_flags,
+                ..
+            } => backend
+                .open(
+                    &path,
+                    folder_only,
+                    follow_symlinks,
+                    open_flags,
+                    access,
+                    fd_flags,
+                )
+                .map(FsReply::Opened),
+            // A host that takes a thousand bytes of whatever it is handed.
+            FsRequest::Write {
+                handle,
+                target,
+                data,
+                ..
+            } => {
+                writes += 1;
+                backend
+                    .write(handle, target, &data[..data.len().min(1000)])
+                    .map(FsReply::Written)
+            }
+            other => panic!("unexpected fs req {other:?}"),
+        }),
+        other => panic!("unexpected req {other:?}"),
+    });
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 100), 1000);
+    assert_eq!(read_u64_le(&mem, 128), 1000);
+    assert_eq!(writes, 1, "a piece stored short ends the call");
 }
 
 // ---------------------------------------------------------------------------

@@ -133,7 +133,7 @@ Every run takes six limits. A limit you leave out takes its default.
 | File calls | Calls to open, read, write, list, or look up a file or a folder | 10,000 |
 | Open files | Files open at the same time | 1,024 |
 
-A file call is one request from the program to wasiverse's file layer. Each read, each write, and each look-up counts. One write moves at most 64 KiB, and a larger one takes several calls. Python's own modules and its built-in packages are not files in your grants, and importing them costs no file call. `import pandas` runs under a file-call limit of 0.
+A file call is one request from the program to wasiverse's file layer. Each read, each write, and each look-up counts. A write counts one file call for each 64 KiB it moves. Python's own modules and its built-in packages are not files in your grants, and importing them costs no file call. `import pandas` runs under a file-call limit of 0.
 
 A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `stopped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped, and the result's `truncated` names the stream that was cut.
 

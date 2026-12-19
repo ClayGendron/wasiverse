@@ -396,7 +396,7 @@ The command, the npm package, and the Python wheel are prebuilt for each platfor
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
 
-`cargo install wasiverse` and the Rust crate compile from source. They build on each platform above, and on any other that Rust and Wasmtime support.
+`cargo install wasiverse` and the Rust crate compile from source. They build on each platform above. This release supports no other platform.
 
 ## The Documentation
 
