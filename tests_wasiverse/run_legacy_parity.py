@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import importlib.machinery
 import itertools
 import os
 import shutil
@@ -209,11 +210,12 @@ def _install_old_names():
         ("prelude", "code"),
         ("prelude_sha256", "code_sha256"),
         ("prelude_fuel", "code_fuel_used"),
-        ("snapshot_bytes", "memory_bytes"),
+        ("image_bytes", "memory_bytes"),
         ("image_sha256", "memory_sha256"),
+        ("guest_paths", "sandbox_paths"),
         ("snapshot_sha256", "wasm_sha256"),
         ("stdlib_zip_sha256", "library_sha256"),
-        ("engine_version", "wasiverse_version"),
+        ("wasi_python", "wasiverse_version"),
         ("parent_sha256", "parent_memory_sha256"),
     ):
         _old_name(_wasiverse.SnapshotOrigin, old, new)
@@ -244,6 +246,19 @@ def stats():
     return {_OLD_STATS.get(k, k): v for k, v in _wasiverse.stats().items()}
 
 
+def _refused_at_the_front_door(bound):
+    # Start the call and end it before its first step: the front door refuses a bad call when
+    # it starts, before any work, and a call it takes runs nothing here.
+    from wasiverse import _run
+
+    params = _run.call_params(bound)
+    call = _run.front_call(_run.check_run(params, asynchronous=False), params)
+    try:
+        _run.start(call).close()
+    finally:
+        call.answers.close()
+
+
 def _legacy(fn, args, kwargs):
     # wasi_python's calls name the Python set's files, its plain binary and a cache folder.
     # wasiverse runs the one Python set its store holds, from its snapshot: a set named by its
@@ -254,8 +269,18 @@ def _legacy(fn, args, kwargs):
     kwargs = _renamed(kwargs)
     legacy = {k: kwargs.pop(k) for k in ("snapshot", "artifacts", "cache_dir") if k in kwargs}
     given = legacy.get("artifacts")
-    if given is not None and given.snapshot.resolve() != artifacts().snapshot.resolve():
-        raise NotImplementedError("wasiverse runs the Python set of its store alone")
+    if given is not None:
+        try:
+            other = given.snapshot.resolve() != artifacts().snapshot.resolve()
+        except Exception:
+            # wasi_python refused a bad call before it looked at the set. The set is this
+            # shim's to look at, so a set that cannot be read waits for the front door's
+            # own refusal of the call, which comes first when there is one.
+            if fn is _wasiverse.run:
+                _refused_at_the_front_door(_bound(fn, ("python", *args), dict(kwargs)))
+            raise
+        if other:
+            raise NotImplementedError("wasiverse runs the Python set of its store alone")
     if legacy.get("snapshot") is False:
         raise NotImplementedError("wasiverse runs Python from its snapshot alone")
     snapshot = legacy.get("snapshot")
@@ -355,6 +380,9 @@ def install_wasi_python_shim() -> None:
     shim = types.ModuleType("wasi_python")
     shim.__doc__ = "Compatibility shim routing legacy `wasi_python` calls onto `wasiverse`."
     shim.__path__ = []
+    # A package as the import system knows one: a traceback for a missing submodule asks the
+    # parent's spec for its resources, and a module with no spec fails that question.
+    shim.__spec__ = importlib.machinery.ModuleSpec("wasi_python", None, is_package=True)
     shim.__all__ = list(wasiverse.__all__)
     for name in wasiverse.__all__:
         setattr(shim, name, getattr(wasiverse, name))
@@ -419,7 +447,6 @@ def install_guest_driver_shim() -> None:
     runs a module of the caller's own."""
     if str(TESTS_DIR) not in sys.path:
         sys.path.insert(0, str(TESTS_DIR))
-    import dataclasses
 
     import wasiverse
     from wasiverse import _drive, _run, _wasm_run
@@ -498,6 +525,23 @@ def install_guest_driver_shim() -> None:
             out.append((str(mpl_dir), f"/usr/local/lib/{dest_name}/matplotlib/mpl-data", False))
         return out
 
+    def _read_only_tops(
+        root: Path, granted: list[tuple[str, str, bool]]
+    ) -> list[tuple[str, str, bool]]:
+        # The folders at the top of a root, each as a read-only grant, but one a grant of the
+        # run's own already serves. A file at the top has no folder to grant, so it is refused
+        # by name instead of left out.
+        taken = {guest_path for _, guest_path, _ in granted}
+        out = []
+        for entry in sorted(root.iterdir()):
+            if not entry.is_dir():
+                raise NotImplementedError(
+                    f"a read-only root's own file {entry.name!r} is served by no grant"
+                )
+            if f"/{entry.name}" not in taken:
+                out.append((str(entry), f"/{entry.name}", False))
+        return out
+
     def _wasiverse_guest_run(
         wasm: Path,
         argv: list[str],
@@ -549,16 +593,21 @@ def install_guest_driver_shim() -> None:
             "on_host_call": host,
             "max_fuel": fuel,
             "timeout_s": None,
-            "max_memory_bytes": memory_limit if memory_limit is not None else 1024 * 1024 * 1024,
+            # The checks' own driver caps memory only when asked, and the suites' expected
+            # outcomes were measured with wasm32's own bound: no limit is passed as none.
+            "max_memory_bytes": memory_limit,
             "max_output_bytes": None,
             "max_file_calls": None,
             "max_host_call_bytes": 16 * 1024 * 1024,
             "max_open_files": 4096,
             "determinism": det,
         }
+        caller_tops = [(str(h), g, w) for g, h, w in (preopens or ())]
+        # A writable root is given a tmp folder, which the checks' own driver never made: one
+        # the run leaves empty is removed after it.
+        had_tmp = (root / "tmp").exists()
         snapshot = _runs_the_snapshot(wasm_path, stdlib, root_writable, preopens)
         if snapshot:
-            had_tmp = (root / "tmp").exists()
             runtime: list[tuple[str, str, bool]] = []
             p = _run.call_params(
                 _bound(
@@ -569,27 +618,23 @@ def install_guest_driver_shim() -> None:
             )
             call = _run.front_call(_run.check_run(p, asynchronous=False), p)
         else:
-            had_tmp = True
             runtime = _stdlib_grants(base, root, workdir, stdlib, python_version, mpl_data)
+            # A root is writable or absent, so a read-only root is no root and a read-only
+            # grant of each folder it holds.
+            tops = [] if root_writable else _read_only_tops(root, runtime + caller_tops)
             p = _bound(
                 wasiverse.run_wasm,
                 (str(wasm_path), [legacy_guest.ARGV0, *argv]),
                 {
                     "entrypoint": "reactor",
                     "root": str(root) if root_writable else False,
-                    "grants": [wasiverse.Grant(h, g, writable=w) for h, g, w in runtime]
+                    "grants": [wasiverse.Grant(h, g, writable=w) for h, g, w in tops + runtime]
                     + caller_grants,
                     "allow_host_call": True,
                     **common,
                 },
             )
-            checked = _wasm_run._check_wasm_call(p, asynchronous=False)
-            if not root_writable:
-                # A read-only root is a grant of the whole sandbox, which the public checks
-                # keep for the root argument alone.
-                whole = wasiverse.Grant(str(root), "/", writable=False)
-                checked = dataclasses.replace(checked, grants=(whole, *checked.grants))
-            call = _wasm_run.wasm_call(checked, p)
+            call = _wasm_run.wasm_call(_wasm_run._check_wasm_call(p, asynchronous=False), p)
         watch = litter.Watch([*runtime, *_watched(root, root_writable, preopens, preopens_first)])
         out = _drive_to_end(call)
         if not had_tmp and (root / "tmp").is_dir():
@@ -680,6 +725,81 @@ def legacy_shard_nodes(shard_name: str) -> list[str]:
             continue
         out.append(key)
     return out
+
+
+def excused_rows(files: Sequence[str]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The parity map's excused rows that name a check of `files`: node ids, and prefixes."""
+    nodes, prefixes = legacy_excluded_matchers()
+    mine = tuple(f"{f}::" for f in files)
+    return (
+        frozenset(n for n in nodes if n.startswith(mine)),
+        tuple(p for p in prefixes if p.startswith(mine)),
+    )
+
+
+def legacy_shard_excused(shard_name: str) -> tuple[list[str], list[str]]:
+    """What the parity map excuses from a `legacy-*` shard: the accepted checks it leaves out,
+    and the rows that name no accepted check, which are stale."""
+    import json
+
+    files = LEGACY_V12_V14_SHARD_FILES[shard_name]
+    accepted_path = REPO_ROOT.joinpath("context", "progress", "accepted.json")
+    accepted = sorted(json.loads(accepted_path.read_text(encoding="utf-8"))["checks"])
+    nodes, prefixes = excused_rows(files)
+    excused = [k for k in accepted if k in nodes or any(k.startswith(p) for p in prefixes)]
+    stale = sorted(nodes - set(accepted))
+    stale += [p for p in prefixes if not any(k.startswith(p) for k in accepted)]
+    return excused, stale
+
+
+def _say_excused(excused: Sequence[str], stale: Sequence[str], say: Callable[[str], None]) -> None:
+    # An excused check is named, never left out in silence, and so is a row that names none.
+    say(f"excused by the parity map: {len(excused)}")
+    for node in excused:
+        say(f"EXCUSED {node}")
+    for row in stale:
+        say(f"EXCUSED-MISSING {row}: the parity map excuses a check that does not exist")
+
+
+def _collected(pytest_args: Sequence[str]) -> set[str]:
+    """The checks a collection of `pytest_args` lists, read from a run of this file in a child
+    process that collects and runs nothing."""
+    import subprocess
+
+    done = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--collect-only", "-q", *pytest_args],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return {
+        line.strip()
+        for line in done.stdout.splitlines()
+        if line.startswith("tests/") and "::" in line
+    }
+
+
+def whole_file_excused(
+    files: Sequence[str], selection: Sequence[str]
+) -> tuple[list[str], list[str], list[str]]:
+    """For a run of whole files narrowed by `selection`: pytest's own options that deselect
+    every check of `files` the parity map excuses, the excused checks that are in this run's
+    selection, and the stale rows. A row is stale when no check of that name is collected; a
+    row by prefix is stale here, since only a row by check can be looked up by name. The judge
+    refuses a plugin that is not its own, so the deselection is pytest's `--deselect`, which
+    the judge counts as not selected."""
+    nodes, prefixes = excused_rows(files)
+    if not nodes and not prefixes:
+        return [], [], []
+    # One name that is not found ends a collection by name with nothing listed, so when the
+    # names do not all come back each is looked up alone, and the stale ones are named.
+    stale = sorted(nodes - _collected(sorted(nodes))) if nodes else []
+    if stale:
+        stale = [node for node in sorted(nodes) if node not in _collected([node])]
+    stale += [f"{p} (a row by prefix; files run whole take a row for each check)" for p in prefixes]
+    here = sorted(nodes & _collected([*selection, *files])) if nodes else []
+    return [f"--deselect={node}" for node in sorted(nodes)], here, stale
 
 
 def list_upstream_shards() -> list[str]:
@@ -851,23 +971,29 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     targets: list[str] = []
+    stale: list[str] = []
     if fast:
         targets.extend(FAST_LEGACY_NODES)
     elif upstream_shard == "upstream-meta":
         fail_on_skip = True
         targets.extend(UPSTREAM_META_NODES)
     elif upstream_shard in LEGACY_V12_V14_SHARD_FILES:
+        # These shards run checks by name, so the excused ones are left out here and named.
         fail_on_skip = True
         targets.extend(legacy_shard_nodes(upstream_shard))
-    elif upstream_shard is not None:
+        left_out, stale = legacy_shard_excused(upstream_shard)
+        _say_excused(left_out, stale, print)
+    elif upstream_shard is not None or upstream:
+        # These runs take whole files, so the excused checks are deselected by name and named.
         fail_on_skip = True
-        targets.append(f"--shard={upstream_shard}")
-        targets.extend(UPSTREAM_RELEASE_FILES)
-    elif upstream:
-        fail_on_skip = True
-        if "--tier" not in rest:
+        if upstream_shard is not None:
+            targets.append(f"--shard={upstream_shard}")
+        elif "--tier" not in rest:
             targets.extend(["--tier", "release"])
+        deselect, left_out, stale = whole_file_excused(UPSTREAM_RELEASE_FILES, targets)
         targets.extend(UPSTREAM_RELEASE_FILES)
+        targets.extend(deselect)
+        _say_excused(left_out, stale, print)
     targets.extend(rest)
     if not targets:
         print(
@@ -875,7 +1001,8 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    return run_pytest_on_wasiverse(targets, fail_on_skip=fail_on_skip)
+    rc = run_pytest_on_wasiverse(targets, fail_on_skip=fail_on_skip)
+    return 1 if rc == 0 and stale else rc
 
 
 if __name__ == "__main__":

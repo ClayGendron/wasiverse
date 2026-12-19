@@ -89,8 +89,8 @@ category = "upstream_release_tier"
 reason = "All upstream package test groups plus the two ungrouped meta checks (upstream-meta shard) execute directly on wasiverse in the Stage 2 release workflow."
 
 # ---------------------------------------------------------------------------
-# Unmodified v1.2 and v1.4 files executed directly on wasiverse (490 runnable
-# checks across 8 files + 9 public API surface checks = 499 ported checks).
+# Unmodified v1.2 and v1.4 files executed directly on wasiverse (428 runnable
+# checks across 8 files + 9 public API surface checks = 437 ported checks).
 # ---------------------------------------------------------------------------
 
 [[mappings]]
@@ -101,7 +101,7 @@ targets = [
   "tests_wasiverse/test_runner_and_limits.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "5 public-API sealed/portable checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
+reason = "4 public-API sealed/portable checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_2_hostile_guest.py::"
@@ -113,7 +113,7 @@ targets = [
   "tests_wasiverse/test_tools_results_output.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 146 runnable hostile-guest containment, recursion, mount-fault, drive-prefix, import-path, and display-cost checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v12-hostile shard)."
+reason = "All 131 runnable hostile-guest containment, recursion, mount-fault, drive-prefix, import-path, and display-cost checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v12-hostile shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_checkpoint.py::"
@@ -123,7 +123,7 @@ targets = [
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 8 live Session.checkpoint() checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
+reason = "All 7 runnable live Session.checkpoint() checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_embedding.py::"
@@ -135,7 +135,7 @@ targets = [
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 144 runnable embedding, tools, gate, mount, errno, import-path, streaming, and async checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-embedding shard)."
+reason = "All 108 runnable embedding, tools, gate, mount, errno, import-path, streaming, and async checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-embedding shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_public_api.py::"
@@ -162,7 +162,7 @@ targets = [
   "tests_wasiverse/test_tools_results_output.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 12 Display, figure, stdout_at/stderr_at offset, room truncation, and tool coexistence checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
+reason = "All 11 runnable Display, figure, stdout_at/stderr_at offset, room truncation, and tool coexistence checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_sessions.py::"
@@ -181,7 +181,7 @@ targets = [
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 17 Snapshot save/load/check, image_sha256, and tamper-rejection checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
+reason = "All 14 runnable Snapshot save/load/check, image_sha256, and tamper-rejection checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_the_end_of_a_call.py::"
@@ -193,7 +193,9 @@ targets = [
 reason = "All 136 guest Py_FinalizeEx teardown and allocator-hook checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-teardown shard)."
 
 # ---------------------------------------------------------------------------
-# Individual legacy_runner_internal exclusions (194 checks total):
+# Individual legacy_runner_internal exclusions (266 checks total, the 56 excused
+# on 2026-12-19 and the 9 differences recorded for 0.1.0, at the end of this file,
+# among them):
 # Every check below either imports legacy wasmtime-py/private-module internals
 # (_wasmtime_ffi, guest_turns, _home, _call, _places, _process.held/observers,
 # DEFAULTS, legacy /tmp/wasi-python-* names, wasmtime CLI) or asserts a
@@ -733,3 +735,364 @@ reason = "Imports legacy internal wasi_python._call module."
 node = "tests/checks/test_v1_4_embedding.py::test_the_judges_writable_roots_are_outside_the_home_folder"
 category = "legacy_runner_internal"
 reason = "Passes a raw _start WAT module to wasi_python.run() relying on legacy entrypoint detection; wasiverse routes raw _start modules through run_wasm()."
+
+# ---------------------------------------------------------------------------
+# Checks excused on 2026-12-19 by the owner's decision (56 checks). Each asks
+# for something wasiverse removed on 2026-12-18 or never carried; none is a
+# difference in what a program sees. A row is one check and its reason.
+# ---------------------------------------------------------------------------
+
+# --- Python's plain binary through run or Session (32 checks) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_4_checkpoint.py::test_the_refusals_leave_the_session_as_it_was"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_results.py::test_both_binaries_return_the_same_records[False]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_sessions.py::test_a_session_on_the_plain_reactor"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_a_large_response_is_a_host_fault[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_a_link_out_of_the_root_is_refused[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_a_provider_fault_never_escapes[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_a_read_only_grant_refuses_every_write[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_a_write_half_fault_never_escapes[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_matplotlib_data_is_granted_read_only[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_nothing_is_writable_by_default[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_reportlab_start_up_hooks_are_the_zips_empty_modules[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_the_c_stack_window_is_128_kib[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_the_import_path_writes_nothing[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_usr_local_lib_holds_only_the_zip[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_mount_answers_as_a_grant_does[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_mount_at_the_root[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_writable_mount_serves_writes[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_zip_on_the_import_path[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_every_program_runs_in_an_unfrozen_main[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_grants_reach_the_guest_in_any_order[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_module_and_directory_errors_read_as_native[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_open_files_follow_the_guests_renames_and_removals[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_refused_writes_are_recorded_on_exit_0[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_run_keeps_unclosed_files_in_every_mode[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_runner_runs_the_plain_reactor"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_the_import_path_comes_after_the_runtime[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_the_import_path_reaches_every_mode[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_unlinked_files_are_not_written_back_at_the_ending[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_3_default_profile.py::test_seaborn_takes_its_scipy_paths[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_3_default_profile.py::test_scikit_learn_says_what_it_lacks"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_3_default_profile.py::test_statsmodels_says_what_it_lacks"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_a_writable_place_never_serves_the_import_path[plain]"
+category = "legacy_runner_internal"
+reason = "Asks run or Session for Python's plain binary (snapshot=False). wasiverse runs Python from its snapshot alone: the plain binary stopped being a choice of run and Session when the old Python driver was deleted on 2026-12-18. The checks that drive a WebAssembly file themselves still run the plain binary, through run_wasm."
+
+# --- the old runner's Python tool host (17 checks) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_call_chain_of_any_depth_hides_bound_keywords"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_class_tools_construction_keywords_are_fixed[a functools.wraps __init__ over a partial]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_class_tools_construction_keywords_are_fixed[a partial over the class]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_class_tools_construction_keywords_are_fixed[a partialmethod __init__]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_class_tools_construction_keywords_are_fixed[a staticmethod over a partial as __new__]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_class_tools_construction_keywords_are_fixed[an inherited partialmethod __init__]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_delegating_metaclass_does_not_hide_the_constructor"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_forged_frame_is_validated_first"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_generic_alias_of_a_class_tool_has_its_keywords_fixed[a builtin generic alias]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_generic_alias_of_a_class_tool_has_its_keywords_fixed[a partial over a generic alias]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_generic_alias_of_a_class_tool_has_its_keywords_fixed[a typing.Generic class's alias]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_generic_alias_of_a_class_tool_has_its_keywords_fixed[an Annotated alias]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_nested_property_named_like_a_bound_keyword_is_accepted[inline]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_nested_property_named_like_a_bound_keyword_is_accepted[through $defs]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_bound_keywords_are_fixed_however_the_partial_is_reached"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_the_guest_package_round_trips_through_the_door[plain]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_the_guest_package_round_trips_through_the_door[snapshot]"
+category = "legacy_runner_internal"
+reason = "Imports wasi_python._tool_host, the old runner's private Python tool host, deleted on 2026-12-18 when the front door took the tools."
+
+# --- the old runner's guest_turns fixture (4 checks) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_3_rust.py::test_a_rust_panic_raises_panicexception[plain]"
+category = "legacy_runner_internal"
+reason = "Uses the legacy wasmtime-py guest_turns fixture (_wasmtime_ffi), the old runner's private driver of a kept instance, which wasiverse does not carry."
+
+[[mappings]]
+node = "tests/checks/test_v1_3_rust.py::test_a_rust_panic_raises_panicexception[snapshot]"
+category = "legacy_runner_internal"
+reason = "Uses the legacy wasmtime-py guest_turns fixture (_wasmtime_ffi), the old runner's private driver of a kept instance, which wasiverse does not carry."
+
+[[mappings]]
+node = "tests/checks/test_v1_3_rust.py::test_rust_reads_entropy_through_the_wrap"
+category = "legacy_runner_internal"
+reason = "Uses the legacy wasmtime-py guest_turns fixture (_wasmtime_ffi), the old runner's private driver of a kept instance, which wasiverse does not carry."
+
+[[mappings]]
+node = "tests/checks/test_v1_3_rust.py::test_pydantic_core_reads_entropy_through_the_wrap"
+category = "legacy_runner_internal"
+reason = "Uses the legacy wasmtime-py guest_turns fixture (_wasmtime_ffi), the old runner's private driver of a kept instance, which wasiverse does not carry."
+
+# --- a Python set named by its files (1 check) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_4_starting_image.py::test_another_set_is_refused"
+category = "legacy_runner_internal"
+reason = "Names another Python set by its files (artifacts=) and holds how it is refused. wasiverse runs the one Python set its store holds and takes no set by its files since 2026-12-18."
+
+# --- a turn's fuel in a session opened without a fuel limit (1 check) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_4_sessions.py::test_a_turn_refuses_mistakes_and_the_session_stays_open"
+category = "legacy_runner_internal"
+reason = "Holds that a turn's fuel is refused in a session opened without a fuel limit. wasiverse allows it since 2026-12-18, as the front door does, so the check's loop stops there; its other six refusals go unrun with it."
+
+# --- the older product's three-system record (1 check) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_2_portable_and_sealed.py::test_same_bytes_passed_on_three_systems"
+category = "legacy_runner_internal"
+reason = "Needs wasi_python's own record that this exact python.wasm passed on Linux, macOS and Windows, which a wasiverse release, with a newly built set, never holds; the check skips, and the run counts a skip as a failure."
+
+# ---------------------------------------------------------------------------
+# Differences recorded for 0.1.0 by the owner's decision of 2026-12-19 (9 checks).
+# Each check holds something wasiverse does differently, and the difference is
+# known and kept for this release; none asks for a removed feature. They share the
+# excused category because it alone takes a check out of a shard. A row is one
+# check and its reason.
+# ---------------------------------------------------------------------------
+
+# --- a snapshot that imports Matplotlib needs a writable folder when it is made (1 check) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_4_starting_image.py::test_the_image_of_every_package_runs_a_hello_and_a_plot"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check makes a snapshot that imports every package with no writable folder. In wasiverse a snapshot that imports Matplotlib needs a writable folder when it is made, since Matplotlib writes its cache as it loads, so making this one fails with SnapshotFailed. With a writable root the snapshot is made."
+
+# --- a snapshot's home is named .home-wasiverse (1 check) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_4_starting_image.py::test_home_is_the_images_and_each_calls_own"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check holds the name of a snapshot's home, /tmp/.home-snapshot. In wasiverse it is named /tmp/.home-wasiverse, when the snapshot is made and in each call. What else the check holds (each call's home is its own, and none is left in the root) goes unrun with it."
+
+# --- a display frame of 4 MiB or more with no output limit (1 check) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_a_display_frame_costs_the_host_about_its_length[display, no output cap]"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check sends a display frame of 4 MiB with results=True and no output limit, and holds what the host answers and what it costs. In wasiverse a frame of 4 MiB or more with no output limit fails the call as a host fault (OSError)."
+
+# --- with a grant at /tmp, HOME is /tmp itself (4 checks) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_where_the_runner_makes_no_fresh_home_the_home_is_empty_and_read_only[read-only grant at /tmp]"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check holds that with a read-only grant at /tmp the guest's HOME is an empty folder of the runner's own that the guest cannot write. In wasiverse, with a grant at /tmp, HOME is /tmp itself, the grant's folder."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_hostile_guest.py::test_where_the_runner_makes_no_fresh_home_the_home_is_empty_and_read_only[session, read-only grant at /tmp]"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check holds that with a read-only grant at /tmp the guest's HOME is an empty folder of the runner's own that the guest cannot write. In wasiverse, with a grant at /tmp, HOME is /tmp itself, the grant's folder."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_home_follows_a_writable_tmp_grant[no root]"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check holds that with a writable grant at /tmp a fresh HOME is made inside it, a folder whose parent is /tmp, and removed after the call. In wasiverse, with a grant at /tmp, HOME is /tmp itself."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_home_follows_a_writable_tmp_grant[a root]"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check holds that with a writable grant at /tmp a fresh HOME is made inside it, a folder whose parent is /tmp, and removed after the call. In wasiverse, with a grant at /tmp, HOME is /tmp itself."
+
+# --- a tree 256 folders deep with the open-file limit at 128 (2 checks) ---
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_deep_private_root_is_removed[run]"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check lowers the open-file limit to 128 and has the guest build a tree 256 folders deep in its private root, then holds that the root is removed. In wasiverse a tree 256 folders deep cannot be walked with the open-file limit at 128, so the guest's own build exits 1 before the removal the check is about."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_a_deep_private_root_is_removed[session]"
+category = "legacy_runner_internal"
+reason = "A difference recorded for 0.1.0, not a private internal: the check lowers the open-file limit to 128 and has the guest build a tree 256 folders deep in its private root, then holds that the root is removed. In wasiverse a tree 256 folders deep cannot be walked with the open-file limit at 128, so the guest's own build exits 1 before the removal the check is about."

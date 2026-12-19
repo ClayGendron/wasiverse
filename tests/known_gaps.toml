@@ -461,12 +461,6 @@ reason = "PIL._imaging is a builtin module, without __file__ (README)"
 closes_with = "docs/reference/limitations.md"
 
 [[gap]]
-check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pillow-wasm32-memory]"
-match = "2 finding(s), digest b54b35d63994"
-reason = "python.wasm declares no maximum memory, so wasm32's 4 GiB bounds it; these decompression samples ask for more (README)"
-closes_with = "docs/reference/limitations.md"
-
-[[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pillow-open-empty-path]"
 match = "1 finding(s), digest eab8b2f6adb5"
 reason = "in the guest open('') answers IsADirectoryError (EISDIR), where the test expects FileNotFoundError (README)"

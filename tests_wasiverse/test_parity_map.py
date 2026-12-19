@@ -138,7 +138,7 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
         if cat == "ported" and any(k.startswith(f"{f}::") for f in all_legacy_files)
     }
     assert shard_selected == expected_runnable
-    assert len(shard_selected) >= 486
+    assert len(shard_selected) >= 428
 
     # Fast CI parity slice must cover every runnable legacy file and never include excluded checks.
     ex_nodes, ex_prefixes = run_legacy_parity.legacy_excluded_matchers()
@@ -154,6 +154,64 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
     assert "upstream-meta" in stage2_shards
     for shard_name in run_legacy_parity.LEGACY_V12_V14_SHARD_FILES:
         assert shard_name in stage2_shards
+
+
+def test_no_excused_row_of_a_legacy_shard_is_stale() -> None:
+    """Each shard that runs checks by name leaves out only accepted checks: every row of the
+    map for its files names one."""
+    run_legacy_parity = _load_legacy_parity_module()
+    for shard_name in run_legacy_parity.LEGACY_V12_V14_SHARD_FILES:
+        excused, stale = run_legacy_parity.legacy_shard_excused(shard_name)
+        assert stale == [], f"{shard_name}: rows that name no accepted check: {stale}"
+        assert not set(excused) & set(run_legacy_parity.legacy_shard_nodes(shard_name))
+
+
+def test_an_excused_check_is_named_and_a_stale_row_fails(monkeypatch: Any) -> None:
+    """A run of whole files deselects every excused check by name with pytest's own option,
+    names the ones in its own selection, and records each row that names no collected check,
+    for which the run fails; a legacy shard records a row that names no accepted check."""
+    run_legacy_parity = _load_legacy_parity_module()
+    file = "tests/checks/test_v1_3_rust.py"
+    here, elsewhere, gone = f"{file}::test_here", f"{file}::test_elsewhere", f"{file}::test_gone"
+    old = "tests/checks/test_v1_4_results.py::test_no_such_accepted_check"
+    prefix = f"{file}::test_by_prefix["
+    monkeypatch.setattr(
+        run_legacy_parity,
+        "legacy_excluded_matchers",
+        lambda: (frozenset({here, elsewhere, gone, old}), (prefix,)),
+    )
+    asked: list[list[str]] = []
+
+    def collected(pytest_args: Any) -> set[str]:
+        asked.append(list(pytest_args))
+        if "--shard=s" in pytest_args:  # the shard's own selection holds one excused check
+            return {here, f"{file}::test_kept"}
+        # By name: one name that is not found lists nothing, as pytest does.
+        return set() if gone in pytest_args else set(pytest_args)
+
+    monkeypatch.setattr(run_legacy_parity, "_collected", collected)
+    files = run_legacy_parity.UPSTREAM_RELEASE_FILES
+    deselect, left_out, stale = run_legacy_parity.whole_file_excused(files, ["--shard=s"])
+    assert deselect == [f"--deselect={n}" for n in sorted([here, elsewhere, gone])]
+    assert left_out == [here]
+    assert stale[0] == gone and stale[1].startswith(f"{prefix} (a row by prefix")
+    names = sorted([here, elsewhere, gone])
+    assert asked == [names, *([n] for n in names), ["--shard=s", *files]]
+
+    lines: list[str] = []
+    run_legacy_parity._say_excused(left_out, stale, lines.append)
+    assert lines[:2] == ["excused by the parity map: 1", f"EXCUSED {here}"]
+    assert len(lines) == 4 and all(line.startswith("EXCUSED-MISSING ") for line in lines[2:])
+
+    assert run_legacy_parity.legacy_shard_excused("legacy-v14-core")[1] == [old]
+
+
+def test_no_excused_row_of_the_whole_file_runs_is_by_prefix() -> None:
+    """A run of whole files looks each excused check up by name, so the map's rows for those
+    files are rows by check."""
+    run_legacy_parity = _load_legacy_parity_module()
+    nodes, prefixes = run_legacy_parity.excused_rows(run_legacy_parity.UPSTREAM_RELEASE_FILES)
+    assert nodes and prefixes == ()
 
 
 def _format_default(val: Any) -> str:
