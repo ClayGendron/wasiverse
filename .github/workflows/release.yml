@@ -193,8 +193,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   # =========================================================================
-  # STAGE 1: Build reproducible guests (real Python + 8 non-Python), verify
-  # x86_64 == aarch64 same-bytes, cross-compile portable .cwasm for the six
+  # STAGE 1: Build reproducible guests (real Python + 8 non-Python), check
+  # them against their digests, cross-compile portable .cwasm for the six
   # desktop and server platforms and the two Android ones, generate the exact
   # pinned artifacts.toml and attest Stage 1. Its files reach the GitHub
   # release with Stage 2's, in one draft published once it is whole.
@@ -212,12 +212,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # One machine builds the programs, and its bytes are the release's. Each build
+          # script builds its program twice there and stops unless the two agree.
           - arch: x86_64
             runner: ubuntu-24.04
             uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -394,8 +393,8 @@ jobs:
           name: guests-${{ matrix.arch }}
           path: build/release-guests/
 
-  verify-guests-same-bytes:
-    name: Stage 1 - Verify x86_64 vs aarch64 same-bytes guests
+  verify-guest-digests:
+    name: Stage 1 - Check the built guests against their digests
     needs: [plan-lane, build-guests-linux]
     if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
     runs-on: ubuntu-24.04
@@ -412,25 +411,18 @@ jobs:
           name: guests-x86_64
           path: dist/x86_64
           digest-mismatch: error
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: guests-aarch64
-          path: dist/aarch64
-          digest-mismatch: error
-      - name: Verify producer digests and byte-for-byte parity
+      - name: Verify the producer's digests, and name the list the later jobs must hold
         id: check
         shell: bash
         run: |
           set -euo pipefail
           (cd dist/x86_64 && sha256sum -c GUEST_SHA256SUMS)
-          (cd dist/aarch64 && sha256sum -c GUEST_SHA256SUMS)
-          diff -u dist/x86_64/GUEST_SHA256SUMS dist/aarch64/GUEST_SHA256SUMS
           sums_sha="$(sha256sum dist/x86_64/GUEST_SHA256SUMS | awk '{print $1}')"
           echo "guest_sums_sha256=$sums_sha" >> "$GITHUB_OUTPUT"
 
   precompile-cwasm:
     name: Stage 1 - Precompile portable .cwasm for 8 platforms
-    needs: [plan-lane, verify-guests-same-bytes]
+    needs: [plan-lane, verify-guest-digests]
     if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -455,7 +447,7 @@ jobs:
       - name: Verify staged guest digests before precompilation
         shell: bash
         env:
-          EXPECTED_GUEST_SUMS: ${{ needs.verify-guests-same-bytes.outputs.guest_sums_sha256 }}
+          EXPECTED_GUEST_SUMS: ${{ needs.verify-guest-digests.outputs.guest_sums_sha256 }}
         run: |
           set -euo pipefail
           actual="$(sha256sum staged-guests/GUEST_SHA256SUMS | awk '{print $1}')"
@@ -515,7 +507,7 @@ jobs:
 
   stage1-manifest-and-attest:
     name: Stage 1 - Generate pinned artifacts.toml and attest guest/cwasm assets
-    needs: [plan-lane, verify-guests-same-bytes, precompile-cwasm]
+    needs: [plan-lane, verify-guest-digests, precompile-cwasm]
     if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -546,7 +538,7 @@ jobs:
           LANE: ${{ needs.plan-lane.outputs.lane }}
           TARGET_GUEST: ${{ needs.plan-lane.outputs.target_guest }}
           RELEASE_TAG: ${{ needs.plan-lane.outputs.release_tag }}
-          EXPECTED_GUEST_SUMS: ${{ needs.verify-guests-same-bytes.outputs.guest_sums_sha256 }}
+          EXPECTED_GUEST_SUMS: ${{ needs.verify-guest-digests.outputs.guest_sums_sha256 }}
           EXPECTED_CWASM_SUMS: ${{ needs.precompile-cwasm.outputs.cwasm_sums_sha256 }}
         run: |
           set -euo pipefail

@@ -482,7 +482,7 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     for required_job in (
         "plan-lane:",
         "build-guests-linux:",
-        "verify-guests-same-bytes:",
+        "verify-guest-digests:",
         "precompile-cwasm:",
         "stage1-manifest-and-attest:",
         "test-built-guests:",

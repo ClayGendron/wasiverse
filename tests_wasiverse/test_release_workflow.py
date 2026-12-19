@@ -1142,6 +1142,24 @@ def test_a_run_with_no_tag_sets_up_the_npm_publisher_as_the_publish_job_does(
     assert _npm_setup(rehearsal) == _npm_setup(job(wf, "publish-npm"))
 
 
+def test_one_machine_builds_the_programs_and_every_later_job_holds_its_list(
+    wf: dict[str, Any],
+) -> None:
+    """The release's programs are one machine's bytes. Each later job that takes them takes that
+    machine's files and holds them to the list the digest job named."""
+    assert [(r["arch"], r["runner"]) for r in rows(job(wf, "build-guests-linux"))] == [
+        ("x86_64", "ubuntu-24.04")
+    ]
+    digests = job(wf, "verify-guest-digests")
+    assert "(cd dist/x86_64 && sha256sum -c GUEST_SHA256SUMS)" in scripts(digests)
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "guests-aarch64" not in text
+    for name in ("precompile-cwasm", "stage1-manifest-and-attest"):
+        taker = job(wf, name)
+        assert "verify-guest-digests" in taker["needs"]
+        assert "needs.verify-guest-digests.outputs.guest_sums_sha256" in str(taker)
+
+
 def test_the_front_doors_test_finds_python_beside_the_other_programs(wf: dict[str, Any]) -> None:
     """The Rust test reads every program from one folder, and this job builds Python into
     another. The copies are taken away again, since the loop after it would count them twice."""
