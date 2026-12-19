@@ -1,0 +1,335 @@
+"""A program that never calls back, on a host that interrupts it, or a host whose threads and
+signal handlers are not what the sandbox would choose.
+
+Ctrl-C must stop a program that computes or sleeps and never returns to the host. A caller on a
+thread with a small stack must still run a program that recurses. The host's own code (the door,
+a provider, a tool) runs on the caller's thread in the caller's context. And a host that turns on
+faulthandler, or sets its own handler for a signal the engine uses, must survive a program that
+traps. Each check that sends a signal or changes a handler runs in a child process, so a failure
+ends the child and not the test run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import contextvars
+import sqlite3
+import threading
+from typing import Any
+
+import pytest
+import wasiverse
+from wasiverse import Mount, Stat
+from wasiverse.tools import tool
+
+from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._hostile_programs import run_child
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
+pytestmark = pytest.mark.usefixtures("artifacts_ready")
+
+# A child that arranges a Ctrl-C a second after its program starts waiting: at the host door, at
+# the gate before a tool, or as a session's turn begins. The program then computes, sleeps, or
+# waits in a tool that never returns; nothing but the interrupt can end it.
+CTRL_C_CHILD = r"""
+import _thread, signal, sys, threading, time
+import wasiverse
+from wasiverse.tools import tool
+row = sys.argv[1]
+main = threading.main_thread().ident
+if row.startswith("raising"):
+    def handler(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGINT, handler)
+    interrupt = lambda: signal.pthread_kill(main, signal.SIGINT)
+else:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    interrupt = _thread.interrupt_main
+def later():
+    threading.Timer(1.0, interrupt).start()
+never = threading.Event()
+@tool
+def block() -> str:
+    "Wait for an event nobody sets."
+    never.wait()
+    return "never"
+def host(request):
+    later()
+    return b"go"
+GO = "import _host\n_host.call(b'go')\n"
+kw = {"timeout_s": None}
+if row.endswith("tool"):
+    def gate(call):
+        later()
+        return True
+    code = "from host import tools\ntools.block()"
+    kw.update(tools=[block], gate=gate)
+else:
+    code = GO + ("import time\ntime.sleep(10**6)" if row.endswith("sleep") else "while True: pass")
+    kw.update(on_host_call=host)
+if row.startswith("raising"):
+    kw["cancel"] = threading.Event()
+started = time.monotonic()
+try:
+    if row == "default-turn":
+        with wasiverse.open_session("python", timeout_s=None, on_host_call=host) as s:
+            s.run(code)
+    else:
+        wasiverse.run("python", ["-c", code], **kw)
+    print("returned", flush=True)
+except KeyboardInterrupt:
+    print("interrupted", flush=True)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+print("next", wasiverse.run("python", ["-c", "print(1)"]).stdout.decode().strip(), flush=True)
+"""
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "default",
+        "default-sleep",
+        "default-turn",
+        "default-tool",
+        "raising",
+        "raising-sleep",
+        "raising-tool",
+    ],
+)
+def test_ctrl_c_stops_a_program_that_never_calls_back(row: str) -> None:
+    """On the main thread with no deadline, a Ctrl-C stops a program that computes, sleeps, or
+    waits in a tool, through run or a session's turn, with Python's own handler or with a handler
+    of the caller's that raises KeyboardInterrupt (beside a cancel event that is never set): the
+    call raises KeyboardInterrupt, and the next run works."""
+    out = run_child(CTRL_C_CHILD, row, timeout=120)
+    assert out.returncode == 0, (row, out.returncode, out.stderr[-1500:])
+    assert out.stdout.strip().splitlines()[-2:] == ["interrupted", "next 1"], (row, out.stdout)
+
+
+# A child whose threads have 256 KiB of stack: the program frees a 20,000-deep list, or recurses
+# through __repr__, from a run on such a thread, a session on one, or run_async on an executor
+# of them.
+SMALL_CALLER = r"""
+import asyncio, concurrent.futures, sys, threading
+import wasiverse
+row = sys.argv[1]
+FREE = "x = []\nfor i in range(20000): x = [x]\ndel x\nprint('ok')"
+REPR = ("class A:\n    def __repr__(self): return repr(self)\n"
+        "try:\n    repr(A())\nexcept RecursionError:\n    print('RecursionError')")
+code = FREE if row.endswith("free") else REPR
+out = {}
+threading.stack_size(256 * 1024)
+if row.startswith("thread"):
+    t = threading.Thread(target=lambda: out.update(d=wasiverse.run("python", ["-c", code])))
+    t.start(); t.join()
+elif row.startswith("session"):
+    def turn():
+        with wasiverse.open_session("python") as s:
+            out.update(d=s.run(code))
+    t = threading.Thread(target=turn)
+    t.start(); t.join()
+else:
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        out["d"] = asyncio.run(wasiverse.run_async("python", ["-c", code], executor=pool))
+d = out["d"]
+print(d.exit_code, d.stopped, d.stdout.decode().strip(), flush=True)
+"""
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "thread-free",
+        "thread-repr",
+        "session-free",
+        "session-repr",
+        "executor-free",
+        "executor-repr",
+    ],
+)
+def test_a_program_cannot_overrun_a_small_calling_thread(row: str) -> None:
+    """A caller whose threads have 256 KiB of stack (musl gives 128 KiB) runs a program that
+    frees a 20,000-deep list, or recurses through __repr__, to its end."""
+    out = run_child(SMALL_CALLER, row, timeout=120)
+    assert out.returncode == 0, (row, out.returncode, out.stderr[-1500:])
+    want = "ok" if row.endswith("free") else "RecursionError"
+    assert out.stdout.strip().splitlines()[-1] == f"0 None {want}", (row, out.stdout)
+
+
+def test_host_code_runs_on_the_callers_thread_in_its_context() -> None:
+    """The door host and every provider method (a generator listing that uses the caller's
+    sqlite3 connection, which refuses any other thread; methods served through __getattr__; a
+    read's buffer; an answer's __bytes__) run on the thread that called, and see its
+    thread-locals and context variables: through run, a session's turn, and run_async, whose
+    caller is the task that awaits it, on its event loop's thread, whatever executor starts the
+    run. A tool runs on a thread of its own, so a time limit can leave it behind, and sees the
+    caller's context variables."""
+    var = contextvars.ContextVar("caller's")
+    local = threading.local()
+    where: list[tuple[str, int]] = []
+    conn_box: dict[str, sqlite3.Connection] = {}
+
+    class Answer(bytes):
+        def __bytes__(self) -> bytes:
+            where.append(("door __bytes__", threading.get_ident()))
+            seen = var.get("none") + ":" + local.__dict__.get("v", "-")
+            return b"door:" + seen.encode()
+
+    def host(request: bytes) -> bytes:
+        where.append(("door", threading.get_ident()))
+        return Answer(b"")
+
+    class Buffered(bytes):
+        def __buffer__(self, flags: int) -> memoryview:
+            where.append(("read __buffer__", threading.get_ident()))
+            return memoryview(b"abc")
+
+    class Provider:
+        def stat(self, path: str) -> Stat:
+            where.append(("stat", threading.get_ident()))
+            return Stat("dir") if path == "/" else Stat("file", size=3)
+
+        def list(self, path: str) -> Any:
+            where.append(("list", threading.get_ident()))
+            conn_box["conn"].execute("select 1")
+            yield ("a", "file")
+
+        def read(self, path: str) -> bytes:
+            where.append(("read", threading.get_ident()))
+            return Buffered(b"abc")
+
+    class Lookup:
+        def __getattr__(self, name: str) -> Any:
+            where.append(("getattr " + name, threading.get_ident()))
+            return getattr(Provider(), name)
+
+    @tool
+    def seen() -> str:
+        """What a tool sees of the caller's context."""
+        return var.get("none")
+
+    files = "import os\nprint(os.listdir('/m'), os.listdir('/g'))\nprint(open('/m/a').read())\n"
+    mounts = [Mount(Provider(), "/m"), Mount(Lookup(), "/g")]
+    # A run takes the door or tools, not both, so each is tried beside the mounts in turn.
+    shapes = {
+        "door": (
+            "import _host\nprint(_host.call(b'x').decode())\n" + files,
+            b"door:set:here\n['a'] ['a']\nabc\n",
+            {"mounts": mounts, "on_host_call": host},
+            {"door", "door __bytes__"},
+        ),
+        "tool": (
+            files + "from host import tools\nprint(tools.seen())\n",
+            b"['a'] ['a']\nabc\nset\n",
+            {"mounts": mounts, "tools": [seen]},
+            set(),
+        ),
+    }
+    code, want, options, host_kinds = shapes["door"]
+
+    def prime() -> int:
+        """Set the caller's context on this thread, and return the thread."""
+        var.set("set")
+        local.v = "here"
+        conn_box["conn"] = sqlite3.connect(":memory:")
+        return threading.get_ident()
+
+    def call(how: str) -> tuple[wasiverse.Completed, int]:
+        me = prime()
+        try:
+            if how == "run":
+                return wasiverse.run("python", ["-c", code], **options), me
+            with wasiverse.open_session("python", **options) as session:
+                return session.run(code), me
+        finally:
+            conn_box["conn"].close()
+
+    def through_async() -> tuple[wasiverse.Completed, int]:
+        async def main() -> tuple[wasiverse.Completed, int]:
+            me = prime()
+            try:
+                done = await wasiverse.run_async("python", ["-c", code], executor=pool, **options)
+                return done, me
+            finally:
+                conn_box["conn"].close()
+
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            return asyncio.run(main())
+
+    for shape, how in [(shape, how) for shape in shapes for how in ("run", "session", "run_async")]:
+        code, want, options, host_kinds = shapes[shape]
+        where.clear()
+        with concurrent.futures.ThreadPoolExecutor(1) as worker:
+            context = contextvars.copy_context()
+            if how == "run_async":
+                done, caller = worker.submit(context.run, through_async).result(120)
+            else:
+                done, caller = worker.submit(context.run, call, how).result(120)
+        label = f"{shape} through {how}"
+        assert (done.exit_code, done.stdout) == (0, want), (label, done.stderr[-1500:])
+        assert done.files is None or done.files.faults == (), (label, done.files)
+        kinds = {kind for kind, _ in where}
+        assert kinds >= {"stat", "list", "read"} | host_kinds, (label, kinds)
+        assert any(kind.startswith("getattr ") for kind in kinds), (label, kinds)
+        assert {ident for _, ident in where} == {caller}, (label, where)
+
+
+# A child that turns on faulthandler, or sets a Python handler for SIGILL, before or after its
+# first run, then runs a program that traps by freeing a 200,000-deep list. The engine turns a
+# trap into a signal its own handler catches; a handler of the host's put in its place must not
+# turn the trap into the host's death or a hang.
+FAULTHANDLER_CHILD = r"""
+import faulthandler, signal, sys
+import wasiverse
+order = sys.argv[1]
+if order in ("before", "before-then-disable"):
+    faulthandler.enable()
+warm = wasiverse.run("python", ["-c", "print(1)"])
+assert warm.exit_code == 0, warm
+if order == "after":
+    faulthandler.enable()
+elif order == "before-then-disable":
+    faulthandler.disable()
+elif order == "after-then-disable":
+    faulthandler.enable()
+    faulthandler.disable()
+elif order == "signal-after":
+    signal.signal(signal.SIGILL, lambda *a: None)
+deep = "x = []\nfor i in range(200000): x = [x]\ndel x"
+try:
+    if order == "session-turn-after":
+        with wasiverse.open_session("python") as session:
+            assert session.run("print(1)").exit_code == 0
+            faulthandler.enable()
+            done = session.run(deep)
+    else:
+        done = wasiverse.run("python", ["-c", deep])
+    print("trapped", done.stopped, flush=True)
+except RuntimeError as e:
+    print("refused", e, flush=True)
+"""
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        "none",
+        "before",
+        "after",
+        "before-then-disable",
+        "after-then-disable",
+        "signal-after",
+        "session-turn-after",
+    ],
+)
+def test_a_faulthandler_change_cannot_kill_the_host(order: str) -> None:
+    """Whatever the order of the host's faulthandler (or its own SIGILL handler) and the first
+    run, a program that traps leaves the host alive: the trap is returned as "stack overflow",
+    or the call is refused with a RuntimeError before the program runs. It never kills the host
+    or hangs it. A hung child is failed after a minute."""
+    out = run_child(FAULTHANDLER_CHILD, order, timeout=60)
+    assert out.returncode == 0, (order, out.returncode, out.stderr[-800:])
+    line = out.stdout.strip().splitlines()[-1]
+    assert line == "trapped stack overflow" or line.startswith("refused "), line
