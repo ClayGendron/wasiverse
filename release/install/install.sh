@@ -83,7 +83,7 @@ main() {
 
     contract() {
         say 'wasiverse publishes archives for:' >&2
-        say '  Linux x86-64 and aarch64, with glibc 2.28 or later, or with musl' >&2
+        say '  Linux x86-64 and aarch64, with glibc 2.28 or later' >&2
         say '  macOS x86-64 and aarch64' >&2
         say '  Windows x86-64 and aarch64, through install.ps1' >&2
         say 'On any other platform, build the command from source: cargo install wasiverse' >&2
@@ -98,7 +98,8 @@ main() {
     # Work out the release target of this machine: from `uname -s` and `uname -m`; on Linux,
     # the C library from musl's loader, else from `ldd --version`, else from `getconf`. Sets
     # `target`, or refuses. Android says so through `uname -o`, and this release has no build
-    # for it: it is refused before its C library is read as Linux's.
+    # for it: it is refused before its C library is read as Linux's. A Linux system with musl
+    # is refused too: this release has no build for it either.
     detect() {
         d_os=$(uname -s 2>/dev/null || true)
         d_machine=$(uname -m 2>/dev/null || true)
@@ -118,8 +119,7 @@ main() {
                 fi
                 detect_libc
                 if [ "$d_libc" = musl ]; then
-                    target="$d_arch-unknown-linux-musl"
-                    return 0
+                    fail 'this release of wasiverse has no build for musl Linux.'
                 fi
                 check_glibc
                 target="$d_arch-unknown-linux-gnu"

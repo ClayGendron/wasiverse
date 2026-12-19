@@ -47,8 +47,6 @@
   "optionalDependencies": {
     "@wasiverse/native-linux-x86_64": "0.1.0",
     "@wasiverse/native-linux-aarch64": "0.1.0",
-    "@wasiverse/native-linux-x86_64-musl": "0.1.0",
-    "@wasiverse/native-linux-aarch64-musl": "0.1.0",
     "@wasiverse/native-macos-x86_64": "0.1.0",
     "@wasiverse/native-macos-aarch64": "0.1.0",
     "@wasiverse/native-windows-x86_64": "0.1.0",

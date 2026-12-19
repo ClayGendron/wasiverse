@@ -13,15 +13,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_DIR = path.resolve(__dirname, "..");
 
 const SUPPORTED =
-  "Supported: Linux x86-64 (glibc), Linux aarch64 (glibc), Linux x86-64 (musl), " +
-  "Linux aarch64 (musl), macOS x86-64, macOS aarch64, Windows x86-64, Windows aarch64. " +
+  "Supported: Linux x86-64 (glibc), Linux aarch64 (glibc), " +
+  "macOS x86-64, macOS aarch64, Windows x86-64, Windows aarch64. " +
   "See https://claygendron.github.io/wasiverse/install/";
 
 const ROWS = [
   [{ platform: "linux", arch: "x64", libc: "glibc" }, "linux-x86_64", "Linux x86-64 (glibc)"],
   [{ platform: "linux", arch: "arm64", libc: "glibc" }, "linux-aarch64", "Linux aarch64 (glibc)"],
-  [{ platform: "linux", arch: "x64", libc: "musl" }, "linux-x86_64-musl", "Linux x86-64 (musl)"],
-  [{ platform: "linux", arch: "arm64", libc: "musl" }, "linux-aarch64-musl", "Linux aarch64 (musl)"],
   [{ platform: "darwin", arch: "x64", libc: "libSystem" }, "macos-x86_64", "macOS x86-64"],
   [{ platform: "darwin", arch: "arm64", libc: "libSystem" }, "macos-aarch64", "macOS aarch64"],
   [{ platform: "win32", arch: "x64", libc: "MSVC runtime" }, "windows-x86_64", "Windows x86-64"],
@@ -31,6 +29,9 @@ const ROWS = [
 const OUT_OF_CONTRACT = [
   [{ platform: "linux", arch: "x64", libc: "unknown libc" }, "Linux x86-64 (unknown libc)"],
   [{ platform: "linux", arch: "ia32", libc: "glibc" }, "Linux ia32 (glibc)"],
+  // musl Linux has no package in this release. It is told what is supported, as the others are.
+  [{ platform: "linux", arch: "x64", libc: "musl" }, "Linux x86-64 (musl)"],
+  [{ platform: "linux", arch: "arm64", libc: "musl" }, "Linux aarch64 (musl)"],
   [{ platform: "linux", arch: "riscv64", libc: "musl" }, "Linux riscv64 (musl)"],
   [{ platform: "win32", arch: "ia32", libc: "MSVC runtime" }, "Windows ia32 (MSVC runtime)"],
   // Android has no package in this release. It is told what is supported, as the others are.

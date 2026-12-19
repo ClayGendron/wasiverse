@@ -101,7 +101,7 @@ def test_npm_publishes_every_package_the_root_last_and_reads_each_back(tmp_path:
     assert sorted(uploads[:-1]) == sorted(
         json.loads((NODE / "package.json").read_text())["optionalDependencies"]
     )
-    assert sum(line.startswith("ok: ") for line in lines) == 9
+    assert sum(line.startswith("ok: ") for line in lines) == 7
 
 
 @pytest.mark.parametrize(
@@ -291,13 +291,13 @@ def _root_copy(tmp: Path, edit: Any) -> Path:
     return root
 
 
-def test_the_npm_set_is_the_eight_platform_packages_and_the_root() -> None:
+def test_the_npm_set_is_the_six_platform_packages_and_the_root() -> None:
     npm = load("npm_release")
     names = [name for name, _ in npm.package_set(NODE)]
-    assert len(names) == 9 and names[-1] == "wasiverse"
-    assert len(set(names)) == 9
-    # This release publishes no package for Android.
-    assert not [name for name in names if "android" in name]
+    assert len(names) == 7 and names[-1] == "wasiverse"
+    assert len(set(names)) == 7
+    # This release publishes no package for Android or for musl Linux.
+    assert not [name for name in names if "android" in name or "musl" in name]
 
 
 def test_a_package_in_the_root_without_a_build_row_stops_the_set(tmp_path: Path) -> None:

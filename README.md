@@ -392,7 +392,7 @@ wasiverse is not a container or a virtual machine. A program in the sandbox cann
 
 The command, the npm package, and the Python wheel are prebuilt for each platform below, and installing one compiles nothing.
 
-- Linux x86-64 and aarch64
+- Linux x86-64 and aarch64, with glibc 2.28 or later
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
 

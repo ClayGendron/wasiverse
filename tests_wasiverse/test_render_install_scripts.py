@@ -70,7 +70,7 @@ def test_rendering_writes_the_release_and_changes_nothing_else(
     # each archive it installs with its digest, in the order the archive names are listed.
     sums = a.read_sums(made_up_sums())
     names = [a.archive_name(VERSION, t) for t in a.TARGETS if a.is_windows(t) == windows]
-    assert len(names) == (2 if windows else 6)
+    assert len(names) == (2 if windows else 4)
     listing = [f"{sums[n]}  {n}" for n in names]
     if windows:
         assert [line.strip() for line in inside_block(template)] == [
@@ -98,7 +98,7 @@ def test_rendering_writes_the_release_and_changes_nothing_else(
 
 def test_sums_missing_an_archive_are_refused(tmp_path: Path) -> None:
     a = archives()
-    for target in ("aarch64-unknown-linux-musl", "aarch64-pc-windows-msvc"):
+    for target in ("aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"):
         name = a.archive_name(VERSION, target)
         sums_file = tmp_path / "ARCHIVE_SHA256SUMS"
         sums_file.write_text(made_up_sums(leave_out=name))

@@ -732,7 +732,7 @@ jobs:
             uv run --no-sync python conformance/sessions.py
 
   # =========================================================================
-  # STAGE 2: Build the host files of every platform (eight rows)
+  # STAGE 2: Build the host files of every platform (six rows)
   # embedding Stage 1's exact artifacts.toml; sign the macOS
   # and Windows commands; pack each row's archive, npm package and wheel from
   # its one binary; test the packed files where each row runs; write the sums,
@@ -768,16 +768,6 @@ jobs:
             rust_target: aarch64-unknown-linux-gnu
             glibc_floor: "2.28"
             uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
-          - platform: linux-x86_64-musl
-            runner: ubuntu-24.04
-            rust_target: x86_64-unknown-linux-musl
-            is_musl: "true"
-            uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
-          - platform: linux-aarch64-musl
-            runner: ubuntu-24.04-arm
-            rust_target: aarch64-unknown-linux-musl
-            is_musl: "true"
-            uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
           - platform: macos-x86_64
             runner: macos-15-intel
             rust_target: x86_64-apple-darwin
@@ -802,15 +792,10 @@ jobs:
         shell: bash
         env:
           RUST_TARGET: ${{ matrix.rust_target }}
-          IS_MUSL: ${{ matrix.is_musl }}
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$RUST_TARGET"
           rustup default "$RUST_TOOLCHAIN"
-          if [ "$IS_MUSL" = "true" ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq musl-tools
-          fi
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.13.5"
@@ -898,7 +883,6 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           TARGET_PLATFORM: ${{ matrix.platform }}
           RUST_TARGET: ${{ matrix.rust_target }}
-          IS_MUSL: ${{ matrix.is_musl }}
           GLIBC_FLOOR: ${{ matrix.glibc_floor }}
         run: |
           set -euo pipefail
@@ -907,14 +891,6 @@ jobs:
           mkdir -p "$out"
           exe=""
           case "$RUST_TARGET" in *-windows-*) exe=".exe" ;; esac
-          # A musl row's shared library is refused when it asks for glibc or its loader: it
-          # would load on the runner and fail on every musl system.
-          needs_glibc() {
-            if readelf -d "$1" | grep -E 'NEEDED.*(libc\.so\.6|ld-linux)'; then
-              echo "ERROR: $1 is linked against glibc" >&2
-              exit 1
-            fi
-          }
           # The notices read every crate's manifest offline, so every crate is fetched first.
           cargo fetch --locked
           py release/third_party_notices.py --target "$RUST_TARGET" --binary command --out "${out}/notices-command.md"
@@ -930,19 +906,6 @@ jobs:
             cp "target/${RUST_TARGET}/release/wasiverse" "${out}/wasiverse"
             cargo zigbuild -p wasiverse-node --release --locked --target "${RUST_TARGET}.${GLIBC_FLOOR}"
             cp "target/${RUST_TARGET}/release/libwasiverse_node.so" "${out}/wasiverse.node"
-          elif [ "$IS_MUSL" = "true" ]; then
-            # The command is static; the addon is a shared library Node loads, so for its build
-            # alone the C runtime is linked dynamically. zig links it against musl. The runner's
-            # own linker would link it against the runner's glibc, which a musl system lacks.
-            cargo build --release --locked --target "$RUST_TARGET" -p wasiverse
-            cp "target/${RUST_TARGET}/release/wasiverse" "${out}/wasiverse"
-            uv venv build/linker-venv
-            uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
-            export PATH="$PWD/build/linker-venv/bin:$PATH"
-            RUSTFLAGS="-C target-feature=-crt-static" \
-              cargo zigbuild -p wasiverse-node --release --locked --target "$RUST_TARGET"
-            cp "target/${RUST_TARGET}/release/libwasiverse_node.so" "${out}/wasiverse.node"
-            needs_glibc "${out}/wasiverse.node"
           else
             cargo build --release --locked --target "$RUST_TARGET" -p wasiverse
             cp "target/${RUST_TARGET}/release/wasiverse${exe}" "${out}/wasiverse${exe}"
@@ -967,10 +930,6 @@ jobs:
             MATURIN_BIN="../build/maturin-venv/Scripts/maturin.exe"
           fi
           MATURIN_EXTRA=(--target "$RUST_TARGET")
-          if [ "$IS_MUSL" = "true" ]; then
-            # zig links the wheel's library against musl, as it links the addon.
-            MATURIN_EXTRA+=(--compatibility musllinux_1_2 --zig)
-          fi
           if [ -n "$GLIBC_FLOOR" ]; then
             if [ ! -d build/linker-venv ]; then
               uv venv build/linker-venv
@@ -980,13 +939,6 @@ jobs:
             MATURIN_EXTRA+=(--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig)
           fi
           (cd python && "$MATURIN_BIN" build --release --locked "${MATURIN_EXTRA[@]}" -o "../${out}")
-          if [ "$IS_MUSL" = "true" ]; then
-            mkdir -p build/musl-wheel
-            unzip -q -o "${out}"/wasiverse-*.whl 'wasiverse/_native*.so' -d build/musl-wheel
-            for lib in build/musl-wheel/wasiverse/_native*.so; do
-              needs_glibc "$lib"
-            done
-          fi
       - name: Check that the Linux glibc files run on the glibc floor
         if: matrix.glibc_floor != ''
         shell: bash
@@ -1034,7 +986,6 @@ jobs:
           set -euo pipefail
           # macOS has shasum, and maybe not sha256sum.
           command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
-          rm -f "dist/runners/${TARGET_PLATFORM}.readelf"
           (
             cd "dist/runners/${TARGET_PLATFORM}"
             while IFS= read -r f; do sha256sum -- "$f"; done \
@@ -1380,14 +1331,6 @@ jobs:
             runner: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
             uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
-          - platform: linux-x86_64-musl
-            runner: ubuntu-24.04
-            rust_target: x86_64-unknown-linux-musl
-            uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
-          - platform: linux-aarch64-musl
-            runner: ubuntu-24.04-arm
-            rust_target: aarch64-unknown-linux-musl
-            uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
           - platform: macos-x86_64
             runner: macos-15-intel
             rust_target: x86_64-apple-darwin
@@ -1497,23 +1440,13 @@ jobs:
           py release/archives.py same "${same[@]}"
 
           want="$("${out}/${binary_name}" --version)"
-          case "$RUST_TARGET" in
-            *-linux-musl)
-              arch="${RUST_TARGET%%-*}"
-              uv pip install --target build/pack-check --python-platform "${arch}-unknown-linux-musl" \
-                --no-deps --no-index "$wheel"
-              got="$(build/pack-check/bin/wasiverse --version)"
-              ;;
-            *)
-              uv venv build/pack-venv
-              uv pip install --python build/pack-venv --no-deps --no-index "$wheel"
-              if [ -f build/pack-venv/Scripts/wasiverse.exe ]; then
-                got="$(build/pack-venv/Scripts/wasiverse.exe --version)"
-              else
-                got="$(build/pack-venv/bin/wasiverse --version)"
-              fi
-              ;;
-          esac
+          uv venv build/pack-venv
+          uv pip install --python build/pack-venv --no-deps --no-index "$wheel"
+          if [ -f build/pack-venv/Scripts/wasiverse.exe ]; then
+            got="$(build/pack-venv/Scripts/wasiverse.exe --version)"
+          else
+            got="$(build/pack-venv/bin/wasiverse --version)"
+          fi
           [ "$got" = "$want" ] || { echo "ERROR: the installed wheel's command says '$got', the bare binary '$want'" >&2; exit 1; }
           echo "the wheel installs with uv and its command runs: $got"
 
@@ -1743,18 +1676,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: alpine-3.24.4
-            platform: linux-x86_64-musl
-            runner: ubuntu-24.04
-            node: node-v22.24.0-linux-x64-musl.tar.xz
-            bun: bun-v1.2.14-linux-x64-musl.zip
-            python: cpython-3.13.14+20260718-x86_64-unknown-linux-musl-install_only.tar.gz
-          - image: alpine-3.24.4
-            platform: linux-aarch64-musl
-            runner: ubuntu-24.04-arm
-            node: node-v22.24.0-linux-arm64-musl.tar.xz
-            bun: bun-v1.2.14-linux-aarch64-musl.zip
-            python: cpython-3.13.14+20260718-aarch64-unknown-linux-musl-install_only.tar.gz
           # glibc 2.28, the floor the Linux glibc rows are linked for, beside the symbol check
           # the build runs on the same files.
           - image: almalinux-8.10-20261114
@@ -1812,14 +1733,8 @@ jobs:
         run: |
           set -euo pipefail
           image="$(python3 -I release/release_pins.py image "$IMAGE")"
-          prep=""
-          case "$IMAGE" in
-            # The musl builds of Node and Bun link the C++ runtime, which Alpine's base image
-            # leaves out; apk takes it from Alpine's signed repository for this release.
-            alpine-*) prep="apk add --no-cache libstdc++ libgcc >/dev/null && " ;;
-          esac
           docker run --rm -v "$PWD:/w:ro" -w /w "$image" sh -c \
-            "${prep}sh release/container_check.sh build/check/packed ${TARGET_PLATFORM} build/check/tools"
+            "sh release/container_check.sh build/check/packed ${TARGET_PLATFORM} build/check/tools"
 
   verify-w3-live-download-and-upstream:
     name: Stage 2 - W3 download gate and 1,399 upstream Python suites (pre-publish)
@@ -2122,7 +2037,7 @@ jobs:
             done < <(python3 -I release/archives.py names "$VERSION")
             (cd "$assets" && sha256sum -- "${names[@]}") > build-archive-sums
             mv build-archive-sums "$assets/ARCHIVE_SHA256SUMS"
-            [ "$(wc -l < "$assets/ARCHIVE_SHA256SUMS")" -eq 16 ] || { echo "ERROR: ARCHIVE_SHA256SUMS does not hold 16 files" >&2; exit 1; }
+            [ "$(wc -l < "$assets/ARCHIVE_SHA256SUMS")" -eq 12 ] || { echo "ERROR: ARCHIVE_SHA256SUMS does not hold 12 files" >&2; exit 1; }
 
             if [ "$LANE" = "class_a_runner" ]; then
               # A runner lane's release is not wasiverse-v<version>, the address the install

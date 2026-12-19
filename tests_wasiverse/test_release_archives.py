@@ -23,8 +23,6 @@ MEMBERS = ["wasiverse", "LICENSE", "README.md", "THIRD-PARTY-NOTICES.md"]
 CONTRACT = {
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
-    "x86_64-unknown-linux-musl",
-    "aarch64-unknown-linux-musl",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
@@ -242,8 +240,16 @@ def test_every_packed_copy_of_the_command_is_the_bare_binary(target: str) -> Non
     ]
 
 
-@pytest.mark.parametrize("target", ["aarch64-linux-android", "x86_64-linux-android"])
-def test_android_is_not_a_row_of_the_release(target: str) -> None:
+@pytest.mark.parametrize(
+    "target",
+    [
+        "aarch64-linux-android",
+        "x86_64-linux-android",
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-musl",
+    ],
+)
+def test_android_and_musl_are_not_rows_of_the_release(target: str) -> None:
     a = archives()
     refused = "is not a target the command is published for"
     for name in (a.archive_name, a.binary_name):

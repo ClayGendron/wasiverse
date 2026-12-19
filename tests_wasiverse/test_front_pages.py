@@ -348,17 +348,18 @@ def no_wheel_platforms(root: Path) -> list[str]:
 def test_the_readme_says_the_python_wheel_is_published_for_every_platform() -> None:
     """The README lists every platform the command runs on. Each has a Python wheel, as the
     install page's table says, so the README names no platform without one. Neither page
-    offers Android, which this release does not build for."""
+    offers Android or musl Linux, which this release does not build for."""
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     assert no_wheel_platforms(ROOT) == []
     platforms = " ".join(section(text, "The Platforms"))
     assert "the Python wheel are prebuilt for each platform below" in platforms
     assert "published for each but" not in platforms
     page = (ROOT / "docs" / "wasiverse" / "install.md").read_text(encoding="utf-8")
-    assert "Android" not in text
-    # The install page names Android once, to say so.
-    assert page.count("Android") == 1
-    assert "This release does not support Android." in section(page, "Platforms")[-2:]
+    assert "Android" not in text and "musl" not in text and "Alpine" not in text
+    # The install page names each once, to say so.
+    assert [page.count(name) for name in ("Android", "musl", "Alpine")] == [1, 1, 1]
+    unsupported = "This release does not support Android or musl Linux such as Alpine."
+    assert unsupported in section(page, "Platforms")[-2:]
 
 
 def test_the_wordmark_is_three_outline_drawings() -> None:
@@ -397,7 +398,7 @@ def test_the_published_fields_name_the_new_addresses() -> None:
 
     node = ROOT / "crates" / "wasiverse-node"
     manifests = [node / "package.json", *sorted((node / "npm").glob("*/package.json"))]
-    assert len(manifests) >= 9
+    assert len(manifests) >= 7
     for path in manifests:
         pkg = json.loads(path.read_text(encoding="utf-8"))
         got = (pkg["homepage"], pkg["repository"]["url"], pkg["bugs"]["url"])

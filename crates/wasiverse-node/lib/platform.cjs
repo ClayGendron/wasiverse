@@ -17,15 +17,14 @@ const MISSING = ERROR_CODES.NATIVE_PACKAGE_MISSING;
 const PLATFORMS = [
   { platform: "linux", arch: "x64", libc: "glibc", key: "linux-x86_64" },
   { platform: "linux", arch: "arm64", libc: "glibc", key: "linux-aarch64" },
-  { platform: "linux", arch: "x64", libc: "musl", key: "linux-x86_64-musl" },
-  { platform: "linux", arch: "arm64", libc: "musl", key: "linux-aarch64-musl" },
   { platform: "darwin", arch: "x64", libc: null, key: "macos-x86_64" },
   { platform: "darwin", arch: "arm64", libc: null, key: "macos-aarch64" },
   { platform: "win32", arch: "x64", libc: null, key: "windows-x86_64" },
   { platform: "win32", arch: "arm64", libc: null, key: "windows-aarch64" },
 ];
 
-// Android has no package in this release. Its names stay for the message that says so.
+// Android and musl Linux have no package in this release. Their names stay, and musl is still
+// told from glibc, for the message that says so.
 const OS_NAMES = { linux: "Linux", darwin: "macOS", win32: "Windows", android: "Android" };
 const ARCH_NAMES = { x64: "x86-64", arm64: "aarch64" };
 const LIBC_NAMES = { darwin: "libSystem", win32: "MSVC runtime", android: "Bionic" };

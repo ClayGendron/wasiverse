@@ -134,6 +134,19 @@ def test_the_release_makes_nothing_for_android(wf: dict[str, Any]) -> None:
     assert not [p for p in manifest.REQUIRED_CWASM_PLATFORMS if "android" in p]
 
 
+def test_the_release_makes_nothing_for_musl(wf: dict[str, Any]) -> None:
+    """No program runs on a musl system as the engine is built, so this release builds, packs,
+    tests, and publishes nothing for musl Linux, and it runs no Alpine container."""
+    text = WORKFLOW.read_text(encoding="utf-8").lower()
+    assert "musl" not in text and "alpine" not in text
+    archives = _release_module("archives")
+    assert not [t for t in archives.TARGETS if "musl" in t]
+    assert not [f for f in archives.NPM_FOLDERS.values() if "musl" in f]
+    # Every Linux row left is linked for the glibc floor.
+    linux = [r for r in rows(job(wf, "build-runners")) if r["platform"].startswith("linux-")]
+    assert [r.get("glibc_floor") for r in linux] == ["2.28", "2.28"]
+
+
 def test_the_precompile_list_is_the_platforms_the_catalog_requires(wf: dict[str, Any]) -> None:
     text = scripts(job(wf, "precompile-cwasm"))
     assert "--features all-arch" in text
@@ -723,7 +736,7 @@ def test_images_are_pinned_by_digest(wf: dict[str, Any]) -> None:
         assert "container" not in j and "services" not in j, name
     containers = job(wf, "test-containers")
     images = {r["image"] for r in rows(containers)}
-    assert images == {"alpine-3.24.4", "almalinux-8.10-20261114"}
+    assert images == {"almalinux-8.10-20261114"}
     for image in images:
         assert "@sha256:" in pins.image(image, text)
     run = scripts(containers)
@@ -793,32 +806,6 @@ def test_the_built_guests_catalog_keeps_every_pin_and_names_no_precompiled_modul
         cut(full.replace(compiled, "# a note\n" + compiled, 1))
     with pytest.raises(ValueError, match="pins no file"):
         cut("\n".join([head, compiled]))
-
-
-def test_a_musl_rows_libraries_are_linked_by_zig_and_refused_when_they_need_glibc(
-    wf: dict[str, Any],
-) -> None:
-    built = scripts(job(wf, "build-runners"))
-    musl = built.split('elif [ "$IS_MUSL" = "true" ]; then', 1)[1].split("\nelse\n", 1)[0]
-    # The command stays static; the addon alone is linked dynamically, by zig, then read.
-    assert in_order(
-        musl,
-        'cargo build --release --locked --target "$RUST_TARGET" -p wasiverse\n',
-        "release/linker.txt",
-        'RUSTFLAGS="-C target-feature=-crt-static"',
-        'cargo zigbuild -p wasiverse-node --release --locked --target "$RUST_TARGET"',
-        'needs_glibc "${out}/wasiverse.node"',
-    )
-    assert "cargo build -p wasiverse-node" not in musl
-    assert "MATURIN_EXTRA+=(--compatibility musllinux_1_2 --zig)" in built
-    assert in_order(
-        built,
-        "needs_glibc() {",
-        "NEEDED.*(libc\\.so\\.6|ld-linux)",
-        '"$MATURIN_BIN" build --release --locked',
-        "unzip -q -o \"${out}\"/wasiverse-*.whl 'wasiverse/_native*.so'",
-        'needs_glibc "$lib"',
-    )
 
 
 def test_the_container_check_loads_the_wheels_library() -> None:

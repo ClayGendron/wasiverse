@@ -412,7 +412,7 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
 
 
 def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
-    """Release workflow enforces two-stage ordering, 8 host targets, and pinned SHAs."""
+    """Release workflow enforces two-stage ordering, 6 host targets, and pinned SHAs."""
     import re
 
     wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
@@ -511,12 +511,11 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "macos-aarch64",
         "windows-x86_64",
         "windows-aarch64",
-        "linux-x86_64-musl",
-        "linux-aarch64-musl",
     ):
         assert f"platform: {target_key}" in wf, f"missing host matrix target {target_key}"
-    # This release has no Android row.
+    # This release has no Android row and no musl row.
     assert "platform: android" not in wf
+    assert "-musl" not in wf
 
     # Every third-party GitHub Action reference must be pinned to a 40-hex commit SHA.
     for match in re.finditer(r"^\s*-?\s*uses:\s*([^\s#]+)", wf, re.MULTILINE):
@@ -533,8 +532,6 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "macos-aarch64": "@wasiverse/native-macos-aarch64",
         "windows-x86_64": "@wasiverse/native-windows-x86_64",
         "windows-aarch64": "@wasiverse/native-windows-aarch64",
-        "linux-x86_64-musl": "@wasiverse/native-linux-x86_64-musl",
-        "linux-aarch64-musl": "@wasiverse/native-linux-aarch64-musl",
     }
     assert set(opt_deps.keys()) == set(expected_npm.values())
     for folder, pkg_name in expected_npm.items():

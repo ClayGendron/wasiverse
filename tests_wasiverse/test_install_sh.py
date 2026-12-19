@@ -408,8 +408,6 @@ ROWS = [
         None,
         "aarch64-unknown-linux-gnu",
     ),
-    ("Linux", "x86_64", "GNU/Linux", MUSL_LDD, None, "x86_64-unknown-linux-musl"),
-    ("Linux", "aarch64", "GNU/Linux", MUSL_LDD, None, "aarch64-unknown-linux-musl"),
     ("Darwin", "x86_64", "", None, None, "x86_64-apple-darwin"),
     ("Darwin", "arm64", "", None, None, "aarch64-apple-darwin"),
     ("Darwin", "x86_64", "", None, "1", "aarch64-apple-darwin"),
@@ -473,7 +471,7 @@ def test_each_published_platform_maps_to_its_archive(
 
 CONTRACT_LINES = [
     "wasiverse publishes archives for:",
-    "  Linux x86-64 and aarch64, with glibc 2.28 or later, or with musl",
+    "  Linux x86-64 and aarch64, with glibc 2.28 or later",
     "  macOS x86-64 and aarch64",
     "  Windows x86-64 and aarch64, through install.ps1",
     "On any other platform, build the command from source: cargo install wasiverse",
@@ -543,6 +541,30 @@ def test_android_downloads_and_installs_nothing(release: Release) -> None:
     assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_ANDROID)
     assert server.hits == 0
     assert not prefix.exists() and not (release.home / ".local").exists()
+
+
+NO_MUSL = "error: this release of wasiverse has no build for musl Linux.\n"
+
+
+@pytest.mark.parametrize("sh", SHELLS)
+@pytest.mark.parametrize("arch", ["aarch64", "x86_64"])
+def test_musl_linux_is_told_this_release_has_no_build_for_it(
+    tmp_path: Path, arch: str, sh: str
+) -> None:
+    # A Linux machine whose C library is musl gets no archive, and is not sent to build from
+    # source.
+    row = ("Linux", arch, "GNU/Linux", MUSL_LDD, None)
+    done = print_target(tmp_path, row, sh)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_MUSL)
+
+
+def test_musl_linux_downloads_and_installs_nothing(release: Release) -> None:
+    row = ("Linux", "x86_64", "GNU/Linux", MUSL_LDD, None)
+    path = machine(release.tmp / "machine", *row) + os.pathsep + os.environ["PATH"]
+    done, server = release.install(path=path)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_MUSL)
+    assert server.hits == 0
+    assert not (release.home / ".local").exists()
 
 
 # --- options and folders ----------------------------------------------------------------------

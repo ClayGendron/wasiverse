@@ -15,13 +15,12 @@ Installing wasiverse does not install its programs. A program is downloaded on i
 | Platform | Release archive | Python wheel | npm package |
 |---|---|---|---|
 | Linux x86-64 and aarch64, glibc 2.28 or later | yes | yes | `@wasiverse/native-linux-x86_64`, `-aarch64` |
-| Linux x86-64 and aarch64, musl 1.2 or later | yes | yes | `@wasiverse/native-linux-x86_64-musl`, `-aarch64-musl` |
 | macOS x86-64 and aarch64 | yes | yes | `@wasiverse/native-macos-x86_64`, `-aarch64` |
 | Windows x86-64 and aarch64 | yes | yes | `@wasiverse/native-windows-x86_64`, `-aarch64` |
 
 On another platform that Rust and Wasmtime support, build the command from source with `cargo install wasiverse`.
 
-This release does not support Android.
+This release does not support Android or musl Linux such as Alpine.
 
 ## Python
 
