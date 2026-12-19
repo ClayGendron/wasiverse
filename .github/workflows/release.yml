@@ -2226,6 +2226,8 @@ jobs:
             local dir="$1" sums="$2"
             (cd "$dir" && sha256sum -c "$sums")
             while read -r _sha name; do
+              # A Windows row writes each name after a star, its mark for a file read as bytes.
+              name="${name#\*}"
               [ -n "$name" ] || continue
               stage_file "$dir/$name"
             done < "$dir/$sums"
@@ -2264,7 +2266,11 @@ jobs:
               python3 -I release/render_install_scripts.py "$VERSION" "$assets/ARCHIVE_SHA256SUMS" build/install-scripts
               for f in build/install-scripts/*; do stage_file "$f"; done
               python3 -I release/package_manifests.py "$VERSION" "$assets/ARCHIVE_SHA256SUMS" build/package-manifests
-              for f in build/package-manifests/*; do stage_file "$f"; done
+              # The winget manifest's three files sit in a folder of their own; a release's
+              # files are flat, so each is staged by its own name.
+              while IFS= read -r f; do
+                stage_file "$f"
+              done < <(find build/package-manifests -type f | LC_ALL=C sort)
             fi
 
             # Every npm package of the set and every crate is here, by its exact name.

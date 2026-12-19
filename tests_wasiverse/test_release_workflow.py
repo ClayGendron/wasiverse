@@ -826,6 +826,38 @@ def test_the_container_check_loads_the_wheels_library() -> None:
     assert "the wheel's library did not load" in check
 
 
+def test_the_sums_step_stages_a_windows_rows_files_and_the_winget_folders(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not on PATH")
+    script = scripts(job(wf, "stage2-attest-and-verify"))
+    start = script.index("assets=release-assets")
+    functions = script[start : script.index("if [ -f incoming/stage1/STAGE1_SHA256SUMS ]")]
+    assert "stage_listed() {" in functions and "stage_file() {" in functions
+    row = tmp_path / "row"
+    row.mkdir()
+    (row / "a.exe").write_bytes(b"a")
+    (row / "b.zip").write_bytes(b"b")
+    digest = {n: hashlib.sha256((row / n).read_bytes()).hexdigest() for n in ("a.exe", "b.zip")}
+    # One name as a Windows row writes it, after a star, and one as Linux writes it.
+    (row / "SUMS").write_text(f"{digest['a.exe']} *a.exe\n{digest['b.zip']}  b.zip\n")
+    manifests = tmp_path / "build" / "package-manifests"
+    (manifests / "winget").mkdir(parents=True)
+    (manifests / "wasiverse.rb").write_text("formula\n")
+    (manifests / "winget" / "One.yaml").write_text("one\n")
+    stage = script[script.index("# The winget manifest's three files") :]
+    stage = stage[: stage.index("done < <(find build/package-manifests") + len("done")]
+    stage += " < <(find build/package-manifests -type f | LC_ALL=C sort)"
+    shim = 'command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }\n'
+    body = f"set -euo pipefail\n{shim}{functions}\nstage_listed row SUMS\n{stage}\n"
+    done = subprocess.run([bash, "-c", body], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    staged = sorted(p.name for p in (tmp_path / "release-assets").iterdir())
+    assert staged == ["One.yaml", "a.exe", "b.zip", "wasiverse.rb"]
+
+
 def test_stage_1_runs_the_session_checks_on_the_programs_it_built(wf: dict[str, Any]) -> None:
     built = scripts(job(wf, "build-guests-linux"))
     # The branch that builds every guest, after the one that builds a single guest.
