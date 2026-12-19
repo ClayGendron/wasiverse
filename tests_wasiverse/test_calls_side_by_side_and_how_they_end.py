@@ -1,0 +1,487 @@
+"""Calls made side by side each get their own result; a call ends as its caller says, by a
+cancel event, a deadline, a cancelled task or Ctrl-C, whether the program computes, sleeps or
+waits in the host door; and the process around the calls exits and forks cleanly.
+
+A check whose defect would make a call run for ever, or would end the whole process, runs its
+calls in a child process with a fail-safe timeout of 120 s, which is not a timing."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import wasiverse
+
+from tests_wasiverse._fixtures import (
+    TEST_ARTIFACTS_DIR,
+    TEST_CACHE_DIR,
+    _wasiverse_test_env,
+    artifacts_ready,
+)
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
+
+def _child(script: str, *args: str) -> list[str]:
+    """`script` in a fresh Python process that finds the same store and cache; its stdout lines."""
+    env = {
+        **os.environ,
+        "WASIVERSE_STORE": str(TEST_ARTIFACTS_DIR),
+        "WASIVERSE_CACHE": str(TEST_CACHE_DIR),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", script, *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    assert out.returncode == 0, (out.returncode, out.stdout[-1500:], out.stderr[-1500:])
+    return out.stdout.splitlines()
+
+
+def test_calls_on_one_root_from_four_threads_get_their_own_output(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    done: dict[int, wasiverse.Completed] = {}
+
+    def call(i: int) -> None:
+        done[i] = wasiverse.run("python", ["-c", f"print({i})"], root=str(tmp_path))
+
+    threads = [threading.Thread(target=call, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert {i: (d.exit_code, d.stdout) for i, d in done.items()} == {
+        i: (0, f"{i}\n".encode()) for i in range(4)
+    }
+
+
+MIXED = r"""
+import sys, threading
+import wasiverse
+
+THREADS, CALLS = 8, int(sys.argv[1])
+run = lambda args, **kw: wasiverse.run("python", args, **kw)
+run(["-c", "pass"])
+wrong, raised = [], []
+
+
+def one(kind, token):
+    want = f"{token}\n".encode()
+    if kind == "print":
+        r = run(["-c", f"print({token!r})"])
+        return r if (r.exit_code, r.stdout) != (0, want) else None
+    if kind == "door":
+        code = "import _host; print(_host.call(b'x').decode())"
+        r = run(["-c", code], on_host_call=lambda frame, t=token: t.encode())
+        return r if (r.exit_code, r.stdout) != (0, want) else None
+    if kind == "sleep":
+        r = run(["-c", f"import time; time.sleep(0.01); print({token!r})"])
+        return r if (r.exit_code, r.stdout) != (0, want) else None
+    if kind == "fuel":
+        r = run(["-c", f"print({token!r})"], max_fuel=10**10)
+        return r if (r.exit_code, r.stdout, r.fuel_used is None) != (0, want, False) else None
+    # A deadline may end the call before its print; the door, called after the print, says
+    # whether the print ran. Nothing but the call's own token is ever allowed.
+    printed = []
+    code = f"import _host; print({token!r}, flush=True); _host.call(b'x')\nwhile True: pass"
+    r = run(["-c", code], on_host_call=lambda frame: printed.append(1) or b"", timeout_s=0.2)
+    allowed = {want} if printed else {b"", want}
+    return r if r.stopped != "timeout" or r.stdout not in allowed else None
+
+
+def worker(w):
+    for i in range(CALLS):
+        kind = ("print", "door", "sleep", "fuel", "deadline")[(w + i) % 5]
+        try:
+            bad = one(kind, f"t-{w}-{i}")
+        except BaseException as e:
+            raised.append(f"{kind}: {type(e).__name__}: {e}"[:200])
+            continue
+        if bad is not None:
+            wrong.append(f"{kind}: {bad}"[:300])
+
+
+sys.setswitchinterval(1e-6)  # frequent thread switches make a race in shared state likely
+threads = [threading.Thread(target=worker, args=(w,)) for w in range(THREADS)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(f"{THREADS * CALLS} calls, {len(wrong)} wrong, {len(raised)} raised")
+for line in (raised + wrong)[:5]:
+    print(line)
+"""
+
+
+def test_concurrent_calls_of_every_kind_get_their_own_results(artifacts_ready: Path) -> None:
+    """Eight threads make 25 calls each, a mix of output, the door, a sleep, a fuel cap and a
+    deadline that stops the call: every call gets its own result and nothing raises. In a child
+    process, so shared state a race corrupted cannot reach the tests that follow.
+    Thirty to forty seconds."""
+    lines = _child(MIXED, "25")
+    assert lines[:1] == ["200 calls, 0 wrong, 0 raised"], lines
+
+
+LOOP_FREE = r"""
+import asyncio, contextvars, threading
+import wasiverse
+
+gate, late = threading.Event(), threading.Event()
+request = contextvars.ContextVar("request")
+
+
+def host(frame):
+    # The program waits here until the loop has turned 1,000 times. A blocked loop never turns:
+    # the first wait ends at its fail-safe, and every later one at once.
+    if request.get(None) != "from main":
+        return b"NO CONTEXT"
+    if gate.wait(0 if late.is_set() else 60):
+        return b"ok"
+    late.set()
+    return b"LATE"
+
+
+CODE = "import _host, sys\na = _host.call(b'x')\nprint(sys.argv[1] if a == b'ok' else a.decode())"
+
+
+async def count():
+    for _ in range(1000):
+        await asyncio.sleep(0)
+    gate.set()
+
+
+async def main():
+    request.set("from main")
+    counter = asyncio.create_task(count())
+    calls = [wasiverse.run_async("python", ["-c", CODE, f"t{i}"], on_host_call=host)
+             for i in range(4)]
+    done = await asyncio.gather(*calls)
+    await counter
+    print(sorted(r.stdout.decode().strip() for r in done))
+
+
+asyncio.run(main())
+"""
+
+
+def test_async_calls_leave_the_event_loop_free(artifacts_ready: Path) -> None:
+    """Four `run_async` calls each wait in the door until the event loop has turned 1,000 times,
+    so they finish only if the loop runs while they do; the host function sees the caller's
+    context variables."""
+    assert _child(LOOP_FREE) == ["['t0', 't1', 't2', 't3']"]
+
+
+CANCEL_TASK = r"""
+import asyncio, concurrent.futures, os, sys, tempfile, threading
+tempfile.tempdir = sys.argv[2]
+import wasiverse
+
+# The sleeping program computes once it wakes, so only the stop can end it then.
+WORK = {"busy": "while True: pass", "sleeping": "import time; time.sleep(10**6)\nwhile True: pass"}[
+    sys.argv[1]
+]
+
+
+class Counting(concurrent.futures.ThreadPoolExecutor):
+    submitted = finished = 0
+
+    def submit(self, fn, /, *args, **kwargs):
+        Counting.submitted += 1
+
+        def counted(*a, **k):
+            try:
+                return fn(*a, **k)
+            finally:
+                Counting.finished += 1
+
+        return super().submit(counted, *args, **kwargs)
+
+
+pool = Counting(1)  # one worker: a new call completes only if the cancelled one freed it
+started = threading.Event()
+
+
+def host(frame):
+    started.set()
+    return b""
+
+
+async def main():
+    code = "import _host\n_host.call(b'x')\n" + WORK
+    call = wasiverse.run_async("python", ["-c", code], on_host_call=host, root=True,
+                               timeout_s=None, executor=pool)
+    task = asyncio.create_task(call)
+    await asyncio.to_thread(started.wait, 120)
+    task.cancel()
+    try:
+        await task
+        print("not cancelled")
+    except asyncio.CancelledError:
+        idle = Counting.finished == Counting.submitted
+        print("cancelled", idle, sorted(os.listdir(sys.argv[2])))
+    done = await wasiverse.run_async("python", ["-c", "print('next')"], executor=pool)
+    print(done.stdout)
+
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize("work", ["busy", "sleeping"])
+def test_cancelling_an_async_call_stops_its_program(
+    artifacts_ready: Path, tmp_path: Path, work: str
+) -> None:
+    """Cancelling the task that awaits `run_async` stops its program, computing or asleep, frees
+    its worker and removes its private root before `CancelledError` reaches the caller. The
+    program has no deadline, so only the cancel can end it."""
+    assert _child(CANCEL_TASK, work, str(tmp_path)) == ["cancelled True []", "b'next\\n'"]
+
+
+DOOR = "import _host\n_host.call(b'x')\n"
+
+
+@pytest.mark.parametrize("work", ["while True: pass", "import time; time.sleep(10**6)"])
+def test_a_cancel_event_stops_a_program_that_computes_or_sleeps(
+    artifacts_ready: Path, work: str
+) -> None:
+    """`run(cancel=event)` stops the program once the event is set, whether it computes or
+    sleeps, and names the stop "cancelled", with no exit code and no fuel count."""
+    event = threading.Event()
+
+    def sets(frame: bytes) -> bytes:
+        event.set()
+        return b""
+
+    done = wasiverse.run(
+        "python", ["-c", DOOR + work], on_host_call=sets, cancel=event, timeout_s=None
+    )
+    assert (done.exit_code, done.stopped, done.fuel_used) == (None, "cancelled", None), done
+
+
+def test_a_host_that_raises_cancelled_error_stops_the_call_under_cancel(
+    artifacts_ready: Path,
+) -> None:
+    """A host function that raises `asyncio.CancelledError` stops the call, which raises it to
+    the caller, though the program would catch the door's error and compute on with no deadline,
+    and though the call has a cancel event of its own."""
+
+    def raises(frame: bytes) -> bytes:
+        raise asyncio.CancelledError
+
+    code = (
+        "import _host\ntry:\n    _host.call(b'x')\nexcept Exception:\n    pass\nwhile True: pass\n"
+    )
+    with pytest.raises(asyncio.CancelledError):
+        wasiverse.run(
+            "python", ["-c", code], on_host_call=raises, cancel=threading.Event(), timeout_s=None
+        )
+
+
+def test_a_deadline_under_a_cancel_event_is_named_a_timeout(artifacts_ready: Path) -> None:
+    """With a cancel event that is never set, the deadline still stops a computing program and
+    is named "timeout", with no fuel count."""
+    done = wasiverse.run(
+        "python", ["-c", "while True: pass"], cancel=threading.Event(), timeout_s=0.2
+    )
+    assert (done.exit_code, done.stopped, done.fuel_used) == (None, "timeout", None), done
+
+
+AFTER_THE_DOOR = DOOR + "print('after the door')\n"
+
+
+@pytest.mark.parametrize("size", [2, 0], ids=["an answer", "an empty answer"])
+def test_a_cancel_while_the_host_holds_the_door_is_named(artifacts_ready: Path, size: int) -> None:
+    """A cancel set while the host function still holds the door, which it keeps for a second
+    after, names the run "cancelled", with no exit code, no fuel count and nothing the program
+    would print after the door."""
+    event = threading.Event()
+
+    def holds(frame: bytes) -> bytes:
+        event.set()
+        time.sleep(1.0)
+        return b"ok"[:size]
+
+    done = wasiverse.run(
+        "python", ["-c", AFTER_THE_DOOR], on_host_call=holds, cancel=event, timeout_s=None
+    )
+    ending = (done.exit_code, done.stopped, done.fuel_used, done.stdout)
+    assert ending == (None, "cancelled", None, b""), done
+
+
+def test_a_deadline_that_passes_while_the_host_holds_the_door_is_named(
+    artifacts_ready: Path,
+) -> None:
+    """A deadline that passes while the host function holds the door names the run "timeout",
+    with no exit code, no fuel count and nothing printed after the door. The host notes that the
+    program reached the door, so the deadline did not pass before. About 4 s."""
+    reached = threading.Event()
+
+    def holds(frame: bytes) -> bytes:
+        reached.set()
+        time.sleep(3.0)
+        return b"ok"
+
+    done = wasiverse.run(
+        "python",
+        ["-c", AFTER_THE_DOOR],
+        on_host_call=holds,
+        cancel=threading.Event(),
+        timeout_s=2.0,
+    )
+    assert reached.is_set()
+    ending = (done.exit_code, done.stopped, done.fuel_used, done.stdout)
+    assert ending == (None, "timeout", None, b""), done
+
+
+CTRL_C = r"""
+import signal, sys, threading, time
+signal.signal(signal.SIGINT, signal.default_int_handler)  # as in a plain script
+import wasiverse
+
+
+def host(frame):
+    def later():
+        time.sleep(0.5)  # a trigger, not a measurement: the program is computing or asleep by then
+        signal.raise_signal(signal.SIGINT)
+
+    threading.Thread(target=later, daemon=True).start()
+    return b"ok"
+
+
+work = "x = 0\nfor i in range(30_000_000):\n    x += i\n" if sys.argv[1] == "computes" else ""
+sleep = "import time\ntime.sleep(10**6)\nprint('woke')\n"
+code = "import _host\n_host.call(b'go')\n" + work + sleep
+try:
+    done = wasiverse.run("python", ["-c", code], on_host_call=host, timeout_s=None)
+    print("returned", done.exit_code, done.stopped, done.stdout)
+except KeyboardInterrupt:
+    print("KeyboardInterrupt")
+print("next", wasiverse.run("python", ["-c", "print(1)"]).stdout)
+"""
+
+
+@pytest.mark.parametrize("when", ["computes", "waits"])
+def test_ctrl_c_while_the_program_runs_ends_the_call(artifacts_ready: Path, when: str) -> None:
+    """Ctrl-C on the main thread while the program computes or sleeps raises
+    `KeyboardInterrupt` from `run`, and the process goes on to make another call."""
+    assert _child(CTRL_C, when) == ["KeyboardInterrupt", "next b'1\\n'"]
+
+
+CTRL_C_AND_CANCEL = r"""
+import signal, threading, time
+signal.signal(signal.SIGINT, signal.default_int_handler)
+import wasiverse
+
+event = threading.Event()
+
+
+def holds(frame):
+    signal.raise_signal(signal.SIGINT)
+    event.set()
+    time.sleep(1.0)
+    return b"ok"
+
+
+code = "import _host\n_host.call(b'x')\nprint('after the door')\n"
+try:
+    r = wasiverse.run("python", ["-c", code], on_host_call=holds, cancel=event, timeout_s=None)
+    print("returned", r.stopped)
+except KeyboardInterrupt:
+    print("KeyboardInterrupt")
+"""
+
+
+def test_ctrl_c_comes_before_a_cancel_both_pending_in_the_door(artifacts_ready: Path) -> None:
+    """Ctrl-C and a cancel both pending while the host holds the door: the call raises
+    `KeyboardInterrupt`."""
+    assert _child(CTRL_C_AND_CANCEL) == ["KeyboardInterrupt"]
+
+
+AT_EXIT = r"""
+import asyncio, threading
+import wasiverse
+
+started = threading.Event()
+
+
+def host(frame):
+    started.set()
+    return b""
+
+
+loop = asyncio.new_event_loop()
+threading.Thread(target=loop.run_forever, daemon=True).start()
+code = "import _host\n_host.call(b'x')\nwhile True: pass"
+for _ in range(2):
+    call = wasiverse.run_async("python", ["-c", code], on_host_call=host, timeout_s=None)
+    asyncio.run_coroutine_threadsafe(call, loop)
+started.wait(120)
+print("exiting")
+"""
+
+
+def test_the_process_exits_while_async_programs_run(artifacts_ready: Path) -> None:
+    """At interpreter exit the programs `run_async` started on its own workers, with no
+    deadline, are stopped, so the process exits."""
+    assert _child(AT_EXIT) == ["exiting"]
+
+
+FORK = r"""
+import os, sys
+import wasiverse
+
+if sys.argv[1] == "used":
+    wasiverse.run("python", ["-c", "pass"])
+pid = os.fork()
+if pid == 0:
+    try:
+        r = wasiverse.run("python", ["-c", "print('ran')"])
+        print("child", r.stdout.decode().strip(), flush=True)
+    except RuntimeError as e:
+        print("child refused" if "fork" in str(e) else f"child {e}", flush=True)
+    os._exit(0)
+_, status = os.waitpid(pid, 0)
+print("status", os.waitstatus_to_exitcode(status))
+print("parent", wasiverse.run("python", ["-c", "print('again')"]).stdout.decode().strip())
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="this system has no fork")
+@pytest.mark.parametrize(
+    ("parent", "child"), [("used", "child refused"), ("imported", "child ran")]
+)
+def test_a_child_forked_after_a_run_is_refused(
+    artifacts_ready: Path, parent: str, child: str
+) -> None:
+    """A child forked after its parent ran a program is refused with an error that names the
+    fork, and the parent runs on; a child of a parent that only imported wasiverse runs."""
+    assert _child(FORK, parent) == [child, "status 0", "parent again"]
+
+
+FORK_AND_EXIT = r"""
+import os, sys
+import wasiverse
+
+first = wasiverse.run("python", ["-c", "print(1)"]).stdout
+pid = os.fork()
+if pid == 0:
+    sys.exit(0)  # the child's exit runs every clean-up handler the parent registered
+os.waitpid(pid, 0)
+print(first, wasiverse.run("python", ["-c", "import json; print(2)"]).stdout)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="this system has no fork")
+def test_a_forked_child_that_exits_leaves_its_parent_running(artifacts_ready: Path) -> None:
+    """A child forked after a call that exits through Python's own clean-up removes nothing its
+    parent still needs: the parent's next call imports from the library as before."""
+    assert _child(FORK_AND_EXIT) == ["b'1\\n' b'2\\n'"]
