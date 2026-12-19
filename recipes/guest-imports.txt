@@ -1,6 +1,6 @@
 # Every import of python.wasm and of the snapshot, one `module field` per line, read from the
 # binaries the build made before the Rust modules were linked in. Step 60 and step 80 compare each
-# binary's imports with this list exactly (tests/harness/import_list.py): a new import fails the
+# binary's imports with this list exactly (scripts/buildcheck/import_list.py): a new import fails the
 # build, and so does a listed one the binary no longer has. A change here is a change to what the
 # guest asks of its host, reviewed as one.
 host call

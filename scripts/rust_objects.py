@@ -50,9 +50,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-TESTS = Path(__file__).resolve().parents[1] / "tests"
-sys.path.insert(0, str(TESTS))
-from harness import wasm  # noqa: E402
+# The steps run this file with -I, which leaves its own folder off sys.path: the reader of the
+# wasm binary format is a package beside it.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from buildcheck import wasm  # noqa: E402
 
 COMPILER_BUILTINS = "compiler_builtins"
 # The names wasm-ld defines itself; an object's reference to one is never an import.

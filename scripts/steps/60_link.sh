@@ -8,7 +8,7 @@
 # Programs/python.o, and with three link-time refusals: recipes/iconv_refusals.c, which refuses
 # GB18030 at iconv_open, recipes/fcntl_dup_refusal.c, which answers fcntl's two dup commands ENOTSUP
 # as wasi-libc's dup does, and recipes/freopen_refusal.c, which refuses freopen. Last, the static
-# constructors and target features are checked against the judge's reviewed lists, so a build with a
+# constructors and target features are checked against the build's reviewed lists, so a build with a
 # constructor no review has read stops here, before step 80 would hang on it. Around the link, two
 # checks of scripts/weak_duplicates.py: before it, no weak definition that two archives share unless
 # a review allowed it (recipes/weak-duplicates-allowed.txt), which wasm-ld would resolve without a
@@ -16,7 +16,7 @@
 # originals. Step 52's Rust library joins the link as one archive; after
 # the link, the map must show the math names from wasi-libc and the 128-bit helpers from
 # compiler-rt (scripts/rust_objects.py link-map), and the binary's imports must be exactly
-# recipes/guest-imports.txt (tests/harness/import_list.py).
+# recipes/guest-imports.txt (scripts/buildcheck/import_list.py).
 set -eu
 . "$(dirname "$0")/common.sh"
 
@@ -269,7 +269,7 @@ for name, (root, _, member) in want.items():
     print(f"{name}: {used[0]} {sha}")
 EOF_RUNTIME
 "$SDK/bin/llvm-strip" --strip-debug "$OUT/python.wasm"
-# The judge's own check (tests/harness/constructors.py), run on the binary just linked; a binary
+# The build's own check (scripts/buildcheck/constructors.py), run on the binary just linked; a binary
 # that fails it is removed.
 . "$HERE/scripts/steps/constructors.sh"
 check_constructors "$OUT/python.wasm" "$L/constructors.log"

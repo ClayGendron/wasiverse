@@ -4,14 +4,18 @@
     uv run --no-project python -I release/set_key.py verify <set> [--key <key>]
 
 The key is the SHA-256 of one canonical text: a format line, the build's environment as the
-workflow sets it (`ENV`), and `file <sha256> <path>` for every file of `closure()`: the pins, every
-tracked file under `scripts/` and `recipes/`, this file, the build constraints an env value names,
-and the gates steps 60 and 80 run with `tests/` on PYTHONPATH (`GATES`) with every local module
-they import. A cached set is judged on pull requests into dev and on dev without a rebuild. It is
-rebuilt from the pins and compared byte for byte at the weekly run, at the release pull request
-into main and at the tag, each of which builds its own set or rebuilds the cached one on two more
-hosts and requires the same bytes. So a key that missed an input, or a planted cache entry, is
-caught before any release and never published.
+workflows set it (`ENV`), and `file <sha256> <path>` for every file of `closure()`: the pins, every
+tracked file under `scripts/` and `recipes/`, this file, and the build constraints an env value
+names. The checks the build runs on its own binaries are Python modules under `scripts/` (the
+`buildcheck` package, which steps 60 and 80 run with `scripts/` on PYTHONPATH and which
+`scripts/rust_objects.py` imports), so the tree they are hashed with is the tree they are run from.
+They import nothing but the standard library and each other.
+
+Wasiverse's CI takes a set kept under this key, or builds one from the pins, and checks it with
+`verify --key` before any job runs the Python guest; on dev, a set missing from the cache is built
+and kept. Wasiverse's release takes no kept set: it builds the Python program from the pins and
+checks the set with `verify`. So a key that missed an input can serve a stale set to a test run,
+and never to a release.
 
 `verify` checks a set folder: every file against the set's own SHA256SUMS, no other file, and
 MANIFEST's `pin` and `recipe` lines equal to what this checkout gives, by the selection
@@ -21,7 +25,6 @@ of its `main`). With `--key`, the key this checkout gives must be that one. Stan
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import importlib.util
 import os
@@ -32,14 +35,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 FORMAT = "format 1"
 PREFIX = "wasi-python-set-v1-"
-# Every variable the build steps see from wasi-python-release.yml's top-level env (the rules check
-# holds the list equal to it): step 10's `uv pip install` runs the uv UV_VERSION names.
+# Every variable the build steps see from the workflow that builds a kept set: the python-set job
+# of wasiverse-ci.yml sets each in its env, and set-cache.yml at its top, with the same values, so
+# a pull request's key finds the set dev's cache keeps. Step 10's `uv pip install` runs the uv
+# UV_VERSION names. A test of wasiverse's holds the python-set job's env to these names.
 ENV = ("SOURCE_DATE_EPOCH", "UV_BUILD_CONSTRAINT", "UV_LOCKED", "UV_PYTHON", "UV_VERSION")
+# The build's own checks, scripts/buildcheck, are under scripts/ and so held whole by its tree.
 TREES = ("scripts", "recipes")
 FILES = ("downloads/SHA256SUMS", "release/set_key.py", "release/build-constraints.txt")
-# The modules the build runs with PYTHONPATH="$HERE/<GATE_ROOT>" (scripts/steps/constructors.sh).
-GATE_ROOT = "tests"
-GATES = ("harness.constructors", "harness.import_list")
 SUMS = "SHA256SUMS"
 
 
@@ -60,57 +63,8 @@ def tracked(repo: Path, *paths: str) -> list[str]:
     return sorted(p for p in out.decode().split("\0") if p)
 
 
-def module_path(repo: Path, module: str) -> str | None:
-    """The file a module name resolves to under GATE_ROOT (a package's `__init__.py`), if any."""
-    base = repo / GATE_ROOT / Path(*module.split("."))
-    for p in (base.with_suffix(".py"), base / "__init__.py"):
-        if p.is_file():
-            return p.relative_to(repo).as_posix()
-    return None
-
-
-def _imports(repo: Path, rel: str, module: str) -> set[str]:
-    """The module names a file imports, absolute, relative ones resolved."""
-    tree = ast.parse((repo / rel).read_text(encoding="utf-8"), rel)
-    package = module if rel.endswith("__init__.py") else module.rpartition(".")[0]
-    out: set[str] = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Import):
-            out |= {a.name for a in n.names}
-        elif isinstance(n, ast.ImportFrom):
-            if n.level:
-                parts = package.split(".")
-                base = ".".join(parts[: len(parts) - n.level + 1])
-                stem = f"{base}.{n.module}" if n.module else base
-            else:
-                stem = n.module or ""
-            out.add(stem)
-            out |= {f"{stem}.{a.name}" for a in n.names}
-    return out
-
-
-def gate_files(repo: Path, gates: tuple[str, ...] = GATES) -> list[str]:
-    """Every file under GATE_ROOT the gates import, directly or not, with each package's
-    `__init__.py` on the way."""
-    seen: set[str] = set()
-    todo = list(gates)
-    done: set[str] = set()
-    while todo:
-        module = todo.pop()
-        if module in done:
-            continue
-        done.add(module)
-        parts = module.split(".")
-        for k in range(1, len(parts) + 1):  # the packages on the way, then the module
-            rel = module_path(repo, ".".join(parts[:k]))
-            if rel and rel not in seen:
-                seen.add(rel)
-                todo.extend(_imports(repo, rel, ".".join(parts[:k])))
-    return sorted(seen)
-
-
 def closure(repo: Path = REPO) -> list[str]:
-    return sorted(set(tracked(repo, *TREES)) | set(FILES) | set(gate_files(repo)))
+    return sorted(set(tracked(repo, *TREES)) | set(FILES))
 
 
 def canonical(repo: Path = REPO, environ=None) -> str:

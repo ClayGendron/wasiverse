@@ -256,7 +256,7 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "set_input_gate_module",
-            ["tests/harness/constructors.py"],
+            ["scripts/buildcheck/constructors.py"],
             _all_true(),
         ),
         (
