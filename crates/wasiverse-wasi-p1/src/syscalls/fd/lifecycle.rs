@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Descriptor lifecycle syscalls (`fd_advise`, `fd_allocate`, `fd_close`, `fd_renumber`, `fd_sync`, `fd_datasync`).
 
-use super::super::{WASI_MODULE, dispatch_fs, record_mount_rofs};
+use super::super::{WASI_MODULE, check_interrupted_before_host, dispatch_fs, record_mount_rofs};
 use crate::fs::{FsReply, FsRequest, WasiHostAccess};
 use crate::state::{FdEntry, WasiState};
 use crate::types::{Errno, rights};
@@ -139,10 +139,25 @@ async fn handle_fd_allocate<T: WasiHostAccess>(
     Ok(Errno::Success.as_i32())
 }
 
+/// Read the interrupt before a file on a mount the caller serves leaves the table to be closed.
+/// A stopped run keeps the file, and its ending closes it with the run's other open files, so
+/// the caller is not asked to close it after the stop.
+fn check_interrupted_before_closing<T: WasiHostAccess>(
+    caller: &Caller<'_, T>,
+    fd: u32,
+) -> WasmtimeResult<()> {
+    let mount_idx = match caller.data().wasi().fds.get(&fd) {
+        Some(FdEntry::File { mount_idx, .. }) => *mount_idx,
+        _ => return Ok(()),
+    };
+    check_interrupted_before_host(caller, mount_idx).map(|_| ())
+}
+
 async fn handle_fd_close<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     fd: u32,
 ) -> WasmtimeResult<i32> {
+    check_interrupted_before_closing(caller, fd)?;
     let removed = caller.data_mut().wasi_mut().fds.remove(&fd);
     match removed {
         None => Ok(Errno::Badf.as_i32()),
@@ -198,6 +213,7 @@ async fn handle_fd_renumber<T: WasiHostAccess>(
     if from_fd == to_fd {
         return Ok(Errno::Success.as_i32());
     }
+    check_interrupted_before_closing(caller, to_fd)?;
     if let Some(existing_to) = caller.data_mut().wasi_mut().fds.remove(&to_fd) {
         close_displaced_entry(caller, existing_to).await?;
     }

@@ -173,6 +173,36 @@ def test_a_cancel_set_before_the_turn_runs_nothing_and_keeps_the_session(
         assert s.run("print(y)").stdout == b"5\n"
 
 
+def test_a_cancel_set_in_a_provider_call_ends_the_turn_and_the_session_after_that_call(
+    artifacts_ready: Path,
+) -> None:
+    """A provider that sets the turn's `cancel` in its third call ends the turn "cancelled" and
+    the session with it, after exactly three calls: once the caller has asked to stop, the
+    provider is asked for nothing more, at the turn's end or at the close."""
+    event = threading.Event()
+    calls = [0]
+
+    class Stops:
+        def stat(self, path: str) -> wasiverse.Stat:
+            calls[0] += 1
+            if calls[0] == 3:
+                event.set()
+            return wasiverse.Stat("file")
+
+        def list(self, path: str) -> wasiverse.Errno:
+            return wasiverse.Errno.ENOTDIR
+
+        def read(self, path: str) -> bytes:
+            return b""
+
+    code = "import os\nwhile True:\n    try:\n        os.stat('/work/x')\n    except OSError:\n"
+    code += "        pass\n"
+    with wasiverse.open_session("python", mounts=[wasiverse.Mount(Stops(), "/work")]) as s:
+        r = s.run(code, cancel=event, timeout_s=None)
+        assert (r.stopped, s.ended_reason, calls[0]) == ("cancelled", "cancelled", 3), r
+    assert calls[0] == 3
+
+
 def test_a_turn_stopped_at_the_sessions_lifetime_ends_it_at_its_lifetime(
     artifacts_ready: Path,
 ) -> None:

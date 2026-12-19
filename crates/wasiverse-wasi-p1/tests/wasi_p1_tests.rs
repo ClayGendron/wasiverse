@@ -3927,3 +3927,115 @@ fn a_path_whose_last_part_is_dot_names_a_folder_on_a_host_folder() {
             .into_arc(),
     );
 }
+
+/// A writable mount the caller serves at `/remote`.
+fn served_mount_config() -> WasiConfig {
+    WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/remote".into(),
+            writable: true,
+            backend: MountBackend::Host { mount_id: 7 },
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    }
+}
+
+/// Answer a served mount's request from `backend`, after noting its method in `asked`.
+fn serve_from(
+    backend: &MemFs,
+    asked: &mut Vec<&'static str>,
+    req: WasiHostRequest,
+) -> WasiHostReply {
+    let WasiHostRequest::Fs(fs_req) = req else {
+        panic!("unexpected host request {req:?}");
+    };
+    asked.push(fs_req.method_name());
+    WasiHostReply::Fs(match fs_req {
+        FsRequest::StatPath {
+            path,
+            follow_symlinks,
+            ..
+        } => backend.stat_path(&path, follow_symlinks).map(FsReply::Stat),
+        FsRequest::Open {
+            path,
+            folder_only,
+            follow_symlinks,
+            open_flags,
+            access,
+            fd_flags,
+            ..
+        } => backend
+            .open(
+                &path,
+                folder_only,
+                follow_symlinks,
+                open_flags,
+                access,
+                fd_flags,
+            )
+            .map(FsReply::Opened),
+        FsRequest::Close { handle, commit, .. } => {
+            backend.close(handle, commit).map(|()| FsReply::Unit)
+        }
+        other => panic!("unexpected file request {other:?}"),
+    })
+}
+
+#[test]
+fn a_served_mount_is_not_asked_once_the_run_is_interrupted() {
+    let backend = MemFs::new(true, 1024);
+    backend.add_file_bytes("x", b"x".to_vec());
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $path_filestat_get (param i32 i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "x")
+      (func (export "_start")
+        (drop (call $path_filestat_get (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 1) (i32.const 256)))
+      )
+    )
+    "#;
+    // The run is found interrupted at its first reading, as one the caller cancelled while the
+    // program ran on since its last call is.
+    let mut asked = Vec::new();
+    let (res, state, _) = run_wat_interrupted(wat, served_mount_config(), 1, |req| {
+        serve_from(&backend, &mut asked, req)
+    });
+    assert!(res.is_err(), "an interrupted run goes on");
+    assert!(asked.is_empty(), "the caller was asked {asked:?}");
+    assert_eq!(state.file_record().calls.values().sum::<u64>(), 0);
+}
+
+#[test]
+fn a_close_on_a_served_mount_leaves_the_file_to_the_ending_once_the_run_is_interrupted() {
+    let backend = MemFs::new(true, 1024);
+    backend.add_file_bytes("x", b"x".to_vec());
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "x")
+      (func (export "_start")
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 1)
+          (i32.const 0) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (drop (call $fd_close (i32.load (i32.const 100))))
+      )
+    )
+    "#,
+        r_rw = rights::FILE_RW,
+    );
+    // The open reads the interrupt before and after its call; the close finds it set at the
+    // third reading, before it asks the caller anything.
+    let mut asked = Vec::new();
+    let (res, state, _) = run_wat_interrupted(&wat, served_mount_config(), 3, |req| {
+        serve_from(&backend, &mut asked, req)
+    });
+    assert!(res.is_err(), "an interrupted run goes on");
+    assert_eq!(asked, vec!["open"]);
+    let open = state.open_handles_in_fd_order();
+    assert_eq!(open.len(), 1, "the ending has no file left to close");
+    assert_eq!(open[0].mount_id, 7);
+}

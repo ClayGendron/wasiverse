@@ -160,6 +160,11 @@ def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) ->
     )
     try:
         while True:
+            # The caller's code that answered the last event may have set `cancel`. The watcher
+            # thread would tell the run only once it is scheduled, while the run goes on and asks
+            # the caller more, so the run is told here before it takes another step.
+            if cancel is not None and cancel.is_set():
+                run.cancel()
             try:
                 event: dict[str, Any] = run.step()
             except BaseException as exc:

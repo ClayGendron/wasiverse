@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 import wasiverse
+from wasiverse.tools import tool
 
 from tests_wasiverse._fixtures import (
     TEST_ARTIFACTS_DIR,
@@ -270,6 +271,44 @@ def test_a_cancel_event_stops_a_program_that_computes_or_sleeps(
         "python", ["-c", DOOR + work], on_host_call=sets, cancel=event, timeout_s=None
     )
     assert (done.exit_code, done.stopped, done.fuel_used) == (None, "cancelled", None), done
+
+
+@pytest.mark.parametrize("callback", ["on_host_call", "on_output", "tool"])
+def test_a_cancel_set_in_the_callers_own_code_ends_the_run_after_that_call(
+    artifacts_ready: Path, callback: str
+) -> None:
+    """A host function, an output callback, or a tool that sets the run's `cancel` in its third
+    call ends the run "cancelled", and wasiverse calls it no more after that call."""
+    event = threading.Event()
+    calls = [0]
+
+    def counts() -> None:
+        calls[0] += 1
+        if calls[0] == 3:
+            event.set()
+
+    def host(frame: bytes) -> bytes:
+        counts()
+        return b""
+
+    @tool
+    def step() -> int:
+        """Count one step."""
+        counts()
+        return 1
+
+    code, options = {
+        "on_host_call": ("import _host\nwhile True: _host.call(b'x')\n", {"on_host_call": host}),
+        "on_output": (
+            "while True: print('x', flush=True)\n",
+            {"on_output": lambda chunk: counts()},
+        ),
+        "tool": ("from host import tools\nwhile True: tools.step()\n", {"tools": [step]}),
+    }[callback]
+    done = wasiverse.run(
+        "python", ["-c", code], cancel=event, timeout_s=None, max_fuel=10**15, **options
+    )
+    assert (done.stopped, done.exit_code, calls[0]) == ("cancelled", None, 3), done
 
 
 def test_a_host_that_raises_cancelled_error_stops_the_call_under_cancel(
