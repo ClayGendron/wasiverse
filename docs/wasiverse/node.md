@@ -358,6 +358,8 @@ true
 | `ERR_WASIVERSE_UNSUPPORTED_PLATFORM` | A platform with no native package |
 | `ERR_WASIVERSE_NATIVE_PACKAGE_MISSING` | A platform package that is not installed |
 
+A call also fails with `ERR_WASIVERSE_RUNTIME`, and runs no program code, when your process put its own handler on a signal such as `SIGSEGV` after the engine started. A fault in a program could reach that handler and end or hang the process. The engine starts at `new Wasiverse()`, or at the first call such as `catalog()` of the functions the package exports. Install your handler before that, and the engine passes it every fault that is not a program's.
+
 `ToolError` and `ToolDenied` carry the codes `ERR_WASIVERSE_TOOL_ERROR` and `ERR_WASIVERSE_TOOL_DENIED`. A `ToolDenied` is a `ToolError` that the program reads as a denial. Your tool or gate throws them. The program receives them, and the call does not fail.
 
 An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `closed`, `idle`, or `quit`. An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.

@@ -201,7 +201,9 @@ fn after() {
     ));
     let message = run(&sandbox, TRAPS[0].0).unwrap_err().to_string();
     assert!(
-        message.contains("SIGSEGV") && message.contains("before the first run"),
+        message.contains("SIGSEGV")
+            && message.contains("Install your handler for")
+            && message.contains("before the engine starts"),
         "{message}"
     );
     put_back(&old);
@@ -273,6 +275,42 @@ fn before() {
     println!("every trap came back as a trap");
 }
 
+/// How many signals the host's counting handler has received.
+static COUNTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn count_the_signal(_signum: libc::c_int) {
+    COUNTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A host's handler that passes nothing on and only counts, as a crash reporter would record,
+/// installed before the engine starts. Every trap is a trap, and a fault that is not a
+/// program's, here each signal raised by the host itself, is passed on to it by the engine.
+fn chained() {
+    for &signum in &SIGNALS {
+        // SAFETY: the action is fully set before it is installed, and its handler only adds to
+        // an atomic counter, which is async-signal-safe.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = count_the_signal as *const () as usize;
+            libc::sigemptyset(&mut action.sa_mask);
+            assert_eq!(libc::sigaction(signum, &action, std::ptr::null_mut()), 0);
+        }
+    }
+    let sandbox = engine();
+    every_trap_is_a_trap(&sandbox);
+    assert_eq!(COUNTED.load(std::sync::atomic::Ordering::SeqCst), 0);
+    for &signum in &SIGNALS {
+        // SAFETY: `raise` sends the signal to this thread, whose handlers all return.
+        assert_eq!(unsafe { libc::raise(signum) }, 0);
+    }
+    assert_eq!(
+        COUNTED.load(std::sync::atomic::Ordering::SeqCst),
+        SIGNALS.len()
+    );
+    every_trap_is_a_trap(&sandbox);
+    println!("every trap a trap, and every other fault passed on");
+}
+
 fn in_child(case: &str, test: &str, want: &str) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
@@ -309,5 +347,21 @@ fn a_handler_installed_before_the_engine_leaves_every_trap_a_trap() {
         Ok("before") => before(),
         Ok(_) => {}
         Err(_) => in_child("before", BEFORE, "every trap came back as a trap"),
+    }
+}
+
+const CHAINED: &str =
+    "a_handler_installed_before_the_engine_is_passed_every_fault_that_is_not_a_programs";
+
+#[test]
+fn a_handler_installed_before_the_engine_is_passed_every_fault_that_is_not_a_programs() {
+    match std::env::var(CHILD_ENV).as_deref() {
+        Ok("chained") => chained(),
+        Ok(_) => {}
+        Err(_) => in_child(
+            "chained",
+            CHAINED,
+            "every trap a trap, and every other fault passed on",
+        ),
     }
 }

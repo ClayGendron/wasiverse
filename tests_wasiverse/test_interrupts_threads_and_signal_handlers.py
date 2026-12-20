@@ -401,3 +401,38 @@ def test_a_fault_handler_cannot_kill_the_host_on_any_path(path: str, when: str) 
         assert line == "trapped stack overflow", line
     else:
         assert line == "trapped stack overflow" or line.startswith("refused "), line
+
+
+# A child that starts the engine with `wasiverse.catalog()`, which runs no program, and turns
+# faulthandler on before that call or after it. Then it runs a program that traps.
+ENGINE_START_CHILD = r"""
+import faulthandler, sys
+import wasiverse
+when = sys.argv[1]
+if when == "before":
+    faulthandler.enable()
+wasiverse.catalog()
+if when == "after":
+    faulthandler.enable()
+deep = "x = []\nfor i in range(200000): x = [x]\ndel x"
+try:
+    print("trapped", wasiverse.run("python", ["-c", deep]).stopped, flush=True)
+except RuntimeError as e:
+    print("refused", e, flush=True)
+"""
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_the_engine_starts_at_the_first_call_that_reads_the_catalog(when: str) -> None:
+    """`wasiverse.catalog()` starts the engine, so a handler installed before it is passed on
+    to and a trap stays a trap, and one installed after it refuses the next program, with a
+    message that says to install the handler before the engine starts."""
+    out = run_child(ENGINE_START_CHILD, when, timeout=60)
+    assert out.returncode == 0, (when, out.returncode, out.stderr[-800:])
+    line = out.stdout.strip().splitlines()[-1]
+    if when == "before":
+        assert line == "trapped stack overflow", line
+    else:
+        assert line.startswith("refused this process's handler for SIG"), line
+        assert "Install your handler for" in line, line
+        assert "before the engine starts" in line, line

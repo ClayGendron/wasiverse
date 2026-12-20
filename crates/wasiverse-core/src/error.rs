@@ -63,9 +63,10 @@ pub enum CoreError {
     ForkAfterEngine,
     /// A signal Wasmtime catches a program's faults with has another handler now, installed after
     /// the engine started. A fault would reach that handler, which may end or hang the process,
-    /// so no program code runs.
+    /// so no program code runs. A handler installed before the engine starts is safe, since the
+    /// engine's goes in front of it and passes it every fault that is not a program's.
     #[error(
-        "this process's handler for {signal} was replaced after its WebAssembly engine started, so a fault in a program could end or hang the process, and the program was not run: install any handler for {signals}, such as Python's faulthandler, before the first run, or not at all"
+        "this process's handler for {signal} was replaced after its WebAssembly engine started, so the program was not run, since a fault in it could end or hang the process. Install your handler for {signals} before the engine starts, and the engine passes it every fault that is not a program's"
     )]
     TrapHandlerReplaced { signal: String, signals: String },
     #[error("disallowed import `{module}::{name}`: {reason}")]
