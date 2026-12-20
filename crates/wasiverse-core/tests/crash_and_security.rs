@@ -2249,6 +2249,47 @@ fn windows_cache_guard_refuses_world_writable_directory() {
     );
 }
 
+/// A folder given to SYSTEM, the administrators, and OWNER RIGHTS is its owner's alone, and it
+/// is how Python makes a folder for one user, `tempfile.mkdtemp` among its callers. A cache
+/// there is accepted, and so is a file made in it, which inherits the same entries.
+#[cfg(windows)]
+#[test]
+fn windows_cache_guard_accepts_a_folder_given_to_its_owner_by_owner_rights() {
+    use std::process::Command;
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("owners_alone");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Drop what the folder inherits, then grant full control to SYSTEM (S-1-5-18), the
+    // administrators (S-1-5-32-544), and OWNER RIGHTS (S-1-3-4), for it and what is made in it.
+    let status = Command::new("icacls")
+        .arg(&dir)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg("*S-1-5-18:(OI)(CI)F")
+        .arg("*S-1-5-32-544:(OI)(CI)F")
+        .arg("*S-1-3-4:(OI)(CI)F")
+        .status()
+        .expect("icacls must run on Windows");
+    assert!(status.success(), "icacls grant failed");
+
+    wasiverse_core::platform::verify_existing_cache_dir(&dir, false)
+        .expect("a folder given to its owner by OWNER RIGHTS is a private cache folder");
+    std::fs::write(dir.join("entry.cwasm"), b"bytes").unwrap();
+    wasiverse_core::platform::open_verified_cache_file(&dir, "entry.cwasm", false)
+        .expect("a file that inherits OWNER RIGHTS is a private cache file");
+
+    // The same folder with one more entry, for everyone, is still refused.
+    let status = Command::new("icacls")
+        .arg(&dir)
+        .arg("/grant")
+        .arg("*S-1-1-0:(OI)(CI)W")
+        .status()
+        .expect("icacls must run on Windows");
+    assert!(status.success(), "icacls grant failed");
+    assert!(wasiverse_core::platform::verify_existing_cache_dir(&dir, false).is_err());
+}
+
 /// The pin of a program's portable precompiled module for this host, as a download reads it from
 /// the catalog.
 fn pin_of(

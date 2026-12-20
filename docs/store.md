@@ -46,7 +46,7 @@ A compiled program wasiverse wrote to the cache runs only as the program it was 
 
 ### A Private Cache
 
-The cache must be private. Its files are machine code that your process loads and runs. Anyone who could write them could run code as your process. wasiverse loads the cache only from a folder that belongs to the user the process runs as and that no other user can write. On Linux and macOS no other user may read it either. Its mode is `0700`, with no access control list, and each folder above it is closed to writes by other users. On Windows its access list may let only that user, SYSTEM, and the Administrators group write it, and each folder above it must be a real folder, not a link. Another user may read it. wasiverse makes a new cache folder that way itself.
+The cache must be private. Its files are machine code that your process loads and runs. Anyone who could write them could run code as your process. wasiverse loads the cache only from a folder that belongs to the user the process runs as and that no other user can write. On Linux and macOS no other user may read it either. Its mode is `0700`, with no access control list, and each folder above it is closed to writes by other users. On Windows its access list may let only that user, SYSTEM, and the Administrators group write it, and each folder above it must be a real folder, not a link. An entry for OWNER RIGHTS counts as that user's, since the folder must belong to them. Python gives such an entry to a folder made by `tempfile.mkdtemp`. Another user may read it. wasiverse makes a new cache folder that way itself.
 
 A cache that fails the check is not used. Each process then compiles every program again in memory, at its first run, and one warning says so.
 

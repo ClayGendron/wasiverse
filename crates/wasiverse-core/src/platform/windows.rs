@@ -16,7 +16,8 @@ use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CreateWellKnownSid,
     DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetTokenInformation,
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
-    TokenOwner, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    TokenOwner, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid,
+    WinCreatorOwnerRightsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
@@ -292,7 +293,18 @@ fn verify_handle_security(handle: HANDLE, allow_system_cache: bool) -> io::Resul
     }
     // SAFETY: `GetAclInformation` succeeded and initialized `acl_info`.
     let acl_info = unsafe { acl_info.assume_init() };
-    let trusted_writers = [user_sid, token_owner_sid, system_sid, admins_sid];
+    // An entry for OWNER RIGHTS speaks of whoever owns the file, and the owner was checked
+    // above. Python gives a folder it makes for one user to SYSTEM, the administrators, and
+    // OWNER RIGHTS, so a cache in such a folder is its owner's alone.
+    let mut owner_rights_sid_buf = well_known_sid(WinCreatorOwnerRightsSid)?;
+    let owner_rights_sid: PSID = owner_rights_sid_buf.as_mut_ptr().cast();
+    let trusted_writers = [
+        user_sid,
+        token_owner_sid,
+        system_sid,
+        admins_sid,
+        owner_rights_sid,
+    ];
 
     for idx in 0..acl_info.AceCount {
         let mut ace_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
