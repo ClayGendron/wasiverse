@@ -295,68 +295,6 @@ snapshot -> SnapshotFailed (open file)
 
 A turn whose code raises an error does not end the session. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
 
-## Choosing Limits for Production
-
-Every limit has a default. A call that leaves a limit out gets this value.
-
-| Limit | Option | Default |
-|---|---|---|
-| Time | `timeout_s` | 60 seconds |
-| Compute | `max_fuel` | none |
-| Memory | `max_memory_bytes` | 1 GiB, and at most 4 GiB |
-| Output | `max_output_bytes` | 16 MiB of each stream |
-| File calls | `max_file_calls` | 10,000 |
-| Open files | `max_open_files` | 1,024 |
-| Tool requests | `max_tool_requests` | 1,000 |
-| Bytes of all tool requests | `max_tool_request_bytes` | 16 MiB |
-| A session's idle time | `idle_timeout_s` | 900 seconds |
-| A session's lifetime | `lifetime_s` | none |
-| `make_snapshot`'s time | `timeout_s` | 600 seconds |
-
-`timeout_s=None` turns the time limit off, and `idle_timeout_s=None` turns off a session's idle limit. `max_memory_bytes=None` sets no memory limit, and `max_output_bytes=None` keeps all of the output. Each is held in your process.
-
-Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses about 36 million instructions. A small pandas job uses about 4,800 million, most of it to import pandas. A jq run can use under 5 million. A fuel limit that suits one of these is far too low or far too high for another. The time limit is the limit every run gets, and fuel is the one you set once you know your work.
-
-To set fuel, measure it. Run a task like the ones your application will see, with no fuel limit, and read `fuel_used`. Fuel counts instructions, not time. The same work uses nearly the same fuel on any machine. Python varies only slightly from one run to the next, when a package it loads draws random bytes. A `determinism` seed removes even that.
-
-```python
-import wasiverse
-
-job = """
-import pandas as pd
-
-sales = pd.DataFrame({"region": ["east", "west", "east"], "amount": [120, 80, 45]})
-print(sales.groupby("region").amount.sum().to_dict())
-"""
-
-# measure with no fuel limit, then allow twice what the task used
-measured = wasiverse.run("python", ["-c", job])
-limit = 2 * measured.fuel_used
-done = wasiverse.run("python", ["-c", job], max_fuel=limit)
-print(f"measured {measured.fuel_used / 1e6:,.1f} million instructions")
-print(f"limit    {limit / 1e6:,.1f} million instructions")
-print(done.stopped, done.stdout.decode(), end="")
-```
-
-```text
-measured 4,763.5 million instructions
-limit    9,527.0 million instructions
-None {'east': 165, 'west': 80}
-```
-
-Measure several tasks, not one. Set the limit with room above the largest. A model's code that passes it is doing much more work than any task you measured, and stopping it is the point of the limit.
-
-Memory is measured with the command. `wasiverse run --json` reports `peak_memory_bytes`, the most memory the program held. The Python result does not carry this number.
-
-```sh
-# the most memory the run held, among its other counters
-wasiverse run --json python -c "data = bytearray(100 << 20)"
-```
-
-Set `max_memory_bytes` above the peak of your largest task. To check a value from Python, run your largest task under it and confirm that the program exits 0 with no `MemoryError` on standard error.
-
-A session's turns take their limits from the session unless a turn names its own. Choose them with one more fact in mind. A turn stopped at its time limit, its fuel, or its file calls ends the whole session, and the session's memory with it. A limit that is too tight on a session costs more than one turn.
-
 ## In One Line
 
 When a call returns, read `stopped`, then `exit_code`, then `truncated`, and when it raises, the program never ran and the error says what to fix.

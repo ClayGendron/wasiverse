@@ -1,6 +1,6 @@
 """The Python examples of the guide pages are code that runs. These pages teach a task from
-start to end: an agent loop, a run that fails, the choice of a run or a session, and a service in
-production. Each Python block runs as the page shows it, and what it prints is the page's output
+start to end: an agent loop, a run that fails, the choice of a run or a session, a service in
+production, a program's files, its limits, and the values and figures it returns. Each Python block runs as the page shows it, and what it prints is the page's output
 block after it, with fuel counts masked.
 
 A page's blocks run in order in one process. A block that starts with its own imports starts a
@@ -66,7 +66,19 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("8d992942d62b", NEW, None),
         ("3f2076af650c", NEW, None),
         ("316b84d0abcd", NEW, None),
+    ],
+    "files.md": [
+        ("1daeefffdf03", NEW, None),
+        ("427c399ceab3", NEW, None),
+        ("dd8c4c5a8b01", NEW, None),
+    ],
+    "limits.md": [
         ("bda6d37f2cf7", NEW, None),
+        ("1f6576053e8d", NEW, None),
+    ],
+    "values-and-figures.md": [
+        ("6adacb12dd61", NEW, None),
+        ("06ef4650bdd2", AFTER, None),
     ],
     "production.md": [
         ("fe026b7f9b7c", NEW, None),
@@ -86,6 +98,9 @@ PROGRAMS: dict[str, tuple[str, ...]] = {
     "agent-loop.md": ("python",),
     "when-a-run-fails.md": ("python", "js", "perl"),
     "production.md": ("python", "jq"),
+    "files.md": ("python",),
+    "limits.md": ("python",),
+    "values-and-figures.md": ("python",),
 }
 
 

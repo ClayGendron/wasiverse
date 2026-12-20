@@ -63,13 +63,7 @@ A symbolic link inside a granted folder cannot lead out of it. A symbolic link t
 
 ## The Working Directory
 
-A program starts at `/` unless you name another folder with `cwd`. The folder must be one that a grant serves. The program reads it as `PWD`, and every program in the catalog enters it before anything else. A relative name such as `sales.csv` is then read there.
-
-```python
-# read sales.csv from /data without naming the folder
-done = run("python", ["-c", "print(open('sales.csv').read())"],
-           grants=[Grant("data", "/data")], cwd="/data")
-```
+A program starts at `/` unless you name another folder with `cwd`. The folder must be one that a grant serves. The program reads it as `PWD`, and every program in the catalog enters it before anything else. A relative name such as `sales.csv` is then read there. [Give a Program Files](files.md#grant-a-folder) shows a run that starts in a granted folder.
 
 A folder that does not exist ends the run with exit status 125 and one line on standard error that names the folder.
 
@@ -167,6 +161,19 @@ Every run takes six limits. A limit you leave out takes its default.
 | File calls | Calls to open, read, write, list, or look up a file or a folder | 10,000 |
 | Open files | Files open at the same time | 1,024 |
 
+Memory may be at most 4 GiB. Tools, sessions, and snapshots take limits of their own.
+
+| Limit | Option in Python | Default |
+|---|---|---|
+| Time of one tool call | `@tool(timeout_s=...)` | none beyond the run's time limit |
+| Tool requests | `max_tool_requests` | 1,000 |
+| Bytes of all tool requests | `max_tool_request_bytes` | 16 MiB |
+| Bytes in one tool request | | 1 MiB |
+| Bytes in one tool answer | | 16 MiB |
+| A session's idle time | `idle_timeout_s` | 900 seconds |
+| A session's lifetime | `lifetime_s` | none |
+| `make_snapshot`'s time | `timeout_s` | 600 seconds |
+
 A file call is one request from the program to wasiverse's file layer. Each read, each write, and each look-up counts. A write counts one file call for each 64 KiB it moves. Python's own modules and its built-in packages are not files in your grants, and importing them costs no file call. `import pandas` runs under a file-call limit of 0.
 
 A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `stopped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped, and the result's `truncated` names the stream that was cut.
@@ -231,7 +238,7 @@ open files -> OSError: [Errno 33] No file descriptors available: '/notes/10.txt'
 file calls -> out of file calls
 ```
 
-[Running in Production](production.md) gives a starting set of limits, with the reason for each.
+[Set Limits](limits.md#a-starting-set) gives a starting set of limits, with the reason for each.
 
 ## What a Program Sees
 

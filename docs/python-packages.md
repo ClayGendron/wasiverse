@@ -54,60 +54,11 @@ The Python program is upstream CPython, and most code runs unchanged. A few thin
 
 ## Code of Your Own
 
-A pure-Python module or package of yours can be imported from a granted folder. Name the folder in `import_path`, and it joins the import path after the standard library.
-
-```python
-from pathlib import Path
-
-import wasiverse
-from wasiverse import Grant
-
-# a helper module for the program to import
-Path("lib").mkdir(exist_ok=True)
-Path("lib/greeting.py").write_text("def greet(name):\n    return f'hello, {name}'\n")
-
-code = "import greeting\nprint(greeting.greet('sales team'))"
-grants = [Grant("lib", "/lib")]
-done = wasiverse.run("python", ["-c", code], grants=grants, import_path=["/lib"])
-print(done.stdout.decode(), end="")
-```
-
-```text
-hello, sales team
-```
-
-A program can also import the files beside its own script. Pass `local_imports=True`, and the script's folder comes last on the import path, after the standard library and `import_path`. A file named like a built-in module never replaces it. With `local_imports` on, files outside the import path the run started with are read from their `.py` source alone, never from compiled `.pyc` files. The code that runs is the code a reader sees.
+A pure-Python module or package of yours can be imported from a granted folder named in `import_path`, or from beside the program's script with `local_imports=True`. [Give a Program Files](files.md#import-your-own-modules) shows both.
 
 ## Values and Figures
 
-A model often wants to see a result, not only printed text. Pass `results=True`, and the run returns the value of the program's last expression as `done.value`, with each display the program shows in `done.displays`. Each holds the value's text and, where it has one, its HTML or picture. Add `figures=True`, and each Matplotlib figure the program shows arrives as a PNG in `done.displays`. `figures=True` needs `results=True`, and Matplotlib needs its writable folder.
-
-```python
-# the last expression's value, as the interactive interpreter would show it
-code = "import pandas as pd\npd.Series({'east': 165, 'west': 80}).sort_values()"
-done = wasiverse.run("python", ["-c", code], results=True)
-print(done.value.data["text/plain"])
-```
-
-```text
-west     80
-east    165
-dtype: int64
-```
-
-```python
-# root=True gives Matplotlib a writable /tmp, and the chart comes back as a PNG
-code = "import matplotlib.pyplot as plt\nplt.bar(['east', 'west'], [165, 80])\nplt.show()"
-done = wasiverse.run("python", ["-c", code], results=True, figures=True, root=True)
-png = done.displays[0].data["image/png"]
-print(len(done.displays), "figure,", png[:4])
-```
-
-```text
-1 figure, b'\x89PNG'
-```
-
-The displays share the room `max_output_bytes` gives, and `done.displays_truncated` is true when one was cut to fit. With `max_output_bytes=None` they have no limit, and each is kept whole, as large as the program's memory can hold.
+With `results=True`, a run returns the value of the program's last expression and each display it shows. With `figures=True` as well, each Matplotlib figure arrives as a PNG. [Get Values and Figures Back](values-and-figures.md) shows both.
 
 ## In One Line
 

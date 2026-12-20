@@ -156,18 +156,7 @@ After its first call that runs a program, a process has threads of wasiverse's o
 
 ## Limits for Untrusted Code
 
-A model's code is untrusted code. It may loop forever, print a gigabyte, or ask for all the memory it can. Start every run with limits you chose, and change them only after you measure. [When a Run Fails](when-a-run-fails.md) shows how to measure a workload's fuel.
-
-| Limit | Start with | Why |
-|---|---|---|
-| `timeout_s` | 10 | A person is waiting. The default is 60 seconds |
-| `max_fuel` | 10 billion | Fuel has no default. A time limit alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 5 billion |
-| `max_memory_bytes` | 256 MiB | It keeps the run in a ready slot, and sets the memory plan below. The default is 1 GiB |
-| `max_output_bytes` | 64 KiB | Output goes back to a model and into your logs. The default is 16 MiB |
-| `max_tool_requests` | What one answer needs | Each tool call does work in your application. The default is 1,000 |
-| `idle_timeout_s` | Your conversation's timeout | An idle session holds its memory. The default is 900 seconds |
-
-Do not pass `None` for memory or output. `max_memory_bytes=None` sets no memory limit, and `max_output_bytes=None` keeps all of a program's output in your process.
+A model's code is untrusted code. It may loop forever, print a gigabyte, or ask for all the memory it can. Start every run with limits you chose, and change them only after you measure. [Set Limits](limits.md#a-starting-set) gives a starting set, with the reason for each, and shows how to measure a workload.
 
 Keep the limits in one dictionary and pass it to every call.
 

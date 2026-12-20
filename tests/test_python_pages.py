@@ -54,13 +54,9 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
     "python-packages.md": [
         ("7933af5f3d14", NEW, None),
         ("74df38b8d375", AFTER, None),
-        ("dd8c4c5a8b01", NEW, None),
-        ("05d04da1be74", AFTER, None),
-        ("06ef4650bdd2", AFTER, None),
     ],
     "sandbox.md": [
         ("9cf661938be7", NEW, None),
-        ("7b50ca6e3346", AFTER, None),
         ("3f182fa3b807", NEW, None),
         ("4d4efdaef4e2", NEW, None),
         ("200d775309f8", NEW, None),

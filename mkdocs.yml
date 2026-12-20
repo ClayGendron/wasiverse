@@ -53,8 +53,11 @@ nav:
           - Python: agent-loop.md
   - How-To Guides:
       - Install: install.md
+      - Give a Program Files: files.md
+      - Set Limits: limits.md
       - Tools: tools.md
       - Sessions and Snapshots: sessions.md
+      - Get Values and Figures Back: values-and-figures.md
       - When a Run Fails: when-a-run-fails.md
       - Running in Production: production.md
   - Reference:
