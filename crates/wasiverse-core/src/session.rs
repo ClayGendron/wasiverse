@@ -31,6 +31,7 @@
 
 use crate::config::{OutputConfig, SessionConfig};
 use crate::door::DoorState;
+use crate::ending::Ending;
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::expiry::Expiry;
@@ -41,7 +42,7 @@ use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
     AwaitStepReply, CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET,
     SharedStepSlot, StepPhase, StoreState, arm_guest_fuel, arm_store_epoch, classify_error,
-    finish_open_handles, flush_dirty_host_handles, is_pool_exhausted_error, restore_memory_image,
+    end_open_files, is_pool_exhausted_error, leave_open_files, restore_memory_image,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -629,7 +630,9 @@ impl SessionMachine {
     fn mark_ended(&mut self, reason: &str, outcome: ShutdownOutcome) -> Released {
         let mut live = self.live.take();
         if let Some(live) = live.as_mut() {
-            live.store.data_mut().wasi.close_all_inline_handles(false);
+            // Whatever is still open here no other ending dealt with: the session ended with
+            // none of its program running.
+            leave_open_files(&mut live.store, Ending::Abandoned);
         }
         let grant_guard = self.grant_guard.take();
         self.ended_reason = Some(reason.to_string());
@@ -799,7 +802,7 @@ impl SessionMachine {
             let rem = live.store.get_fuel().unwrap_or(0);
             let used = budget.saturating_sub(rem);
 
-            let (term, fuel_opt, ended_reason) = match raw_res {
+            let (term, fuel_opt, ended_reason, ending) = match raw_res {
                 Ok(status) => {
                     if QUIT_STATUSES.contains(&status) {
                         let code = (status - QUIT_STATUSES.start()) as u8;
@@ -807,34 +810,39 @@ impl SessionMachine {
                             Termination::Exited(code),
                             Some(used),
                             Some("quit".to_string()),
+                            Ending::Quit,
                         )
                     } else {
                         let code = (status & 0xff) as u8;
-                        (Termination::Exited(code), Some(used), None)
+                        (
+                            Termination::Exited(code),
+                            Some(used),
+                            None,
+                            Ending::Returned,
+                        )
                     }
                 }
                 Err(TurnGuestError::Core(err)) => return Err(err),
                 Err(TurnGuestError::Wasm(e)) => {
                     let mem_hit = live.store.data().limiter.memory_limit_hit();
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
-                    let reason = match &term {
-                        Termination::Exited(_) => "exit".to_string(),
-                        other => other
-                            .trapped_string()
-                            .unwrap_or_else(|| "error".to_string()),
+                    let (reason, ending) = match &term {
+                        Termination::Exited(_) => ("exit".to_string(), Ending::Exited),
+                        other => (
+                            other
+                                .trapped_string()
+                                .unwrap_or_else(|| "error".to_string()),
+                            Ending::Stopped,
+                        ),
                     };
-                    (term, fuel_opt, Some(reason))
+                    (term, fuel_opt, Some(reason), ending)
                 }
             };
 
-            // A program that ends itself hands its open files' writes over, as a run's exit
-            // does. Only a stop throws them away. A turn that returns, or quits, hands them over
-            // here and leaves the files open, so the turn's own writes never wait on a shutdown
-            // that may not reach the mount, and its record names any that fail.
-            match ended_reason.as_deref() {
-                None | Some("quit") => flush_dirty_host_handles(&mut live.store).await,
-                Some(reason) => finish_open_handles(&mut live.store, reason == "exit").await,
-            }
+            // A turn that returns, or quits, hands its open files' writes over here and leaves
+            // the files open, so the turn's own writes never wait on a shutdown that may not
+            // reach the mount, and its record names any that fail.
+            end_open_files(&mut live.store, ending).await;
 
             let output = TurnOutput {
                 termination: term,
@@ -1074,7 +1082,7 @@ where
     let _ = poll_sync_future(
         slot,
         Box::pin(async move {
-            finish_open_handles(&mut live.store, false).await;
+            end_open_files(&mut live.store, Ending::ClosedUnrun).await;
             Ok(())
         }),
         host_handler,
@@ -1105,7 +1113,7 @@ where
         slot,
         Box::pin(async move {
             if fuel == Some(0) {
-                finish_open_handles(&mut live.store, false).await;
+                end_open_files(&mut live.store, Ending::Stopped).await;
                 return Ok(ShutdownOutcome::Trapped("out of fuel".to_string()));
             }
             let _ = arm_guest_fuel(&mut live.store, fuel, slice)?;
@@ -1140,8 +1148,12 @@ where
             } else {
                 ShutdownOutcome::Skipped
             };
-            let keeps = matches!(outcome, ShutdownOutcome::Clean);
-            finish_open_handles(&mut live.store, keeps).await;
+            let ending = match outcome {
+                ShutdownOutcome::Clean => Ending::Exited,
+                ShutdownOutcome::Trapped(_) => Ending::Stopped,
+                ShutdownOutcome::Skipped => Ending::ClosedUnrun,
+            };
+            end_open_files(&mut live.store, ending).await;
             Ok(outcome)
         }),
         host_handler,
