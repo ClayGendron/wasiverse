@@ -8,6 +8,7 @@ zip is then held to the build's own check, `scripts/buildcheck/notices.py`.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -265,6 +266,45 @@ def test_the_packer_keeps_a_text_for_every_licence_the_programs_crates_name() ->
 def test_a_text_that_takes_a_copyright_line_has_exactly_one() -> None:
     for name in KNOWN:
         assert _text(name).count("<copyright holders>") <= 1, name
+
+
+# The SHA-256 of each text, so none can change unnoticed. Where a copy of the same file is in a
+# crate or a toolchain, the comment names it: "the same bytes", or "the same words" where only the
+# title, the copyright line, or the line breaks differ. 0BSD's was compared with no copy.
+TEXT_SHA256 = {
+    # the same words as SPDX's, with no copy of it to hand
+    "0BSD": "5fa55d21f7713fdd96d4a4b04d9d8b052876c47a448c0cded14b0f99a70399d8",
+    # the same bytes as apache.org's text, as tinyvec 1.13.3 ships it (LICENSE-APACHE.md)
+    "Apache-2.0": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    # the same words as SPDX's BSD-2-Clause.txt (Rust 1.100.0's doc/rust/licenses)
+    "BSD-2-Clause": "dfa6e51e12a12546a5d137c8bc78c41bd86a9e4cc5729e92dacc24d796d809af",
+    # the same words as zstd-sys 2.2.0's LICENSE
+    "BSD-3-Clause": "5129ecdf103f1ccb89f7ca657ef8a777c7c2292836931f9d7d1e57c378236b0a",
+    # the same bytes as ryu 1.0.20's LICENSE-BOOST
+    "BSL-1.0": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+    # the same words as hmac-sha1-compact 1.1.9's LICENSE
+    "ISC": "2011819f363133377e769b8c533b80674c1ef63e76137856640e3c245dbf2864",
+    # the same words as SPDX's LLVM-exception.txt (Rust 1.100.0's doc/rust/licenses)
+    "LLVM-exception": "ddabf2be4dbf3d983bce354836ed5b72221aba21e807e308948f182423c79306",
+    # the same words as SPDX's MIT.txt (Rust 1.100.0's doc/rust/licenses)
+    "MIT": "24f09d6d1dc1534b8efcaca939ddec1969cac255471aae25d299ab8e81ada29f",
+    # the same bytes as cssparser-macros 0.6.1's LICENSE, mozilla.org's text
+    "MPL-2.0": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+    # the same bytes as SPDX's Unicode-3.0.txt (Rust 1.100.0's doc/rust/licenses)
+    "Unicode-3.0": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
+    # the same bytes as walkdir 2.5.1's UNLICENSE
+    "Unlicense": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+    # the same words as tinyvec 1.13.3's LICENSE-ZLIB.md
+    "Zlib": "9b5e889d31924bbaf28d38ef43a90d61843b59336aaa95bc04dd6443513d9436",
+}
+
+
+def test_each_licence_text_is_the_one_recorded() -> None:
+    assert sorted(TEXT_SHA256) == sorted(KNOWN)
+    changed = {
+        name: hashlib.sha256((TEXTS / f"{name}.txt").read_bytes()).hexdigest() for name in KNOWN
+    }
+    assert {n: d for n, d in changed.items() if d != TEXT_SHA256[n]} == {}
 
 
 def test_the_packer_runs_as_the_build_runs_it(tmp_path: Path) -> None:
