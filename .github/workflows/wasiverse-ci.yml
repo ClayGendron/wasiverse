@@ -411,13 +411,16 @@ jobs:
           set -euo pipefail
           cargo clippy -p wasiverse-node --all-targets -- -D warnings
           cargo clippy -p wasiverse-node --all-targets --features test-switches -- -D warnings
+          cargo clippy -p wasiverse-node --all-targets --features test-switches,test-panic -- -D warnings
           tree="$(cargo tree -p wasiverse-node --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3)\b'; then
             echo "ERROR: forbidden crate in wasiverse-node" >&2
             exit 1
           fi
-          # Its checks name catalogs of their own, which only an addon with the test switches takes.
-          cargo build -p wasiverse-node --release --features test-switches
+          # Its checks name catalogs of their own, which only an addon with the test switches takes,
+          # and one plants a panic in the addon, which only an addon with `test-panic` can. That
+          # check must run here, so its skip is a failure. No addon built here leaves the job.
+          cargo build -p wasiverse-node --release --features test-switches,test-panic
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           mkdir -p build/bun
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
@@ -425,8 +428,8 @@ jobs:
             -o build/bun/bun-linux-x64.zip
           printf '%s  build/bun/bun-linux-x64.zip\n' "ceb1bd3472a08bcdc8d954820243a329d80b8a0c02f57cbefd9111092d8d3ddd" | sha256sum -c -
           unzip -q -o build/bun/bun-linux-x64.zip -d build/bun
-          node --test crates/wasiverse-node/test/node_bun.test.mjs
-          ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/node_bun.test.mjs
+          WASIVERSE_REQUIRE_PLANTED_PANIC=1 node --test crates/wasiverse-node/test/node_bun.test.mjs
+          WASIVERSE_REQUIRE_PLANTED_PANIC=1 ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/node_bun.test.mjs
           node --test crates/wasiverse-node/test/platform.test.mjs
           ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/platform.test.mjs
           node --test crates/wasiverse-node/test/programs.test.mjs

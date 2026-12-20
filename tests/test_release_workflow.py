@@ -2115,6 +2115,8 @@ def test_actionlint_and_shellcheck_pass() -> None:
 
 
 TEST_FEATURE = "test-switches"
+# The Node addon's feature that lets a check plant a panic in it. Only CI's Node job builds it.
+PANIC_FEATURE = "test-panic"
 # The jobs that build something only to test it, and never pack or publish what they build.
 TEST_BUILDS = ("test-built-guests", "test-hosted")
 
@@ -2128,6 +2130,7 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
     for name, j in wf["jobs"].items():
         text = yaml.safe_dump(j)
         assert "--all-features" not in text, name
+        assert PANIC_FEATURE not in text, name
         if name not in TEST_BUILDS:
             assert TEST_FEATURE not in text, name
     guests = scripts(job(wf, "test-built-guests"))
@@ -2179,10 +2182,20 @@ def test_every_node_addon_a_check_runs_on_has_the_switches_and_none_that_ships_d
                     continue
                 built += 1
                 if name == "build-runners":
-                    assert TEST_FEATURE not in line, line
+                    assert TEST_FEATURE not in line and PANIC_FEATURE not in line, line
                 else:
                     assert f"--features {TEST_FEATURE}" in line, (name, line)
     assert built >= 5
+    node = scripts(job(ci, "node-binding"))
+    assert in_order(
+        node,
+        f"cargo clippy -p wasiverse-node --all-targets --features {TEST_FEATURE},{PANIC_FEATURE}",
+        f"cargo build -p wasiverse-node --release --features {TEST_FEATURE},{PANIC_FEATURE}",
+        "WASIVERSE_REQUIRE_PLANTED_PANIC=1 node --test"
+        " crates/wasiverse-node/test/node_bun.test.mjs",
+        "WASIVERSE_REQUIRE_PLANTED_PANIC=1 ./build/bun/bun-linux-x64/bun run"
+        " crates/wasiverse-node/test/node_bun.test.mjs",
+    )
     hosted = scripts(job(wf, "test-hosted"))
     assert in_order(
         hosted,
@@ -2224,6 +2237,18 @@ def test_a_build_with_the_test_switches_never_leaves_its_job(wf: dict[str, Any])
         if set(TEST_BUILDS) & set(needs(wf, name)):
             for step in j.get("steps", []):
                 assert "needs.test-" not in yaml.safe_dump(step.get("with", {})), name
+    # In CI, the one job that builds an addon a panic can be planted in sends nothing out, and
+    # no other job names the feature.
+    ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    for name, j in ci["jobs"].items():
+        if PANIC_FEATURE not in yaml.safe_dump(j):
+            continue
+        assert name == "node-binding", name
+        assert "outputs" not in j, name
+        for step in j.get("steps", []):
+            text = yaml.safe_dump(step)
+            for word in SENDS_OUT:
+                assert word not in text, (name, word)
 
 
 # Folders whose files no build of wasiverse reads.
@@ -2263,12 +2288,14 @@ def test_no_build_that_ships_can_be_given_the_test_feature(wf: dict[str, Any]) -
     ci = yaml.safe_load(ci_text)
     for workflow in (wf, ci):
         outside_jobs = {k: v for k, v in workflow.items() if k != "jobs"}
-        assert TEST_FEATURE not in yaml.safe_dump(outside_jobs)
+        for feature in (TEST_FEATURE, PANIC_FEATURE):
+            assert feature not in yaml.safe_dump(outside_jobs)
     # No flags for rustc in the release at all, and none that set a cfg in CI.
     assert "RUSTFLAGS" not in release
     for line in ci_text.splitlines():
         if "RUSTFLAGS" in line:
             assert "--cfg" not in line and TEST_FEATURE not in line, line
+            assert PANIC_FEATURE not in line, line
     for folder, subfolders, files in os.walk(REPO_ROOT):
         subfolders[:] = [d for d in subfolders if d not in NOT_WASIVERSE]
         if Path(folder).name == ".cargo":
@@ -2279,12 +2306,13 @@ def test_no_build_that_ships_can_be_given_the_test_feature(wf: dict[str, Any]) -
     assert REPO_ROOT / "crates" / "wasiverse" / "Cargo.toml" in manifests
     for path in manifests:
         cargo = tomllib.loads(path.read_text(encoding="utf-8"))
-        for feature, turns_on in cargo.get("features", {}).items():
-            if feature != TEST_FEATURE:
-                named = [f for f in turns_on if f.split("/")[-1] == TEST_FEATURE]
-                assert not named, (path, feature, named)
-        tables = {k: v for k, v in cargo.items() if k != "features"}
-        assert TEST_FEATURE not in _named_features(tables), path
+        for test_feature in (TEST_FEATURE, PANIC_FEATURE):
+            for feature, turns_on in cargo.get("features", {}).items():
+                if feature != test_feature:
+                    named = [f for f in turns_on if f.split("/")[-1] == test_feature]
+                    assert not named, (path, feature, named)
+            tables = {k: v for k, v in cargo.items() if k != "features"}
+            assert test_feature not in _named_features(tables), path
 
 
 SETUP_UV = "astral-sh/setup-uv@"
