@@ -77,8 +77,10 @@ A folder that does not exist ends the run with exit status 125 and one line on s
 
 A program's `/` holds only the folders you grant or mount. A program that writes a temporary file to `/tmp` then fails, because there is no `/tmp`. `root` gives the program a writable folder as its `/`.
 
-- `True` makes a new private folder, readable only by your user, with an empty `tmp`. It is removed when the run or the session ends. It is made in your system's temporary folder, under a name that starts with `wasiverse-root-`. A process that is killed cannot remove its folders, and no other process removes them for it.
+- `True` makes a new private folder, readable only by your user, with an empty `tmp`. It is removed when the run or the session ends. It is the `root` folder inside a folder of its own in your system's temporary folder, whose name starts with `wasiverse-root-`. Beside `root` is a lock file, which the process holds for as long as the root is in use.
 - A path uses that folder of yours, writable.
+
+A process that is killed cannot remove its root, which may hold what the program wrote. The operating system lets go of its lock when it ends. The next call in any process of your user's that makes a private root removes up to two such folders. It removes a folder only when it can take the folder's lock, which proves that no process uses it, and never one whose lock it cannot read, or one that is a link or is not your user's alone. A lock is trusted only from the same running system: on Linux and macOS, only a process under the same boot of the same kernel removes a root, and on Windows only when the temporary folder is on a fixed drive of the machine. Elsewhere, and on a system other than these, a killed process's root is left, as is a root left before the machine restarted.
 
 No grant may be your system's temporary folder or a folder above it, read-only or writable, and no root may be either. Such a grant would show the program every other run's private root. Nor may a grant be another run's private root or a folder inside one. Any other folder inside the temporary folder may be granted as usual.
 

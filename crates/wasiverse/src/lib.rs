@@ -24,6 +24,7 @@ pub mod internal;
 mod listing;
 mod lower;
 mod options;
+mod private_root;
 mod program;
 pub mod results;
 mod session;

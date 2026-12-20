@@ -11,10 +11,11 @@
 
 use crate::error::Error;
 use crate::front_door::Completed;
-use crate::lower::{ProviderTable, Scratch};
+use crate::lower::ProviderTable;
 use crate::options::{
     CancelHandle, OnHostCall, OnOutput, OutputChunk, OutputStream, invalid, invalid_state,
 };
+use crate::private_root::Scratch;
 use crate::results::{Kept, ResultHost, Routed};
 use crate::tools::{
     Bound, Gate, Ran, RunningCalls, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value,

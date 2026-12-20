@@ -23,7 +23,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
-    GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    GetDriveTypeW, GetFileInformationByHandle, GetVolumePathNameW, OPEN_EXISTING, READ_CONTROL,
+    WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
@@ -591,4 +592,80 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .and_then(|s| s.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid UTF-8 file name"))?;
     write_atomic_cache_file(parent, file_name, bytes, false)
+}
+
+/// Whether `folder` is on a fixed drive of this machine, whose locks this machine keeps.
+#[allow(unsafe_code)]
+pub fn on_fixed_drive(folder: &Path) -> bool {
+    const DRIVE_FIXED: u32 = 3;
+    let wide = wide_null(folder);
+    let mut volume = [0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated UTF-16, and `volume` is a writable buffer of the length
+    // given.
+    let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) };
+    if ok == 0 {
+        return false;
+    }
+    // SAFETY: `GetVolumePathNameW` succeeded and left a NUL-terminated path in `volume`.
+    unsafe { GetDriveTypeW(volume.as_ptr()) == DRIVE_FIXED }
+}
+
+/// Open the lock file at `path` to read, if it is a plain file and not a link, and the file
+/// opened is the one that was checked.
+pub fn open_own_lock_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let refused = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "not a lock file of this user's",
+        )
+    };
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() || is_reparse_point(&meta) {
+        return Err(refused());
+    }
+    let checked = path_identity(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = query_handle_info(file.as_raw_handle() as HANDLE)?;
+    if info_identity(&info) != checked
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    {
+        return Err(refused());
+    }
+    Ok(file)
+}
+
+/// Whether `path` is a real folder, not a reparse point, owned by this user, that no one else
+/// may change.
+#[allow(unsafe_code)]
+pub fn is_own_private_dir(path: &Path) -> bool {
+    let wide = wide_null(path);
+    // SAFETY: `wide` is NUL-terminated UTF-16; the returned handle is checked before it is
+    // wrapped.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    // SAFETY: `raw` is a newly opened valid handle.
+    let owned = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+    let handle = owned.as_raw_handle() as HANDLE;
+    let Ok(info) = query_handle_info(handle) else {
+        return false;
+    };
+    (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+        && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+        && verify_handle_security(handle, false).is_ok()
 }

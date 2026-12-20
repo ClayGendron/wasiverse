@@ -290,9 +290,9 @@ impl Wasiverse {
     pub(crate) fn judge(
         &self,
         mut base: GrantJudgeContext,
-        own: Option<&crate::lower::Scratch>,
+        own: Option<&crate::private_root::Scratch>,
     ) -> GrantJudgeContext {
-        base.private_roots = Some(crate::lower::Scratch::place(own));
+        base.private_roots = Some(crate::private_root::Scratch::place(own));
         let store = self.store.root().to_path_buf();
         let default = wasiverse_core::platform::default_artifacts_dir();
         for dir in std::iter::once(store).chain(default) {

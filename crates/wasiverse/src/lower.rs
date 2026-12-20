@@ -9,6 +9,7 @@ use crate::options::{
     Grant, HandleFileProvider, Limits, Mount, MountSource, OnHostCall, Root, invalid,
 };
 use crate::options::{RunOptions, SessionOptions};
+use crate::private_root::Scratch;
 use crate::results::ResultHost;
 use crate::snapshot::Snapshot;
 use crate::tools::ToolHost;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
-use wasiverse_core::grants::{GrantJudgeContext, PrivateRoots};
+use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 
@@ -101,77 +102,6 @@ pub(crate) fn mounts(
     Ok((specs, table))
 }
 
-/// A private folder made for one run or session as its `/`, removed when it is dropped.
-pub(crate) struct Scratch {
-    path: PathBuf,
-    /// The process that made the folder.
-    made_in: u32,
-}
-
-impl Scratch {
-    /// The folder on the host.
-    pub(crate) fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    /// Where private roots are made: the system's temporary folder, under names that start
-    /// with [`ROOT_PREFIX`]. `own` is the root of the call being judged, if it has one.
-    pub(crate) fn place(own: Option<&Scratch>) -> PrivateRoots {
-        PrivateRoots {
-            folder: std::env::temp_dir(),
-            name_prefix: ROOT_PREFIX.to_string(),
-            own: own.map(|s| s.path.clone()),
-        }
-    }
-
-    fn new() -> Result<Self, Error> {
-        let mut attempt = 0u32;
-        let path = loop {
-            let path = Self::place(None).folder.join(scratch_name(attempt));
-            match wasiverse_core::platform::create_private_dir(&path) {
-                Ok(()) => break path,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
-                    attempt += 1;
-                }
-                Err(e) => return Err(invalid(format!("root: {}: {e}", path.display()))),
-            }
-        };
-        let scratch = Self {
-            path,
-            made_in: std::process::id(),
-        };
-        let inner = |e: std::io::Error| invalid(format!("root: {e}"));
-        std::fs::create_dir_all(scratch.path.join("usr").join("local").join("lib"))
-            .map_err(inner)?;
-        std::fs::create_dir_all(scratch.path.join("tmp")).map_err(inner)?;
-        Ok(scratch)
-    }
-}
-
-/// The start of every private root's name.
-const ROOT_PREFIX: &str = "wasiverse-root-";
-
-/// A folder name no other run is using: the process, 64 random bits from a freshly keyed hasher,
-/// and the attempt.
-fn scratch_name(attempt: u32) -> String {
-    use std::hash::BuildHasher;
-    let random = std::collections::hash_map::RandomState::new().hash_one(attempt);
-    format!(
-        "{ROOT_PREFIX}{}-{random:016x}-{attempt}",
-        std::process::id()
-    )
-}
-
-impl Drop for Scratch {
-    /// The folder is removed by the process that made it. A forked copy leaves it: the folder
-    /// is its parent's and may still be in use there.
-    fn drop(&mut self) {
-        if std::process::id() == self.made_in {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-}
-
 /// The grant a root gives, and the private folder it made, which lives as long as the run.
 pub(crate) fn root(root: Option<&Root>) -> Result<(Option<HostGrant>, Option<Scratch>), Error> {
     let at_root = |host_path: PathBuf| HostGrant {
@@ -184,7 +114,7 @@ pub(crate) fn root(root: Option<&Root>) -> Result<(Option<HostGrant>, Option<Scr
         Some(Root::Folder(path)) => Ok((Some(at_root(path.clone())), None)),
         Some(Root::Private) => {
             let scratch = Scratch::new()?;
-            Ok((Some(at_root(scratch.path.clone())), Some(scratch)))
+            Ok((Some(at_root(scratch.path().to_path_buf())), Some(scratch)))
         }
     }
 }
@@ -938,27 +868,5 @@ mod tests {
             Some(6 * 10 + 1024)
         );
         assert_eq!(pre_copy_cap(None, None, own), own);
-    }
-}
-
-#[cfg(test)]
-mod scratch_tests {
-    use super::Scratch;
-
-    #[test]
-    fn a_private_root_is_removed_where_it_was_made_and_kept_in_any_other_process() {
-        let own = Scratch::new().expect("a private root");
-        let path = own.path().to_path_buf();
-        assert!(path.is_dir());
-        drop(own);
-        assert!(!path.exists(), "the root outlived its owner");
-
-        let mut inherited = Scratch::new().expect("a private root");
-        let path = inherited.path().to_path_buf();
-        inherited.made_in = inherited.made_in.wrapping_add(1);
-        drop(inherited);
-        let kept = path.is_dir();
-        let _ = std::fs::remove_dir_all(&path);
-        assert!(kept, "a forked copy removed its parent's root");
     }
 }

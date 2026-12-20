@@ -5,8 +5,9 @@
 use crate::drive::{Answer, Callbacks, Event, HostSetup, HostSide, Next, completed};
 use crate::error::{Error, SnapshotUse};
 use crate::front_door::Completed;
-use crate::lower::{self, PythonOptions, Scratch};
+use crate::lower::{self, PythonOptions};
 use crate::options::{SessionOptions, TurnOptions, invalid_state};
+use crate::private_root::Scratch;
 use crate::program;
 use crate::snapshot::Snapshot;
 use std::sync::{Mutex, MutexGuard, PoisonError};

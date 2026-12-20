@@ -704,3 +704,73 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     write_res
 }
+
+/// This boot of this kernel: a lock seen held under it is held, wherever its file lives.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn boot_id() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// This boot of this kernel: a lock seen held under it is held, wherever its file lives.
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+pub fn boot_id() -> Option<String> {
+    let mut buf = [0u8; 128];
+    let mut len = buf.len();
+    // SAFETY: the name is NUL-terminated, and `buf` and `len` describe a writable buffer that
+    // `sysctlbyname` fills up to `len` bytes and whose filled length it writes back to `len`.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(buf.get(..len)?).ok()?;
+    let id = text.trim_end_matches('\0').trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// No boot of the kernel is known here, so no lock is trusted.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+pub fn boot_id() -> Option<String> {
+    None
+}
+
+/// Open the lock file at `path` to read, if it is a plain file of this user's with one name,
+/// and the file opened is the one that was checked.
+pub fn open_own_lock_file(path: &Path) -> io::Result<File> {
+    let refused = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "not a lock file of this user's",
+        )
+    };
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() || meta.uid() != current_euid() || meta.nlink() != 1 {
+        return Err(refused());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+        return Err(refused());
+    }
+    Ok(file)
+}
+
+/// Whether `path` is a real folder owned by this user and closed to everyone else.
+pub fn is_own_private_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.file_type().is_dir() && meta.uid() == current_euid() && meta.mode() & 0o777 == 0o700
+    })
+}

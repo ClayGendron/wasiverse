@@ -336,3 +336,90 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
         std::fs::create_dir(path)
     }
 }
+
+/// The mark a lock file in `folder` carries, so that a later reader can tell whether it would see
+/// the lock held. A lock is kept by one kernel, and a folder shared between machines may keep
+/// each machine's locks apart. On Linux and macOS the mark is this boot of this kernel. On
+/// Windows a file's locks are kept by the machine that holds the file, and the mark is empty
+/// when `folder` is on a fixed drive of this machine. `None` means no lock in `folder` can be
+/// trusted, so nothing there may be removed on a lock's word.
+pub fn lock_mark(folder: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let _ = folder;
+        posix::boot_id()
+    }
+    #[cfg(windows)]
+    {
+        windows::on_fixed_drive(folder).then(String::new)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = folder;
+        None
+    }
+}
+
+/// Make a new lock file at `path` that holds `mark`, for this user alone, and take its lock.
+/// The lock is held while the returned file is open. The kernel lets it go when the process
+/// ends, however it ends. On a failure no file is left at `path`.
+pub fn create_held_lock(path: &Path, mark: &str) -> io::Result<File> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    let held = match file.try_lock() {
+        Ok(()) => file.write_all(mark.as_bytes()),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    };
+    if let Err(e) = held {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(file)
+}
+
+/// Take the lock of the lock file at `path` when no process holds it and it can be trusted: a
+/// plain file of this user's, not a link, that carries `mark`. `None` when the lock is held,
+/// when its state cannot be read, or when the file is not one this user's lock would be.
+pub fn take_free_lock(path: &Path, mark: &str) -> Option<File> {
+    use std::io::Read;
+    #[cfg(unix)]
+    let mut file = posix::open_own_lock_file(path).ok()?;
+    #[cfg(windows)]
+    let mut file = windows::open_own_lock_file(path).ok()?;
+    #[cfg(not(any(unix, windows)))]
+    let mut file: File = {
+        let _ = path;
+        return None;
+    };
+    file.try_lock().ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    (text == mark).then_some(file)
+}
+
+/// Whether `path` is a folder this user made for itself alone: a real folder, not a link, owned
+/// by this user, that no one else may open or change.
+pub fn is_own_private_dir(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        posix::is_own_private_dir(path)
+    }
+    #[cfg(windows)]
+    {
+        windows::is_own_private_dir(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        false
+    }
+}

@@ -330,8 +330,11 @@ fn a_private_root_is_private_and_removed_when_the_run_ends_or_fails_to_start() {
         .unwrap();
     let made = private_roots();
     assert_eq!(made.len(), 1, "{made:?}");
-    assert!(made[0].join("tmp").is_dir());
-    assert!(made[0].join("usr/local/lib").is_dir());
+    // The folder holds the program's `/` and, beside it where the program cannot reach, the
+    // lock that says the root is in use.
+    assert!(made[0].join("root/tmp").is_dir());
+    assert!(made[0].join("root/usr/local/lib").is_dir());
+    assert!(made[0].join("lock").is_file());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
