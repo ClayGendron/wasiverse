@@ -14,18 +14,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
-
-from tests_wasiverse.first_examples import missing_files
+from tests_wasiverse.first_examples import require_programs
 from tests_wasiverse.page_examples import run_python
 
 PRELUDE = "import os, wasiverse\nfrom wasiverse import Grant\n"
 
 
 def run(tmp_path: Path, programs: tuple[str, ...], script: str) -> list[str]:
-    missing = [f for program in programs for f in missing_files(program)]
-    if missing:
-        pytest.skip(f"not built or staged: {', '.join(missing)}")
+    require_programs(programs)
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     done = run_python(tmp_path, programs, PRELUDE + script, b"", work)

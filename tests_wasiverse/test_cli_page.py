@@ -23,7 +23,7 @@ from conformance.programs import catalog_for_built
 
 from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
 from tests_wasiverse._install import built_command, clean_env, serving
-from tests_wasiverse.first_examples import missing_files
+from tests_wasiverse.first_examples import require_programs
 from tests_wasiverse.page_examples import code_with_output, fingerprint, masked, store_of
 
 PAGE = REPO_ROOT / "docs" / "wasiverse" / "cli.md"
@@ -89,9 +89,7 @@ def test_each_block_prints_what_the_page_says(index: int, tmp_path: Path) -> Non
     if bash is None:
         pytest.skip("bash is not on the path")
     _, programs, own_cache = BLOCKS[index]
-    missing = [f for program in programs for f in missing_files(program)]
-    if missing:
-        pytest.skip(f"not built or staged: {', '.join(missing)}")
+    require_programs(programs)
     code, output = shell_blocks()[index]
     catalog = catalog_for_built(tmp_path)
     store = store_of(tmp_path, programs, catalog)

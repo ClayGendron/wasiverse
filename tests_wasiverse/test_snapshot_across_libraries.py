@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -38,6 +37,7 @@ from tests_wasiverse._fixtures import (
     TEST_CACHE_DIR,
     _wasiverse_test_env,
     artifacts_ready,
+    require_javascript,
 )
 from tests_wasiverse._install import EXE, clean_env
 
@@ -82,23 +82,12 @@ RUST_CODE = "import json\nCARRIED = {'from': 'rust'}\n"
 
 
 # Set to "1" where Node, Bun, and the addon are always there: a skip for any is then a failure.
-REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"
 
 
 def runtime(name: str) -> str:
     """The path of Node, or of Bun, which `WASIVERSE_BUN` may name; skip where it is absent, or
     fail where the environment requires it."""
-    found = (
-        (os.environ.get("WASIVERSE_BUN") or shutil.which("bun"))
-        if name == "bun"
-        else shutil.which("node")
-    )
-    if found is None or not ADDON.is_file():
-        reason = f"{name} or the addon (wasiverse.node) is absent"
-        if os.environ.get(REQUIRE_JAVASCRIPT) == "1":
-            pytest.fail(f"{reason}, and {REQUIRE_JAVASCRIPT} is 1", pytrace=False)
-        pytest.skip(reason)
-    return found
+    return require_javascript(name)
 
 
 def run_js(exe: str, tmp_path: Path, body: str) -> Any:

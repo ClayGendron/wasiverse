@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests_wasiverse._fixtures import REPO_ROOT, absent
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 CI_WORKFLOW = WORKFLOW.with_name("wasiverse-ci.yml")
@@ -48,9 +48,7 @@ PUBLISH_JOBS = ("publish-pypi", "publish-npm", "publish-crates")
 
 
 def _absent(reason: str) -> None:
-    if os.environ.get(REQUIRE) == "1":
-        pytest.fail(reason, pytrace=False)
-    pytest.skip(reason)
+    absent(reason, REQUIRE)
 
 
 def _release_module(name: str) -> ModuleType:
@@ -792,6 +790,40 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
     assert "python-stdlib.zip|python-notices.zip) cp" in guests
 
 
+def _switches(text: str) -> dict[str, str]:
+    """Each `NAME=value` or `NAME: "value"` a step or job sets, for the names wasiverse reads."""
+    found = re.findall(r'\b(WASIVERSE_[A-Z_]+)(?:=|: ")([01])\b', text)
+    return dict(found)
+
+
+def test_each_whole_suite_gate_is_strict_and_says_what_it_lacks(wf: dict[str, Any]) -> None:
+    """The release's whole-suite run and CI's fail on a skip that is not a host's, and each sets
+    every switch a skip for something absent names: 1 where it builds or installs that thing,
+    0 where it does not."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    from tests_wasiverse._fixtures import SWITCHES
+    from tests_wasiverse._skips import STRICT
+
+    guests = job(wf, "test-built-guests")
+    run = scripts(guests)
+    command = run[run.index(f"{STRICT}=1") : run.index("pytest tests_wasiverse/ -q -n 4")]
+    released = _switches(command)
+    ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    binding = job(ci, "python-binding")
+    assert "pytest tests_wasiverse/ -q -n 4" in scripts(binding)
+    checked = {name: str(value) for name, value in binding["env"].items()}
+    for gate, set_ in (("release", released), ("ci", checked)):
+        assert set_.get(STRICT) == "1", gate
+        assert sorted(n for n in SWITCHES if set_.get(n) not in ("0", "1")) == [], gate
+    # The release built every guest, the Python set, the addon, and Bun, and has Node and npm.
+    for name in SWITCHES[:3]:
+        assert released[name] == "1", name
+    # CI's binding job builds the Python set alone.
+    assert checked[SWITCHES[0]] == "1"
+    assert [n for n in SWITCHES[1:] if checked[n] != "0"] == []
+
+
 def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any]) -> None:
     """The Python set the download gate fetched from the release's own files runs real tests of
     running Python, staged where the tests read it, and a skip for want of it fails."""
@@ -959,7 +991,8 @@ def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, An
     # the throwaway variable the script sets, should an install stop between set and clear.
     check = (REPO_ROOT / "tests_wasiverse" / "test_install_ps1.py").read_text(encoding="utf-8")
     assert 'REQUIRE_VARIABLE = "WASIVERSE_REQUIRE_POWERSHELL"' in check
-    assert "pytest.skip(" in check and check.count("pytest.skip(") == 1
+    assert "pytest.skip(" not in check and check.count("_fixtures.absent(") == 1
+    assert "_fixtures.absent(reason, REQUIRE_VARIABLE)" in check
     assert "skipif" not in check
     assert '("Path", "WASIVERSE_INSTALL_PATH_CHANGED")' in check.split("finally:")[-1]
     # A refused read of the user's Path after a good install says so and still succeeds.

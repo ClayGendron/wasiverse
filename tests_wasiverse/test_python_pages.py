@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse.first_examples import missing_files
+from tests_wasiverse.first_examples import require_programs
 from tests_wasiverse.page_examples import (
     BLOCK_DRIVER,
     code_with_output,
@@ -141,9 +141,7 @@ def run_page(page: str, tmp_path: Path) -> list[dict[str, str | None]]:
 
 @pytest.mark.parametrize("page", list(PAGES))
 def test_each_block_prints_what_the_page_says(page: str, tmp_path: Path) -> None:
-    missing = [f for program in PROGRAMS[page] for f in missing_files(program)]
-    if missing:
-        pytest.skip(f"not built or staged: {', '.join(missing)}")
+    require_programs(PROGRAMS[page])
     ran = iter(run_page(page, tmp_path))
     for i, ((_, output), (_, _, why)) in enumerate(
         zip(page_blocks(page), PAGES[page], strict=True)

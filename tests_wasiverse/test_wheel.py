@@ -8,7 +8,6 @@ import email
 import importlib.util
 import io
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -18,7 +17,7 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests_wasiverse._fixtures import REPO_ROOT, require_javascript
 from tests_wasiverse._install import (
     EXE,
     DemoCatalog,
@@ -307,9 +306,7 @@ def test_the_release_packs_a_built_wheel_with_its_unsigned_command(tmp_path: Pat
     )
     (package / "bin").mkdir()
     (package / "bin" / "wasiverse").write_bytes(binary)
-    npm = shutil.which("npm")
-    if npm is None:
-        pytest.skip("npm is not on PATH, so the npm package cannot be packed")
+    npm = require_javascript("npm", addon=False)
     done = subprocess.run(
         [npm, "pack", "--pack-destination", str(tmp_path), "--ignore-scripts"],
         cwd=package,

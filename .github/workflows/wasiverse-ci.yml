@@ -316,9 +316,17 @@ jobs:
     permissions:
       contents: read
     # The staged set is this tree's, so a test that skips for a set from other start recipes
-    # fails here instead.
+    # fails here instead. Under the strict switch any other skip fails too, but one for another
+    # system or for what this job says it does not build or install: the guests, the addon and
+    # Bun, TypeScript, the release linters, and PowerShell.
     env:
       WASIVERSE_REQUIRE_TREE_PYTHON_SET: "1"
+      WASIVERSE_STRICT_SKIPS: "1"
+      WASIVERSE_REQUIRE_BUILT_GUESTS: "0"
+      WASIVERSE_REQUIRE_JAVASCRIPT: "0"
+      WASIVERSE_REQUIRE_TYPESCRIPT: "0"
+      WASIVERSE_REQUIRE_RELEASE_LINT: "0"
+      WASIVERSE_REQUIRE_POWERSHELL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -479,16 +487,18 @@ jobs:
           # runs, and its skip is a failure.
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 node --test crates/wasiverse-node/test/programs.test.mjs
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "$PWD/build/bun/bun-linux-x64/bun" run crates/wasiverse-node/test/programs.test.mjs
-          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" uv run --no-sync pytest tests_wasiverse/test_npm.py -q
+          WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+            uv run --no-sync pytest tests_wasiverse/test_npm.py -q
           # The Node package's README example runs here, where the addon, Bun and the set all are:
           # under Node and under Bun it must print what the README says, and a missing set fails it.
-          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_packaging.py -q -k node_readmes
           # Every example on the Node page runs under Node and Bun where its programs are here.
-          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+          # Node, Bun, and the addon are here, so a skip for one of them fails.
+          WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_node_page.py -q
           # The README's examples after its first program run in Python, Node, Bun, and Rust.
-          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+          WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_readme_examples.py -q
           # A snapshot one library saved loads in another. The addon, Bun, and the set are all
           # here, and a skip for any of them is a failure.

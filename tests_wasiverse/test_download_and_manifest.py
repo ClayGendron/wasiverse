@@ -21,6 +21,8 @@ import wasiverse
 from wasiverse import _download, cli
 from wasiverse._process import process
 
+from tests_wasiverse._fixtures import require_staged_python_set
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -180,8 +182,7 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
 ) -> None:
     """wasiverse.download('python') populates store + guarded cache, runs with 0 HTTP on retry."""
     checkout_art = REPO_ROOT / "build" / "artifacts"
-    if not (checkout_art / "python-snapshot.wasm").is_file():
-        pytest.skip("build/artifacts/python-snapshot.wasm not staged")
+    require_staged_python_set(checkout_art)
 
     # Build a minimal valid manifest pointing at a loopback HTTP server serving the real Python
     # artifact set files (MANIFEST, SHA256SUMS, snapshot, plain, stdlib) under wasiverse-v0.1.0.

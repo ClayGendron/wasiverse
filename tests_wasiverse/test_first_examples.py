@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests_wasiverse import first_examples as fe
-from tests_wasiverse._fixtures import _skip_or_fail, built_guests_required
+from tests_wasiverse._fixtures import REQUIRE_BUILT_GUESTS, REQUIRE_TREE_SET, absent
 from tests_wasiverse._install import built_command
 
 PROGRAMS = [str(p["name"]) for p in fe.programs()]
@@ -32,12 +32,8 @@ def test_the_commands_first_example_output_is_the_recorded_one(
 ) -> None:
     missing = fe.missing_files(program)
     if missing:
-        reason = f"the {program} guest is not staged: {', '.join(missing)} absent"
-        if program == "python":
-            _skip_or_fail(reason)
-        elif built_guests_required():
-            pytest.fail(reason, pytrace=False)
-        pytest.skip(reason)
+        switch = REQUIRE_TREE_SET if program == "python" else REQUIRE_BUILT_GUESTS
+        absent(f"the {program} guest is not staged: {', '.join(missing)} absent", switch)
     cmd = built_command()
     store = tmp_path / "store"
     fe.stage(cmd, store, program)

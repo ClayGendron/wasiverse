@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -22,6 +20,7 @@ from tests_wasiverse._fixtures import (
     REPO_ROOT,
     TEST_CACHE_DIR,
     require_built_guest,
+    require_javascript,
     require_staged_python_set,
 )
 from tests_wasiverse._install import (
@@ -324,20 +323,9 @@ def test_the_crate_readmes_rust_example_prints_what_it_says(tmp_path: Path) -> N
 NODE_PKG = REPO_ROOT / "crates" / "wasiverse-node"
 
 
-def _js_runtime(name: str) -> str | None:
-    """Where `node` or `bun` is on this machine; `$WASIVERSE_BUN` names a pinned Bun."""
-    if name == "bun":
-        return os.environ.get("WASIVERSE_BUN") or shutil.which("bun")
-    return shutil.which(name)
-
-
 @pytest.mark.parametrize("runtime", ["node", "bun"])
 def test_the_node_readmes_first_example_prints_what_it_says(runtime: str, tmp_path: Path) -> None:
-    exe = _js_runtime(runtime)
-    if exe is None:
-        pytest.skip(f"{runtime} is not on PATH")
-    if not (NODE_PKG / "wasiverse.node").is_file():
-        pytest.skip("the addon is not built: crates/wasiverse-node/wasiverse.node is absent")
+    exe = require_javascript(runtime)
     code, output = _first_example(NODE_PKG / "README.md", "js")
     store = _store_with_python(tmp_path)
     # The example imports the package by name, as an installed one would be found.

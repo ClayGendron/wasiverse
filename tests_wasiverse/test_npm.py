@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests_wasiverse._fixtures import REPO_ROOT, REQUIRE_JAVASCRIPT, absent
 from tests_wasiverse._install import (
     EXE,
     DemoCatalog,
@@ -42,7 +42,7 @@ def _platform_key() -> str:
 def _need(name: str) -> str:
     found = tool(name)
     if found is None:
-        pytest.skip(f"{name} is not on PATH")
+        absent(f"{name} is not on PATH", REQUIRE_JAVASCRIPT)
     return found
 
 
@@ -72,7 +72,10 @@ def _stage(tmp_path: Path) -> tuple[Path, Path]:
     if sys.platform != "linux":
         pytest.skip("the npm install checks stage a Linux platform package")
     if not ADDON.is_file():
-        pytest.skip("the addon is not built: crates/wasiverse-node/wasiverse.node is absent")
+        absent(
+            "the addon is not built: crates/wasiverse-node/wasiverse.node is absent",
+            REQUIRE_JAVASCRIPT,
+        )
     root = tmp_path / "root"
     shutil.copytree(
         NODE_PKG,

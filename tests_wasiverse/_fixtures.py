@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -100,10 +100,40 @@ def stage_store(store: Path, guests: Path | None = None) -> None:
 REQUIRE_TREE_SET = "WASIVERSE_REQUIRE_TREE_PYTHON_SET"
 
 
-def _skip_or_fail(reason: str) -> None:
-    if os.environ.get(REQUIRE_TREE_SET) == "1":
+class Absent(pytest.skip.Exception):  # type: ignore[misc,valid-type]
+    """A skip for something this run was not given: a program's files, a built addon, or a tool a
+    job installs. Its switches each say whether a job gives that thing: 1 that it does, 0 that it
+    does not. The strict run lets this skip by only where every one of them is 0."""
+
+    switches: tuple[str, ...] = ()
+
+
+# Every switch a skip for something absent names. Each job that runs the whole suite under the
+# strict switch sets each of them, to 1 or to 0, so a new one cannot pass there unseen.
+SWITCHES = (
+    REQUIRE_TREE_SET,
+    "WASIVERSE_REQUIRE_BUILT_GUESTS",
+    "WASIVERSE_REQUIRE_JAVASCRIPT",
+    "WASIVERSE_REQUIRE_TYPESCRIPT",
+    "WASIVERSE_REQUIRE_RELEASE_LINT",
+    "WASIVERSE_REQUIRE_POWERSHELL",
+)
+
+
+def absent(reason: str, *switches: str) -> NoReturn:
+    """Skip, naming what is missing; where one of `switches` is 1, the job has it, so fail."""
+    unknown = [switch for switch in switches if switch not in SWITCHES]
+    if unknown:
+        raise ValueError(f"{', '.join(unknown)} is not in SWITCHES, which the strict jobs set")
+    if any(os.environ.get(switch) == "1" for switch in switches):
         pytest.fail(reason, pytrace=False)
-    pytest.skip(reason)
+    skip = Absent(reason)
+    skip.switches = switches
+    raise skip
+
+
+def _skip_or_fail(reason: str) -> None:
+    absent(reason, REQUIRE_TREE_SET)
 
 
 def require_staged_python_set(folder: Path = TEST_ARTIFACTS_DIR) -> Path:
@@ -183,10 +213,41 @@ def require_built_guest(guest: str, names: tuple[str, ...], folder: Path = GUEST
     missing = [n for n in names if not (folder / n).is_file()]
     if not missing:
         return
-    reason = f"the {guest} guest is not built: {', '.join(missing)} absent under build/guests/"
-    if built_guests_required():
-        pytest.fail(reason, pytrace=False)
-    pytest.skip(reason)
+    absent(
+        f"the {guest} guest is not built: {', '.join(missing)} absent under build/guests/",
+        REQUIRE_BUILT_GUESTS,
+    )
+
+
+# The Node addon as a release or CI job builds it, for Node and Bun to load.
+NODE_ADDON = REPO_ROOT / "crates" / "wasiverse-node" / "wasiverse.node"
+
+# Set to "1" where the job has built the addon and has Node, npm, and Bun: there a check that
+# would skip for want of one fails instead.
+REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"
+
+
+def javascript_runtime(name: str) -> str | None:
+    """Where `name` is, for `node`, `npm`, or `bun`: Bun at `WASIVERSE_BUN` when it is set."""
+    import shutil
+
+    if name == "bun":
+        return os.environ.get("WASIVERSE_BUN") or shutil.which("bun")
+    return shutil.which(name)
+
+
+def require_javascript(name: str, addon: bool = True) -> str:
+    """The path of `name` (`node`, `npm`, or `bun`), with the addon built unless `addon` is false;
+    else skip, naming what is absent, or fail where the job has them."""
+    found = javascript_runtime(name)
+    if found is None:
+        absent(f"{name} is not on PATH", REQUIRE_JAVASCRIPT)
+    if addon and not NODE_ADDON.is_file():
+        absent(
+            "the addon is not built: crates/wasiverse-node/wasiverse.node is absent",
+            REQUIRE_JAVASCRIPT,
+        )
+    return found
 
 
 def find_built_guests(monkeypatch: pytest.MonkeyPatch, folder: Path = GUESTS_DIR) -> None:

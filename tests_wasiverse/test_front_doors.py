@@ -17,7 +17,13 @@ from typing import NoReturn
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR, require_built_guest
+from tests_wasiverse._fixtures import (
+    REPO_ROOT,
+    TEST_CACHE_DIR,
+    absent,
+    require_built_guest,
+    require_javascript,
+)
 from tests_wasiverse._install import (
     built_command,
     built_example,
@@ -48,12 +54,7 @@ def _run(argv: list[str], env: dict[str, str], cwd: Path) -> subprocess.Complete
 
 
 def _node() -> str:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not on PATH")
-    if not (NODE_PKG / "wasiverse.node").is_file():
-        pytest.skip("the addon is not built: crates/wasiverse-node/wasiverse.node is absent")
-    return node
+    return require_javascript("node")
 
 
 def _node_script(tmp_path: Path, body: str) -> Path:
@@ -166,9 +167,7 @@ CI = REPO_ROOT / ".github" / "workflows" / "wasiverse-ci.yml"
 
 
 def _skip_or_fail_typescript(reason: str) -> NoReturn:
-    if os.environ.get(REQUIRE_TYPESCRIPT) == "1":
-        pytest.fail(reason, pytrace=False)
-    pytest.skip(reason)
+    absent(reason, REQUIRE_TYPESCRIPT)
 
 
 def _typescript() -> tuple[str, Path]:

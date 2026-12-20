@@ -12,9 +12,18 @@ import json
 import os
 import subprocess
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
 
-from tests_wasiverse._fixtures import GUESTS_DIR, REPO_ROOT, TEST_ARTIFACTS_DIR, TEST_CACHE_DIR
+from tests_wasiverse._fixtures import (
+    GUESTS_DIR,
+    REPO_ROOT,
+    REQUIRE_BUILT_GUESTS,
+    REQUIRE_TREE_SET,
+    TEST_ARTIFACTS_DIR,
+    TEST_CACHE_DIR,
+    absent,
+)
 from tests_wasiverse.manual_examples import (
     FIXTURES_DIR,
     GUEST_FOLDER,
@@ -83,6 +92,19 @@ def missing_files(program: str) -> list[str]:
             if not (TEST_ARTIFACTS_DIR / PYTHON_STAGED[asset]).is_file()
         ]
     return [f"build/guests/{n}" for n in asset_names(program) if not (GUESTS_DIR / n).is_file()]
+
+
+def require_programs(programs: Iterable[str]) -> None:
+    """Skip, naming each file of `programs` this tree has not built or staged; where the job
+    staged the Python set or built the guests that are missing, fail instead."""
+    missing = {program: missing_files(program) for program in programs}
+    shown = [f for files in missing.values() for f in files]
+    if not shown:
+        return
+    switches = [REQUIRE_TREE_SET] if missing.get("python") else []
+    if any(files for program, files in missing.items() if program != "python"):
+        switches.append(REQUIRE_BUILT_GUESTS)
+    absent(f"not built or staged: {', '.join(shown)}", *switches)
 
 
 def _local_paths(program: str) -> dict[str, str]:

@@ -354,10 +354,9 @@ def test_a_store_of_the_callers_own_is_the_only_place_a_run_looks(
     build folder and staged store hold jq, an empty store of the caller's has no jq: a run of
     it raises NotDownloaded and the catalog says it is not installed, whether the catalog is
     the built-in one or one that stands in for it, as the checks' pinned catalog does."""
-    from tests_wasiverse._fixtures import GUESTS_DIR, TEST_ARTIFACTS_DIR
+    from tests_wasiverse._fixtures import TEST_ARTIFACTS_DIR, require_built_guest
 
-    if not (GUESTS_DIR / "jq.wasm").is_file():
-        pytest.skip("the jq guest is not built under build/guests/")
+    require_built_guest("jq", ("jq.wasm",))
     assert any(TEST_ARTIFACTS_DIR.glob("*/jq/jq.wasm"))
     if catalog == "standing in":
         cat = _artifacts._catalog()

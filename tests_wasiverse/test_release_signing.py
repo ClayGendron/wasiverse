@@ -24,7 +24,7 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests_wasiverse._fixtures import REPO_ROOT, absent
 
 SIGNING = REPO_ROOT / "release" / "signing"
 TAG = "refs/tags/wasiverse-v0.1.0"
@@ -1141,7 +1141,7 @@ def test_verify_windows_judges_status_signer_and_timestamp(shell: str, tmp_path:
         reason = f"{shell} is absent"
         if os.environ.get("WASIVERSE_REQUIRE_POWERSHELL") == "1":
             pytest.fail(f"{reason}, and WASIVERSE_REQUIRE_POWERSHELL is 1", pytrace=False)
-        pytest.skip(reason)
+        absent(reason, "WASIVERSE_REQUIRE_POWERSHELL")
     stub = tmp_path / "stub.ps1"
     stub.write_text(STUB, encoding="utf-8")
     target = tmp_path / "wasiverse.exe"

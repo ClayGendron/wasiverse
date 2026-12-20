@@ -19,7 +19,7 @@ from conformance.programs import catalog_for_built
 
 from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
 from tests_wasiverse._install import built_example, clean_env, serving
-from tests_wasiverse.first_examples import missing_files
+from tests_wasiverse.first_examples import require_programs
 from tests_wasiverse.page_examples import blocks, code_with_output, masked, store_of
 
 PAGE = REPO_ROOT / "docs" / "wasiverse" / "rust.md"
@@ -89,9 +89,7 @@ def test_the_example_runner_names_every_example() -> None:
 @pytest.mark.parametrize("name", list(EXAMPLES))
 def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> None:
     programs = EXAMPLES[name]
-    missing = [f for program in programs for f in missing_files(program)]
-    if missing:
-        pytest.skip(f"not built or staged: {', '.join(missing)}")
+    require_programs(programs)
     shown = dict(page_examples(PAGE.read_text(encoding="utf-8")))
     output = shown[as_shown(name)]
     catalog = catalog_for_built(tmp_path)

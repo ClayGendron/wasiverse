@@ -13,7 +13,12 @@ from wasiverse import _artifacts, _native
 from wasiverse._process import process
 from wasiverse.tools import tool
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._fixtures import (
+    _skip_or_fail,
+    _wasiverse_test_env,
+    artifacts_ready,
+    require_built_guest,
+)
 from tests_wasiverse._stored_modules import run_wasm_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
@@ -24,7 +29,7 @@ GUESTS_DIR = REPO_ROOT / "build" / "guests"
 
 def _skip_without_python() -> None:
     if not {p.name: p.downloaded for p in wasiverse.catalog()}.get("python"):
-        pytest.skip("Python guest artifacts not staged")
+        _skip_or_fail("Python guest artifacts not staged")
 
 
 def _minimal_wasm_with_initial_pages(pages: int) -> bytes:
@@ -79,8 +84,8 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     awk_src = GUESTS_DIR / "awk.wasm"
     utils_src = GUESTS_DIR / "wasiverse-utils.wasm"
     js_src = GUESTS_DIR / "js.wasm"
-    if not (awk_src.is_file() and utils_src.is_file() and js_src.is_file()):
-        pytest.skip("built guest binaries not present under build/guests/")
+    for guest, src in (("awk", awk_src), ("utils", utils_src), ("js", js_src)):
+        require_built_guest(guest, (src.name,), GUESTS_DIR)
 
     # Stage an ArtifactStore layout (<root>/wasiverse-v0.1.0/<local_path>) with zero repo fallback.
     store_root = tmp_path / "store"
@@ -126,8 +131,7 @@ def test_perl_program_mounts_stdlib_and_runs_from_catalog(
     """A run of perl uses perl-reactor.wasm and verifies + mounts perl-lib.zip."""
     perl_rx = GUESTS_DIR / "perl-reactor.wasm"
     perl_lib = GUESTS_DIR / "perl-lib.zip"
-    if not (perl_rx.is_file() and perl_lib.is_file()):
-        pytest.skip("built perl guest artifacts not present under build/guests/")
+    require_built_guest("perl", (perl_rx.name, perl_lib.name), GUESTS_DIR)
 
     store_root = tmp_path / "perl-store"
     for rel, src in (

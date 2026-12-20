@@ -734,9 +734,11 @@ def test_the_conformance_job_carries_a_snapshot_between_the_libraries() -> None:
     assert f"{REQUIRE_TREE_SET}=1" in command
     assert "WASIVERSE_REQUIRE_JAVASCRIPT=1" in command
     assert "WASIVERSE_BUN=" in command
+    # The check finds each runtime through the shared helper, which fails under that switch.
     check = (REPO_ROOT / name).read_text(encoding="utf-8")
-    assert 'REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"' in check
-    assert "pytest.fail(" in check
+    assert "return require_javascript(name)" in check
+    fixtures = (REPO_ROOT / "tests_wasiverse" / "_fixtures.py").read_text(encoding="utf-8")
+    assert 'REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"' in fixtures
 
 
 def test_the_path_adapters_are_held_alike_where_the_addon_is_built() -> None:

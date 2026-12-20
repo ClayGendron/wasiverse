@@ -9,7 +9,6 @@ catalog, which the runner gives every front door the example makes.
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
@@ -18,9 +17,9 @@ from pathlib import Path
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
+from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR, require_javascript
 from tests_wasiverse._install import clean_env, serving
-from tests_wasiverse.first_examples import missing_files
+from tests_wasiverse.first_examples import require_programs
 from tests_wasiverse.page_examples import blocks, code_with_output, masked, store_of
 
 PAGE = REPO_ROOT / "docs" / "wasiverse" / "node.md"
@@ -72,11 +71,9 @@ def page_examples(text: str) -> list[tuple[str, str]]:
     return [(code, out) for code, out in code_with_output(text, "js") if out is not None]
 
 
-def runtime(name: str) -> str | None:
-    """The path of Node, or of Bun, which `WASIVERSE_BUN` may name."""
-    if name == "bun":
-        return os.environ.get("WASIVERSE_BUN") or shutil.which("bun")
-    return shutil.which("node")
+def runtime(name: str) -> str:
+    """The path of Node, or of Bun, which `WASIVERSE_BUN` may name, with the addon built."""
+    return require_javascript(name)
 
 
 def test_every_javascript_block_on_the_page_is_a_tested_file() -> None:
@@ -146,12 +143,8 @@ def _work(tmp_path: Path, store: Path) -> Path:
 @pytest.mark.parametrize("name", list(EXAMPLES))
 def test_each_example_prints_what_the_page_says(name: str, surface: str, tmp_path: Path) -> None:
     exe = runtime(surface)
-    if exe is None or not ADDON.is_file():
-        pytest.skip(f"{surface} or the addon (wasiverse.node) is absent")
     programs = EXAMPLES[name]
-    missing = [f for program in programs for f in missing_files(program)]
-    if missing:
-        pytest.skip(f"not built or staged: {', '.join(missing)}")
+    require_programs(programs)
     output = dict(page_examples(PAGE.read_text(encoding="utf-8")))[source(name)]
     catalog = catalog_for_built(tmp_path)
     store = store_of(tmp_path, programs, catalog)

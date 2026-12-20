@@ -22,6 +22,7 @@ from typing import NoReturn
 
 import pytest
 
+from tests_wasiverse import _fixtures
 from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse._install import (
     GuestServer,
@@ -52,7 +53,7 @@ def absent(reason: str) -> NoReturn:
     """Skip, naming what is absent; a failure where the run asked for every check to run."""
     if os.environ.get(REQUIRE_VARIABLE) == "1":
         pytest.fail(f"{reason}, and {REQUIRE_VARIABLE} is 1", pytrace=False)
-    pytest.skip(reason)
+    _fixtures.absent(reason, REQUIRE_VARIABLE)
 
 
 # What PowerShell 7 adds to an error it wraps: colour codes, and a bar that opens each new line.

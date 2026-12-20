@@ -576,9 +576,8 @@ def test_a_turn_that_exits_125_is_not_taken_for_the_step(
 
 
 def test_a_stored_module_that_reads_pwd_enters_it_and_one_that_does_not_stays_at_root() -> None:
+    require_built_guest("utils", ("wasiverse-utils.wasm",), GUESTS)
     utils = GUESTS / "wasiverse-utils.wasm"
-    if not utils.is_file():
-        pytest.skip("build/guests/wasiverse-utils.wasm is not built")
     files = {"/work/data.txt": b"abc\n", "/data.txt": b"root\n"}
     reads_pwd = SyncProvider(files)
     entered = wasiverse.run_wasm(
