@@ -62,4 +62,15 @@ def test_every_install_line_names_the_crates_release() -> None:
     url = DOWNLOAD + tag
     assert f"curl -LsSf {url}/install.sh | sh" in lines
     assert f'powershell -ExecutionPolicy Bypass -c "irm {url}/install.ps1 | iex"' in lines
-    assert "gh attestation verify install.sh --repo ClayGendron/wasiverse" in lines
+    # A verify line is as strict as the release's own: the release workflow at this tag made the
+    # file on a hosted runner, not any workflow of the repository.
+    pinned = (
+        " --repo ClayGendron/wasiverse"
+        " --signer-workflow ClayGendron/wasiverse/.github/workflows/release.yml"
+        f" --source-ref refs/tags/{tag} --deny-self-hosted-runners"
+    )
+    assert f"gh attestation verify install.sh{pinned}" in lines
+    verifies = [line for line in lines if "gh attestation verify" in line]
+    assert len(verifies) >= 2
+    for line in verifies:
+        assert line.endswith(pinned), line

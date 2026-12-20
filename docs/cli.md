@@ -166,7 +166,7 @@ wasiverse packages python --json
 | `--program <name>` | Compiles a downloaded program |
 | `--wasm <path>` | Compiles a WebAssembly file of your own |
 | `--target <triple>` | Compiles for another platform, such as `aarch64-unknown-linux-gnu` |
-| `--out <path>` | Writes the compiled program to this file instead of the cache |
+| `--out <path>` | Writes the compiled program to this file instead of the cache. The path may not be inside a cache folder the command knows, whether the platform's, the one `WASIVERSE_CACHE` names, or the one `--cache-dir` names |
 | `--cpu-profile <profile>` | Compiles for `portable` or `native`, as `run` does |
 | `--store`, `--cache-dir`, `--system-cache`, `--catalog` | As [above](#subcommands) |
 | `--json` | Prints what it compiled as JSON |

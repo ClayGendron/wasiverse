@@ -458,16 +458,22 @@ def test_the_package_takes_no_switch_that_lets_a_catalog_fill_a_cache(tmp_path: 
     either, so no call into a wheel a release ships can do it."""
     import inspect
 
-    assert "allow_unattested_test_manifest" not in inspect.signature(_download.fetch).parameters
+    assert "allow_test_catalog_modules" not in inspect.signature(_download.fetch).parameters
     params = {"programs": "python", "from_dir": str(tmp_path), "store": str(tmp_path / "s")}
     with pytest.raises(TypeError):
-        _download.fetch(params, allow_unattested_test_manifest=True)  # type: ignore[call-arg]
+        _download.fetch(params, allow_test_catalog_modules=True)  # type: ignore[call-arg]
     native = process().load_native()
     with pytest.raises(TypeError):
         native.native_download_programs(
             ["python"],
             store_dir=str(tmp_path / "s"),
             from_dir=str(tmp_path),
-            allow_unattested_test_manifest=True,
+            allow_test_catalog_modules=True,
         )
     assert not (tmp_path / "s").exists()
+
+
+def test_the_extension_has_no_counter_reset() -> None:
+    """The process's counters only grow while it lives: no call sets them back, in any build,
+    and a test counts from what it reads first."""
+    assert not hasattr(process().load_native(), "native_reset_stats_for_test")

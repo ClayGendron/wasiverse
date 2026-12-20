@@ -1,7 +1,7 @@
 """Run the release's programs with each way a row installs wasiverse, as a user would.
 
     python3 -I release/run_release_programs.py --work <new folder>
-        (--from <folder> | --catalog-release)
+        (--from <folder> | --catalog-release [--mirror <url>])
         [--command <wasiverse>] [--python <python>] [--node-project <folder> [--node <node>]]
 
 Each way wasiverse is installed here downloads `python` and `awk`, then runs each once: the
@@ -9,9 +9,16 @@ command (`--command`), the Python package in the environment whose Python is `--
 npm package installed in the project folder `--node-project`, under Node. Each way has a store and
 a compile cache of its own under `<work>/<way>/`, and the store stays there when the check ends.
 The files come from the folder `--from` names, which holds the release's own files by their
-names, or with `--catalog-release` from the release the built-in catalog names. Either way the
-built-in catalog pins every file, so the download takes a user's path and needs no switch of a
-test's.
+names, or with `--catalog-release` from the release the built-in catalog names. `--mirror` names a
+host that serves that release's files in its place, as a user names one: the command is given it
+as `--base-url`, with no `WASIVERSE_BASE_URL` set, and each library reads it from
+`WASIVERSE_BASE_URL`. Either way the built-in catalog pins every file, so the download takes a
+user's path and needs no switch of a test's.
+
+The Python package downloads with its module-level `wasiverse.download`, which finds the store
+and the compile cache in `WASIVERSE_STORE` and `WASIVERSE_CACHE`, as a user's script would. Its
+runs then name the same store and cache to a `Wasiverse`, so a download that put the files
+anywhere else leaves a run with nothing to run, or nothing precompiled to load.
 
 The download and each run are processes of their own. Python writes a file under a root folder
 and prints its SHA-256; awk prints 42. The output and the file are checked exactly, and
@@ -60,6 +67,7 @@ RUNS: tuple[tuple[str, list[str], str, bool], ...] = (
 )
 # A library's call reaches its child process here, so no command line has to carry it.
 CALL = "WASIVERSE_RELEASE_CHECK_CALL"
+MIRROR = "WASIVERSE_BASE_URL"
 
 
 class Failed(Exception):
@@ -79,12 +87,24 @@ def _text(data: bytes) -> str:
 
 
 def _spawn(
-    argv: list[str], what: str, *, call: dict[str, Any] | None = None, cwd: Path | None = None
+    argv: list[str],
+    what: str,
+    *,
+    call: dict[str, Any] | None = None,
+    cwd: Path | None = None,
+    env_set: dict[str, str | None] | None = None,
 ) -> str:
-    """Run `argv` with no standard input; its standard output, or Failed naming `what`."""
+    """Run `argv` with no standard input; its standard output, or Failed naming `what`.
+    `env_set` sets each variable it names in the child's environment, or takes it out where
+    the value is `None`."""
     env = dict(os.environ)
     if call is not None:
         env[CALL] = json.dumps(call)
+    for name, value in (env_set or {}).items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
     try:
         done = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, cwd=cwd, env=env, check=False
@@ -103,7 +123,7 @@ class Way:
     label = ""
     folder = ""
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
+    def download(self, store: Path, cache: Path, from_dir: Path | None, mirror: str | None) -> None:
         raise NotImplementedError
 
     def run(
@@ -120,11 +140,15 @@ class Command(Way):
     def __init__(self, path: Path) -> None:
         self.path = str(Path(path).resolve())
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
+    def download(self, store: Path, cache: Path, from_dir: Path | None, mirror: str | None) -> None:
         argv = [self.path, "download", *PROGRAMS, "--store", str(store), "--cache-dir", str(cache)]
         if from_dir is not None:
             argv += ["--from", str(from_dir)]
-        _spawn(argv, "the download")
+        if mirror is None:
+            _spawn(argv, "the download")
+            return
+        # The option alone names the mirror, so a command that ignored it would not find it.
+        _spawn([*argv, "--base-url", mirror], "the download", env_set={MIRROR: None})
 
     def run(
         self, store: Path, cache: Path, program: str, args: list[str], root: Path | None
@@ -147,15 +171,26 @@ class PythonPackage(Way):
     def __init__(self, python: Path) -> None:
         self.python = str(Path(python).absolute())
 
-    def _call(self, what: str, call: dict[str, Any]) -> str:
+    def _call(
+        self, what: str, call: dict[str, Any], env_set: dict[str, str | None] | None = None
+    ) -> str:
         return _spawn(
-            [self.python, "-I", str(Path(__file__).resolve()), "--library-call"], what, call=call
+            [self.python, "-I", str(Path(__file__).resolve()), "--library-call"],
+            what,
+            call=call,
+            env_set=env_set,
         )
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
+    def download(self, store: Path, cache: Path, from_dir: Path | None, mirror: str | None) -> None:
         source = None if from_dir is None else str(from_dir)
-        call = {"do": "download", "store": str(store), "cache": str(cache), "from": source}
-        self._call("the download", call)
+        call = {"do": "download", "from": source}
+        env_set: dict[str, str | None] = {
+            "WASIVERSE_STORE": str(store),
+            "WASIVERSE_CACHE": str(cache),
+        }
+        if mirror is not None:
+            env_set[MIRROR] = mirror
+        self._call("the download", call, env_set)
 
     def run(
         self, store: Path, cache: Path, program: str, args: list[str], root: Path | None
@@ -175,11 +210,12 @@ def library_call(call: dict[str, Any]) -> str:
     """The Python package's side of a call, run by the Python whose environment holds it."""
     import wasiverse
 
-    w = wasiverse.Wasiverse(store=call["store"], cache_dir=call["cache"])
     if call["do"] == "download":
+        # The module-level download, with the store and the cache the environment names.
         options = {} if call["from"] is None else {"from_dir": call["from"]}
-        w.download(list(PROGRAMS), **options)
+        wasiverse.download(list(PROGRAMS), **options)
         return ""
+    w = wasiverse.Wasiverse(store=call["store"], cache_dir=call["cache"])
     before = wasiverse.stats()
     options = {} if call["root"] is None else {"root": call["root"]}
     done = w.run(call["program"], call["args"], **options)
@@ -234,15 +270,17 @@ class NodePackage(Way):
         found = shutil.which(node)
         self.node = found if found is not None else node
 
-    def _call(self, what: str, call: dict[str, Any]) -> str:
+    def _call(
+        self, what: str, call: dict[str, Any], env_set: dict[str, str | None] | None = None
+    ) -> str:
         # The call's file sits beside the store, in the folder this way's check made.
         script = Path(call["store"]).parent / "call.cjs"
         if not script.is_file():
             script.write_text(NODE_CALL, encoding="utf-8")
         call = {**call, "project": str(self.project)}
-        return _spawn([self.node, str(script)], what, call=call, cwd=self.project)
+        return _spawn([self.node, str(script)], what, call=call, cwd=self.project, env_set=env_set)
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
+    def download(self, store: Path, cache: Path, from_dir: Path | None, mirror: str | None) -> None:
         source = None if from_dir is None else str(from_dir)
         call = {
             "do": "download",
@@ -251,7 +289,7 @@ class NodePackage(Way):
             "programs": list(PROGRAMS),
             "from": source,
         }
-        self._call("the download", call)
+        self._call("the download", call, None if mirror is None else {MIRROR: mirror})
 
     def run(
         self, store: Path, cache: Path, program: str, args: list[str], root: Path | None
@@ -274,8 +312,9 @@ def _private_folder(path: Path) -> Path:
     return path
 
 
-def check(way: Way, work: Path, from_dir: Path | None) -> list[str]:
-    """Download both programs with `way` and run each once; the judged lines, or Failed."""
+def check(way: Way, work: Path, from_dir: Path | None, mirror: str | None = None) -> list[str]:
+    """Download both programs with `way`, from `mirror` when one is named, and run each once;
+    the judged lines, or Failed."""
     judge = _judge()
     base = Path(work).resolve() / way.folder
     source = None if from_dir is None else Path(from_dir).resolve()
@@ -288,7 +327,7 @@ def check(way: Way, work: Path, from_dir: Path | None) -> list[str]:
     store = _private_folder(base / "store")
     cache = _private_folder(base / "cache")
     try:
-        way.download(store, cache, source)
+        way.download(store, cache, source, mirror)
     except Failed as error:
         raise Failed(f"{way.label}: {error}") from error
     lines = []
@@ -323,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--from", dest="from_dir", type=Path)
     source.add_argument("--catalog-release", action="store_true")
+    parser.add_argument("--mirror")
     parser.add_argument("--command", type=Path)
     parser.add_argument("--python", type=Path)
     parser.add_argument("--node-project", type=Path)
@@ -339,9 +379,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("name at least one of --command, --python, and --node-project")
     if ns.from_dir is not None and not ns.from_dir.is_dir():
         parser.error(f"--from {ns.from_dir} is not a folder")
+    if ns.from_dir is not None and ns.mirror is not None:
+        parser.error("--mirror serves the catalog's release; a download --from reads a folder")
     for way in ways:
         try:
-            for line in check(way, ns.work, ns.from_dir):
+            for line in check(way, ns.work, ns.from_dir, ns.mirror):
                 print(line, flush=True)
         except Failed as error:
             print(f"FAIL: {error}", file=sys.stderr)

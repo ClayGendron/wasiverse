@@ -1918,6 +1918,54 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
     assert.deepEqual([done.stopped, done.files.refused], [null, []], `async ${code}`);
     assert.deepEqual(writes, [["/out.txt", ""], ["/out.txt", "saved"]], `async ${code}`);
   }
+  // A close while JavaScript serves the turn's hand-over, its write still awaited, leaves the
+  // mount to JavaScript: the write is kept, the mount is never asked twice at once, and the
+  // turn ends with the session closed.
+  for (const run of ["run", "runAsync"]) {
+    const writes = [];
+    let active = 0;
+    let most = 0;
+    let sess = null;
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
+        // `run` calls it and takes its answer at once, and `runAsync` awaits it.
+        write: (p, data) => {
+          active += 1;
+          most = Math.max(most, active);
+          const done = () => {
+            writes.push([p, Buffer.from(data).toString()]);
+            active -= 1;
+          };
+          if (Buffer.from(data).toString() !== "saved") return done();
+          sess.close();
+          if (run === "run") return done();
+          return new Promise((resolve) => setTimeout(resolve, 100)).then(done);
+        },
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      },
+      "/work",
+      { writable: true },
+    );
+    sess = wv.openSession("scribe", { mounts: [mount] });
+    if (run === "run") {
+      assert.throws(() => sess.run("n"), { code: "ERR_WASIVERSE_SESSION_ENDED" }, run);
+    } else {
+      await assert.rejects(sess.runAsync("n"), { code: "ERR_WASIVERSE_SESSION_ENDED" }, run);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(writes, [["/out.txt", ""], ["/out.txt", "saved"]], run);
+    assert.equal(most, 1, run);
+    assert.equal(sess.endedReason, "closed", run);
+  }
 });
 
 // A session that the process's exit or a garbage collection closes still runs its shutdown, which

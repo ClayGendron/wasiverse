@@ -220,9 +220,10 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           # The tests of a catalog that fills a cache need a build made for tests; the rest
           # run on the build that ships.
-          cargo clippy -p wasiverse --all-targets --features unattested-test-manifest -- -D warnings
+          cargo clippy -p wasiverse --all-targets --features test-switches -- -D warnings
           cargo test --workspace -- --skip python_snapshot_runs_session_snapshot_and_door_end_to_end
-          cargo test -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
+          cargo test -p wasiverse --features test-switches --lib --test delivery_e2e
+          cargo test -p wasiverse-core --features test-switches --test crash_and_security
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
           cargo test --release -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
           core_pkg_list="$(cargo package -p wasiverse-core --locked --no-verify --list)"
@@ -302,9 +303,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy -p wasiverse --all-targets -- -D warnings
-          cargo clippy -p wasiverse --all-targets --features unattested-test-manifest -- -D warnings
+          cargo clippy -p wasiverse --all-targets --features test-switches -- -D warnings
           cargo test -p wasiverse
-          cargo test -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
+          cargo test -p wasiverse --features test-switches --lib --test delivery_e2e
           # The check of a program that embeds wasiverse is built on wasiverse alone, so a change
           # to wasiverse runs it here too.
           cargo test --manifest-path examples/embedder_check/Cargo.toml
@@ -361,7 +362,7 @@ jobs:
           uv venv build/linker-venv
           uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
           cargo clippy -p wasiverse-py --all-targets -- -D warnings
-          cargo clippy -p wasiverse-py --all-targets --features unattested-test-manifest -- -D warnings
+          cargo clippy -p wasiverse-py --all-targets --features test-switches -- -D warnings
           mkdir -p build/wheels
           # The notices read every crate's manifest offline, so every crate is fetched first.
           cargo fetch --locked
@@ -370,7 +371,7 @@ jobs:
           # test feature. A release builds its wheels without it. Features named here replace the
           # package's own, so the extension's is named too.
           (cd python && PATH="$PWD/../build/linker-venv/bin:$PATH" ../build/maturin-venv/bin/maturin build --release \
-            --features extension-module,unattested-test-manifest \
+            --features extension-module,test-switches \
             --target x86_64-unknown-linux-gnu --compatibility manylinux_2_28 --zig -o ../build/wheels)
           # The wheel's command is linked against the same glibc floor as its extension.
           PATH="$PWD/build/linker-venv/bin:$PATH" cargo zigbuild --release --locked \
@@ -408,12 +409,14 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy -p wasiverse-node --all-targets -- -D warnings
+          cargo clippy -p wasiverse-node --all-targets --features test-switches -- -D warnings
           tree="$(cargo tree -p wasiverse-node --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3)\b'; then
             echo "ERROR: forbidden crate in wasiverse-node" >&2
             exit 1
           fi
-          cargo build -p wasiverse-node --release
+          # Its checks name catalogs of their own, which only an addon with the test switches takes.
+          cargo build -p wasiverse-node --release --features test-switches
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           mkdir -p build/bun
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
@@ -483,7 +486,8 @@ jobs:
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
-          cargo build -p wasiverse-node --release
+          # Its checks name catalogs of their own, which only an addon with the test switches takes.
+          cargo build -p wasiverse-node --release --features test-switches
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
             "https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64.zip" \

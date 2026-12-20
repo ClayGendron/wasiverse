@@ -2,6 +2,14 @@
 //! What the crate's own command and bindings need beyond wasiverse: the store and the
 //! engine a `Wasiverse` holds, the folder and cache a download fills, and the parts a `Wasiverse`
 //! is built from. Nothing here is the library's API; it may change in any release.
+//!
+//! Nothing here installs into a compile cache a module that the engine did not compile and the
+//! built-in catalog does not pin. The engine's cache installs only the built-in catalog's pins,
+//! and it loads an entry only as the program the record beside it names, a record it writes
+//! itself. A build with the feature `test-switches`, made for tests, also installs
+//! another catalog's pins, into a cache folder of the caller's own. Neither build guards against
+//! code that writes the cache folder's files itself: whoever may write the folder as its owner
+//! may put any module there.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,12 +22,10 @@ use wasiverse_core::error::CoreError;
 use crate::front_door::{Stats, Wasiverse};
 use crate::{Catalog, EngineError, Error};
 
-pub use crate::store::{EngineCache, default_store, system_cache_folder};
+pub use crate::store::{default_store, system_cache_folder};
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
-#[cfg(feature = "unattested-test-manifest")]
-pub use wasiverse_core::grants::check_unattested_cache_dir;
 pub use wasiverse_store::ArtifactStore;
 
 /// A catalog a caller parsed itself, from the form it was given.
@@ -193,9 +199,9 @@ pub mod listing {
 /// Let a catalog other than the built-in one put the compiled modules it pins into `wv`'s
 /// cache, for tests; the cache must be a folder of the caller's own. Only a build made for
 /// tests has it.
-#[cfg(feature = "unattested-test-manifest")]
-pub fn allow_unattested_test_manifest(wv: &mut Wasiverse) -> Result<(), Error> {
-    wv.allow_unattested_test_manifest()
+#[cfg(feature = "test-switches")]
+pub fn allow_test_catalog_modules(wv: &mut Wasiverse) -> Result<(), Error> {
+    wv.allow_test_catalog_modules()
 }
 
 /// A `Wasiverse` over `store`, with an engine made from `pool` and `cache` as the command and the
@@ -218,10 +224,24 @@ pub fn engine(wv: &Wasiverse) -> &SandboxEngine {
     wv.engine()
 }
 
-/// The cache a download by this `Wasiverse` may install precompiled modules into: the engine's,
-/// for the built-in catalog, or for another one the caller allowed; `None` otherwise.
+/// Whether a download by this `Wasiverse` installs precompiled modules into its engine's
+/// cache: for the built-in catalog with a cache folder, or in a build made for tests for another
+/// catalog the caller allowed.
 #[cfg(feature = "download")]
-pub fn precompiled_cache(wv: &Wasiverse) -> Option<&wasiverse_core::cache::ModuleCache> {
+pub fn installs_precompiled(wv: &Wasiverse) -> bool {
     wv.installs_precompiled()
-        .then(|| wv.engine().module_cache())
+}
+
+/// How many files a download of the program `name` by this `Wasiverse` fetches, and their size
+/// in bytes, counting a precompiled module only where the download would install one.
+#[cfg(feature = "download")]
+pub fn files_to_fetch(
+    wv: &Wasiverse,
+    name: &str,
+    cpu_profile: &str,
+) -> Result<(usize, u64), wasiverse_store::Error> {
+    let cache = crate::store::EngineCache(wv.engine().module_cache());
+    let cache = wv.installs_precompiled().then_some(&cache);
+    wv.store()
+        .files_to_fetch(name, cache.map(|c| c as _), cpu_profile)
 }

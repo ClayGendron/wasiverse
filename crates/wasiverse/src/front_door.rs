@@ -68,8 +68,8 @@ pub struct Wasiverse {
     /// Whether a catalog other than the built-in one may put compiled modules in the engine's
     /// cache, which the caller has said is a folder of its own. Only a build made for tests
     /// has it.
-    #[cfg(feature = "unattested-test-manifest")]
-    unattested_cache: bool,
+    #[cfg(feature = "test-switches")]
+    test_catalog_cache: bool,
 }
 
 /// How a run or a turn ended and what it wrote.
@@ -261,8 +261,8 @@ impl Wasiverse {
             pool,
             cache,
             protected: Vec::new(),
-            #[cfg(feature = "unattested-test-manifest")]
-            unattested_cache: false,
+            #[cfg(feature = "test-switches")]
+            test_catalog_cache: false,
         })
     }
 
@@ -319,15 +319,15 @@ impl Wasiverse {
     /// every default cache; without this, a download with such a catalog compiles nothing
     /// ahead. A cache entry does not record who put it there, and the engine loads it as native
     /// code, so only a build made for tests has this.
-    #[cfg(feature = "unattested-test-manifest")]
-    pub(crate) fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
+    #[cfg(feature = "test-switches")]
+    pub(crate) fn allow_test_catalog_modules(&mut self) -> Result<(), Error> {
         let Some(dir) = self.engine.module_cache().cache_dir() else {
             return Err(crate::options::invalid(
-                "allow_unattested_test_manifest needs an engine with a cache folder of its own",
+                "allow_test_catalog_modules needs an engine with a cache folder of its own",
             ));
         };
-        wasiverse_core::grants::check_unattested_cache_dir(dir)?;
-        self.unattested_cache = true;
+        wasiverse_core::grants::check_test_catalog_cache_dir(dir)?;
+        self.test_catalog_cache = true;
         Ok(())
     }
 
@@ -340,8 +340,8 @@ impl Wasiverse {
             return false;
         }
         let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
-        #[cfg(feature = "unattested-test-manifest")]
-        let attested = attested || self.unattested_cache;
+        #[cfg(feature = "test-switches")]
+        let attested = attested || self.test_catalog_cache;
         attested
     }
 
@@ -690,7 +690,7 @@ mod tests {
         assert!(!front_door(other, Some(cache.path())).installs_precompiled());
     }
 
-    #[cfg(feature = "unattested-test-manifest")]
+    #[cfg(feature = "test-switches")]
     #[test]
     fn a_build_made_for_tests_lets_another_catalog_install_into_a_cache_of_the_callers_own() {
         let mut other = CatalogManifest::embedded().unwrap();
@@ -698,10 +698,10 @@ mod tests {
         let cache = tempfile::TempDir::new().unwrap();
         let mut wv = front_door(other.clone(), Some(cache.path()));
         assert!(!wv.installs_precompiled());
-        wv.allow_unattested_test_manifest().unwrap();
+        wv.allow_test_catalog_modules().unwrap();
         assert!(wv.installs_precompiled());
         let mut no_cache = front_door(other, None);
-        assert!(no_cache.allow_unattested_test_manifest().is_err());
+        assert!(no_cache.allow_test_catalog_modules().is_err());
         assert!(!no_cache.installs_precompiled());
     }
 }

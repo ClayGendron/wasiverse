@@ -459,6 +459,12 @@ impl HostSide {
         self.snapshot_memory_sha256.clone()
     }
 
+    /// Whether the caller holds a file event it has yet to answer: it may be inside its mount
+    /// for it now.
+    pub(crate) fn holds_file_event(&self) -> bool {
+        matches!(self.waiting, Some((_, Waiting::File))) && self.next_event.is_none()
+    }
+
     /// The answer a closed session gives the event that waits now, if one waits: a host call
     /// fails, a file operation is cancelled, and a gate or a tool is answered cancelled.
     pub(crate) fn closed_answer(&self) -> Option<Answer> {

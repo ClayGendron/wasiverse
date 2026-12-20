@@ -42,6 +42,8 @@ On Linux, `XDG_CACHE_HOME` moves the cache. `WASIVERSE_CACHE` names another cach
 
 With no cache, each process compiles each program at its first use.
 
+A compiled program in the cache runs only as the program it was compiled from, as [Downloads and the Cache](security.md#downloads-and-the-cache) explains. An entry left by an earlier version of wasiverse is compiled again once, with no warning.
+
 ### A Private Cache
 
 The cache must be private. Its files are machine code that your process loads and runs. Anyone who could write them could run code as your process. wasiverse loads the cache only from a folder that belongs to the user the process runs as and that no other user can write. On Linux and macOS no other user may read it either. Its mode is `0700`, with no access control list, and each folder above it is closed to writes by other users. On Windows its access list may let only that user, SYSTEM, and the Administrators group write it, and each folder above it must be a real folder, not a link. Another user may read it. wasiverse makes a new cache folder that way itself.

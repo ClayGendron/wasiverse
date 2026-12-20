@@ -5244,3 +5244,265 @@ fn a_poll_answers_for_what_each_number_names_after_a_renumber_or_a_close() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+fn atk_bytes(b: &[u8]) -> String {
+    b.iter().map(|c| format!("\\{c:02x}")).collect()
+}
+
+/// One call, at fd 3 or at a folder `dir` opened first. Errno at mem[0], a readdir's at mem[4],
+/// its bytes used at mem[8].
+fn attack_wat(call: &str, paths: &[&[u8]], dir: Option<&str>) -> String {
+    let mut data = String::new();
+    let mut args = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        let at = 8192 + i * 8192;
+        data.push_str(&format!("(data (i32.const {at}) \"{}\")\n", atk_bytes(p)));
+        args.push(format!("(i32.const {at}) (i32.const {})", p.len()));
+    }
+    let mut prelude = String::new();
+    let fd = if let Some(d) = dir {
+        data.push_str(&format!(
+            "(data (i32.const 4096) \"{}\")\n",
+            atk_bytes(d.as_bytes())
+        ));
+        prelude = format!(
+            "(drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 4096) (i32.const {}) \
+             (i32.const {}) (i64.const {}) (i64.const -1) (i32.const 0) (i32.const 1020)))",
+            d.len(),
+            oflags::DIRECTORY,
+            rights::DIR_RW
+        );
+        "(i32.load (i32.const 1020))".to_string()
+    } else {
+        "(i32.const 3)".to_string()
+    };
+    let open = |dirflags: u32, of: u16, rb: u64| {
+        format!(
+            "(call $path_open {fd} (i32.const {dirflags}) {} (i32.const {of}) (i64.const {rb}) \
+             (i64.const 0) (i32.const 0) (i32.const 2048))",
+            args[0]
+        )
+    };
+    let body = match call {
+        "open" => open(1, 0, rights::FILE_RO),
+        "open_nofollow" => open(0, 0, rights::FILE_RO),
+        "create" => open(1, oflags::CREAT, rights::FILE_RW),
+        "trunc" => open(1, oflags::TRUNC, rights::FILE_RW),
+        "create_trunc" => open(1, oflags::CREAT | oflags::TRUNC, rights::FILE_RW),
+        "opendir" => format!(
+            "{} (if (i32.eqz (i32.load (i32.const 0))) (then (i32.store (i32.const 4) \
+             (call $fd_readdir (i32.load (i32.const 2048)) (i32.const 32768) (i32.const 4096) \
+             (i64.const 0) (i32.const 8)))))",
+            format_args!(
+                "(i32.store (i32.const 0) {})",
+                open(1, oflags::DIRECTORY, rights::DIR_RO)
+            )
+        ),
+        "stat" => format!(
+            "(call $path_filestat_get {fd} (i32.const 1) {} (i32.const 2048))",
+            args[0]
+        ),
+        "stat_nofollow" => {
+            format!(
+                "(call $path_filestat_get {fd} (i32.const 0) {} (i32.const 2048))",
+                args[0]
+            )
+        }
+        "utime" => format!(
+            "(call $path_filestat_set_times {fd} (i32.const 1) {} (i64.const 0) (i64.const 0) \
+             (i32.const {}))",
+            args[0],
+            wasiverse_wasi_p1::types::fstflags::ATIM_NOW
+        ),
+        "readlink" => format!(
+            "(call $path_readlink {fd} {} (i32.const 2048) (i32.const 64) (i32.const 2112))",
+            args[0]
+        ),
+        "mkdir" => format!("(call $path_create_directory {fd} {})", args[0]),
+        "unlink" => format!("(call $path_unlink_file {fd} {})", args[0]),
+        "rmdir" => format!("(call $path_remove_directory {fd} {})", args[0]),
+        "rename" => format!("(call $path_rename {fd} {} {fd} {})", args[0], args[1]),
+        "link" => format!(
+            "(call $path_link {fd} (i32.const 0) {} {fd} {})",
+            args[0], args[1]
+        ),
+        "link_follow" => {
+            format!(
+                "(call $path_link {fd} (i32.const 1) {} {fd} {})",
+                args[0], args[1]
+            )
+        }
+        "symlink" => format!("(call $path_symlink {} {fd} {})", args[0], args[1]),
+        other => unreachable!("{other}"),
+    };
+    let body = if call == "opendir" {
+        body
+    } else {
+        format!("(i32.store (i32.const 0) {body})")
+    };
+    format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $path_filestat_get (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_set_times" (func $path_filestat_set_times (param i32 i32 i32 i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_readlink" (func $path_readlink (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_create_directory" (func $path_create_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_unlink_file" (func $path_unlink_file (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_remove_directory" (func $path_remove_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_rename" (func $path_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_link" (func $path_link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_symlink" (func $path_symlink (param i32 i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 2)
+      {data}
+      (func (export "_start")
+        {prelude}
+        {body}
+      )
+    )
+    "#
+    )
+}
+
+fn atk_inline(
+    mounts: Vec<MountSpec>,
+    call: &str,
+    paths: &[&[u8]],
+    dir: Option<&str>,
+) -> (u32, u32, u32) {
+    let cfg = WasiConfig {
+        mounts,
+        ..WasiConfig::default()
+    };
+    let (res, _, mem) = run_wat(&attack_wat(call, paths, dir), cfg);
+    res.unwrap();
+    (
+        read_u32_le(&mem, 0),
+        read_u32_le(&mem, 4),
+        read_u32_le(&mem, 8),
+    )
+}
+
+fn atk_mount(fs: &Arc<dyn HandleFs>, writable: bool) -> Vec<MountSpec> {
+    vec![MountSpec {
+        guest_path: "/w".into(),
+        writable,
+        backend: MountBackend::Inline(Arc::clone(fs)),
+        count_calls: true,
+    }]
+}
+
+/// Run one call on a served mount backed by `fs`, recording each request.
+fn atk_served(
+    fs: &dyn HandleFs,
+    call: &str,
+    paths: &[&[u8]],
+    dir: Option<&str>,
+) -> (u32, Vec<String>) {
+    let mut asked = Vec::new();
+    let mut log = Vec::new();
+    let (res, _, mem) = run_wat_with_host(
+        &attack_wat(call, paths, dir),
+        WasiConfig {
+            max_file_calls: None,
+            ..served_mount_config()
+        },
+        |req| {
+            log.push(format!("{req:?}"));
+            serve_from(fs, &mut asked, req)
+        },
+    );
+    res.unwrap();
+    (read_u32_le(&mem, 0), log)
+}
+
+/// Names, joined by `/`, of exactly `len` bytes, each name at most 250 bytes of `fill`.
+fn names_of_len(len: usize, fill: &str) -> String {
+    let name = |k: usize| {
+        let mut s = String::new();
+        while s.len() + fill.len() <= k {
+            s.push_str(fill);
+        }
+        while s.len() < k {
+            s.push('a');
+        }
+        s
+    };
+    let mut out = String::new();
+    let mut left = len;
+    while left > 251 {
+        out.push_str(&name(250));
+        out.push('/');
+        left -= 251;
+    }
+    if left == 251 {
+        out.push_str(&name(249));
+        out.push('/');
+        left = 1;
+    }
+    out.push_str(&name(left));
+    assert_eq!(out.len(), len);
+    assert!(out.split('/').all(|n| !n.is_empty() && n.len() <= 255));
+    out
+}
+
+fn bound_memfs() -> Arc<dyn HandleFs> {
+    let fs = MemFs::new(true, 1 << 20);
+    fs.add_dir("d");
+    fs.add_dir("dd");
+    fs.add_dir("ddd");
+    fs.into_arc()
+}
+
+#[test]
+fn a_link_target_of_4096_bytes_is_followed_and_one_of_4097_is_too_long() {
+    // A target is held to a path's 4,096 bytes, at the byte.
+    for (target_len, want) in [(4096usize, Errno::Success), (4097, Errno::NameTooLong)] {
+        let tail = if target_len == 4096 { "dd" } else { "ddd" };
+        let target = format!("{}{tail}", "./".repeat(2047));
+        assert_eq!(target.len(), target_len);
+        let fs = bound_memfs();
+        fs.symlink(&target, "l").unwrap();
+        let (e, _, _) = atk_inline(atk_mount(&fs, true), "stat", &[b"l/.."], None);
+        let (s, _) = atk_served(fs.as_ref(), "stat", &[b"l/.."], None);
+        assert_eq!((e, s), (want as u32, want as u32), "target {target_len}");
+    }
+}
+
+#[test]
+fn a_walked_path_of_4096_bytes_is_looked_up_and_one_of_4097_is_too_long() {
+    // `d/l` links to names that make the walked guest path `/w/d/<names>` exactly `abs` long,
+    // then climbs out of the last. A path that passes the bound is looked up and is missing.
+    for fill in ["a", "é"] {
+        for (abs, want) in [(4096usize, Errno::NoEnt), (4097, Errno::NameTooLong)] {
+            let mk = |prefix: &str| {
+                let names = names_of_len(abs - prefix.len(), fill);
+                let fs = bound_memfs();
+                fs.symlink(&format!("{names}/.."), "d/l").unwrap();
+                fs
+            };
+            let fs = mk("/w/d/");
+            let (e, _, _) = atk_inline(atk_mount(&fs, true), "stat", &[b"d/l/.."], None);
+            let fs = mk("/remote/d/");
+            let (s, _) = atk_served(fs.as_ref(), "stat", &[b"d/l/.."], None);
+            assert_eq!(
+                (e, s),
+                (want as u32, want as u32),
+                "fill {fill:?} abs {abs}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_programs_own_path_of_4096_bytes_with_a_climb_is_looked_up_and_4097_is_too_long() {
+    // The program's own path at the raw bound, climbing after its names.
+    for (len, want) in [(4096usize, Errno::NoEnt), (4097, Errno::NameTooLong)] {
+        let names = names_of_len(len - 3, "a");
+        let raw = format!("{names}/..");
+        assert_eq!(raw.len(), len);
+        let fs = bound_memfs();
+        let (e, _, _) = atk_inline(atk_mount(&fs, true), "stat", &[raw.as_bytes()], None);
+        assert_eq!(e, want as u32, "own {len}");
+    }
+}

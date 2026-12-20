@@ -306,6 +306,120 @@ def run_bash(script: str, cwd: Path, env: dict[str, str]) -> subprocess.Complete
     )
 
 
+def workspace_version() -> str:
+    cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    return str(cargo["workspace"]["package"]["version"])
+
+
+class PlanRepo:
+    """A made-up repository holding what the plan step reads: a commit on main, one beside it,
+    and a rehearsal commit beside it whose workspace version has a hyphen."""
+
+    # The plan reads the workspace's version and, for a lane that builds Python and the host
+    # files, the suites' shard list.
+    READS = ("tests/suites/shards.py", "tests/suites/shards.toml")
+
+    def __init__(self, path: Path, version: str) -> None:
+        self.path = path
+        path.mkdir(parents=True)
+        for rel in self.READS:
+            (path / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO_ROOT / rel, path / rel)
+        self.git("init", "-q", "-b", "main")
+        self.on_main = self.commit(version, "on main")
+        self.git("update-ref", "refs/remotes/origin/main", self.on_main)
+        self.git("switch", "-q", "-c", "beside")
+        self.off_main = self.commit(version, "beside main")
+        self.rehearsal = self.commit(f"{version}-rc.1", "a rehearsal")
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+            + list(args),
+            cwd=self.path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    def commit(self, version: str, what: str) -> str:
+        (self.path / "Cargo.toml").write_text(
+            f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8"
+        )
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", what)
+        return self.git("rev-parse", "HEAD")
+
+    def at(self, sha: str) -> Path:
+        self.git("switch", "-q", "--detach", sha)
+        return self.path
+
+
+# The jobs that publish or read back what was published. Each needs the plan to say the run is
+# not a rehearsal, so a prerelease tag cannot reach one even if the plan let it through.
+PUBLISH_ONLY_JOBS = (
+    "publish-github-release",
+    "publish-pypi",
+    "verify-pypi",
+    "publish-npm",
+    "publish-crates",
+    "post-publish-assets",
+    "post-publish-confirm",
+)
+
+
+def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    plan = job(wf, "plan-lane")
+    assert plan["outputs"]["prerelease"] == "${{ steps.plan.outputs.prerelease }}"
+    for name in PUBLISH_ONLY_JOBS:
+        condition = job(wf, name)["if"]
+        assert "needs.plan-lane.outputs.prerelease == 'false'" in condition, name
+        assert "||" not in condition and "plan-lane" in needs(wf, name), name
+    step = next(s for s in plan["steps"] if s.get("id") == "plan")
+    version = workspace_version()
+    repo = PlanRepo(tmp_path / "repo", version)
+    real = f"refs/tags/wasiverse-v{version}"
+    rehearsal = f"refs/tags/wasiverse-v{version}-rc.1"
+    guest = "refs/tags/sec-guest-awk-1"
+    on, off, rc = repo.on_main, repo.off_main, repo.rehearsal
+    # (ref, commit, publishing on) -> the plan's `prerelease`, or the refusal's words.
+    cases = {
+        (real, on, False): "false",
+        (real, on, True): "false",
+        (real, off, False): "must be an ancestor of origin/main",
+        (real, off, True): "must be an ancestor of origin/main",
+        (rehearsal, rc, False): "true",
+        (rehearsal, rc, True): "never publishes",
+        (guest, on, False): "false",
+        (guest, off, False): "must be an ancestor of origin/main",
+        (guest, off, True): "must be an ancestor of origin/main",
+        ("refs/heads/dev", off, True): "false",
+    }
+    for i, ((ref, sha, publishing), want) in enumerate(cases.items()):
+        output = tmp_path / f"output-{i}"
+        env = {
+            "EVENT_REF": ref,
+            "GITHUB_SHA": sha,
+            "INPUT_LANE": "full",
+            "INPUT_GUEST": "",
+            "PUBLISH_ENABLED": "true" if publishing else "",
+            "WINDOWS_SERVICE": "none",
+            "GITHUB_OUTPUT": str(output),
+        }
+        done = run_bash(step["run"], repo.at(sha), env)
+        case = (ref, sha == on, publishing)
+        if want in ("true", "false"):
+            assert done.returncode == 0, (case, done.stderr)
+            lines = output.read_text(encoding="utf-8").splitlines()
+            assert f"prerelease={want}" in lines, case
+        else:
+            assert done.returncode != 0 and want in done.stderr, (case, done.stderr)
+            assert not output.exists() or "prerelease=" not in output.read_text("utf-8"), case
+
+
 def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_path: Path) -> None:
     variable = "vars.WASIVERSE_WINDOWS_SIGNING_SERVICE"
     readers = {name for name, j in wf["jobs"].items() if variable in str(j)}
@@ -315,24 +429,25 @@ def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_pat
     assert plan["outputs"]["sign_windows"] == "${{ steps.plan.outputs.sign_windows }}"
     step = next(s for s in plan["steps"] if s.get("id") == "plan")
     assert step["env"]["WINDOWS_SERVICE"] == f"${{{{ {variable} }}}}"
-    cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    version = cargo["workspace"]["package"]["version"]
+    version = workspace_version()
+    repo = PlanRepo(tmp_path / "repo", version)
     refs = ("refs/heads/dev", f"refs/tags/wasiverse-v{version}")
     values = ("none", "", "trusted-signing", "None", " none", "nonesuch")
     # A tag is the only run that ships; with publishing off it asks no registry here. The lane is
     # the full one, since a runner lane is refused while the committed catalogs pin no
-    # precompiled module.
+    # precompiled module. The tag's commit is on main, as every release tag's must be.
     for i, (ref, value) in enumerate(itertools.product(refs, values)):
         output = tmp_path / f"output-{i}"
         env = {
             "EVENT_REF": ref,
+            "GITHUB_SHA": repo.on_main,
             "INPUT_LANE": "full",
             "INPUT_GUEST": "",
             "PUBLISH_ENABLED": "",
             "WINDOWS_SERVICE": value,
             "GITHUB_OUTPUT": str(output),
         }
-        done = run_bash(step["run"], REPO_ROOT, env)
+        done = run_bash(step["run"], repo.at(repo.on_main), env)
         assert done.returncode == 0, done.stderr
         want = "false" if value == "none" else "true"
         lines = output.read_text(encoding="utf-8").splitlines()
@@ -411,10 +526,16 @@ def test_the_release_notes_say_when_the_windows_command_is_unsigned(
         cwd = tmp_path / str(i)
         cwd.mkdir()
         env = {"VERSION": "0.1.0", "REPO": "o/r", "SIGN_WINDOWS": signs, "BUILD_RUNNERS": runners}
+        env["TAG"] = "wasiverse-v0.1.0"
         done = run_bash(script, cwd, env)
         assert done.returncode == 0, done.stderr
         notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
-        assert "gh attestation verify <file> --repo o/r" in notes
+        # As strict as the release's own verify: this workflow, at this tag, on a hosted runner.
+        assert (
+            "gh attestation verify <file> --repo o/r"
+            " --signer-workflow o/r/.github/workflows/release.yml"
+            " --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners"
+        ) in notes
         assert ("The Windows command is not signed." in notes) is said, (signs, runners)
         built = runners == "true"
         assert ("built for Linux with glibc, macOS, and Windows" in notes) is built, runners
@@ -1027,7 +1148,8 @@ def test_each_hosted_row_runs_python_and_awk_with_each_way_it_installs(wf: dict[
     assert hosted["if"] == "always() && needs.pack.result == 'success'"
     _stage1_download(hosted, "incoming/stage1")
     i = step_index(hosted, "release/run_release_programs.py")
-    assert i > step_index(hosted, "node --test crates/wasiverse-node/test/node_bun.test.mjs") > 0
+    # The packed npm package is installed, and seen to refuse a test catalog, before the runs.
+    assert i > step_index(hosted, 'Symbol.for("wasiverse.testCatalog")') > 0
     step = hosted["steps"][i]
     assert step["env"]["STAGE1_RAN"] == STAGE1_RAN
     assert in_order(
@@ -1128,17 +1250,38 @@ def test_one_judge_holds_every_count_of_a_run(wf: dict[str, Any]) -> None:
     gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
     assert in_order(
         gate,
-        "gate_env=()",
-        'gate_env=(WASIVERSE_BASE_URL="http://127.0.0.1:18941")',
-        'env "${gate_env[@]}" python3 -I release/run_release_programs.py',
-        '--work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python',
+        "mirror=()",
+        'mirror=(--mirror "http://127.0.0.1:18941")',
+        'python3 -I release/run_release_programs.py --work "$WORK" --catalog-release',
+        '${mirror[@]+"${mirror[@]}"} --command "$cmd" --python .venv/bin/python',
     )
+    assert "WASIVERSE_BASE_URL=" not in gate
     for script in ("run_release_programs.py", "container_check.sh"):
         text = (REPO_ROOT / "release" / script).read_text(encoding="utf-8")
         assert '["compiled"]' not in text and "== 1" not in text, script
     rp = (REPO_ROOT / "release" / "run_release_programs.py").read_text(encoding="utf-8")
     assert 'HERE / "signing" / "judge_run.py"' in rp
     assert "judge.judge(text, 0, 1, prints=prints)" in rp
+
+
+def test_the_download_gate_expands_an_empty_list_on_old_and_new_bash(wf: dict[str, Any]) -> None:
+    """A lane without Stage 1 gives the gate no mirror, so its list of arguments is empty. Under
+    `set -u`, bash before 4.4 refuses an empty list written plainly; the gate's way of writing it
+    gives nothing there, and every item when there are some, on each bash this host has."""
+    gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
+    found = re.findall(r'(\$\{(\w+)\[@\]\+"\$\{\2\[@\]\}"\}|"\$\{(\w+)\[@\]\}")', gate)
+    assert len(found) == 1, found
+    expansion, guarded, plain = found[0]
+    name = guarded or plain
+    shells = {path for path in ("/bin/bash", shutil.which("bash")) if path and Path(path).is_file()}
+    if not shells:
+        pytest.skip("bash is not on PATH")
+    for bash in sorted(shells):
+        for items, want in (("", "0;"), ('A="x y" B=2', "2;A=x y;B=2;")):
+            script = f"set -euo pipefail\n{name}=({items})\nset -- {expansion}\n"
+            script += 'printf \'%s;\' "$#" "$@"\n'
+            done = subprocess.run([bash, "-c", script], capture_output=True, text=True)
+            assert (done.returncode, done.stdout) == (0, want), (bash, items, done.stderr)
 
 
 def test_the_sums_step_stages_a_windows_rows_files_and_the_winget_folders(
@@ -1397,7 +1540,8 @@ def test_each_product_is_released_by_the_file_that_names_it(wf: dict[str, Any]) 
         if retired.encode() in path.read_bytes():
             stale.append(name)
     assert stale == []
-    signer = re.compile(r"--signer-workflow \"[^\"]*/\.github/workflows/([\w.-]+\.yml)")
+    # Quoted in a step's command, bare in the command the release notes show a user.
+    signer = re.compile(r"--signer-workflow \"?[^\"\s]*/\.github/workflows/([\w.-]+\.yml)")
     signers = {}
     for f in sorted(folder.glob("*.yml")):
         text = f.read_text(encoding="utf-8")
@@ -1467,6 +1611,98 @@ def test_a_failed_guest_build_keeps_the_python_layers_it_made(wf: dict[str, Any]
             "sha256sum",
             'echo "set=$set" >> "$GITHUB_OUTPUT"',
         )
+
+
+# A cache's bytes were made by whatever run saved it, on any ref whose caches a tag can read, and
+# no step of the tag's own run checks them. So a tag restores no cache that feeds a file it builds,
+# signs, attests, or publishes. A cache that feeds nothing shipped is named here with its reason.
+CACHES_THAT_FEED_NOTHING_SHIPPED: dict[tuple[str, str], str] = {}
+OFF_ON_A_TAG = "needs.plan-lane.outputs.is_tag != 'true'"
+
+
+def test_a_tag_restores_no_cache_that_feeds_a_shipped_file(wf: dict[str, Any]) -> None:
+    restores = []
+    for name, j in wf["jobs"].items():
+        for step in j.get("steps", []):
+            uses = str(step.get("uses", ""))
+            given = step.get("with") or {}
+            where = (name, str(step.get("name", uses)))
+            if uses.startswith(("actions/cache@", "actions/cache/restore@")):
+                restores.append(where)
+                if where in CACHES_THAT_FEED_NOTHING_SHIPPED:
+                    continue
+                # One condition joined by `&&` alone, so no other clause can let a tag through.
+                condition = str(step.get("if", ""))
+                assert OFF_ON_A_TAG in condition and "||" not in condition, where
+                assert "plan-lane" in needs(wf, name), where
+            elif uses.startswith("actions/cache/save@"):
+                # A tag restores none, so a cache a tag saved would be read by no run.
+                condition = str(step.get("if", ""))
+                assert OFF_ON_A_TAG in condition and "||" not in condition, where
+            elif uses.startswith("astral-sh/setup-uv@"):
+                assert str(given.get("enable-cache")).lower() == "false", where
+            elif uses.startswith("actions/setup-node@"):
+                assert str(given.get("package-manager-cache")).lower() == "false", where
+            else:
+                # A setup action that keeps a cache of its own would need a line above.
+                assert not re.match(r"[^/]+/(setup-|rust-cache|cache)", uses), where
+    assert restores == [("build-guests-linux", "Restore Python 28-step layer cache")]
+
+
+def test_the_release_reads_no_cache_the_other_workflows_write(wf: dict[str, Any]) -> None:
+    """CI and the set's cache save the Python set and cargo's files under names of their own. A
+    release job restores only the Python layers' name, so it never reads what they wrote."""
+    step = next(
+        s
+        for s in job(wf, "build-guests-linux")["steps"]
+        if s.get("name") == "Restore Python 28-step layer cache"
+    )
+    names = [step["with"]["key"], *step["with"]["restore-keys"].splitlines()]
+    assert all(n.startswith("wasiverse-py-layers-") for n in names)
+    for other in (CI_WORKFLOW, WORKFLOW.with_name("set-cache.yml")):
+        assert "wasiverse-py-layers-" not in other.read_text(encoding="utf-8"), other.name
+
+
+def test_the_release_takes_one_packed_upload_for_each_platform_and_no_other(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    """The download takes every upload whose name matches `packed-*`, and each is checked only
+    against the sums inside it. So the folders must be exactly one for each platform."""
+    attest = job(wf, "stage2-attest-and-verify")
+    step = attest["steps"][step_index(attest, "for dir in incoming/packed/*/; do")]
+    start = step["run"].index('want="$(python3 -I release/platforms.py list')
+    end = step["run"].index("for dir in incoming/packed/*/; do")
+    check = "set -euo pipefail\n" + step["run"][start:end]
+    names = _release_module("platforms").NAMES
+    cases = {
+        "each once": ([f"packed-{n}" for n in names], True),
+        "one more": ([f"packed-{n}" for n in names] + ["packed-other"], False),
+        "one missing": ([f"packed-{n}" for n in names[1:]], False),
+        "none": ([], False),
+    }
+    for i, (what, (folders, passes)) in enumerate(cases.items()):
+        cwd = tmp_path / str(i)
+        (cwd / "release").mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / "release" / "platforms.py", cwd / "release" / "platforms.py")
+        (cwd / "incoming" / "packed").mkdir(parents=True)
+        for folder in folders:
+            (cwd / "incoming" / "packed" / folder).mkdir()
+        done = run_bash(check, cwd, {})
+        assert (done.returncode == 0) is passes, (what, done.stderr)
+        if not passes:
+            assert "not one for each platform" in done.stderr, what
+
+
+def test_the_guest_jobs_install_the_dev_tools_from_the_lock_as_it_stands(
+    wf: dict[str, Any],
+) -> None:
+    """`uv sync` without `--locked` would write a new lock when the tree's is stale, and the job
+    would run tools no one reviewed. With it, a stale lock fails the job."""
+    for name in ("build-guests-linux", "test-built-guests", "verify-upstream-python-shards"):
+        syncs = re.findall(r"uv sync[^\n]*", scripts(job(wf, name)))
+        assert syncs, name
+        for line in syncs:
+            assert "--locked" in line.split(), (name, line)
 
 
 def _npm_setup(j: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1618,7 +1854,7 @@ def test_actionlint_and_shellcheck_pass() -> None:
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-TEST_FEATURE = "unattested-test-manifest"
+TEST_FEATURE = "test-switches"
 # The jobs that build something only to test it, and never pack or publish what they build.
 TEST_BUILDS = ("test-built-guests", "test-hosted")
 
@@ -1644,9 +1880,10 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
     hosted = scripts(job(wf, "test-hosted"))
     assert in_order(
         hosted,
-        '"$binary" download python --allow-unattested-test-manifest',
-        "unknown option '--allow-unattested-test-manifest' for download",
-        "native_download_unattested_for_test",
+        '"$binary" download python --allow-test-catalog-modules',
+        "unknown option '--allow-test-catalog-modules' for download",
+        "native_download_test_catalog_modules",
+        'py release/no_test_feature.py "$binary" incoming/packed/*.whl "$platform_tgz"',
         "cargo test --workspace --locked",
         f"cargo test --locked -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e",
     )
@@ -1660,3 +1897,131 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
         run = scripts(job(ci, name))
         assert f"-p wasiverse --all-targets --features {TEST_FEATURE} -- -D warnings" in run, name
         assert f"cargo test -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e" in run
+
+
+def test_every_node_addon_a_check_runs_on_has_the_switches_and_none_that_ships_does(
+    wf: dict[str, Any],
+) -> None:
+    """The npm package's checks name catalogs of their own, which only an addon built with the
+    test switches takes. Each job that builds an addon for its checks builds it so; the addon
+    `build-runners` ships is built without them, and the packed package is seen to refuse a
+    test catalog."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    built = 0
+    for workflow in (wf, ci):
+        for name, j in workflow["jobs"].items():
+            for line in scripts(j).splitlines():
+                if "cargo" not in line or "-p wasiverse-node" not in line:
+                    continue
+                if " build" not in line and "zigbuild" not in line:
+                    continue
+                built += 1
+                if name == "build-runners":
+                    assert TEST_FEATURE not in line, line
+                else:
+                    assert f"--features {TEST_FEATURE}" in line, (name, line)
+    assert built >= 5
+    hosted = scripts(job(wf, "test-hosted"))
+    assert in_order(
+        hosted,
+        'require("wasiverse")[Symbol.for("wasiverse.testCatalog")] = "x"',
+        '*"has no test switches"*) ;;',
+        f"cargo build -p wasiverse-node --release --locked --features {TEST_FEATURE}",
+        "node --test crates/wasiverse-node/test/node_bun.test.mjs",
+    )
+
+
+# What a step would use or run to send a file out of its job.
+SENDS_OUT = (
+    "actions/upload-artifact",
+    "actions/cache",
+    "gh release",
+    "gh api",
+    "npm publish",
+    "cargo publish",
+    "uv publish",
+    "twine",
+    "pypa/gh-action-pypi-publish",
+)
+
+
+def test_a_build_with_the_test_switches_never_leaves_its_job(wf: dict[str, Any]) -> None:
+    """The jobs that build with the test switches send nothing out: no step uploads, caches or
+    publishes, and the job has no outputs. So no job that needs them can be given what they
+    built, and nothing they built can be packed, signed or published."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    for name in TEST_BUILDS:
+        j = job(wf, name)
+        assert "outputs" not in j, name
+        for step in j.get("steps", []):
+            text = yaml.safe_dump(step)
+            for word in SENDS_OUT:
+                assert word not in text, (name, word)
+    for name, j in wf["jobs"].items():
+        if set(TEST_BUILDS) & set(needs(wf, name)):
+            for step in j.get("steps", []):
+                assert "needs.test-" not in yaml.safe_dump(step.get("with", {})), name
+
+
+# Folders whose files no build of wasiverse reads.
+NOT_WASIVERSE = {".git", "target", "node_modules", "build", "wasi-python", ".venv"}
+
+
+def _cargo_manifests() -> list[Path]:
+    found = []
+    for folder, subfolders, files in os.walk(REPO_ROOT):
+        subfolders[:] = [d for d in subfolders if d not in NOT_WASIVERSE]
+        found += [Path(folder, f) for f in files if f == "Cargo.toml"]
+    return sorted(found)
+
+
+def _named_features(table: Any) -> list[str]:
+    """Every feature a dependency table, or a table of them, names."""
+    names: list[str] = []
+    if isinstance(table, dict):
+        features = table.get("features")
+        if isinstance(features, list):
+            names += [str(f) for f in features]
+        for value in table.values():
+            names += _named_features(value)
+    return names
+
+
+def test_no_build_that_ships_can_be_given_the_test_feature(wf: dict[str, Any]) -> None:
+    """Beside a job's own command line, the test feature could reach a build that ships by the
+    workflow's environment or a cargo configuration file, with `--cfg feature=...` in the flags
+    rustc is given; by the Python package's features, which every wheel is built with; or by a
+    crate's features, the default ones or those a crate names for one it depends on. None of
+    these names it, and the jobs that build only to test it are the only ones that do."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    release = WORKFLOW.read_text(encoding="utf-8")
+    ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    ci = yaml.safe_load(ci_text)
+    for workflow in (wf, ci):
+        outside_jobs = {k: v for k, v in workflow.items() if k != "jobs"}
+        assert TEST_FEATURE not in yaml.safe_dump(outside_jobs)
+    # No flags for rustc in the release at all, and none that set a cfg in CI.
+    assert "RUSTFLAGS" not in release
+    for line in ci_text.splitlines():
+        if "RUSTFLAGS" in line:
+            assert "--cfg" not in line and TEST_FEATURE not in line, line
+    for folder, subfolders, files in os.walk(REPO_ROOT):
+        subfolders[:] = [d for d in subfolders if d not in NOT_WASIVERSE]
+        if Path(folder).name == ".cargo":
+            assert not {"config", "config.toml"} & set(files), folder
+    pyproject = tomllib.loads((REPO_ROOT / "python" / "pyproject.toml").read_text("utf-8"))
+    assert pyproject["tool"]["maturin"]["features"] == ["extension-module"]
+    manifests = _cargo_manifests()
+    assert REPO_ROOT / "crates" / "wasiverse" / "Cargo.toml" in manifests
+    for path in manifests:
+        cargo = tomllib.loads(path.read_text(encoding="utf-8"))
+        for feature, turns_on in cargo.get("features", {}).items():
+            if feature != TEST_FEATURE:
+                named = [f for f in turns_on if f.split("/")[-1] == TEST_FEATURE]
+                assert not named, (path, feature, named)
+        tables = {k: v for k, v in cargo.items() if k != "features"}
+        assert TEST_FEATURE not in _named_features(tables), path

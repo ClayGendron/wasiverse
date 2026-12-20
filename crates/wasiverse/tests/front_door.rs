@@ -128,14 +128,14 @@ fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalog() {
 fn a_download_keeps_compiled_modules_only_in_a_cache_folder() {
     let store = TempDir::new().unwrap();
     let with_folder = front_door(store.path());
-    assert!(wasiverse::internal::precompiled_cache(&with_folder).is_some());
+    assert!(wasiverse::internal::installs_precompiled(&with_folder));
     let cache_off = Wasiverse::with_options(WasiverseOptions {
         store: Some(store.path().to_path_buf()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
     .unwrap();
-    assert!(wasiverse::internal::precompiled_cache(&cache_off).is_none());
+    assert!(!wasiverse::internal::installs_precompiled(&cache_off));
 }
 
 #[test]
@@ -521,4 +521,181 @@ fn the_default_store_folder_is_the_front_doors_to_say() {
             "a machine with a home has a default store folder"
         ),
     }
+}
+
+/// The engine's compile cache installs a compiled module only by the built-in catalog's pins.
+/// A caller that reaches past the front door, with a catalog of its own whose pin names a module
+/// compiled from another program, installs nothing: neither by the cache's own call nor by a
+/// download given the cache. The program then runs as itself. Only a build made for tests
+/// installs another catalog's pins.
+#[test]
+#[cfg(all(feature = "download", not(feature = "test-switches")))]
+fn a_caller_past_the_front_door_installs_no_module_another_catalog_pins() {
+    use wasiverse_core::cache::{ModuleCache, PinnedPrecompiled};
+    use wasiverse_store::{PrecompiledCache, ProgramEntry};
+
+    let wat = |code: u32| {
+        wat::parse_str(format!(
+            r#"(module
+                 (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+                 (memory (export "memory") 1)
+                 (func (export "_start") (call $exit (i32.const {code}))))"#
+        ))
+        .unwrap()
+    };
+    let (own, other) = (wat(0), wat(7));
+    let work = TempDir::new().unwrap();
+    let release = work.path().join("release");
+    let cache = work.path().join("cache");
+    std::fs::create_dir(&release).unwrap();
+    std::fs::create_dir(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // The other program, compiled for an engine such as the door's.
+    let probe = wasiverse::internal::from_parts(
+        wasiverse::internal::store_of(work.path().join("probe"), quiet_release(&release)),
+        wasiverse::internal::PoolConfig::on_demand(),
+        wasiverse::internal::CacheConfig {
+            dir: Some(cache.clone()),
+            ..wasiverse::internal::CacheConfig::default()
+        },
+    )
+    .unwrap();
+    let engine = wasiverse::internal::engine(&probe);
+    let triple = wasiverse_core::host_target_triple().unwrap();
+    let compiled = wasiverse::internal::SandboxEngine::precompile_for_target(
+        engine.pool_config(),
+        triple,
+        &other,
+    )
+    .unwrap();
+    let compat = engine.module_cache().engine_compat_hash().to_string();
+    let platform = wasiverse_catalog::current_host_platform();
+    std::fs::write(release.join("demo.wasm"), &own).unwrap();
+    std::fs::write(release.join("demo-portable.cwasm"), &compiled).unwrap();
+    let toml = format!(
+        r#"schema_version = 1
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "demo"
+aliases = []
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+license = "MIT"
+
+[[programs.files]]
+role = "plain"
+asset_name = "demo.wasm"
+local_path = "demo/demo.wasm"
+size_bytes = {own_len}
+sha256 = "{own_sha}"
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "demo-portable.cwasm"
+local_path = "demo/demo-portable.cwasm"
+size_bytes = {cwasm_len}
+sha256 = "{cwasm_sha}"
+platform = "{platform}"
+cpu_profile = "portable"
+engine_compat_hash = "{compat}"
+guest_role = "plain"
+"#,
+        own_len = own.len(),
+        own_sha = wasiverse_catalog::sha256_hex(&own),
+        cwasm_len = compiled.len(),
+        cwasm_sha = wasiverse_catalog::sha256_hex(&compiled),
+    );
+    let catalog = Catalog::from_toml_str(&toml).unwrap();
+    let wv = wasiverse::internal::from_parts(
+        wasiverse::internal::store_of(work.path().join("store"), catalog),
+        wasiverse::internal::PoolConfig::on_demand(),
+        wasiverse::internal::CacheConfig {
+            dir: Some(cache.clone()),
+            ..wasiverse::internal::CacheConfig::default()
+        },
+    )
+    .unwrap();
+    let modules = || {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "cwasm")
+            })
+            .count()
+    };
+    let program = wasiverse::internal::store(&wv)
+        .manifest()
+        .resolve_program("demo")
+        .unwrap()
+        .clone();
+    let cwasm = program.precompiled_for(platform, "portable").unwrap();
+    let pin = PinnedPrecompiled {
+        program: "demo",
+        sha256: &cwasm.sha256,
+        asset_name: &cwasm.asset_name,
+        program_sha256: &program.primary_guest_file().unwrap().sha256,
+        cpu_profile: "portable",
+        engine_compat_hash: Some(&compat),
+    };
+    let module_cache = wasiverse::internal::engine(&wv).module_cache();
+    let refused = module_cache.install_pinned_precompiled(&pin, None, compiled.clone());
+    assert!(
+        refused.is_err(),
+        "the cache installed another catalog's module"
+    );
+    assert_eq!(modules(), 0);
+
+    // A download given a cache of the caller's that asks the engine's cache to install.
+    struct Callers<'a>(&'a ModuleCache);
+    impl PrecompiledCache for Callers<'_> {
+        fn has_precompiled(&self, sha: &str) -> bool {
+            self.0.has_cached_for(sha)
+        }
+        fn install_precompiled(
+            &self,
+            program: &ProgramEntry,
+            cpu_profile: &str,
+            guest: Option<&Path>,
+            bytes: Vec<u8>,
+        ) -> Result<PathBuf, String> {
+            let cwasm = program
+                .precompiled_for(wasiverse_catalog::current_host_platform(), cpu_profile)
+                .unwrap();
+            let pin = PinnedPrecompiled {
+                program: &program.name,
+                sha256: &cwasm.sha256,
+                asset_name: &cwasm.asset_name,
+                program_sha256: &program.primary_guest_file().unwrap().sha256,
+                cpu_profile,
+                engine_compat_hash: cwasm.engine_compat_hash.as_deref(),
+            };
+            self.0
+                .install_pinned_precompiled(&pin, guest, bytes)
+                .map_err(|e| e.to_string())
+        }
+    }
+    let _ = wasiverse::internal::store(&wv).download_program_from(
+        "demo",
+        DownloadSource::Folder(&release),
+        Some(&Callers(module_cache)),
+        "portable",
+        &mut |_, _| {},
+    );
+    assert_eq!(modules(), 0);
+    wv.download_from(&["demo"], &release).unwrap();
+    let done = wv.run("demo", &[], RunOptions::default()).unwrap();
+    assert_eq!(done.exit_code, Some(0), "the run ran the other program");
 }

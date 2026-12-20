@@ -599,6 +599,52 @@ fn grant_judge_refuses_cache_and_missing_ancestor_overlap() {
     assert!(judge_host_grants(&[ok_grant], &ctx).is_ok());
 }
 
+/// A compiled module is native code that a run loads, so no writable grant may reach the engine's
+/// own cache folder: not the folder, a folder inside it, one above it, or any of them by a link.
+/// The engine judges every grant against its cache, though the caller names no cache to the judge.
+#[test]
+#[cfg(all(feature = "os-fs", unix))]
+fn no_writable_grant_reaches_the_engines_own_cache() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = tmp.path().join("own").join("cache");
+    std::fs::create_dir_all(cache_dir.join("inside")).unwrap();
+    std::os::unix::fs::symlink(&cache_dir, tmp.path().join("link")).unwrap();
+    let sandbox = SandboxEngine::with_ticker(
+        PoolConfig::single_slot(),
+        CacheConfig {
+            dir: Some(cache_dir.clone()),
+            ..CacheConfig::default()
+        },
+        EpochTicker::manual(),
+    )
+    .unwrap();
+    let grant = |host_path: std::path::PathBuf, writable: bool| HostGrant {
+        host_path,
+        guest_path: "/work".to_string(),
+        writable,
+    };
+    let ctx = GrantJudgeContext::default();
+    // A way through a link that others' folders hold is refused for the link alone, before the
+    // cache is looked at; either refusal keeps the grant out.
+    for (path, why) in [
+        (cache_dir.clone(), "compile cache"),
+        (cache_dir.join("inside"), "compile cache"),
+        (tmp.path().join("own"), "compile cache"),
+        (tmp.path().join("link"), ""),
+        (tmp.path().join("link").join("inside"), ""),
+    ] {
+        match sandbox.prepare_host_grants(&[grant(path.clone(), true)], &ctx) {
+            Err(CoreError::InvalidGrant(m)) => assert!(m.contains(why), "{m}"),
+            other => panic!("{}: {:?}", path.display(), other.map(|_| ())),
+        }
+    }
+    assert!(
+        sandbox
+            .prepare_host_grants(&[grant(tmp.path().join("own"), false)], &ctx)
+            .is_ok()
+    );
+}
+
 #[test]
 fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
     let tmp = TempDir::new().unwrap();
@@ -608,7 +654,6 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
         PoolConfig::single_slot(),
         CacheConfig {
             dir: Some(cache_dir.clone()),
-            write_blake3_sidecar: true,
             verify_blake3_on_load: true,
             ..CacheConfig::default()
         },
@@ -788,10 +833,20 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
             manual_sha256: Default::default(),
         }],
     };
-    sandbox
-        .module_cache()
-        .install_pinned_precompiled(&pin_of(&manifest.programs[0]), None, host_cwasm)
-        .unwrap();
+    let installed = sandbox.module_cache().install_pinned_precompiled(
+        &pin_of(&manifest.programs[0]),
+        None,
+        host_cwasm,
+    );
+    // Only a build made for tests installs a pin the built-in catalog does not hold.
+    if cfg!(not(feature = "test-switches")) {
+        assert!(
+            matches!(installed, Err(CoreError::UnverifiedModule(ref m)) if m.contains("built-in catalog")),
+            "{installed:?}"
+        );
+        return;
+    }
+    installed.unwrap();
     // Hash-only cache load takes no `.wasm` bytes (compilation is impossible) and avoids racing
     // against process-wide `compiled` increments from parallel tests in the same test binary.
     let before = wasiverse_core::process::process().stats.snapshot();
@@ -1968,7 +2023,9 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
 
 #[test]
 fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
-    use wasiverse_core::grants::{check_unattested_cache_dir, paths_overlap};
+    #[cfg(feature = "test-switches")]
+    use wasiverse_core::grants::check_test_catalog_cache_dir;
+    use wasiverse_core::grants::paths_overlap;
     use wasiverse_core::platform::{default_cache_dir, walk_host_path};
 
     let tmp = TempDir::new().unwrap();
@@ -1987,8 +2044,9 @@ fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
         "root path {} must carry its OS identity",
         root_path.display()
     );
+    #[cfg(feature = "test-switches")]
     assert!(
-        check_unattested_cache_dir(root_path).is_err(),
+        check_test_catalog_cache_dir(root_path).is_err(),
         "filesystem root overlaps every protected cache and must be refused"
     );
 
@@ -2012,11 +2070,15 @@ fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
             && let Some(leaf) = def_cache.file_name()
         {
             let via_dotdot = sibling.join("..").join(leaf);
+            #[cfg(feature = "test-switches")]
             assert!(
-                check_unattested_cache_dir(&via_dotdot).is_err(),
-                "unattested cache traversal via '..' ({}) must be refused",
+                check_test_catalog_cache_dir(&via_dotdot).is_err(),
+                "a test catalog's cache reached through '..' ({}) must be refused",
                 via_dotdot.display()
             );
+            let walked = walk_host_path(&via_dotdot, true, true).unwrap();
+            let walked_default = walk_host_path(&def_cache, true, true).unwrap();
+            assert!(paths_overlap(&walked, &walked_default));
             let _ = std::fs::remove_dir(&sibling);
         }
     }

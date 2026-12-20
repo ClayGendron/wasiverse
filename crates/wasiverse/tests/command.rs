@@ -258,13 +258,13 @@ fn no_help_text_names_the_switch_that_only_tests_use() {
     );
     for out in shown {
         let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
-        assert!(!all.contains("unattested"), "{all}");
+        assert!(!all.contains("test-catalog"), "{all}");
     }
 }
 
 /// A catalog of the caller's own may put compiled code into a cache only in a build made for
 /// tests. The command a release ships is not one, so it does not know the switch at all.
-#[cfg(not(feature = "unattested-test-manifest"))]
+#[cfg(not(feature = "test-switches"))]
 #[test]
 fn the_released_command_does_not_know_the_switch_that_lets_a_catalog_fill_a_cache() {
     let tmp = TempDir::new().unwrap();
@@ -274,7 +274,7 @@ fn the_released_command_does_not_know_the_switch_that_lets_a_catalog_fill_a_cach
     let out = cmd()
         .args(["download", "python", "--catalog"])
         .arg(&catalog)
-        .arg("--allow-unattested-test-manifest")
+        .arg("--allow-test-catalog-modules")
         .arg("--cache-dir")
         .arg(&cache)
         .arg("--store")
@@ -287,7 +287,7 @@ fn the_released_command_does_not_know_the_switch_that_lets_a_catalog_fill_a_cach
     let err = text(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(
-        err.contains("unknown option '--allow-unattested-test-manifest' for download"),
+        err.contains("unknown option '--allow-test-catalog-modules' for download"),
         "{err}"
     );
     assert!(!cache.exists(), "nothing may be put in the cache");
@@ -433,6 +433,185 @@ fn a_run_fetches_a_missing_program_once_and_then_runs_it() {
     assert_eq!(again.status.code(), Some(0));
     assert!(again.stderr.is_empty(), "{}", text(&again.stderr));
     assert_eq!(server.hits(), 1);
+}
+
+/// A compiled module in the cache is run only as the program it was compiled from. One compiled
+/// from another program and put under this program's name, by `compile --out` or by a copy, is
+/// not loaded: the run compiles its own program afresh. That holds in a new cache and over an
+/// entry the engine wrote itself.
+#[test]
+fn a_module_compiled_from_another_program_under_this_ones_name_is_not_run() {
+    let demo = Demo::new();
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+    let got = demo
+        .cmd("download", &["demo", "--from", folder.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    let other = demo.tmp.path().join("other.wasm");
+    std::fs::write(&other, guest_wasm(7)).unwrap();
+    let cache = demo.tmp.path().join("cache");
+
+    let run = |want_compiled: u64| {
+        let out = demo.cmd("run", &["--json", "demo"]).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+        assert_eq!(v["exit_code"], 0, "the run ran another program: {v}");
+        assert_eq!(v["stdout"], "hello\n", "{v}");
+        assert_eq!(v["stats"]["compiled"], want_compiled, "{v}");
+    };
+    // The name the run keeps demo's compiled module under, learned from a first run.
+    run(1);
+    let names: Vec<String> = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".cwasm"))
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    let entry = cache.join(&names[0]);
+    run(0);
+
+    let compile_out = |out: &Path| {
+        let done = cmd()
+            .args(["compile", "--wasm", other.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(done.status.code(), Some(0), "{}", text(&done.stderr));
+    };
+    // Over the entry the engine wrote.
+    compile_out(&entry);
+    run(1);
+    run(0);
+    // By a copy over that entry.
+    let elsewhere = demo.tmp.path().join("other.cwasm");
+    compile_out(&elsewhere);
+    std::fs::copy(&elsewhere, &entry).unwrap();
+    run(1);
+    // Into a new cache, under the name the entry would have.
+    std::fs::remove_dir_all(&cache).unwrap();
+    std::fs::create_dir(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    compile_out(&entry);
+    run(1);
+}
+
+/// A compiled module is native code, so no file of the caller's enters a cache folder the command
+/// knows: `--out` is refused there, by any spelling of the way, a link or `..` included, and
+/// wherever the folder was named, by `--cache-dir` or by `WASIVERSE_CACHE`.
+#[test]
+fn compile_out_is_refused_in_a_cache_folder_by_any_spelling() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let wasm = tmp.path().join("other.wasm");
+    std::fs::write(&wasm, guest_wasm(7)).unwrap();
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(cache.join("deeper")).unwrap();
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&cache, tmp.path().join("link")).unwrap();
+    let mut spellings = vec![
+        cache.join("x.cwasm"),
+        cache.join("deeper").join("x.cwasm"),
+        elsewhere.join("..").join("cache").join("x.cwasm"),
+        cache.join(".").join("x.cwasm"),
+    ];
+    if cfg!(unix) {
+        spellings.push(tmp.path().join("link").join("x.cwasm"));
+    }
+    let compile = |out: &Path, named: &[&str], env: Option<&Path>| {
+        let mut c = cmd();
+        c.args(["compile", "--wasm", wasm.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .args(named);
+        if let Some(dir) = env {
+            c.env("WASIVERSE_CACHE", dir);
+        }
+        c.output().unwrap()
+    };
+    let by_option = ["--cache-dir", cache.to_str().unwrap()];
+    for out in &spellings {
+        for (named, env) in [(&by_option[..], None), (&[][..], Some(cache.as_path()))] {
+            let got = compile(out, named, env);
+            assert_eq!(
+                got.status.code(),
+                Some(2),
+                "{}: {}",
+                out.display(),
+                text(&got.stderr)
+            );
+            assert!(
+                text(&got.stderr).contains("is inside the compile cache"),
+                "{}",
+                text(&got.stderr)
+            );
+        }
+    }
+    let mut left: Vec<_> = walk_files(&cache);
+    left.sort();
+    assert!(left.is_empty(), "{left:?}");
+    // Beside the cache, and in a folder that holds it, the file is written.
+    for out in [elsewhere.join("x.cwasm"), tmp.path().join("x.cwasm")] {
+        let got = compile(&out, &by_option, None);
+        assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+        assert!(out.is_file());
+    }
+}
+
+fn walk_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            found.extend(walk_files(&p));
+        } else {
+            found.push(p);
+        }
+    }
+    found
+}
+
+/// An entry written before records named their program, or with no record at all, is compiled
+/// again without a word: the run says nothing, and the entry it writes in its place has a record.
+#[test]
+fn an_entry_with_no_record_of_its_program_is_compiled_again_quietly() {
+    let demo = Demo::new();
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+    let got = demo
+        .cmd("download", &["demo", "--from", folder.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    let cache = demo.tmp.path().join("cache");
+    let run = |want_compiled: u64| {
+        let out = demo.cmd("run", &["--json", "demo"]).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["exit_code"], 0, "{v}");
+        assert_eq!(v["stats"]["compiled"], want_compiled, "{v}");
+        assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+    };
+    run(1);
+    let record = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".cwasm.blake3"))
+        .unwrap();
+    let body = std::fs::read_to_string(&record).unwrap();
+    let old: Vec<&str> = body.split_whitespace().take(2).collect();
+    std::fs::write(&record, format!("{}\n", old.join(" "))).unwrap();
+    run(1);
+    run(0);
+    std::fs::remove_file(&record).unwrap();
+    run(1);
+    run(0);
 }
 
 /// A compiled module is loaded as code, so the cache folder must be its owner's alone. One that

@@ -577,9 +577,22 @@ impl Session {
         let mut slot = self.slot();
         let (finished, host) = match stepped {
             Stepped::Event(event) => {
-                if slot.with(|m| m.close_requested()) {
+                // A turn a close was asked for asks its caller for nothing but its mounts'
+                // answers, so the turn's hand-over reaches them as the caller serves them. A
+                // tool, a gate, or a host call is answered here as a closed session does.
+                if slot.with(|m| m.close_requested())
+                    && !matches!(event, Event::File { .. } | Event::Output(_))
+                {
                     drop(slot);
-                    return Err(self.end_closed(turn, Some(event)));
+                    let mut turn = turn;
+                    let mut guard = Unwinding::new(self, "closed");
+                    let answered = turn.host.closed_answer().map(|a| turn.host.answer(a));
+                    let stepped = match answered {
+                        Some(Err(e)) => Stepped::Failed(e),
+                        _ => step_turn(&mut turn),
+                    };
+                    guard.disarm();
+                    return self.after_step(turn, stepped);
                 }
                 slot.work = Work::Parked(turn);
                 return Ok(Next::Event(event));
@@ -596,6 +609,7 @@ impl Session {
             }
             Stepped::Done(finished) => (finished, turn.host),
         };
+        let closed = slot.with(|m| m.close_requested());
         let ((out, shutdown), warning) = self.machine.with_warning(|m| m.return_turn(finished));
         slot.turn_returned = true;
         slot.work = match shutdown {
@@ -608,6 +622,9 @@ impl Session {
         }
         if let Some(work) = shutdown {
             self.shut_down(work);
+        }
+        if closed {
+            return Err(self.ended_error());
         }
         if out.cwd_not_entered {
             return Err(Error::SessionEnded {
@@ -653,29 +670,8 @@ impl Session {
         let served = callbacks.serve(event, &mut turn.host);
         guard.disarm();
         let mut slot = self.slot();
-        if slot.with(|m| m.close_requested()) {
-            slot.work = Work::Stepping(me);
-            drop(slot);
-            return Err(self.end_closed(turn, None));
-        }
         slot.work = Work::Parked(turn);
         served
-    }
-
-    /// End a turn a close was asked for during, on this thread, from `event` or from where it
-    /// stands, and give the error a call on the ended session gets.
-    fn end_closed(&self, mut turn: Box<Turn>, event: Option<Event>) -> Error {
-        let mut guard = Unwinding::new(self, "closed");
-        let stepped = match event {
-            Some(event) => self.finish_closed(&mut turn, Some(event)),
-            None => match step_turn(&mut turn) {
-                Stepped::Event(event) => self.finish_closed(&mut turn, Some(event)),
-                ended => ended,
-            },
-        };
-        guard.disarm();
-        let _ = self.after_step(turn, stepped);
-        self.ended_error()
     }
 
     /// Run a turn a close was asked for to its end, answering `event`, or else what the turn
@@ -794,24 +790,28 @@ impl Session {
 
     /// End the session, running the program's own shutdown within the session's bound. During
     /// a turn's step, or the caller's function [`Session::run`] answers an event with, the turn
-    /// is cancelled and the session ends `closed` once it is back, its shutdown skipped; a turn
-    /// between steps ends at once. During a snapshot the close is done at its end. This waits
+    /// is cancelled and the session ends `closed` once it is back, its shutdown skipped. A turn
+    /// between steps whose file event the caller holds ends at the caller's next step, so the
+    /// caller's mount is called only from its own thread, and the close returns at once. Any
+    /// other turn between steps ends here. A session dropped ends its turn at the drop. During a
+    /// snapshot the close is done at its end. This waits
     /// for a step, a snapshot, or a shutdown under way on another thread; from the thread doing
     /// it, the caller's own code, it records the close and returns, as
     /// [`Session::request_close`] does. The shutdown calls no tool, gate, or host function of the
     /// caller's, since a close may come at a drop or at the process's exit.
     pub fn close(&self) {
-        self.close_and(true);
+        self.close_and(true, false);
     }
 
     /// Close the session as [`Session::close`] does, but never wait for another thread: a step,
     /// a snapshot, or a shutdown under way ends the session when it is done. An open session's
     /// shutdown runs here.
     pub fn request_close(&self) {
-        self.close_and(false);
+        self.close_and(false, false);
     }
 
-    fn close_and(&self, wait: bool) {
+    /// Close the session. `dropping` says no caller is left, so none will answer the turn.
+    fn close_and(&self, wait: bool, dropping: bool) {
         let me = std::thread::current().id();
         let mut slot = self.slot();
         let worker = match &slot.work {
@@ -824,9 +824,19 @@ impl Session {
                 }
                 return;
             }
+            Work::Parked(turn) if !dropping && turn.host.holds_file_event() => {
+                // The caller holds the turn's file event and may be inside its mount for it.
+                // The close is recorded: the caller's answer is used, and its next step ends
+                // the turn on its own thread, so a mount is never called from two at once.
+                slot.with(|m| {
+                    let _ = m.begin_close();
+                });
+                return;
+            }
             Work::Parked(_) => {
-                // The turn waits on its caller. This thread answers it as a closed session
-                // does and runs the turn to its end, so the mounts get the turn's hand-over.
+                // The turn waits on the caller's tool, gate, or host function, or on nothing,
+                // or the session is dropped. This thread answers it as a closed session does and
+                // runs the turn to its end, so the mounts get the turn's hand-over.
                 slot.with(|m| {
                     let _ = m.begin_close();
                 });
@@ -984,7 +994,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         // No other thread holds the session now, so nothing is in flight to wait for.
         if self.machine.with(|m| m.ended().is_none()) {
-            self.request_close();
+            self.close_and(false, true);
         }
     }
 }

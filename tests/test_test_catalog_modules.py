@@ -1,5 +1,5 @@
 """A catalog of the caller's own that puts the compiled modules it pins into a cache. Only a build
-made for tests can do this, so these checks need a wheel built with the `unattested-test-manifest`
+made for tests can do this, so these checks need a wheel built with the `test-switches`
 feature; the wheels a release ships are built without it."""
 
 from __future__ import annotations
@@ -17,14 +17,14 @@ from wasiverse._process import process
 
 from tests.test_download_and_manifest import REPO_ROOT, _sha256, _start_http_server
 
-FEATURE = "unattested-test-manifest"
+FEATURE = "test-switches"
 
 
 def _download_for_test() -> Callable[..., list[dict[str, Any]]]:
     """The native download a build made for tests adds; a skip on any other build. A strict run
     builds its wheel with the feature, so there the skip fails."""
     native = process().load_native()
-    found = getattr(native, "native_download_unattested_for_test", None)
+    found = getattr(native, "native_download_test_catalog_modules", None)
     if found is None:
         pytest.skip(f"the wheel was built without the {FEATURE} feature")
     assert callable(found)
@@ -34,7 +34,7 @@ def _download_for_test() -> Callable[..., list[dict[str, Any]]]:
 def test_a_catalog_of_the_callers_own_fills_no_cache_but_an_explicit_one(tmp_path: Path) -> None:
     """Even in a build made for tests, a catalog of the caller's own is let into no default
     cache: the download asks for a cache folder named outright."""
-    with pytest.raises(ValueError, match="explicit non-default cache_dir"):
+    with pytest.raises(ValueError, match="needs a cache_dir of the caller.s own, not a default"):
         _download_for_test()(
             ["python"],
             store_dir=str(tmp_path / "store"),

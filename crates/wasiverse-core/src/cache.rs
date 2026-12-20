@@ -6,7 +6,7 @@
 
 use crate::error::CoreError;
 use crate::platform::{
-    open_verified_cache_file, verify_existing_cache_dir, verify_or_create_cache_dir,
+    file_stamp, open_verified_cache_file, verify_existing_cache_dir, verify_or_create_cache_dir,
     write_atomic_cache_file,
 };
 use crate::process::process;
@@ -150,9 +150,8 @@ pub struct CacheConfig {
     pub dir: Option<PathBuf>,
     /// Allow loading from a root-owned `0755` system cache directory.
     pub allow_system_cache: bool,
-    /// Write optional `<key>.cwasm.blake3` corruption sidecars on cache store.
-    pub write_blake3_sidecar: bool,
-    /// Verify optional `.cwasm.blake3` sidecar before mapping (off on hot path by default).
+    /// Check each entry's BLAKE3 hash, from the record beside it, before mapping it. Off by
+    /// default, since it reads the whole module on the hot path.
     pub verify_blake3_on_load: bool,
     /// Optional explicit 16-hex engine compatibility hash override (used by AOT-only builds
     /// compiled without Cranelift to match manifest-pinned precompiled `.cwasm` filenames).
@@ -164,7 +163,6 @@ impl Default for CacheConfig {
         Self {
             dir: crate::platform::default_cache_dir(),
             allow_system_cache: false,
-            write_blake3_sidecar: true,
             verify_blake3_on_load: false,
             engine_compat_hash_override: None,
         }
@@ -199,6 +197,29 @@ pub struct PinnedPrecompiled<'a> {
     pub program_sha256: &'a str,
     pub cpu_profile: &'a str,
     pub engine_compat_hash: Option<&'a str>,
+}
+
+/// Refuse a precompiled module's pin that the built-in catalog does not hold.
+#[cfg(not(feature = "test-switches"))]
+fn built_in_catalog_pins(pin: &PinnedPrecompiled<'_>) -> Result<(), CoreError> {
+    let manifest = wasiverse_catalog::CatalogManifest::embedded()?;
+    let platform = current_host_platform();
+    let held = manifest.programs.iter().any(|program| {
+        program
+            .primary_guest_file()
+            .is_some_and(|guest| guest.sha256 == pin.program_sha256)
+            && program
+                .precompiled_for(platform, pin.cpu_profile)
+                .is_some_and(|cwasm| cwasm.sha256 == pin.sha256)
+    });
+    if held {
+        return Ok(());
+    }
+    Err(CoreError::UnverifiedModule(format!(
+        "the built-in catalog pins no compiled program '{}' with SHA-256 {} for '{}'; \
+         only its own are installed",
+        pin.asset_name, pin.sha256, pin.program
+    )))
 }
 
 /// Process-local compiled module cache backed by guarded file-backed `.cwasm` mapping.
@@ -262,26 +283,83 @@ impl ModuleCache {
         else {
             return false;
         };
-        for filename in self.candidate_filenames(program_sha256) {
-            if open_verified_cache_file(&resolved_dir, &filename, self.config.allow_system_cache)
-                .is_ok()
-            {
-                return true;
+        self.candidate_filenames(program_sha256)
+            .iter()
+            .any(|filename| {
+                self.open_entry(&resolved_dir, filename, program_sha256)
+                    .is_ok()
+            })
+    }
+
+    /// Open the entry `filename` for the program `program_sha256`, only when its record names that
+    /// program and the very file written with it. The engine writes a record
+    /// only for a module it compiled from the program, or one a download checked against the
+    /// program's pin. A module put under the program's name in any other way, by `compile --out`
+    /// or a copy, has no record that matches it, so it is not run as that program.
+    fn open_entry(
+        &self,
+        resolved_dir: &Path,
+        filename: &str,
+        program_sha256: &str,
+    ) -> std::io::Result<File> {
+        let allow_system = self.config.allow_system_cache;
+        let file = open_verified_cache_file(resolved_dir, filename, allow_system)?;
+        let refused = |why: &str| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{why}; compiling the program afresh"),
+            )
+        };
+        // An entry with no record of its program, such as one written before records named
+        // it, is a miss: the program is compiled again, which writes both, and nothing is said.
+        let unrecorded = || {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the entry has no record of its program",
+            )
+        };
+        let mut record = String::new();
+        match open_verified_cache_file(resolved_dir, &format!("{filename}.blake3"), allow_system) {
+            Ok(mut f) => {
+                f.read_to_string(&mut record)?;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(unrecorded()),
+            Err(e) => return Err(e),
         }
-        false
+        let says = |key: &str| {
+            record
+                .split_whitespace()
+                .find_map(|tok| tok.strip_prefix(key))
+        };
+        let Some(source) = says("source=") else {
+            return Err(unrecorded());
+        };
+        if source != program_sha256 {
+            return Err(refused("it was compiled from another program"));
+        }
+        if says("file=") != Some(file_stamp(&file)?.as_str()) {
+            return Err(refused("it is not the file its record was written with"));
+        }
+        Ok(file)
     }
 
     /// Check a downloaded precompiled module against its pin and against this engine, and
     /// install it. `guest_path` is the program's module in the store, read to learn whether it
     /// has a start section; when it is absent or does not match its pin, the module is treated as
     /// having one, which keeps its fuel bound.
+    ///
+    /// The engine runs an installed module as native code it did not compile, so the pin must be
+    /// one the built-in catalog holds: the same program, and the same module for this platform
+    /// and CPU profile. Any other pin is refused, whoever made it. Only a build with the feature
+    /// `test-switches`, made for tests, installs the pins of another catalog.
     pub fn install_pinned_precompiled(
         &self,
         pin: &PinnedPrecompiled<'_>,
         guest_path: Option<&Path>,
         cwasm_bytes: Vec<u8>,
     ) -> Result<PathBuf, CoreError> {
+        #[cfg(not(feature = "test-switches"))]
+        built_in_catalog_pins(pin)?;
         if let Some(expected_compat) = pin.engine_compat_hash
             && !expected_compat.is_empty()
             && expected_compat != self.engine_compat_hash()
@@ -328,25 +406,26 @@ impl ModuleCache {
             &self.engine_hash,
         );
         let resolved_dir = verify_or_create_cache_dir(dir, self.config.allow_system_cache)?;
-        write_atomic_cache_file(
+        let allow_system = self.config.allow_system_cache;
+        write_atomic_cache_file(&resolved_dir, &filename, verified.bytes(), allow_system)?;
+        process().stats.written.fetch_add(1, Ordering::Relaxed);
+        // The record binds the entry to the program it was made from and to the file just
+        // written; an entry whose record does not match is never loaded.
+        let stamp = file_stamp(&open_verified_cache_file(
             &resolved_dir,
             &filename,
-            verified.bytes(),
-            self.config.allow_system_cache,
+            allow_system,
+        )?)?;
+        let hash = blake3::hash(verified.bytes()).to_hex().to_string();
+        let start_flag = if verified.has_start_section() { 1 } else { 0 };
+        let source = verified.program_sha256();
+        let record = format!("{hash} start={start_flag} source={source} file={stamp}\n");
+        write_atomic_cache_file(
+            &resolved_dir,
+            &format!("{filename}.blake3"),
+            record.as_bytes(),
+            allow_system,
         )?;
-        process().stats.written.fetch_add(1, Ordering::Relaxed);
-        if self.config.write_blake3_sidecar {
-            let hash = blake3::hash(verified.bytes()).to_hex().to_string();
-            let start_flag = if verified.has_start_section() { 1 } else { 0 };
-            let sidecar_body = format!("{hash} start={start_flag}\n");
-            let sidecar = format!("{filename}.blake3");
-            let _ = write_atomic_cache_file(
-                &resolved_dir,
-                &sidecar,
-                sidecar_body.as_bytes(),
-                self.config.allow_system_cache,
-            );
-        }
         Ok(resolved_dir.join(filename))
     }
 
@@ -391,8 +470,7 @@ impl ModuleCache {
         };
 
         for filename in self.candidate_filenames(program_sha256) {
-            match open_verified_cache_file(&resolved_dir, &filename, self.config.allow_system_cache)
-            {
+            match self.open_entry(&resolved_dir, &filename, program_sha256) {
                 Ok(mut file) => {
                     let has_start = if self.config.verify_blake3_on_load {
                         match verify_sidecar_for_file(&resolved_dir, &filename, &mut file) {

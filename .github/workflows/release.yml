@@ -48,6 +48,7 @@ jobs:
       lane: ${{ steps.plan.outputs.lane }}
       target_guest: ${{ steps.plan.outputs.target_guest }}
       is_tag: ${{ steps.plan.outputs.is_tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
       build_guests: ${{ steps.plan.outputs.build_guests }}
       build_python_guest: ${{ steps.plan.outputs.build_python_guest }}
       build_runners: ${{ steps.plan.outputs.build_runners }}
@@ -73,6 +74,7 @@ jobs:
           set -euo pipefail
           PKG_VERSION="$(python3 -I -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')"
           IS_TAG="false"
+          PRERELEASE="false"
           LANE="full"
           TARGET_GUEST=""
           VERSION="$PKG_VERSION"
@@ -98,13 +100,23 @@ jobs:
                 exit 1
               fi
               VERSION="$TAG_VER"
+              # A hyphen after the version marks a rehearsal of the release.
+              if [[ "$TAG_VER" == *-* ]]; then PRERELEASE="true"; fi
             else
               echo "ERROR: unrecognized release tag '$TAG'" >&2
               exit 1
             fi
-            if [ "${PUBLISH_ENABLED:-false}" = "true" ]; then
+            # A tag signs and attests whether or not it publishes, so a release's tag is on main
+            # whatever the variable says. A rehearsal's tag may stand anywhere, and never
+            # publishes: with publishing on it is refused.
+            if [ "$PRERELEASE" = "true" ]; then
+              if [ "${PUBLISH_ENABLED:-false}" = "true" ]; then
+                echo "ERROR: '$TAG' is a rehearsal tag, which never publishes; turn ENABLE_WASIVERSE_PUBLISH off to rehearse" >&2
+                exit 1
+              fi
+            else
               git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
-                echo "ERROR: publishing tag '$TAG' must be an ancestor of origin/main" >&2
+                echo "ERROR: release tag '$TAG' must be an ancestor of origin/main" >&2
                 exit 1
               }
             fi
@@ -192,6 +204,7 @@ jobs:
             echo "lane=$LANE"
             echo "target_guest=$TARGET_GUEST"
             echo "is_tag=$IS_TAG"
+            echo "prerelease=$PRERELEASE"
             echo "build_guests=$BUILD_GUESTS"
             echo "build_python_guest=$BUILD_PYTHON"
             echo "build_runners=$BUILD_RUNNERS"
@@ -237,8 +250,10 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-wasip1
           rustup default "$RUST_TOOLCHAIN"
           grep -q "^rustc ${RUST_TOOLCHAIN} " <<< "$(rustc --version)"
+      # A cache holds what some other run built, and no step here checks it. A tag ships what
+      # it builds, so it builds every layer itself; a dispatch, which ships nothing, may reuse.
       - name: Restore Python 28-step layer cache
-        if: needs.plan-lane.outputs.build_python_guest == 'true'
+        if: needs.plan-lane.outputs.build_python_guest == 'true' && needs.plan-lane.outputs.is_tag != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/python-layer-cache
@@ -271,7 +286,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/release-guests
-          uv sync --group dev
+          uv sync --locked --group dev
 
           if [ "$BUILD_PYTHON" = "true" ]; then
             scripts/00_download.sh
@@ -390,7 +405,7 @@ jobs:
           set="$(find build/python-layer-cache -type f | LC_ALL=C sort | sha256sum | cut -c1-16)"
           echo "set=$set" >> "$GITHUB_OUTPUT"
       - name: Save Python 28-step layer cache
-        if: ${{ !cancelled() && needs.plan-lane.outputs.build_python_guest == 'true' && steps.layers-before.outputs.set != '' && steps.layers.outputs.set != steps.layers-before.outputs.set }}
+        if: ${{ !cancelled() && needs.plan-lane.outputs.build_python_guest == 'true' && needs.plan-lane.outputs.is_tag != 'true' && steps.layers-before.outputs.set != '' && steps.layers.outputs.set != steps.layers-before.outputs.set }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/python-layer-cache
@@ -706,22 +721,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv sync --group dev
+          uv sync --locked --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels build/bun
           cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
-          # This wheel is built for the tests alone and is never packed. Its test feature lets a
-          # catalog the tests write put compiled code into a cache folder of their own, which
-          # the wheels the release ships cannot do. Features named here replace the package's
-          # own, so the extension's is named too.
-          (cd python && ../build/maturin-venv/bin/maturin build --release --locked --features extension-module,unattested-test-manifest -o ../build/wheels)
+          # This wheel is built for the tests alone, with the test switches, which let a catalog
+          # the tests write put compiled code into a cache folder of their own. The command is
+          # packed into it below, as into every wheel, so the tests run it as a user would, but
+          # the wheel never leaves this job: the job uploads and publishes nothing. Features
+          # named here replace the package's own, so the extension's is named too.
+          (cd python && ../build/maturin-venv/bin/maturin build --release --locked --features extension-module,test-switches -o ../build/wheels)
           # The wheel carries its command, as every wheel the release publishes does.
           cargo build --release --locked -p wasiverse
           python3 -I release/pack_wheel.py build/wheels/wasiverse-*.whl target/release/wasiverse
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
-          cargo build -p wasiverse-node --release --locked
+          # The Node checks name catalogs of their own, which only an addon with the test switches
+          # takes. This addon, like the wheel, is built for the tests alone.
+          cargo build -p wasiverse-node --release --locked --features test-switches
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           python3 -I release/release_pins.py fetch bun-v1.2.14-linux-x64.zip --out build/bun
           python3 -I -m zipfile -e build/bun/bun-v1.2.14-linux-x64.zip build/bun
@@ -1590,11 +1608,11 @@ jobs:
           # command reads from an empty folder, so it makes no request whatever it does.
           mkdir -p build/no-files
           status=0
-          "$binary" download python --allow-unattested-test-manifest --from build/no-files \
+          "$binary" download python --allow-test-catalog-modules --from build/no-files \
             --store build/no-store > /dev/null 2> build/refused.txt || status=$?
           [ "$status" = 2 ] || { echo "ERROR: the packed command took the test switch ($status)" >&2; exit 1; }
-          grep -F "unknown option '--allow-unattested-test-manifest' for download" build/refused.txt
-          "$vbin/python" -c 'from wasiverse import _native; assert not hasattr(_native, "native_download_unattested_for_test")'
+          grep -F "unknown option '--allow-test-catalog-modules' for download" build/refused.txt
+          "$vbin/python" -c 'from wasiverse import _native; assert not hasattr(_native, "native_download_test_catalog_modules")'
 
           # The root and this row's platform package from their packed files; the other
           # platforms' packages are optional and left out.
@@ -1607,6 +1625,9 @@ jobs:
           got="$(cd "$proj" && npx --no-install wasiverse --version)"
           [ "$got" = "$want" ] || { echo "ERROR: the npm command says '$got'" >&2; exit 1; }
           echo "npm under Node: $got"
+          # Every name the test feature adds holds one word, so the three binaries a user installs,
+          # the command, the wheel's extension and the npm package's addon, must hold it nowhere.
+          py release/no_test_feature.py "$binary" incoming/packed/*.whl "$platform_tgz"
           if [ -n "$BUN_PIN" ]; then
             py release/release_pins.py fetch "$BUN_PIN" --out build/bun
             py -m zipfile -e "build/bun/${BUN_PIN}" build/bun
@@ -1618,10 +1639,12 @@ jobs:
             [ "$got" = "$want" ] || { echo "ERROR: the npm command under Bun says '$got'" >&2; exit 1; }
             echo "npm under Bun: $got"
           fi
-          tar -xzf "$platform_tgz" -C build package/wasiverse.node
-          cp build/package/wasiverse.node crates/wasiverse-node/wasiverse.node
-          node --test crates/wasiverse-node/test/node_bun.test.mjs
-          rm -f crates/wasiverse-node/wasiverse.node
+          # The packed npm package takes no catalog a check names: its addon has no test switches.
+          refused="$(cd "$proj" && node -e 'try { require("wasiverse")[Symbol.for("wasiverse.testCatalog")] = "x"; } catch (e) { console.log(e.message); }')"
+          case "$refused" in
+            *"has no test switches"*) ;;
+            *) echo "ERROR: the packed npm package took a test catalog: '$refused'" >&2; exit 1 ;;
+          esac
       - name: Download python and awk and run each precompiled, with the archive's command, the wheel and the npm package
         shell: bash
         env:
@@ -1695,8 +1718,18 @@ jobs:
           set -euo pipefail
           cargo test --workspace --locked
           # The command's tests of a catalog that fills a cache need a build made for tests.
-          cargo test --locked -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
+          cargo test --locked -p wasiverse --features test-switches --lib --test delivery_e2e
           cargo test --manifest-path examples/embedder_check/Cargo.toml --locked
+          # The npm package's own checks name catalogs of their own, so they run on an addon built
+          # here with the test switches, never on the addon the package ships.
+          cargo build -p wasiverse-node --release --locked --features test-switches
+          for built in target/release/libwasiverse_node.so target/release/libwasiverse_node.dylib \
+            target/release/wasiverse_node.dll; do
+            if [ -f "$built" ]; then cp "$built" crates/wasiverse-node/wasiverse.node; break; fi
+          done
+          [ -f crates/wasiverse-node/wasiverse.node ] || { echo "ERROR: no Node addon was built" >&2; exit 1; }
+          node --test crates/wasiverse-node/test/node_bun.test.mjs
+          rm -f crates/wasiverse-node/wasiverse.node
       - name: Windows - a run whose reader has gone prints nothing and exits 1
         if: runner.os == 'Windows'
         shell: bash
@@ -1856,8 +1889,9 @@ jobs:
           # one, and its programs and precompiled modules are those the release it names
           # published, so they come from there, as they do for a user. That also holds the new
           # engine to the precompiled modules that catalog pins, since a download refuses one of
-          # another engine.
-          gate_env=()
+          # another engine. The command is given the mirror by its `--base-url` option, and the
+          # Python package by `WASIVERSE_BASE_URL`, as a user names one to each.
+          mirror=()
           if [ "$STAGE1_RAN" = "true" ]; then
             SERVE_ROOT="$(mktemp -d)"
             mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
@@ -1866,15 +1900,17 @@ jobs:
             HTTP_PID="$!"
             trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
             sleep 1
-            gate_env=(WASIVERSE_BASE_URL="http://127.0.0.1:18941")
+            mirror=(--mirror "http://127.0.0.1:18941")
           fi
 
           # In either lane, the command and the Python package each download python and awk
           # through the catalog built into them, and run each first time precompiled: compiled 0,
-          # loaded 1.
+          # loaded 1. The Python package downloads at module level, into the store and the cache
+          # its environment names. An empty list is written so that bash before 4.4 gives nothing
+          # for it.
           WORK="$(mktemp -d)"
-          env "${gate_env[@]}" python3 -I release/run_release_programs.py \
-            --work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python
+          python3 -I release/run_release_programs.py --work "$WORK" --catalog-release \
+            ${mirror[@]+"${mirror[@]}"} --command "$cmd" --python .venv/bin/python
 
           if [ "$STAGE1_RAN" = "true" ]; then
             # The Python set just downloaded from the release's own files runs wasiverse's own
@@ -1946,7 +1982,7 @@ jobs:
           set -euo pipefail
           [ "$SHARD" != "none" ] || { echo "ERROR: unexpected sentinel shard 'none'" >&2; exit 1; }
           (cd incoming/packed && sha256sum -c PACKED_SHA256SUMS)
-          uv sync --group dev
+          uv sync --locked --group dev
           uv pip install --force-reinstall --no-deps incoming/packed/wasiverse-*.whl
 
           PY_STORE="$(mktemp -d)"
@@ -2101,6 +2137,12 @@ jobs:
             stage_listed incoming/stage1 STAGE1_SHA256SUMS
           fi
           if [ "$BUILD_RUNNERS" = "true" ]; then
+            # The download takes every upload whose name starts packed-, each checked only
+            # against the sums inside it, so the release takes one folder for each platform of
+            # the table and refuses any other.
+            want="$(python3 -I release/platforms.py list | cut -f1 | sed 's/^/packed-/' | LC_ALL=C sort)"
+            got="$(find incoming/packed -mindepth 1 -maxdepth 1 | sed 's|^incoming/packed/||' | LC_ALL=C sort)"
+            [ "$got" = "$want" ] || { echo "ERROR: the packed uploads are not one for each platform: ${got//$'\n'/ }" >&2; exit 1; }
             for dir in incoming/packed/*/; do
               stage_listed "${dir%/}" PACKED_SHA256SUMS
             done
@@ -2209,7 +2251,7 @@ jobs:
   publish-github-release:
     name: Publish the GitHub release, a draft until every file is on it
     needs: [plan-lane, stage2-attest-and-verify]
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.result == 'success' && needs.stage2-attest-and-verify.result == 'success'
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.result == 'success' && needs.stage2-attest-and-verify.result == 'success'
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -2245,7 +2287,8 @@ jobs:
             echo "wasiverse ${VERSION}"
             echo
             echo "Every file of this release is listed with its SHA-256 in SHA256SUMS, and each has"
-            echo "a GitHub attestation: gh attestation verify <file> --repo ${REPO}"
+            echo "a GitHub attestation from this release's workflow at its tag:"
+            echo "gh attestation verify <file> --repo ${REPO} --signer-workflow ${REPO}/.github/workflows/release.yml --source-ref refs/tags/${TAG} --deny-self-hosted-runners"
             if [ "$BUILD_RUNNERS" = "true" ]; then
               echo
               echo "This release is built for Linux with glibc, macOS, and Windows, each on x86-64 and arm64."
@@ -2273,7 +2316,7 @@ jobs:
     name: Publish the wheels to PyPI with PEP 740 attestations
     needs: [plan-lane, stage2-attest-and-verify, publish-github-release]
     # A runner lane skips the guest jobs; without always() this job would be skipped with them.
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: pypi
     runs-on: ubuntu-24.04
     permissions:
@@ -2321,7 +2364,7 @@ jobs:
     name: Read back every wheel's PyPI digest and PEP 740 provenance
     needs: [plan-lane, stage2-attest-and-verify, publish-pypi]
     # A runner lane skips the guest jobs; without always() this job would be skipped with them.
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-pypi.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-pypi.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -2400,7 +2443,7 @@ jobs:
     name: Publish the npm packages, the root last, and read back each with its provenance
     needs: [plan-lane, stage2-attest-and-verify, publish-github-release]
     # A runner lane skips the guest jobs; without always() this job would be skipped with them.
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: npm
     runs-on: ubuntu-24.04
     permissions:
@@ -2456,7 +2499,7 @@ jobs:
   publish-crates:
     name: Publish the crates in order and read back each checksum
     needs: [plan-lane, stage1-manifest-and-attest, stage2-attest-and-verify, publish-github-release]
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: crates
     runs-on: ubuntu-24.04
     permissions:
@@ -2509,7 +2552,7 @@ jobs:
   post-publish-assets:
     name: Download every published file and check it against SHA256SUMS
     needs: [plan-lane, publish-github-release]
-    if: always() && startsWith(github.ref, 'refs/tags/') && needs.publish-github-release.result == 'success'
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && needs.publish-github-release.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -2533,7 +2576,7 @@ jobs:
   post-publish-confirm:
     name: Post-publish confirmation from the archives (${{ matrix.platform }})
     needs: [plan-lane, publish-github-release, publish-pypi, verify-pypi, publish-npm, publish-crates, post-publish-assets]
-    if: always() && startsWith(github.ref, 'refs/tags/') && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
