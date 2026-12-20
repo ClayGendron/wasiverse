@@ -16,9 +16,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### Android
 
-- **Today.** No platform row names Android. Two scripts, `release/android_emulator_check.sh` and `release/android_system_image.sh`, have no caller and no test. `release/check_page_size.py` and `release/device_record.py` have tests and no caller.
-- **Wanted.** An Android row with its own platform check, or the four files removed until that work starts.
-- **Where.** `release/platforms.py:PLATFORMS`, `release/android_emulator_check.sh`, `release/android_system_image.sh`.
+- **Today.** No platform row names Android, and no unused Android release code remains under `release/` (target branches remain in `crates/wasiverse-core` and `crates/wasiverse-catalog`, and the installer and Node refuse Android by name).
+- **Wanted.** An Android row with its own platform check.
+- **Where.** `release/platforms.py:PLATFORMS`.
 
 ### Signed Windows files
 
@@ -108,12 +108,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Today.** The jobs that must check `prerelease` are a hard-coded list in a test. A new job with a write permission and no environment passes every test. A job on the list of rehearsal jobs may also hold a publish command, and only the registries' own settings stop it.
 - **Wanted.** A test holds that any job with a write permission, `id-token: write`, or a publishing environment checks `prerelease`. A test refuses `cargo publish`, `uv publish`, `twine`, `npm publish`, and `gh release` outside the publish jobs.
 - **Where.** `tests/test_release_workflow.py:PUBLISH_ONLY_JOBS`, `tests/test_release_workflow.py:SIGN_A_REHEARSAL`.
-
-### The tag test fails closed
-
-- **Today.** The cache steps run when `is_tag != 'true'`. A missing output would let a tag restore the cache.
-- **Wanted.** `is_tag == 'false'`, so a missing output skips the cache.
-- **Where.** `.github/workflows/release.yml:build-guests-linux`.
 
 ### The release tests are allow-lists that read everything they guard
 
@@ -730,24 +724,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Today.** The Node pool test tells the old code from the new only where the pool holds three workers or more. On a two-thread machine the old code passes too.
 - **Wanted.** A test that fails on the old rule on any machine.
 - **Where.** `crates/wasiverse-node/test/node_bun.test.mjs`, `crates/wasiverse-node/src/worker.rs`.
-
-### Test helpers honour `CARGO_TARGET_DIR`
-
-- **Today.** Test helpers look for the command and the examples under `<repo>/target`, whatever `CARGO_TARGET_DIR` says. A build to another target folder fails these tests.
-- **Wanted.** The helpers ask `cargo metadata` for the target folder.
-- **Where.** `tests/_install.py:built_example`, `tests/_install.py`, `conformance/programs.py`.
-
-### The separation check and the hygiene scan read every file
-
-- **Today.** The check that wasiverse reads nothing of wasi-python's reads `.py`, `.sh`, `.yml`, and `.yaml` only. A folder string in a Rust or JavaScript test, or an unquoted `cd wasi-python`, is missed. One excuse covers every string line of a file. The hygiene scan skips a file it cannot read as UTF-8 without a word.
-- **Wanted.** `.rs`, `.mjs`, `.js`, `.ts`, and `.toml` read, unquoted folders counted, and the excuse narrowed to exact lines. A file that is not UTF-8 is read lossily and scanned, or the scan fails on it.
-- **Where.** `tests/test_front_pages.py:CODE_SUFFIXES`, `crates/wasiverse-core/tests/repo_hygiene.rs`.
-
-### Every `uv sync` in CI is locked
-
-- **Today.** Five jobs in `wasiverse-ci.yml` run `uv sync` with no `--locked` and no `UV_LOCKED`. A stale lock is resolved again in silence.
-- **Wanted.** Every sync is locked, and a test holds it.
-- **Where.** `.github/workflows/wasiverse-ci.yml`.
 
 ## wasi-python (the older product)
 
