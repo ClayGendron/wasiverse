@@ -177,15 +177,27 @@ def test_a_killed_processes_root_is_removed_by_a_later_call(
 ) -> None:
     """A process killed while its call waits in the door cannot remove its private root, which
     may hold what the program wrote. Its lock went with it, so the next call elsewhere that makes
-    a private root removes the left one, and its own when it ends."""
+    a private root removes the left one, and its own when it ends. Should that process end
+    before its removal does, a later call finishes it."""
     temp = tmp_path / "temp"
     temp.mkdir()
     child = _held_child(temp)
     child.kill()
     child.wait()
     assert _roots(temp) != []
-    assert _child(temp, ONE_CALL) == ["0"]
-    assert _roots(temp) == []
+    _swept(temp)
+
+
+def _swept(temp: Path) -> None:
+    """Make calls that make a private root, each in a process of its own, until no root is left
+    in `temp`. A call hands what it removes to a thread of its own, and a process that ends
+    first cuts that removal short, so a later call finishes it; a fail-safe of 10 calls, not a
+    timing."""
+    for _ in range(10):
+        assert _child(temp, ONE_CALL) == ["0"]
+        if _roots(temp) == []:
+            return
+    raise AssertionError(f"roots left after 10 calls: {_roots(temp)}")
 
 
 LOOKALIKES = {
@@ -270,8 +282,7 @@ def test_a_root_stays_while_a_forked_copy_of_its_process_lives(
             os.kill(copy, signal.SIGKILL)
     (held,) = _roots(temp)
     _wait_unlocked(temp / held / "lock")
-    assert _child(temp, ONE_CALL) == ["0"]
-    assert _roots(temp) == []
+    _swept(temp)
 
 
 def _wait_unlocked(lock: Path) -> None:
