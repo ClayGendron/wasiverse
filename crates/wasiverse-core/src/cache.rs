@@ -1144,26 +1144,38 @@ mod tests {
     }
 
     /// A copy that keeps its size and its time, as Windows' own copy does, is still not the
-    /// file the record names: the stamp holds the file's own identity on every platform.
+    /// file the record names: the stamp holds the file's own identity on every platform. On
+    /// Windows the copy also keeps the time the original was made, as a copying tool can, so
+    /// only the volume's serial number and the file's index tell the two apart.
     #[test]
     fn a_copy_that_keeps_its_size_and_time_is_not_the_file_its_record_names() {
         let filled = Filled::new();
         let copied = filled.copy("copied");
-        let written = entry(&filled.first())
-            .metadata()
-            .unwrap()
-            .modified()
-            .unwrap();
+        let original = entry(&filled.first()).metadata().unwrap();
+        let written = original.modified().unwrap();
+        let times = std::fs::FileTimes::new().set_modified(written);
+        #[cfg(windows)]
+        let times = {
+            use std::os::windows::fs::FileTimesExt;
+            times.set_created(original.created().unwrap())
+        };
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(entry(&copied))
             .unwrap();
-        file.set_modified(written).unwrap();
+        file.set_times(times).unwrap();
         drop(file);
-        assert_eq!(
-            entry(&copied).metadata().unwrap().modified().unwrap(),
-            written
+        let kept = entry(&copied).metadata().unwrap();
+        assert_eq!(kept.modified().unwrap(), written);
+        #[cfg(windows)]
+        assert_eq!(kept.created().unwrap(), original.created().unwrap());
+        let file = File::open(entry(&copied)).unwrap();
+        assert_ne!(
+            file_stamp(&file).unwrap(),
+            stamp_of(&record(&copied)),
+            "the copy's stamp is the file's"
         );
+        drop(file);
         assert!(
             !filled.loads(&copied, false),
             "the copy was taken for the file"
