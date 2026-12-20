@@ -105,43 +105,20 @@ def _session_bounds(p: Mapping[str, Any]) -> dict[str, float | None]:
 class Session:
     """A sandboxed program kept alive across turns, with no stack held between them.
 
-    `program` names a catalog program whose manifest entry says it has sessions."""
+    `open_session()` and `Wasiverse.open_session()` open one. It cannot be made directly."""
 
-    def __init__(
-        self,
-        program: str,
-        *,
-        root: str | os.PathLike[str] | bool | None = False,
-        grants: Iterable[Grant] = (),
-        mounts: Iterable[Mount] = (),
-        import_path: Iterable[str] = (),
-        local_imports: bool = False,
-        env: Mapping[str, str] | None = None,
-        cwd: str | None = None,
-        on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-        snapshot: Snapshot | None = None,
-        max_fuel: int | None = None,
-        timeout_s: float | None = _UNSET,
-        max_memory_bytes: int | None = _UNSET,
-        max_output_bytes: int | None = _UNSET,
-        max_file_calls: int | None = _UNSET,
-        tools: Iterable[Tool | Callable[..., Any]] | None = None,
-        gate: Callable[[ToolCall], Any] | None = None,
-        max_tool_requests: int | None = _UNSET,
-        max_host_call_bytes: int | None = _UNSET,
-        max_tool_request_bytes: int | None = _UNSET,
-        max_open_files: int | None = _UNSET,
-        max_staged_bytes: int | None = None,
-        idle_timeout_s: float | None = _UNSET,
-        lifetime_s: float | None = _UNSET,
-        shutdown_timeout_s: float = _UNSET,
-        results: bool = False,
-        figures: bool = False,
-        determinism: Determinism | None = None,
-    ) -> None:
-        params = dict(locals())
-        params.pop("self")
-        self._init_from_params(_run.call_params(params))
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        raise TypeError(
+            "Session cannot be made directly: open one with open_session() or "
+            "Wasiverse.open_session()"
+        )
+
+    @classmethod
+    def _open(cls, params: Mapping[str, Any]) -> Session:
+        """Open a session from the checked arguments of `open_session`."""
+        session = cls.__new__(cls)
+        session._init_from_params(params)
+        return session
 
     def _init_fields(self) -> None:
         """The session's state before it opens."""
@@ -326,7 +303,7 @@ class Session:
 
         native = self._live()
         try:
-            return Snapshot(native.snapshot())
+            return Snapshot._of(native.snapshot())
         except BaseException as exc:
             raise translate_native_error(exc) from None
         finally:
@@ -612,33 +589,5 @@ def open_session(
 ) -> Session:
     """Open a session of the catalog program `program`: one interpreter kept alive across
     turns. It works with `with`, which closes it."""
-    return Session(
-        program,
-        root=root,
-        grants=grants,
-        mounts=mounts,
-        import_path=import_path,
-        local_imports=local_imports,
-        env=env,
-        cwd=cwd,
-        on_host_call=on_host_call,
-        snapshot=snapshot,
-        max_fuel=max_fuel,
-        timeout_s=timeout_s,
-        max_memory_bytes=max_memory_bytes,
-        max_output_bytes=max_output_bytes,
-        max_file_calls=max_file_calls,
-        tools=tools,
-        gate=gate,
-        max_tool_requests=max_tool_requests,
-        max_host_call_bytes=max_host_call_bytes,
-        max_tool_request_bytes=max_tool_request_bytes,
-        max_open_files=max_open_files,
-        max_staged_bytes=max_staged_bytes,
-        idle_timeout_s=idle_timeout_s,
-        lifetime_s=lifetime_s,
-        shutdown_timeout_s=shutdown_timeout_s,
-        results=results,
-        figures=figures,
-        determinism=determinism,
-    )
+    params = dict(locals())
+    return Session._open(_run.call_params(params))

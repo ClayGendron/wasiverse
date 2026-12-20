@@ -42,7 +42,7 @@ exports:
   dataclass Program (frozen): name, aliases, version, license, description, downloaded, sessions, snapshots, tools, packages
   dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
   class Session
-    __init__(program, kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:on_host_call=None, kw:snapshot=None, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_requests=<unset>, kw:max_host_call_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:idle_timeout_s=<unset>, kw:lifetime_s=<unset>, kw:shutdown_timeout_s=<unset>, kw:results=False, kw:figures=False, kw:determinism=None)
+    __init__(*args, **kwargs)
     def close()
     def run(code, kw:max_fuel=<unset>, kw:timeout_s=<unset>, kw:max_output_bytes=<unset>, kw:cancel=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
     def run_async(code, kw:max_fuel=<unset>, kw:timeout_s=<unset>, kw:max_output_bytes=<unset>, kw:executor=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
@@ -50,7 +50,7 @@ exports:
   exception SessionBusy(RuntimeError)
   exception SessionEnded(RuntimeError)
   class Snapshot
-    __init__(native_snapshot)
+    __init__(*args, **kwargs)
     def check()
     def load(path)
     def save(path)

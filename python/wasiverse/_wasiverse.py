@@ -103,10 +103,7 @@ class Wasiverse:
 
     def open_session(self, program: str, **options: Any) -> Session:
         """Open a session of a program from this store."""
-        params = self._params(_session.open_session, program, **options)
-        session = _session.Session.__new__(_session.Session)
-        session._init_from_params(params)
-        return session
+        return _session.Session._open(self._params(_session.open_session, program, **options))
 
     def make_snapshot(self, program: str, *args: Any, **options: Any) -> Snapshot:
         """Make a snapshot of a program from this store."""
