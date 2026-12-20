@@ -2509,6 +2509,89 @@ testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
   }
 });
 
+// A panic in the addon is an error of the call with the library's code for any other failure,
+// the run or the session it happened in ends, and the process lives. The panic is planted by an
+// addon built with the `test-panic` feature; one built without it skips this check, unless
+// WASIVERSE_REQUIRE_PLANTED_PANIC is 1.
+testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  if (typeof native.plantPanic !== "function") {
+    if (process.env.WASIVERSE_REQUIRE_PLANTED_PANIC === "1") {
+      throw new Error("the addon has no plantPanic, and WASIVERSE_REQUIRE_PLANTED_PANIC is 1");
+    }
+    console.log("SKIP a_panic_in_the_addon_is_an_error_and_the_process_lives: no test-panic feature");
+    return;
+  }
+  const store = sessionStore();
+  const script = `
+    import { createRequire } from "node:module";
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const native = createRequire(${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.cjs")).href)})(
+      ${JSON.stringify(path.resolve(__dirname, "../wasiverse.node"))}
+    );
+    const { Wasiverse } = api;
+    const wv = new Wasiverse({
+      store: ${JSON.stringify(store.dir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(store.manifestPath)},
+    });
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const seen = {};
+    const tell = (err) => [err.code, err.message];
+    const attempt = async (name, at, call) => {
+      native.plantPanic(at);
+      try {
+        await call();
+        seen[name] = "returned";
+      } catch (err) {
+        seen[name] = tell(err);
+      }
+    };
+    await attempt("start", "start", () => wv.runWasm(wasm, ["0"]));
+    await attempt("run step", "step", () => wv.runWasm(wasm, ["0"]));
+    await attempt("async run step", "step", () => wv.runWasmAsync(wasm, ["0"]));
+    seen["a run after"] = wv.runWasm(wasm, ["0"]).exitCode;
+    for (const how of ["run", "runAsync"]) {
+      const s = wv.openSession("toy");
+      s.run("one;");
+      await attempt("session " + how, "step", () => s[how]("two;"));
+      seen["session " + how + " ended"] = s.endedReason;
+      try {
+        s.run("three;");
+        seen["session " + how + " after"] = "returned";
+      } catch (err) {
+        seen["session " + how + " after"] = tell(err);
+      }
+      s.close();
+    }
+    seen["a session after"] = wv.openSession("toy").run("one;").stdout.toString();
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    const internal = (what) => [ERROR_CODES.RUNTIME, `an internal error ended the ${what}: a panic planted at step`];
+    assert.deepEqual(seen.start, [ERROR_CODES.RUNTIME, "a panic planted at start"]);
+    assert.deepEqual(seen["run step"], internal("run"));
+    assert.deepEqual(seen["async run step"], internal("run"));
+    assert.equal(seen["a run after"], 42, "the fixture exits with 42");
+    for (const how of ["run", "runAsync"]) {
+      assert.deepEqual(seen[`session ${how}`], internal("session"));
+      assert.equal(seen[`session ${how} ended`], "closed");
+      assert.deepEqual(seen[`session ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
+    }
+    assert.equal(seen["a session after"], "one;");
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
 testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () => {
   const sessWasm = loadWasm("broken_reactor");
   // This reactor has no `_start`: a command entry is refused by the engine, a missing

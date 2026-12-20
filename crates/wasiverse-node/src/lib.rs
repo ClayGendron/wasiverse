@@ -8,12 +8,14 @@
 mod convert;
 mod events;
 mod options;
+mod planted;
 mod process;
 mod snapshots;
 mod worker;
 
 use crate::convert::{coded_error, invalid, lib_err, text};
 use crate::events::{answer_of, next_json};
+use crate::planted::planted;
 use crate::process::{acquire_worker_pool, begin_env_task};
 use crate::snapshots::NativeSnapshot;
 use crate::worker::WorkerPool;
@@ -185,6 +187,7 @@ impl NativeWasiverse {
 
     #[napi(catch_unwind)]
     pub fn start_wasm(&self, wasm: Buffer, args: Vec<String>, options: Value) -> Result<NativeRun> {
+        planted("start");
         let opts = options::run_options(&options)?;
         let run = self
             .inner
@@ -358,6 +361,7 @@ trait Stepper: Send + 'static {
 
 impl Stepper for Run {
     fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
+        planted("step");
         self.step()
     }
 
@@ -441,7 +445,9 @@ impl<T: Stepper> Stepped<T> {
 
     fn step_sync(&self, done_ends: bool) -> Result<Value> {
         self.claim()?;
-        let out = step_locked(&self.inner, done_ends, &self.close_requested);
+        let out = run_or_end(&self.inner, || {
+            step_locked(&self.inner, done_ends, &self.close_requested)
+        });
         step_ended(&self.inner, &self.in_flight, &self.close_requested);
         out
     }
@@ -462,12 +468,48 @@ impl<T: Stepper> Stepped<T> {
         let in_flight = Arc::clone(&self.in_flight);
         let close = Arc::clone(&self.close_requested);
         let step = move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| step_locked(&inner, done_ends, &close)));
+            let outcome = run_or_end(&inner, || step_locked(&inner, done_ends, &close));
             step_ended(&inner, &in_flight, &close);
-            outcome
+            Ok(outcome)
         };
         step_on_worker(env, pool, cancel, step).map_err(release)
     }
+}
+
+/// The error of a panic that ended a run or a session, `what`.
+fn ended_by_panic(what: &str, payload: &(dyn std::any::Any + Send)) -> napi::Error {
+    coded_error(
+        "ERR_WASIVERSE_RUNTIME",
+        format!(
+            "an internal error ended the {what}: {}",
+            panic_text(payload)
+        ),
+    )
+}
+
+/// Run `f` on the run in `inner`. A panic in it ends the run: the run is dropped, so a later
+/// use says it has ended, and the panic is an error. A run left as the panic left it could
+/// hold its lock poisoned and its step under way forever.
+fn run_or_end<T, R>(inner: &Mutex<Option<T>>, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let spent = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        inner.clear_poison();
+        // A run the panic left half done may panic again as it is dropped.
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(spent)));
+        Err(ended_by_panic("run", &*payload))
+    })
+}
+
+/// Run `f` on `session`. A panic in it ends the session, which then says it has ended, and the
+/// panic is an error. A session left as the panic left it could hold a turn no one will answer.
+fn session_or_end<R>(session: &Session, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let _ = catch_unwind(AssertUnwindSafe(|| session.request_close()));
+        Err(ended_by_panic("session", &*payload))
+    })
 }
 
 /// Run `step` on one of `pool`'s workers, off JavaScript's thread, and settle the promise
@@ -601,7 +643,9 @@ impl NativeRun {
     #[napi(catch_unwind)]
     pub fn answer(&self, answer: Value) -> Result<()> {
         let answer = answer_of(&answer)?;
-        self.stepped.with(|run| run.answer(answer).map_err(lib_err))
+        run_or_end(&self.stepped.inner, || {
+            self.stepped.with(|run| run.answer(answer).map_err(lib_err))
+        })
     }
 
     #[napi(catch_unwind)]
@@ -720,7 +764,9 @@ impl NativeSession {
         let mut opts = options::turn_options(&options)?;
         let cancel = CancelHandle::new();
         opts.cancel = Some(cancel.clone());
-        self.session.start(&code, opts).map_err(lib_err)?;
+        session_or_end(&self.session, || {
+            self.session.start(&code, opts).map_err(lib_err)
+        })?;
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = cancel;
         }
@@ -747,9 +793,14 @@ impl NativeSession {
     pub fn step_sync(&self, env: Env, serve: JsFunction) -> Result<Value> {
         let server: options::Server =
             std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
-        options::serving(self.owner, server, || self.session.step())
+        session_or_end(&self.session, || {
+            options::serving(self.owner, server, || {
+                planted("step");
+                self.session.step()
+            })
             .map(next_json)
             .map_err(lib_err)
+        })
     }
 
     #[napi(catch_unwind)]
@@ -757,7 +808,8 @@ impl NativeSession {
         let pool = acquire_worker_pool(&mut env)?;
         let session = Arc::clone(&self.session);
         let step = move || {
-            catch_unwind(AssertUnwindSafe(|| {
+            Ok(session_or_end(&session, || {
+                planted("step");
                 session.step().map(next_json).map_err(lib_err)
             }))
         };
@@ -767,7 +819,9 @@ impl NativeSession {
     #[napi(catch_unwind)]
     pub fn answer(&self, answer: Value) -> Result<()> {
         let answer = answer_of(&answer)?;
-        self.session.answer(answer).map_err(lib_err)
+        session_or_end(&self.session, || {
+            self.session.answer(answer).map_err(lib_err)
+        })
     }
 
     #[napi(catch_unwind)]
@@ -777,10 +831,12 @@ impl NativeSession {
 
     #[napi(catch_unwind)]
     pub fn snapshot(&self) -> Result<NativeSnapshot> {
-        self.session
-            .snapshot()
-            .map(NativeSnapshot::new)
-            .map_err(lib_err)
+        session_or_end(&self.session, || {
+            self.session
+                .snapshot()
+                .map(NativeSnapshot::new)
+                .map_err(lib_err)
+        })
     }
 
     /// End the session, never waiting on a step or a shutdown in flight: the one in flight ends

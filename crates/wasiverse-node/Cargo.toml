@@ -19,6 +19,9 @@ default = []
 # through a key the package keeps for checks, to stand in for the built-in one. Without it the
 # addon has no such key, and the package refuses one.
 test-switches = []
+# For tests alone, never for a build that ships: adds `plantPanic(at)`, which makes the next call
+# that reaches `at` panic, so a check can see that a panic in the addon never ends the process.
+test-panic = []
 
 [dependencies]
 # The front door alone: it runs, steps and serves every program this binding offers.
