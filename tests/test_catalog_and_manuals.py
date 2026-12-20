@@ -152,7 +152,7 @@ def test_catalog_returns_the_manifest_programs_in_the_command_line_order(
 def test_installed_reads_presence_only(
     monkeypatch: pytest.MonkeyPatch, stub_roots: Path, fresh_catalog: None
 ) -> None:
-    _native.native_reset_stats_for_test()
+    before = wasiverse.stats()
     root = stub_roots
     cases: list[tuple[str, tuple[str, ...], set[str]]] = [
         ("empty", (), set()),
@@ -172,8 +172,9 @@ def test_installed_reads_presence_only(
             _AUDIT["on"] = False
         assert got == want, label
     assert (_AUDIT["open"], _AUDIT["connect"]) == (0, 0)
-    stats = wasiverse.stats()
-    assert stats["compiled"] == 0 and stats["loaded_from_cache"] == 0
+    after = wasiverse.stats()
+    for count in ("compiled", "loaded_from_cache"):
+        assert after[count] == before[count], count
 
 
 def test_installed_is_true_exactly_when_a_default_run_finds_its_files(

@@ -21,9 +21,16 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-# The name of each test switch, as a build with the feature holds it: the command's option, and
-# the Python extension's download.
-NAMES = (b"test-catalog-modules", b"test_catalog_modules")
+# The name of each test switch, as a build with the feature holds it: the command's option, the
+# Python extension's download and its reset of the counters, and the Node addon's key for a test
+# catalog and its mark that it has the switches.
+NAMES = (
+    b"test-catalog-modules",
+    b"test_catalog_modules",
+    b"native_reset_stats_for_test",
+    b"testCatalogPath",
+    b"TEST_SWITCHES",
+)
 # The members of a wheel that are code the interpreter loads.
 EXTENSIONS = (".so", ".pyd", ".dylib", ".dll")
 

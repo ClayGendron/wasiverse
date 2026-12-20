@@ -300,12 +300,6 @@ fn download_programs(
     Ok(out)
 }
 
-/// Set every one of the process's counters to zero, for a test that counts from there.
-#[pyfunction]
-fn native_reset_stats_for_test() {
-    wasiverse::internal::reset_stats_for_test();
-}
-
 #[pymodule]
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeWasiverse>()?;
@@ -348,6 +342,5 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     #[cfg(feature = "test-switches")]
     m.add_function(wrap_pyfunction!(native_download_test_catalog_modules, m)?)?;
-    m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

@@ -409,12 +409,14 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy -p wasiverse-node --all-targets -- -D warnings
+          cargo clippy -p wasiverse-node --all-targets --features test-switches -- -D warnings
           tree="$(cargo tree -p wasiverse-node --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3)\b'; then
             echo "ERROR: forbidden crate in wasiverse-node" >&2
             exit 1
           fi
-          cargo build -p wasiverse-node --release
+          # Its checks name catalogs of their own, which only an addon with the test switches takes.
+          cargo build -p wasiverse-node --release --features test-switches
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           mkdir -p build/bun
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
@@ -484,7 +486,8 @@ jobs:
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
-          cargo build -p wasiverse-node --release
+          # Its checks name catalogs of their own, which only an addon with the test switches takes.
+          cargo build -p wasiverse-node --release --features test-switches
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
             "https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64.zip" \

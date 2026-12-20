@@ -30,6 +30,16 @@ let nativeDir = null;
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
 
+// A catalog file a check names, or null. Only an addon built with the test switches takes one;
+// the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
+function testCatalog(path) {
+  if (path === null || path === undefined) return null;
+  if (loadNative().TEST_SWITCHES !== true) {
+    throw invalid("this build of wasiverse has no test switches, so it takes no test catalog");
+  }
+  return path;
+}
+
 function loadNative() {
   if (cachedNative) return cachedNative;
   // An addon built into this folder, as a checkout builds it, comes before the platform's package.
@@ -734,7 +744,7 @@ class Wasiverse {
           cacheDir: o.cacheDir,
           disableCache: Boolean(o.disableCache),
           pooling: Boolean(o.pooling),
-          catalogPath: o[TEST_CATALOG] ?? testCatalogPath,
+          testCatalogPath: testCatalog(o[TEST_CATALOG] ?? testCatalogPath),
           protected: protectedDirs,
         })
     );
@@ -904,7 +914,7 @@ module.exports = {
 
 Object.defineProperty(module.exports, TEST_CATALOG, {
   set(path) {
-    testCatalogPath = path;
+    testCatalogPath = testCatalog(path);
     defaultWasiverse = null;
   },
   enumerable: false,

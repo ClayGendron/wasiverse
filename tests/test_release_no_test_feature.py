@@ -69,6 +69,32 @@ def test_binaries_built_without_the_feature_pass_and_each_is_named(
     ]
 
 
+@pytest.mark.parametrize("name", [n.decode() for n in script().NAMES])
+def test_each_switch_s_name_fails_a_binary(
+    name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "wasiverse"
+    path.write_bytes(CLEAN + name.encode() + CLEAN)
+    code, _, err = run(capsys, path)
+    assert code == 1
+    assert f"ERROR: wasiverse holds {name}" in err
+
+
+def test_the_names_read_for_are_those_the_switches_are_spelled_with() -> None:
+    """The names follow the code: a switch renamed without the check would pass unseen."""
+    names = {n.decode() for n in script().NAMES}
+    spelled = {
+        "crates/wasiverse/src/cli/download.rs": "--allow-test-catalog-modules",
+        "crates/wasiverse-py/src/lib.rs": "native_download_test_catalog_modules",
+        "crates/wasiverse-node/src/lib.rs": '"testCatalogPath"',
+    }
+    for path, name in spelled.items():
+        assert name in (REPO_ROOT / path).read_text(encoding="utf-8"), path
+        assert any(n in name for n in names), name
+    node = (REPO_ROOT / "crates/wasiverse-node/src/lib.rs").read_text(encoding="utf-8")
+    assert "pub const TEST_SWITCHES" in node and "TEST_SWITCHES" in names
+
+
 @pytest.mark.parametrize("kind", ["command", "wheel", "npm package"])
 def test_a_binary_that_holds_the_features_word_fails_by_name(
     kind: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]

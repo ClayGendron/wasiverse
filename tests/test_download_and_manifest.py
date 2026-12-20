@@ -472,3 +472,8 @@ def test_the_package_takes_no_switch_that_lets_a_catalog_fill_a_cache(tmp_path: 
         )
     assert not (tmp_path / "s").exists()
 
+
+def test_the_extension_has_no_counter_reset() -> None:
+    """The process's counters only grow while it lives: no call sets them back, in any build,
+    and a test counts from what it reads first."""
+    assert not hasattr(process().load_native(), "native_reset_stats_for_test")

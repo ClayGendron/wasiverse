@@ -13,6 +13,13 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+[features]
+default = []
+# For tests alone, never for an addon that ships: lets a check name a catalog file of its own,
+# through a key the package keeps for checks, to stand in for the built-in one. Without it the
+# addon has no such key, and the package refuses one.
+test-switches = []
+
 [dependencies]
 # The front door alone: it runs, steps and serves every program this binding offers.
 wasiverse = { workspace = true, features = ["download", "cranelift", "os-fs", "pooling", "cache"] }

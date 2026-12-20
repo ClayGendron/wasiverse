@@ -736,7 +736,9 @@ jobs:
           cargo build --release --locked -p wasiverse
           python3 -I release/pack_wheel.py build/wheels/wasiverse-*.whl target/release/wasiverse
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
-          cargo build -p wasiverse-node --release --locked
+          # The Node checks name catalogs of their own, which only an addon with the test switches
+          # takes. This addon, like the wheel, is built for the tests alone.
+          cargo build -p wasiverse-node --release --locked --features test-switches
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           python3 -I release/release_pins.py fetch bun-v1.2.14-linux-x64.zip --out build/bun
           python3 -I -m zipfile -e build/bun/bun-v1.2.14-linux-x64.zip build/bun
@@ -1636,10 +1638,12 @@ jobs:
             [ "$got" = "$want" ] || { echo "ERROR: the npm command under Bun says '$got'" >&2; exit 1; }
             echo "npm under Bun: $got"
           fi
-          tar -xzf "$platform_tgz" -C build package/wasiverse.node
-          cp build/package/wasiverse.node crates/wasiverse-node/wasiverse.node
-          node --test crates/wasiverse-node/test/node_bun.test.mjs
-          rm -f crates/wasiverse-node/wasiverse.node
+          # The packed npm package takes no catalog a check names: its addon has no test switches.
+          refused="$(cd "$proj" && node -e 'try { require("wasiverse")[Symbol.for("wasiverse.testCatalog")] = "x"; } catch (e) { console.log(e.message); }')"
+          case "$refused" in
+            *"has no test switches"*) ;;
+            *) echo "ERROR: the packed npm package took a test catalog: '$refused'" >&2; exit 1 ;;
+          esac
       - name: Download python and awk and run each precompiled, with the archive's command, the wheel and the npm package
         shell: bash
         env:
@@ -1715,6 +1719,16 @@ jobs:
           # The command's tests of a catalog that fills a cache need a build made for tests.
           cargo test --locked -p wasiverse --features test-switches --lib --test delivery_e2e
           cargo test --manifest-path examples/embedder_check/Cargo.toml --locked
+          # The npm package's own checks name catalogs of their own, so they run on an addon built
+          # here with the test switches, never on the addon the package ships.
+          cargo build -p wasiverse-node --release --locked --features test-switches
+          for built in target/release/libwasiverse_node.so target/release/libwasiverse_node.dylib \
+            target/release/wasiverse_node.dll; do
+            if [ -f "$built" ]; then cp "$built" crates/wasiverse-node/wasiverse.node; break; fi
+          done
+          [ -f crates/wasiverse-node/wasiverse.node ] || { echo "ERROR: no Node addon was built" >&2; exit 1; }
+          node --test crates/wasiverse-node/test/node_bun.test.mjs
+          rm -f crates/wasiverse-node/wasiverse.node
       - name: Windows - a run whose reader has gone prints nothing and exits 1
         if: runner.os == 'Windows'
         shell: bash

@@ -67,15 +67,32 @@ pub struct NativeWasiverse {
     inner: Arc<Wasiverse>,
 }
 
-fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
-    let catalog = match text(o, "catalogPath") {
-        Some(path) => {
-            let toml = std::fs::read_to_string(path)
-                .map_err(|e| invalid(format!("cannot read the catalog {path}: {e}")))?;
-            Some(Catalog::from_toml_str(&toml).map_err(|e| invalid(format!("{path}: {e}")))?)
-        }
-        None => None,
+/// Present only in an addon built with the test switches, which a package that ships lacks.
+#[cfg(feature = "test-switches")]
+#[napi]
+pub const TEST_SWITCHES: bool = true;
+
+/// The catalog a check names for its front door, in an addon built with the test switches.
+#[cfg(feature = "test-switches")]
+fn test_catalog(o: &Value) -> Result<Option<Catalog>> {
+    let Some(path) = text(o, "testCatalogPath") else {
+        return Ok(None);
     };
+    let toml = std::fs::read_to_string(path)
+        .map_err(|e| invalid(format!("cannot read the catalog {path}: {e}")))?;
+    Ok(Some(
+        Catalog::from_toml_str(&toml).map_err(|e| invalid(format!("{path}: {e}")))?,
+    ))
+}
+
+/// An addon that ships has no test switches, so the built-in catalog is the only one.
+#[cfg(not(feature = "test-switches"))]
+fn test_catalog(_: &Value) -> Result<Option<Catalog>> {
+    Ok(None)
+}
+
+fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
+    let catalog = test_catalog(o)?;
     let cache = if o.get("disableCache").and_then(Value::as_bool) == Some(true) {
         Cache::Off
     } else {

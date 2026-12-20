@@ -1148,7 +1148,8 @@ def test_each_hosted_row_runs_python_and_awk_with_each_way_it_installs(wf: dict[
     assert hosted["if"] == "always() && needs.pack.result == 'success'"
     _stage1_download(hosted, "incoming/stage1")
     i = step_index(hosted, "release/run_release_programs.py")
-    assert i > step_index(hosted, "node --test crates/wasiverse-node/test/node_bun.test.mjs") > 0
+    # The packed npm package is installed, and seen to refuse a test catalog, before the runs.
+    assert i > step_index(hosted, 'Symbol.for("wasiverse.testCatalog")') > 0
     step = hosted["steps"][i]
     assert step["env"]["STAGE1_RAN"] == STAGE1_RAN
     assert in_order(
@@ -1896,6 +1897,40 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
         run = scripts(job(ci, name))
         assert f"-p wasiverse --all-targets --features {TEST_FEATURE} -- -D warnings" in run, name
         assert f"cargo test -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e" in run
+
+
+def test_every_node_addon_a_check_runs_on_has_the_switches_and_none_that_ships_does(
+    wf: dict[str, Any],
+) -> None:
+    """The npm package's checks name catalogs of their own, which only an addon built with the
+    test switches takes. Each job that builds an addon for its checks builds it so; the addon
+    `build-runners` ships is built without them, and the packed package is seen to refuse a
+    test catalog."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    built = 0
+    for workflow in (wf, ci):
+        for name, j in workflow["jobs"].items():
+            for line in scripts(j).splitlines():
+                if "cargo" not in line or "-p wasiverse-node" not in line:
+                    continue
+                if " build" not in line and "zigbuild" not in line:
+                    continue
+                built += 1
+                if name == "build-runners":
+                    assert TEST_FEATURE not in line, line
+                else:
+                    assert f"--features {TEST_FEATURE}" in line, (name, line)
+    assert built >= 5
+    hosted = scripts(job(wf, "test-hosted"))
+    assert in_order(
+        hosted,
+        'require("wasiverse")[Symbol.for("wasiverse.testCatalog")] = "x"',
+        '*"has no test switches"*) ;;',
+        f"cargo build -p wasiverse-node --release --locked --features {TEST_FEATURE}",
+        "node --test crates/wasiverse-node/test/node_bun.test.mjs",
+    )
 
 
 # Folders whose files no build of wasiverse reads.
