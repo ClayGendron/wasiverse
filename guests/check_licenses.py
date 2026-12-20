@@ -1,8 +1,8 @@
 """Verify permissive SPDX licences across all Rust guests and notice bundles for all 8 guests.
 
 Parses compound SPDX expressions (`OR`, `AND`, parentheses, and `WITH` exceptions) accurately:
-an `OR` expression is accepted if at least one branch is allowlisted; an `AND` expression
-requires every branch to be allowlisted. Fails closed on crates that declare only `license-file`
+an `OR` expression is accepted if at least one branch is approved; an `AND` expression
+requires every branch to be approved. Fails closed on crates that declare only `license-file`
 without an SPDX `license` expression, and audits unpacked `rg` and `jq` tarballs whenever pinned
 tarballs exist (or when `--require-downloads` is passed).
 """
@@ -19,32 +19,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUESTS_DIR = REPO_ROOT / "guests"
 DOWNLOADS_DIR = REPO_ROOT / "downloads"
-
-ALLOWED_SPDX: frozenset[str] = frozenset(
-    {
-        "MIT",
-        "Apache-2.0",
-        "Apache-2.0 WITH LLVM-exception",
-        "BSD-2-Clause",
-        "BSD-3-Clause",
-        "ISC",
-        "Zlib",
-        "Unlicense",
-        "CC0-1.0",
-        "Unicode-3.0",
-        "Unicode-DFS-2016",
-        "CDLA-Permissive-2.0",
-        "Lucent",
-        "Artistic-1.0-Perl",
-        "BSL-1.0",
-        "0BSD",
-        "MIT-0",
-        "bzip2-1.0.6",
-    }
-)
-
-# `Unicode-DFS-2016` is NOT in the default permissive allowlist; keep it strictly excluded.
-STRICT_ALLOWED_SPDX: frozenset[str] = ALLOWED_SPDX - {"Unicode-DFS-2016"}
+# The one list of approved licences, which the host binaries' notices read too.
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from buildcheck.licences import APPROVED  # noqa: E402
 
 UPSTREAM_RUST_TARBALLS: dict[str, str] = {
     "rg": "ripgrep-16.0.0.tar.gz",
@@ -99,11 +76,11 @@ class _SpdxParser:
             self._take()
             exc = self._take()
             ident = f"{ident} WITH {exc}"
-        return ident in STRICT_ALLOWED_SPDX
+        return ident in APPROVED
 
 
 def evaluate_spdx(expr: str) -> bool:
-    """Evaluate a compound SPDX expression against the strict permissive allowlist."""
+    """Evaluate a compound SPDX expression against the approved list."""
     normalized = expr.replace("/", " OR ").strip()
     if not normalized:
         return False
@@ -243,7 +220,7 @@ def main() -> int:
     rust_summary = ", ".join(audited_manifests) if audited_manifests else "none"
     print(
         f"LICENSE CHECK PASS: audited {', '.join(selected)} "
-        f"(Rust manifests: {rust_summary}) against permissive allowlist."
+        f"(Rust manifests: {rust_summary}) against the approved list."
     )
     return 0
 

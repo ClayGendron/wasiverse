@@ -40,6 +40,7 @@ PUBLISHED = (
     "wasiverse-wasi-p1",
 )
 NOTICES = REPO_ROOT / "release" / "third_party_notices.py"
+GUEST_LICENCE_CHECK = REPO_ROOT / "guests" / "check_licenses.py"
 TARGET = "x86_64-unknown-linux-gnu"
 JQ_FILES = ("jq.wasm.zst", "jq-notices.zip")
 
@@ -215,6 +216,26 @@ def test_the_committed_texts_are_pinned_beside_them_and_not_among_the_downloads(
     downloads = (REPO_ROOT / "downloads" / "SHA256SUMS").read_text().splitlines()
     named = [line.split()[1] for line in downloads if line.strip()]
     assert not [n for n in named if n in texts or "licence" in n.lower()]
+
+
+def test_every_licence_check_reads_the_one_approved_list() -> None:
+    """The check of the programs' crates and the host binaries' notices judge a licence by one
+    list, so a licence approved for one thing the project ships is approved for every other."""
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from buildcheck import licences
+
+    tpn = _notices()
+    spec = importlib.util.spec_from_file_location("check_licenses", GUEST_LICENCE_CHECK)
+    assert spec and spec.loader
+    guests = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guests)
+    assert tpn.APPROVED is licences.APPROVED
+    for name in sorted(licences.APPROVED):
+        assert guests.evaluate_spdx(name), name
+        assert tpn.approved_choice(name) == frozenset({name}), name
+    for name in ("Unicode-DFS-2016", "GPL-3.0-only", "Made-Up-1.0"):
+        assert not guests.evaluate_spdx(name), name
+        assert tpn.approved_choice(name) is None, name
 
 
 def test_rust_version_is_the_graphs_highest_and_ci_builds_with_it() -> None:
