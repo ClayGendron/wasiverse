@@ -227,9 +227,16 @@ A file the program leaves open on a mount you serve holds its writes in your pro
 | The idle limit, or the lifetime between turns | Handed over at the end of the turn that made them, unless that turn's record names them | Not called |
 | The lifetime while the program runs | Thrown away, as at any stop | The thread that runs the turn |
 | The lifetime once the program has finished its turn, as your code serves its hand-over | What your code served is kept, and the rest is not handed over | The thread that runs the turn |
-| Your code leaves a turn by an error while it is serving the turn's files, or drops the session during a turn | What your code answered before it left is kept. Every file still open, the one whose call it left among them, is closed with `commit` false, and nothing more is written. The shutdown is skipped, and the session ends `closed`, or as the program's exit or quit. | The thread that leaves the turn |
-| A panic in a mount your Rust code serves | Not handed over, and no file is closed, since a close would call the mount that panicked. The session ends `error`, its shutdown skipped. | Not called again |
+| Your code leaves a turn by an error while it is serving the turn's files, or drops the session during a turn | What your code answered has reached your code. A file whose committing close you had answered is kept. Every other open file, the one whose call you left among them, is closed with `commit` false, which asks you to discard what you were given for it. A provider that applies writes as they arrive decides what a discard means, such as truncating the file, or leaving what it wrote and saying so. Nothing more is written, the shutdown is skipped, and the session ends `closed`, or as the program's exit or quit. | The thread that leaves the turn |
+| A cancel once the program has finished its turn, as your code serves its hand-over | What your code answered stays answered. Nothing more is synced or committed, and every file still open is closed with `commit` false. The turn is stopped `cancelled`, and the session ends `cancelled`, its shutdown skipped. | The thread that runs the turn |
+| A panic in a mount your Rust code serves, under `run` or as you step a turn by hand | Not handed over, and no file is closed on any mount, since no mount is called while a panic unwinds. The session ends `error`, its shutdown skipped. | Not called again |
 | A snapshot that fails | None is held, since a snapshot is refused while a file is open | Not called |
+
+A cancel stops the program: what your code answered stays answered, and no file call reaches your mount after it but a close with `commit` false for each file still open.
+
+A close your code was inside when it left may already have taken effect, and a `close` with `commit` false may then come for the same handle. Treat a close of a handle you no longer hold as done, without an error.
+
+An async provider is told differently at a leave in each library. In Python, an `async def` provider is told nothing, since its close cannot be awaited on the thread that leaves. In Node, its closes are made one at a time, each awaited, before the call's promise rejects, and a close that fails then is let go.
 
 `shutdown_outcome` says how the program's own shutdown went once the session ended. Node names it `shutdownOutcome`. It is `None` in Python, `null` in Node, and `None` in Rust until the session has ended.
 
