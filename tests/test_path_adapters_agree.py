@@ -518,6 +518,9 @@ class HandleTree:
     def rename(self, old_path: str, new_path: str) -> Any:
         if old_path not in self.files and old_path not in self.dirs:
             return Errno.ENOENT
+        # A file at the destination is replaced.
+        if new_path != old_path:
+            self.files.pop(new_path, None)
 
         def moved(path: str) -> str:
             inside = path == old_path or path.startswith(f"{old_path}/")
@@ -627,7 +630,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 57
+    assert len(ids) == len(set(ids)) == 58
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

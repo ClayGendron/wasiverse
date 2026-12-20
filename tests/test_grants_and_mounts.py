@@ -667,6 +667,62 @@ def test_a_file_open_where_a_rename_lands_keeps_its_own_inode(artifacts_ready: P
         assert done.stdout == b"True True True\nTrue\n", (provider, done.stdout)
 
 
+class _FolderHandles(_RenamingHandles):
+    """`_RenamingHandles` with folders, whose rename moves a folder and what is under it."""
+
+    def mkdir(self, path: str) -> None:
+        self.dirs.add(path)
+
+    def rename(self, old_path: str, new_path: str) -> None:
+        def moved(path: str) -> str:
+            inside = path == old_path or path.startswith(f"{old_path}/")
+            return new_path + path[len(old_path) :] if inside else path
+
+        self.files = {moved(p): data for p, data in self.files.items()}
+        self.dirs = {moved(d) for d in self.dirs}
+        self.opened = {h: moved(p) for h, p in self.opened.items()}
+
+
+# A rename of a path onto itself, by its own spelling and by others, of an open file, a file that
+# is not open, and a folder with a file in it. Each keeps its number.
+RENAME_ONTO_ITSELF = (
+    "import os\n"
+    "os.mkdir('/m/d')\n"
+    "open('/m/d/f', 'w').close()\n"
+    "fd = os.open('/m/a', os.O_RDONLY)\n"
+    "a = os.fstat(fd).st_ino\n"
+    "for there in ('/m/a', '/m//a', '/m/./a', '/m/d/../a'):\n"
+    "    os.rename('/m/a', there)\n"
+    "os.replace('/m/a', '/m/a')\n"
+    "print(os.fstat(fd).st_ino == a, os.stat('/m/a').st_ino == a)\n"
+    "os.close(fd)\n"
+    "b = os.stat('/m/b').st_ino\n"
+    "os.rename('/m/b', '/m/b')\n"
+    "print(os.stat('/m/b').st_ino == b)\n"
+    "d, f = os.stat('/m/d').st_ino, os.stat('/m/d/f').st_ino\n"
+    "os.rename('/m/d', '/m/d')\n"
+    "os.rename('/m/d', '/m/d/')\n"
+    "print(os.stat('/m/d').st_ino == d, os.stat('/m/d/f').st_ino == f)\n"
+)
+
+
+def test_a_rename_onto_itself_keeps_every_number(artifacts_ready: Path) -> None:
+    """A rename of a path onto itself changes nothing, as on Linux: an open file and its path
+    keep one number, and a file that is not open and a folder and what it holds keep theirs, on
+    a mount served by handle as on one served by path."""
+    handles = _FolderHandles()
+    handles.files.update({"/a": b"a", "/b": b"b"})
+    paths = _MemProvider({"/a": b"a", "/b": b"b"})
+    for provider in (paths, handles):
+        done = wasiverse.run(
+            "python",
+            ["-c", RENAME_ONTO_ITSELF],
+            mounts=[wasiverse.Mount(provider, "/m", writable=True)],
+        )
+        assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+        assert done.stdout == b"True True\nTrue\nTrue True\n", (provider, done.stdout)
+
+
 def test_a_method_that_changes_files_is_typed_to_return_none_or_an_errno() -> None:
     """A type checker refuses a provider whose change returns what its last call gave, such as
     the count `Path.write_bytes` returns, as the adapter refuses it when it runs. A write by

@@ -1406,6 +1406,24 @@
         "stdout": "open 29\nentry 29\npage 29\nother ['f']\n",
         "faults_count": 3
       }
+    },
+    {
+      "id": "a_file_open_where_a_rename_lands_keeps_its_number_and_a_rename_onto_itself_changes_none",
+      "files": {
+        "/a": "new",
+        "/b": "old",
+        "/c": "c"
+      },
+      "handle_files": {
+        "/a": "new",
+        "/b": "old",
+        "/c": "c"
+      },
+      "code": "import os\nfor m in ('/w', '/h'):\n    fb = os.open(m + '/b', os.O_RDONLY)\n    b0 = os.fstat(fb).st_ino\n    a0 = os.stat(m + '/a').st_ino\n    os.replace(m + '/a', m + '/b')\n    print(m, os.fstat(fb).st_ino == b0, os.stat(m + '/b').st_ino == a0, a0 != b0)\n    os.close(fb)\n    fc = os.open(m + '/c', os.O_RDONLY)\n    c0 = os.fstat(fc).st_ino\n    os.rename(m + '/c', m + '/c')\n    os.rename(m + '/b', m + '//b')\n    print(m, os.fstat(fc).st_ino == os.stat(m + '/c').st_ino == c0, os.stat(m + '/b').st_ino == a0)\n    os.close(fc)\n",
+      "expect": {
+        "stdout": "/w True True True\n/w True True\n/h True True True\n/h True True\n",
+        "faults": []
+      }
     }
   ]
 }

@@ -1253,7 +1253,10 @@ class _HandleMountAdapter:
     def _moved(self, src: str, dst: str) -> None:
         """Carry the inode numbers of `src`, of what is under it, and of the handles open there
         to their new paths, give `src` a new number for a file made there later, and move the
-        path each of those handles names."""
+        path each of those handles names. A rename of a path onto itself changes nothing, as on
+        Linux, so every number stays."""
+        if src == dst:
+            return
         src_prefix = f"{src}/"
         dst_prefix = f"{dst}/"
         # A file open at `dst`, or under it, that the move replaces keeps the number it had.

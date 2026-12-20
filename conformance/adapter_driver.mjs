@@ -261,8 +261,10 @@ function handleTree(c) {
   for (const p of files.keys()) {
     for (let d = parentOf(p); d !== "/"; d = parentOf(d)) dirs.add(d);
   }
-  // The path each open handle names, moved by a rename as the file it names moves.
+  // The path each open handle names, moved by a rename as the file it names moves, and the
+  // number of the file each names, which a rename that replaces its path does not change.
   let opened = new Map();
+  const openedInos = new Map();
   let nextHandle = 1;
   let inos = new Map([...dirs, ...files.keys()].map((p, i) => [p, i + 1]));
   let nextIno = inos.size + 1;
@@ -309,6 +311,7 @@ function handleTree(c) {
           }
           const handle = nextHandle++;
           opened.set(handle, q);
+          openedInos.set(handle, ino(q));
           const answered = { handle, stat: stat(q, true) };
           if (replyExtra[q] === "open") answered.path = q;
           return answer("open", q, { Opened: answered });
@@ -337,6 +340,7 @@ function handleTree(c) {
         }
         case "StatHandle": {
           const st = stat(opened.get(p.handle));
+          if (st) st.ino = openedInos.get(p.handle);
           return st ? answer("stat_handle", opened.get(p.handle), { Stat: st }) : Errno.ENOENT;
         }
         case "ReaddirPage": {
@@ -362,6 +366,7 @@ function handleTree(c) {
         case "Close": {
           const q = opened.get(p.handle);
           opened.delete(p.handle);
+          openedInos.delete(p.handle);
           return answer("close", q, "Unit");
         }
         case "Mkdir": {
@@ -391,7 +396,10 @@ function handleTree(c) {
         case "Rename": {
           const from = at(p.old_path);
           if (!files.has(from) && !dirs.has(from)) return Errno.ENOENT;
-          const move = moved(from, at(p.new_path));
+          // A file at the destination is replaced, and its number goes with it.
+          const to = at(p.new_path);
+          if (to !== from && files.delete(to)) inos.delete(to);
+          const move = moved(from, to);
           files = new Map([...files].map(([q, data]) => [move(q), data]));
           dirs = new Set([...dirs].map(move));
           opened = new Map([...opened].map(([h, q]) => [h, move(q)]));
