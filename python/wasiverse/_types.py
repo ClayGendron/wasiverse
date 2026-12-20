@@ -18,7 +18,7 @@ import re
 import types
 from collections.abc import AsyncIterator, Awaitable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, overload
 
 from wasiverse.tools import ToolRecord
 
@@ -370,6 +370,45 @@ class Mount:
     source: MemorySource | FileProvider | HandleFileProvider
     sandbox_path: str
     writable: bool = field(default=False, kw_only=True)
+
+    # A mount that may be writable takes a path provider as a `WritableFileProvider`, so a type
+    # checker holds each method that changes files to its answer in the call that makes the
+    # mount, as the adapter does when it runs: a write that returns the count
+    # `Path.write_bytes` gives is refused here.
+    @overload
+    def __init__(
+        self,
+        source: MemorySource | WritableFileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: Literal[True],
+    ) -> None: ...
+    @overload
+    def __init__(
+        self,
+        source: MemorySource | FileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: Literal[False] = False,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self,
+        source: MemorySource | WritableFileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: bool,
+    ) -> None: ...
+    def __init__(
+        self,
+        source: MemorySource | FileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: bool = False,
+    ) -> None:
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "sandbox_path", sandbox_path)
+        object.__setattr__(self, "writable", writable)
 
     @property
     def kind(self) -> Literal["memory", "paths", "handles"]:

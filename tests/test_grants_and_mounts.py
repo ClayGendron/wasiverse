@@ -750,6 +750,137 @@ def test_a_method_that_changes_files_is_typed_to_return_none_or_an_errno() -> No
     assert hints["return"] == count | Awaitable[count]
 
 
+# Providers as a developer writes them, each given to `Mount` as the pages show. Every correct
+# one type-checks: sync, `async def`, methods annotated `-> None`, a subclass, a read-only one,
+# and one served by handle. A writable mount over a provider whose write returns its count is
+# refused, and its ignore comment is then used, which `--strict` holds to.
+MOUNTED_PROVIDERS = """
+from __future__ import annotations
+
+from wasiverse import Errno, MemorySource, Mount, Stat
+
+
+class Reads:
+    def stat(self, path: str) -> Stat | Errno:
+        return Stat("dir") if path == "/" else Errno.ENOENT
+
+    def list(self, path: str) -> list[tuple[str, str]]:
+        return []
+
+    def read(self, path: str) -> bytes:
+        return b""
+
+
+class Store(Reads):
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+
+    def write(self, path: str, data: bytes) -> None:
+        self.files[path] = data
+
+    def mkdir(self, path: str) -> Errno | None:
+        return Errno.EEXIST if path in self.files else None
+
+    def remove(self, path: str) -> None:
+        self.files.pop(path, None)
+
+    def rmdir(self, path: str) -> None: ...
+    def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+class Saved(Store):
+    def write(self, path: str, data: bytes) -> None:
+        super().write(path, data)
+
+
+class Later(Reads):
+    async def write(self, path: str, data: bytes) -> None: ...
+    async def mkdir(self, path: str) -> Errno | None:
+        return None
+
+    async def remove(self, path: str) -> None: ...
+    async def rmdir(self, path: str) -> None: ...
+    async def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+class Counts(Reads):
+    def write(self, path: str, data: bytes) -> int:
+        return len(data)
+
+    def mkdir(self, path: str) -> None: ...
+    def remove(self, path: str) -> None: ...
+    def rmdir(self, path: str) -> None: ...
+    def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+class Handles:
+    def open(self, path: str, *, folder_only: bool, follow_symlinks: bool, create: bool,
+             exclusive: bool, truncate: bool, access: str, append: bool) -> tuple[int, Stat]:
+        return 3, Stat("file")
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        return b""
+
+    def write(self, handle: int, data: bytes, *, offset: int | None = None,
+              append: bool = False) -> int:
+        return len(data)
+
+    def set_size(self, handle: int, size: int) -> None: ...
+    def set_flags(self, handle: int, *, append: bool = False, nonblock: bool = False) -> None: ...
+    def stat_handle(self, handle: int) -> Stat:
+        return Stat("file")
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None: ...
+    def close(self, handle: int, *, commit: bool = True) -> None: ...
+    def readdir_page(self, handle: int, cursor: str | None = None,
+                     max_entries: int = 256) -> tuple[list[tuple[str, str]], str | None]:
+        return [], None
+
+    def stat_path(self, path: str, *, follow_symlinks: bool = True) -> Stat:
+        return Stat("dir")
+
+    def mkdir(self, path: str) -> None: ...
+    def remove(self, path: str) -> None: ...
+    def rmdir(self, path: str) -> None: ...
+    def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+def writable(flag: bool) -> list[Mount]:
+    return [
+        Mount(Store(), "/m", writable=True),
+        Mount(Saved(), "/m", writable=True),
+        Mount(Later(), "/m", writable=True),
+        Mount(Handles(), "/h", writable=True),
+        Mount(MemorySource({"a": b"a"}), "/m", writable=True),
+        Mount(Store(), "/m", writable=flag),
+        Mount(Reads(), "/m"),
+        Mount(Reads(), "/m", writable=False),
+        Mount(Counts(), "/m"),
+        Mount(Counts(), "/m", writable=True),  # type: ignore[call-overload]
+    ]
+"""
+
+
+def test_a_writable_mount_type_checks_its_providers_changes(tmp_path: Path) -> None:
+    """`Mount(provider, path, writable=True)` takes a path provider as a `WritableFileProvider`,
+    so `mypy --strict` refuses a write that returns the count `Path.write_bytes` gives in the call
+    that makes the mount, and takes every correct provider."""
+    mypy = pytest.importorskip("mypy.api")
+    source = tmp_path / "mounted.py"
+    source.write_text(MOUNTED_PROVIDERS, encoding="utf-8")
+    out, err, status = mypy.run(
+        [
+            "--strict",
+            "--python-version",
+            "3.11",
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            str(source),
+        ]
+    )
+    assert status == 0, out + err
+
+
 class _AnswersWrongly(_RenamingHandles):
     """A provider by handle that does each call's work, then returns the value `answers` sets
     for its method in place of its own answer, as `return self.files.pop(path)` would."""

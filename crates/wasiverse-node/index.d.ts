@@ -297,8 +297,22 @@ export interface HandleFileProvider {
 
 /** A folder a program sees at `sandboxPath`, whose files `source` serves. */
 export declare class Mount {
+  /**
+   * A mount that may be writable takes a path provider as a `WritableFileProvider`, so a function
+   * that changes files and returns a value, such as the Map `map.set` gives, is refused here.
+   */
   constructor(
-    source: MemorySource | FileProvider | WritableFileProvider | HandleFileProvider,
+    source: MemorySource | WritableFileProvider | HandleFileProvider,
+    sandboxPath: string,
+    options: { writable: true }
+  );
+  constructor(
+    source: MemorySource | FileProvider | HandleFileProvider,
+    sandboxPath: string,
+    options?: { writable?: false }
+  );
+  constructor(
+    source: MemorySource | WritableFileProvider | HandleFileProvider,
     sandboxPath: string,
     options?: { writable?: boolean }
   );
