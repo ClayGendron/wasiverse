@@ -191,6 +191,10 @@ print(done.stdout.decode(), end="")
 2 overdue, 1500 owed
 ```
 
+`@tool` reads three things from the function. The program calls the tool by the function's name. Each parameter's type hint becomes part of the tool's input schema, the description of the arguments it accepts. The docstring's summary becomes the tool's description, and its `Args:` section describes each argument. A return type appears in the tool's stub only when wasiverse can write it as JSON Schema. A bare `dict` names no types for its keys and values. So `list[dict]` gets no return type in the stub, and `list[dict[str, int]]` does. `@tool` also takes four labels, `read_only`, `destructive`, `idempotent`, and `open_world`, which describe the tool to the program. They are labels only, and they grant nothing. A tool can be an `async def` function. wasiverse awaits it.
+
+A gate receives the call, with the tool and its checked arguments, before the tool runs. It returns `True` or `None` to let the call run, and `False` to deny it. Raising `ToolDenied` with a message denies the call and tells the program why. A gate that raises any other exception denies the call. A broken gate fails closed. An exception in your tool never shows the program your stack trace. The program sees only a message you chose to raise. Any other exception reaches the program as the tool's name and `failed (internal error)`. A session that is closing calls no tool. A close can come at any time, on any thread. So each tool call an exit handler makes raises `ToolDenied`, and your gate is not asked.
+
 Code in the JavaScript and Perl programs calls the same tools. [Offer Tools](tools.md) covers the gate, the record, the errors a program sees, and the pattern of one program that calls several tools.
 
 ## Sessions and Snapshots
@@ -335,7 +339,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, and `displays_truncated`, true when a display was cut or refused for want of room. `tools` is `None` when the run served no tools |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `source`, the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"paths"` or `"handles"` by how the provider answers |
-| `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended_reason` |
+| `Session` | `run`, `run_async`, `snapshot`, `close`, `ended_reason`, and `shutdown_outcome`. `ended_reason` says why the session ended, or is `None` while it is open. `shutdown_outcome` says how the program's shutdown went, `"finished"`, `"stopped"`, or `"skipped"`, or is `None` before the end |
 | `Snapshot` | `save(path)`, `Snapshot.load(path)`, `check()`, which raises `SnapshotMismatch` unless the program that made it is in the store with the same files, and `origin`, a `SnapshotOrigin` |
 | `SnapshotOrigin` | Where a snapshot came from. `program` names the program that made it, and `wasiverse_version` the version that made it. `code`, `code_sha256`, and `code_fuel_used` are the code it ran and the fuel that code used. `made_from` is `"session"` for a session's memory taken between turns, or `"code"` for code run once by `make_snapshot`. `parent_memory_sha256` names the snapshot the session started from, or is `None`. `memory_bytes` and `memory_sha256` measure its memory. `wasm_sha256` and `library_sha256` are the digests of the program's files. `home`, `sandbox_paths`, and `env_names` are the folder, the paths, and the variable names it was made with, and `made_at` is when |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |

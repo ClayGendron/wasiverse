@@ -151,7 +151,7 @@ The second program raised `ZeroDivisionError`, so Python exited with status 1. T
 
 ## What You Did
 
-You downloaded Python once and ran it in a sandbox. You granted it one folder to read and one to write. You saw it refused a write to the read-only folder and a file outside every grant. You stopped a loop with a fuel limit. You checked a fine run, a raised error, and a cut run on their three fields.
+You downloaded Python once and ran it in a sandbox. You granted it one folder to read and one to write. You saw it refuse a write to the read-only folder and a file outside every grant. You stopped a loop with a fuel limit. You checked a fine run, a raised error, and a cut run on their three fields.
 
 [Build an Agent Loop in Node and Bun](agent-loop-node.md) puts a model in the loop. [Node and Bun](node.md) lists every option of `run`, and [Grants and Limits](sandbox.md#limits) gives each limit's default.
 

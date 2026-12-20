@@ -59,6 +59,9 @@ A turn on a session that has ended fails with `SESSION_ENDED`. The error carries
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |
 | `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd` |
+| `snapshot error` | Making a snapshot failed after the program had begun it. The snapshot call failed with the reason, and the session could not go on |
+| `forked` | The session was used in a child process forked after it opened. The child's copy ends with nothing run, and the parent's session is whole |
+| `error` | wasiverse could not finish a step of a turn, as when a Rust function of yours panicked inside it. The turn's call failed with that error |
 
 ### Which Turns End a Session
 

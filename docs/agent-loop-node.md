@@ -378,4 +378,4 @@ You told a model its tool and its packages, and ran each piece of its code as a 
 
 ## In One Line
 
-Tell the model its tools and packages, run each piece of its code as a turn in one session per conversation, and send back the exit status, the output, the limit that stopped it, and every call the gate denied.
+Tell the model its tools and packages, run its code as turns in one session, and send back the status, the output, any stop, and every denied call.

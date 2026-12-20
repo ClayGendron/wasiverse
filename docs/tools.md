@@ -86,15 +86,9 @@ Five tool calls ran in one program. The model wrote the loop, the check for over
 
 [Node and Bun](node.md#tools) and [Rust](rust.md#tools) offer a tool from its name, its description, its schema, and your function.
 
-## Making a Tool
+## Tell the Model What It Can Call
 
-In Python, `@tool` turns a function into a tool. It reads three things from the function.
-
-- **The name.** The program calls the tool by the function's name.
-- **The signature.** Each parameter's type hint becomes part of the tool's input schema, the description of the arguments it accepts.
-- **The docstring.** Its summary becomes the tool's description, and its `Args:` section describes each argument.
-
-The program sees all three. A model can read them with `help(tools)` inside the program, or you can put them in the prompt. `stubs` renders the tools as the program sees them.
+Decorate each function with `@tool`. The program sees its name, its signature, and its docstring, as [Tools](python.md#tools) says. A model can read them with `help(tools)` inside the program, or you can put them in the prompt. `stubs` renders the tools as the program sees them.
 
 ```python
 # what to tell the model it can call
@@ -127,11 +121,7 @@ def send_reminder(email: str, amount: int) -> str:
     """
 ```
 
-`list_invoices` has no return type in its stub. A return type appears only when wasiverse can write it as JSON Schema. A bare `dict` names no types for its keys and values. So `list[dict]` gets no return type in the stub. Write `list[dict[str, int]]`, and the stub shows it.
-
-`@tool` also takes four labels, `read_only`, `destructive`, `idempotent`, and `open_world`, which describe the tool to the program. They are labels only, and they grant nothing.
-
-A tool can be an `async def` function. wasiverse awaits it.
+`list_invoices` has no return type in its stub, because `list[dict]` names no types for the keys and values. Write `list[dict[str, int]]`, and the stub shows it.
 
 ## See What the Program Gets
 
@@ -157,19 +147,9 @@ ToolArgumentError - send_reminder: argument amount: expected integer, got string
 
 [Kinds of Failure](tool-protocol.md#kinds-of-failure) lists the exception for each failure. [How It Works](how-it-works.md#following-one-tool-call) follows one call through each check.
 
-## The Gate
+## Decide Each Call With a Gate
 
-A gate is your function that sees every tool call before the tool runs. It receives the call, with the tool and its checked arguments, and decides.
-
-- Return `True` or `None` to let the call run.
-- Return `False` to deny it.
-- Raise `ToolDenied` with a message to deny it and tell the program why.
-
-A gate that raises any other exception denies the call. A broken gate fails closed. An exception in your tool never shows the program your stack trace. The program sees only a message you chose to raise. Any other exception reaches the program as the tool's name and `failed (internal error)`.
-
-The gate is where your policy lives. It can allow reads and hold writes, limit amounts, check a user's permissions, or ask a person. The tools stay simple, and the rules stay in one place.
-
-A session that is closing calls no tool. A close can come at a time and on a thread you did not pick, so each call the program's exit handlers make raises `ToolDenied`, and your gate is not asked.
+Pass a gate, a function of yours that sees every tool call before the tool runs. To deny a call, return `False`, or raise `ToolDenied` with a message the program reads. [Tools](python.md#tools) says what each answer does. The gate is where your policy lives. It can allow reads and hold writes, limit amounts, check a user's permissions, or ask a person. The tools stay simple, and the rules stay in one place.
 
 [Node and Bun](node.md#tools) and [Rust](rust.md#tools) pass a gate the same way.
 

@@ -24,6 +24,8 @@ process.stdout.write(done.stdout);
 
 `runAsync` takes the program's name, its arguments, and an options object. It runs the program off the JavaScript thread and resolves to a `Completed`, the result of a finished run. `run` is the same call, and it blocks.
 
+`runAsync`, `runWasmAsync`, and a session's `runAsync` share one pool of worker threads in your process. It has a worker for each processor, at least 2 and at most 16. A call waits in the pool's queue when it starts, and again after each call of a function of yours. At most 256 waits are queued at once. A call that would add one more fails with `ERR_WASIVERSE_RUNTIME`, whose message says the queue is full. Put a limit of your own in front of the calls, as [Many Requests at Once](production.md#many-requests-at-once) says.
+
 A program that is not downloaded throws an error whose code is `ERR_WASIVERSE_NOT_DOWNLOADED`. Its message names the command that fetches it. A download that cannot reach a file, or cannot write it to the store, throws an error whose code is `ERR_WASIVERSE_DOWNLOAD_FAILED`. Its message names the file and the reason.
 
 A program reads standard input from `stdin`, a string or a `Buffer`, and its environment from `env`.

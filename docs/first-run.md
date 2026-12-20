@@ -1,6 +1,6 @@
 # Your First Run in Python
 
-In this tutorial you run Python in a sandbox from a Python script. You install wasiverse and download Python. You run one line, give the program a folder to read and one to write, and see the sandbox refuse what you did not grant. You stop a loop that never ends, and you learn to check a result. It takes about ten minutes.
+In this tutorial you run Python in a sandbox from a Python script. You install wasiverse and download Python. You run one line, give the program a folder to read and one to write, and see the sandbox refuse what you did not grant. You stop a loop that never ends, and you learn to check a result.
 
 This lesson is also written for [Node and Bun](first-run-node.md) and [Rust](first-run-rust.md).
 
@@ -148,7 +148,7 @@ The second program raised `ZeroDivisionError`, so Python exited with status 1. T
 
 ## What You Did
 
-You downloaded Python once and ran it in a sandbox. You granted it one folder to read and one to write. You saw it refused a write to the read-only folder and a file outside every grant. You stopped a loop with a fuel limit. You checked a fine run, a raised error, and a cut run on their three fields.
+You downloaded Python once and ran it in a sandbox. You granted it one folder to read and one to write. You saw it refuse a write to the read-only folder and a file outside every grant. You stopped a loop with a fuel limit. You checked a fine run, a raised error, and a cut run on their three fields.
 
 [Build an Agent Loop in Python](agent-loop.md) puts a model in the loop. [Give a Program Files](files.md) and [Set Limits](limits.md) go further with what you did here. [Python](python.md) lists every function and option, and [Grants and Limits](sandbox.md#limits) gives each limit's default.
 

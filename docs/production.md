@@ -256,14 +256,14 @@ Measure what a request really uses before you set the limit. The command's `--js
 wasiverse run --json --no-download python -c "import pandas; print(pandas.__version__)"
 ```
 
-Node and Bun run without blocking with `runAsync`, as [Download, Then Run](node.md#download-then-run) shows. Rust is blocking, as [Install](rust.md#install) says.
+Node and Bun run without blocking with `runAsync`, as [Download, Then Run](node.md#download-then-run) shows. Its pool has at most 16 workers and a queue of 256 waits, past which a call fails, so put a limit in front of the calls in Node too. Rust is blocking, as [Install](rust.md#install) says.
 
 ## Shut Down
 
 A session holds its program's memory until it ends. Shut down in three steps.
 
 1. **Close each conversation's session when the conversation ends.** When the process exits, wasiverse closes every session still open. `stats()` counts the sessions still open.
-2. **Close sessions yourself, on a thread you choose, if a mount of yours must not be called at exit or from garbage collection.** A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. [When a Session Ends](results.md#when-a-session-ends) says what the shutdown may call, and on which thread.
+2. **Close sessions yourself if a mount must not be called at exit.** Do it on a thread you choose, so that no mount of yours is called at exit or from garbage collection. A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. [When a Session Ends](results.md#when-a-session-ends) says what the shutdown may call, and on which thread.
 3. **Free what a mount that serves handles holds once its session ends.** A session ended by its idle limit, or by its lifetime between turns, calls none of your code. Such a mount gets no `close` for the files left open.
 
 To stop a run, cancel it, as the end of this section shows. In Python, the end of the main thread stops async calls too, as [Without Blocking](python.md#without-blocking) says.
@@ -305,4 +305,4 @@ wasiverse holds a program to the grants and limits you give it. Choosing them is
 
 ## In One Line
 
-Download programs and make the snapshot when you build, start each request from the snapshot under limits you measured, limit how many run at once, log every result, and keep the grants, the tools, and the folders around the sandbox as tight as the sandbox itself.
+Build the programs and the snapshot ahead, run each request from the snapshot under measured limits, cap how many run at once, log every result, and keep the grants and tools as tight as the sandbox.

@@ -235,4 +235,4 @@ Close each session in the test that opens it. When a pytest run ends, each sessi
 
 ## In One Line
 
-A session keeps an interpreter alive across turns, a snapshot saves its memory, and a fork from the snapshot starts a new session already loaded.
+A session keeps an interpreter alive across turns until a close, a stop, or a timer ends it, a snapshot saves its memory, and a fork from the snapshot starts a new session already loaded.
