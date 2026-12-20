@@ -1641,7 +1641,7 @@ fn run_wasm_refuses_a_file_over_a_compile_limit_before_it_reads_the_input() {
         assert!(ended, "the command waited for its input: {limits:?}");
         assert_eq!(got.status.code(), Some(1), "{}", text(&got.stderr));
         assert!(
-            text(&got.stderr).contains("over max_wasm_"),
+            text(&got.stderr).contains("over --max-wasm-"),
             "{}",
             text(&got.stderr)
         );
@@ -1682,7 +1682,7 @@ fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits(
     for got in [compile(&[]), run(&[])] {
         assert_eq!(got.status.code(), Some(1), "{}", text(&got.stderr));
         assert!(
-            text(&got.stderr).contains("over max_wasm_function_cost (1000)"),
+            text(&got.stderr).contains("over --max-wasm-function-cost (1000)"),
             "{}",
             text(&got.stderr)
         );
@@ -1690,7 +1690,7 @@ fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits(
     let small = ["--max-wasm-bytes", "100"];
     for got in [compile(&small), run(&small)] {
         assert!(
-            text(&got.stderr).contains("over max_wasm_bytes (100)"),
+            text(&got.stderr).contains("over --max-wasm-bytes (100)"),
             "{}",
             text(&got.stderr)
         );

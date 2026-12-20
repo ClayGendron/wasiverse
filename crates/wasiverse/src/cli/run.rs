@@ -170,6 +170,17 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
     }
 }
 
+/// A compile limit's refusal as the command spells the limit, by its flag. The engine's words
+/// name the limit as the libraries do, and hold none of the caller's text.
+pub(crate) fn in_flag_words(refusal: &str) -> String {
+    refusal
+        .replace(
+            "over max_wasm_function_cost (",
+            "over --max-wasm-function-cost (",
+        )
+        .replace("over max_wasm_bytes (", "over --max-wasm-bytes (")
+}
+
 /// A compile limit's value: a positive integer, or `none` for no limit.
 pub(crate) fn compile_limit(
     args: &[String],
@@ -474,7 +485,7 @@ fn run_arbitrary_wasm(wv: &Wasiverse, opts: &RunOpts, wasm_path: &Path) -> u8 {
         max_function_cost: opts.max_wasm_function_cost,
     };
     if let Err(e) = check_wasm_limits(&wasm_bytes, &limits) {
-        errln!("error: {e}");
+        errln!("error: {}", in_flag_words(&e));
         return 1;
     }
     let stdin = match read_bounded_stdin(opts.max_stdin_bytes) {

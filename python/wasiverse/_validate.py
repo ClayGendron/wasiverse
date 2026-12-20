@@ -280,6 +280,10 @@ _COUNTED_LIMITS = (
 )
 
 
+# The counted limits that take no zero, so a negative value is told what they take.
+_POSITIVE_LIMITS = frozenset(("max_wasm_bytes", "max_wasm_function_cost"))
+
+
 def _check_limits(p: Mapping[str, Any]) -> dict[str, Any]:
     """The limits the call names, each a number of the kind its limit takes, under the names
     wasiverse reads them by. A limit the call omits is not here: wasiverse fills it
@@ -307,7 +311,7 @@ def _check_limits(p: Mapping[str, Any]) -> dict[str, Any]:
     for key in _COUNTED_LIMITS:
         value = p.get(key, _UNSET)
         if value is not _UNSET:
-            named[key] = _check_count(key, value)
+            named[key] = _check_count(key, value, positive=key in _POSITIVE_LIMITS)
     return named
 
 

@@ -310,6 +310,19 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
   refused(small, { maxWasmBytes: 100 }, "over maxWasmBytes (100)");
   refused(small, { maxWasmFunctionCost: 1 }, "over maxWasmFunctionCost (1)");
   refused(small, { maxWasmFunctionCost: 0 }, "maxWasmFunctionCost must be positive");
+  // A limit takes a bigint as well as a number, and the types say so.
+  refused(small, { maxWasmFunctionCost: 1n }, "over maxWasmFunctionCost (1)");
+  refused(small, { maxWasmBytes: 100n }, "over maxWasmBytes (100)");
+  // A negative limit is told what a limit takes: zero is refused too.
+  for (const key of ["maxWasmBytes", "maxWasmFunctionCost"]) {
+    for (const value of [-1, -1n]) {
+      refused(small, { [key]: value }, `${key} must be positive, or null for no limit`);
+    }
+  }
+  const dts = fs.readFileSync(DTS_PATH, "utf8");
+  for (const key of ["maxWasmBytes", "maxWasmFunctionCost"]) {
+    assert.ok(dts.includes(`${key}?: number | bigint | null;`), `index.d.ts types ${key} as Node takes it`);
+  }
   // Every message names an option as Node spells it.
   const t = tool({ name: "t", description: "T.", inputSchema: { type: "object" }, fn: () => 1 });
   refused(small, { tools: [t], onHostCall: () => null }, "tools and onHostCall cannot be passed together");

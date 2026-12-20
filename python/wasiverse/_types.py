@@ -619,10 +619,12 @@ class Completed:
 _MAX_COUNT = 2**64 - 1
 
 
-def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | None:
+def _check_count(
+    name: str, value: Any, *, allow_none: bool = True, positive: bool = False
+) -> int | None:
     """A count or a size: an int that an unsigned 64-bit field can hold, so not negative and not
     past its top. Whether zero or a large value below that is allowed is wasiverse's to
-    say."""
+    say. A `positive` limit, which takes no zero, says so when it is given a negative value."""
     if value is None:
         if allow_none:
             return None
@@ -633,6 +635,8 @@ def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | Non
         iv = operator.index(value)
     except TypeError:
         raise TypeError(f"{name} must be an int, not {type(value).__name__}") from None
+    if iv < 0 and positive:
+        raise ValueError(f"{name} must be positive, or None for no limit; got {iv}")
     if iv < 0:
         raise ValueError(f"{name} must be >= 0; got {iv}")
     if iv > _MAX_COUNT:

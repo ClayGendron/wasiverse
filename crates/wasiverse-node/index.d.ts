@@ -426,12 +426,12 @@ export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPat
   allowHostCall?: boolean;
   /** The largest file compiled, in bytes. Default 128 MiB. Nothing stops a compile once it
    * starts, so these two refuse a file before it does. */
-  maxWasmBytes?: number | null;
+  maxWasmBytes?: number | bigint | null;
   /** The highest estimated compile cost one function may have, an estimate computed from the
    * function's shape whose formula may change between releases. It guards against shapes known
    * to make a compile grow far faster than the file, and does not bound a compile's time or
    * memory. Default 1,000. */
-  maxWasmFunctionCost?: number | null;
+  maxWasmFunctionCost?: number | bigint | null;
 }
 
 export interface SessionOptions extends CommonOptions {

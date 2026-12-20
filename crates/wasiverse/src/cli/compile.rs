@@ -5,7 +5,7 @@ use crate::args::{
     load_manifest, next_val, resolve_cache_config, resolve_store_dir, validate_cpu_profile,
 };
 use crate::output::{self, errln, outln};
-use crate::run::compile_limit;
+use crate::run::{compile_limit, in_flag_words};
 use serde_json::json;
 
 const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--store <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--max-wasm-bytes <N|none>] [--max-wasm-function-cost <N|none>] [--catalog <path>] [--json]";
@@ -263,7 +263,7 @@ fn compile_to_out(opts: &CompileOpts, wasm_path: &Path, out_path: &Path) -> u8 {
     // Compiling a file of the caller's own costs as much here as before a run, so it is held to
     // the same limits.
     if let Err(e) = check_wasm_limits(&wasm_bytes, &opts.limits) {
-        errln!("error: {e}");
+        errln!("error: {}", in_flag_words(&e));
         return 1;
     }
     let mut pool_cfg = PoolConfig::on_demand();
