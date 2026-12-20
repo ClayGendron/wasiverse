@@ -4,7 +4,7 @@ use std::thread;
 use wasiverse::{RunOptions, Wasiverse};
 
 fn main() -> Result<(), wasiverse::Error> {
-    let wv = Wasiverse::new()?;
+    let wv = Wasiverse::with_options(page_options())?;
     // twenty requests, and at most four programs run at once
     let requests = Mutex::new(0..20);
     let answers = Mutex::new(vec![String::new(); 20]);

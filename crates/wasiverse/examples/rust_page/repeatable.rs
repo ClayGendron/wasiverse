@@ -3,7 +3,7 @@ use wasiverse::{Determinism, RunOptions, Wasiverse};
 const CODE: &str = "import random, time\nprint(random.random(), time.time())";
 
 fn main() -> Result<(), wasiverse::Error> {
-    let wv = Wasiverse::new()?;
+    let wv = Wasiverse::with_options(page_options())?;
     // two runs with one seed draw the same numbers and read the same clock
     let seed = [7u8; 32];
     let mut printed = Vec::new();
