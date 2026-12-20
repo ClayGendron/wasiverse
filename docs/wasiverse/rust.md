@@ -431,7 +431,7 @@ fn main() -> Result<(), wasiverse::Error> {
 | `Error::InvalidGrant` | `INVALID_GRANT` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
 | `Error::Prepare` | `NOT_DOWNLOADED`, `INVALID_GRANT`, or `RUNTIME` | A program in the store could not be prepared to run. A missing or changed file is `NOT_DOWNLOADED`, and a path reserved for Python's library is `INVALID_GRANT` |
 | `Error::Store` | `NOT_DOWNLOADED` or `RUNTIME` | The store could not check a program's files, or a catalog could not be read. A file missing or changed is `NOT_DOWNLOADED`. It holds a `StoreError`, whose `source` is the reason behind it |
-| `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a WebAssembly file, set a limit, or read a file |
+| `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a WebAssembly file, set a limit, or read a file. It is also `RUNTIME` when your process put its own handler on a signal such as `SIGSEGV` after the engine started. A fault in a program could then end or hang the process, so no program code runs |
 | `Error::Io` | `RUNTIME` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
 
 `Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns, with the codes `TOOL_ERROR` and `TOOL_DENIED`. The program receives them, and the call does not fail.

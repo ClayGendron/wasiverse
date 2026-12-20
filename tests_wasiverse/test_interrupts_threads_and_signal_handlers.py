@@ -333,3 +333,71 @@ def test_a_faulthandler_change_cannot_kill_the_host(order: str) -> None:
     assert out.returncode == 0, (order, out.returncode, out.stderr[-800:])
     line = out.stdout.strip().splitlines()[-1]
     assert line == "trapped stack overflow" or line.startswith("refused "), line
+
+
+# A child whose program traps on a path other than a plain call: an async run, an async turn, a
+# run on a thread of the host's, and a run whose tool turns faulthandler on between the program's
+# start and its trap. The host turns faulthandler on before the first run or after it.
+FAULT_PATHS_CHILD = r"""
+import asyncio, concurrent.futures, faulthandler, sys
+import wasiverse
+from wasiverse.tools import tool
+path, when = sys.argv[1], sys.argv[2]
+if when == "before":
+    faulthandler.enable()
+warm = wasiverse.run("python", ["-c", "print(1)"])
+assert warm.exit_code == 0, warm
+if when == "after":
+    faulthandler.enable()
+deep = "x = []\nfor i in range(200000): x = [x]\ndel x"
+@tool
+def turn_on() -> str:
+    "Turn faulthandler on in the host."
+    faulthandler.enable()
+    return "on"
+def call():
+    if path == "async-run":
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            return asyncio.run(wasiverse.run_async("python", ["-c", deep], executor=pool))
+    if path == "async-turn":
+        async def turn():
+            with wasiverse.open_session("python") as session:
+                return await session.run_async(deep)
+        return asyncio.run(turn())
+    if path == "thread":
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            return pool.submit(wasiverse.run, "python", ["-c", deep]).result(120)
+    code = "from host import tools\ntools.turn_on()\n" + deep
+    return wasiverse.run("python", ["-c", code], tools=[turn_on])
+try:
+    print("trapped", call().stopped, flush=True)
+except RuntimeError as e:
+    print("refused", e, flush=True)
+"""
+
+
+@pytest.mark.parametrize(
+    ("path", "when"),
+    [
+        ("async-run", "before"),
+        ("async-run", "after"),
+        ("async-turn", "before"),
+        ("async-turn", "after"),
+        ("thread", "before"),
+        ("thread", "after"),
+        ("tool", "before"),
+        ("tool", "during"),
+    ],
+)
+def test_a_fault_handler_cannot_kill_the_host_on_any_path(path: str, when: str) -> None:
+    """On every path a program runs by, a host's fault handler installed before the first run
+    leaves a trap a trap. One installed later, by the host or by a tool while the program runs,
+    leaves the host alive: the trap is returned, or the call is refused with a RuntimeError
+    before more of the program runs. A hung child is failed after a minute."""
+    out = run_child(FAULT_PATHS_CHILD, path, when, timeout=60)
+    assert out.returncode == 0, (path, when, out.returncode, out.stderr[-800:])
+    line = out.stdout.strip().splitlines()[-1]
+    if when == "before":
+        assert line == "trapped stack overflow", line
+    else:
+        assert line == "trapped stack overflow" or line.startswith("refused "), line

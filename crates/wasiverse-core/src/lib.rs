@@ -96,6 +96,7 @@ impl SandboxEngine {
             Arc::new(Engine::new(&cfg).map_err(|e| {
                 CoreError::EngineConfig(format!("Wasmtime Engine::new failed: {e:#}"))
             })?);
+        process().record_trap_handlers();
         let ticker_reg = Arc::new(ticker.register(Arc::clone(&engine)));
 
         let mut linker = Linker::<StoreState>::new(&engine);

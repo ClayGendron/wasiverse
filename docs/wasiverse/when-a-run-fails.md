@@ -279,6 +279,7 @@ snapshot -> SnapshotFailed (open file)
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files have changed | Make the snapshot again with the program you run |
 | `ValueError` | A grant whose folder does not exist, a sandbox path that is not absolute, a `cwd` that no grant serves, or a limit out of range, such as `max_memory_bytes` over 4 GiB | Fix the call |
 | `TypeError` | An argument of the wrong type, such as a string where the arguments should be a list | Fix the call |
+| `RuntimeError` naming a signal | Your process put its own handler on a signal such as `SIGSEGV` or `SIGILL` after the first run, as `faulthandler.enable()` and `signal.signal` do. A fault in a program would reach that handler and could end or hang your process, so wasiverse runs no more program code | Turn faulthandler on before the first run, as pytest does, and leave it on. Otherwise leave it off |
 
 `SessionEnded` carries the reason the session ended, and `session.ended_reason` holds the same reason, or `None` while the session is open.
 

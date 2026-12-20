@@ -1406,6 +1406,7 @@ impl TurnStepMachine {
 
     pub fn step(&mut self, reply: Option<HostReply>) -> Result<TurnStep, CoreError> {
         process().check_not_forked()?;
+        process().check_trap_handlers()?;
         match (self.phase, reply) {
             (StepPhase::Done, _) => {
                 return Err(CoreError::ProtocolViolation(
@@ -1802,6 +1803,8 @@ where
 {
     let mut cx = Context::from_waker(Waker::noop());
     loop {
+        // Before the program's code runs, and again after each answer of the host's.
+        process().check_trap_handlers()?;
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(res) => return res,
             Poll::Pending => {

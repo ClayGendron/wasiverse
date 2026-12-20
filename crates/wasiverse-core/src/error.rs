@@ -61,6 +61,13 @@ pub enum CoreError {
         "this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the first wasiverse call after the fork, or start the worker with the spawn method"
     )]
     ForkAfterEngine,
+    /// A signal Wasmtime catches a program's faults with has another handler now, installed after
+    /// the engine started. A fault would reach that handler, which may end or hang the process,
+    /// so no program code runs.
+    #[error(
+        "this process's handler for {signal} was replaced after its WebAssembly engine started, so a fault in a program could end or hang the process, and the program was not run: install any handler for {signals}, such as Python's faulthandler, before the first run, or not at all"
+    )]
+    TrapHandlerReplaced { signal: String, signals: String },
     #[error("disallowed import `{module}::{name}`: {reason}")]
     DisallowedImport {
         module: String,

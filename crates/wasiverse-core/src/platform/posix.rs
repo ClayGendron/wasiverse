@@ -19,6 +19,32 @@ pub fn current_pid() -> u32 {
     unsafe { libc::getpid() as u32 }
 }
 
+/// The signals Wasmtime catches a program's faults with, as it installs its handler for them:
+/// out-of-bounds memory on SIGSEGV, and on SIGBUS on macOS, a trap instruction on SIGILL, and a
+/// hardware division fault on SIGFPE on x86-64.
+pub fn trap_signals() -> Vec<(libc::c_int, &'static str)> {
+    let mut signals = vec![(libc::SIGSEGV, "SIGSEGV"), (libc::SIGILL, "SIGILL")];
+    if cfg!(target_arch = "x86_64") {
+        signals.push((libc::SIGFPE, "SIGFPE"));
+    }
+    if cfg!(target_vendor = "apple") {
+        signals.push((libc::SIGBUS, "SIGBUS"));
+    }
+    signals
+}
+
+/// The handler the process has now for `signum`, as an address, or `None` if it cannot be read.
+#[allow(unsafe_code)]
+pub fn signal_handler(signum: libc::c_int) -> Option<usize> {
+    // SAFETY: with no new action, `sigaction` only writes the current one into `current`, a
+    // zeroed value of the right type.
+    unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        (libc::sigaction(signum, std::ptr::null(), &mut current) == 0)
+            .then_some(current.sa_sigaction)
+    }
+}
+
 #[allow(unsafe_code)]
 fn current_euid() -> u32 {
     // SAFETY: `geteuid` has no preconditions and never fails.

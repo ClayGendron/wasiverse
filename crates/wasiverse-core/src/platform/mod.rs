@@ -48,6 +48,23 @@ pub fn current_pid() -> u32 {
     }
 }
 
+/// Each signal Wasmtime catches a program's faults with, by name, and the process's handler for
+/// it now. Windows has none: there Wasmtime catches faults with a vectored exception handler,
+/// which a handler added later does not replace.
+pub fn trap_signal_handlers() -> Vec<(&'static str, Option<usize>)> {
+    #[cfg(unix)]
+    {
+        posix::trap_signals()
+            .into_iter()
+            .map(|(signum, name)| (name, posix::signal_handler(signum)))
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
 /// Compute the default cache directory for this user, honoring `$WASIVERSE_CACHE` if set.
 pub fn default_cache_dir() -> Option<PathBuf> {
     if let Ok(val) = std::env::var("WASIVERSE_CACHE")

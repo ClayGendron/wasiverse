@@ -25,7 +25,7 @@
 
 use crate::error::CoreError;
 use crate::expiry::Expiry;
-use crate::platform::{FileIdentity, current_pid};
+use crate::platform::{FileIdentity, current_pid, trap_signal_handlers};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -188,6 +188,9 @@ pub struct ProcessState {
     warning_sink: RwLock<Option<WarningSink>>,
     /// The one queue of sessions the process's timer ends at their idle time or lifetime.
     pub(crate) expiry: Arc<Expiry>,
+    /// Each signal Wasmtime catches a program's faults with, and the handler it had once the
+    /// first engine started, which is Wasmtime's own.
+    trap_handlers: OnceLock<Vec<(&'static str, Option<usize>)>>,
 }
 
 impl ProcessState {
@@ -200,6 +203,7 @@ impl ProcessState {
             live_dirs: Mutex::new(LiveDirRegistry::default()),
             warning_sink: RwLock::new(None),
             expiry: Expiry::for_process(),
+            trap_handlers: OnceLock::new(),
         }
     }
 
@@ -241,6 +245,36 @@ impl ProcessState {
         Ok(())
     }
 
+    /// Record the handler of each signal Wasmtime catches a program's faults with, once, when the
+    /// first engine has started. Starting it installed Wasmtime's handlers, in front of any the
+    /// process had, which Wasmtime passes a fault that is not a program's on to.
+    pub fn record_trap_handlers(&self) {
+        self.trap_handlers.get_or_init(trap_signal_handlers);
+    }
+
+    /// Refuse to run a program's code when a signal it faults with has a handler other than the
+    /// one recorded. Any code may install a handler, as Python's faulthandler does, and it need
+    /// not pass the signal on. A program's fault would reach it, not Wasmtime, and end or hang
+    /// the process. Checked each time the program's code is about to run, since a tool the
+    /// program calls may install one.
+    pub fn check_trap_handlers(&self) -> Result<(), CoreError> {
+        let Some(recorded) = self.trap_handlers.get() else {
+            return Ok(());
+        };
+        let now = trap_signal_handlers();
+        let replaced = recorded
+            .iter()
+            .zip(&now)
+            .find(|((_, then), (_, current))| then != current);
+        match replaced {
+            None => Ok(()),
+            Some(((signal, _), _)) => Err(CoreError::TrapHandlerReplaced {
+                signal: (*signal).to_string(),
+                signals: either_of(&recorded.iter().map(|(name, _)| *name).collect::<Vec<_>>()),
+            }),
+        }
+    }
+
     /// Install or clear the process warning callback.
     pub fn set_warning_sink(&self, sink: Option<WarningSink>) {
         if let Ok(mut guard) = self.warning_sink.write() {
@@ -266,6 +300,16 @@ static PROCESS: OnceLock<ProcessState> = OnceLock::new();
 /// Access the single process-wide state owner.
 pub fn process() -> &'static ProcessState {
     PROCESS.get_or_init(ProcessState::new)
+}
+
+/// The names as one choice: "A", "A or B", or "A, B, or C".
+fn either_of(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first, second] => format!("{first} or {second}"),
+        [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+    }
 }
 
 /// Snapshot current process counters.

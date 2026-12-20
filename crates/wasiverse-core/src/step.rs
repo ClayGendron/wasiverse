@@ -968,6 +968,7 @@ impl StepMachine {
     /// Advance the guest synchronously until it needs the host, exhausts a fuel slice, or finishes.
     pub fn step(&mut self, reply: Option<HostReply>) -> Result<Step, CoreError> {
         crate::process::process().check_not_forked()?;
+        crate::process::process().check_trap_handlers()?;
         match (self.phase, reply) {
             (StepPhase::Done, _) => {
                 return Err(CoreError::ProtocolViolation(
