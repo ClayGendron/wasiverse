@@ -208,19 +208,22 @@ fn exec_inline_path_ops(fs: &Arc<dyn HandleFs>, req: &FsRequest) -> Result<FsRep
 
 /// Read the interrupt before a call on a mount the caller serves, since that call runs the
 /// caller's code, which a cancelled or timed-out run must not do. A mount served inline asks
-/// no one, so it skips the reading. Says whether the mount is served by the caller.
+/// no one, so it skips the reading.
 pub(crate) fn check_interrupted_before_host<T: WasiHostAccess>(
     caller: &Caller<'_, T>,
     mount_idx: usize,
-) -> WasmtimeResult<bool> {
-    let is_host_mount = matches!(
-        caller.data().wasi().mounts[mount_idx].backend,
-        MountBackend::Host { .. }
-    );
-    if is_host_mount {
+) -> WasmtimeResult<()> {
+    if is_host_mount(caller, mount_idx) {
         caller.data().check_interrupted()?;
     }
-    Ok(is_host_mount)
+    Ok(())
+}
+
+fn is_host_mount<T: WasiHostAccess>(caller: &Caller<'_, T>, mount_idx: usize) -> bool {
+    matches!(
+        caller.data().wasi().mounts[mount_idx].backend,
+        MountBackend::Host { .. }
+    )
 }
 
 pub(crate) async fn dispatch_fs<T: WasiHostAccess>(
@@ -230,14 +233,49 @@ pub(crate) async fn dispatch_fs<T: WasiHostAccess>(
     record_paths: Vec<String>,
     is_write: bool,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
-    let method = req.method_name();
-    let is_host_mount = check_interrupted_before_host(caller, mount_idx)?;
+    check_interrupted_before_host(caller, mount_idx)?;
     let count_calls = caller.data().wasi().mounts[mount_idx].count_calls;
-    if count_calls && let Err(exit) = caller.data_mut().wasi_mut().charge_file_call(method) {
+    if count_calls
+        && let Err(exit) = caller
+            .data_mut()
+            .wasi_mut()
+            .charge_file_call(req.method_name())
+    {
         return Err(WasmtimeError::new(exit));
     }
+    send_fs(caller, mount_idx, req, record_paths, is_write).await
+}
+
+/// Close a handle whose descriptor has already left the table. Nothing else would close it,
+/// so the close is sent whatever has stopped the run since: it is neither refused at the
+/// file-call limit nor held back by the interrupt, which is read after it as after any call.
+pub(crate) async fn close_removed_handle<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    mount_idx: usize,
+    req: FsRequest,
+    record_paths: Vec<String>,
+) -> WasmtimeResult<Result<FsReply, Errno>> {
+    if caller.data().wasi().mounts[mount_idx].count_calls {
+        caller
+            .data_mut()
+            .wasi_mut()
+            .try_charge_file_call(req.method_name());
+    }
+    send_fs(caller, mount_idx, req, record_paths, false).await
+}
+
+/// Send a call that has been charged, read the interrupt after a call on a served mount, and
+/// record what a failure says.
+async fn send_fs<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    mount_idx: usize,
+    req: FsRequest,
+    record_paths: Vec<String>,
+    is_write: bool,
+) -> WasmtimeResult<Result<FsReply, Errno>> {
+    let method = req.method_name();
     let raw = dispatch_raw(caller, mount_idx, req).await;
-    if is_host_mount {
+    if is_host_mount(caller, mount_idx) {
         caller.data().check_interrupted()?;
     }
     match raw {

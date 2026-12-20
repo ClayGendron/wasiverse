@@ -3941,16 +3941,21 @@ fn served_mount_config() -> WasiConfig {
     }
 }
 
-/// Answer a served mount's request from `backend`, after noting its method in `asked`.
+/// Answer a served mount's request from `backend`, after noting its method in `asked`. A close
+/// is noted "close" when it commits and "close uncommitted" when it does not.
 fn serve_from(
-    backend: &MemFs,
+    backend: &dyn HandleFs,
     asked: &mut Vec<&'static str>,
     req: WasiHostRequest,
 ) -> WasiHostReply {
     let WasiHostRequest::Fs(fs_req) = req else {
         panic!("unexpected host request {req:?}");
     };
-    asked.push(fs_req.method_name());
+    asked.push(match fs_req {
+        FsRequest::Close { commit: false, .. } => "close uncommitted",
+        _ => fs_req.method_name(),
+    });
+    let unit = |r: Result<(), FsError>| r.map(|()| FsReply::Unit);
     WasiHostReply::Fs(match fs_req {
         FsRequest::StatPath {
             path,
@@ -3975,9 +3980,39 @@ fn serve_from(
                 fd_flags,
             )
             .map(FsReply::Opened),
-        FsRequest::Close { handle, commit, .. } => {
-            backend.close(handle, commit).map(|()| FsReply::Unit)
-        }
+        FsRequest::Close { handle, commit, .. } => unit(backend.close(handle, commit)),
+        FsRequest::ReaddirPage {
+            handle,
+            cursor,
+            max_entries,
+            ..
+        } => backend
+            .readdir_page(handle, cursor.as_deref(), max_entries)
+            .map(FsReply::DirPage),
+        FsRequest::Mkdir { path, .. } => unit(backend.mkdir(&path)),
+        FsRequest::Remove { path, .. } => unit(backend.unlink(&path)),
+        FsRequest::Rmdir { path, .. } => unit(backend.rmdir(&path)),
+        FsRequest::Rename {
+            old_path, new_path, ..
+        } => unit(backend.rename(&old_path, &new_path)),
+        FsRequest::SetTimes {
+            path,
+            handle,
+            follow_symlinks,
+            atim,
+            mtim,
+            ..
+        } => unit(backend.set_times(path.as_deref(), handle, follow_symlinks, atim, mtim)),
+        FsRequest::Readlink { path, .. } => backend.readlink(&path).map(FsReply::LinkTarget),
+        FsRequest::Symlink {
+            target, link_path, ..
+        } => unit(backend.symlink(&target, &link_path)),
+        FsRequest::Link {
+            old_path,
+            new_path,
+            follow_symlinks,
+            ..
+        } => unit(backend.link(&old_path, &new_path, follow_symlinks)),
         other => panic!("unexpected file request {other:?}"),
     })
 }
@@ -4038,4 +4073,138 @@ fn a_close_on_a_served_mount_leaves_the_file_to_the_ending_once_the_run_is_inter
     let open = state.open_handles_in_fd_order();
     assert_eq!(open.len(), 1, "the ending has no file left to close");
     assert_eq!(open[0].mount_id, 7);
+}
+
+#[test]
+fn a_close_that_has_begun_on_a_served_mount_is_sent_once_whatever_comes_after() {
+    let backend = MemFs::new(true, 1024);
+    backend.add_file_bytes("x", b"x".to_vec());
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "x")
+      (func (export "_start")
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 1)
+          (i32.const 0) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (drop (call $fd_close (i32.load (i32.const 100))))
+      )
+    )
+    "#,
+        r_rw = rights::FILE_RW,
+    );
+    // The open reads the interrupt before and after its call, and the close once before the
+    // file leaves the table. The run is found interrupted at the fourth reading, after the
+    // close has begun: the close is sent, committed, exactly once.
+    let mut asked = Vec::new();
+    let (res, state, _) = run_wat_interrupted(&wat, served_mount_config(), 4, |req| {
+        serve_from(&backend, &mut asked, req)
+    });
+    assert!(res.is_err(), "an interrupted run goes on");
+    assert_eq!(asked, vec!["open", "close"]);
+    assert!(state.open_handles_in_fd_order().is_empty());
+}
+
+#[test]
+fn a_file_a_renumber_displaces_on_a_served_mount_is_closed_once_whatever_comes_after() {
+    let backend = MemFs::new(true, 1024);
+    backend.add_file_bytes("a", b"a".to_vec());
+    backend.add_file_bytes("b", b"b".to_vec());
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_renumber" (func $fd_renumber (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "a")
+      (data (i32.const 1040) "b")
+      (func (export "_start")
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 1)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 1)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 104)))
+        (drop (call $fd_renumber (i32.load (i32.const 100)) (i32.load (i32.const 104))))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+    );
+    // Each open reads the interrupt twice, and the renumber once before `b` leaves the table.
+    // The sixth reading, after that, finds the run interrupted: `b` is closed exactly once and
+    // `a`, still in the table, is left for the ending.
+    let mut asked = Vec::new();
+    let (res, state, _) = run_wat_interrupted(&wat, served_mount_config(), 6, |req| {
+        serve_from(&backend, &mut asked, req)
+    });
+    assert!(res.is_err(), "an interrupted run goes on");
+    assert_eq!(asked, vec!["open", "open", "close"]);
+    assert_eq!(state.open_handles_in_fd_order().len(), 1);
+}
+
+#[test]
+fn a_preopens_folder_handle_on_a_served_mount_is_closed_once_after_a_stop() {
+    let backend = MemFs::new(true, 1024);
+    backend.add_file_bytes("x", b"x".to_vec());
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (drop (call $fd_readdir (i32.const 3) (i32.const 1024) (i32.const 256) (i64.const 0) (i32.const 100)))
+        (drop (call $fd_close (i32.const 3)))
+      )
+    )
+    "#;
+    // The listing opens the preopen's folder handle and reads a page, two readings each. The
+    // run's ending never closes a preopen's handle, so the program's close is its only close,
+    // and it is sent though the run is found interrupted at the fifth reading.
+    let mut asked = Vec::new();
+    let (res, _, _) = run_wat_interrupted(wat, served_mount_config(), 5, |req| {
+        serve_from(&backend, &mut asked, req)
+    });
+    assert!(res.is_err(), "an interrupted run goes on");
+    assert_eq!(asked, vec!["open", "readdir_page", "close uncommitted"]);
+}
+
+#[test]
+fn a_close_at_the_file_call_limit_leaves_the_file_to_the_ending() {
+    let backend = MemFs::new(true, 1024);
+    backend.add_file_bytes("x", b"x".to_vec());
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "x")
+      (func (export "_start")
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 1)
+          (i32.const 0) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (drop (call $fd_close (i32.load (i32.const 100))))
+      )
+    )
+    "#,
+        r_rw = rights::FILE_RW,
+    );
+    // The open spends the only file call, so the close stops the run before the file leaves
+    // the table, and the ending closes it.
+    let cfg = WasiConfig {
+        max_file_calls: Some(1),
+        ..served_mount_config()
+    };
+    let mut asked = Vec::new();
+    let (res, state, _) = run_wat_with_host(&wat, cfg, |req| serve_from(&backend, &mut asked, req));
+    let err = res.expect_err("the run stops at the limit");
+    assert!(
+        matches!(
+            err.downcast_ref::<WasiExit>(),
+            Some(WasiExit::OutOfFileCalls)
+        ),
+        "{err:#}"
+    );
+    assert_eq!(asked, vec!["open"]);
+    assert_eq!(state.open_handles_in_fd_order().len(), 1);
 }

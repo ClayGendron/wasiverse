@@ -458,13 +458,17 @@ impl WasiState {
             .count()
     }
 
+    /// Whether one more filesystem backend call fits under `max_file_calls`.
+    pub(crate) fn check_file_call_budget(&self) -> Result<(), WasiExit> {
+        match self.max_file_calls {
+            Some(limit) if self.file_calls_used >= limit => Err(WasiExit::OutOfFileCalls),
+            _ => Ok(()),
+        }
+    }
+
     /// Charge one filesystem backend call against `max_file_calls` and record it in `FileRecord`.
     pub fn charge_file_call(&mut self, method: &str) -> Result<(), WasiExit> {
-        if let Some(limit) = self.max_file_calls
-            && self.file_calls_used >= limit
-        {
-            return Err(WasiExit::OutOfFileCalls);
-        }
+        self.check_file_call_budget()?;
         self.file_calls_used += 1;
         self.file_record.record_call(method);
         Ok(())

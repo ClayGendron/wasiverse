@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 //! Descriptor lifecycle syscalls (`fd_advise`, `fd_allocate`, `fd_close`, `fd_renumber`, `fd_sync`, `fd_datasync`).
 
-use super::super::{WASI_MODULE, check_interrupted_before_host, dispatch_fs, record_mount_rofs};
+use super::super::{
+    WASI_MODULE, check_interrupted_before_host, close_removed_handle, dispatch_fs,
+    record_mount_rofs,
+};
 use crate::fs::{FsReply, FsRequest, WasiHostAccess};
 use crate::state::{FdEntry, WasiState};
 use crate::types::{Errno, rights};
@@ -139,10 +142,11 @@ async fn handle_fd_allocate<T: WasiHostAccess>(
     Ok(Errno::Success.as_i32())
 }
 
-/// Read the interrupt before a file on a mount the caller serves leaves the table to be closed.
-/// A stopped run keeps the file, and its ending closes it with the run's other open files, so
-/// the caller is not asked to close it after the stop.
-fn check_interrupted_before_closing<T: WasiHostAccess>(
+/// Look for a stop before a file leaves the table to be closed: the interrupt, on a mount the
+/// caller serves, and the file-call limit, on a mount that counts calls. A stopped run keeps
+/// the file, and its ending closes it uncommitted with the run's other open files. Once a file
+/// has left the table its close is always sent, so it is closed once on every path.
+fn check_stop_before_closing<T: WasiHostAccess>(
     caller: &Caller<'_, T>,
     fd: u32,
 ) -> WasmtimeResult<()> {
@@ -150,14 +154,21 @@ fn check_interrupted_before_closing<T: WasiHostAccess>(
         Some(FdEntry::File { mount_idx, .. }) => *mount_idx,
         _ => return Ok(()),
     };
-    check_interrupted_before_host(caller, mount_idx).map(|_| ())
+    check_interrupted_before_host(caller, mount_idx)?;
+    let state = caller.data().wasi();
+    if state.mounts[mount_idx].count_calls {
+        state
+            .check_file_call_budget()
+            .map_err(wasmtime::Error::new)?;
+    }
+    Ok(())
 }
 
 async fn handle_fd_close<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     fd: u32,
 ) -> WasmtimeResult<i32> {
-    check_interrupted_before_closing(caller, fd)?;
+    check_stop_before_closing(caller, fd)?;
     let removed = caller.data_mut().wasi_mut().fds.remove(&fd);
     match removed {
         None => Ok(Errno::Badf.as_i32()),
@@ -177,7 +188,7 @@ async fn handle_fd_close<T: WasiHostAccess>(
                     commit: false,
                     at_exit: false,
                 };
-                let _ = dispatch_fs(caller, mount_idx, req, vec![], false).await?;
+                let _ = close_removed_handle(caller, mount_idx, req, vec![]).await?;
             }
             Ok(Errno::Success.as_i32())
         }
@@ -194,7 +205,7 @@ async fn handle_fd_close<T: WasiHostAccess>(
                 commit: true,
                 at_exit: false,
             };
-            match dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await? {
+            match close_removed_handle(caller, mount_idx, req, vec![rel_path]).await? {
                 Ok(_) => Ok(Errno::Success.as_i32()),
                 Err(e) => Ok(e.as_i32()),
             }
@@ -213,7 +224,7 @@ async fn handle_fd_renumber<T: WasiHostAccess>(
     if from_fd == to_fd {
         return Ok(Errno::Success.as_i32());
     }
-    check_interrupted_before_closing(caller, to_fd)?;
+    check_stop_before_closing(caller, to_fd)?;
     if let Some(existing_to) = caller.data_mut().wasi_mut().fds.remove(&to_fd) {
         close_displaced_entry(caller, existing_to).await?;
     }
@@ -241,7 +252,7 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 commit: true,
                 at_exit: false,
             };
-            let _ = dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await?;
+            let _ = close_removed_handle(caller, mount_idx, req, vec![rel_path]).await?;
         }
         FdEntry::Preopen {
             mount_idx,
@@ -255,7 +266,7 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 commit: false,
                 at_exit: false,
             };
-            let _ = dispatch_fs(caller, mount_idx, req, vec![], false).await?;
+            let _ = close_removed_handle(caller, mount_idx, req, vec![]).await?;
         }
         _ => {}
     }
