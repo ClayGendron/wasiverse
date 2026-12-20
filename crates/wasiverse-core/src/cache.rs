@@ -292,10 +292,20 @@ impl ModuleCache {
     }
 
     /// Open the entry `filename` for the program `program_sha256`, only when its record names that
-    /// program and the very file written with it. The engine writes a record
-    /// only for a module it compiled from the program, or one a download checked against the
-    /// program's pin. A module put under the program's name in any other way, by `compile --out`
-    /// or a copy, has no record that matches it, so it is not run as that program.
+    /// program and holds the entry's bytes. The engine writes a record only for a module it
+    /// compiled from the program, or one a download checked against the program's pin, and the
+    /// record holds the BLAKE3 digest of the bytes it wrote and a stamp of the file it wrote them
+    /// to: its inode, size, and time. A file the stamp still names is trusted without a read. A
+    /// file it does not name, as in a cache copied into a new image or a new host, is read whole
+    /// and used only when its digest is the record's; its stamp is then written into the record,
+    /// so the next run reads nothing, or, where the folder may not be written, every run reads it.
+    /// Any other file under the program's name, a copy of another program's module or bytes
+    /// changed by one, is not run as that program, and the program is compiled again.
+    ///
+    /// None of this guards against whoever may write the cache folder. A compiled module is
+    /// native code, and such a writer can write an entry and a record that matches it, by its
+    /// stamp before this check read bytes and by its digest now: the folder is the boundary. It
+    /// must be its owner's alone, which the folder's own check holds before any entry is opened.
     fn open_entry(
         &self,
         resolved_dir: &Path,
@@ -337,9 +347,30 @@ impl ModuleCache {
         if source != program_sha256 {
             return Err(refused("it was compiled from another program"));
         }
-        if says("file=") != Some(file_stamp(&file)?.as_str()) {
-            return Err(refused("it is not the file its record was written with"));
+        let stamp = file_stamp(&file)?;
+        if says("file=") == Some(stamp.as_str()) {
+            return Ok(file);
         }
+        let mut file = file;
+        let digest = record.split_whitespace().next().unwrap_or("");
+        if blake3_of_file(&mut file)? != digest {
+            return Err(refused("it is not the bytes its record names"));
+        }
+        // The stamp is written again so the next run trusts the file without a read. A folder
+        // that may not be written, such as an image's layer, keeps the old one, and the entry is
+        // used all the same.
+        let restamped = record
+            .split_whitespace()
+            .filter(|tok| !tok.starts_with("file="))
+            .chain(std::iter::once(format!("file={stamp}").as_str()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = write_atomic_cache_file(
+            resolved_dir,
+            &format!("{filename}.blake3"),
+            format!("{restamped}\n").as_bytes(),
+            allow_system,
+        );
         Ok(file)
     }
 
@@ -677,6 +708,31 @@ pub struct CacheVerifyReport {
     pub corrupted: Vec<(String, String)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes this thread hashed to check a cache entry against its record.
+    static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The BLAKE3 digest of `file`, read from its start, which is where the file is left.
+fn blake3_of_file(file: &mut File) -> std::io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        #[cfg(test)]
+        HASHED.with(|h| h.set(h.get() + n as u64));
+        hasher.update(&buf[..n]);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
 /// Verify `<filename>.blake3` sidecar against `file`, returning `(had_sidecar, has_start_section)`.
 /// Fails closed to `has_start_section = true` unless the verified sidecar explicitly states `start=0`.
 fn verify_sidecar_for_file(
@@ -817,5 +873,81 @@ impl ArbitraryWasmCache {
 
     pub fn into_arc(self) -> Arc<Self> {
         Arc::new(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn copy_folder(from: &Path, to: &Path) {
+        std::fs::create_dir(to).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // A copy keeps each file's mode, as `cp -p` and an image's layer do.
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+
+    /// The file the record's stamp names is trusted without a read; a copy is read once, then
+    /// trusted on the stamp written for it.
+    #[test]
+    fn an_entry_its_stamp_names_is_loaded_without_a_read() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let first = tmp.path().join("first");
+        let engine = Engine::default();
+        let cache = |dir: &Path| {
+            ModuleCache::new(
+                &engine,
+                "portable",
+                CacheConfig {
+                    dir: Some(dir.to_path_buf()),
+                    ..CacheConfig::default()
+                },
+            )
+            .unwrap()
+        };
+        let wasm = wat::parse_str("(module (func (export \"_start\")))").unwrap();
+        let (_, sha) = cache(&first)
+            .load_or_compile_wasm(&engine, &wasm, None)
+            .unwrap();
+        let hashed = || HASHED.with(|h| h.get());
+
+        let before = hashed();
+        assert!(
+            cache(&first)
+                .try_load_cached(&engine, &sha)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(hashed(), before, "the fast path read the entry");
+
+        let copied = tmp.path().join("copied");
+        copy_folder(&first, &copied);
+        let size: u64 = std::fs::read_dir(&copied)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "cwasm"))
+            .map(|p| p.metadata().unwrap().len())
+            .sum();
+        assert!(
+            cache(&copied)
+                .try_load_cached(&engine, &sha)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(hashed(), before + size);
+        assert!(
+            cache(&copied)
+                .try_load_cached(&engine, &sha)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(hashed(), before + size, "the stamp was not written again");
     }
 }

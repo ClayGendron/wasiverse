@@ -647,6 +647,126 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// A cache filled in one place and copied to another, as an image built once and run in a new
+/// container, holds files with other inodes and times. Each entry is then checked against the
+/// digest its record holds, used when it matches, and its record written again, so the next run
+/// trusts it without reading it. An entry whose bytes changed, or whose record names another
+/// program, is compiled again. A copy the run may not write is used all the same.
+#[test]
+fn a_copied_cache_is_used_after_its_bytes_are_checked() {
+    let demo = Demo::new();
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+    let got = demo
+        .cmd("download", &["demo", "--from", folder.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    let first = demo.tmp.path().join("cache");
+    let run_in = |cache: &Path, want_compiled: u64| -> String {
+        let out = cmd()
+            .args(["run", "--json"])
+            .args(["--catalog", demo.manifest.to_str().unwrap()])
+            .args(["--store", demo.store().to_str().unwrap()])
+            .args(["--cache-dir", cache.to_str().unwrap()])
+            .arg("demo")
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+        assert_eq!(v["exit_code"], 0, "{v}");
+        assert_eq!(
+            v["stats"]["compiled"],
+            want_compiled,
+            "{v} {}",
+            text(&out.stderr)
+        );
+        text(&out.stderr)
+    };
+    run_in(&first, 1);
+    let entry_name = std::fs::read_dir(&first)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.ends_with(".cwasm"))
+        .unwrap();
+    let record_name = format!("{entry_name}.blake3");
+    let n = std::cell::Cell::new(0);
+    let copy = |change: &dyn Fn(&Path)| -> PathBuf {
+        n.set(n.get() + 1);
+        let to = demo.tmp.path().join(format!("copy-{}", n.get()));
+        std::fs::create_dir(&to).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // A copy keeps each file's mode, as `cp -p` and an image's layer do.
+        for name in [&entry_name, &record_name] {
+            std::fs::copy(first.join(name), to.join(name)).unwrap();
+        }
+        change(&to);
+        to
+    };
+    let stamp = |cache: &Path| -> String {
+        let record = std::fs::read_to_string(cache.join(&record_name)).unwrap();
+        record
+            .split_whitespace()
+            .find(|t| t.starts_with("file="))
+            .unwrap()
+            .to_string()
+    };
+
+    // A plain copy: used without a compile or a word, and its record now names the copy.
+    let copied = copy(&|_| {});
+    let before = stamp(&copied);
+    assert_eq!(run_in(&copied, 0), "");
+    assert_ne!(stamp(&copied), before, "the record was not written again");
+    assert_eq!(run_in(&copied, 0), "");
+
+    // One byte of the compiled program changed: compiled again.
+    let flipped = copy(&|to| {
+        let path = to.join(&entry_name);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.len() / 2;
+        bytes[at] ^= 0x01;
+        std::fs::write(&path, bytes).unwrap();
+    });
+    let said = run_in(&flipped, 1);
+    assert!(said.contains("not the bytes its record names"), "{said}");
+    run_in(&flipped, 0);
+
+    // The record names another program: compiled again.
+    let other = copy(&|to| {
+        let path = to.join(&record_name);
+        let record = std::fs::read_to_string(&path).unwrap();
+        let source = record
+            .split_whitespace()
+            .find(|t| t.starts_with("source="))
+            .unwrap();
+        std::fs::write(
+            &path,
+            record.replace(source, &format!("source={}", "0".repeat(64))),
+        )
+        .unwrap();
+    });
+    let said = run_in(&other, 1);
+    assert!(said.contains("compiled from another program"), "{said}");
+
+    // A copy the run may not write, as an image's layer: used every time, and left as it was.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let frozen = copy(&|_| {});
+        let before = stamp(&frozen);
+        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(run_in(&frozen, 0), "");
+        assert_eq!(run_in(&frozen, 0), "");
+        assert_eq!(stamp(&frozen), before);
+        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
 /// An entry written before records named their program, or with no record at all, is compiled
 /// again without a word: the run says nothing, and the entry it writes in its place has a record.
 #[test]
