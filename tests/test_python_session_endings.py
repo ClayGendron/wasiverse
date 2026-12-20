@@ -1418,3 +1418,114 @@ def test_a_caller_that_leaves_at_the_last_files_hand_over_commits_nothing(
         assert after == [("write", "/b.txt", b"turn wrote b")] * (not inside), source.log
         assert _staged(s) == (0, 0)
 
+
+class RunLeavingHandles(StagingHandles):
+    """A provider by handle for a one-shot run whose call `at`, a `(method, path)`, makes the
+    caller leave, as `LeavingHandles` does. With `asynchronous`, its `write` and `close` are
+    `async def`, and with `inside` the call waits far past any test's time once it has left."""
+
+    def __init__(self, at: tuple[str, str], asynchronous: bool, inside: bool) -> None:
+        super().__init__("")
+        self.at = at
+        self.inside = inside
+        self.leave: Any = None
+        self.left_at: int | None = None
+        if asynchronous:
+            self.write = self._async_write  # type: ignore[method-assign,assignment]
+            self.close = self._async_close  # type: ignore[method-assign,assignment]
+
+    def _leaves(self, method: str, handle: int) -> bool:
+        if (method, self.staged[handle][0]) == self.at and self.left_at is None:
+            self.left_at = len(self.log)
+            self.leave()
+            return True
+        return False
+
+    def write(
+        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
+    ) -> int:
+        self._leaves("write", handle)
+        return super().write(handle, data, offset=offset, append=append)
+
+    def close(self, handle: int, *, commit: bool = True) -> None:
+        if handle in self.staged:
+            self._leaves("close", handle)
+        super().close(handle, commit=commit)
+
+    async def _async_write(
+        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
+    ) -> int:
+        if self._leaves("write", handle) and self.inside:
+            await asyncio.sleep(60)
+        return StagingHandles.write(self, handle, data, offset=offset, append=append)
+
+    async def _async_close(self, handle: int, *, commit: bool = True) -> None:
+        if handle in self.staged and self._leaves("close", handle) and self.inside:
+            await asyncio.sleep(60)
+        StagingHandles.close(self, handle, commit=commit)
+
+
+RUN_LEAVES = {
+    "at its exit's close of a, after a blocking provider answers": (
+        ("close", "/a.txt"),
+        False,
+        False,
+    ),
+    "at its exit's close of a, inside an async def close": (("close", "/a.txt"), True, True),
+    "at its exit's close of a, after an async def close answers": (
+        ("close", "/a.txt"),
+        True,
+        False,
+    ),
+    "at a write while the program runs, after a blocking provider answers": (
+        ("write", "/b.txt"),
+        False,
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(RUN_LEAVES))
+def test_a_run_its_caller_leaves_commits_nothing_after_and_closes_its_open_files(
+    artifacts_ready: Path, case: str
+) -> None:
+    """A one-shot `run_async` leaves `x`, `a`, and `b` open on a provider by handle at its exit,
+    which closes them in that order, each with `commit`. Its task is cancelled from inside the
+    provider. What the provider answered before is kept, nothing is written or committed after,
+    and each file still open is closed once with `commit` false, as a session's turn is."""
+    at, asynchronous, inside = RUN_LEAVES[case]
+    source = RunLeavingHandles(at, asynchronous, inside)
+    code = (
+        "import os\n"
+        "x = os.open('/w/x.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "os.write(x, b'turn wrote x')\n" + TWO_FILES_LEFT_OPEN.removeprefix("import os\n")
+    )
+
+    async def run() -> None:
+        task = asyncio.ensure_future(
+            wasiverse.run_async(
+                "python", ["-c", code], mounts=[wasiverse.Mount(source, "/w", writable=True)]
+            )
+        )
+        source.leave = task.cancel
+        await task
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run())
+    assert source.left_at is not None, source.log
+    # The call the caller left at, where the provider answered it, comes first; every call after
+    # it is a close with no commit.
+    left, after = (
+        source.log[: source.left_at + 1 - inside],
+        source.log[source.left_at + 1 - inside :],
+    )
+    assert all(method == "close" and commit is False for method, _, commit in after), source.log
+    kept = {path for method, path, commit in left if method == "close" and commit}
+    assert source.files == {
+        path: b"turn wrote " + path[1:2].encode() if path in kept else b""
+        for path in ("/x.txt", "/a.txt", "/b.txt")
+    }, source.log
+    if not asynchronous:
+        closed = [path for _, path, _ in after]
+        assert sorted(closed) == sorted({"/x.txt", "/a.txt", "/b.txt"} - kept), source.log
+        assert source.staged == {}, source.log
