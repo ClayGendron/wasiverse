@@ -3755,11 +3755,13 @@ fn normalized_file_times_are_the_fixed_clocks_start_and_never_1970() {
     assert!(FIXED_REALTIME_START_NS > year_1980_ns);
 }
 
+/// A path call, its paths, and the errno it must give.
+type DotRow = (&'static str, &'static [&'static str], Errno);
+
 /// Each path call on a path whose last part is `.`, in `/w` over a file `f` and an empty folder
-/// `d`: the call, its paths, and the errno it gives. A path that ends in `.` names a folder, so
-/// after a file it is `ENOTDIR`; a folder it names is there already, so it is never made,
-/// removed, or moved.
-const DOT_ROWS: &[(&str, &[&str], Errno)] = &[
+/// `d`. A path that ends in `.` names a folder, so after a file it is `ENOTDIR`; a folder it
+/// names is there already, so it is never made, removed, or moved.
+const DOT_ROWS: &[DotRow] = &[
     ("open", &["f/."], Errno::NotDir),
     ("open", &["f/./"], Errno::NotDir),
     ("open", &["f/././"], Errno::NotDir),
@@ -3789,12 +3791,41 @@ const DOT_ROWS: &[(&str, &[&str], Errno)] = &[
     ("symlink", &["f", "s/."], Errno::Exist),
 ];
 
-/// A program that makes each of `DOT_ROWS`' calls in order and stores its errno at `4 * row`.
-fn dot_rows_wat() -> String {
+/// The same over links in `/w`: `ld` to the folder `d` and `lf` to the file `f`. The link is
+/// not the path's last part, so it is followed even by a call told not to follow a link, and
+/// the path names what it points to. "open" and "stat_nofollow" follow no last link.
+const LINK_DOT_ROWS: &[DotRow] = &[
+    ("open", &["ld/."], Errno::Success),
+    ("open", &["ld/"], Errno::Success),
+    ("open", &["ld/./"], Errno::Success),
+    ("open", &["lf/."], Errno::NotDir),
+    ("stat", &["ld/."], Errno::Success),
+    ("stat_nofollow", &["ld/."], Errno::Success),
+    ("stat_nofollow", &["lf/."], Errno::NotDir),
+    ("utime", &["lf/."], Errno::NotDir),
+    ("readlink", &["ld/."], Errno::Inval),
+    ("readlink", &["lf/."], Errno::NotDir),
+    ("mkdir", &["ld/."], Errno::Exist),
+    ("rmdir", &["ld/."], Errno::Inval),
+    ("rename", &["ld/.", "e"], Errno::Busy),
+];
+
+/// Calls through `out`, a link in `/w` that points out of the mount. Each is refused: a last `.`
+/// follows the link, but never out of its mount or grant.
+const OUT_ROWS: &[(&str, &[&str])] = &[
+    ("open", &["out/."]),
+    ("open", &["out/"]),
+    ("stat", &["out/."]),
+    ("stat_nofollow", &["out/."]),
+    ("mkdir", &["out/."]),
+];
+
+/// A program that makes each row's call in order and stores its errno at `4 * row`.
+fn rows_wat(rows: &[(&str, &[&str])]) -> String {
     let mut data = String::new();
     let mut calls = String::new();
     let mut at = 4096;
-    for (row, (call, paths, _)) in DOT_ROWS.iter().enumerate() {
+    for (row, (call, paths)) in rows.iter().enumerate() {
         let mut args = Vec::new();
         for path in *paths {
             data.push_str(&format!("(data (i32.const {at}) \"{path}\")\n"));
@@ -3817,6 +3848,10 @@ fn dot_rows_wat() -> String {
             ),
             "stat" => format!(
                 "(call $path_filestat_get (i32.const 3) (i32.const 1) {} (i32.const 2048))",
+                args[0]
+            ),
+            "stat_nofollow" => format!(
+                "(call $path_filestat_get (i32.const 3) (i32.const 0) {} (i32.const 2048))",
                 args[0]
             ),
             "utime" => format!(
@@ -3869,30 +3904,70 @@ fn dot_rows_wat() -> String {
     )
 }
 
-/// Run `DOT_ROWS` against `fs` mounted writable at `/w`, which holds `f` and `d`, and check each
-/// row's errno and that the tree is as it was.
-fn check_dot_rows(fs: Arc<dyn HandleFs>) {
+/// Each row's call and paths, without what it must give.
+fn calls_of(rows: &[DotRow]) -> Vec<(&'static str, &'static [&'static str])> {
+    rows.iter().map(|&(call, paths, _)| (call, paths)).collect()
+}
+
+/// The errno each row gives with `fs` mounted writable at `/w`, all rows in one program.
+fn errnos_on_an_inline_mount(fs: &Arc<dyn HandleFs>, rows: &[(&str, &[&str])]) -> Vec<u32> {
     let cfg = WasiConfig {
         mounts: vec![MountSpec {
             guest_path: "/w".into(),
             writable: true,
-            backend: MountBackend::Inline(Arc::clone(&fs)),
+            backend: MountBackend::Inline(Arc::clone(fs)),
             count_calls: true,
         }],
         ..WasiConfig::default()
     };
-    let (res, _, mem) = run_wat(&dot_rows_wat(), cfg);
+    let (res, _, mem) = run_wat(&rows_wat(rows), cfg);
     res.unwrap();
-    let got: Vec<_> = DOT_ROWS
+    (0..rows.len())
+        .map(|row| read_u32_le(&mem, row * 4))
+        .collect()
+}
+
+/// The errno each row gives on a mount the caller serves from `fs`, each row a program of its
+/// own, with what the caller was asked for it. No row asks for more than one stat per path.
+fn errnos_on_a_served_mount(fs: &Arc<dyn HandleFs>, rows: &[(&str, &[&str])]) -> Vec<u32> {
+    rows.iter()
+        .map(|row| {
+            let mut asked = Vec::new();
+            let (res, _, mem) =
+                run_wat_with_host(&rows_wat(&[*row]), served_mount_config(), |req| {
+                    serve_from(fs.as_ref(), &mut asked, req)
+                });
+            res.unwrap();
+            let stats = asked.iter().filter(|&&m| m == "stat").count();
+            assert!(stats <= row.1.len(), "{row:?} asked {asked:?}");
+            read_u32_le(&mem, 0)
+        })
+        .collect()
+}
+
+/// Check that each row gave what it must, by its call and paths.
+fn assert_rows(rows: &[DotRow], got: Vec<u32>) {
+    let got: Vec<_> = rows
         .iter()
-        .enumerate()
-        .map(|(row, (call, paths, _))| (*call, paths.to_vec(), read_u32_le(&mem, row * 4)))
+        .zip(got)
+        .map(|(&(call, paths, _), errno)| (call, paths, errno))
         .collect();
-    let want: Vec<_> = DOT_ROWS
+    let want: Vec<_> = rows
         .iter()
-        .map(|(call, paths, errno)| (*call, paths.to_vec(), errno.as_u16() as u32))
+        .map(|&(call, paths, errno)| (call, paths, errno.as_u16() as u32))
         .collect();
     assert_eq!(got, want);
+}
+
+/// Check that each call through `out` was refused.
+fn assert_out_refused(got: Vec<u32>) {
+    for (row, errno) in OUT_ROWS.iter().zip(got) {
+        assert_ne!(errno, Errno::Success.as_u16() as u32, "{row:?}");
+    }
+}
+
+/// Check that the rows left `fs` as it was: `f` and `d` there, and nothing they named made.
+fn assert_tree_unchanged(fs: &Arc<dyn HandleFs>) {
     assert_eq!(
         fs.stat_path("f", false).unwrap().file_type,
         FileType::RegularFile
@@ -3907,25 +3982,78 @@ fn check_dot_rows(fs: Arc<dyn HandleFs>) {
     }
 }
 
-#[test]
-fn a_path_whose_last_part_is_dot_names_a_folder_on_memfs() {
+/// A memory tree with the file `f`, the folder `d`, and the links `ld`, `lf`, and `out`.
+fn memfs_dot_tree() -> Arc<dyn HandleFs> {
     let fs = MemFs::new(true, 1024 * 1024);
     fs.add_file_bytes("f", b"x".to_vec());
     fs.add_dir("d");
-    check_dot_rows(fs.into_arc());
+    let fs = fs.into_arc();
+    fs.symlink("d", "ld").unwrap();
+    fs.symlink("f", "lf").unwrap();
+    fs.symlink("../outside", "out").unwrap();
+    fs
+}
+
+#[test]
+fn a_path_whose_last_part_is_dot_names_a_folder_on_memfs() {
+    let fs = memfs_dot_tree();
+    assert_rows(
+        DOT_ROWS,
+        errnos_on_an_inline_mount(&fs, &calls_of(DOT_ROWS)),
+    );
+    assert_rows(
+        LINK_DOT_ROWS,
+        errnos_on_an_inline_mount(&fs, &calls_of(LINK_DOT_ROWS)),
+    );
+    assert_out_refused(errnos_on_an_inline_mount(&fs, OUT_ROWS));
+    assert_tree_unchanged(&fs);
+}
+
+#[test]
+fn a_path_whose_last_part_is_dot_names_a_folder_on_a_served_mount() {
+    let fs = memfs_dot_tree();
+    assert_rows(DOT_ROWS, errnos_on_a_served_mount(&fs, &calls_of(DOT_ROWS)));
+    assert_rows(
+        LINK_DOT_ROWS,
+        errnos_on_a_served_mount(&fs, &calls_of(LINK_DOT_ROWS)),
+    );
+    assert_out_refused(errnos_on_a_served_mount(&fs, OUT_ROWS));
+    assert_tree_unchanged(&fs);
 }
 
 #[cfg(feature = "os-fs")]
 #[test]
 fn a_path_whose_last_part_is_dot_names_a_folder_on_a_host_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("f"), b"x").unwrap();
-    std::fs::create_dir(tmp.path().join("d")).unwrap();
-    check_dot_rows(
-        HostDirFs::open_ambient(tmp.path(), true)
-            .unwrap()
-            .into_arc(),
+    let root = tmp.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(tmp.path().join("outside")).unwrap();
+    std::fs::write(root.join("f"), b"x").unwrap();
+    std::fs::create_dir(root.join("d")).unwrap();
+    let fs = HostDirFs::open_ambient(&root, true).unwrap().into_arc();
+    assert_rows(
+        DOT_ROWS,
+        errnos_on_an_inline_mount(&fs, &calls_of(DOT_ROWS)),
     );
+    // Links need no privilege on Unix alone.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("d", root.join("ld")).unwrap();
+        std::os::unix::fs::symlink("f", root.join("lf")).unwrap();
+        std::os::unix::fs::symlink("../outside", root.join("out")).unwrap();
+        assert_rows(
+            LINK_DOT_ROWS,
+            errnos_on_an_inline_mount(&fs, &calls_of(LINK_DOT_ROWS)),
+        );
+        assert_out_refused(errnos_on_an_inline_mount(&fs, OUT_ROWS));
+        assert!(
+            std::fs::read_dir(tmp.path().join("outside"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+    assert_tree_unchanged(&fs);
 }
 
 /// A writable mount the caller serves at `/remote`.

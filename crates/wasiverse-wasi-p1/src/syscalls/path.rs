@@ -388,11 +388,15 @@ async fn handle_path_open<T: WasiHostAccess>(
     }
 
     let folder_only = open_flags.directory || resolved.trailing_slash;
+    // A last `/` or `.` makes a link the path's folder rather than its last part, so the link
+    // is followed even when the program asked for none, as stat does. The file system still
+    // follows no link out of its mount or grant.
     let req = FsRequest::Open {
         mount_id: ctx.mount_id,
         path: resolved.rel.clone(),
         folder_only,
-        follow_symlinks: (args.dirflags & lookupflags::SYMLINK_FOLLOW) != 0,
+        follow_symlinks: (args.dirflags & lookupflags::SYMLINK_FOLLOW) != 0
+            || resolved.trailing_slash,
         open_flags,
         access,
         fd_flags,
