@@ -79,8 +79,11 @@ impl Mount {
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum MountSource {
-    /// These files, by path within the mount, held in memory. A path that ends in `/` names an
-    /// empty folder.
+    /// These files, by path within the mount, held in memory. A path that ends in `/` and holds
+    /// no bytes names an empty folder. A path may begin with one `/`. A run or a session refuses,
+    /// before any work, a path whose file the mount would lose: an empty one, one with an empty,
+    /// `.`, or `..` part, a file's that ends in `/`, one with a NUL, a backslash, or a colon, two
+    /// paths of one file, and a file that another path makes a folder.
     Memory(BTreeMap<String, Vec<u8>>),
     /// The files of a zip archive on the host, read-only.
     Zip(PathBuf),

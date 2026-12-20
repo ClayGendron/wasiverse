@@ -1,12 +1,64 @@
-//! The bytes a memory mount may hold. The program `memory_budget.wat` is the one the Python and
-//! Node checks use.
+//! A memory mount's names and the bytes it may hold. The rows of `conformance/memory_sources.json` and the program
+//! `memory_budget.wat` are the same ones the Python and Node checks use.
 
+use crate::lower::memory_names;
 use crate::{
     Cache, Catalog, Error, Mount, MountSource, RunOptions, SessionOptions, TurnOptions, Wasiverse,
     WasiverseOptions,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use tempfile::TempDir;
+
+const ROWS: &str = include_str!("../../../conformance/memory_sources.json");
+
+/// A row's files and folders as a memory mount holds them: a folder is a key that ends in `/`
+/// and holds no bytes.
+fn row_files(row: &serde_json::Value) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for (key, text) in row["files"].as_object().unwrap() {
+        files.insert(key.clone(), text.as_str().unwrap().as_bytes().to_vec());
+    }
+    for dir in row["dirs"].as_array().unwrap() {
+        let dir = dir.as_str().unwrap();
+        let key = if dir.ends_with('/') {
+            dir.to_string()
+        } else {
+            format!("{dir}/")
+        };
+        files.insert(key, Vec::new());
+    }
+    files
+}
+
+fn strings(v: &serde_json::Value) -> BTreeSet<String> {
+    match v {
+        serde_json::Value::Object(map) => map.keys().cloned().collect(),
+        _ => v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect(),
+    }
+}
+
+#[test]
+fn each_row_holds_or_is_refused_by_name() {
+    let doc: serde_json::Value = serde_json::from_str(ROWS).unwrap();
+    for row in doc["rows"].as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let held = memory_names(&row_files(row));
+        match row.get("refused") {
+            Some(words) => assert_eq!(held.unwrap_err(), words.as_str().unwrap(), "{id}"),
+            None => {
+                let (files, dirs) = held.unwrap();
+                assert_eq!(files, strings(&row["keeps"]["files"]), "{id}");
+                assert_eq!(dirs, strings(&row["keeps"]["dirs"]), "{id}");
+            }
+        }
+    }
+}
 
 fn memory(files: &[(&str, usize)], at: &str, writable: bool) -> Mount {
     let source = MountSource::Memory(
@@ -72,6 +124,16 @@ fn refused(wv: &Wasiverse, mounts: Vec<Mount>) -> String {
         Err(Error::Invalid { message, .. }) => message,
         other => panic!("not refused as invalid: {other:?}"),
     }
+}
+
+#[test]
+fn a_name_the_mount_would_lose_is_refused_before_the_run() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path(), None);
+    assert_eq!(
+        refused(&wv, vec![memory(&[("a//b", 1)], "/m", false)]),
+        r#"mounts[0]: memory file "a//b" has an empty part"#
+    );
 }
 
 #[test]

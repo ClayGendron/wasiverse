@@ -10,6 +10,7 @@ import asyncio
 import collections
 import enum
 import inspect
+import json
 import math
 import operator
 import os
@@ -205,8 +206,12 @@ class HandleFileProvider(Protocol):
 
 class MemorySource:
     """Files a mount holds in memory. `files` maps each path within the mount to its bytes, or
-    to text, kept as UTF-8, and `dirs` names empty folders. A writable mount keeps the program's
-    writes for the run or the session alone. The mapping given here never changes."""
+    to text, kept as UTF-8, and `dirs` names empty folders. A path may begin with one `/`, and a
+    folder may end with one. A name the mount would lose is refused here, with `ValueError`: an
+    empty one, one with an empty, `.`, or `..` part, a file's that ends in `/`, one with a NUL, a
+    backslash, or a colon, two that name one file, and a file that another name makes a folder.
+    The source copies what it is given, so a change to it after never reaches a mount. A
+    writable mount keeps the program's writes for the run or the session alone."""
 
     __slots__ = ("_dirs", "_files")
 
@@ -219,39 +224,90 @@ class MemorySource:
                 f"{type(files).__name__}"
             )
         kept: dict[str, bytes] = {}
+        keys: dict[str, str] = {}
         for path, data in files.items():
             if not isinstance(path, str):
                 raise TypeError(f"a MemorySource's path must be a str, not {type(path).__name__}")
             if isinstance(data, str):
-                kept[path] = data.encode("utf-8")
+                held = data.encode("utf-8")
             elif isinstance(data, (bytes, bytearray, memoryview)):
-                kept[path] = bytes(data)
+                held = bytes(data)
             else:
                 raise TypeError(
-                    f"a MemorySource's file {path!r} must be bytes or text, not "
+                    f"a MemorySource's file {_quoted(path)} must be bytes or text, not "
                     f"{type(data).__name__}"
                 )
+            name = _memory_name(path, folder=False)
+            if name in keys:
+                raise ValueError(
+                    f"a MemorySource's file {_quoted(path)} names the same file as "
+                    f"{_quoted(keys[name])}"
+                )
+            keys[name] = path
+            kept[name] = held
         if isinstance(dirs, (str, bytes)) or not isinstance(dirs, Iterable):
             raise TypeError(f"a MemorySource's dirs must be paths, not {type(dirs).__name__}")
-        folders = tuple(dirs)
-        for d in folders:
+        folders: dict[str, str] = {}
+        for d in tuple(dirs):
             if not isinstance(d, str):
                 raise TypeError(f"a MemorySource's folder must be a str, not {type(d).__name__}")
+            folders.setdefault(_memory_name(d, folder=True), d)
+        # A folder named twice loses nothing, but a file that is also a folder loses its bytes.
+        made_folders: dict[str, str] = {}
+        for name, key in [*keys.items(), *folders.items()]:
+            parts = name.split("/")
+            for n in range(1, len(parts)):
+                made_folders.setdefault("/".join(parts[:n]), key)
+        for name, key in keys.items():
+            by = folders.get(name, made_folders.get(name))
+            if by is not None:
+                raise ValueError(
+                    f"a MemorySource's file {_quoted(key)} is also a folder, by {_quoted(by)}"
+                )
         self._files = types.MappingProxyType(kept)
-        self._dirs = folders
+        self._dirs = tuple(folders)
 
     @property
     def files(self) -> Mapping[str, bytes]:
-        """Each file's path within the mount and its bytes."""
+        """Each file's path within the mount, with no leading `/`, and its bytes."""
         return self._files
 
     @property
     def dirs(self) -> tuple[str, ...]:
-        """The empty folders, by path within the mount."""
+        """The empty folders, by path within the mount, with no leading or trailing `/`."""
         return self._dirs
 
     def __repr__(self) -> str:
         return f"MemorySource({len(self._files)} files, {len(self._dirs)} folders)"
+
+
+def _quoted(name: str) -> str:
+    """A name as a memory source's refusals give it, the same in each library."""
+    return json.dumps(name, ensure_ascii=False)
+
+
+def _memory_name(key: str, *, folder: bool) -> str:
+    """A memory source's name for `key`, without its one leading `/`, or a folder's one trailing
+    `/`; refused when the mount could not serve a file or folder by it. A program cannot reach
+    a name with a NUL or a backslash, and a colon is refused as a served mount refuses it."""
+    kind = "folder" if folder else "file"
+    name = key[1:] if key.startswith("/") else key
+    if folder and name.endswith("/"):
+        name = name[:-1]
+    reason = None
+    if not name:
+        reason = "is empty"
+    elif not folder and name.endswith("/"):
+        reason = "ends in a slash, which names a folder"
+    elif any(c in name for c in "\0\\:"):
+        reason = "holds a NUL, a backslash, or a colon"
+    elif "" in name.split("/"):
+        reason = "has an empty part"
+    elif any(part in (".", "..") for part in name.split("/")):
+        reason = 'has a "." or ".." part'
+    if reason is not None:
+        raise ValueError(f"a MemorySource's {kind} {_quoted(key)} {reason}")
+    return name
 
 
 @dataclass(frozen=True)

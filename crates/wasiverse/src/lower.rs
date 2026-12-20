@@ -14,7 +14,7 @@ use crate::results::ResultHost;
 use crate::snapshot::Snapshot;
 use crate::tools::ToolHost;
 use crate::tools::{Gate, Tool};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
@@ -502,8 +502,8 @@ const MAX_SNAPSHOT_CODE_BYTES: usize = 16 << 20;
 /// 5. limits that cannot hold, then code for a snapshot past 16 MiB;
 /// 6. a NUL in an argument;
 /// 7. env keys and values;
-/// 8. the root's path, then each grant and each mount by its sandbox path, then the bytes each
-///    memory mount's starting files hold;
+/// 8. the root's path, then each grant and each mount by its sandbox path, then each memory
+///    mount's names and the bytes its starting files hold;
 /// 9. the working directory: its spelling, `PWD` in env, and what serves it;
 /// 10. for Python, a grant, a mount or a working directory at or under its library folder.
 ///
@@ -699,7 +699,8 @@ fn check_mount(
     Ok(())
 }
 
-/// Refuse memory mounts whose starting files hold more than `staged_bytes` together. The engine holds each memory mount's files in the
+/// Refuse a memory mount whose names would lose a file, and memory mounts whose starting files
+/// hold more than `staged_bytes` together. The engine holds each memory mount's files in the
 /// host's memory, read-only or writable, in one budget for the run or the session that the
 /// program's writes to them share, so their starting files count against it. Taking them past
 /// it would leave a writable mount no room for any write, with no word to the caller.
@@ -709,6 +710,7 @@ fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Erro
         let MountSource::Memory(files) = &m.source else {
             continue;
         };
+        memory_names(files).map_err(|why| invalid(format!("mounts[{i}]: memory {why}")))?;
         let own = files
             .values()
             .map(Vec::len)
@@ -728,6 +730,82 @@ fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Erro
         }
     }
     Ok(())
+}
+
+/// The names a memory mount keeps for its files and its folders. A key that ends in `/` and
+/// holds no bytes names a folder. Each name drops its key's one leading `/`, and a folder's its
+/// one trailing `/`. A key whose file or folder the mount would lose is refused, in words that
+/// name it: an empty name, one with an empty, `.`, or `..` part, a file's that ends in `/`, one
+/// with a NUL, a backslash, or a colon, two keys of one file, and a file that another key makes
+/// a folder. A memory source in Python and Node holds to the same rules, in the same words.
+pub(crate) fn memory_names(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut folders: BTreeMap<&str, &str> = BTreeMap::new();
+    for (key, bytes) in files {
+        let folder = key.ends_with('/') && bytes.is_empty();
+        let name = memory_name(key, folder)?;
+        if folder {
+            folders.entry(name).or_insert(key);
+        } else if let Some(first) = keys.insert(name, key) {
+            return Err(format!(
+                "file {} names the same file as {}",
+                quoted(key),
+                quoted(first)
+            ));
+        }
+    }
+    // A folder named twice loses nothing, but a file that is also a folder loses its bytes.
+    let mut made_folders: BTreeMap<&str, &str> = BTreeMap::new();
+    for (name, key) in keys.iter().chain(folders.iter()) {
+        for (at, _) in name.match_indices('/') {
+            made_folders.entry(&name[..at]).or_insert(key);
+        }
+    }
+    for (name, key) in &keys {
+        if let Some(by) = folders.get(name).or_else(|| made_folders.get(name)) {
+            return Err(format!(
+                "file {} is also a folder, by {}",
+                quoted(key),
+                quoted(by)
+            ));
+        }
+    }
+    let names = |m: BTreeMap<&str, &str>| m.into_keys().map(str::to_string).collect();
+    Ok((names(keys), names(folders)))
+}
+
+/// A memory mount's name for `key`, or the words that refuse it. A program cannot reach a name
+/// with a NUL or a backslash, and a colon is refused as a mount the caller serves refuses it.
+/// The rules a served mount keeps for Windows' device names and for a last dot or space are not
+/// kept here: a memory mount is joined onto no host folder, and a program may make such a name
+/// in one itself.
+fn memory_name(key: &str, folder: bool) -> Result<&str, String> {
+    let mut name = key.strip_prefix('/').unwrap_or(key);
+    if folder {
+        name = name.strip_suffix('/').unwrap_or(name);
+    }
+    let reason = if name.is_empty() {
+        "is empty"
+    } else if !folder && name.ends_with('/') {
+        "ends in a slash, which names a folder"
+    } else if name.contains(['\0', '\\', ':']) {
+        "holds a NUL, a backslash, or a colon"
+    } else if name.split('/').any(str::is_empty) {
+        "has an empty part"
+    } else if name.split('/').any(|part| part == "." || part == "..") {
+        r#"has a "." or ".." part"#
+    } else {
+        return Ok(name);
+    };
+    let kind = if folder { "folder" } else { "file" };
+    Err(format!("{kind} {} {reason}", quoted(key)))
+}
+
+/// A name as a memory mount's refusals give it, the same in each library: as JSON spells it.
+fn quoted(name: &str) -> String {
+    serde_json::to_string(name).unwrap_or_else(|_| format!("{name:?}"))
 }
 
 /// Whether a writable `/` serves `/tmp`: a root, with no grant or mount of `/tmp` of its own.

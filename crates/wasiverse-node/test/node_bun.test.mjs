@@ -3554,6 +3554,67 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
   }
 });
 
+// The names a memory source takes, row by row, the same rows Python and Rust check. A name that
+// holds is kept in its normal form, and a refused one is named in the refusal.
+testCase("a_memory_source_keeps_every_name_it_takes", () => {
+  const rows = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "conformance", "memory_sources.json"), "utf8")
+  ).rows;
+  for (const row of rows) {
+    if (row.refused !== undefined) {
+      assert.throws(
+        () => new MemorySource(row.files, row.dirs),
+        (err) => {
+          assert.ok(err instanceof TypeError, row.id);
+          assert.equal(err.code, ERROR_CODES.INVALID, row.id);
+          assert.equal(err.message, `a MemorySource's ${row.refused}`, row.id);
+          return true;
+        }
+      );
+      continue;
+    }
+    const source = new MemorySource(row.files, row.dirs);
+    const kept = Object.fromEntries(
+      Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
+    );
+    assert.deepEqual(kept, row.keeps.files, row.id);
+    assert.deepEqual([...source.dirs], row.keeps.dirs, row.id);
+  }
+});
+
+// A memory source takes a Buffer, a Uint8Array, or a string for a file, and copies it once, so
+// a change the caller makes after, to the object or to the bytes, never reaches a mount.
+testCase("a_memory_source_copies_what_it_is_given_and_refuses_other_content", () => {
+  const bytes = Buffer.from("before");
+  const view = new Uint8Array([49, 50]);
+  const files = { b: bytes, v: view, t: "\u00e9" };
+  const dirs = ["d"];
+  const source = new MemorySource(files, dirs);
+  bytes.write("after!");
+  view[0] = 57;
+  files.g = "new";
+  dirs.push("e");
+  source.files.b.write("again!");
+  const kept = Object.fromEntries(
+    Object.entries(source.files).map(([name, held]) => [name, held.toString("utf8")])
+  );
+  assert.deepEqual(kept, { b: "before", v: "12", t: "\u00e9" });
+  assert.deepEqual([...source.dirs], ["d"]);
+  assert.ok(Object.isFrozen(source.files) && Object.isFrozen(source.dirs));
+  for (const [value, kind] of [
+    [1, "number"],
+    [null, "null"],
+    [new ArrayBuffer(1), "ArrayBuffer"],
+    [[1], "Array"],
+  ]) {
+    throwsWith(
+      () => new MemorySource({ "a/b": value }),
+      ERROR_CODES.INVALID,
+      `a MemorySource's file "a/b" must be a Buffer, a Uint8Array, or a string, not ${kind}`
+    );
+  }
+});
+
 // The memory mounts of a run or a session hold at most `maxStagedBytes` together: their starting
 // files, read-only or writable, and the program's writes. The program, shared with the Python
 // and Rust checks, sets the sizes of files in `/m` from a script and writes each errno as a byte.
