@@ -2208,7 +2208,9 @@ jobs:
               echo
               echo "Known in this release:"
               echo "- A snapshot that imports Matplotlib needs a writable folder when it is made, such as root=True."
-              echo "- With no output limit, a display frame of 4 MiB or more fails as a host fault."
+              echo "- A backslash in a file name is refused on every system, so a program behaves the same on each."
+              echo "- With a virtual clock and file details not normalized, setting a file's time to now stamps the host's real time."
+              echo "- A signal handler for a fault that is set after the first wasiverse call, or a second WebAssembly engine made after it, makes every later run fail with an error that names the signal. Set the handler or make the engine first."
               echo "- With the open-file limit set to 128, a folder tree 256 levels deep cannot be walked."
               echo "- With a grant at /tmp, HOME is /tmp itself."
             fi

@@ -330,7 +330,14 @@ def test_the_release_notes_say_when_the_windows_command_is_unsigned(
         built = runners == "true"
         assert ("built for Linux with glibc, macOS, and Windows" in notes) is built, runners
         assert ("Known in this release:" in notes) is built, runners
-        assert notes.count("\n- ") == (4 if built else 0), notes
+        known = [line[2:] for line in notes.splitlines() if line.startswith("- ")]
+        assert len(known) == (6 if built else 0), notes
+        if built:
+            # Each is a rule a caller meets with no error to explain it, or one error for all.
+            for words in ("A backslash in a file name", "virtual clock", "signal handler"):
+                assert sum(words in line for line in known) == 1, words
+            # A display of any size is delivered or said to be cut, so no line warns of one.
+            assert not any("display" in line for line in known), notes
 
 
 SIGN_JOBS = ("sign-macos", "sign-windows")
