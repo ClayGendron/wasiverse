@@ -23,7 +23,7 @@ use wasiverse_core::session::{ShutdownOutcome, TurnConfig};
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest, Step, StepPhase};
 use wasiverse_core::wasi_p1::{
-    FileStat, FileType, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
+    DirPage, FileStat, FileType, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
 };
 
 fn test_engine(ticker: EpochTicker) -> SandboxEngine {
@@ -1018,6 +1018,204 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
         "open host handle must be closed with commit = false on cancellation"
     );
     verify_slot_reusable(&sandbox);
+}
+
+/// Run a program that reads the folder of its preopen on a mount the caller serves, so the
+/// mount opens a handle for it, and then ends by `ending`. Returns how the run ended, each
+/// handle the mount opened, and each close it was sent, with its commit.
+fn preopen_handle_across_an_ending(ending: &str) -> (Termination, Vec<u64>, Vec<(u64, bool)>) {
+    let sandbox = test_engine(EpochTicker::manual());
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_readdir"
+        (func $readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (drop (call $readdir (i32.const 3) (i32.const 1024) (i32.const 256) (i64.const 0)
+          (i32.const 16)))
+        {ending}))"#
+    );
+    let wasm = wat::parse_str(&wat).unwrap();
+    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
+    let pre = sandbox.prepare_module(&module, false).unwrap();
+    let mut machine = sandbox
+        .start_step_machine(
+            pre,
+            RunConfig {
+                entrypoint: Entrypoint::Command,
+                fuel_slice: 1_000,
+                mounts: vec![MountSpec::new(
+                    "/data".to_string(),
+                    false,
+                    MountBackend::Host { mount_id: 7 },
+                )],
+                ..RunConfig::default()
+            },
+        )
+        .unwrap();
+    let cancel = machine.cancel_handle();
+    let mut reply: Option<HostReply> = None;
+    let mut served = ServedFolder::default();
+    let out = loop {
+        match machine.step(reply.take()).unwrap() {
+            Step::NeedsHost { seq, request, .. } => reply = Some(served.answer(seq, request)),
+            Step::Yielded { .. } => {
+                if !served.opened.is_empty() {
+                    cancel.cancel();
+                }
+            }
+            Step::Done(out) => break out,
+        }
+    };
+    verify_slot_reusable(&sandbox);
+    (out.termination, served.opened, served.closed)
+}
+
+/// A caller serving an empty folder that notes each handle it opens and each close it is sent,
+/// with its commit.
+#[derive(Default)]
+struct ServedFolder {
+    opened: Vec<u64>,
+    closed: Vec<(u64, bool)>,
+}
+
+impl ServedFolder {
+    fn answer(&mut self, seq: u64, request: HostRequest) -> HostReply {
+        let HostRequest::Fs(fs_req) = request else {
+            return HostReply::Slept { seq };
+        };
+        let result = match fs_req {
+            FsRequest::Open { .. } => {
+                let handle = 100 + self.opened.len() as u64;
+                self.opened.push(handle);
+                let stat = FileStat {
+                    dev: 0,
+                    ino: 1,
+                    file_type: FileType::Directory,
+                    nlink: 1,
+                    size: 0,
+                    atim_ns: 0,
+                    mtim_ns: 0,
+                    ctim_ns: 0,
+                };
+                Ok(FsReply::Opened(OpenedHandle { handle, stat }))
+            }
+            FsRequest::ReaddirPage { .. } => Ok(FsReply::DirPage(DirPage {
+                entries: Vec::new(),
+                next_cursor: None,
+            })),
+            FsRequest::Close { handle, commit, .. } => {
+                self.closed.push((handle, commit));
+                Ok(FsReply::Unit)
+            }
+            _ => Err(FsError::errno(wasiverse_core::wasi_p1::Errno::NoSys)),
+        };
+        HostReply::Fs { seq, result }
+    }
+}
+
+/// Open a session whose turn reads the folder of its preopen on a mount the caller serves, run
+/// one turn, and close the session with `shutdown_timeout`. `shutdown` is the program's own
+/// shutdown export, if it has one. Returns each handle the mount opened and each close it was
+/// sent.
+fn preopen_handle_across_a_sessions_close(
+    turn_ending: &str,
+    shutdown: &str,
+    shutdown_timeout: Duration,
+) -> (Vec<u64>, Vec<(u64, bool)>) {
+    let sandbox = test_engine(EpochTicker::manual());
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_readdir"
+        (func $readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "host_alloc") (param i32) (result i32) (i32.const 1024))
+      (func (export "turn") (param i32 i32) (result i32)
+        (drop (call $readdir (i32.const 3) (i32.const 2048) (i32.const 256) (i64.const 0)
+          (i32.const 16)))
+        {turn_ending}
+        (i32.const 0))
+      {shutdown})"#
+    );
+    let wasm = wat::parse_str(&wat).unwrap();
+    let (m, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
+    let pre = sandbox.prepare_module(&m, false).unwrap();
+    let served = std::cell::RefCell::new(ServedFolder::default());
+    let mut sess = sandbox
+        .open_session(
+            pre,
+            SessionConfig {
+                mounts: vec![MountSpec::new(
+                    "/data".to_string(),
+                    false,
+                    MountBackend::Host { mount_id: 7 },
+                )],
+                shutdown_timeout,
+                ..SessionConfig::default()
+            },
+            |seq, req| served.borrow_mut().answer(seq, req),
+        )
+        .unwrap();
+    let _ = sess.run_turn(
+        TurnConfig {
+            code: b"a".to_vec(),
+            fuel_slice: 10_000,
+            ..TurnConfig::default()
+        },
+        |seq, req| served.borrow_mut().answer(seq, req),
+    );
+    sess.close_with_handler(&mut |seq, req| served.borrow_mut().answer(seq, req));
+    drop(sess);
+    let served = served.into_inner();
+    (served.opened, served.closed)
+}
+
+#[test]
+fn a_served_preopens_folder_handle_is_closed_once_when_a_session_ends() {
+    let shutdown = r#"(func (export "shutdown") (result i32) (i32.const 0))"#;
+    let cases = [
+        ("", shutdown, Duration::from_secs(5)),
+        ("", "", Duration::from_secs(5)),
+        ("", shutdown, Duration::ZERO),
+        ("unreachable", shutdown, Duration::from_secs(5)),
+    ];
+    for (turn_ending, shutdown, timeout) in cases {
+        let (opened, closed) =
+            preopen_handle_across_a_sessions_close(turn_ending, shutdown, timeout);
+        let case = format!("{turn_ending:?} {shutdown:?} {timeout:?}");
+        assert_eq!(opened, vec![100], "{case}");
+        assert_eq!(closed, vec![(100, false)], "{case}");
+    }
+}
+
+#[test]
+fn a_served_preopens_folder_handle_is_closed_once_on_every_ending() {
+    let endings = [
+        ("(call $exit (i32.const 0))", Termination::Exited(0)),
+        ("", Termination::Exited(0)),
+        ("(call $exit (i32.const 3))", Termination::Exited(3)),
+        ("unreachable", Termination::Trap(String::new())),
+        ("(loop $spin (br $spin))", Termination::Cancelled),
+        (
+            "(drop (call $close (i32.const 3))) (call $exit (i32.const 0))",
+            Termination::Exited(0),
+        ),
+    ];
+    for (ending, want) in endings {
+        let (termination, opened, closed) = preopen_handle_across_an_ending(ending);
+        assert_eq!(
+            std::mem::discriminant(&termination),
+            std::mem::discriminant(&want),
+            "{ending}: {termination:?}"
+        );
+        assert_eq!(opened, vec![100], "{ending}");
+        // A folder's handle holds no writes, so it is closed without committing any.
+        assert_eq!(closed, vec![(100, false)], "{ending}");
+    }
 }
 
 #[test]

@@ -553,7 +553,8 @@ pub(crate) fn restore_memory_image(
     Ok(())
 }
 
-/// Flush or discard all open descriptors in ascending descriptor order.
+/// Flush or discard all open descriptors in ascending descriptor order, then close each folder
+/// handle a preopen on a served mount opened for the program.
 pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
     let handles = store.data().wasi.open_handles_in_fd_order();
     for info in handles {
@@ -582,6 +583,19 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
             }
             store.data_mut().wasi.remove_fd_after_host_close(info.fd);
         }
+    }
+    // A folder's handle holds no writes, so it is closed without committing any, as a program's
+    // own close of the preopen does. It has left the table, so no ending closes it again.
+    let preopens = store.data_mut().wasi.take_host_preopen_dir_handles();
+    for (mount_id, handle) in preopens {
+        let req = HostRequest::Fs(FsRequest::Close {
+            mount_id,
+            handle,
+            commit: false,
+            at_exit: true,
+        });
+        let fut = store.data().yield_raw(req);
+        let _ = fut.await;
     }
 }
 

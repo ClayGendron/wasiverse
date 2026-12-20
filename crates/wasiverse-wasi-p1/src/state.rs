@@ -782,6 +782,28 @@ impl WasiState {
         self.fds.remove(&fd);
     }
 
+    /// Take the folder handle of each preopen on a mount the host serves, in ascending
+    /// descriptor order, so the run's end closes each once. A preopen opens one only when the
+    /// program reads the preopen's own folder. One on an inline mount is closed when the state
+    /// drops.
+    pub fn take_host_preopen_dir_handles(&mut self) -> Vec<(MountId, FsHandle)> {
+        let mut out = Vec::new();
+        for entry in self.fds.values_mut() {
+            if let FdEntry::Preopen {
+                mount_idx,
+                dir_handle,
+                ..
+            } = entry
+                && let Some(mount) = self.mounts.get(*mount_idx)
+                && !mount.is_inline()
+                && let Some(handle) = dir_handle.take()
+            {
+                out.push((mount.mount_id, handle));
+            }
+        }
+        out
+    }
+
     /// Close all open inline descriptors and any lazily opened inline preopen directory handles.
     pub fn close_all_inline_handles(&mut self, commit: bool) {
         let file_fds: Vec<u32> = self

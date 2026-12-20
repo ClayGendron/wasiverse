@@ -1015,8 +1015,10 @@ impl ShutdownWork {
     {
         let outcome = match self.live {
             None => ShutdownOutcome::Skipped,
-            Some(mut live) if self.timeout.is_zero() => {
-                live.store.data_mut().wasi.close_all_inline_handles(false);
+            Some(live) if self.timeout.is_zero() => {
+                // The program has no time to shut down, but each handle it holds on a served
+                // mount is still closed, uncommitted, as at any other end.
+                close_open_handles(live, &self.slot, host_handler);
                 ShutdownOutcome::Skipped
             }
             Some(live) => {
@@ -1045,6 +1047,22 @@ impl ShutdownWork {
             outcome,
         }
     }
+}
+
+/// Close every handle `live` holds, uncommitted, without running any of the program, and drop
+/// the store after.
+fn close_open_handles<F>(mut live: LiveInstance, slot: &SharedStepSlot, host_handler: &mut F)
+where
+    F: FnMut(u64, HostRequest) -> HostReply,
+{
+    let _ = poll_sync_future(
+        slot,
+        Box::pin(async move {
+            finish_open_handles(&mut live.store, false).await;
+            Ok(())
+        }),
+        host_handler,
+    );
 }
 
 /// Run `shutdown` in `live` within `timeout` and its fuel, and drop the store after.
