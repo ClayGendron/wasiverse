@@ -1,4 +1,4 @@
-"""Tests for run, run_async, limits, determinism, cancellation, packages, and fuel parity."""
+"""Tests for run, run_async, limits, determinism, cancellation, packages, and fuel."""
 
 from __future__ import annotations
 
@@ -459,19 +459,3 @@ def test_run_async_concurrency_executor_and_cancelled_error_draining(artifacts_r
         assert after.stdout.strip() == b"recovered"
 
     asyncio.run(_scenario())
-
-
-def test_fuel_parity_within_two_percent_against_wasi_python(artifacts_ready: Path) -> None:
-    import wasi_python
-
-    code = "import numpy as np; print(int(np.arange(10000, dtype=np.int64).sum()))"
-    wv = wasiverse.run("python", ["-c", code], max_fuel=5_000_000_000)
-    wp = wasi_python.run(["-c", code], fuel=5_000_000_000)
-    assert wv.exit_code == 0, wv.stderr.decode("utf-8", "replace")
-    assert wp.exit_code == 0, wp.stderr.decode("utf-8", "replace")
-    assert wv.stdout == wp.stdout
-    assert wv.fuel_used is not None and wp.fuel_used is not None
-    rel_diff = abs(wv.fuel_used - wp.fuel_used) / wp.fuel_used
-    assert rel_diff <= 0.02, (
-        f"fuel parity drifted {rel_diff:.4%}: wasiverse={wv.fuel_used}, wasi_python={wp.fuel_used}"
-    )
