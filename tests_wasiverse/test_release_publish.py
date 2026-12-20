@@ -11,6 +11,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -319,6 +321,106 @@ def test_a_build_row_whose_package_the_root_lacks_stops_the_set(tmp_path: Path) 
 
     with pytest.raises(npm.SetError, match="native-windows-aarch64 is not in the root's set"):
         npm.package_set(_root_copy(tmp_path, drop))
+
+
+def test_the_npm_publisher_guard_passes_the_pinned_node_and_a_new_enough_npm(
+    tmp_path: Path,
+) -> None:
+    guard = load("check_npm_publisher")
+    home = tmp_path / "home"
+    home.mkdir()
+    for npm_version in ("11.5.1", "11.5.2", "11.10.0", "12.0.0"):
+        said = guard.judge("v24.24.0\n", npm_version + "\n", None, home)
+        assert said == f"node v24.24.0, npm {npm_version}", said
+    # An empty variable names no settings file, as the shell's `-z` read it.
+    assert guard.judge("v24.24.0", "11.5.1", "", home) == "node v24.24.0, npm 11.5.1"
+
+
+# Each condition the guard refused when it was written in the workflow, twice: the faults and
+# what the refusal names.
+NPM_PUBLISHER_REFUSALS = {
+    "another node": (("v24.23.0", "11.5.1", None), "node is v24.23.0, not the pinned one"),
+    "a newer node": (("v24.24.1", "11.5.1", None), "not the pinned one"),
+    "no node": (("", "11.5.1", None), "not the pinned one"),
+    "a node line with a space": ((" v24.24.0", "11.5.1", None), "not the pinned one"),
+    "npm before 11.5.1": (("v24.24.0", "11.5.0", None), "npm 11.5.0 cannot publish"),
+    "npm 10": (("v24.24.0", "10.99.99", None), "npm 10.99.99 cannot publish"),
+    "npm 11.5": (("v24.24.0", "11.5", None), "npm 11.5 cannot publish"),
+    "no npm": (("v24.24.0", "", None), "cannot publish"),
+    "npm not a version": (("v24.24.0", "eleven", None), "cannot publish"),
+    "a settings file named": (("v24.24.0", "11.5.1", "/x/.npmrc"), "settings file, /x/.npmrc"),
+}
+
+
+@pytest.mark.parametrize("fault", sorted(NPM_PUBLISHER_REFUSALS))
+def test_the_npm_publisher_guard_refuses_each_fault(fault: str, tmp_path: Path) -> None:
+    guard = load("check_npm_publisher")
+    (node, npm_version, userconfig), needle = NPM_PUBLISHER_REFUSALS[fault]
+    home = tmp_path / "home"
+    home.mkdir()
+    with pytest.raises(guard.Refused, match=re.escape(needle)):
+        guard.judge(node, npm_version, userconfig, home)
+
+
+@pytest.mark.parametrize("kind", ["file", "folder", "link to nothing"])
+def test_the_npm_publisher_guard_refuses_any_npmrc_in_home(kind: str, tmp_path: Path) -> None:
+    guard = load("check_npm_publisher")
+    home = tmp_path / "home"
+    home.mkdir()
+    npmrc = home / ".npmrc"
+    if kind == "file":
+        npmrc.write_text("//registry.npmjs.org/:_authToken=x\n", encoding="utf-8")
+    elif kind == "folder":
+        npmrc.mkdir()
+    else:
+        if os.name == "nt":
+            pytest.skip("a link needs a privilege on Windows")
+        npmrc.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(guard.Refused, match=r"an ~/\.npmrc stands before the publish"):
+        guard.judge("v24.24.0", "11.5.1", None, home)
+
+
+def test_the_npm_publisher_guard_reads_the_runner_as_it_is(tmp_path: Path) -> None:
+    """The guard asks this runner's node and npm, reads its environment and its home folder."""
+    if os.name == "nt":
+        pytest.skip("the stand-in node and npm are scripts with a #! line")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, line in (("node", "v24.24.0"), ("npm", "11.6.2")):
+        tool = bin_dir / name
+        tool.write_text(f"#!/bin/sh\necho {line}\n", encoding="utf-8")
+        tool.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    script = str(RELEASE / "check_npm_publisher.py")
+
+    def guard(**env: str) -> subprocess.CompletedProcess[str]:
+        base = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HOME": str(home)}
+        base.update(env)
+        return subprocess.run(
+            [sys.executable, "-I", script], capture_output=True, text=True, env=base
+        )
+
+    done = guard()
+    assert done.returncode == 0 and done.stdout == "node v24.24.0, npm 11.6.2\n", done
+    done = guard(NPM_CONFIG_USERCONFIG="/x/.npmrc")
+    assert done.returncode == 1 and "settings file, /x/.npmrc" in done.stderr, done
+    (home / ".npmrc").write_text("", encoding="utf-8")
+    done = guard()
+    assert done.returncode == 1 and "~/.npmrc" in done.stderr, done
+    # With no home folder named, there is no telling where npm reads its settings.
+    (home / ".npmrc").unlink()
+    done = subprocess.run(
+        [sys.executable, "-I", script],
+        capture_output=True,
+        text=True,
+        env={"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert done.returncode == 1 and "HOME" in done.stderr, done
+    # A node or an npm that will not start is refused, not taken for an empty line.
+    (bin_dir / "npm").write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    done = guard()
+    assert done.returncode == 1 and "npm" in done.stderr, done
 
 
 def test_npm_rehearsal_passes() -> None:

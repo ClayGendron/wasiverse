@@ -1353,14 +1353,12 @@ def test_npm_takes_the_release_with_no_stored_token(wf: dict[str, Any]) -> None:
     assert node["with"]["package-manager-cache"] is False
     # A registry address given here would write a settings file that names a token.
     assert "registry-url" not in node["with"]
-    # npm below 11.5.1 cannot prove the run, and would ask for a token it does not have.
-    assert in_order(
-        guard["run"],
-        f'[ "$(node --version)" = "v{node["with"]["node-version"]}" ]',
-        'printf \'%s\\n\' 11.5.1 "$npm_version" | sort -V | head -n 1)" = "11.5.1" ]',
-        '[ -z "${NPM_CONFIG_USERCONFIG:-}" ]',
-        '[ ! -e "$HOME/.npmrc" ]',
-    )
+    # One script judges the Node and the npm: the pinned Node is the one the setup step
+    # installs, and npm below 11.5.1 cannot prove the run.
+    assert guard["run"] == "set -euo pipefail\npython3 -I release/check_npm_publisher.py\n"
+    publisher = _release_module("check_npm_publisher")
+    assert node["with"]["node-version"] == publisher.NODE_VERSION
+    assert "11.5.1" not in "\n".join(str(s.get("run", "")) for s in steps)
     publish = [s for s in steps if "npm_release.py publish" in str(s.get("run", ""))]
     assert len(publish) == 1 and steps.index(guard) < steps.index(publish[0])
     run = publish[0]["run"]
@@ -1380,7 +1378,11 @@ def test_a_run_with_no_tag_sets_up_the_npm_publisher_as_the_publish_job_does(
     assert rehearsal["needs"] == ["plan-lane"]
     assert rehearsal["permissions"] == {"contents": "read"}
     assert "environment" not in rehearsal
-    assert list(_npm_setup(rehearsal)) == rehearsal["steps"]
+    # The checkout holds the guard's script, and keeps no credentials for npm to find.
+    checkout, *setup = rehearsal["steps"]
+    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
+    assert checkout["with"] == {"persist-credentials": False}
+    assert list(_npm_setup(rehearsal)) == setup
     assert _npm_setup(rehearsal) == _npm_setup(job(wf, "publish-npm"))
 
 

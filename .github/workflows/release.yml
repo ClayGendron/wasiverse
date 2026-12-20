@@ -2313,6 +2313,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Node by its exact version, for the npm it carries: npm from 11.5.1 proves a run to the
       # registry by the run's identity token. No registry address is given here, since that
       # would write a settings file that names a token.
@@ -2324,15 +2327,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [ "$(node --version)" = "v24.24.0" ] || { echo "ERROR: node is $(node --version), not the pinned one" >&2; exit 1; }
-          npm_version="$(npm --version)"
-          [ "$(printf '%s\n' 11.5.1 "$npm_version" | sort -V | head -n 1)" = "11.5.1" ] || {
-            echo "ERROR: npm $npm_version cannot publish by the run's identity; 11.5.1 is the first that can" >&2
-            exit 1
-          }
-          [ -z "${NPM_CONFIG_USERCONFIG:-}" ] || { echo "ERROR: npm is pointed at a settings file, $NPM_CONFIG_USERCONFIG" >&2; exit 1; }
-          [ ! -e "$HOME/.npmrc" ] || { echo "ERROR: an ~/.npmrc stands before the publish" >&2; exit 1; }
-          echo "node $(node --version), npm $npm_version"
+          python3 -I release/check_npm_publisher.py
 
   publish-npm:
     name: Publish the npm packages, the root last, and read back each with its provenance
@@ -2364,15 +2359,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [ "$(node --version)" = "v24.24.0" ] || { echo "ERROR: node is $(node --version), not the pinned one" >&2; exit 1; }
-          npm_version="$(npm --version)"
-          [ "$(printf '%s\n' 11.5.1 "$npm_version" | sort -V | head -n 1)" = "11.5.1" ] || {
-            echo "ERROR: npm $npm_version cannot publish by the run's identity; 11.5.1 is the first that can" >&2
-            exit 1
-          }
-          [ -z "${NPM_CONFIG_USERCONFIG:-}" ] || { echo "ERROR: npm is pointed at a settings file, $NPM_CONFIG_USERCONFIG" >&2; exit 1; }
-          [ ! -e "$HOME/.npmrc" ] || { echo "ERROR: an ~/.npmrc stands before the publish" >&2; exit 1; }
-          echo "node $(node --version), npm $npm_version"
+          python3 -I release/check_npm_publisher.py
       - name: Publish the attested .tgz files with provenance
         shell: bash
         env:
