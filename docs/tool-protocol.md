@@ -40,7 +40,7 @@ bytes      {"$bytes": "<base64>"}
 There are two operations.
 
 - `list` asks for the tools. The answer's `tools` holds one descriptor per tool, in the order the run offered them. A descriptor uses the field names of the Model Context Protocol (MCP).
-- `call` calls one tool by name with its arguments in `args`. The answer holds the tool's result in `value`, or an `error` with a `kind` and a `message`.
+- `call` calls one tool by name with its arguments in `args`. The answer holds the tool's result in `value`, or an `error` with a `kind` and a `message`. A result may nest as deep as `args` may, 62 levels below it. A deeper one fails the call as a `tool_error`.
 
 Bytes travel as an object with exactly one key, `$bytes`, that holds strict base64.
 
