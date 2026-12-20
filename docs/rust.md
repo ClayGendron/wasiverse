@@ -1,5 +1,3 @@
-| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
-| `max_wasm_function_cost` | The highest estimated compile cost of one function of that file | 1,000 |
 # Rust
 
 The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the list of programs built into the crate. This page goes from adding it to tools, sessions, and results, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
@@ -499,6 +497,8 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `output_keep` | Keep the head or the tail of long output | the head |
 | `max_file_calls` | File-call limit | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
+| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
+| `max_wasm_function_cost` | The highest estimated compile cost of one function of that file | 1,000 |
 | `tools` | Tools the program may call | none |
 | `gate` | Allows or denies each tool call | none |
 | `max_tool_requests` | Tool-call limit | 1,000 |

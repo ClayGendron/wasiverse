@@ -1,5 +1,3 @@
-| `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
-| `--max-wasm-function-cost <n>` | With `--wasm`, the highest estimated compile cost of one function, or `none` | 1,000 |
 # The Command
 
 `wasiverse` is a command that runs the catalog's programs in the sandbox from your shell. It also downloads and checks programs, lists them, and prints their manuals. It is one native binary with nothing else to install. `pip`, `uv tool`, `pipx`, `cargo install`, and the install script put `wasiverse` on your path. With npm, run it as `npx wasiverse`. [Install](install.md) lists the routes.
@@ -55,11 +53,14 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--max-stdin-bytes <n>` | Bytes read from standard input | 64 MiB |
 | `--max-file-calls <n>` | File-call limit | 10,000 |
 | `--max-open-files <n>` | Limit on files open at once | 1,024 |
+| `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
+| `--max-wasm-function-cost <n>` | With `--wasm`, the highest estimated compile cost of one function, or `none` | 1,000 |
 | `--seed <64 hex digits>` | Seeds the random bytes the program reads | your system's random source |
 | `--virtual-clock` | Gives the program a clock that only it moves | your machine's clocks |
 | `--no-download` | Runs only a program already downloaded | off |
 | `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program. The file is trusted to compile, as [The Sandbox](sandbox.md#limits) explains | none |
 | `--store <path>` | Runs from another store. `WASIVERSE_STORE` does the same | your platform's folder |
+| `--catalog <path>` | Runs a program of a catalog file of your own instead of the built-in one. Its programs are compiled with no compile limit, so name only a catalog you trust | the built-in catalog |
 | `--cache-dir <path>` | Keeps compiled programs in another folder. `WASIVERSE_CACHE` does the same | your platform's folder |
 | `--trust-copied-cache` | Loads compiled programs from a cache copied from another folder or host. A compiled program is native code, so copy only a cache you made, from a place only you can write | off |
 | `--json` | Prints one JSON object with the output and the counters | off |
@@ -69,6 +70,8 @@ Standard input is passed to the program when it is a pipe or a file.
 A program that is not downloaded is fetched first. The command prints one line on standard error before the first request and one when the files are checked. With `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, a missing program exits 3 and says how to get it.
 
 The cache folder must be yours alone. The command makes it that way when it creates it. A folder that others can write is not used, and on Linux and macOS neither is one that others can read. Each program is then compiled again in memory, and the command prints one warning line on standard error that names the folder. A cache copied from another folder or host is not used either, unless you pass `--trust-copied-cache`. The program is compiled again, and the warning line says that the copy was refused.
+
+A WebAssembly file over `--max-wasm-bytes` or `--max-wasm-function-cost` is refused before the command reads standard input, and the command exits 1. The refusal names the function by its index in the file, its estimate, the flag, and what most of the estimate comes from, as in `error: function 12 of the WebAssembly file has an estimated compile cost of at least 1001, over --max-wasm-function-cost (1000), mostly from 22250 branches that follow one another`. A large function of generated code may be refused. For a file you trust, raise `--max-wasm-function-cost`, or pass `none`.
 
 When the command cannot write the program's output, it says so and exits 1. A closed pipe ends it quietly with status 1.
 
