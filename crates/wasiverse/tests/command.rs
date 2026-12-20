@@ -861,7 +861,8 @@ fn a_poisoned_copied_cache_does_not_run_by_default() {
 }
 
 /// Four runs at once over a freshly copied cache they trust each load it, and the record they
-/// race to write again ends whole, with no file of theirs left beside it.
+/// race to write again ends whole. Beside it is the lock file they write it under, and no other
+/// file of theirs.
 #[test]
 fn four_runs_at_once_over_a_trusted_copy_each_load_it() {
     let demo = Demo::new();
@@ -902,7 +903,7 @@ fn four_runs_at_once_over_a_trusted_copy_each_load_it() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    let mut want = vec![entry_name, record_name];
+    let mut want = vec![entry_name, record_name, "wasiverse-cache.lock".to_string()];
     want.sort();
     assert_eq!(left, want);
 }

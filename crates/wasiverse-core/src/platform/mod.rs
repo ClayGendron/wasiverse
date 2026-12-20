@@ -335,6 +335,37 @@ pub fn write_atomic_cache_file(
     }
 }
 
+/// Make the empty file `file_name` in the cache folder `cache_dir` when no file there has that
+/// name, with the mode and owner the folder's other files are made with. Whatever is already at
+/// that name, a link included, is left as it is and never followed. Open the file with
+/// [`open_verified_cache_file`], which checks it as it checks every other file of the cache.
+pub fn create_cache_file_if_absent(
+    cache_dir: &Path,
+    file_name: &str,
+    allow_system_cache: bool,
+) -> io::Result<()> {
+    if file_name.is_empty() || file_name.contains(['/', '\\', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid cache filename",
+        ));
+    }
+    let dir = verify_existing_cache_dir(cache_dir, allow_system_cache)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(posix::cache_file_mode(allow_system_cache));
+        options.custom_flags(posix::create_open_flags());
+    }
+    match options.open(dir.join(file_name)) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Verify a saved snapshot file is owned by the current user, regular, single-link, and not
 /// writable by group/others, without creating nonexistent parent directories or rejecting
 /// ordinary `0755` parent directories.

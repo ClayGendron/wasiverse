@@ -6,8 +6,8 @@
 
 use crate::error::CoreError;
 use crate::platform::{
-    file_stamp, open_verified_cache_file, verify_existing_cache_dir, verify_or_create_cache_dir,
-    write_atomic_cache_file,
+    create_cache_file_if_absent, file_stamp, open_verified_cache_file, verify_existing_cache_dir,
+    verify_or_create_cache_dir, write_atomic_cache_file,
 };
 use crate::process::process;
 use std::collections::{BTreeMap, VecDeque};
@@ -325,6 +325,10 @@ impl ModuleCache {
     ///
     /// A question, `Purpose::Ask`, writes nothing.
     ///
+    /// A writer replaces an entry before it writes the record that names it, and holds the
+    /// cache's lock alone from the one write to the other. So an entry its record does not name
+    /// is read again once no writer holds the lock, and the second reading decides.
+    ///
     /// None of this guards against whoever may write the cache folder: such a writer can write an
     /// entry and a record whose stamp names it. The folder must be its owner's alone, which the
     /// folder's own check holds before any entry is opened.
@@ -336,36 +340,26 @@ impl ModuleCache {
         purpose: Purpose,
     ) -> std::io::Result<File> {
         let allow_system = self.config.allow_system_cache;
-        let file = open_verified_cache_file(resolved_dir, filename, allow_system)?;
-        let refused = |why: &str| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{why}; compiling the program afresh"),
-            )
-        };
-        // An entry with no record of its program, such as one written before records named
-        // it, is a miss: the program is compiled again, which writes both, and nothing is said.
-        let unrecorded = || {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "the entry has no record of its program",
-            )
-        };
-        let record = match read_entry_record(resolved_dir, filename, allow_system) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(unrecorded()),
-            Err(e) => return Err(e),
-        };
-        let Some(source) = record_field(&record, "source=") else {
-            return Err(unrecorded());
-        };
-        if source != program_sha256 {
-            return Err(refused("it was compiled from another program"));
+        let reading = read_entry(resolved_dir, filename, program_sha256, allow_system)?;
+        if reading.names_its_file {
+            return Ok(reading.file);
         }
-        let (stamp_matches, stamp) = check_entry_stamp(&record, &file)?;
-        if stamp_matches {
-            return Ok(file);
+        // The entry is not held open while a writer is waited for, so the writer may replace it.
+        drop(reading);
+        let shared = hold_cache_lock(resolved_dir, allow_system, Hold::Shared);
+        let reading = read_entry(resolved_dir, filename, program_sha256, allow_system)?;
+        // The lock is let go before the record may be written below, since a thread that takes
+        // the lock while it holds it waits for itself.
+        drop(shared);
+        if reading.names_its_file {
+            return Ok(reading.file);
         }
+        let EntryReading {
+            mut file,
+            record,
+            stamp,
+            ..
+        } = reading;
         // Without the caller's trust no bytes could make the file usable, so it is not read.
         if !self.config.trust_copied_cache {
             return Err(refused(
@@ -373,7 +367,6 @@ impl ModuleCache {
                  used only when the caller trusts it",
             ));
         }
-        let mut file = file;
         let digest = record.split_whitespace().next().unwrap_or("");
         if blake3_of_file(&mut file)? != digest {
             return Err(refused("it is not the bytes its record names"));
@@ -390,12 +383,20 @@ impl ModuleCache {
             .chain(std::iter::once(format!("file={stamp}").as_str()))
             .collect::<Vec<_>>()
             .join(" ");
-        let _ = write_atomic_cache_file(
-            resolved_dir,
-            &format!("{filename}.blake3"),
-            format!("{restamped}\n").as_bytes(),
-            allow_system,
-        );
+        // A writer may have replaced the entry and its record while the file was read. Its record
+        // names its own file, so the record is written again only while the entry and the record
+        // are still the ones just read, and under the lock, so no writer starts in between.
+        let _exclusive = hold_cache_lock(resolved_dir, allow_system, Hold::Exclusive);
+        let unchanged = read_entry(resolved_dir, filename, program_sha256, allow_system)
+            .is_ok_and(|now| now.stamp == stamp && now.record == record);
+        if unchanged {
+            let _ = write_atomic_cache_file(
+                resolved_dir,
+                &format!("{filename}.blake3"),
+                format!("{restamped}\n").as_bytes(),
+                allow_system,
+            );
+        }
         Ok(file)
     }
 
@@ -463,6 +464,12 @@ impl ModuleCache {
         );
         let resolved_dir = verify_or_create_cache_dir(dir, self.config.allow_system_cache)?;
         let allow_system = self.config.allow_system_cache;
+        let hash = blake3::hash(verified.bytes()).to_hex().to_string();
+        let start_flag = if verified.has_start_section() { 1 } else { 0 };
+        let source = verified.program_sha256();
+        // From the entry's write to its record's, a reader would find the new entry with the old
+        // record, or another writer's record. The lock keeps both from it, and is let go on return.
+        let _lock = hold_cache_lock(&resolved_dir, allow_system, Hold::Exclusive);
         write_atomic_cache_file(&resolved_dir, &filename, verified.bytes(), allow_system)?;
         process().stats.written.fetch_add(1, Ordering::Relaxed);
         // The record binds the entry to the program it was made from and to the file just
@@ -472,9 +479,6 @@ impl ModuleCache {
             &filename,
             allow_system,
         )?)?;
-        let hash = blake3::hash(verified.bytes()).to_hex().to_string();
-        let start_flag = if verified.has_start_section() { 1 } else { 0 };
-        let source = verified.program_sha256();
         let record = format!("{hash} start={start_flag} source={source} file={stamp}\n");
         write_atomic_cache_file(
             &resolved_dir,
@@ -831,6 +835,98 @@ fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// A refusal of an entry, which the load reports before it compiles the program again.
+fn refused(why: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("{why}; compiling the program afresh"),
+    )
+}
+
+/// One reading of an entry and its record, taken by [`read_entry`].
+struct EntryReading {
+    file: File,
+    record: String,
+    /// The stamp of `file`.
+    stamp: String,
+    /// Whether the record's stamp is `stamp`.
+    names_its_file: bool,
+}
+
+/// Open the entry `filename` and read its record, which must name the program `program_sha256`.
+fn read_entry(
+    resolved_dir: &Path,
+    filename: &str,
+    program_sha256: &str,
+    allow_system: bool,
+) -> std::io::Result<EntryReading> {
+    let file = open_verified_cache_file(resolved_dir, filename, allow_system)?;
+    // An entry with no record of its program, such as one written before records named it, is
+    // a miss: the program is compiled again, which writes both, and nothing is said.
+    let unrecorded = || {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the entry has no record of its program",
+        )
+    };
+    let record = match read_entry_record(resolved_dir, filename, allow_system) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(unrecorded()),
+        Err(e) => return Err(e),
+    };
+    let Some(source) = record_field(&record, "source=") else {
+        return Err(unrecorded());
+    };
+    if source != program_sha256 {
+        return Err(refused("it was compiled from another program"));
+    }
+    let (names_its_file, stamp) = check_entry_stamp(&record, &file)?;
+    Ok(EntryReading {
+        file,
+        record,
+        stamp,
+        names_its_file,
+    })
+}
+
+/// The name of the cache folder's lock file. No entry or record can have it: an entry's name
+/// ends in `.cwasm`, and a record's in `.cwasm.blake3`.
+const LOCK_FILE: &str = "wasiverse-cache.lock";
+
+/// How the cache folder's lock is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// By a reader, which waits for no other reader.
+    Shared,
+    /// By a writer, alone.
+    Exclusive,
+}
+
+/// Take the lock of the cache folder `resolved_dir`, which is held until the returned file is
+/// dropped. A writer holds it alone from before it replaces an entry until the entry's record
+/// names the new file, so a reader that holds it shared never finds one without the other.
+///
+/// Only a writer makes the lock file, so a reader writes nothing. A writer makes it before the
+/// first entry, so a reader that finds an entry but no lock file has no writer to wait for.
+///
+/// `None` when the lock cannot be had, as in a folder that may not be written or on a filesystem
+/// that keeps no locks. The cache then works as it would with no lock, and nothing is said.
+///
+/// A thread must not take the lock while it holds it: a second open of the file is a second
+/// holder, and on Unix one waits for the other.
+fn hold_cache_lock(resolved_dir: &Path, allow_system: bool, hold: Hold) -> Option<File> {
+    if hold == Hold::Exclusive {
+        let _ = create_cache_file_if_absent(resolved_dir, LOCK_FILE, allow_system);
+    }
+    let file = open_verified_cache_file(resolved_dir, LOCK_FILE, allow_system).ok()?;
+    match hold {
+        Hold::Shared => file.lock_shared(),
+        Hold::Exclusive => file.lock(),
+    }
+    .ok()?;
+    Some(file)
+}
+
 /// Read a cache entry's `.blake3` record through the verified-file open, so links, extra hard
 /// links, loose permissions, or unexpected ACLs on the record are refused like the entry itself.
 fn read_entry_record(
@@ -1117,6 +1213,154 @@ mod tests {
         HASHED.with(|h| h.get())
     }
 
+    thread_local! {
+        static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The warnings this thread has said since it last asked. A warning is kept by the thread
+    /// that says it, so tests that run at once do not hear each other's.
+    fn said() -> Vec<String> {
+        static SINK: std::sync::Once = std::sync::Once::new();
+        SINK.call_once(|| {
+            crate::process::set_warning_sink(Some(Arc::new(|w: crate::process::Warning| {
+                SAID.with(|s| s.borrow_mut().push(w.message));
+            })));
+        });
+        SAID.with(|s| s.take())
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A start that finds a new entry with the record of the old one, as a writer leaves them
+    /// between its two writes, waits for the writer to let go of the cache's lock. It then finds
+    /// the record that names the new entry, loads the entry without reading it, and says nothing.
+    #[test]
+    fn a_start_in_a_writers_window_waits_and_loads_the_new_entry() {
+        let filled = Filled::new();
+        let dir = filled.first();
+        assert!(filled.loads(&dir, false));
+        let resolved = verify_existing_cache_dir(&dir, false).unwrap();
+        let path = entry(&dir);
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let bytes = std::fs::read(&path).unwrap();
+        let old = record(&dir);
+
+        let lock = hold_cache_lock(&resolved, false, Hold::Exclusive).expect("the cache's lock");
+        write_atomic_cache_file(&resolved, &name, &bytes, false).unwrap();
+        let stamp =
+            file_stamp(&open_verified_cache_file(&resolved, &name, false).unwrap()).unwrap();
+        assert_ne!(stamp, stamp_of(&old), "the entry was not replaced");
+
+        let (started, start) = std::sync::mpsc::channel();
+        let engine = filled.engine.clone();
+        let sha = filled.sha.clone();
+        let at = dir.clone();
+        let load = std::thread::spawn(move || {
+            said();
+            let read = hashed();
+            started.send(()).unwrap();
+            let loaded = cache(&engine, &at, false)
+                .try_load_cached(&engine, &sha)
+                .unwrap()
+                .is_some();
+            (loaded, hashed() - read, said())
+        });
+        start.recv().unwrap();
+        // A start that does not wait is done in far less time than this.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let waited = !load.is_finished();
+
+        let new = old.replace(stamp_of(&old), &stamp);
+        let record_name = format!("{name}.blake3");
+        write_atomic_cache_file(&resolved, &record_name, new.as_bytes(), false).unwrap();
+        drop(lock);
+        let (loaded, read, warned) = load.join().unwrap();
+        assert!(waited, "the start did not wait for the writer: {warned:?}");
+        assert!(loaded, "the start did not load the new entry: {warned:?}");
+        assert_eq!(read, 0, "the start read the entry");
+        assert!(warned.is_empty(), "the start said {warned:?}");
+    }
+
+    /// Writers that install one program into one folder at once leave an entry and the record
+    /// that names it, so a start loads it with no compile and the folder's check counts it sound.
+    #[cfg(feature = "cranelift")]
+    #[test]
+    fn writers_at_once_leave_an_entry_and_the_record_that_names_it() {
+        const WRITERS: usize = 4;
+        const ROUNDS: usize = 8;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("cache");
+        let engine = Engine::default();
+        // A large data segment makes a large entry, which a writer takes a while to hash.
+        let wat = format!(
+            r#"(module (memory 160) (data (i32.const 0) "{}") (func (export "_start")))"#,
+            "w".repeat(8 << 20)
+        );
+        let wasm = wat::parse_str(wat).unwrap();
+        let sha = sha256_hex(&wasm);
+        let compiled = Module::new(&engine, &wasm).unwrap().serialize().unwrap();
+        for round in 0..ROUNDS {
+            let gate = std::sync::Barrier::new(WRITERS);
+            std::thread::scope(|s| {
+                for _ in 0..WRITERS {
+                    let verified = VerifiedCompiledBytes::from_local_compile(
+                        compiled.clone(),
+                        sha.clone(),
+                        "portable".to_string(),
+                        false,
+                    );
+                    let (engine, dir, gate) = (&engine, &dir, &gate);
+                    s.spawn(move || {
+                        let writer = cache(engine, dir, false);
+                        gate.wait();
+                        writer.install_verified_cwasm(&verified).unwrap();
+                    });
+                }
+            });
+            let report = cache(&engine, &dir, false)
+                .verify_cache_integrity()
+                .unwrap();
+            assert_eq!(
+                (report.total_files, report.verified_with_sidecar),
+                (1, 1),
+                "round {round}: {report:?}"
+            );
+            let loaded = cache(&engine, &dir, false)
+                .try_load_cached(&engine, &sha)
+                .unwrap();
+            assert!(loaded.is_some(), "round {round}: the entry was not loaded");
+        }
+    }
+
+    /// In a folder that may not be written, such as an image's layer, with no lock file in it,
+    /// the cache's lock cannot be had. A sound entry there is loaded all the same, nothing is
+    /// said, and nothing is written.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_loads_its_entry_with_no_lock_and_no_word() {
+        use std::os::unix::fs::PermissionsExt;
+        let filled = Filled::new();
+        let frozen = filled.first();
+        std::fs::remove_file(frozen.join(LOCK_FILE)).unwrap();
+        let before = names(&frozen);
+        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o500)).unwrap();
+        said();
+        let loaded = filled.loads(&frozen, false);
+        let warned = said();
+        let after = names(&frozen);
+        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(loaded);
+        assert!(warned.is_empty(), "{warned:?}");
+        assert_eq!(after, before);
+    }
+
     /// The file the record's stamp names is trusted without a read.
     #[test]
     fn an_entry_its_stamp_names_is_loaded_without_a_read() {
@@ -1237,31 +1481,40 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let filled = Filled::new();
         let frozen = filled.copy("frozen");
+        // With no lock file, and none to be made, the cache's lock cannot be had.
+        std::fs::remove_file(frozen.join(LOCK_FILE)).unwrap();
         let size = entry(&frozen).metadata().unwrap().len();
         let before = record(&frozen);
         std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o500)).unwrap();
+        said();
         let read = hashed();
         let first = filled.loads(&frozen, true);
         let second = filled.loads(&frozen, true);
+        let warned = said();
         let after = record(&frozen);
         std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(first && second);
         assert_eq!(hashed(), read + 2 * size);
         assert_eq!(after, before);
+        assert!(warned.is_empty(), "{warned:?}");
     }
 
-    /// Asking whether a program is cached writes nothing. By default it reads no copied entry
-    /// and calls a copy absent; with the caller's trust it reads the copy and says yes.
+    /// Asking whether a program is cached writes nothing, not even the cache's lock file. By
+    /// default it reads no copied entry and calls a copy absent; with the caller's trust it reads
+    /// the copy and says yes.
     #[test]
     fn asking_whether_a_copy_is_cached_writes_nothing() {
         let filled = Filled::new();
         let copied = filled.copy("copied");
+        std::fs::remove_file(copied.join(LOCK_FILE)).unwrap();
         let before = record(&copied);
+        let files = names(&copied);
         let read = hashed();
         assert!(!cache(&filled.engine, &copied, false).has_cached_for(&filled.sha));
         assert_eq!(hashed(), read, "a question read the entry");
         assert!(cache(&filled.engine, &copied, true).has_cached_for(&filled.sha));
         assert_eq!(record(&copied), before, "a question wrote the record");
+        assert_eq!(names(&copied), files, "a question wrote a file");
         assert!(cache(&filled.engine, &filled.first(), false).has_cached_for(&filled.sha));
     }
 

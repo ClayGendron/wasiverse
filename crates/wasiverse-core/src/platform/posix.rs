@@ -652,6 +652,16 @@ pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
     openat_verified_regular_file(&dir_fd, file_name, false, true)
 }
 
+/// The mode a file in the cache folder is made with: `0644` in a system cache written by root,
+/// so every user may read it, and `0600` otherwise.
+pub(crate) fn cache_file_mode(allow_system_cache: bool) -> u32 {
+    if allow_system_cache && current_euid() == 0 {
+        0o644
+    } else {
+        0o600
+    }
+}
+
 pub fn write_atomic_cache_file(
     cache_dir: &Path,
     file_name: &str,
@@ -669,11 +679,7 @@ pub fn write_atomic_cache_file(
     let tmp_name = format!(".{file_name}.tmp.{}.{seq}", current_pid());
     let tmp_path = resolved_dir.join(&tmp_name);
     let final_path = resolved_dir.join(file_name);
-    let mode = if allow_system_cache && current_euid() == 0 {
-        0o644
-    } else {
-        0o600
-    };
+    let mode = cache_file_mode(allow_system_cache);
 
     let write_res = (|| -> io::Result<()> {
         let mut f = OpenOptions::new()
