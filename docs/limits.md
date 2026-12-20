@@ -8,7 +8,7 @@ A model's code is untrusted code. It may loop forever, print a gigabyte, or ask 
 
 | Limit | Start with | Why |
 |---|---|---|
-| `timeout_s` | 10 | A person is waiting. The default is 60 seconds |
+| `timeout_s` | 10 | A person is waiting. It also catches a program that waits, which fuel does not count. The default is 60 seconds |
 | `max_fuel` | 10 billion | Fuel has no default. A time limit alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 5 billion |
 | `max_memory_bytes` | 256 MiB | It keeps the run in a ready slot, and sets the memory plan in [Run in Production](production.md#planning-memory). The default is 1 GiB |
 | `max_output_bytes` | 64 KiB | Output goes back to a model and into your logs. The default is 16 MiB |
