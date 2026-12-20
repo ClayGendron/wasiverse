@@ -4,7 +4,7 @@ wasiverse is a sandbox: people use it to run programs they do not trust. A way o
 
 ## Threat model
 
-**Who is trusted.** Your code is trusted. That is the process that calls wasiverse, and its tools, its mount providers, and its callbacks. So are your user account, root, and the folders you choose as the store and the cache. A release file of wasiverse is trusted once its SHA-256 matches its pin.
+**Who is trusted.** Your code is trusted. That is the process that calls wasiverse, and its tools, its mount providers, and its callbacks. So are your user account, root, and the folders you choose as the store and the cache. A cache copied from another folder or host is not used unless you turn on trusting copied caches. Then whoever made the copy is trusted too, since a compiled program is native code. A release file of wasiverse is trusted once its SHA-256 matches its pin.
 
 **Who is not.** The program in the sandbox is not trusted, and neither are its arguments, its input, or any byte it writes.
 

@@ -318,7 +318,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled `Wasiverse` keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
+`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, `pooling`, and `trustCopiedCache`. A pooled `Wasiverse` keeps instances ready for many runs at once. `trustCopiedCache: true` loads a cache copied from another folder or host, which is otherwise compiled again. Copy only a cache you made, as [Running in Production](production.md#two-folders) explains. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 

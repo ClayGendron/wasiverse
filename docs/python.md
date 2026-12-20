@@ -223,7 +223,7 @@ A session ends when you close it, after `idle_timeout_s` seconds with no turn (9
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False, *, trust_copied_cache=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `trust_copied_cache=True` loads a cache copied from another folder or host, which is otherwise compiled again. Copy only a cache you made, as [Running in Production](production.md#two-folders) explains. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
 
 ```python
 # keep this application's programs in its own folder

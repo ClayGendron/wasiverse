@@ -385,7 +385,7 @@ Results are for the `python` program, and `run_wasm` refuses them. A session tak
 
 ## A Store of Your Own
 
-`Wasiverse::new()` uses the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalog, and a compile cache of your choosing.
+`Wasiverse::new()` uses the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalog, and a compile cache of your choosing. Its `trust_copied_cache` loads a cache copied from another folder or host, which is otherwise compiled again. Copy only a cache you made, as [Running in Production](production.md#two-folders) explains.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
