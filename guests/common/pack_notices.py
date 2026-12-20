@@ -41,6 +41,19 @@ def _is_notice_filename(name: str) -> bool:
     return low in ("readme", "readme.md", "readme.txt", "meta.json", "meta.yml")
 
 
+# Words that mark a crate's licence file wherever they stand in its name: `LICENSE-MIT`,
+# `MIT-LICENSE`, `UNLICENSE`.
+_LICENCE_WORDS = ("license", "licence", "copying")
+_CODE_SUFFIXES = (".rs", ".py", ".sh", ".toml", ".json", ".yml", ".yaml", ".lock")
+
+
+def _is_crate_notice(low: str) -> bool:
+    """Whether a file at a crate's root, by its lowered name, is a notice of the crate's own."""
+    if low.endswith(_CODE_SUFFIXES):
+        return False
+    return low.startswith(_NOTICE_PREFIXES) or any(word in low for word in _LICENCE_WORDS)
+
+
 def _elected_spdx_note(expr: str) -> str:
     if "GPL" in expr and "Apache-2.0" in expr:
         return f"Apache-2.0 (elected from {expr}; zero GPL)"
@@ -143,7 +156,7 @@ def _crate_notices(pkg: dict[str, Any], pkg_dir: Path) -> list[tuple[str, bytes]
     found: dict[str, bytes] = {}
     for child in sorted(pkg_dir.iterdir()):
         low = child.name.lower()
-        if child.is_file() and any(low.startswith(p) for p in _NOTICE_PREFIXES):
+        if child.is_file() and _is_crate_notice(low):
             found[child.name] = child.read_bytes()
     named_file = pkg.get("license_file")
     if named_file:

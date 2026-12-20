@@ -191,6 +191,28 @@ def test_a_crate_with_its_own_licence_file_ships_that_file_alone(
     assert _crate_files(found, "demo") == {"LICENSE-MIT": "the crate's own terms"}
 
 
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("MIT-LICENSE", "Apache-LICENSE"),
+        ("MIT-LICENCE.md",),
+        ("docs-COPYING.txt",),
+        ("UNLICENSE",),
+        ("COPYRIGHT", "NOTICE"),
+    ],
+)
+def test_a_licence_file_is_found_wherever_the_word_stands_in_its_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    """A crate's own file holds its holders' own copyright line, which a written notice can only
+    guess from the author list. So a file named `MIT-LICENSE` is the crate's notice, as one
+    named `LICENSE-MIT` is."""
+    files = {name: f"the terms in {name}" for name in names}
+    crate = _crate(tmp_path / "reg", "demo", files={**files, "README.md": "about", "src.rs": ""})
+    found = _pack(monkeypatch, tmp_path, [crate])
+    assert _crate_files(found, "demo") == files
+
+
 def test_a_crate_whose_cargo_toml_names_a_licence_file_ships_that_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

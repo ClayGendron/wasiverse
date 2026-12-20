@@ -52,7 +52,10 @@ fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         } else if in_examples
             || path.extension().is_none()
             || matches!(
-                path.extension().and_then(|e| e.to_str()),
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
                 Some(
                     "rs" | "toml"
                         | "py"
@@ -95,25 +98,36 @@ fn has_word_part_case_insensitive(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(needle)
 }
 
-/// Whether `at` in `text` starts a word: no letter, digit, or underscore just before it.
+/// Whether `at` in `text` starts a word: no letter, digit, underscore, or hyphen just before
+/// it. A package named "jsonschema-specifications 2025.9.1" cites nothing.
 fn starts_word(text: &str, at: usize) -> bool {
     text[..at]
         .chars()
         .next_back()
-        .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+        .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'))
 }
 
-/// A word of `words` at a word's start, in its singular or plural, then a space and a number:
-/// "Decision 6", "decisions 3 and 4", "round 2".
+/// A word of `words` at a word's start, in its singular or plural, then a number after a space,
+/// a `#`, or a `-`: "Decision 6", "decisions 3 and 4", "round 2", "Decision #6", "spec-044".
+/// A number written as a word counts too: "round two".
 fn names_a_numbered(lower: &str, words: &[&str]) -> bool {
+    const SPELLED: [&str; 10] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
     words.iter().any(|word| {
         lower.match_indices(word).any(|(at, _)| {
             let rest = &lower[at + word.len()..];
             let rest = rest.strip_prefix('s').unwrap_or(rest);
-            let digits = rest.trim_start_matches([' ', '\t']);
+            let number = rest.trim_start_matches([' ', '\t', '#', '-']);
+            let spelled = SPELLED.iter().any(|n| {
+                number.strip_prefix(n).is_some_and(|after| {
+                    !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+            });
             starts_word(lower, at)
-                && digits.len() < rest.len()
-                && digits.starts_with(|c: char| c.is_ascii_digit())
+                && number.len() < rest.len()
+                && (number.starts_with(|c: char| c.is_ascii_digit())
+                    || (spelled && rest.starts_with([' ', '\t'])))
         })
     })
 }
@@ -205,29 +219,8 @@ fn contains_archive_citation(line: &str, reads_context_folder: bool) -> Option<&
     if lower.contains("constitution") {
         return Some("constitution reference");
     }
-    for prefix in ["spec ", "specification ", "finding ", "review "] {
-        let mut rest = lower.as_str();
-        while let Some(idx) = rest.find(prefix) {
-            let after = &rest[idx + prefix.len()..];
-            // "preview 1" holds "review 1", and is no citation.
-            if !starts_word(rest, idx) {
-                rest = after;
-                continue;
-            }
-            let min_digits = if prefix == "finding " || prefix == "review " {
-                1
-            } else {
-                3
-            };
-            if after.len() >= min_digits
-                && after.as_bytes()[..min_digits]
-                    .iter()
-                    .all(u8::is_ascii_digit)
-            {
-                return Some("numbered specification/review citation");
-            }
-            rest = after;
-        }
+    if names_a_numbered(&lower, &["spec", "specification", "finding", "review"]) {
+        return Some("numbered specification/review citation");
     }
     None
 }
@@ -384,6 +377,13 @@ fn a_citation_in_any_of_its_forms_fails_the_scan_in_every_scanned_folder() {
         ),
         ("release/demo.py", "# Kept, as question 4 asked."),
         ("tests_wasiverse/test_demo.py", "# Fixed in round 3."),
+        ("recipes/a.h", "/* Both of them (specs 044 and 170). */"),
+        ("recipes/b.h", "/* The short one, spec 37. */"),
+        ("recipes/c.h", "/* As Decision #6 has it. */"),
+        ("recipes/d.h", "/* See spec-044. */"),
+        ("recipes/e.h", "/* It answers finding #4. */"),
+        ("recipes/f.h", "/* Changed in round two. */"),
+        ("recipes/NOTES.TXT", "Kept by decision 9."),
         ("conformance/demo.wat", ";; Held since phase 2."),
         (
             ".github/workflows/demo.yml",
@@ -413,6 +413,9 @@ fn a_citation_in_any_of_its_forms_fails_the_scan_in_every_scanned_folder() {
         "The interpreter starts in two phases; its core phase comes first.",
         "dtype=[(\"a\", \"<i4\"), (\"b\", \"<f8\")]",
         "the decision job reads the plan",
+        "a round-trip of two files, and the first phase of two",
+        "the WASI specification's preview 1, and a spec's own words",
+        "jsonschema-specifications 2025.9.1 has no settings of its own",
     ];
     fs::write(
         tree.path().join("scripts/clean.py"),

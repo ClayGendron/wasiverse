@@ -66,7 +66,7 @@ reason = "a script, not a test: on a 32-bit Python it asks for a 999,999-square 
 
 [[not_selected]]
 files = ["checks/check_icns_dos.py", "checks/check_j2k_dos.py"]
-reason = "denial-of-service reproductions, not tests: each passes when Image.open returns or raises without hanging; pytest reports the expected UnidentifiedImageError at import as a collection error. In the guest each raised it at once (EXECUTED, the build); JPEG 2000 is not in the product (zlib and JPEG only, specs 023 and 170)"
+reason = "denial-of-service reproductions, not tests: each passes when Image.open returns or raises without hanging; pytest reports the expected UnidentifiedImageError at import as a collection error. In the guest each raised it at once (EXECUTED, the build); JPEG 2000 is not in the product, which has zlib and JPEG only"
 
 [[not_selected]]
 files = ["checks/check_fli_oob.py", "checks/check_jp2_overflow.py"]
