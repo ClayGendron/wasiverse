@@ -1046,6 +1046,52 @@ fn a_cancel_during_a_turns_hand_over_ends_the_turn_and_the_session_cancelled() {
 }
 
 #[test]
+fn a_cancel_during_a_quits_shutdown_ends_the_turn_and_the_session_cancelled() {
+    // The program quits, so its shutdown runs before the turn's result is made, and the
+    // caller's mount cancels the turn from inside the shutdown's committing close of `a`. What
+    // the mount answered stays answered, `b` is closed with no commit, the turn is stopped
+    // `cancelled`, and so is the session, its shutdown cut short.
+    let ledger = Arc::new(Ledger::default());
+    let cancel = CancelHandle::new();
+    let trips = Arc::new(Trips {
+        inner: ledger.clone(),
+        at: "close a",
+        cancel: cancel.clone(),
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(MountSource::Provider(trips), "/work")];
+            opts
+        })
+        .unwrap();
+    let mut opts = TurnOptions::default();
+    opts.cancel = Some(cancel);
+    let done = session.run("q", opts).unwrap();
+    assert_eq!(
+        ledger.entries(),
+        [
+            "write a",
+            "write b",
+            "sync a",
+            "sync b",
+            "close a keeps=true",
+            "close b keeps=false"
+        ]
+    );
+    assert_eq!(done.stopped, Some(StopReason::Cancelled));
+    assert_eq!(
+        session.ended_reason(),
+        Some(SessionEnd::Stopped(StopReason::Cancelled))
+    );
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Stopped));
+    session.close();
+    assert_eq!(ledger.entries().len(), 6);
+}
+
+#[test]
 fn an_abandon_of_a_finished_turn_whose_close_panics_ends_with_its_shutdown_skipped() {
     // The turn has ended and hands its files over. The caller gives up the sync of `a`, so the
     // program's shutdown is not to run, and the mount panics as `a` is closed with no commit.

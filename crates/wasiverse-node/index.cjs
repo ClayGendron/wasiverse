@@ -1032,9 +1032,16 @@ class Session {
   run(code, options) {
     const { o, signal } = withSignal(options, OPTIONS_NAMES.turn);
     const handlers = this._start(code, o);
-    const serve = (ev) => wire(serveSync(ev, this._handlers));
+    const cancel = () => this._native.cancelTurn();
+    // A quit's shutdown runs inside one step, and its file calls are the only time JavaScript
+    // runs then. A signal aborted in one is passed to the engine before the next call, so the
+    // files not yet handed over are closed with no commit and the turn ends cancelled.
+    const serve = (ev) => {
+      const answer = wire(serveSync(ev, this._handlers));
+      if (signal?.aborted) cancel();
+      return answer;
+    };
     try {
-      const cancel = () => this._native.cancelTurn();
       return driveSync(this._native, handlers, () => this._native.stepSync(serve), signal, cancel);
     } catch (err) {
       this._abandon(handlers.serveClosing);

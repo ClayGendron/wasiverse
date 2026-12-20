@@ -948,10 +948,11 @@ impl SessionMachine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
-        let (output, shutdown) = self.return_turn(finished);
+        let (mut output, shutdown) = self.return_turn(finished);
         if let Some(work) = shutdown {
             let done = work.run(host_handler);
             self.end_shutdown(done);
+            cancelled_in_shutdown(self.ended(), &mut output);
         }
         output
     }
@@ -1119,6 +1120,9 @@ impl ShutdownWork {
             Some(ending) => Some(ending),
             None => self.timeout.is_zero().then_some(Ending::ClosedUnrun),
         };
+        // A quit's shutdown runs before its turn's result is made, so the caller's own cancel
+        // there stops the turn as a cancel anywhere else in it does.
+        let quit_cancel = (self.reason == SessionEnd::Quit).then(|| self.cancel.clone());
         let outcome = match (self.live, unrun) {
             (None, _) => ShutdownOutcome::Skipped,
             (Some(live), Some(ending)) => {
@@ -1140,13 +1144,22 @@ impl ShutdownWork {
                     }
                     other => host_handler(seq, other),
                 };
-                run_shutdown(
+                let outcome = run_shutdown(
                     live,
                     &self.slot,
                     self.timeout,
                     (self.fuel, self.slice),
                     &mut waiting,
-                )
+                );
+                // The files not yet handed over when the cancel came were closed with no
+                // commit, so the shutdown was cut short, and the session ends `cancelled`.
+                if quit_cancel.is_some_and(|c| c.callers_cancel()) {
+                    return ShutdownDone {
+                        reason: SessionEnd::Stopped(Termination::Cancelled),
+                        outcome: ShutdownOutcome::Trapped("cancelled".to_string()),
+                    };
+                }
+                outcome
             }
         };
         ShutdownDone {
@@ -1174,6 +1187,17 @@ fn close_open_handles<F>(
         }),
         host_handler,
     );
+}
+
+/// Stop `output`, a quit's turn, `cancelled` when the caller's cancel came in its shutdown and
+/// the session `ended` so, since the turn's result is made only once the shutdown has run.
+pub fn cancelled_in_shutdown(ended: Option<&SessionEnd>, output: &mut TurnOutput) {
+    if ended == Some(&SessionEnd::Stopped(Termination::Cancelled))
+        && output.termination != Termination::Cancelled
+    {
+        output.termination = Termination::Cancelled;
+        output.fuel_used = None;
+    }
 }
 
 /// Whether `err` is the program's own exit, by `proc_exit`, and not a stop.

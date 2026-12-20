@@ -98,6 +98,15 @@ impl CancelHandle {
         self.cancelled.load(Ordering::Acquire)
     }
 
+    /// Whether the caller's own cancel came: not a close's, not one for a caller that leaves,
+    /// and not a give-up.
+    pub(crate) fn callers_cancel(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            && !self.closing.load(Ordering::Acquire)
+            && !self.leaving.load(Ordering::Acquire)
+            && !self.given_up.load(Ordering::Acquire)
+    }
+
     pub(crate) fn clear(&self) {
         self.cancelled.store(false, Ordering::Release);
         self.closing.store(false, Ordering::Release);

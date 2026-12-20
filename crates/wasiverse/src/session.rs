@@ -618,7 +618,7 @@ impl Session {
             Stepped::Done(finished) => (finished, turn.host),
         };
         let closed = slot.with(|m| m.close_requested());
-        let ((out, shutdown), warning) = self.machine.with_warning(|m| m.return_turn(finished));
+        let ((mut out, shutdown), warning) = self.machine.with_warning(|m| m.return_turn(finished));
         slot.turn_returned = true;
         slot.work = match shutdown {
             Some(_) => Work::Stopping(me),
@@ -630,6 +630,9 @@ impl Session {
         }
         if let Some(work) = shutdown {
             self.shut_down(work);
+            self.machine.with(|m| {
+                wasiverse_core::session::cancelled_in_shutdown(m.ended(), &mut out);
+            });
         }
         if closed {
             return Err(self.ended_error());

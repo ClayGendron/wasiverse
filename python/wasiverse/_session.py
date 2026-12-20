@@ -90,6 +90,27 @@ class _TurnCancel(threading.Event):
         return super().wait(timeout) or self._user.is_set()
 
 
+class _CancelPass:
+    """The caller's `cancel` of the blocking turn under way, for the file calls the session's
+    mounts answer inside one step, as a quit's shutdown makes them. One set inside such a call
+    is passed to the engine before the next call, as the drive loop passes one set between
+    steps, so the files not yet handed over are closed with no commit."""
+
+    def __init__(self) -> None:
+        self._armed: tuple[threading.Event, Any] | None = None
+
+    def arm(self, cancel: threading.Event | None, native: Any) -> None:
+        self._armed = None if cancel is None else (cancel, native)
+
+    def disarm(self) -> None:
+        self._armed = None
+
+    def after_call(self) -> None:
+        armed = self._armed
+        if armed is not None and armed[0].is_set():
+            armed[1].cancel()
+
+
 def _session_bounds(p: Mapping[str, Any]) -> dict[str, float | None]:
     """The session's idle, lifetime and shutdown bounds the call names, each seconds. One it
     omits is not here: wasiverse fills it in, and says which values a bound may take."""
@@ -137,6 +158,8 @@ class Session:
         # The cancel event of the turn under way, which a close sets so that a wait in Python
         # on the turn's gate or tool ends. It is a reference, not a claim on the session.
         self._active_turn_cancel: _TurnCancel | None = None
+        # The caller's `cancel` of a blocking turn, for the file calls answered inside a step.
+        self._cancel_pass = _CancelPass()
 
     def _init_from_params(self, p: Mapping[str, Any]) -> None:
         self._init_fields()
@@ -211,9 +234,14 @@ class Session:
         dispatcher = _run.dispatcher(layout.mounts, cl)
         door = _run.front_door(p)
 
-        def serve(req: dict[str, Any]) -> dict[str, Any]:
-            return dispatcher.handle_sync(0, req)
+        passing = _CancelPass()
 
+        def serve(req: dict[str, Any]) -> dict[str, Any]:
+            reply = dispatcher.handle_sync(0, req)
+            passing.after_call()
+            return reply
+
+        self._cancel_pass = passing
         self._dispatcher = dispatcher
         self._raw_host = host
         try:
@@ -401,6 +429,7 @@ class Session:
         # The turn is this thread's now: a close finds its cancel. A close that came before the
         # reference was set has ended the session; its cancel is set here instead.
         self._active_turn_cancel = turn_cancel
+        self._cancel_pass.arm(cancel, native)
         if native.ended() is not None:
             turn_cancel.set()
         tools = None
@@ -421,6 +450,7 @@ class Session:
 
     def _turn_ended(self, turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None]) -> None:
         native, answers, turn_cancel, feed = turn
+        self._cancel_pass.disarm()
         answers.close()
         if feed is not None:
             feed._end()

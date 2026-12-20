@@ -1,5 +1,6 @@
 ;; A session program whose every turn opens `a.txt`, `b.txt`, and `c.txt` in its folder `/work`,
-;; writes "A", "B", and "C" to them, and returns with all three still open.
+;; writes "A", "B", and "C" to them, and returns with all three still open. A turn whose first
+;; byte is `q` quits instead.
 (module
   (import "wasi_snapshot_preview1" "path_open"
     (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
@@ -53,4 +54,5 @@
     (call $put (i32.const 64) (i32.const 80))
     (call $put (i32.const 72) (i32.const 88))
     (call $put (i32.const 96) (i32.const 104))
+    (if (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 113)) (then (return (i32.const 263))))
     (i32.const 0)))

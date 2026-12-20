@@ -1632,3 +1632,28 @@ def test_a_cancel_during_the_hand_over_stops_it_and_closes_each_open_file(
         assert after == [], source.log
         assert source.files["/a.txt"] == b"turn wrote a", source.log
         assert source.files.get("/b.txt", b"") == source.files.get("/c.txt", b"") == b""
+
+
+class ShutdownCancellingHandles(CancellingHandles):
+    """A provider by handle that sets `cancel` only from inside the committing close of `/a.txt`,
+    which a quit's shutdown makes once the turn has synced its files."""
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        StagingHandles.sync(self, handle, data_only=data_only)
+
+
+def test_a_cancel_during_a_quits_shutdown_stops_the_turn_cancelled(artifacts_ready: Path) -> None:
+    """The turn leaves `a`, `b`, and `c` open and quits, so the program's shutdown runs before the
+    turn's result is made, and closes them. The caller's `cancel` is set from inside the
+    committing close of `a`. What the provider answered stays answered, `b` and `c` are closed
+    with `commit` false, and the turn and the session end `cancelled`, the shutdown cut short."""
+    cancel = threading.Event()
+    source = ShutdownCancellingHandles(cancel)
+    s = wasiverse.open_session("python", mounts=[wasiverse.Mount(source, "/w", writable=True)])
+    s.run("x = 1")
+    r = s.run(THREE_FILES_LEFT_OPEN + "exit(5)\n", cancel=cancel)
+    assert source.cancelled_at is not None, source.log
+    assert source.log[source.cancelled_at :] == [("close", f"/{n}.txt", False) for n in "bc"]
+    assert r.stopped == "cancelled", (r, source.log)
+    assert (s.ended_reason, s.shutdown_outcome) == ("cancelled", "stopped"), source.log
+    assert source.files == {"/a.txt": b"turn wrote a", "/b.txt": b"", "/c.txt": b""}

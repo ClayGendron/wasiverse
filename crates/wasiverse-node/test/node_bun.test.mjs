@@ -6341,6 +6341,29 @@ testCase("a_close_that_rejects_at_a_cancel_or_a_leave_is_never_an_unhandled_reje
   }
 });
 
+// A blocking turn that quits runs the program's shutdown before its result is made, and serves
+// the shutdown's closes. The signal aborts inside the committing close of `a`, the only time
+// JavaScript runs then. What the mount answered stays answered, `b` and `c` are closed with no
+// commit, and the turn and the session end `cancelled`, the shutdown cut short.
+testCase("a_signal_aborted_in_a_quits_shutdown_stops_the_turn_cancelled", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-trio-"));
+  const wv = trioFront(dir);
+  try {
+    const log = [];
+    const ac = new AbortController();
+    const at = "close a keeps=true";
+    const mount = trioHandles(log, (entry) => { if (entry === at) ac.abort(); });
+    const s = wv.openSession("trio", { mounts: [mount] });
+    const done = s.run("q", { signal: ac.signal });
+    assert.deepEqual(log.slice(log.indexOf(at) + 1), ["close b keeps=false", "close c keeps=false"], JSON.stringify(log));
+    assert.equal(done.stopped, "cancelled");
+    assert.equal(s.endedReason, "cancelled");
+    assert.equal(s.shutdownOutcome, "stopped");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The key a check gives the grace a stopped call is awaited for, in place of the library's
 // second, so a check of a call that never settles takes a fifth of it.
 const TEST_GRACE_MS = Symbol.for("wasiverse.testGraceMs");
