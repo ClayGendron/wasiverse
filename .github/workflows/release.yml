@@ -175,11 +175,8 @@ jobs:
             done
           fi
           if [ "$BUILD_PYTHON" = "true" ] && [ "$BUILD_RUNNERS" = "true" ]; then
-            # The suites' own shards (package and CPython suites), then the adapter's legacy and
-            # own-guest shards, which still run through it.
-            SUITE_SHARDS="$(python3 -I tests_wasiverse/suites/shards.py --list)"
-            ADAPTER_SHARDS="$(python3 -I tests_wasiverse/run_legacy_parity.py --list-upstream-shards)"
-            UPSTREAM_SHARDS="$(python3 -I -c 'import json, sys; suites = json.loads(sys.argv[1]); kept = [s for s in json.loads(sys.argv[2]) if s.startswith(("legacy-", "own-guest-"))]; print(json.dumps(suites + kept))' "$SUITE_SHARDS" "$ADAPTER_SHARDS")"
+            # The package and CPython suites' shards, as the suites list them.
+            UPSTREAM_SHARDS="$(python3 -I tests_wasiverse/suites/shards.py --list)"
           else
             UPSTREAM_SHARDS='["none"]'
           fi
@@ -645,7 +642,8 @@ jobs:
     needs: [plan-lane, stage1-manifest-and-attest]
     if: needs.plan-lane.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # The builds, all of wasiverse's tests on four workers, then the program and session cases.
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -711,22 +709,25 @@ jobs:
           cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release --locked -o ../build/wheels)
+          # The wheel carries its command, as every wheel the release publishes does.
+          cargo build --release --locked -p wasiverse
+          python3 -I release/pack_wheel.py build/wheels/wasiverse-*.whl target/release/wasiverse
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
           cargo build -p wasiverse-node --release --locked
           cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           python3 -I release/release_pins.py fetch bun-v1.2.14-linux-x64.zip --out build/bun
           python3 -I -m zipfile -e build/bun/bun-v1.2.14-linux-x64.zip build/bun
           chmod +x build/bun/bun-linux-x64/bun
-      - name: Run the first examples, the first run, the packages and the front doors on the built guests
+      - name: Run all of wasiverse's tests, the program cases and the session cases on the built guests
         shell: bash
         run: |
           set -euo pipefail
           export PATH="$PWD/build/bun/bun-linux-x64:$PATH"
           # Every guest was just built: a check that would skip for want of one fails instead.
+          # The whole of tests_wasiverse runs here, on the release's own Python set and guests.
           WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 \
             WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
-            uv run --no-sync pytest tests_wasiverse/test_packaging.py tests_wasiverse/test_first_run.py \
-              tests_wasiverse/test_first_examples.py tests_wasiverse/test_front_doors.py -q
+            uv run --no-sync pytest tests_wasiverse/ -q -n 4
           # The program cases must also run Python's case on every surface, as in CI.
           WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_PROGRAM_CASES=1 \
             uv run --no-sync python conformance/run_conformance.py
@@ -1826,11 +1827,23 @@ jobs:
           print("W3 Python pre-publish download gate PASS (compiled == 0 && loaded == 1)")
           PY
 
-            # Run fast legacy parity checks with fail-closed zero-skip enforcement
+            # The Python set just downloaded from the release's own files runs wasiverse's own
+            # tests of running Python: sessions, snapshots, results, mounts, tools, host calls,
+            # escapes through paths and links, and the data stack. The set is staged where the
+            # tests read it, and a test that would skip for want of it fails instead.
             PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
             [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing downloaded Python set at ${PY_SET_DIR}" >&2; exit 1; }
-            WASIVERSE_STORE="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
-              uv run --no-sync python tests_wasiverse/run_legacy_parity.py --fast --fail-on-skip
+            mkdir -p build/artifacts
+            cp "$PY_SET_DIR"/* build/artifacts/
+            WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run --no-sync pytest -q \
+              tests_wasiverse/test_python_session_turns.py \
+              tests_wasiverse/test_python_snapshots.py \
+              tests_wasiverse/test_python_results.py \
+              tests_wasiverse/test_a_writable_mount_serves_writes.py \
+              tests_wasiverse/test_tools_a_program_calls.py \
+              tests_wasiverse/test_host_door_and_provider_faults.py \
+              tests_wasiverse/test_escapes_through_paths_and_links.py \
+              tests_wasiverse/test_numpy_and_pandas_answer_as_natively.py
           else
             uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
           fi
@@ -1905,9 +1918,8 @@ jobs:
                 uv run --no-sync python -m tests_wasiverse.suites --shard "$SHARD"
               ;;
             *)
-              # A legacy or own-guest shard, through the adapter; fails closed on any skip.
-              WASIVERSE_STORE="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
-                uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream-shard "$SHARD"
+              echo "ERROR: '$SHARD' is not a shard the suites list" >&2
+              exit 1
               ;;
           esac
 

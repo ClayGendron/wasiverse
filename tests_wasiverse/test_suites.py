@@ -47,23 +47,19 @@ def test_the_shard_list_runs_on_the_standard_library_alone() -> None:
     assert all(n.startswith("upstream-") for n in names)
 
 
-def test_the_release_runs_the_suites_shards_and_keeps_the_adapters_own() -> None:
-    """The planning step's list is the suites' shards, then the adapter's legacy and own-guest
-    shards; each suites' shard is fetched and run by the suites, the others by the adapter."""
+def test_the_release_runs_the_suites_shards_and_no_other() -> None:
+    """The planning step's list is the suites' shards, each fetched and run by the suites; a
+    shard of any other name fails its job."""
     wf = WORKFLOW.read_text()
-    step = re.search(r"UPSTREAM_SHARDS=\"\$\(python3 -I -c '([^']+)'", wf)
-    assert step is not None
-    suites = ["upstream-meta", "upstream-numpy-a"]
-    adapter = ["upstream-meta", "legacy-v14-core", "upstream-numpy-a", "own-guest-a"]
-    out = subprocess.run(
-        [sys.executable, "-I", "-c", step[1], json.dumps(suites), json.dumps(adapter)],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(out.stdout) == [*suites, "legacy-v14-core", "own-guest-a"]
-    assert "upstream-*)\n              # The suites' own shard" in wf
-    assert "WASI_PYTHON_" not in wf.split("upstream-*)", 1)[1].split(";;", 1)[0]
+    listed = re.findall(r"^ +UPSTREAM_SHARDS=(.*)$", wf, re.M)
+    assert listed == ['"$(python3 -I tests_wasiverse/suites/shards.py --list)"', "'[\"none\"]'"]
+    case = wf.split('case "$SHARD" in', 1)[1].split("esac", 1)[0]
+    arms = re.findall(r"^ {12}(\S+)\)$", case, re.M)
+    assert arms == ["upstream-*", "*"]
+    suites, other = case.split(";;")[:2]
+    assert "# The suites' own shard" in suites
+    assert "WASI_PYTHON_" not in suites
+    assert "exit 1" in other
 
 
 class _Ran:

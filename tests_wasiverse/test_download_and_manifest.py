@@ -233,7 +233,6 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
 
         # Running from a clean environment pointing ONLY at the downloaded store works end-to-end.
         monkeypatch.setenv("WASIVERSE_STORE", str(store_dir))
-        monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
         monkeypatch.setenv("WASIVERSE_CACHE", str(cache_dir))
 
         assert {p.name: p.downloaded for p in wasiverse.catalog()}["python"]
@@ -440,17 +439,13 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     assert "is on {registry} with the attested digest" in publish_common
     assert "release/npm_release.py publish" in wf
     # The package and CPython suites' shards are wasiverse's own: listed, fetched and run by
-    # tests_wasiverse/suites; the legacy and own-guest shards still run through the adapter.
+    # tests_wasiverse/suites. No job names Python's set by wasi-python's variable.
     assert "python3 -I tests_wasiverse/suites/shards.py --list" in wf
     assert 'python -m tests_wasiverse.suites.fetch --shard "$SHARD"' in wf
     assert 'python -m tests_wasiverse.suites --shard "$SHARD"' in wf
-    assert "tests/upstream/fetch.py" not in wf
-    assert '--upstream-shard "$SHARD"' in wf
-    assert "--list-upstream-shards" in wf
-    assert 'startswith(("legacy-", "own-guest-"))' in wf
     assert "max-parallel: 18" in wf
     assert "sec-runner publish refused" in wf
-    assert 'WASI_PYTHON_ARTIFACTS="$PY_SET_DIR"' in wf
+    assert "WASI_PYTHON_ARTIFACTS" not in wf
     assert "needs: [plan-lane, stage2-attest-and-verify]" in wf
 
     # Every non-comment line in guests/SHA256SUMS must pin a strictly 64-hex SHA-256 digest.
@@ -546,68 +541,6 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         )
         assert plat_pkg["name"] == pkg_name
         assert plat_pkg["version"] == opt_deps[pkg_name] == root_pkg["version"]
-
-
-def test_upstream_shard_list_and_fail_closed_junit_gate(tmp_path: Path) -> None:
-    """Stage-2 release runner exposes all 100 shards and fails closed on blocked skips."""
-    script = REPO_ROOT / "tests_wasiverse" / "run_legacy_parity.py"
-    spec = importlib.util.spec_from_file_location("run_legacy_parity", script)
-    assert spec is not None and spec.loader is not None
-    parity = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(parity)
-
-    shards = parity.list_upstream_shards()
-    assert len(shards) == 100
-    assert "upstream-meta" in shards
-    assert {
-        "legacy-v14-core",
-        "legacy-v14-teardown",
-        "legacy-v14-embedding",
-        "legacy-v12-hostile",
-    } <= set(shards)
-    assert "upstream-release-001" in shards
-    assert "own-guest-a" in shards and "own-guest-d" in shards
-
-    # Blocked source-tree skip must fail closed.
-    blocked_xml = tmp_path / "blocked.xml"
-    blocked_xml.write_text(
-        '<testsuites><testsuite tests="2" failures="0" errors="0" skipped="1">'
-        '<testcase classname="a" name="ok"/>'
-        '<testcase classname="tests.checks.test_v1_3_upstream_suites" '
-        'name="test_upstream_suite[numpy-slow-linalg]">'
-        '<skipped type="pytest.skip" message="needs: source tree numpy"/>'
-        "</testcase></testsuite></testsuites>",
-        encoding="utf-8",
-    )
-    assert parity._check_junit_xml_fail_closed(blocked_xml) == 1
-
-    # Zero passing tests must fail closed even when only xfails or oracle skips ran.
-    zero_pass_xml = tmp_path / "zero_pass.xml"
-    zero_pass_xml.write_text(
-        '<testsuites><testsuite tests="1" failures="0" errors="0" skipped="1">'
-        '<testcase classname="tests.checks.test_v1_3_data_stack" '
-        'name="test_goldens_reproduce_under_the_pinned_oracle">'
-        '<skipped type="pytest.skip" message="needs: oracle"/>'
-        "</testcase></testsuite></testsuites>",
-        encoding="utf-8",
-    )
-    assert parity._check_junit_xml_fail_closed(zero_pass_xml) == 1
-
-    # Passing shard with plugin-verified pytest.xfail and CI-only oracle skip passes.
-    ok_xml = tmp_path / "ok.xml"
-    ok_xml.write_text(
-        '<testsuites><testsuite tests="3" failures="0" errors="0" skipped="2">'
-        '<testcase classname="tests.checks.test_v1_3_data_stack" name="test_pass"/>'
-        '<testcase classname="tests.checks.test_v1_3_upstream_suites" name="test_gap">'
-        '<skipped type="pytest.xfail" message="known gap"/>'
-        "</testcase>"
-        '<testcase classname="tests.checks.test_v1_3_data_stack" '
-        'name="test_goldens_reproduce_under_the_pinned_oracle">'
-        '<skipped type="pytest.skip" message="needs: oracle"/>'
-        "</testcase></testsuite></testsuites>",
-        encoding="utf-8",
-    )
-    assert parity._check_junit_xml_fail_closed(ok_xml) is None
 
 
 def test_an_unknown_name_is_the_same_error_in_download_and_run(tmp_path: Path) -> None:

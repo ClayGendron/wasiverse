@@ -773,9 +773,13 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
         " build/guest-pins.toml",
         "cp build/guest-pins.toml manifests/artifacts.toml",
         "cp build/guest-pins.toml crates/wasiverse-manifest/artifacts.toml",
-        "WASIVERSE_REQUIRE_BUILT_GUESTS=1",
-        "tests_wasiverse/test_packaging.py tests_wasiverse/test_first_run.py",
-        "tests_wasiverse/test_first_examples.py tests_wasiverse/test_front_doors.py",
+        # the wheel carries the command it publishes with
+        "cargo build --release --locked -p wasiverse",
+        "release/pack_wheel.py build/wheels/wasiverse-*.whl target/release/wasiverse",
+        "uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl",
+        # every test of wasiverse's runs on the guests and the Python set just built
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1",
+        "uv run --no-sync pytest tests_wasiverse/ -q",
         "WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_PROGRAM_CASES=1",
         "uv run --no-sync python conformance/run_conformance.py",
         # every program was just built, so no session case may skip
@@ -786,6 +790,28 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
     assert "cp incoming/stage1-manifest/artifacts.toml" not in guests
     # Every file the catalog pins for Python is staged, the notices among them.
     assert "python-stdlib.zip|python-notices.zip) cp" in guests
+
+
+def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any]) -> None:
+    """The Python set the download gate fetched from the release's own files runs real tests of
+    running Python, staged where the tests read it, and a skip for want of it fails."""
+    gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
+    assert in_order(
+        gate,
+        'wasiverse.download("python")',
+        'PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"',
+        'cp "$PY_SET_DIR"/* build/artifacts/',
+        "WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run --no-sync pytest -q",
+    )
+    # The command and its continued lines, up to the first line that does not end in `\`.
+    run: list[str] = []
+    for line in gate[gate.index("WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run") :].splitlines():
+        run.append(line)
+        if not line.endswith("\\"):
+            break
+    named = re.findall(r"tests_wasiverse/(test_\w+\.py)", "\n".join(run))
+    assert len(named) >= 5, named
+    assert [n for n in named if not (REPO_ROOT / "tests_wasiverse" / n).is_file()] == []
 
 
 def test_the_built_guests_catalog_keeps_every_pin_and_names_no_precompiled_module() -> None:

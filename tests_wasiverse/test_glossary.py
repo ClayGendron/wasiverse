@@ -27,10 +27,6 @@ FILES = ("tests_wasiverse/public_api.txt",)
 
 # Files that speak a retired name on purpose.
 ALLOWED = {
-    # The adapter gives wasi_python's unchanged checks their own names, which are the old ones.
-    "tests_wasiverse/run_legacy_parity.py": "it translates wasi_python's names",
-    # The parity map quotes wasi_python's checks, which keep their names.
-    "tests_wasiverse/parity_map.toml": "it quotes wasi_python's checks",
     # The list of retired names holds every one of them.
     "tests_wasiverse/glossary_retired_names.txt": "it lists the retired names",
     # The older command keeps its own flags and its own JSON keys.
