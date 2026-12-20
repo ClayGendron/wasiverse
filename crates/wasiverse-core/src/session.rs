@@ -827,8 +827,12 @@ impl SessionMachine {
                 }
             };
 
-            if ended_reason.is_some() && ended_reason.as_deref() != Some("quit") {
-                finish_open_handles(&mut live.store, false).await;
+            // A program that ends itself hands its open files' writes over, as a run's exit
+            // does. Only a stop throws them away. A quit hands them over at the shutdown.
+            if let Some(reason) = ended_reason.as_deref()
+                && reason != "quit"
+            {
+                finish_open_handles(&mut live.store, reason == "exit").await;
             } else if ended_reason.is_none() {
                 flush_dirty_host_handles(&mut live.store).await;
             }
@@ -1079,6 +1083,14 @@ where
     );
 }
 
+/// Whether `err` is the program's own exit, by `proc_exit`, and not a stop.
+fn is_program_exit(err: &wasmtime::Error) -> bool {
+    matches!(
+        err.downcast_ref::<wasiverse_wasi_p1::WasiExit>(),
+        Some(wasiverse_wasi_p1::WasiExit::ProcExit(_))
+    )
+}
+
 /// Run `shutdown` in `live` within `timeout` and its fuel, and drop the store after.
 fn run_shutdown<F>(
     mut live: LiveInstance,
@@ -1099,13 +1111,20 @@ where
                 return Ok(ShutdownOutcome::Trapped("out of fuel".to_string()));
             }
             let _ = arm_guest_fuel(&mut live.store, fuel, slice)?;
+            // A shutdown that ends with an exit of the program's own, as an exit handler may,
+            // hands the open files' writes over. A shutdown stopped at its limit or by a trap
+            // throws them away.
+            let mut exited = false;
             let outcome = if let Ok(f) = live
                 .instance
                 .get_typed_func::<(), i32>(&mut live.store, "shutdown")
             {
                 match f.call_async(&mut live.store, ()).await {
                     Ok(_) => ShutdownOutcome::Clean,
-                    Err(e) => ShutdownOutcome::Trapped(format!("{e:#}")),
+                    Err(e) => {
+                        exited = is_program_exit(&e);
+                        ShutdownOutcome::Trapped(format!("{e:#}"))
+                    }
                 }
             } else if let Ok(f) = live
                 .instance
@@ -1113,12 +1132,16 @@ where
             {
                 match f.call_async(&mut live.store, ()).await {
                     Ok(()) => ShutdownOutcome::Clean,
-                    Err(e) => ShutdownOutcome::Trapped(format!("{e:#}")),
+                    Err(e) => {
+                        exited = is_program_exit(&e);
+                        ShutdownOutcome::Trapped(format!("{e:#}"))
+                    }
                 }
             } else {
                 ShutdownOutcome::Skipped
             };
-            finish_open_handles(&mut live.store, matches!(outcome, ShutdownOutcome::Clean)).await;
+            let keeps = exited || matches!(outcome, ShutdownOutcome::Clean);
+            finish_open_handles(&mut live.store, keeps).await;
             Ok(outcome)
         }),
         host_handler,

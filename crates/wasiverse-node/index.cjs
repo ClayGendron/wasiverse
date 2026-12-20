@@ -504,9 +504,9 @@ async function serveAsync(ev, handlers, signal, limitMs) {
   }
 }
 
-function driveSync(stepper, handlers) {
+function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
   for (;;) {
-    const ev = rethrow(() => stepper.stepSync());
+    const ev = rethrow(step);
     if (ev.kind === "done") return new Completed(ev.result);
     const answer = serveSync(ev, handlers);
     if (answer !== null) rethrow(() => stepper.answer(answer));
@@ -635,9 +635,12 @@ class Session {
     return handlers;
   }
 
+  // A quit ends the turn with the program's shutdown, and a mount the caller serves answers its
+  // file calls there, as at a close.
   run(code, options) {
     const handlers = this._start(code, options);
-    return driveSync(this._native, handlers);
+    const serve = (ev) => serveSync(ev, this._handlers);
+    return driveSync(this._native, handlers, () => this._native.stepSync(serve));
   }
 
   async runAsync(code, options) {

@@ -698,9 +698,16 @@ impl NativeSession {
         }
     }
 
+    /// Take the turn's next step. A quit ends the turn with the program's shutdown, run in this
+    /// step, and `serve` answers each file call it makes to a mount JavaScript serves, as at a
+    /// close.
     #[napi]
-    pub fn step_sync(&self) -> Result<Value> {
-        self.session.step().map(next_json).map_err(lib_err)
+    pub fn step_sync(&self, env: Env, serve: JsFunction) -> Result<Value> {
+        let server: options::Server =
+            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
+        options::serving(self.owner, server, || self.session.step())
+            .map(next_json)
+            .map_err(lib_err)
     }
 
     #[napi]

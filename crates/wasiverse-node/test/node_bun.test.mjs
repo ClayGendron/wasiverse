@@ -1674,6 +1674,81 @@ testCase("a_close_serves_the_callers_mount_as_a_turn_that_is_not_async_does", as
   }
 });
 
+// A turn that ends itself, by returning, by `proc_exit`, by quitting, or by an exit in its
+// shutdown, hands the writes of a file it left open to the mount, as a run's exit does. Only a
+// stop, at a limit or a trap, throws them away, and the turn's record names them.
+testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  // A writable mount whose provider logs each write in `writes`.
+  const keeping = (writes) =>
+    new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
+        write: (p, data) => {
+          writes.push([p, Buffer.from(data).toString()]);
+        },
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      },
+      "/work",
+      { writable: true },
+    );
+  const endings = [
+    ["n", {}, 0, null],
+    ["x", {}, 3, null],
+    ["q", {}, 7, null],
+    ["s", {}, 7, null],
+    ["t", {}, null, "trap"],
+    ["f", { maxFuel: 2_000_000 }, null, "out of fuel"],
+    ["f", { timeoutMs: 200 }, null, "timeout"],
+  ];
+  for (const [code, options, exitCode, stopped] of endings) {
+    const writes = [];
+    const mount = keeping(writes);
+    const sess = wv.openSession("scribe", { mounts: [mount] });
+    const done = sess.run(code, options);
+    sess.close();
+    const kept = stopped === null;
+    const label = `${code} ${JSON.stringify(options)}`;
+    assert.deepEqual([done.exitCode, kept ? null : done.stopped !== null], [exitCode, kept ? null : true], label);
+    assert.deepEqual(
+      done.files.refused.map((r) => [r.method, r.paths, r.errno, r.at, r.cause]),
+      kept ? [] : [["close", ["/work/out.txt"], "ECANCELED", "exit", "stopped"]],
+      label,
+    );
+    assert.deepEqual(writes, kept ? [["/out.txt", ""], ["/out.txt", "saved"]] : [["/out.txt", ""]], label);
+  }
+  // `runAsync` takes its steps off JavaScript's thread. A turn that ends there hands its writes
+  // over as `run` does, but a quit's shutdown runs there too, where JavaScript cannot be called,
+  // so the mount gets none of the shutdown's writes.
+  for (const [code, served] of [["n", true], ["x", true], ["q", false]]) {
+    const writes = [];
+    const mount = keeping(writes);
+    const sess = wv.openSession("scribe", { mounts: [mount] });
+    const done = await sess.runAsync(code);
+    sess.close();
+    assert.deepEqual([done.stopped, done.files.refused], [null, []], `async ${code}`);
+    assert.deepEqual(
+      writes,
+      served ? [["/out.txt", ""], ["/out.txt", "saved"]] : [["/out.txt", ""]],
+      `async ${code}`,
+    );
+  }
+});
+
 // A session that the process's exit or a garbage collection closes still runs its shutdown, which
 // writes `seen` to a granted folder. JavaScript cannot be called there, so a mount the caller
 // serves gets none of the program's file calls. The garbage collection is Node's alone.

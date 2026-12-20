@@ -769,3 +769,65 @@ def test_a_session_left_open_at_the_end_of_a_pytest_run_ends_quietly(
     assert "1 passed" in done.stdout, done.stdout
     assert "Error" not in done.stdout and "Traceback" not in done.stdout, done.stdout
     assert (folder / "ran.txt").exists() is not faulthandler
+
+
+TURN_LEFT_OPEN = (
+    "import _host, os, sys\n"
+    "fd = os.open('/w/f.txt', os.O_WRONLY | os.O_CREAT | os.O_TRUNC)\n"
+    "os.write(fd, b'data')\n"
+    "_host.call(b'written')\n"
+)
+TURN_ENDINGS = {
+    "the end of its code": ("", 0, None),
+    "an uncaught exception": ("raise ValueError('x')\n", 1, None),
+    "sys.exit": ("sys.exit(4)\n", 4, None),
+    "os._exit": ("os._exit(3)\n", 3, "exit"),
+    "out of fuel": ("while True:\n    pass\n", None, "out of fuel"),
+    "timeout": ("while True:\n    pass\n", None, "timeout"),
+    "cancelled": ("while True:\n    pass\n", None, "cancelled"),
+    "out of file calls": ("while True:\n    os.stat('/w/f.txt')\n", None, "out of file calls"),
+}
+
+
+@pytest.mark.parametrize("ending", list(TURN_ENDINGS))
+def test_a_turn_hands_its_open_files_writes_over_unless_it_is_stopped(
+    artifacts_ready: Path, ending: str
+) -> None:
+    """A turn that ends itself, at the end of its code, by an error, by `sys.exit`, or by
+    `os._exit`, hands the writes of a file it left open to the mount, as a run's exit does. Only
+    a stop throws them away, and the turn's record names them. `os._exit` and a stop end the
+    session, and the others leave it open."""
+    code, exit_code, session_end = TURN_ENDINGS[ending]
+    stopped = None if session_end in (None, "exit") else ending
+    cancel = threading.Event()
+
+    def host(frame: bytes) -> bytes:
+        if ending == "cancelled":
+            cancel.set()
+        return b""
+
+    source = LoggingSource()
+    with wasiverse.open_session(
+        "python",
+        mounts=[wasiverse.Mount(source, "/w", writable=True)],
+        on_host_call=host,
+        max_file_calls=200 if ending == "out of file calls" else None,
+    ) as s:
+        done = s.run(
+            TURN_LEFT_OPEN + code,
+            cancel=cancel,
+            timeout_s=3.0 if ending == "timeout" else 600,
+            max_fuel=100_000_000 if ending == "out of fuel" else 10**12,
+        )
+        assert (done.exit_code, done.stopped, s.ended_reason) == (exit_code, stopped, session_end)
+        assert done.files is not None
+        if stopped is None:
+            assert (done.files.refused, done.files.refused_total) == ((), 0)
+            assert source.writes("/f.txt") == [b"", b"data"], source.log
+        else:
+            thrown = wasiverse.RefusedWrite(
+                "/w", "close", ("/w/f.txt",), wasiverse.Errno.ECANCELED, "exit", "stopped"
+            )
+            assert (done.files.refused, done.files.refused_total) == ((thrown,), 1)
+            assert source.writes("/f.txt") == [b""], source.log
+    assert source.writes("/f.txt")[-1] == (b"data" if stopped is None else b""), source.log
