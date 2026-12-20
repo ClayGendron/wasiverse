@@ -1249,11 +1249,12 @@ def test_one_judge_holds_every_count_of_a_run(wf: dict[str, Any]) -> None:
     gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
     assert in_order(
         gate,
-        "gate_env=()",
-        'gate_env=(WASIVERSE_BASE_URL="http://127.0.0.1:18941")',
-        'env ${gate_env[@]+"${gate_env[@]}"} python3 -I release/run_release_programs.py',
-        '--work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python',
+        "mirror=()",
+        'mirror=(--mirror "http://127.0.0.1:18941")',
+        'python3 -I release/run_release_programs.py --work "$WORK" --catalog-release',
+        '${mirror[@]+"${mirror[@]}"} --command "$cmd" --python .venv/bin/python',
     )
+    assert "WASIVERSE_BASE_URL=" not in gate
     for script in ("run_release_programs.py", "container_check.sh"):
         text = (REPO_ROOT / "release" / script).read_text(encoding="utf-8")
         assert '["compiled"]' not in text and "== 1" not in text, script
@@ -1267,19 +1268,17 @@ def test_the_download_gate_expands_an_empty_list_on_old_and_new_bash(wf: dict[st
     `set -u`, bash before 4.4 refuses an empty list written plainly; the gate's way of writing it
     gives nothing there, and every item when there are some, on each bash this host has."""
     gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
-    found = re.findall(r'^\s*env (.+?) python3 -I release/run_release_programs\.py', gate, re.M)
+    found = re.findall(r'(\$\{(\w+)\[@\]\+"\$\{\2\[@\]\}"\}|"\$\{(\w+)\[@\]\}")', gate)
     assert len(found) == 1, found
-    expansion = found[0]
-    names = set(re.findall(r"\$\{(\w+)\[@\]", expansion))
-    assert len(names) == 1, expansion
-    (name,) = names
+    expansion, guarded, plain = found[0]
+    name = guarded or plain
     shells = {path for path in ("/bin/bash", shutil.which("bash")) if path and Path(path).is_file()}
     if not shells:
         pytest.skip("bash is not on this host")
     for bash in sorted(shells):
         for items, want in (("", "0;"), ('A="x y" B=2', "2;A=x y;B=2;")):
             script = f"set -euo pipefail\n{name}=({items})\nset -- {expansion}\n"
-            script += "printf '%s;' \"$#\" \"$@\"\n"
+            script += 'printf \'%s;\' "$#" "$@"\n'
             done = subprocess.run([bash, "-c", script], capture_output=True, text=True)
             assert (done.returncode, done.stdout) == (0, want), (bash, items, done.stderr)
 

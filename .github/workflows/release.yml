@@ -1871,8 +1871,9 @@ jobs:
           # one, and its programs and precompiled modules are those the release it names
           # published, so they come from there, as they do for a user. That also holds the new
           # engine to the precompiled modules that catalog pins, since a download refuses one of
-          # another engine.
-          gate_env=()
+          # another engine. The command is given the mirror by its `--base-url` option, and the
+          # Python package by `WASIVERSE_BASE_URL`, as a user names one to each.
+          mirror=()
           if [ "$STAGE1_RAN" = "true" ]; then
             SERVE_ROOT="$(mktemp -d)"
             mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
@@ -1881,15 +1882,17 @@ jobs:
             HTTP_PID="$!"
             trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
             sleep 1
-            gate_env=(WASIVERSE_BASE_URL="http://127.0.0.1:18941")
+            mirror=(--mirror "http://127.0.0.1:18941")
           fi
 
           # In either lane, the command and the Python package each download python and awk
           # through the catalog built into them, and run each first time precompiled: compiled 0,
-          # loaded 1. An empty list is written so that bash before 4.4 gives nothing for it.
+          # loaded 1. The Python package downloads at module level, into the store and the cache
+          # its environment names. An empty list is written so that bash before 4.4 gives nothing
+          # for it.
           WORK="$(mktemp -d)"
-          env ${gate_env[@]+"${gate_env[@]}"} python3 -I release/run_release_programs.py \
-            --work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python
+          python3 -I release/run_release_programs.py --work "$WORK" --catalog-release \
+            ${mirror[@]+"${mirror[@]}"} --command "$cmd" --python .venv/bin/python
 
           if [ "$STAGE1_RAN" = "true" ]; then
             # The Python set just downloaded from the release's own files runs wasiverse's own

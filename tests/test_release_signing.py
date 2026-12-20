@@ -1108,7 +1108,8 @@ def programs_run() -> ModuleType:
 
 
 # A stand-in for the command, in Python. Its download leaves the names it fetched and the folder it
-# read in the store; a run reads only that store, and answers as FAKE_WASIVERSE says.
+# read in the store, and the mirror its option and its environment named; a run reads only that
+# store, and answers as FAKE_WASIVERSE says.
 STAND_IN_COMMAND = """#!{python}
 import hashlib, json, os, sys
 from pathlib import Path
@@ -1126,8 +1127,10 @@ if args[0] == "download":
     if mode == "offline":
         sys.exit("wasiverse: cannot reach the release")
     names = [a for a in args[1:] if not a.startswith("-") and a not in (opt("--store"),
-             opt("--cache-dir"), opt("--from"))]
+             opt("--cache-dir"), opt("--from"), opt("--base-url"))]
     Path(opt("--store"), "fetched.json").write_text(json.dumps([names, opt("--from")]))
+    mirror = [opt("--base-url"), os.environ.get("WASIVERSE_BASE_URL")]
+    Path(opt("--store"), "mirror.json").write_text(json.dumps(mirror))
     sys.exit(0)
 assert args[:2] == ["run", "--no-download"], args
 fetched = Path(opt("--store"), "fetched.json")
@@ -1242,6 +1245,58 @@ def test_the_check_runs_from_its_command_line_and_exits_1_on_a_refusal(tmp_path:
     assert done.returncode == 2, done.stdout + done.stderr
 
 
+def test_the_command_is_given_a_mirror_by_its_option_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rp = programs_run()
+    command = stand_in_command(tmp_path / "bin")
+    # A mirror the check's own environment names is not the one the command is given.
+    monkeypatch.setenv("WASIVERSE_BASE_URL", "http://127.0.0.1:1")
+    said = ran_with_mirror(rp, rp.Command(command), tmp_path / "work", "http://127.0.0.1:18941")
+    assert "awk: exit 0" in said, said
+    store = tmp_path / "work" / "command" / "store"
+    assert json.loads((store / "mirror.json").read_text()) == ["http://127.0.0.1:18941", None]
+    assert json.loads((store / "fetched.json").read_text()) == [["python", "awk"], None]
+    # With no mirror named, the command is given none.
+    said = ran(rp, rp.Command(command), tmp_path / "none", None, "good")
+    store = tmp_path / "none" / "command" / "store"
+    assert json.loads((store / "mirror.json").read_text())[0] is None
+
+
+def test_a_mirror_serves_the_catalog_s_release_and_not_a_folder(tmp_path: Path) -> None:
+    command = stand_in_command(tmp_path / "bin")
+    done = subprocess.run(
+        [sys.executable, "-I", str(PROGRAMS_RUN), "--work", str(tmp_path / "w")]
+        + ["--from", str(tmp_path), "--mirror", "http://127.0.0.1:1", "--command", str(command)],
+        capture_output=True,
+        text=True,
+        env=clean_env(),
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "--mirror" in done.stderr
+    done = subprocess.run(
+        [sys.executable, "-I", str(PROGRAMS_RUN), "--work", str(tmp_path / "w")]
+        + ["--catalog-release", "--mirror", "http://127.0.0.1:1", "--command", str(command)],
+        capture_output=True,
+        text=True,
+        env=clean_env(FAKE_WASIVERSE="good"),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    store = tmp_path / "w" / "command" / "store"
+    assert json.loads((store / "mirror.json").read_text())[0] == "http://127.0.0.1:1"
+
+
+def ran_with_mirror(rp: ModuleType, way: object, work: Path, mirror: str) -> str:
+    """The lines a check of `way` from the catalog's release at `mirror` prints, or its fault."""
+    os.environ["FAKE_WASIVERSE"] = "good"
+    try:
+        return "\n".join(rp.check(way, work, None, mirror))
+    except rp.Failed as error:
+        return f"FAILED: {error}"
+    finally:
+        del os.environ["FAKE_WASIVERSE"]
+
+
 def test_a_work_folder_in_use_is_refused(tmp_path: Path) -> None:
     rp = programs_run()
     command = stand_in_command(tmp_path / "bin")
@@ -1250,7 +1305,9 @@ def test_a_work_folder_in_use_is_refused(tmp_path: Path) -> None:
     assert said.startswith("FAILED: command: ") and "already" in said, said
 
 
-# A stand-in for the wasiverse Python package, set in a virtual environment's site-packages.
+# A stand-in for the wasiverse Python package, set in a virtual environment's site-packages. It
+# downloads only at module level, into the store and the cache its environment names, as the real
+# package's `download` does; a `Wasiverse` only runs.
 FAKE_PACKAGE = """import hashlib, json, os
 from pathlib import Path
 
@@ -1274,11 +1331,6 @@ class Wasiverse:
         if MODE == "loads-before-the-run":
             _counts["loaded_from_cache"] += 1
 
-    def download(self, programs, from_dir=None):
-        if MODE == "offline":
-            raise RuntimeError("cannot reach the release")
-        Path(self.store, "fetched.json").write_text(json.dumps([list(programs), from_dir]))
-
     def run(self, program, args=(), root=None):
         if not Path(self.store, "fetched.json").is_file():
             raise RuntimeError("not downloaded")
@@ -1294,6 +1346,15 @@ class Wasiverse:
                 Path(root, FILE).write_text(text)
             return Completed(hashlib.sha256(WRITES.encode()).hexdigest().encode() + b"\\n")
         return Completed(b"41\\n" if MODE == "other-output" else b"42\\n")
+
+
+def download(programs, from_dir=None):
+    if MODE == "offline":
+        raise RuntimeError("cannot reach the release")
+    store = os.environ["WASIVERSE_STORE"]
+    Path(store, "fetched.json").write_text(json.dumps([list(programs), from_dir]))
+    seen = [os.environ.get("WASIVERSE_CACHE"), os.environ.get("WASIVERSE_BASE_URL")]
+    Path(store, "environment.json").write_text(json.dumps(seen))
 """
 
 
@@ -1336,6 +1397,23 @@ def test_the_python_package_runs_python_and_awk_and_each_refusal_is_named(
         assert needle in said, (mode, said)
 
 
+def test_the_python_package_downloads_at_module_level_where_its_environment_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rp = programs_run()
+    python = fake_environment(tmp_path / "venv")
+    for name in ("WASIVERSE_STORE", "WASIVERSE_CACHE", "WASIVERSE_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    said = ran_with_mirror(rp, rp.PythonPackage(python), tmp_path / "w", "http://127.0.0.1:18941")
+    assert "python package: awk: exit 0" in said, said
+    way = tmp_path / "w" / "python-package"
+    assert json.loads((way / "store" / "fetched.json").read_text()) == [["python", "awk"], None]
+    assert json.loads((way / "store" / "environment.json").read_text()) == [
+        str(way / "cache"),
+        "http://127.0.0.1:18941",
+    ]
+
+
 # A stand-in for the npm package, set in a project's node_modules.
 FAKE_NPM = """const crypto = require("crypto");
 const fs = require("fs");
@@ -1353,6 +1431,8 @@ class Wasiverse {{
     if (MODE === "offline") throw new Error("cannot reach the release");
     const from = options && options.fromDir !== undefined ? options.fromDir : null;
     fs.writeFileSync(path.join(this.store, "fetched.json"), JSON.stringify([names, from]));
+    const mirror = process.env.WASIVERSE_BASE_URL;
+    fs.writeFileSync(path.join(this.store, "mirror.json"), JSON.stringify(mirror || null));
     return [];
   }}
   run(program, args, options) {{
@@ -1415,6 +1495,13 @@ def test_the_npm_package_runs_python_and_awk_under_node_and_each_refusal_is_name
         said = ran(rp, rp.NodePackage(project, node), tmp_path / mode, release, mode)
         assert said.startswith("FAILED: npm package under Node: "), (mode, said)
         assert needle in said, (mode, said)
+    # A mirror reaches the package through the environment.
+    os.environ.pop("WASIVERSE_BASE_URL", None)
+    mirror = "http://127.0.0.1:18941"
+    said = ran_with_mirror(rp, rp.NodePackage(project, node), tmp_path / "mirror", mirror)
+    assert "npm package under Node: awk: exit 0" in said, said
+    store = tmp_path / "mirror" / "npm-package" / "store"
+    assert json.loads((store / "mirror.json").read_text()) == mirror
 
 
 def test_python_s_program_uses_the_standard_library_and_writes_under_its_root() -> None:
