@@ -1325,6 +1325,23 @@
         "stdout": "mkdir 29\nremove 29\nrmdir 29\nrename 29\nread 29\nwrite 29\ntruncate 29\nsync 29\nclose 29\nwrite past 29\n['c', 'm', 'r', 'v']\n",
         "faults_count": 10
       }
+    },
+    {
+      "id": "a_handle_stat_with_a_key_it_does_not_take_is_a_fault",
+      "files": {},
+      "handle_files": {
+        "/x": "x",
+        "/y": "y"
+      },
+      "handle_stat_extra": [
+        "/x"
+      ],
+      "faults_by_place": true,
+      "code": "import os\ndef t(name, f):\n    try:\n        f()\n        print(name, 'ok')\n    except OSError as e:\n        print(name, e.errno)\nt('stat', lambda: os.stat('/h/x'))\nt('open', lambda: os.close(os.open('/h/x', os.O_RDONLY)))\nt('stat other', lambda: os.stat('/h/y'))\n",
+      "expect": {
+        "stdout": "stat 29\nopen 29\nstat other ok\n",
+        "faults_count": 2
+      }
     }
   ]
 }

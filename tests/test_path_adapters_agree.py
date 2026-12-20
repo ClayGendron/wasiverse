@@ -22,9 +22,9 @@ refuses, which reach no method that changes anything, an open that asks for a fo
 stat gives and what the adapter makes, an errno a lookup returns, and an emptying open whose
 lookup is refused, a promise or a coroutine in a run that blocks, the inode a renamed open file
 keeps on a path mount and on a mount served by handle, at `/h`, over the same files, and a
-handle provider's answer of the wrong kind. The program's output, the calls each provider was
-asked in their order, the providers' trees after the run, and the run's file record must be the
-same in both, and the same each way it runs.
+handle provider's answer of the wrong kind or a stat with a key it does not take. The program's
+output, the calls each provider was asked in their order, the providers' trees after the run, and
+the run's file record must be the same in both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -386,6 +386,9 @@ class HandleTree:
         self.opened: dict[int, str] = {}
         self.next_handle = 1
         self.returns: dict[str, Any] = case.get("handle_returns", {})
+        # The paths whose stat holds a key a stat does not take: Python's is a `Stat` subclass,
+        # and Node's names its kind as a path stat would.
+        self.extra = set(case.get("handle_stat_extra", []))
 
     def _answer(self, method: str, path: str, own: Any) -> Any:
         return self.returns.get(f"{method} {path}", own)
@@ -395,6 +398,8 @@ class HandleTree:
             return Stat("dir")
         if path not in self.files:
             return Errno.ENOENT
+        if path in self.extra:
+            return _StatWithAKey("file", len(self.files[path]))
         if path in self.sizes and not (at_open and path in self.late):
             return Stat("file", self.sizes[path])
         return Stat("file", len(self.files[path]))
@@ -610,7 +615,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 53
+    assert len(ids) == len(set(ids)) == 54
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

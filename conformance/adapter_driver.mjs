@@ -253,6 +253,7 @@ function handleTree(c) {
   let files = new Map(Object.entries(c.handle_files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
   const sizes = new Map(Object.entries(c.handle_sizes || {}).map(([p, n]) => [p, BigInt(n)]));
   const late = new Set(c.handle_late_sizes || []);
+  const extra = new Set(c.handle_stat_extra || []);
   let dirs = new Set(["/"]);
   for (const p of files.keys()) {
     for (let d = parentOf(p); d !== "/"; d = parentOf(d)) dirs.add(d);
@@ -269,7 +270,9 @@ function handleTree(c) {
     let size = dir ? 0n : BigInt(files.get(p).length);
     if (!dir && sizes.has(p) && !(atOpen && late.has(p))) size = sizes.get(p);
     const file_type = dir ? "Directory" : "RegularFile";
-    return { dev: 1, ino: ino(p), file_type, nlink: 1, size, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+    const st = { dev: 1, ino: ino(p), file_type, nlink: 1, size, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+    // A stat the case sets for a path names its kind as a path stat would, a key it does not take.
+    return extra.has(p) ? { ...st, kind: "file" } : st;
   };
   const moved = (from, to) => (q) => (q === from || q.startsWith(`${from}/`) ? to + q.slice(from.length) : q);
   const returns = c.handle_returns || {};

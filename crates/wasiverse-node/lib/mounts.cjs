@@ -16,6 +16,7 @@ const {
   codeOf,
   FAULT,
   errnoName,
+  isErrno,
   Errno,
   ownOptions,
   own,
@@ -390,6 +391,18 @@ const UNIT_REPLIES = new Set([
   "Link",
 ]);
 
+// The answer each request whose answer carries a value takes, as a fault for nothing names it. A
+// write's is checked with its count.
+const VALUE_REPLIES = {
+  __proto__: null,
+  Open: "{ Opened: { handle, stat } }",
+  ReadAt: "{ Bytes: bytes }",
+  StatHandle: "{ Stat: stat }",
+  StatPath: "{ Stat: stat }",
+  ReaddirPage: "{ DirPage: { entries, next_cursor } }",
+  Readlink: "{ LinkTarget: text }",
+};
+
 // A provider's reply to `req` as the addon reads it. A request whose reply carries no value is
 // answered by a function that returns nothing, as most JavaScript does, and `undefined` or
 // `null` is then the answer "Unit", which it may still give by name. Any other value is a fault,
@@ -405,8 +418,34 @@ function handleReply(req, reply) {
         `files is answered with nothing or an Errno, ${RETURN_NOTHING}`
     );
   }
+  if ((reply === undefined || reply === null) && Object.hasOwn(VALUE_REPLIES, kind)) {
+    throw providerFault(
+      `handle: returned nothing for ${kind}, which is answered with ${VALUE_REPLIES[kind]} or an Errno`
+    );
+  }
   if (kind === "Write") checkWritten(reply, req.Write.data.length);
-  return toWire(reply);
+  const wire = toWire(reply);
+  if (kind === "StatPath" || kind === "StatHandle") checkHandleStat(wire, "Stat");
+  if (kind === "Open") checkHandleStat(wire, "Opened");
+  return wire;
+}
+
+// The keys a handle provider's stat takes, the engine's own, as a path stat and Python's `Stat`
+// take theirs.
+const HANDLE_STAT_KEYS = new Set(["dev", "ino", "file_type", "nlink", "size", "atim_ns", "mtim_ns", "ctim_ns"]);
+
+// Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { stat } }`, that
+// holds a key the engine's stat does not take, such as a path stat's `kind` or `mtimeNs`, so
+// none is dropped without a word. `wire` is the reply's copy, of plain values alone, so reading
+// it never throws. A reply of another shape is the addon's to refuse.
+function checkHandleStat(wire, tag) {
+  const value = ownValue(wire, tag);
+  const st = tag === "Opened" ? ownValue(value, "stat") : value;
+  if (st === null || typeof st !== "object" || Array.isArray(st)) return;
+  const extra = Object.keys(st).find((key) => !HANDLE_STAT_KEYS.has(key));
+  if (extra !== undefined) {
+    throw providerFault(`handle: a stat takes ${[...HANDLE_STAT_KEYS].join(", ")}, not ${extra}`);
+  }
 }
 
 // Refuse a write's answer unless it is `{ Written: n }`, `n` a whole number, or a BigInt, from 0
@@ -600,15 +639,15 @@ function pathIno(pathKey) {
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", as Python's
 // `Stat` and its listing's pairs must name it. Any other value, or none, is the mount's mistake,
 // and the call it answered fails as a fault. Only a key the object holds as its own is read.
-function isDirKind(info) {
+function isDirKind(info, what = "a stat") {
   const kind = ownValue(info, "kind");
   if (kind === "file") return false;
   if (kind === "dir") return true;
   if (kind === undefined && ownValue(info, "fileType") !== undefined) {
-    throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
+    throw new TypeError(`${what} names its kind as kind, "file" or "dir", not fileType`);
   }
-  if (kind === undefined) throw new TypeError("a stat names its kind, \"file\" or \"dir\"");
-  throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
+  if (kind === undefined) throw new TypeError(`${what} names its kind, "file" or "dir"`);
+  throw new TypeError(`${what}'s kind is "file" or "dir", not ${JSON.stringify(kind)}`);
 }
 
 // A stat names a kind, a size, and a time, as Python's `Stat` does. The adapter makes the rest:
@@ -710,7 +749,7 @@ function refuseOtherKeys(value, known, what) {
 // returns, with no prototype, is what the adapter reads after.
 function checkedStat(st) {
   if (st === null || typeof st !== "object" || Array.isArray(st)) {
-    throw new TypeError('a stat names its kind, "file" or "dir"');
+    throw new TypeError(`a stat is { kind, size, mtimeNs }, not ${described(st)}`);
   }
   const copy = own(st, "a stat");
   // A stat that names its kind by the old key is told so, by the kind's own check below.
@@ -750,13 +789,14 @@ function readAnswer(name, value, check) {
 
 // A returned `Errno` is that error, from every function, as in Python, whichever copy of the
 // library made it. An `Errno` is a value of its own, so a string `read` returns is always data,
-// never an errno. A function that changes what a provider holds returns nothing, `undefined` or
+// never an errno, and from any other function the text of an errno's name is a fault that says
+// it is no errno. A function that changes what a provider holds returns nothing, `undefined` or
 // `null`, as Python's returns `None`, and any other value is the mount's fault, never a success:
 // the program is not told of a change the provider may not have made.
 function answered(name, value) {
   const errno = errnoName(value);
   if (errno !== undefined) throw fsErr(`${name} returned ${errno}`, errno);
-  const like = lookalikeErrno(value, CHANGING_METHODS.includes(name));
+  const like = lookalikeErrno(value, name !== "read");
   if (like !== undefined) {
     throw providerFault(
       `${name}: returned ${like}, which is not an Errno: return one of the library's Errno, or ` +
@@ -780,17 +820,17 @@ const RETURN_NOTHING = "so return undefined, as an arrow function with a block b
 
 // What a value that reads as an errno but is not one is, as a fault names it: an object whose
 // own `name` or `code` is an errno's name, such as a structured clone of an `Errno`, an error
-// returned rather than thrown, or, from a function that changes files, an errno's name as text.
+// returned rather than thrown, or, where text is never an answer, an errno's name as text.
 // Undefined for any other value. Reading the value never throws.
 function lookalikeErrno(value, nameIsText) {
   try {
     if (typeof value === "string") {
-      return nameIsText && Object.hasOwn(Errno, value) ? `the text ${JSON.stringify(value)}` : undefined;
+      return nameIsText && namesErrno(value) ? `the text ${JSON.stringify(value)}` : undefined;
     }
     if (value === null || typeof value !== "object") return undefined;
     for (const key of ["name", "code"]) {
       const named = Object.getOwnPropertyDescriptor(value, key)?.value;
-      if (typeof named === "string" && Object.hasOwn(Errno, named)) {
+      if (typeof named === "string" && namesErrno(named)) {
         return `${described(value)} whose ${key} is ${named}`;
       }
     }
@@ -798,6 +838,12 @@ function lookalikeErrno(value, nameIsText) {
     return undefined;
   }
   return undefined;
+}
+
+// Whether `text` is the name of one of the library's errnos. The `Errno` class also holds
+// `length`, `name`, and `prototype` as its own, and none of them is one.
+function namesErrno(text) {
+  return Object.hasOwn(Errno, text) && isErrno(Errno[text]);
 }
 
 // A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
@@ -811,6 +857,8 @@ function described(value) {
       return `the ${typeof value} ${String(value)}`;
     case "object":
       return value === null ? "null" : `an object of type ${kindOf(value)}`;
+    case "undefined":
+      return "nothing";
     default:
       return `a ${typeof value}`;
   }
@@ -833,18 +881,18 @@ function parentOf(pathKey) {
 // is read as a stat is, by its own keys alone, and the listing it returns holds those copies. A
 // hole in the array is no entry, and never one a change to `Object.prototype` lends.
 function checkedList(items) {
-  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${kindOf(items)}`);
+  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${described(items)}`);
   const seen = new Set();
   const out = [];
   for (let i = 0; i < items.length; i++) {
     if (!Object.hasOwn(items, i)) throw new TypeError("a listing with a hole has no entry there");
     const raw = items[i];
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new TypeError("a listing's entry is { name, kind }");
+      throw new TypeError(`a listing's entry is { name, kind }, not ${described(raw)}`);
     }
     const entry = own(raw, "a listing's entry");
     refuseOtherKeys(entry, ENTRY_KEYS, "a listing's entry");
-    isDirKind(entry);
+    isDirKind(entry, "a listing's entry");
     const name = entry.name;
     if (
       typeof name !== "string" ||

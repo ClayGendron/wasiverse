@@ -3492,6 +3492,122 @@ testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_valu
   }
 });
 
+// A handle provider's stat is read by its own keys, as a path stat is: a key the engine's stat does
+// not take, such as a path stat's `kind` or `mtimeNs`, is a fault that names it, never dropped.
+// A stat, a listing, and a handle's stat made in another realm are taken as this realm's are. A
+// reason names what came: the text of an errno's name from `stat` or `list` says it is no errno,
+// text that names no errno from a change is described as text, and a listing's entry with no
+// kind is called an entry.
+testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const takes = "a stat takes dev, ino, file_type, nlink, size, atim_ns, mtim_ns, ctim_ns, not";
+  for (const how of ["sync", "async"]) {
+    const served = (reply) => {
+      const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+      return async (request) => {
+        try {
+          return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+        } catch (err) {
+          return here.errors.fsError(err);
+        }
+      };
+    };
+    const byPath = { StatPath: { path: "a", follow_symlinks: true } };
+    const byHandle = { StatHandle: { handle: 1 } };
+    const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "a", open_flags: {}, access: "ReadOnly" } };
+    for (const [key, value] of [
+      ["kind", "dir"],
+      ["mtimeNs", 5],
+      ["extra_key", 1],
+    ]) {
+      const odd = { ...stat, [key]: value };
+      assert.deepEqual(await served({ Stat: odd })(byPath), fault(`handle: ${takes} ${key}`), key);
+      assert.deepEqual(await served({ Stat: odd })(byHandle), fault(`handle: ${takes} ${key}`), key);
+      assert.deepEqual(await served({ Opened: { handle: 1, stat: odd } })(open), fault(`handle: ${takes} ${key}`), key);
+    }
+    // Nothing, for a request whose answer carries a value, names the request and what it takes.
+    for (const [request, takes] of [
+      [byPath, "{ Stat: stat }"],
+      [byHandle, "{ Stat: stat }"],
+      [open, "{ Opened: { handle, stat } }"],
+      [{ ReadAt: { handle: 1, offset: 0, max_bytes: 4 } }, "{ Bytes: bytes }"],
+      [{ ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } }, "{ DirPage: { entries, next_cursor } }"],
+      [{ Readlink: { path: "l" } }, "{ LinkTarget: text }"],
+    ]) {
+      const kind = Object.keys(request)[0];
+      for (const nothing of [undefined, null]) {
+        assert.deepEqual(
+          await served(nothing)(request),
+          fault(`handle: returned nothing for ${kind}, which is answered with ${takes} or an Errno`),
+          kind
+        );
+      }
+    }
+    assert.deepEqual(
+      await served(undefined)({ Write: { handle: 1, target: "Append", data: [1] } }),
+      fault(
+        "handle: returned nothing for Write, so the program was told EIO, though your change may stand. " +
+          "A write is answered with { Written: n }, the count of bytes it wrote, or an Errno."
+      )
+    );
+    assert.deepEqual({ ...(await served({ Stat: stat })(byPath)).reply.Stat }, stat);
+    const realm = vm.runInNewContext(`({ Stat: ${JSON.stringify(stat)} })`);
+    assert.deepEqual({ ...(await served(realm)(byPath)).reply.Stat }, stat, "another realm's handle stat");
+
+    // By path, another realm's stat and listing are taken.
+    const other = returning(undefined);
+    other.stat = (p) => vm.runInNewContext(p === "/" || p === "/d" ? "({ kind: 'dir' })" : "({ kind: 'file', size: 5 })");
+    other.list = () => vm.runInNewContext("[{ name: 'x', kind: 'file' }]");
+    const got = await servedBy(here, other, { StatPath: { path: "/a", follow_symlinks: true } }, how);
+    assert.equal(got.reply.Stat.size, 5, JSON.stringify(got));
+    const adapter = here.mounts.prepareMounts([new Mount(other, "/m")]).served.get("/m");
+    const opened = adapter.dispatchSync({ Open: { ...open.Open, path: "/d", folder_only: true } });
+    const page = adapter.dispatchSync({ ReaddirPage: { handle: opened.Opened.handle, cursor: null, max_entries: 9 } });
+    assert.deepEqual(
+      page.DirPage.entries.map((e) => [e.name, e.file_type]),
+      [["x", "RegularFile"]]
+    );
+
+    // The text of an errno's name is no errno from `stat` or `list`, and the reason says so. From
+    // `read` it is the file's text.
+    const notErrno = (name) =>
+      fault(
+        `${name}: returned the text "EACCES", which is not an Errno: return one of the library's Errno, or ` +
+          "throw an error whose code is the errno's name"
+      );
+    const json = returning(undefined);
+    json.stat = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : "EACCES");
+    assert.deepEqual(await servedBy(here, json, { StatPath: { path: "/a", follow_symlinks: true } }, how), notErrno("stat"));
+    const listing = returning(undefined);
+    listing.list = () => "EACCES";
+    assert.deepEqual(await servedBy(here, listing, CHANGE_REQUESTS.rmdir, how), notErrno("list"));
+    const text = returning(undefined);
+    text.read = () => "EACCES";
+    const reading = here.mounts.prepareMounts([new Mount(text, "/m")]);
+    reading.budget.limitBytes = 1024;
+    const readOpen = { Open: { ...open.Open, path: "/a" } };
+    const read = how === "sync" ? reading.served.get("/m").dispatchSync(readOpen) : await reading.served.get("/m").dispatchAsync(readOpen);
+    assert.equal(read.Opened.stat.size, 6, "read's text is the file's");
+
+    // `length`, which the Errno class holds as its own, names no errno.
+    const written = await servedBy(here, returning("length"), CHANGE_REQUESTS.mkdir, how);
+    assert.ok(written.message.startsWith('mkdir: returned the text "length", so the program was told EIO'), written.message);
+
+    // A listing's entry with no kind, or of another kind, is called an entry, not a stat.
+    for (const [entry, said] of [
+      [{ name: "x" }, 'a listing\'s entry names its kind, "file" or "dir"'],
+      [{ name: "x", kind: "link" }, 'a listing\'s entry\'s kind is "file" or "dir", not "link"'],
+      ["x", 'a listing\'s entry is { name, kind }, not the text "x"'],
+    ]) {
+      const entries = returning(undefined);
+      entries.list = () => [entry];
+      assert.deepEqual(await servedBy(here, entries, CHANGE_REQUESTS.rmdir, how), fault(`list: TypeError: ${said}`));
+    }
+  }
+});
+
 // A blocking call reads a returned thenable's `then` once and calls nothing: a thenable that is no
 // promise may start its work when its `then` is called, as a query builder does, and the program
 // has been told EIO by then. Each method of a path provider, and a handle provider, is held.
@@ -5824,8 +5940,9 @@ testCase("a_handle_provider_that_returns_nothing_has_answered_a_call_with_no_val
       }
       if (nothing === undefined) {
         const stat = { StatHandle: { handle: 1 } };
-        if (blocking) assert.throws(() => adapter.dispatchSync(stat), /bad answer/);
-        await assert.rejects(adapter.dispatchAsync(stat), /bad answer/);
+        const nothing = /handle: returned nothing for StatHandle, which is answered with \{ Stat: stat \}/;
+        if (blocking) assert.throws(() => adapter.dispatchSync(stat), nothing);
+        await assert.rejects(adapter.dispatchAsync(stat), nothing);
       }
     }
   }

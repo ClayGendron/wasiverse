@@ -370,12 +370,11 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** One frozen copy, or a note in the page and the types that says what each read costs.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:MemorySource` (`get files`).
 
-### A Node handle provider's wrong answers are faults that name what came
+### A Node provider's wrong answers name what came
 
-- **Today.** A `{ handle }` provider's stat with an unknown key is taken, and the key is ignored. A path stat with one is a fault, and Python's handle stat must be exactly `Stat`. Where a provider's value has the wrong shape, Node's reason misleads. A promise from `stat` says it "names its kind". `list` writes the value into the text, so a generator reads `not [object Generator]`.
-- **Wanted.** An unknown key in a handle stat is a fault that names it. Each reason names the type it got, as Python's do.
-- **Where.** `crates/wasiverse-node/lib/mounts.cjs:HandleAdapter`, `crates/wasiverse-node/lib/mounts.cjs:checkedStat`, `crates/wasiverse-node/lib/mounts.cjs:checkedList`.
-- **Breaking.** A provider that sends extra keys starts to fault.
+- **Today.** Two reasons still mislead. A generator that `list` returns is named "an object of type object". An errno from a newer copy of the library, whose name this copy does not know, is a fault whose reason reads "a stat takes kind, size, mtimeNs, not name" from `stat`, or "returned an object of type Object" from a change, and never says it is an errno this version does not know.
+- **Wanted.** Each reason names the type it got, as Python's do, and an errno this version does not know is named as one.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:described`, `crates/wasiverse-node/lib/mounts.cjs:checkedStat`, `crates/wasiverse-node/lib/mounts.cjs:lookalikeErrno`.
 
 ### The record after a stop inside a write
 
