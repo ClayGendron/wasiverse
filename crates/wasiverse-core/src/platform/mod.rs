@@ -358,6 +358,33 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Make the folders `missing` names, one inside the next, in `existing`, the folder whose
+/// identity is `existing_id`, each for this user alone on Unix. An entry already there is taken
+/// only if it is a folder this user could have made for the same purpose; a link, a file, or a
+/// folder of anyone else's is refused. Returns the identity of the last folder.
+pub fn make_private_dirs(
+    existing: &Path,
+    existing_id: FileIdentity,
+    missing: &[String],
+) -> io::Result<FileIdentity> {
+    #[cfg(unix)]
+    {
+        posix::make_private_dirs(existing, existing_id, missing)
+    }
+    #[cfg(windows)]
+    {
+        windows::make_private_dirs(existing, existing_id, missing)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (existing, existing_id, missing);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "folders cannot be made safely here",
+        ))
+    }
+}
+
 /// The name `path`'s last part has on the disk, which may differ from how `path` spells it, as a
 /// Windows short name does. `None` when it cannot be read.
 pub fn real_name(path: &Path) -> Option<String> {

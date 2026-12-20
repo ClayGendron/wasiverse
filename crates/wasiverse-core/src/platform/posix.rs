@@ -868,6 +868,65 @@ pub fn boot_id() -> Option<String> {
     None
 }
 
+/// Make the folders `missing` names, one inside the next, in the folder `existing`, which must
+/// still be the folder `existing_id` names. Each is made and then opened relative to the one
+/// before it, never through a link, so what is made is made where the walk saw. An entry already
+/// there is taken only if it is a folder of this user's alone, as another call of this user's
+/// would have made it: anything else, put there by anyone, is refused. Returns the identity of
+/// the last folder.
+#[allow(unsafe_code)]
+pub fn make_private_dirs(
+    existing: &Path,
+    existing_id: FileIdentity,
+    missing: &[String],
+) -> io::Result<FileIdentity> {
+    let mut dir = open_dir_nofollow(existing)?;
+    let mut id = fd_identity(&fstat_fd(dir.as_raw_fd())?);
+    if id != existing_id {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("'{}' changed after it was checked", existing.display()),
+        ));
+    }
+    for part in missing {
+        let name = c_name(part)?;
+        // SAFETY: `dir` is an open folder and `name` is NUL-terminated.
+        if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+        }
+        let refused = || {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("'{part}' is there and is not a folder of this user's alone"),
+            )
+        };
+        let next = open_at(
+            dir.as_raw_fd(),
+            &name,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+        .map_err(|_| refused())?;
+        let st = fstat_fd(next.as_raw_fd())?;
+        if !is_dir_stat(&st) || st.st_uid != current_euid() || (st.st_mode & 0o077) != 0 {
+            return Err(refused());
+        }
+        id = fd_identity(&st);
+        dir = next;
+    }
+    Ok(id)
+}
+
+#[allow(clippy::unnecessary_cast)]
+fn fd_identity(st: &libc::stat) -> FileIdentity {
+    FileIdentity {
+        device: st.st_dev as u64,
+        inode: st.st_ino as u64,
+    }
+}
+
 /// A folder of this user's alone, held open by descriptor from the moment it is checked, so that
 /// every step taken in it is taken in the folder that was checked, whatever its path comes to
 /// name in the meantime.

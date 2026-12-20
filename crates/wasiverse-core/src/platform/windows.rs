@@ -173,6 +173,47 @@ fn sid_matches_any(candidate: PSID, allowed: &[PSID]) -> bool {
     })
 }
 
+/// Whether the file or folder `handle` names is owned by this process's user, or by the owner
+/// its token gives what it makes, as an elevated process's folders are owned by the
+/// administrators.
+#[allow(unsafe_code)]
+fn owned_by_this_user(handle: HANDLE) -> io::Result<bool> {
+    let user_buf = query_token_info(TokenUser)?;
+    let owner_buf = query_token_info(TokenOwner)?;
+    if user_buf.len() < std::mem::size_of::<TOKEN_USER>()
+        || owner_buf.len() < std::mem::size_of::<TOKEN_OWNER>()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "short process token security buffer",
+        ));
+    }
+    // SAFETY: Buffers were populated by `GetTokenInformation` for `TokenUser` / `TokenOwner`.
+    let user_sid: PSID = unsafe { (*(user_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+    // SAFETY: As above.
+    let token_owner_sid: PSID = unsafe { (*(owner_buf.as_ptr().cast::<TOKEN_OWNER>())).Owner };
+    let mut owner_sid: PSID = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `handle` is an open handle with `READ_CONTROL`; `sd` is freed by `OwnedLocalMem`.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner_sid,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    let _sd_guard = OwnedLocalMem(sd);
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    Ok(sid_matches_any(owner_sid, &[user_sid, token_owner_sid]))
+}
+
 /// Verify an already-opened Win32 handle's owner SID and DACL so no untrusted principal owns
 /// or holds write/modify/ACL-change permissions on a cached module or its parent directory.
 #[allow(unsafe_code)]
@@ -592,6 +633,70 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .and_then(|s| s.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid UTF-8 file name"))?;
     write_atomic_cache_file(parent, file_name, bytes, false)
+}
+
+/// Make the folders `missing` names, one inside the next, in `existing`, which must still be the
+/// folder `existing_id` names. Windows has no call here that makes a folder relative to another,
+/// so each is made by its path and then opened without following a reparse point and checked: a
+/// real folder, owned by this user. A junction, a link, a file, or a folder of anyone else's put
+/// at a name is refused. Each takes its parent's permissions. Returns the identity of the last.
+#[allow(unsafe_code)]
+pub fn make_private_dirs(
+    existing: &Path,
+    existing_id: FileIdentity,
+    missing: &[String],
+) -> io::Result<FileIdentity> {
+    if path_identity(existing)? != existing_id {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("'{}' changed after it was checked", existing.display()),
+        ));
+    }
+    let mut path = existing.to_path_buf();
+    let mut id = existing_id;
+    for part in missing {
+        path.push(part);
+        match std::fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let refused = || {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("'{part}' is there and is not a folder of this user's"),
+            )
+        };
+        let wide = wide_null(&path);
+        // SAFETY: `wide` is NUL-terminated UTF-16; the returned handle is checked before it is
+        // wrapped.
+        let raw = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(refused());
+        }
+        // SAFETY: `raw` is a newly opened valid handle.
+        let owned = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+        let handle = owned.as_raw_handle() as HANDLE;
+        let info = query_handle_info(handle)?;
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+            || !owned_by_this_user(handle)?
+        {
+            return Err(refused());
+        }
+        id = info_identity(&info);
+    }
+    Ok(id)
 }
 
 /// Whether `folder` is on a fixed drive of this machine, whose locks this machine keeps.

@@ -265,21 +265,19 @@ fn check_writable_walked(
     Ok(())
 }
 
-/// Make the folders a walked path lacks. On Unix each is for this user alone: a root holds what
-/// a program wrote, so a folder made for one is not left open to the machine's other users,
-/// whatever the process's umask would give. On Windows each takes its parent's permissions.
-fn create_missing_folders(walked: &WalkedPath) -> std::io::Result<()> {
-    let mut path = walked.existing_path.clone();
-    for part in &walked.missing {
-        path.push(part);
-        match crate::platform::create_private_dir(&path) {
-            Ok(()) => {}
-            // Another run made it first. The walk after this one judges what is there.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
+/// Make the folders a walked path lacks, and return the identity of the last. On Unix each is for
+/// this user alone: a root holds what a program wrote, so a folder made for one is not left open
+/// to the machine's other users, whatever the process's umask would give. On Windows each takes
+/// its parent's permissions. Each is made where the walk saw, from the folder the walk ended in,
+/// and an entry that appeared there since the walk is taken only if it is this user's own folder.
+fn create_missing_folders(walked: &WalkedPath) -> std::io::Result<FileIdentity> {
+    let Some(&existing_id) = walked.chain.first() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the folder the walk ended in has no identity",
+        ));
+    };
+    crate::platform::make_private_dirs(&walked.existing_path, existing_id, &walked.missing)
 }
 
 /// Validate host grants and register writable grant identities for the lifetime of the returned guard.
@@ -345,7 +343,7 @@ pub fn judge_host_grants_with_identities(
     let mut final_entries: Vec<(&HostGrant, WalkedPath)> = Vec::with_capacity(walked_entries.len());
     for (grant, walked) in walked_entries {
         let final_walked = if grant.writable && !walked.missing.is_empty() {
-            create_missing_folders(&walked).map_err(|e| {
+            let made = create_missing_folders(&walked).map_err(|e| {
                 CoreError::InvalidGrant(format!(
                     "cannot create the root folder '{}': {e}",
                     grant.host_path.display()
@@ -358,6 +356,13 @@ pub fn judge_host_grants_with_identities(
                     grant.guest_path
                 ))
             })?;
+            // The path must still name the folder just made, not one put in its place since.
+            if created.chain.first() != Some(&made) {
+                return Err(CoreError::InvalidGrant(format!(
+                    "the root folder '{}' changed while it was made",
+                    grant.host_path.display()
+                )));
+            }
             check_reaches_no_private_root(grant, &created, private_roots.as_ref())?;
             check_writable_walked(grant, &created, &protected, &active_snapshot_chains)?;
             created
@@ -551,7 +556,11 @@ mod missing_folder_tests {
         let root = base.path().join("made").join("root");
         let walked = walk_host_path(&root, true, true).expect("the walk");
         assert_eq!(walked.missing, ["made", "root"]);
-        create_missing_folders(&walked).expect("the folders are made");
+        let made = create_missing_folders(&walked).expect("the folders are made");
+        assert_eq!(
+            made,
+            crate::platform::path_identity(&root).expect("its identity")
+        );
         for folder in [base.path().join("made"), root] {
             let mode = std::fs::metadata(&folder)
                 .expect("it is there")
@@ -561,6 +570,43 @@ mod missing_folder_tests {
         }
         // A folder another run made first is left as it is.
         create_missing_folders(&walked).expect("made twice");
+    }
+
+    #[test]
+    fn a_link_put_where_a_folder_is_to_be_made_is_refused_and_not_followed() {
+        let base = tempfile::tempdir().expect("a folder");
+        let elsewhere = base.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("a folder");
+        let root = base.path().join("made").join("root");
+        let walked = walk_host_path(&root, true, true).expect("the walk");
+        // Between the walk and the making, a link appears at the first name to be made.
+        std::os::unix::fs::symlink(&elsewhere, base.path().join("made")).expect("a link");
+        assert!(create_missing_folders(&walked).is_err());
+        assert!(
+            !elsewhere.join("root").exists(),
+            "a folder was made through the link"
+        );
+    }
+
+    #[test]
+    fn a_folder_put_where_one_is_to_be_made_is_refused_unless_it_is_this_users_alone() {
+        let base = tempfile::tempdir().expect("a folder");
+        let root = base.path().join("made").join("root");
+        let walked = walk_host_path(&root, true, true).expect("the walk");
+        // Between the walk and the making, a folder others may change appears at the first name.
+        // A folder another user made would be refused the same way: it is not this user's alone.
+        let planted = base.path().join("made");
+        std::fs::create_dir(&planted).expect("a folder");
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o777)).expect("set");
+        assert!(create_missing_folders(&walked).is_err());
+        assert!(
+            !root.exists(),
+            "a folder was made inside a folder others may change"
+        );
+        // A file there is refused too.
+        std::fs::remove_dir(&planted).expect("removed");
+        std::fs::write(&planted, b"x").expect("a file");
+        assert!(create_missing_folders(&walked).is_err());
     }
 
     #[test]
@@ -694,5 +740,28 @@ mod private_root_tests {
         judge_host_grants(&[grant(&own, true)], &ctx).expect("its own root");
         std::fs::create_dir(temp.join("work")).expect("a folder");
         judge_host_grants(&[grant(&temp.join("work"), true)], &ctx).expect("a folder beside");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod missing_folder_tests_windows {
+    use super::create_missing_folders;
+    use crate::platform::{path_identity, walk_host_path};
+
+    #[test]
+    fn folders_are_made_where_the_walk_saw_and_a_file_put_there_is_refused() {
+        let base = tempfile::tempdir().expect("a folder");
+        let root = base.path().join("made").join("root");
+        let walked = walk_host_path(&root, true, true).expect("the walk");
+        let made = create_missing_folders(&walked).expect("the folders are made");
+        assert_eq!(made, path_identity(&root).expect("its identity"));
+        // A folder this user made before is taken as it is.
+        assert_eq!(create_missing_folders(&walked).expect("made twice"), made);
+
+        let other = base.path().join("other").join("root");
+        let walked = walk_host_path(&other, true, true).expect("the walk");
+        // Between the walk and the making, a file appears at the first name to be made.
+        std::fs::write(base.path().join("other"), b"x").expect("a file");
+        assert!(create_missing_folders(&walked).is_err());
     }
 }
