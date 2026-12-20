@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import sys
 import typing
 from collections.abc import Callable
 from pathlib import Path
@@ -212,7 +213,9 @@ def _class_tool(shape: str, made: list[tuple[str, str]]) -> Any:
 
 CLASS_SHAPES = [
     "a partialmethod __init__",
-    "a partial __init__",
+    # A partial set on a class binds `self` from Python 3.14 on. Before that the class cannot
+    # be constructed at all, so there is no tool to offer.
+    *(["a partial __init__"] if sys.version_info >= (3, 14) else []),
     "a staticmethod over a partial as __new__",
     "an inherited partialmethod __init__",
     "a functools.wraps __init__ over a partial",
