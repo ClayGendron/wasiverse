@@ -48,23 +48,25 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Install: install.md
-  - Learn:
-      - How It Works: how-it-works.md
-      - The Sandbox: sandbox.md
-      - Programs: programs.md
-      - Python and Its Packages: python-packages.md
+  - Tutorials:
+      - Build an Agent Loop:
+          - Python: agent-loop.md
+  - How-To Guides:
+      - Install: install.md
       - Tools: tools.md
       - Sessions and Snapshots: sessions.md
-      - A Run or a Session: run-or-session.md
-      - Build an Agent Loop: agent-loop.md
       - When a Run Fails: when-a-run-fails.md
       - Running in Production: production.md
-  - Libraries:
+  - Reference:
       - Python: python.md
       - Node and Bun: node.md
       - Rust: rust.md
       - The Command: cli.md
-  - Reference:
-      - Security Model: security.md
+      - Programs: programs.md
+      - Python and Its Packages: python-packages.md
+      - The Sandbox: sandbox.md
       - Tool Protocol: tool-protocol.md
+  - Explanation:
+      - How It Works: how-it-works.md
+      - A Run or a Session: run-or-session.md
+      - Security Model: security.md
