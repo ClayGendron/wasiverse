@@ -1951,16 +1951,18 @@ def test_the_release_takes_one_packed_upload_for_each_platform_and_no_other(
             assert "not one for each platform" in done.stderr, what
 
 
-def test_the_guest_jobs_install_the_dev_tools_from_the_lock_as_it_stands(
+def test_every_job_installs_the_dev_tools_from_the_lock_as_it_stands(
     wf: dict[str, Any],
 ) -> None:
     """`uv sync` without `--locked` would write a new lock when the tree's is stale, and the job
-    would run tools no one reviewed. With it, a stale lock fails the job."""
-    for name in ("build-guests-linux", "test-built-guests", "verify-upstream-python-shards"):
-        syncs = re.findall(r"uv sync[^\n]*", scripts(job(wf, name)))
-        assert syncs, name
-        for line in syncs:
+    would run tools no one reviewed. With it, a stale lock fails the job. A runner lane skips the
+    guest jobs, so each job that syncs holds the lock itself."""
+    found = 0
+    for name, j in wf["jobs"].items():
+        for line in re.findall(r"\buv\s+sync\b[^\n]*", scripts(j)):
+            found += 1
             assert "--locked" in line.split(), (name, line)
+    assert found >= 5
 
 
 def _npm_setup(j: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
