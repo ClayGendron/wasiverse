@@ -258,6 +258,31 @@ def test_a_crate_of_this_project_needs_no_notice_and_every_other_crate_needs_its
     assert _program_errors(found) == []
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["LICENSE-MIT", "MIT-LICENSE", "LICENCE.md", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"],
+)
+def test_a_crate_folder_needs_a_file_named_as_a_licence_or_a_notice(name: str) -> None:
+    """A crate's README may say nothing of its licence, so it is no notice."""
+    found = _program(crates="memchr 2.7.4: MIT\n")
+    found["crates/memchr-2.7.4/README.md"] = b"about memchr"
+    assert _program_errors(found) == ["crates/memchr-2.7.4/ holds no notice for memchr 2.7.4"]
+    found[f"crates/memchr-2.7.4/{name}"] = b"terms"
+    assert _program_errors(found) == []
+
+
+def test_a_crate_that_names_its_licence_file_is_held_to_that_file() -> None:
+    """A crate whose Cargo.toml names a licence file in place of an expression is listed with
+    that file's path, and the file may take any name."""
+    found = _program(crates="demo-terms 1.0.0: docs/TERMS.md\n")
+    found["crates/demo-terms-1.0.0/README.md"] = b"about"
+    assert _program_errors(found) == [
+        "crates/demo-terms-1.0.0/ holds no notice for demo-terms 1.0.0"
+    ]
+    found["crates/demo-terms-1.0.0/TERMS.md"] = b"terms"
+    assert _program_errors(found) == []
+
+
 @pytest.mark.parametrize("listing", ["THIRD-PARTY-CRATES.txt", "CPAN-LICENSES.txt"])
 def test_a_program_without_the_list_of_what_it_bundles_is_named(listing: str) -> None:
     found = _program()

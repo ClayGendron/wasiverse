@@ -13,12 +13,17 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+# A crate's notice files are found by the names the build's own check holds them to.
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from buildcheck import notices  # noqa: E402
+
 COMMON_LICENSES = REPO_ROOT / "guests" / "common" / "LICENSES"
 # The text of each licence a crate's Cargo.toml may name, by its SPDX identifier, for a crate whose
 # package carries no licence file of its own.
@@ -39,19 +44,6 @@ def _is_notice_filename(name: str) -> bool:
     if any(low.startswith(p) for p in _NOTICE_PREFIXES):
         return True
     return low in ("readme", "readme.md", "readme.txt", "meta.json", "meta.yml")
-
-
-# Words that mark a crate's licence file wherever they stand in its name: `LICENSE-MIT`,
-# `MIT-LICENSE`, `UNLICENSE`.
-_LICENCE_WORDS = ("license", "licence", "copying")
-_CODE_SUFFIXES = (".rs", ".py", ".sh", ".toml", ".json", ".yml", ".yaml", ".lock")
-
-
-def _is_crate_notice(low: str) -> bool:
-    """Whether a file at a crate's root, by its lowered name, is a notice of the crate's own."""
-    if low.endswith(_CODE_SUFFIXES):
-        return False
-    return low.startswith(_NOTICE_PREFIXES) or any(word in low for word in _LICENCE_WORDS)
 
 
 def _elected_spdx_note(expr: str) -> str:
@@ -155,8 +147,7 @@ def _crate_notices(pkg: dict[str, Any], pkg_dir: Path) -> list[tuple[str, bytes]
     """The notice files of one crate, by their name in its folder of the zip."""
     found: dict[str, bytes] = {}
     for child in sorted(pkg_dir.iterdir()):
-        low = child.name.lower()
-        if child.is_file() and _is_crate_notice(low):
+        if child.is_file() and notices.is_notice_name(child.name):
             found[child.name] = child.read_bytes()
     named_file = pkg.get("license_file")
     if named_file:

@@ -16,8 +16,11 @@ with the program, so the notices carry its pinned wheel too.
 Every other program ships a notices zip packed by `guests/common/pack_notices.py`: the runtime's
 notices under `runtime/`, the program's own under `<program>/`, a notice folder for each Rust
 crate its `THIRD-PARTY-CRATES.txt` lists, and one for each CPAN distribution its
-`CPAN-LICENSES.txt` lists. A program that bundles crates or distributions must carry its list,
-and the list must name something: a missing list would otherwise leave nothing to check.
+`CPAN-LICENSES.txt` lists. A crate's folder holds a file named as a licence or a notice, or the
+licence file its Cargo.toml names; a README alone is no notice. A CPAN distribution's folder may
+hold only its README and META files, since a Perl distribution states its licence there. A
+program that bundles crates or distributions must carry its list, and the list must name
+something: a missing list would otherwise leave nothing to check.
 
 Standard library only, like every check under `scripts/buildcheck`.
 """
@@ -188,8 +191,45 @@ def _listed(found: Mapping[str, bytes], inventory: str) -> list[str]:
     return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
 
 
+# Words that mark a licence file wherever they stand in its name: `LICENSE-MIT`, `MIT-LICENSE`,
+# `UNLICENSE`, `COPYING.txt`. A file that opens with `artistic` holds Perl's Artistic licence.
+LICENCE_WORDS = ("license", "licence", "copying")
+LICENCE_STARTS = ("artistic",)
+# A notice beside the licence names its holders but holds no terms: `NOTICE`, `COPYRIGHT`.
+NOTICE_STARTS = ("notice", "copyright")
+# A source file that names the word, such as `license.rs`, is code, not a notice.
+CODE_SUFFIXES = (".rs", ".py", ".sh", ".toml", ".json", ".yml", ".yaml", ".lock")
+
+
+def is_licence_name(name: str) -> bool:
+    """Whether a file, by its name, holds the terms of a licence."""
+    low = name.lower()
+    if low.endswith(CODE_SUFFIXES):
+        return False
+    return low.startswith(LICENCE_STARTS) or any(word in low for word in LICENCE_WORDS)
+
+
+def is_notice_name(name: str) -> bool:
+    """Whether a file, by its name, is a licence or a notice that stands beside one."""
+    low = name.lower()
+    return is_licence_name(name) or (
+        low.startswith(NOTICE_STARTS) and not low.endswith(CODE_SUFFIXES)
+    )
+
+
 def _has_notice(found: Mapping[str, bytes], folder: str) -> bool:
     return any(name.startswith(folder) and data for name, data in found.items())
+
+
+def _has_crate_notice(found: Mapping[str, bytes], folder: str, named: str) -> bool:
+    """Whether a crate's folder holds a file named as a licence or a notice, or the licence file
+    its Cargo.toml names, which may take any name. A README is no notice."""
+    for name, data in found.items():
+        if name.startswith(folder) and data:
+            base = name.rsplit("/", 1)[-1]
+            if is_notice_name(base) or base == named:
+                return True
+    return False
 
 
 def program_notice_errors(
@@ -218,10 +258,13 @@ def program_notice_errors(
     errors += [f"{path} is missing" for path in wanted if not found.get(path)]
     if rust:
         for line in _listed(found, "THIRD-PARTY-CRATES.txt"):
-            name, version = line.split(":", 1)[0].split()
+            crate, _, licence = line.partition(":")
+            name, version = crate.split()
             if name.startswith(OWN_CRATE):
                 continue
-            if not _has_notice(found, f"crates/{name}-{version}/"):
+            # A crate with no expression is listed by the path of the licence file it names.
+            named = licence.strip().rsplit("/", 1)[-1]
+            if not _has_crate_notice(found, f"crates/{name}-{version}/", named):
                 errors.append(f"crates/{name}-{version}/ holds no notice for {name} {version}")
     if "CPAN-LICENSES.txt" in found:
         for line in _listed(found, "CPAN-LICENSES.txt"):
