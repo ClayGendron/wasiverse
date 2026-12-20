@@ -1,6 +1,6 @@
 module wasiverse
 exports:
-  dataclass Completed (frozen): exit_code, stdout, stderr, stopped, fuel_used, truncated, files, tools, snapshot_memory_sha256, value, displays, displays_truncated
+  dataclass Completed (frozen): exit_code, stdout, stderr, stopped, fuel_used, truncated, files, tools, snapshot_memory_sha256, value, displays, displays_truncated, peak_memory_bytes
   dataclass Determinism (frozen): seed, realtime_start_ns, monotonic_start_ns, tick_per_call_ns, advance_on_poll_sleep, sort_readdir, normalize_filestat, canonicalize_nans
   dataclass Display (frozen): data, truncated, stdout_at, stderr_at
   exception DownloadFailed(RuntimeError)

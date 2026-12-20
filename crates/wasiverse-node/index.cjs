@@ -379,6 +379,7 @@ class Completed {
     this.value = raw.value ? new Display(raw.value) : null;
     this.displays = Object.freeze((raw.displays ?? []).map((d) => new Display(d)));
     this.displaysTruncated = Boolean(raw.displaysTruncated);
+    this.peakMemoryBytes = raw.peakMemoryBytes;
     Object.freeze(this);
   }
 }

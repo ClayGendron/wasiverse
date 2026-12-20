@@ -501,7 +501,9 @@ class Completed:
     """Result of one sandboxed execution or session turn.
 
     `truncated` names each output stream cut to its limit. `displays_truncated` is true when a
-    display was cut to fit, or refused, for want of room."""
+    display was cut to fit, or refused, for want of room. `peak_memory_bytes` is the most memory
+    the program held: its WebAssembly memories and tables at their largest, the same on every
+    platform, or 0 when it did not start. A turn counts from the session's start."""
 
     exit_code: int | None
     stdout: bytes
@@ -515,6 +517,7 @@ class Completed:
     value: Display | None = None
     displays: tuple[Display, ...] = ()
     displays_truncated: bool = False
+    peak_memory_bytes: int = 0
 
 
 # The most an unsigned 64-bit field holds, which is what a count or a size is sent as.

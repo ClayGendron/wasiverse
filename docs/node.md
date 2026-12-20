@@ -440,7 +440,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, `tools`, `value`, `displays`, and `displaysTruncated` |
+| `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, `tools`, `value`, `displays`, `displaysTruncated`, and `peakMemoryBytes` |
 | `Display` | `data`, the content by MIME type, `truncated`, the types cut to fit, and `stdoutAt` and `stderrAt`, the bytes of each stream written before it |
 | `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
 | `Session` | `run`, `runAsync`, `snapshot`, `close`, `program`, `endedReason`, and `shutdownOutcome` |

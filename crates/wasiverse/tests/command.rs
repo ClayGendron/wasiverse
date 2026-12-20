@@ -1120,3 +1120,44 @@ fn a_run_of_a_changed_program_says_it_does_not_match_its_pins_and_exits_3() {
         "{err}"
     );
 }
+
+/// `--max-memory-bytes` bounds a run's memory in bytes, as every library's `max_memory_bytes`
+/// does, and `--json` reports the most the program held. A module that starts with two pages
+/// of memory, 128 KiB, cannot start under one page and runs under two.
+#[test]
+fn the_memory_limit_is_named_in_bytes_and_the_run_reports_its_peak() {
+    let tmp = TempDir::new().unwrap();
+    let two_pages = tmp.path().join("two_pages.wasm");
+    let src = r#"(module
+      (memory (export "memory") 2)
+      (func (export "_start")))"#;
+    std::fs::write(&two_pages, wat::parse_str(src).unwrap()).unwrap();
+    let run = |limit: &str| {
+        cmd()
+            .args(["run", "--json", "--max-memory-bytes", limit, "--wasm"])
+            .arg(&two_pages)
+            .output()
+            .unwrap()
+    };
+    let fits = run("131072");
+    assert_eq!(fits.status.code(), Some(0), "{}", text(&fits.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&fits.stdout).unwrap();
+    assert_eq!(report["peak_memory_bytes"], 131072, "{report}");
+    let short = run("65536");
+    assert_ne!(short.status.code(), Some(0), "{}", text(&short.stdout));
+    for refused in ["0", "4294967297"] {
+        let out = run(refused);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("--max-memory-bytes"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+    let old = cmd()
+        .args(["run", "--max-memory-mib", "1", "--wasm"])
+        .arg(&two_pages)
+        .output()
+        .unwrap();
+    assert_eq!(old.status.code(), Some(2), "{}", text(&old.stderr));
+}

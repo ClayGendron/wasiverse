@@ -51,7 +51,7 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--entrypoint <name>` | With `--wasm`, starts the WebAssembly file at this export, or `command` or `reactor` | `command` |
 | `--timeout-s <seconds>` | Time limit, in seconds | 60 |
 | `--max-fuel <n>` | Compute limit, in instructions | none |
-| `--max-memory-mib <n>` | Memory limit, from 1 to 4096 MiB | 1024 |
+| `--max-memory-bytes <n>` | Memory limit, from 1 byte to 4 GiB | 1 GiB |
 | `--max-output-bytes <n>` | Bytes kept of standard output and of standard error | 16 MiB |
 | `--max-stdin-bytes <n>` | Bytes read from standard input | 64 MiB |
 | `--max-file-calls <n>` | File-call limit | 10,000 |

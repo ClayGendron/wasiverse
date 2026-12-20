@@ -197,6 +197,7 @@ def completed(out: Mapping[str, Any]) -> Completed:
         value=None if value is None else _display(value),
         displays=tuple(_display(d) for d in out.get("displays", ())),
         displays_truncated=bool(out.get("displays_truncated")),
+        peak_memory_bytes=int(out["peak_memory_bytes"]),
     )
 
 

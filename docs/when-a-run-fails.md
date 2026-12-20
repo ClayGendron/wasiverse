@@ -349,7 +349,7 @@ None {'east': 165, 'west': 80}
 
 Measure several tasks, not one. Set the limit with room above the largest. A model's code that passes it is doing much more work than any task you measured, and stopping it is the point of the limit.
 
-Memory is measured with the command. `wasiverse run --json` reports `peak_memory_bytes`, the most memory the program held. The Python result does not carry this number.
+Memory is measured on every result. `peak_memory_bytes` in Python and Rust, and `peakMemoryBytes` in Node, is the most memory the program held, and `wasiverse run --json` reports it too.
 
 ```sh
 # the most memory the run held, among its other counters

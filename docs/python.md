@@ -311,7 +311,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, and `displays_truncated`, true when a display was cut or refused for want of room |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, `displays_truncated`, true when a display was cut or refused for want of room, and `peak_memory_bytes`, the most memory the program held |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `source`, a `MemorySource` or the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"memory"`, `"paths"`, or `"handles"` by where the files come from |
 | `MemorySource` | `files`, each path within the mount and its bytes, and `dirs`, the empty folders, a mount held in memory |

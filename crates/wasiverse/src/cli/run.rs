@@ -41,7 +41,7 @@ Options:
     --env <KEY=VALUE>          Give the program this variable; repeat for more. The program
                                sees only the variables named here, none of the command's own
     --entrypoint <name>        With --wasm, start at this export, or 'command' or 'reactor'
-    --max-memory-mib <N>       Memory limit, MiB
+    --max-memory-bytes <N>     Memory limit, bytes
     --timeout-s <F>            Time limit, seconds
     --max-fuel <N>             Fuel limit, in WebAssembly instructions
     --max-output-bytes <N>     Output limit, bytes
@@ -186,17 +186,19 @@ fn apply_limit_flag(
     opts: &mut RunOpts,
 ) -> Result<bool, String> {
     match flag {
-        "--max-memory-mib" => {
-            let mib: usize = next_val(args, idx, "--max-memory-mib")?
+        "--max-memory-bytes" => {
+            let bytes: u64 = next_val(args, idx, "--max-memory-bytes")?
                 .parse()
-                .map_err(|_| "--max-memory-mib must be a positive integer")?;
-            let bytes = mib
-                .checked_mul(1024 * 1024)
-                .ok_or_else(|| "--max-memory-mib overflow".to_string())?;
-            if bytes == 0 || bytes > 4usize << 30 {
-                return Err("--max-memory-mib must be between 1 and 4096".to_string());
+                .map_err(|_| "--max-memory-bytes must be a positive integer")?;
+            if bytes == 0 || bytes > 4 << 30 {
+                return Err(
+                    "--max-memory-bytes must be between 1 and 4294967296 (4 GiB)".to_string(),
+                );
             }
-            opts.max_memory_bytes = Some(bytes);
+            opts.max_memory_bytes = Some(
+                usize::try_from(bytes)
+                    .map_err(|_| "--max-memory-bytes is past what this machine can address")?,
+            );
         }
         "--timeout-s" => {
             let secs: f64 = next_val(args, idx, "--timeout-s")?

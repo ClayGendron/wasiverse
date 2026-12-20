@@ -453,6 +453,12 @@ export declare class Completed {
   readonly displays: readonly Display[];
   /** Whether a display was cut, refused, or not kept. */
   readonly displaysTruncated: boolean;
+  /**
+   * The most memory the program held, in bytes: its WebAssembly memories and tables at their
+   * largest, the same on every platform, or 0 when it did not start. A turn counts from the
+   * session's start.
+   */
+  readonly peakMemoryBytes: number;
 }
 
 /** One display Python sent. */

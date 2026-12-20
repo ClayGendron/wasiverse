@@ -524,7 +524,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | Type | What it holds |
 |---|---|
 | `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
-| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, `displays_truncated`, and `peak_memory_bytes` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
 | `HandleFileProvider` | Your code that serves a mount, by open handle, through `serve` |

@@ -55,7 +55,7 @@ wasiverse::Completed
     pub value: Option<crate::results::Display>
     pub displays: Vec<crate::results::Display>
     pub displays_truncated: bool
-    #[doc(hidden)] pub peak_memory_bytes: usize
+    pub peak_memory_bytes: usize
 wasiverse::Determinism
   #[derive(Debug, Clone, Default, PartialEq, Eq)]
   #[non_exhaustive]

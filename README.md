@@ -256,7 +256,7 @@ Every host has the same grants and limits, with the same defaults.
 |---|---|---|---|---|---|
 | Time | `timeout_s` | `timeoutMs` | `timeout` | `--timeout-s` | 60 seconds |
 | Compute | `max_fuel` | `maxFuel` | `max_fuel` | `--max-fuel` | none |
-| Memory | `max_memory_bytes` | `maxMemoryBytes` | `max_memory_bytes` | `--max-memory-mib` | 1 GiB |
+| Memory | `max_memory_bytes` | `maxMemoryBytes` | `max_memory_bytes` | `--max-memory-bytes` | 1 GiB |
 | Output | `max_output_bytes` | `maxOutputBytes` | `max_output_bytes` | `--max-output-bytes` | 16 MiB |
 | File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` | 10,000 |
 | Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |

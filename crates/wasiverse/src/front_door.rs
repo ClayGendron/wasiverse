@@ -98,8 +98,9 @@ pub struct Completed {
     pub displays: Vec<crate::results::Display>,
     /// Whether a display was refused for want of room, left unkept, or cut by the program.
     pub displays_truncated: bool,
-    /// The most memory the program held, for the crate's own command.
-    #[doc(hidden)]
+    /// The most memory the program held, in bytes: its WebAssembly memories and tables at
+    /// their largest, the same number on every platform, or 0 when it did not start. A turn
+    /// counts from the session's start, since a program's memory never shrinks.
     pub peak_memory_bytes: usize,
 }
 

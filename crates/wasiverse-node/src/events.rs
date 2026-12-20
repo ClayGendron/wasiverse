@@ -286,5 +286,6 @@ pub fn completed_json(c: Completed) -> Value {
         "value": c.value.as_ref().map(display_json),
         "displays": c.displays.iter().map(display_json).collect::<Vec<_>>(),
         "displaysTruncated": c.displays_truncated,
+        "peakMemoryBytes": js_count(c.peak_memory_bytes as u64),
     })
 }

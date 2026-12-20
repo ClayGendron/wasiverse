@@ -332,7 +332,7 @@ The names differ, and so do some units. A time limit of ten seconds is `timeout_
 |---|---|---|---|---|---|
 | Time | `timeout_s`, seconds | `timeoutMs`, milliseconds | `timeout`, a `Duration` | `--timeout-s`, seconds | 60 seconds |
 | Compute | `max_fuel`, instructions | `maxFuel`, instructions | `max_fuel`, instructions | `--max-fuel`, instructions | none |
-| Memory | `max_memory_bytes`, bytes | `maxMemoryBytes`, bytes | `max_memory_bytes`, bytes | `--max-memory-mib`, MiB | 1 GiB |
+| Memory | `max_memory_bytes`, bytes | `maxMemoryBytes`, bytes | `max_memory_bytes`, bytes | `--max-memory-bytes`, bytes | 1 GiB |
 | Output | `max_output_bytes`, bytes | `maxOutputBytes`, bytes | `max_output_bytes`, bytes | `--max-output-bytes`, bytes | 16 MiB |
 | File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` | 10,000 |
 | Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |
