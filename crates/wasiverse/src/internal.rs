@@ -39,6 +39,17 @@ pub fn cancel_leaving(handle: &crate::CancelHandle) {
     handle.leave();
 }
 
+/// Leave `run` for a caller whose code failed as it answered, as a binding's one-shot call does
+/// when its driver throws: the program is stopped and the run stepped to its end here, every
+/// later call answered as cancelled without reaching the caller, except a close, which `serve`
+/// makes with no commit.
+pub fn leave_run(
+    run: &mut crate::Run,
+    serve: impl FnMut(&str, crate::FsRequest) -> Result<crate::FsReply, crate::FsError>,
+) {
+    run.leave(serve);
+}
+
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
 /// alias it does: what a binding raises for a manual of a name it does not know.
 pub fn unknown_name(wv: &Wasiverse, name: &str) -> Error {

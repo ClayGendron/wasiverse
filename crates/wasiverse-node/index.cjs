@@ -752,6 +752,19 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
   }
 }
 
+// Leave a one-shot run whose driver threw, as a session's turn is given up: the addon steps the
+// run to its end here, every later call answered as cancelled without reaching the caller's
+// code, except a close, which is made with `commit` false. What the caller answered before is
+// kept, and nothing more is written or committed. A run a panic ended calls no mount. The
+// caller's error is the one raised, so a failure here is let go.
+function leaveRun(stepper, handlers, serve = (ev) => wire(serveSync(ev, handlers))) {
+  try {
+    stepper.abandon(serve);
+  } catch {
+    // The run had already ended.
+  }
+}
+
 // One signal that aborts when either `a` or `b` does, and the function that stops listening.
 function eitherSignal(a, b) {
   if (!a) return { signal: b, release() {} };
@@ -880,7 +893,7 @@ class Session {
       const cancel = () => this._native.cancelTurn();
       return driveSync(this._native, handlers, () => this._native.stepSync(serve), signal, cancel);
     } catch (err) {
-      this._abandon(handlers);
+      this._abandon(handlers.serveClosing);
       throw err;
     } finally {
       this._ended();
@@ -896,7 +909,7 @@ class Session {
       // never asked twice at once.
       return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn(), signal);
     } catch (err) {
-      this._abandon(handlers);
+      this._abandon(handlers.serveClosing);
       throw err;
     } finally {
       either.release();
@@ -907,8 +920,8 @@ class Session {
   // A turn's event is always either answered or abandoned by the thread that holds it, and no
   // path leaves it neither. A driver that throws answers its event no more, so it is given up:
   // the turn ends here, and the session with it.
-  _abandon(handlers) {
-    this._native.abandon(handlers.serveClosing);
+  _abandon(serve) {
+    this._native.abandon(serve);
   }
 
   snapshot() {
@@ -1044,6 +1057,9 @@ class Wasiverse {
     const { stepper, handlers } = this._start(program, args, o);
     try {
       return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
+    } catch (err) {
+      leaveRun(stepper, handlers);
+      throw err;
     } finally {
       stepper.close();
     }
@@ -1054,6 +1070,9 @@ class Wasiverse {
     const { stepper, handlers } = this._start(program, args, o);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
+    } catch (err) {
+      leaveRun(stepper, handlers);
+      throw err;
     } finally {
       stepper.close();
     }
@@ -1066,6 +1085,9 @@ class Wasiverse {
     const { stepper, handlers } = this._startWasm(wasm, args, o);
     try {
       return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
+    } catch (err) {
+      leaveRun(stepper, handlers);
+      throw err;
     } finally {
       stepper.close();
     }
@@ -1076,6 +1098,9 @@ class Wasiverse {
     const { stepper, handlers } = this._startWasm(wasm, args, o);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
+    } catch (err) {
+      leaveRun(stepper, handlers);
+      throw err;
     } finally {
       stepper.close();
     }

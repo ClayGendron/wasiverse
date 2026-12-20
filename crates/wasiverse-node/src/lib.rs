@@ -688,6 +688,22 @@ impl NativeRun {
         self.cancel.cancel();
         self.stepped.close();
     }
+
+    /// Leave the run for JavaScript, whose driver threw and will answer no more. The run is
+    /// stepped to its end here: every later call is answered as cancelled without reaching
+    /// JavaScript, except a close, which `serve` answers with no commit. A run a panic ended
+    /// is gone, and no mount is called.
+    #[napi(catch_unwind)]
+    pub fn abandon(&self, env: Env, serve: JsFunction) {
+        let _ = run_or_end(&self.stepped.inner, || {
+            self.stepped.with(|run| {
+                wasiverse::internal::leave_run(run, |mount, request| {
+                    serve_by_call(&env, &serve, mount, request)
+                });
+                Ok(())
+            })
+        });
+    }
 }
 
 /// A session of a catalog program, its turns stepped from JavaScript. The front door's session

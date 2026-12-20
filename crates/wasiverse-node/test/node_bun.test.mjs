@@ -5434,7 +5434,7 @@ testCase("a_signal_aborted_in_the_hand_over_calls_the_mount_no_more", async () =
 });
 
 // A mount served by handle for the trio programs: `a.txt`, `b.txt`, and `c.txt` are handles 1,
-// 2, and 3. It logs each sync and close by the file's name, and calls `onCall` with what it
+// 2, and 3. It logs each write, sync, and close by the file's name, and calls `onCall` with what it
 // logged once it has answered. With `asynchronous` its method returns a promise.
 function trioHandles(log, onCall = () => {}, asynchronous = false) {
   const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
@@ -5445,14 +5445,15 @@ function trioHandles(log, onCall = () => {}, asynchronous = false) {
     if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
     if (kind === "Open") return { Opened: { handle: 1 + "abc".indexOf(p.path.slice(-5, -4)), stat } };
     if (kind === "StatHandle") return { Stat: stat };
-    if (kind === "Write") return { Written: p.data.length };
     let entry = null;
+    if (kind === "Write") entry = `write ${name(p.handle)}`;
     if (kind === "Sync") entry = `sync ${name(p.handle)}`;
     if (kind === "Close") entry = `close ${name(p.handle)} keeps=${p.commit}`;
     if (entry !== null) {
       log.push(entry);
       onCall(entry);
     }
+    if (kind === "Write") return { Written: p.data.length };
     return "Unit";
   };
   return new Mount({ handle: asynchronous ? async (req) => handle(req) : handle }, "/work", { writable: true });
@@ -5544,6 +5545,52 @@ testCase("a_handle_provider_that_returns_nothing_has_answered_a_call_with_no_val
     }
   }
 });
+
+// A one-shot run's driver throws as it answers the mount's call named: the write of `a` while
+// the program runs, or the committing close of `a` at its exit. The run is left as a session's
+// turn is given up: what the mount answered before is kept, no call reaches it after but a
+// close with no commit for each file still open, the one whose call was left among them, and
+// the caller's error is the one raised.
+testCase("a_run_its_driver_leaves_by_a_thrown_error_closes_each_open_file", async () => {
+  const wv = freshFront();
+  for (const how of ["runWasm", "runWasmAsync"]) {
+    for (const [at, after] of [
+      ["write a", ["close a keeps=false"]],
+      ["close a keeps=true", ["close a keeps=false", "close b keeps=false", "close c keeps=false"]],
+    ]) {
+      const log = [];
+      let armed = false;
+      const mount = trioHandles(log, (entry) => { armed = armed || entry === at; });
+      throwingAnswers(wv, () => {
+        const now = armed;
+        armed = false;
+        return now;
+      });
+      try {
+        await assert.rejects(async () => wv[how](loadWasm("run_trio"), ["trio"], { mounts: [mount] }), /an internal error/);
+      } finally {
+        delete wv._startWasm;
+      }
+      const row = `${how} at ${at}: ${JSON.stringify(log)}`;
+      assert.deepEqual(log.slice(log.indexOf(at) + 1), after, row);
+    }
+  }
+});
+
+// Make `wv` throw an internal error as it answers the first event after `armed()` holds, as a
+// driver that fails does, for the one-shot runs of a module of the caller's own.
+function throwingAnswers(wv, armed) {
+  const start = wv._startWasm.bind(wv);
+  wv._startWasm = (...args) => {
+    const got = start(...args);
+    const answer = got.stepper.answer.bind(got.stepper);
+    got.stepper.answer = (...a) => {
+      if (armed()) throw new Error("an internal error");
+      return answer(...a);
+    };
+    return got;
+  };
+}
 
 async function main() {
   compileFixtures();

@@ -46,6 +46,9 @@ pub struct CancelHandle {
     closing: Arc<AtomicBool>,
     /// The stop is for a caller that leaves, whose session ends as a leave ends it.
     leaving: Arc<AtomicBool>,
+    /// The caller gave up the event it held and will answer no more. It is never cleared: the
+    /// run, or the session, ends with it.
+    given_up: Arc<AtomicBool>,
     engine: Arc<Engine>,
 }
 
@@ -55,6 +58,7 @@ impl CancelHandle {
             cancelled: Arc::new(AtomicBool::new(false)),
             closing: Arc::new(AtomicBool::new(false)),
             leaving: Arc::new(AtomicBool::new(false)),
+            given_up: Arc::new(AtomicBool::new(false)),
             engine,
         }
     }
@@ -73,6 +77,14 @@ impl CancelHandle {
     /// ending, for the leave to end the session with.
     pub fn leave(&self) {
         self.leaving.store(true, Ordering::Release);
+        self.cancel();
+    }
+
+    /// Stop the program for a caller that gives up the event it holds and will answer no more.
+    /// From here the open files go by [`Ending::Stopped`]: each still open is closed with no
+    /// commit, and a close the caller was inside is sent again, to commit nothing.
+    pub fn give_up(&self) {
+        self.given_up.store(true, Ordering::Release);
         self.cancel();
     }
 
@@ -308,7 +320,7 @@ impl StoreState {
             deadline_instant: None,
             fuel_budget: Arc::new(AtomicU64::new(0)),
             fuel_remaining: Arc::new(AtomicU64::new(0)),
-            abandoned: Arc::new(AtomicBool::new(false)),
+            abandoned: Arc::clone(&cancel.given_up),
         }
     }
 

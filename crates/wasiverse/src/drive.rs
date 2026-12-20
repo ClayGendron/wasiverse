@@ -902,6 +902,41 @@ impl Run {
         handle
     }
 
+    /// Leave the run for a caller whose code failed as it answered, and that will answer no
+    /// more. The program is stopped, and the run is stepped to its end here: the event that
+    /// waits is answered as cancelled, and so is every later call, none reaching the caller,
+    /// except a close, which `serve` makes with no commit. What the caller answered before is
+    /// kept, and nothing more is written, synced, or committed. A close the caller was inside
+    /// is sent again, to commit nothing.
+    pub(crate) fn leave(
+        &mut self,
+        mut serve: impl FnMut(&str, FsRequest) -> Result<FsReply, FsError>,
+    ) {
+        if let Some(engine) = self.host.engine_cancel() {
+            engine.give_up();
+        }
+        loop {
+            if let Some(answer) = self.host.closed_answer()
+                && self.host.answer(answer).is_err()
+            {
+                return;
+            }
+            let answer = match self.step() {
+                Ok(Next::Event(Event::File { mount, request })) => match request {
+                    FsRequest::Close {
+                        mount_id, handle, ..
+                    } => serve(&mount, FsRequest::close(mount_id, handle, false)),
+                    _ => Err(FsError::errno(Errno::Canceled)),
+                },
+                Ok(Next::Event(_)) => continue,
+                Ok(Next::Done(_)) | Err(_) => return,
+            };
+            if self.host.answer(Answer::File(answer)).is_err() {
+                return;
+            }
+        }
+    }
+
     /// Run to the end, answering each event from the callbacks the options held.
     pub fn finish(mut self) -> Result<Completed, Error> {
         loop {
