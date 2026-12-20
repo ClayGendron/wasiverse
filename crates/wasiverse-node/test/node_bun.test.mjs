@@ -1498,11 +1498,11 @@ testCase("a_snapshots_deadline_is_the_one_its_caller_named", () => {
   // Making a snapshot waits ten minutes when its caller names no deadline, and exactly what the
   // caller named otherwise, a session's own minute included.
   const native = createRequire(import.meta.url)("../wasiverse.node");
-  assert.equal(native.snapshotDeadlineMs({}), 600_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: undefined }), 600_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: 60_000 }), 60_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: 5_000 }), 5_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: null }), null);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({})), 600_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: undefined })), 600_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: 60_000 })), 60_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: 5_000 })), 5_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: null })), null);
 });
 
 testCase("a_tag_is_decided_after_the_keys_json_drops", async () => {
@@ -2606,6 +2606,76 @@ testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
   }
   assert.deepEqual(seen["gate throws what cannot be read"], [0, false]);
   assert.deepEqual(seen["gate leaves a BigInt on the prototype"], [0, true]);
+});
+
+// An option is read from what the caller's object holds as its own. A key a change to
+// `Object.prototype` adds, as a careless merge in a tool can, or a key an object inherits from
+// its own prototype, is never read: it grants no folder, sets no limit, and ends no process.
+testCase("an_option_is_read_from_the_objects_own_keys_alone", () => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-chain-"));
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-chain-store-"));
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { Wasiverse, tool } = api;
+    const host = ${JSON.stringify(host)};
+    const write = ${JSON.stringify(path.join(tmpWasmDir, "mount_write.wasm"))};
+    const plain = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const wv = new Wasiverse({ store: ${JSON.stringify(store)}, disableCache: true });
+    const seen = {};
+    const out = (done) => [done.exitCode, done.stdout.toString()];
+    const attempt = (name, call) => {
+      try {
+        const got = call();
+        seen[name] = Array.isArray(got) ? got : out(got);
+      } catch (err) {
+        seen[name] = [err.code, err.message];
+      }
+    };
+    const planted = { root: host, grants: [{ hostPath: host, sandboxPath: "/g", writable: true }],
+      timeoutMs: 1, maxFuel: 1, store: "/no/such/store", disableCache: "yes", cwd: "/g" };
+    for (const [key, value] of Object.entries(planted)) Object.prototype[key] = value;
+    try {
+      attempt("polluted run", () => wv.runWasm(write, ["w"], { stdin: "W" }));
+      attempt("polluted run with no options", () => wv.runWasm(write, ["w"]));
+      attempt("polluted front door", () => new Wasiverse({ disableCache: true }).runWasm(plain, ["p"]));
+      attempt("polluted tool", () => [tool({ name: "t", description: "d", inputSchema: {}, fn: () => 1 }).timeoutMs]);
+    } finally {
+      for (const key of Object.keys(planted)) delete Object.prototype[key];
+    }
+    attempt("inherited options", () => wv.runWasm(write, ["w"], Object.assign(Object.create({ root: host }), { stdin: "W" })));
+    const grant = Object.assign(Object.create({ writable: true }), { hostPath: host, sandboxPath: "/g" });
+    attempt("inherited grant", () => wv.runWasm(write, ["w"], { stdin: "W", grants: [grant] }));
+    Object.prototype.anything = { nested: 1 };
+    try {
+      attempt("an object on the prototype", () => wv.runWasm(plain, ["p"], { env: { A: "1" } }));
+    } finally {
+      delete Object.prototype.anything;
+    }
+    seen.host = (await import("node:fs")).readdirSync(host);
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    // With no folder of the caller's, the program has no folder to write in.
+    assert.deepEqual(seen["polluted run"], [0, "ROFS"]);
+    assert.deepEqual(seen["polluted run with no options"], [0, "ROFS"]);
+    assert.deepEqual(seen["polluted front door"], [42, ""]);
+    assert.deepEqual(seen["polluted tool"], [null]);
+    assert.deepEqual(seen["inherited options"], [0, "ROFS"]);
+    assert.deepEqual(seen["inherited grant"], [0, "ROFS"]);
+    assert.deepEqual(seen["an object on the prototype"], [42, ""]);
+    assert.deepEqual(seen.host, [], "nothing was written in the host folder");
+  } finally {
+    fs.rmSync(host, { recursive: true, force: true });
+    fs.rmSync(store, { recursive: true, force: true });
+  }
 });
 
 // A panic in the addon is an error of the call with the library's code for any other failure,

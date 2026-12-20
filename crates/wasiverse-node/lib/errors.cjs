@@ -130,6 +130,28 @@ function millisOpt(val, name) {
   return checkMillis(val, name, `${name} must be finite and positive, or null for no limit`);
 }
 
+// The caller's object as its own enumerable keys alone, on an object with no prototype, so no
+// key an object inherits is ever read: not one its prototype gives it, and not one a change to
+// `Object.prototype` adds to every object. Each value is read once.
+function own(value) {
+  const out = Object.create(null);
+  for (const key of Object.keys(value)) out[key] = value[key];
+  return out;
+}
+
+// An options object: `undefined` or `null` for none, or an object that is not an array, as its
+// own keys alone.
+function ownOptions(value, what = "options") {
+  if (value === undefined || value === null) return Object.create(null);
+  if (typeof value !== "object" || Array.isArray(value)) throw invalid(`${what} must be an object`);
+  return own(value);
+}
+
+// The value of `key` that `value` holds as its own, or undefined.
+function ownValue(value, key) {
+  return value !== null && typeof value === "object" && Object.hasOwn(value, key) ? value[key] : undefined;
+}
+
 function assertNoBigInt(value, fieldPath) {
   if (typeof value === "bigint") {
     throw invalid(`${fieldPath} must not be a BigInt`);
@@ -253,6 +275,9 @@ module.exports = {
   normalizeU64Opt,
   checkMillis,
   millisOpt,
+  own,
+  ownOptions,
+  ownValue,
   assertNoBigInt,
   mapJsErrno,
   errnoCode,

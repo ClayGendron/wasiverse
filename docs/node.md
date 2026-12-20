@@ -418,7 +418,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `importPath` | Folders the Python program imports from | none |
 | `localImports` | Let a Python script import the files beside it | `false` |
 
-An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`.
+An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`. Each options object, grant, and tool is read by the keys it holds as its own. A key it inherits, from its prototype or from `Object.prototype`, is ignored.
 
 `null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A count above 2^64 - 1, a time above 2^64 seconds, and a time that is not a finite number are refused with `ERR_WASIVERSE_INVALID`. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
 

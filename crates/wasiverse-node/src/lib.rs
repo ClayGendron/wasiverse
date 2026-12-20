@@ -13,7 +13,7 @@ mod process;
 mod snapshots;
 mod worker;
 
-use crate::convert::{MAX_JS_SAFE_INTEGER, coded_error, invalid, lib_err, text};
+use crate::convert::{MAX_JS_SAFE_INTEGER, coded_error, invalid, lib_err, options_of, text};
 use crate::events::{answer_of, next_json};
 use crate::planted::planted;
 use crate::process::{acquire_worker_pool, begin_env_task};
@@ -36,15 +36,15 @@ use wasiverse::{
 /// The bytes the writable mounts of a run or a session with these options may hold together;
 /// the mounts JavaScript serves count against the same bound.
 #[napi(catch_unwind)]
-pub fn staged_bytes_limit(options: Value) -> Result<f64> {
-    options::staged_bytes_limit(&options).map(|n| n as f64)
+pub fn staged_bytes_limit(options: String) -> Result<f64> {
+    options::staged_bytes_limit(&options_of(&options)?).map(|n| n as f64)
 }
 
 /// The time making a snapshot with these session options may take, in milliseconds, read back
 /// from the options this binding builds; `null` for no bound.
 #[napi(catch_unwind)]
-pub fn snapshot_deadline_ms(options: Value) -> Result<Option<f64>> {
-    options::snapshot_deadline_ms(&options)
+pub fn snapshot_deadline_ms(options: String) -> Result<Option<f64>> {
+    options::snapshot_deadline_ms(&options_of(&options)?)
 }
 
 /// The library's deterministic preset for a seed given as 64 hexadecimal characters.
@@ -146,8 +146,11 @@ fn arg_refs(args: &[String]) -> Vec<&str> {
 #[napi]
 impl NativeWasiverse {
     #[napi(constructor, catch_unwind)]
-    pub fn new(options: Option<Value>) -> Result<Self> {
-        let o = options.unwrap_or(Value::Null);
+    pub fn new(options: Option<String>) -> Result<Self> {
+        let o = match options {
+            Some(text) => options_of(&text)?,
+            None => Value::Null,
+        };
         crate::process::listen_for_cache_warnings();
         let door = Wasiverse::with_options(front_door_options(&o)?).map_err(lib_err)?;
         Ok(Self {
@@ -173,10 +176,10 @@ impl NativeWasiverse {
         &self,
         program: String,
         args: Vec<String>,
-        options: Value,
+        options: String,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeRun> {
-        let mut opts = options::run_options(&options)?;
+        let mut opts = options::run_options(&options_of(&options)?)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         let run = self
             .inner
@@ -186,9 +189,14 @@ impl NativeWasiverse {
     }
 
     #[napi(catch_unwind)]
-    pub fn start_wasm(&self, wasm: Buffer, args: Vec<String>, options: Value) -> Result<NativeRun> {
+    pub fn start_wasm(
+        &self,
+        wasm: Buffer,
+        args: Vec<String>,
+        options: String,
+    ) -> Result<NativeRun> {
         planted("start");
-        let opts = options::run_options(&options)?;
+        let opts = options::run_options(&options_of(&options)?)?;
         let run = self
             .inner
             .start_wasm(&wasm, &arg_refs(&args), opts)
@@ -200,11 +208,11 @@ impl NativeWasiverse {
     pub fn open_session(
         &self,
         program: String,
-        options: Value,
+        options: String,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSession> {
         let owner = options::new_owner();
-        let mut opts = options::session_options(&options, owner)?;
+        let mut opts = options::session_options(&options_of(&options)?, owner)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         let session = self.inner.open_session(&program, opts).map_err(lib_err)?;
         Ok(NativeSession::new(session, owner))
@@ -216,10 +224,11 @@ impl NativeWasiverse {
     pub fn make_snapshot(
         &self,
         program: String,
-        from: Value,
-        options: Value,
+        from: String,
+        options: String,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSnapshot> {
+        let from = options_of(&from)?;
         let from = match (from.get("code"), from.get("packages")) {
             (Some(Value::String(code)), None) => SnapshotFrom::Code(code.clone()),
             (None, Some(Value::Null)) => SnapshotFrom::AllPackages,
@@ -233,7 +242,7 @@ impl NativeWasiverse {
                 ));
             }
         };
-        let mut opts = options::session_options(&options, 0)?;
+        let mut opts = options::session_options(&options_of(&options)?, 0)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         self.inner
             .make_snapshot(&program, from, opts)
@@ -760,8 +769,8 @@ impl NativeSession {
     }
 
     #[napi(catch_unwind)]
-    pub fn start_turn(&self, code: String, options: Value) -> Result<()> {
-        let mut opts = options::turn_options(&options)?;
+    pub fn start_turn(&self, code: String, options: String) -> Result<()> {
+        let mut opts = options::turn_options(&options_of(&options)?)?;
         let cancel = CancelHandle::new();
         opts.cancel = Some(cancel.clone());
         session_or_end(&self.session, || {

@@ -1,6 +1,6 @@
 "use strict";
 
-const { ERROR_CODES, invalid, checkMillis, describeError } = require("./errors.cjs");
+const { ERROR_CODES, invalid, checkMillis, describeError, own } = require("./errors.cjs");
 
 // A tool's failure the program reads as the tool's own error, with this message.
 class ToolError extends Error {
@@ -26,8 +26,9 @@ const HINTS = ["readOnly", "destructive", "idempotent", "openWorld"];
 // A tool a program may call: its name, its description, the schema its arguments must fit, and
 // the function that answers. `timeoutMs` bounds how long an async run waits for the function.
 class Tool {
-  constructor(spec) {
-    if (!spec || typeof spec !== "object") throw invalid("tool() takes an object");
+  constructor(given) {
+    if (!given || typeof given !== "object") throw invalid("tool() takes an object");
+    const spec = own(given);
     const { name, description, inputSchema, fn } = spec;
     if (typeof name !== "string") throw invalid("a tool's name must be a string");
     if (typeof description !== "string") throw invalid(`${name}: description must be a string`);

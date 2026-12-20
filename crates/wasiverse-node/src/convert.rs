@@ -189,6 +189,12 @@ pub fn duration_of_ms(field: &str, ms: f64) -> napi::Result<Duration> {
         .map_err(|_| invalid(format!("{field} is too large: {ms} milliseconds")))
 }
 
+/// Options JavaScript sent as JSON text. Text carries only the keys an object holds as its own,
+/// and no value JSON cannot carry, so nothing the caller's objects inherit is read here.
+pub fn options_of(text: &str) -> napi::Result<Value> {
+    serde_json::from_str(text).map_err(|e| invalid(format!("options that are not JSON: {e}")))
+}
+
 /// A string field, if present.
 pub fn text<'a>(opts: &'a Value, field: &str) -> Option<&'a str> {
     opts.get(field).and_then(Value::as_str)

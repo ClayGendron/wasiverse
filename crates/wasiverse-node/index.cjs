@@ -13,6 +13,9 @@ const {
   normalizeU64Opt,
   checkMillis,
   millisOpt,
+  own,
+  ownOptions,
+  ownValue,
   assertNoBigInt,
   errnoCode,
   fsError,
@@ -96,8 +99,9 @@ function checkFunction(value, name) {
 function checkGrants(grants) {
   if (grants === undefined || grants === null) return [];
   if (!Array.isArray(grants)) throw invalid("grants must be an array of { hostPath, sandboxPath }");
-  return grants.map((g, i) => {
-    if (!g || typeof g.hostPath !== "string" || typeof g.sandboxPath !== "string") {
+  return grants.map((given, i) => {
+    const g = given !== null && typeof given === "object" ? own(given) : {};
+    if (typeof g.hostPath !== "string" || typeof g.sandboxPath !== "string") {
       throw invalid(`grants[${i}] needs hostPath and sandboxPath strings`);
     }
     return { hostPath: g.hostPath, sandboxPath: g.sandboxPath, writable: Boolean(g.writable) };
@@ -110,8 +114,8 @@ function determinismToNative(determinism) {
   if (typeof determinism !== "object" || Array.isArray(determinism)) {
     throw invalid("determinism must be an object");
   }
-  checkKeys(determinism, "determinism", "determinism.");
-  const out = { ...determinism };
+  const out = own(determinism);
+  checkKeys(out, "determinism", "determinism.");
   if (out.seed !== undefined && out.seed !== null) {
     if (!(out.seed instanceof Uint8Array)) throw invalid("determinism.seed must be 32 bytes");
     out.seed = Buffer.from(out.seed.buffer, out.seed.byteOffset, out.seed.byteLength).toString("hex");
@@ -174,8 +178,7 @@ function checkKeys(o, kind, prefix = "") {
 }
 
 function prepareOptions(options, kind) {
-  const o = options || {};
-  if (typeof o !== "object") throw invalid("options must be an object");
+  const o = ownOptions(options);
   checkKeys(o, kind);
   const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
@@ -187,7 +190,7 @@ function prepareOptions(options, kind) {
     served: mounts.served,
   };
   const native = {
-    env: o.env,
+    env: checkEnv(o.env),
     cwd: o.cwd,
     root: o.root,
     importPath: o.importPath,
@@ -227,8 +230,26 @@ function prepareOptions(options, kind) {
     native.allowHostCall = o.allowHostCall;
   }
   assertNoBigInt(native, "options");
-  mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(native));
-  return { native, handlers };
+  const text = jsonOf(native);
+  mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(text));
+  return { native: text, handlers };
+}
+
+// The environment as its own keys alone. A value that is not a string is refused by the addon.
+function checkEnv(env) {
+  if (env === undefined || env === null) return env;
+  if (typeof env !== "object" || Array.isArray(env)) throw invalid("env must be an object of strings");
+  return own(env);
+}
+
+// Options as the JSON text the addon reads. JSON carries only an object's own keys, so the addon
+// never reads a key the caller's objects inherit.
+function jsonOf(native) {
+  try {
+    return JSON.stringify(native);
+  } catch (err) {
+    throw invalid(`options cannot be sent: ${errorMessageOf(err)}`);
+  }
 }
 
 // The output callback, which receives each piece of output as `{ stream, data, truncated }`.
@@ -240,8 +261,7 @@ function checkOutput(o) {
 }
 
 function prepareTurn(options, session) {
-  const o = options || {};
-  if (typeof o !== "object") throw invalid("options must be an object");
+  const o = ownOptions(options);
   checkKeys(o, "turn");
   const onOutput = checkOutput(o);
   const native = {
@@ -254,11 +274,13 @@ function prepareTurn(options, session) {
   };
   assertNoBigInt(native, "options");
   const handlers = { ...session, onOutput };
-  return { native, handlers };
+  return { native: jsonOf(native), handlers };
 }
 
 function takeSnapshot(options) {
-  const { snapshot, ...rest } = options || {};
+  const rest = ownOptions(options);
+  const snapshot = rest.snapshot;
+  delete rest.snapshot;
   if (snapshot === undefined || snapshot === null) return { image: null, rest };
   if (!(snapshot instanceof Snapshot)) {
     throw invalid("snapshot must be a Snapshot, from makeSnapshot(), a session, or Snapshot.load()");
@@ -268,10 +290,12 @@ function takeSnapshot(options) {
 
 function checkArgs(args) {
   const list = args === undefined || args === null ? [] : args;
-  if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) {
+  // An index the array lacks would be read from its prototype.
+  if (!Array.isArray(list) || !list.every((a, i) => Object.hasOwn(list, i) && typeof a === "string")) {
     throw invalid("args must be an array of strings");
   }
-  return list;
+  if (Object.keys(list).length !== list.length) throw invalid("args must be an array of strings");
+  return [...list];
 }
 
 function checkName(name, what) {
@@ -396,7 +420,7 @@ function wellFormed(_key, value) {
 }
 
 // An answer as the JSON text the addon reads. JSON carries only what the answer holds as its own,
-// never what a change to \`Object.prototype\` adds, and a value it cannot carry fails the call it
+// never what a change to `Object.prototype` adds, and a value it cannot carry fails the call it
 // answers.
 function wire(answer) {
   try {
@@ -704,7 +728,7 @@ class Session {
   }
 
   async runAsync(code, options) {
-    const signal = checkSignal(options && options.signal);
+    const signal = checkSignal(ownValue(options, "signal"));
     const handlers = this._start(code, options);
     const either = eitherSignal(signal, this._closing.signal);
     try {
@@ -744,9 +768,17 @@ if (typeof Symbol.dispose === "symbol") {
 // ---------------------------------------------------------------------------------------------
 // The front door
 
+// The catalog file a check names under the test key, read only from the options' own keys.
+function ownTestCatalog(options) {
+  const path = ownValue(options, TEST_CATALOG);
+  if (path !== undefined && path !== null && typeof path !== "string") {
+    throw invalid("a test catalog is a file's path");
+  }
+  return path;
+}
+
 function checkWasiverseOptions(options) {
-  const o = options || {};
-  if (typeof o !== "object") throw invalid("options must be an object");
+  const o = ownOptions(options);
   checkKeys(o, "wasiverse");
   for (const key of ["store", "cacheDir"]) {
     if (o[key] !== undefined && typeof o[key] !== "string") throw invalid(`${key} must be a string`);
@@ -775,14 +807,16 @@ class Wasiverse {
     if (nativeDir && nativeDir !== __dirname) protectedDirs.push(nativeDir);
     this._native = rethrow(
       () =>
-        new native.NativeWasiverse({
-          store: o.store,
-          cacheDir: o.cacheDir,
-          disableCache: Boolean(o.disableCache),
-          pooling: Boolean(o.pooling),
-          testCatalogPath: testCatalog(o[TEST_CATALOG] ?? testCatalogPath),
-          protected: protectedDirs,
-        })
+        new native.NativeWasiverse(
+          jsonOf({
+            store: o.store,
+            cacheDir: o.cacheDir,
+            disableCache: Boolean(o.disableCache),
+            pooling: Boolean(o.pooling),
+            testCatalogPath: testCatalog(ownTestCatalog(options) ?? testCatalogPath),
+            protected: protectedDirs,
+          })
+        )
     );
   }
 
@@ -791,8 +825,7 @@ class Wasiverse {
     if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
       throw invalid("download takes an array of program names");
     }
-    const o = options ?? {};
-    if (typeof o !== "object") throw invalid("options must be an object");
+    const o = ownOptions(options);
     checkKeys(o, "download");
     const fromDir = o.fromDir ?? null;
     if (fromDir !== null && (typeof fromDir !== "string" || fromDir === "")) {
@@ -831,7 +864,7 @@ class Wasiverse {
   }
 
   async runAsync(program, args, options) {
-    const signal = checkSignal(options && options.signal);
+    const signal = checkSignal(ownValue(options, "signal"));
     const { stepper, handlers } = this._start(program, args, options);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
@@ -851,7 +884,7 @@ class Wasiverse {
   }
 
   async runWasmAsync(wasm, args, options) {
-    const signal = checkSignal(options && options.signal);
+    const signal = checkSignal(ownValue(options, "signal"));
     const { stepper, handlers } = this._startWasm(wasm, args, options);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
@@ -876,13 +909,15 @@ class Wasiverse {
     if (!from || typeof from !== "object") {
       throw invalid("makeSnapshot takes { code } or { packages }");
     }
+    const given = own(from);
     const what = {};
-    if (from.code !== undefined) what.code = from.code;
-    if (from.packages !== undefined) what.packages = from.packages;
+    if (given.code !== undefined) what.code = given.code;
+    if (given.packages !== undefined) what.packages = given.packages;
     const { image, rest } = takeSnapshot(options);
     const { native } = prepareOptions(rest, "session");
+    const whatText = jsonOf(what);
     return new Snapshot(
-      rethrow(() => this._native.makeSnapshot(program, what, native, image)),
+      rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),
       this
     );
   }
