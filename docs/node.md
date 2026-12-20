@@ -1,20 +1,14 @@
 # Node and Bun
 
-The `wasiverse` package runs the catalog's programs from Node and Bun. The catalog is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the JavaScript for them.
+This is the reference for `wasiverse` in Node and Bun, the package that runs [the catalog's programs](programs.md) and WebAssembly files of your own. Each section shows one part of the package with a tested example, and the tables at the end list every name it exports.
 
 ## Install
 
-```sh
-npm install wasiverse
-```
-
-The package needs Node 22 or later, or Bun 1.2 or later. npm installs one platform package beside it, which holds the native addon and the `wasiverse` command for your machine. No install script runs. On a platform with no package, loading the addon throws an error whose code is `ERR_WASIVERSE_UNSUPPORTED_PLATFORM` and whose message lists the supported platforms.
-
-The package works the same in Node and in Bun, and it carries its own TypeScript types.
+`npm install wasiverse` installs the package, with its own TypeScript types, as [Install](install.md#node-and-bun) shows. It works the same in Node and in Bun.
 
 ## Download, Then Run
 
-A program is downloaded once and kept in the store, the folder where wasiverse keeps programs. `download` fetches programs, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` and `runAsync` never download.
+A program is downloaded once and kept in [the store](store.md#the-store). `download` fetches programs, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` and `runAsync` never download.
 
 ```js
 import { download, runAsync } from "wasiverse";
@@ -48,11 +42,11 @@ EAST
 WEST
 ```
 
-`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `stopped` as `"cancelled"`.
+`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `stopped` as `"cancelled"`, one of [every value of `stopped`](results.md#every-value-of-stopped).
 
 ## Grants and Limits
 
-`grants` gives a program folders from your machine. Each grant names the folder on your machine, `hostPath`, and where the program sees it, `sandboxPath`. It is read-only unless `writable` is `true`. Every limit is an option of the call. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
+`grants` gives a program folders from your machine, as [Grants](sandbox.md#grants) explains. Each grant names the folder on your machine, `hostPath`, and where the program sees it, `sandboxPath`. It is read-only unless `writable` is `true`. Every limit is an option of the call. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
 
 ```js
 import { runAsync } from "wasiverse";
@@ -77,17 +71,17 @@ process.stdout.write(done.stdout);
 245
 ```
 
-`timeoutMs` is a time limit in milliseconds, `maxFuel` a compute limit in instructions, and `maxMemoryBytes` a memory limit. `cwd` names the folder the program starts in. [The Sandbox](sandbox.md) shows what a program sees at each limit.
+`timeoutMs` is a time limit in milliseconds, `maxFuel` a compute limit in instructions, and `maxMemoryBytes` a memory limit. `cwd` names the folder the program starts in. [Limits](sandbox.md#limits) gives each default and what a program sees at each limit.
 
 ## Mounts
 
 A mount is a folder whose files come from your code. `new Mount(source, sandboxPath)` serves one at the path where the program sees it. A path source is an object with three functions.
 
-- `stat(path)` returns `{ kind, size }`, where `kind` is `"file"` or `"dir"`.
+- `stat(path)` returns a `Stat`, such as `{ kind, size }`, where `kind` is `"file"` or `"dir"`.
 - `list(path)` returns the folder's entries, each `{ name, kind }`.
 - `read(path)` returns the file's bytes, as a `Buffer` or a string.
 
-Paths are relative to the mount and begin with `/`. A function that throws an error whose `code` is one of `Errno`'s names gives the program that error. `Errno.ENOENT` is a missing file, and any other error reaches it as `EIO`.
+Paths are relative to the mount and begin with `/`. A function that throws an error whose `code` is one of `Errno`'s names gives the program that error, so `Errno.ENOENT` is a missing file. Any other error is a fault. The program gets `EIO`, and the result's `files` records the fault.
 
 ```js
 import { Errno, Mount, run } from "wasiverse";
@@ -123,7 +117,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes the file, and those to a file still open reach it when the program exits. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
+A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes or syncs the file. Those to a file still open reach it when the program exits or a session's turn ends. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
 
 Two other sources need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
 
@@ -176,15 +170,7 @@ wasiverse checks every call's arguments against the schema before your function 
 
 An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
 
-Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to deny the call. `timeoutMs` in a tool's spec limits one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
-
-Code in each of the three programs with tools calls them in its own language.
-
-| Program | The call |
-|---|---|
-| `python` | `from host import tools`, then `tools.list_invoices("EMEA")` |
-| `js` | `const { tools } = require("wasiverse:host")`, then `tools.list_invoices({ region: "EMEA" })` |
-| `perl` | `use Host::Tools;`, then `Host::Tools->list_invoices(region => "EMEA")` |
+Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to deny the call. `timeoutMs` in a tool's spec limits one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools. [Calling Tools From a Program](programs.md#calling-tools-from-a-program) shows the call in each program that has tools.
 
 ## Results and Figures
 
@@ -204,7 +190,7 @@ console.log(done.displays.map((d) => d.data["text/plain"]));
 [ "'east'" ]
 ```
 
-The displays share the room `maxOutputBytes` gives, apart from the output streams. A display that does not fit is cut to the room left, and `displaysTruncated` is then `true`. With `maxOutputBytes: null` the displays have no limit either, and each is kept whole, as large as the program's memory can hold. Only the `python` program takes these options.
+The displays share the room `maxOutputBytes` gives, apart from the output streams. A display that does not fit is cut to the room left, and `displaysTruncated` is then `true`. With `maxOutputBytes: null` the displays have no limit either, and each is kept whole, as large as the program's memory can hold. Only the `python` program takes these options. [Get Values and Figures Back](values-and-figures.md) shows them at work.
 
 ## Sessions and Snapshots
 
@@ -230,7 +216,7 @@ console.log(session.endedReason);
 closed
 ```
 
-In a JavaScript session, a turn is a global script that may use top-level `await`. `let`, `const`, `class`, and `function` declarations carry to later turns, and the last expression's value prints as `console.log` prints it. A static `import` is refused. Write `const fs = await import("node:fs")` instead.
+[A JavaScript session](programs.md#a-javascript-session) gives the rules of a turn in `js`.
 
 `makeSnapshot` makes a snapshot without a session of your own. It runs `{ code }` in a new session. For `python` it can instead import `{ packages }`, a list of names, or every package when the list is `null`.
 
@@ -256,7 +242,9 @@ HELLO
 
 `snapshot.save(path)` writes a snapshot to a file, and `Snapshot.load(path)` reads it back.
 
-A session ends when you close it, after `idleTimeoutMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A timer ends a session at its idle limit or its lifetime, with no call from you, and its memory goes back then. `session.close()` does not wait for a running turn. A turn that was waiting on a tool or a gate then rejects with `ERR_WASIVERSE_SESSION_ENDED`. A turn or a snapshot asked while a turn is running throws an error whose code is `ERR_WASIVERSE_SESSION_BUSY`. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
+A session ends for the reasons [Why a Session Ends](results.md#why-a-session-ends) lists, and [When a Session Ends](sessions.md#when-a-session-ends) shows how to plan for them. `session.close()` never waits. It stops a running turn and skips the program's shutdown, and a turn that was waiting on a tool or a gate rejects with `ERR_WASIVERSE_SESSION_ENDED`.
+
+A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
 
 ```js
 import { openSession } from "wasiverse";
@@ -276,7 +264,7 @@ ERR_WASIVERSE_SESSION_ENDED
 wasiverse: cannot enter working directory /work/nowhere: No such file or directory
 ```
 
-[Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+[One Session per Conversation](sessions.md#one-session-per-conversation) shows the pattern for an agent.
 
 ## A WebAssembly File of Your Own
 
@@ -300,7 +288,7 @@ An empty `entrypoint` is refused before the file is read. A catalog program star
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, and the default cache of compiled code. `Wasiverse` holds a store and a cache of your choosing, and offers every function above as a method.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, and the default cache of compiled code, as [The Store and the Cache](store.md#the-store) says. `Wasiverse` holds a store and a cache of your choosing, and offers every function above as a method.
 
 ```js
 import { Wasiverse } from "wasiverse";
@@ -364,7 +352,7 @@ A call also fails with `ERR_WASIVERSE_RUNTIME`, and runs no program code, when y
 
 `ToolError` and `ToolDenied` carry the codes `ERR_WASIVERSE_TOOL_ERROR` and `ERR_WASIVERSE_TOOL_DENIED`. A `ToolDenied` is a `ToolError` that the program reads as a denial. Your tool or gate throws them. The program receives them, and the call does not fail.
 
-An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `closed`, `idle`, or `quit`. An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
+An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `closed`, `idle`, or `quit`. An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. [The Result](results.md#the-result) says how to read a program that fails, since its failure is not an error. [Errors in Every Library](results.md#errors-in-every-library) gives these codes beside the other libraries' errors.
 
 ## Reference
 
