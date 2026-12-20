@@ -424,7 +424,7 @@ impl From<CoreError> for Error {
             e @ (CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_)) => Self::InvalidGrant {
                 message: e.to_string(),
             },
-            CoreError::Artifact(m) => wasiverse_store::Error::Artifact(m).into(),
+            CoreError::Artifact(m) => Self::from_store(wasiverse_store::Error::Artifact(m)),
             other => Self::Engine(EngineError(other)),
         }
     }
@@ -436,8 +436,11 @@ impl From<std::io::Error> for Error {
     }
 }
 
-impl From<wasiverse_store::Error> for Error {
-    fn from(e: wasiverse_store::Error) -> Self {
+// A function of the crate's and not a `From` impl, so the store's type stays out of the public
+// API.
+impl Error {
+    /// The error a caller reads for the store's `e`.
+    pub(crate) fn from_store(e: wasiverse_store::Error) -> Self {
         Self::Store(StoreError(e))
     }
 }

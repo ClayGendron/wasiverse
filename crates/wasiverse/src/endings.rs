@@ -93,8 +93,11 @@ wasiverse_wasi_p1::words!(SessionEnd {
     SnapshotError => "snapshot error",
 }, SessionEnd::Stopped(stop) => stop.as_str(), SessionEnd::CwdNotEntered(line) => line);
 
-impl From<&CoreEnd> for SessionEnd {
-    fn from(end: &CoreEnd) -> Self {
+// A function of the crate's and not a `From` impl, so the core's type stays out of the public
+// API.
+impl SessionEnd {
+    /// The ending a caller reads for the core's `end`.
+    pub(crate) fn from(end: &CoreEnd) -> Self {
         match end {
             CoreEnd::Closed => Self::Closed,
             CoreEnd::Idle => Self::Idle,
@@ -132,8 +135,10 @@ wasiverse_wasi_p1::words!(ShutdownOutcome {
     Skipped => "skipped",
 });
 
-impl From<&CoreShutdown> for ShutdownOutcome {
-    fn from(outcome: &CoreShutdown) -> Self {
+// A function of the crate's for the same reason as `SessionEnd::from`.
+impl ShutdownOutcome {
+    /// The outcome a caller reads for the core's `outcome`.
+    pub(crate) fn from(outcome: &CoreShutdown) -> Self {
         match outcome {
             CoreShutdown::Clean => Self::Finished,
             CoreShutdown::Trapped(_) => Self::Stopped,

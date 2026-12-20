@@ -232,7 +232,6 @@ wasiverse::Error
     pub fn code(&self) -> &'static str
     impl From<CoreError> for Error
     impl From<std::io::Error> for Error
-    impl From<wasiverse_store::Error> for Error
     impl fmt::Debug for Error
     impl fmt::Display for Error
     impl std::error::Error for Error
@@ -606,7 +605,6 @@ wasiverse::SessionEnd
     Forked
     SnapshotError
     CwdNotEntered(String)
-    impl From<&CoreEnd> for SessionEnd
 wasiverse::SessionOptions
   #[derive(Debug, Clone)]
   #[non_exhaustive]
@@ -648,7 +646,6 @@ wasiverse::ShutdownOutcome
     Finished
     Stopped
     Skipped
-    impl From<&CoreShutdown> for ShutdownOutcome
 wasiverse::Snapshot
   #[derive(Debug, Clone)]
   pub struct Snapshot
