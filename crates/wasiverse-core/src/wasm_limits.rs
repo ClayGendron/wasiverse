@@ -315,18 +315,18 @@ pub(crate) fn measure_functions(
 const NONE: u64 = u64::MAX;
 
 /// One open block of a function body, as the read keeps it.
+///
+/// A file may nest as many blocks as the limit lets through, so a frame is kept small.
 struct Frame {
     /// The last `br_table` that counted this block as its target, so a table counts each
     /// target once.
-    table: u64,
-    /// This is a `try_table` that catches, so a call or a throw inside it may jump.
-    catches: bool,
-    is_if: bool,
-    is_loop: bool,
+    table: u32,
+    /// A `try_table` that catches is `Catching`: a call or a throw inside it may jump.
+    kind: Kind,
     /// This is an `if` that has reached its `else`.
     has_else: bool,
     /// The values a branch to this block carries.
-    arity: u64,
+    arity: u32,
     /// The function's local writes when this block opened.
     writes_before: u64,
     /// A branch targets this block.
@@ -338,18 +338,16 @@ struct Frame {
     /// For an `if` past its `else`: the least depth that reached its end from its first arm.
     first_arm: u64,
     /// The most ifs nested one inside another inside this block.
-    nested_ifs: u64,
+    nested_ifs: u32,
 }
 
 impl Frame {
     fn open(kind: Kind, arity: u64, writes: u64, depth: u64) -> Self {
         Self {
             table: 0,
-            catches: matches!(kind, Kind::Catching),
-            is_if: matches!(kind, Kind::If),
-            is_loop: matches!(kind, Kind::Loop),
+            kind,
             has_else: false,
-            arity,
+            arity: u32::try_from(arity).unwrap_or(u32::MAX),
             writes_before: writes,
             targeted: false,
             depth,
@@ -360,7 +358,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Block,
     Loop,
@@ -450,7 +448,7 @@ fn measure(
     // The function's own body is the outermost block a branch may target.
     let mut frames = vec![Frame::open(Kind::Block, u64::from(own.1), writes, 0)];
     let mut catching = 0u64;
-    let mut tables_seen = 0u64;
+    let mut tables_seen = 0u32;
     while !ops.eof() {
         let Ok(op) = ops.read() else { break };
         let before = m;
@@ -513,8 +511,10 @@ fn measure(
             Operator::End | Operator::Delegate { .. } => {
                 if let Some(frame) = frames.pop() {
                     end(&mut m, &mut at, &frame, writes);
-                    catching -= u64::from(frame.catches);
-                    let nested = frame.nested_ifs + u64::from(frame.is_if);
+                    catching -= u64::from(frame.kind == Kind::Catching);
+                    let nested = frame
+                        .nested_ifs
+                        .saturating_add(u32::from(frame.kind == Kind::If));
                     if let Some(outer) = frames.last_mut() {
                         outer.nested_ifs = outer.nested_ifs.max(nested);
                     }
@@ -541,7 +541,7 @@ fn measure(
                 if let Some(frame) = frames.last_mut() {
                     frame.targeted = true;
                     frame.has_else = true;
-                    carried += frame.arity;
+                    carried += u64::from(frame.arity);
                     if at.live {
                         frame.reach = frame.reach.min(at.depth);
                     }
@@ -560,7 +560,7 @@ fn measure(
                 1
             }
             Operator::BrTable { targets } => {
-                tables_seen += 1;
+                tables_seen = tables_seen.wrapping_add(1);
                 let mut distinct = 0u64;
                 let depths = targets
                     .targets()
@@ -656,17 +656,18 @@ fn call(m: &mut Shape, at: &mut Place, op: &Operator<'_>, catching: u64) -> u64 
 /// move the read to the block that follows.
 fn end(m: &mut Shape, at: &mut Place, frame: &Frame, writes: u64) {
     let written = writes.saturating_sub(frame.writes_before).min(m.locals);
+    let is_if = frame.kind == Kind::If;
     // An `if` joins its arms, or its one arm and the path that skips it, where it ends.
-    if frame.targeted || frame.is_if {
+    if frame.targeted || is_if {
         m.joins = m.joins.saturating_add(written);
     }
-    if frame.is_if && frame.has_else {
+    if is_if && frame.has_else {
         m.if_writes = m
             .if_writes
-            .saturating_add(written.saturating_mul(frame.nested_ifs));
+            .saturating_add(written.saturating_mul(u64::from(frame.nested_ifs)));
     }
     // A loop's end, and the end of a block no branch reaches, go on in the block before them.
-    if frame.is_loop || !(frame.targeted || frame.is_if) {
+    if frame.kind == Kind::Loop || !(frame.targeted || is_if) {
         return;
     }
     let mut reach = frame.reach;
@@ -675,7 +676,7 @@ fn end(m: &mut Shape, at: &mut Place, frame: &Frame, writes: u64) {
     }
     // Both arms of an `if` start at the `if`, so when each reaches the end, the end is one below
     // the `if`. When one alone does, it is one below that arm's code.
-    if frame.is_if && (!frame.has_else || (frame.first_arm != NONE && reach != NONE)) {
+    if is_if && (!frame.has_else || (frame.first_arm != NONE && reach != NONE)) {
         reach = reach.min(frame.depth);
     }
     reach = reach.min(frame.first_arm);
@@ -699,7 +700,7 @@ fn target(frames: &mut [Frame], depth: u32, from: u64) -> u64 {
         Some(i) => {
             frames[i].targeted = true;
             frames[i].reach = frames[i].reach.min(from);
-            frames[i].arity
+            u64::from(frames[i].arity)
         }
         None => 0,
     }
@@ -933,6 +934,13 @@ mod tests {
         // The imported function's one and one, four calls of the type's three and two, and the
         // throw's four, and four for each of the five calls and the throw.
         assert_eq!(m.call_values, 2 + 4 * 5 + 4 + 6 * CALL_ITSELF);
+    }
+
+    /// The limit lets through a function of about 212,000 nested blocks, and the read keeps a
+    /// frame for each open one, so the frames stay under 16 MiB.
+    #[test]
+    fn a_frame_of_the_read_is_small() {
+        assert!(std::mem::size_of::<Frame>() <= 48);
     }
 
     #[test]
