@@ -117,7 +117,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where a folder must be empty. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes or syncs the file. Those to a file still open reach it when the program exits or a session's turn ends. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
+A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where a folder must be empty. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes or syncs the file. Those to a file still open reach it when the program exits or a session's turn ends. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. In a session's `runAsync`, a call whose promise has not settled is answered as cancelled when the turn's `signal` aborts or its time limit passes, and the turn goes on without it. So your provider may be asked for its next call while the earlier promise is pending, and two of your calls can be in flight at once, both on JavaScript's thread. When this comes as the turn hands its open files over, the turn is not stopped and the session stays open. The record names each write whose call was cancelled, refused at `"end"` with cause `"denied"` and the errno ECANCELED, though its promise may still settle and the write reach your provider. So treat a cancelled call as one that may have finished, and do not assume your calls never overlap once a signal aborts or a time limit passes. A close of the session waits for a pending call instead. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
 
 Two other providers need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
 
@@ -405,7 +405,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 
 ### Options of a Run
 
-`run` and `runAsync` take these options. The last two columns say which of them `openSession` and `runWasm` take too.
+`run` and `runAsync` take these options, a `RunOptions`. The last two columns say which of them `openSession` and `runWasm` take too.
 
 | Option | What it does | Default | Session | `runWasm` |
 |---|---|---|---|---|
@@ -444,7 +444,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 
 ### Options of a WebAssembly File
 
-`runWasm` and `runWasmAsync` also take these.
+`runWasm` and `runWasmAsync` also take these, in a `WasmRunOptions`.
 
 | Option | What it does | Default |
 |---|---|---|
@@ -458,7 +458,7 @@ A file over one of the three `maxWasm` limits is refused before it is compiled, 
 
 ### Options of a Session
 
-`openSession` and `makeSnapshot` also take these three.
+`openSession` and `makeSnapshot` also take these three, in a `SessionOptions`.
 
 | Option | What it does | Default |
 |---|---|---|
@@ -470,7 +470,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 
 ### Options of a Turn
 
-`session.run(code, options)` and `session.runAsync(code, options)` take these. A limit you leave out is the session's, and `null` lifts it for the turn.
+`session.run(code, options)` and `session.runAsync(code, options)` take these, a `TurnOptions`. A limit you leave out is the session's, and `null` lifts it for the turn.
 
 | Option | What it does | Default |
 |---|---|---|
@@ -484,7 +484,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 
 ### Options of a Store
 
-`new Wasiverse(options)` takes these.
+`new Wasiverse(options)` takes these, a `WasiverseOptions`.
 
 | Option | What it does | Default |
 |---|---|---|
@@ -551,8 +551,11 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `Stats` | What `stats` returns. `compiled`, `loadedFromCache`, and `writtenToCache` count compiled programs, `snapshotsMade` and `snapshotStarts` count snapshots, and `sessionsOpen` counts open sessions. `toolThreadsRunning` counts the tool calls whose threads still run, and `toolCallsLeftRunning` those answered as timed out or cancelled that have not ended |
 | `Determinism` | `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing |
 | `CommonOptions` | The options a run and a session share, those the Session column marks apart from `snapshot` |
-| `RunOptions`, `WasmRunOptions`, `SessionOptions`, `TurnOptions`, `WasiverseOptions` | The options of a run, of a run of a WebAssembly file of your own, of a session, of a turn, and of a store, as the tables above list |
-| `StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, `RefusedCause` | The words of `stopped`, `endedReason`, `shutdownOutcome`, and a refused write's `at` and `cause`, each a union of strings. `StopReason` and `SessionEnd` take any other string as well, a trap's text or the program's line. [Results and Errors](results.md#every-value-of-stopped) and [the file record](sandbox.md#the-file-record) give each word's meaning |
+| `StopReason` | The words of `stopped`, a union of strings. It takes any other string as well, a trap's text. [Every value of `stopped`](results.md#every-value-of-stopped) gives each word's meaning |
+| `SessionEnd` | The words of `endedReason`, a union of strings, the words of `StopReason` among them. It takes any other string as well, the program's line. [Why a session ends](results.md#why-a-session-ends) gives each word's meaning |
+| `ShutdownOutcome` | The words of `shutdownOutcome`, `"finished"`, `"stopped"`, or `"skipped"`, as [When a Session Ends](results.md#when-a-session-ends) says |
+| `RefusedAt` | The words of a refused write's `at`, `"call"`, `"close"`, `"sync"`, or `"end"`, as [the file record](sandbox.md#the-file-record) says |
+| `RefusedCause` | The words of a refused write's `cause`, `"read-only"`, `"denied"`, `"fault"`, `"limit"`, or `"stopped"`, as [the file record](sandbox.md#the-file-record) says |
 
 ### Constants
 

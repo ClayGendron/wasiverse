@@ -13,6 +13,7 @@ import functools
 import re
 import tomllib
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from tests._fixtures import DOCS_DIR, REPO_ROOT
 
@@ -21,6 +22,8 @@ CLI_SOURCES = REPO_ROOT / "crates" / "wasiverse" / "src" / "cli"
 NODE_ERRORS = REPO_ROOT / "crates" / "wasiverse-node" / "lib" / "errors.cjs"
 RUST_ERRORS = REPO_ROOT / "crates" / "wasiverse" / "src" / "error.rs"
 CORE_ERRORS = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "error.rs"
+ENDINGS_RS = REPO_ROOT / "crates" / "wasiverse" / "src" / "endings.rs"
+WORDS_RS = REPO_ROOT / "crates" / "wasiverse-wasi-p1" / "src" / "words.rs"
 CATALOG = REPO_ROOT / "manifests" / "artifacts.toml"
 PLATFORM = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "platform"
 FRONT_DOOR = REPO_ROOT / "crates" / "wasiverse" / "src" / "front_door.rs"
@@ -386,12 +389,17 @@ def rust_variants() -> set[str]:
     return set(re.findall(r"^    (\w+)\b", body, re.M))
 
 
+def enum_words(path: Path, enum: str) -> set[str]:
+    """The words the `words!` list gives an enum's cases, as Python and Node give them."""
+    text = path.read_text(encoding="utf-8")
+    body = text[text.index(f"words!({enum} {{") :]
+    body = body[: body.index("})")]
+    return set(re.findall(r'=> "([^"]+)"', body))
+
+
 def stop_reasons() -> set[str]:
-    """The reasons for a stop that the engine writes itself."""
-    text = CORE_ERRORS.read_text(encoding="utf-8")
-    body = text[text.index("pub fn trapped_string") :]
-    body = body[: body.index("\n    }\n")]
-    return set(re.findall(r'Some\("([^"]+)"\.to_string\(\)\)', body))
+    """The reasons for a stop that are words, not a trap's text."""
+    return enum_words(ENDINGS_RS, "StopReason")
 
 
 def results_page_findings(text: str, rec: Record) -> list[str]:
@@ -713,8 +721,6 @@ def test_a_wrong_default_and_number_are_found() -> None:
 
 OPTIONS_RS = REPO_ROOT / "crates" / "wasiverse" / "src" / "options.rs"
 SNAPSHOT_RS = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "snapshot.rs"
-SESSION_RS = REPO_ROOT / "crates" / "wasiverse" / "src" / "session.rs"
-FILE_TYPES_RS = REPO_ROOT / "crates" / "wasiverse-wasi-p1" / "src" / "types.rs"
 
 # The rows of the names table whose default a constant holds. The table gives each library's
 # name for the row, so each library page's default is held to the same constant.
@@ -909,16 +915,19 @@ def value_set_findings(pages: dict[str, str]) -> list[str]:
             found.append(
                 f"{page_name}: {name} {sorted(got)}, and the engine writes {sorted(made_from)}"
             )
-    outcomes = set(
-        re.findall(r'ShutdownOutcome::\w+(?:\(_\))? => "(\w+)"', SESSION_RS.read_text("utf-8"))
-    )
+    outcomes = enum_words(ENDINGS_RS, "ShutdownOutcome")
     got = quoted_values(sentence_with(pages["node.md"], "`shutdownOutcome` says"))
     if got != outcomes:
         found.append(
             f"node.md: shutdownOutcome {sorted(got)}, and the code gives {sorted(outcomes)}"
         )
-    results = set(spans(sentence_with(pages["results.md"], "`shutdown_outcome` is")))
-    if results - {"shutdown_outcome"} != outcomes:
+    results = {
+        s.strip('"')
+        for r in table_rows(section(pages["results.md"], "When a Session Ends"))
+        if r and r[0].startswith('`"')
+        for s in spans(r[0])[:1]
+    }
+    if results != outcomes:
         found.append(
             f"results.md: shutdown_outcome {sorted(results)}, and the code gives {sorted(outcomes)}"
         )
@@ -927,13 +936,18 @@ def value_set_findings(pages: dict[str, str]) -> list[str]:
         found.append(
             f"python.md: shutdown_outcome {sorted(got)}, and the code gives {sorted(outcomes)}"
         )
-    types = FILE_TYPES_RS.read_text("utf-8")
-    for field_name, words in (("at", "`at` is where it was refused"), ("cause", "`cause` is")):
-        want = set(re.findall(r'"([a-z-]+)"', doc_comment(types, field_name)))
-        got = quoted_values(sentence_with(pages["sandbox.md"], words))
-        if words == "`at` is where it was refused":
-            got |= quoted_values(sentence_with(pages["sandbox.md"], 'It is `"call"`'))
-        if got != want:
+    for field_name, enum in (("at", "RefusedAt"), ("cause", "RefusedCause")):
+        want = enum_words(WORDS_RS, enum)
+        # The table on sandbox.md headed by the field's name lists each word in its first column.
+        lines = outside_fences(pages["sandbox.md"])
+        heads = [i for i, line in enumerate(lines) if line.startswith(f"| `{field_name}` |")]
+        got = set()
+        for i in heads[:1]:
+            for line in lines[i + 2 :]:
+                if not line.startswith("|"):
+                    break
+                got |= quoted_values(line.split("|")[1])
+        if len(heads) != 1 or got != want:
             found.append(
                 f"sandbox.md: {field_name} {sorted(got)}, and the record holds {sorted(want)}"
             )
@@ -1067,7 +1081,7 @@ def code_value(expr: str, core: dict[str, str]) -> tuple[str, object]:
         return ("w", "false")
     if m := re.fullmatch(r"(?:Duration::from_secs_f64\()?d\.(\w+)\)?(?:\.map\(\S+\))?", expr):
         return code_value(core[m[1]], core)
-    if m := re.fullmatch(r"Some\((\w+)\)", expr):
+    if m := re.fullmatch(r"Some\((?:\w+::)*(\w+)\)", expr):
         return ("n", named_constant(m[1]))
     if re.fullmatch(r"[A-Z][A-Z0-9_]+", expr):
         return ("n", named_constant(expr))
@@ -1367,10 +1381,8 @@ def test_the_blind_spots_of_the_first_checks_are_found() -> None:
     for wrong in nones:
         assert none_clause_findings(wrong), "a wrong sentence on `None` passed"
     outcome = changed(
-        "results.md",
-        "`stopped`, or `skipped`, or none before the end",
-        "`stopped`, `lost`, or `skipped`, or none before the end",
+        "results.md", '| `"skipped"` | It did not run.', '| `"lost"` | It did not run.'
     )
     assert any("results.md" in f for f in value_set_findings(outcome))
-    at = changed("results.md", 'refused at `"exit"` with cause', 'refused at `"end"` with cause')
+    at = changed("results.md", 'refused at `"end"` with cause', 'refused at `"exit"` with cause')
     assert any("results.md: at" in f for f in value_set_findings(at))
