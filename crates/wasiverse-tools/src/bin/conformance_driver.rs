@@ -385,44 +385,43 @@ fn determinism(det: &DetSpec) -> Determinism {
         return Determinism::deterministic(parse_seed(seed));
     }
     let virtual_clock = det.virtual_clock;
-    Determinism {
-        seed: det.seed_hex.as_deref().map(parse_seed),
-        realtime_start_ns: virtual_clock
-            .then(|| det.realtime_start_ns.unwrap_or(1_767_225_600_000_000_000)),
-        monotonic_start_ns: virtual_clock.then(|| det.monotonic_start_ns.unwrap_or(0)),
-        tick_per_call_ns: det.tick_per_call_ns.unwrap_or(1_000),
-        advance_on_poll_sleep: true,
-        ..Determinism::default()
+    {
+        let mut o = Determinism::default();
+        o.seed = det.seed_hex.as_deref().map(parse_seed);
+        o.realtime_start_ns =
+            virtual_clock.then(|| det.realtime_start_ns.unwrap_or(1_767_225_600_000_000_000));
+        o.monotonic_start_ns = virtual_clock.then(|| det.monotonic_start_ns.unwrap_or(0));
+        o.tick_per_call_ns = det.tick_per_call_ns.unwrap_or(1_000);
+        o.advance_on_poll_sleep = true;
+        o
     }
 }
 
 /// The run's options for `case`, the writable mount it serves, and the streamed output it collects.
 fn run_options(case: &Case) -> (RunOptions, Option<SharedStaged>, Arc<Mutex<Vec<u8>>>) {
     let defaults = RunOptions::default();
-    let mut opts = RunOptions {
-        env: case.env.clone(),
-        stdin: case
-            .stdin_b64
-            .as_deref()
-            .map(b64_decode)
-            .unwrap_or_default(),
-        max_fuel: case.max_fuel,
-        max_memory_bytes: case.max_memory_bytes.or(defaults.max_memory_bytes),
-        max_output_bytes: case.max_output_bytes.or(defaults.max_output_bytes),
-        output_keep: match case.output_keep.as_deref() {
-            Some("tail") => OutputKeep::Tail,
-            _ => OutputKeep::Head,
-        },
-        max_file_calls: case.max_file_calls,
-        max_host_call_bytes: case.max_host_call_bytes.or(defaults.max_host_call_bytes),
-        cwd: case.cwd.clone(),
-        determinism: case
-            .determinism
-            .as_ref()
-            .map(determinism)
-            .unwrap_or_default(),
-        ..defaults
+    let mut opts = RunOptions::default();
+    opts.env = case.env.clone();
+    opts.stdin = case
+        .stdin_b64
+        .as_deref()
+        .map(b64_decode)
+        .unwrap_or_default();
+    opts.max_fuel = case.max_fuel;
+    opts.max_memory_bytes = case.max_memory_bytes.or(defaults.max_memory_bytes);
+    opts.max_output_bytes = case.max_output_bytes.or(defaults.max_output_bytes);
+    opts.output_keep = match case.output_keep.as_deref() {
+        Some("tail") => OutputKeep::Tail,
+        _ => OutputKeep::Head,
     };
+    opts.max_file_calls = case.max_file_calls;
+    opts.max_host_call_bytes = case.max_host_call_bytes.or(defaults.max_host_call_bytes);
+    opts.cwd = case.cwd.clone();
+    opts.determinism = case
+        .determinism
+        .as_ref()
+        .map(determinism)
+        .unwrap_or_default();
     if let Some(door) = case.host_door.as_ref().filter(|d| d.enabled) {
         let pong = door.mode == "prefix_pong";
         opts.on_host_call = Some(OnHostCall::new(move |frame| {
@@ -464,10 +463,10 @@ fn run_options(case: &Case) -> (RunOptions, Option<SharedStaged>, Arc<Mutex<Vec<
         } else {
             MountSource::Memory(files)
         };
-        opts.mounts.push(Mount {
-            sandbox_path: m.guest_path.clone(),
-            writable: m.writable,
-            source,
+        opts.mounts.push(if m.writable {
+            Mount::writable(source, m.guest_path.clone())
+        } else {
+            Mount::read_only(source, m.guest_path.clone())
         });
     }
     (opts, writable, streamed)
@@ -518,11 +517,9 @@ fn run_case(wv: &Wasiverse, wasm_dir: &Path, case: &Case) -> Value {
         for (rel, b64) in &g.files {
             fs::write(dir.join(rel), b64_decode(b64)).expect("seed grant file");
         }
-        opts.grants.push(Grant {
-            host_path: dir.clone(),
-            sandbox_path: g.guest_path.clone(),
-            writable: g.writable,
-        });
+        let mut grant = Grant::read_only(dir.clone(), g.guest_path.clone());
+        grant.writable = g.writable;
+        opts.grants.push(grant);
         grant_dirs.push(dir);
     }
     let default_args = [case.id.clone()];
@@ -603,10 +600,11 @@ fn main() {
     if let Some(cp) = cases_path {
         let suite: Suite = serde_json::from_str(&fs::read_to_string(&cp).expect("read cases.json"))
             .expect("parse cases.json");
-        let wv = Wasiverse::with_options(WasiverseOptions {
-            store: Some(out_dir.join("store")),
-            cache: Cache::Off,
-            ..WasiverseOptions::default()
+        let wv = Wasiverse::with_options({
+            let mut o = WasiverseOptions::default();
+            o.store = Some(out_dir.join("store"));
+            o.cache = Cache::Off;
+            o
         })
         .expect("a front door");
         let results: Vec<Value> = suite

@@ -100,20 +100,20 @@ fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
     } else {
         text(o, "cacheDir").map_or(Cache::Default, |d| Cache::Folder(PathBuf::from(d)))
     };
-    Ok(WasiverseOptions {
-        store: text(o, "store").map(PathBuf::from),
-        catalog,
-        cache,
-        pooling: o.get("pooling").and_then(Value::as_bool).unwrap_or(false),
-        protected: match o.get("protected") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
-                .map_err(|_| invalid("protected must be an array of folder paths"))?
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
-        },
-    })
+    let mut options = WasiverseOptions::default();
+    options.store = text(o, "store").map(PathBuf::from);
+    options.catalog = catalog;
+    options.cache = cache;
+    options.pooling = o.get("pooling").and_then(Value::as_bool).unwrap_or(false);
+    options.protected = match o.get("protected") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
+            .map_err(|_| invalid("protected must be an array of folder paths"))?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+    };
+    Ok(options)
 }
 
 /// What a panic said, from its payload.

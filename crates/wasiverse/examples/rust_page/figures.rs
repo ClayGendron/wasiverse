@@ -12,11 +12,9 @@ plt.show()
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::with_options(page_options())?;
     // Matplotlib needs a writable folder, and a private root gives it one
-    let opts = RunOptions {
-        results: Results::Figures,
-        root: Some(Root::Private),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.results = Results::Figures;
+    opts.root = Some(Root::Private);
     let done = wv.run("python", &["-c", CODE], opts)?;
     for display in &done.displays {
         if let Some(DisplayData::Bytes(png)) = display.get("image/png") {

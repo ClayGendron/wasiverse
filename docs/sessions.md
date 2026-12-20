@@ -269,7 +269,7 @@ An ended session is gone, with its memory. A snapshot is not. Keep the snapshot,
 | Open a session | `open_session(program)` | `openSession(program)` | `wv.open_session(program, SessionOptions)` |
 | Run a turn | `session.run(code)` | `session.run(code)` | `session.run(code, TurnOptions)` |
 | Take a snapshot | `session.snapshot()` | `session.snapshot()` | `session.snapshot()` |
-| Start from one | `snapshot=` | `{ snapshot }` | `SessionOptions { snapshot, .. }` |
+| Start from one | `snapshot=` | `{ snapshot }` | `snapshot` of `SessionOptions` |
 | Idle limit | `idle_timeout_s` | `idleTimeoutMs` | `idle_timeout` |
 | Lifetime limit | `lifetime_s` | `lifetimeMs` | `lifetime` |
 | End it | `session.close()` | `session.close()` | `session.close()` |

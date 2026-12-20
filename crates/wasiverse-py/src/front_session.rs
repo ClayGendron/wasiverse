@@ -46,35 +46,34 @@ pub(crate) fn session_options(
 ) -> PyResult<SessionOptions> {
     let own = SessionOptions::default();
     let shared = shared(d, Arc::new(PythonMount { serve }))?;
-    Ok(SessionOptions {
-        env: shared.env,
-        grants: shared.grants,
-        mounts: shared.mounts,
-        root: shared.root,
-        cwd: shared.cwd,
-        import_path: shared.import_path,
-        local_imports: shared.local_imports,
-        results: shared.results,
-        max_memory_bytes: named(d, "max_memory_bytes", own.max_memory_bytes)?,
-        timeout: timeout_named(d)?,
-        max_fuel: named(d, "max_fuel", own.max_fuel)?,
-        max_output_bytes: named(d, "max_output_bytes", own.max_output_bytes)?,
-        max_file_calls: named(d, "max_file_calls", own.max_file_calls)?,
-        max_open_files: named(d, "max_open_files", own.max_open_files)?,
-        max_host_call_bytes: named(d, "max_host_call_bytes", own.max_host_call_bytes)?,
-        on_host_call: shared.host,
-        tools: shared.tools,
-        gate: shared.gate,
-        max_tool_requests: named(d, "max_tool_requests", own.max_tool_requests)?,
-        max_tool_request_bytes: named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?,
-        determinism: shared.determinism,
-        idle_timeout: named_seconds(d, "idle_timeout_s", own.idle_timeout)?,
-        lifetime: named_seconds(d, "lifetime_s", own.lifetime)?,
-        shutdown_timeout: crate::front::get_seconds(d, "shutdown_timeout_s")?
-            .unwrap_or(own.shutdown_timeout),
-        snapshot: shared.snapshot,
-        ..own
-    })
+    let mut opts = SessionOptions::default();
+    opts.env = shared.env;
+    opts.grants = shared.grants;
+    opts.mounts = shared.mounts;
+    opts.root = shared.root;
+    opts.cwd = shared.cwd;
+    opts.import_path = shared.import_path;
+    opts.local_imports = shared.local_imports;
+    opts.results = shared.results;
+    opts.max_memory_bytes = named(d, "max_memory_bytes", own.max_memory_bytes)?;
+    opts.timeout = timeout_named(d)?;
+    opts.max_fuel = named(d, "max_fuel", own.max_fuel)?;
+    opts.max_output_bytes = named(d, "max_output_bytes", own.max_output_bytes)?;
+    opts.max_file_calls = named(d, "max_file_calls", own.max_file_calls)?;
+    opts.max_open_files = named(d, "max_open_files", own.max_open_files)?;
+    opts.max_host_call_bytes = named(d, "max_host_call_bytes", own.max_host_call_bytes)?;
+    opts.on_host_call = shared.host;
+    opts.tools = shared.tools;
+    opts.gate = shared.gate;
+    opts.max_tool_requests = named(d, "max_tool_requests", own.max_tool_requests)?;
+    opts.max_tool_request_bytes = named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?;
+    opts.determinism = shared.determinism;
+    opts.idle_timeout = named_seconds(d, "idle_timeout_s", own.idle_timeout)?;
+    opts.lifetime = named_seconds(d, "lifetime_s", own.lifetime)?;
+    opts.shutdown_timeout =
+        crate::front::get_seconds(d, "shutdown_timeout_s")?.unwrap_or(own.shutdown_timeout);
+    opts.snapshot = shared.snapshot;
+    Ok(opts)
 }
 
 /// Write the limits a run's and a session's options hold alike into a dict, under the names
@@ -150,17 +149,17 @@ fn turn_limit<'py, T: FromPyObject<'py>>(
 /// One turn's options: its input, and the limits its caller named. The front door settles each
 /// of the others from the session's.
 fn turn_options(d: &Bound<'_, PyDict>, cancel: CancelHandle) -> PyResult<TurnOptions> {
-    Ok(TurnOptions {
-        stdin: get(d, "stdin")?.unwrap_or_default(),
-        timeout: timeout_named(d)?,
-        max_fuel: turn_limit(d, "max_fuel")?,
-        max_output_bytes: turn_limit(d, "max_output_bytes")?,
-        output_keep: output_keep(d)?,
-        on_output: get::<bool>(d, "stream")?
-            .unwrap_or(false)
-            .then(|| OnOutput::new(|_| {})),
-        cancel: Some(cancel),
-    })
+    let mut turn = TurnOptions::default();
+    turn.stdin = get(d, "stdin")?.unwrap_or_default();
+    turn.timeout = timeout_named(d)?;
+    turn.max_fuel = turn_limit(d, "max_fuel")?;
+    turn.max_output_bytes = turn_limit(d, "max_output_bytes")?;
+    turn.output_keep = output_keep(d)?;
+    turn.on_output = get::<bool>(d, "stream")?
+        .unwrap_or(false)
+        .then(|| OnOutput::new(|_| {}));
+    turn.cancel = Some(cancel);
+    Ok(turn)
 }
 
 /// A session of a catalog program. The front door's session is shared between threads and

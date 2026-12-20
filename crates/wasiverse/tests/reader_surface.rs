@@ -293,11 +293,12 @@ sha256 = "{sha}"
     let dir = store.join("v0.1.0").join("toy");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("toy.wasm"), &module).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -338,13 +339,11 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
 
     let writable = tempfile::tempdir().unwrap();
     let grants = vec![Grant::writable(writable.path(), "/out")];
-    let writer = wv.open_session(
-        "toy",
-        SessionOptions {
-            grants,
-            ..SessionOptions::default()
-        },
-    );
+    let writer = wv.open_session("toy", {
+        let mut o = SessionOptions::default();
+        o.grants = grants;
+        o
+    });
     let _writer = writer.unwrap();
     let refused: Error = made.save(&writable.path().join("toy.snap")).unwrap_err();
     assert_eq!(refused.code(), "INVALID_GRANT");

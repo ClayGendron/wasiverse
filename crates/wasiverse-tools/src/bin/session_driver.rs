@@ -97,18 +97,19 @@ fn error_row(err: &Error) -> Value {
 }
 
 fn options(case: &Case, root: &Path, from: Option<Snapshot>) -> SessionOptions {
-    SessionOptions {
-        grants: case
+    {
+        let mut o = SessionOptions::default();
+        o.grants = case
             .grants
             .iter()
-            .map(|g| Grant {
-                host_path: root.join(&g.host),
-                sandbox_path: g.guest.clone(),
-                writable: g.writable,
+            .map(|g| {
+                let mut grant = Grant::read_only(root.join(&g.host), g.guest.clone());
+                grant.writable = g.writable;
+                grant
             })
-            .collect(),
-        cwd: case.cwd.clone(),
-        tools: [
+            .collect();
+        o.cwd = case.cwd.clone();
+        o.tools = [
             (
                 case.tools,
                 named_tools as fn() -> Vec<wasiverse::tools::Tool>,
@@ -118,18 +119,18 @@ fn options(case: &Case, root: &Path, from: Option<Snapshot>) -> SessionOptions {
         .into_iter()
         .filter(|(wanted, _)| *wanted)
         .flat_map(|(_, make)| make())
-        .collect(),
-        gate: case.gate.as_ref().map(named_gate),
-        snapshot: from,
-        results: if case.results {
+        .collect();
+        o.gate = case.gate.as_ref().map(named_gate);
+        o.snapshot = from;
+        o.results = if case.results {
             Results::Values
         } else {
             Results::Off
-        },
-        max_output_bytes: case
+        };
+        o.max_output_bytes = case
             .max_output_bytes
-            .or(SessionOptions::default().max_output_bytes),
-        ..SessionOptions::default()
+            .or(SessionOptions::default().max_output_bytes);
+        o
     }
 }
 
@@ -189,10 +190,8 @@ impl Run<'_> {
             return json!({ "error": "Driver", "message": "no such session" });
         };
         if let Some(code) = &step.turn {
-            let opts = TurnOptions {
-                stdin: step.stdin.clone().unwrap_or_default().into_bytes(),
-                ..TurnOptions::default()
-            };
+            let mut opts = TurnOptions::default();
+            opts.stdin = step.stdin.clone().unwrap_or_default().into_bytes();
             return match session.run(code, opts) {
                 Ok(done) => {
                     let mut row = Map::new();
@@ -240,9 +239,10 @@ fn front_door(manifest: Option<&str>) -> Result<Wasiverse, String> {
     };
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let catalog = Catalog::from_toml_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    Wasiverse::with_options(WasiverseOptions {
-        catalog: Some(catalog),
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.catalog = Some(catalog);
+        o
     })
     .map_err(|e| e.to_string())
 }

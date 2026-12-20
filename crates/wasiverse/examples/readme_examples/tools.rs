@@ -35,10 +35,8 @@ fn main() -> Result<(), wasiverse::Error> {
 
     // the program can call only the tools passed here
     let wv = Wasiverse::with_options(page_options())?;
-    let opts = RunOptions {
-        tools: vec![list_invoices],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![list_invoices];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())

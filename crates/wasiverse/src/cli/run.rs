@@ -397,9 +397,10 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
     let mut determinism = Determinism::default();
     if opts.seed.is_some() || opts.virtual_clock {
         let preset = Determinism::deterministic([0; 32]);
-        determinism = Determinism {
-            seed: opts.seed,
-            ..preset.clone()
+        determinism = {
+            let mut o = preset.clone();
+            o.seed = opts.seed;
+            o
         };
         if !opts.virtual_clock {
             let d = Determinism::default();
@@ -409,36 +410,37 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
             determinism.advance_on_poll_sleep = d.advance_on_poll_sleep;
         }
     }
-    RunOptions {
-        stdin,
-        grants: opts
+    {
+        let mut o = RunOptions::default();
+        o.stdin = stdin;
+        o.grants = opts
             .grants
             .iter()
-            .map(|g| Grant {
-                host_path: g.host_path.clone(),
-                sandbox_path: g.guest_path.clone(),
-                writable: g.writable,
+            .map(|g| {
+                let mut grant = Grant::read_only(g.host_path.clone(), g.guest_path.clone());
+                grant.writable = g.writable;
+                grant
             })
-            .collect(),
-        root: opts.root.clone().map(Root::Folder),
-        cwd: opts.cwd.clone(),
-        env: opts.env.clone(),
-        entrypoint: match opts.entrypoint.as_deref() {
+            .collect();
+        o.root = opts.root.clone().map(Root::Folder);
+        o.cwd = opts.cwd.clone();
+        o.env = opts.env.clone();
+        o.entrypoint = match opts.entrypoint.as_deref() {
             None | Some("command") => Entrypoint::Command,
             Some("reactor") => Entrypoint::Reactor,
             Some(name) => Entrypoint::Export(name.to_string()),
-        },
-        max_memory_bytes: opts.max_memory_bytes,
-        timeout: opts.deadline,
-        max_fuel: opts.max_fuel,
-        max_output_bytes: opts.max_output_bytes,
-        max_file_calls: opts.max_file_calls,
-        max_open_files: opts.max_open_files,
-        max_wasm_bytes: opts.max_wasm_bytes,
-        max_wasm_blocks: opts.max_wasm_blocks,
-        max_wasm_block_locals: opts.max_wasm_block_locals,
-        determinism,
-        ..RunOptions::default()
+        };
+        o.max_memory_bytes = opts.max_memory_bytes;
+        o.timeout = opts.deadline;
+        o.max_fuel = opts.max_fuel;
+        o.max_output_bytes = opts.max_output_bytes;
+        o.max_file_calls = opts.max_file_calls;
+        o.max_open_files = opts.max_open_files;
+        o.max_wasm_bytes = opts.max_wasm_bytes;
+        o.max_wasm_blocks = opts.max_wasm_blocks;
+        o.max_wasm_block_locals = opts.max_wasm_block_locals;
+        o.determinism = determinism;
+        o
     }
 }
 

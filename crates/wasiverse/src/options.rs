@@ -18,6 +18,7 @@ pub use wasiverse_wasi_p1::{OutputKeep, OutputStream};
 
 /// A folder of the host the program may see at `sandbox_path`, read-only unless `writable`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Grant {
     pub host_path: PathBuf,
     pub sandbox_path: String,
@@ -45,6 +46,7 @@ impl Grant {
 
 /// A folder the program sees at `sandbox_path` that no host folder backs.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Mount {
     pub sandbox_path: String,
     /// Whether the program may write. A write lasts as long as the run or the session; a run that
@@ -53,8 +55,29 @@ pub struct Mount {
     pub source: MountSource,
 }
 
+impl Mount {
+    /// A read-only mount of `source` at `sandbox_path`.
+    pub fn read_only(source: MountSource, sandbox_path: impl Into<String>) -> Self {
+        Self {
+            sandbox_path: sandbox_path.into(),
+            writable: false,
+            source,
+        }
+    }
+
+    /// A mount of `source` at `sandbox_path` that the program may write. A zip archive is
+    /// read-only, and a run refuses it here.
+    pub fn writable(source: MountSource, sandbox_path: impl Into<String>) -> Self {
+        Self {
+            writable: true,
+            ..Self::read_only(source, sandbox_path)
+        }
+    }
+}
+
 /// Where a mount's files come from.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum MountSource {
     /// These files, by path within the mount, held in memory. A path that ends in `/` names an
     /// empty folder.
@@ -94,6 +117,7 @@ pub trait HandleFileProvider: Send + Sync {
 
 /// The folder the program sees as `/`: a new private folder, or a folder of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Root {
     /// A new private folder, readable only by the current user, removed when the run or the
     /// session ends. It holds an empty `tmp` and `usr/local/lib`.
@@ -105,6 +129,7 @@ pub enum Root {
 /// Fixed clocks, a seeded random source, and stable file listings, so a run can repeat exactly.
 /// The default changes nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Determinism {
     /// The key of the random source; `None` draws from the host.
     pub seed: Option<[u8; 32]>,
@@ -271,6 +296,7 @@ impl fmt::Debug for CancelHandle {
 
 /// Where a module of the caller's own starts. A catalog program's entry is its catalog's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Entrypoint {
     /// A command: its `_start` export.
     #[default]
@@ -284,6 +310,7 @@ pub enum Entrypoint {
 /// What a run may use and how far it may go. The default is the command's: the engine's limits,
 /// no folder of the host, no standard input, and the program starting at `/`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RunOptions {
     /// Where a module of the caller's own starts: [`Entrypoint::Command`] by default. A
     /// catalog program refuses any other.
@@ -406,6 +433,7 @@ impl Default for RunOptions {
 /// What a session may use and how far each turn may go. The default is a run's, with a session's
 /// own bounds: it ends after 15 minutes with no turn, and has no age limit.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SessionOptions {
     /// The program's environment.
     pub env: BTreeMap<String, String>,
@@ -545,6 +573,7 @@ impl Default for SessionOptions {
 /// One turn's own input and limits. A limit left `None` is the session's; `Some(None)` lifts it
 /// for this turn.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct TurnOptions {
     /// The bytes the turn reads on standard input.
     pub stdin: Vec<u8>,

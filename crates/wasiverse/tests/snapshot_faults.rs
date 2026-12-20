@@ -53,11 +53,12 @@ sha256 = "{sha}"
     let dir = store.join("v0.1.0").join("life");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("life.wasm"), &wasm).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -81,11 +82,9 @@ fn a_snapshot_over_a_limit_is_refused_as_invalid_not_as_a_mismatch() {
     let size = made.memory().len();
     let limit = size - 1;
 
-    let start = SessionOptions {
-        max_memory_bytes: Some(limit),
-        snapshot: Some(made.clone()),
-        ..SessionOptions::default()
-    };
+    let mut start = SessionOptions::default();
+    start.max_memory_bytes = Some(limit);
+    start.snapshot = Some(made.clone());
     let over = wv.open_session("life", start).err().unwrap();
     too_large(
         over,

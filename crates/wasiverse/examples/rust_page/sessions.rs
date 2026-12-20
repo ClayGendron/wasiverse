@@ -13,7 +13,8 @@ fn main() -> Result<(), wasiverse::Error> {
     base.close();
 
     let snapshot = Snapshot::load(Path::new("sales.snapshot"))?;
-    let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
+    let mut fork = SessionOptions::default();
+    fork.snapshot = Some(snapshot);
     let session = wv.open_session("python", fork)?;
     // this turn's own time limit
     let turn = TurnOptions::default().timeout(Duration::from_secs(5));

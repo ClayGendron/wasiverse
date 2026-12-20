@@ -91,11 +91,12 @@ sha256 = "{sha}"
     let dir = store.join("v0.1.0").join("scribe");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("scribe.wasm"), &scribe).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -108,17 +109,14 @@ fn turn(code: &str, opts: TurnOptions) -> (Option<u8>, bool, Vec<String>, Vec<St
     let wv = front_door(store.path());
     let kept = Arc::new(Kept::default());
     let session = wv
-        .open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(kept.clone()),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        .open_session("scribe", {
+            let mut o = SessionOptions::default();
+            o.mounts = vec![Mount::writable(
+                MountSource::Provider(kept.clone()),
+                "/work",
+            )];
+            o
+        })
         .unwrap();
     let done = session.run(code, opts).unwrap();
     session.close();
@@ -158,10 +156,8 @@ fn a_turn_that_returns_syncs_its_open_files_and_the_close_keeps_them() {
 
 #[test]
 fn a_stopped_turn_throws_its_open_files_writes_away_and_names_them() {
-    let fuel = TurnOptions {
-        max_fuel: Some(Some(2_000_000)),
-        ..TurnOptions::default()
-    };
+    let mut fuel = TurnOptions::default();
+    fuel.max_fuel = Some(Some(2_000_000));
     for (code, opts) in [("f", fuel), ("t", TurnOptions::default())] {
         let (exit, stopped, causes, log) = turn(code, opts);
         assert_eq!((exit, stopped), (None, true), "{code}");

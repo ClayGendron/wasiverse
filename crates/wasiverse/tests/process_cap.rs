@@ -15,10 +15,11 @@ fn repo_root() -> PathBuf {
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -36,11 +37,9 @@ fn run_of(wv: &Wasiverse, calls: u32) -> wasiverse::Run {
     }
     let program =
         wat::parse_file(repo_root().join("conformance/fixtures/tool_frames.wat")).unwrap();
-    let opts = RunOptions {
-        tools: vec![wait],
-        stdin: stdin.into_bytes(),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![wait];
+    opts.stdin = stdin.into_bytes();
     wv.start_wasm(&program, &["frames"], opts).unwrap()
 }
 

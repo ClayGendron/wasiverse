@@ -23,10 +23,8 @@ fn main() -> Result<(), wasiverse::Error> {
 
     // each fork sets one region to zero and prints the new total
     for region in ["east", "west"] {
-        let opts = SessionOptions {
-            snapshot: Some(snapshot.clone()),
-            ..Default::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.snapshot = Some(snapshot.clone());
         let fork = wv.open_session("python", opts)?;
         let code = format!("sales['{region}'] = 0\nprint(sales.sum())");
         let done = fork.run(&code, TurnOptions::default())?;

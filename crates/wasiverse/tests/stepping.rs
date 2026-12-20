@@ -28,10 +28,11 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -47,10 +48,8 @@ fn pong() -> OnHostCall {
 #[test]
 fn a_run_steps_on_a_worker_thread_and_is_answered_on_another() {
     let wv = front_door();
-    let opts = RunOptions {
-        on_host_call: Some(pong()),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.on_host_call = Some(pong());
     let mut run: Run = wv
         .start_wasm(&fixture("host_door.wat"), &["door"], opts)
         .unwrap();
@@ -81,10 +80,8 @@ fn a_run_steps_on_a_worker_thread_and_is_answered_on_another() {
 #[test]
 fn a_step_before_the_last_event_is_answered_is_refused() {
     let wv = front_door();
-    let opts = RunOptions {
-        on_host_call: Some(pong()),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.on_host_call = Some(pong());
     let mut run = wv
         .start_wasm(&fixture("host_door.wat"), &["door"], opts)
         .unwrap();
@@ -112,18 +109,14 @@ fn a_step_before_the_last_event_is_answered_is_refused() {
 fn a_blocking_run_answers_from_its_callbacks_and_a_missing_host_faults() {
     let wv = front_door();
     let wasm = fixture("host_door.wat");
-    let opts = RunOptions {
-        on_host_call: Some(pong()),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.on_host_call = Some(pong());
     assert_eq!(
         wv.run_wasm(&wasm, &["door"], opts).unwrap().stdout,
         b"pong:ping"
     );
-    let refusing = RunOptions {
-        on_host_call: Some(OnHostCall::new(|_| None)),
-        ..RunOptions::default()
-    };
+    let mut refusing = RunOptions::default();
+    refusing.on_host_call = Some(OnHostCall::new(|_| None));
     assert_eq!(
         wv.run_wasm(&wasm, &["door"], refusing).unwrap().stdout,
         b"HOST_FAULT"
@@ -135,11 +128,9 @@ fn output_streams_as_written_and_is_cut_at_the_limit() {
     let wv = front_door();
     let seen: Arc<Mutex<Vec<OutputChunk>>> = Arc::default();
     let sink = Arc::clone(&seen);
-    let opts = RunOptions {
-        max_output_bytes: Some(8),
-        on_output: Some(OnOutput::new(move |c| sink.lock().unwrap().push(c.clone()))),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.max_output_bytes = Some(8);
+    opts.on_output = Some(OnOutput::new(move |c| sink.lock().unwrap().push(c.clone())));
     let done = wv
         .run_wasm(&fixture("output_burst.wat"), &["out"], opts)
         .unwrap();
@@ -159,11 +150,9 @@ fn output_streams_as_written_and_is_cut_at_the_limit() {
 #[test]
 fn a_stepped_run_hands_out_output_that_needs_no_answer() {
     let wv = front_door();
-    let opts = RunOptions {
-        on_output: Some(OnOutput::new(|_| {})),
-        output_keep: wasiverse::OutputKeep::Tail,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.on_output = Some(OnOutput::new(|_| {}));
+    opts.output_keep = wasiverse::OutputKeep::Tail;
     let mut run = wv
         .start_wasm(&fixture("output_burst.wat"), &["out"], opts)
         .unwrap();
@@ -197,27 +186,18 @@ fn a_mount_the_caller_serves_is_handed_out_as_file_events() {
     let wv = front_door();
     let mut files = BTreeMap::new();
     files.insert("hello.txt".to_string(), b"data-from-mount".to_vec());
-    let opts = RunOptions {
-        mounts: vec![Mount {
-            sandbox_path: "/".to_string(),
-            writable: false,
-            source: MountSource::Memory(files),
-        }],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![Mount::read_only(MountSource::Memory(files), "/")];
     let memory = wv
         .run_wasm(&fixture("fs_roundtrip.wat"), &["fs"], opts)
         .unwrap();
     assert!(memory.stdout.starts_with(b"data-from-mount"));
 
-    let served = RunOptions {
-        mounts: vec![Mount {
-            sandbox_path: "/work".to_string(),
-            writable: true,
-            source: MountSource::Provider(Arc::new(OneFile)),
-        }],
-        ..RunOptions::default()
-    };
+    let mut served = RunOptions::default();
+    served.mounts = vec![Mount::writable(
+        MountSource::Provider(Arc::new(OneFile)),
+        "/work",
+    )];
     let mut run = wv
         .start_wasm(&fixture("mount_write.wat"), &["mw_ok"], served)
         .unwrap();
@@ -341,11 +321,9 @@ fn a_cancelled_handle_stops_a_run_that_starts_after() {
     let wv = front_door();
     let cancel = CancelHandle::new();
     cancel.cancel();
-    let opts = RunOptions {
-        cancel: Some(cancel),
-        max_fuel: None,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.cancel = Some(cancel);
+    opts.max_fuel = None;
     let done = wv
         .run_wasm(&fixture("spin_infinite.wat"), &["spin"], opts)
         .unwrap();
@@ -356,11 +334,9 @@ fn a_cancelled_handle_stops_a_run_that_starts_after() {
 #[test]
 fn a_run_handle_cancels_from_another_thread() {
     let wv = front_door();
-    let opts = RunOptions {
-        max_fuel: None,
-        timeout: None,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.max_fuel = None;
+    opts.timeout = None;
     let mut run = wv
         .start_wasm(&fixture("spin_infinite.wat"), &["spin"], opts)
         .unwrap();
@@ -376,10 +352,8 @@ fn a_run_handle_cancels_from_another_thread() {
 #[test]
 fn import_path_and_snapshots_are_refused_for_a_module_of_the_callers_own() {
     let wv = front_door();
-    let opts = RunOptions {
-        import_path: vec!["/lib".to_string()],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.import_path = vec!["/lib".to_string()];
     let refused = wv
         .run_wasm(&fixture("exit_code.wat"), &["exit"], opts)
         .unwrap_err();
@@ -389,15 +363,9 @@ fn import_path_and_snapshots_are_refused_for_a_module_of_the_callers_own() {
 #[test]
 fn two_mounts_the_caller_serves_at_one_path_are_refused() {
     let wv = front_door();
-    let at_work = || Mount {
-        sandbox_path: "/work".to_string(),
-        writable: false,
-        source: MountSource::Provider(Arc::new(OneFile)),
-    };
-    let opts = RunOptions {
-        mounts: vec![at_work(), at_work()],
-        ..RunOptions::default()
-    };
+    let at_work = || Mount::read_only(MountSource::Provider(Arc::new(OneFile)), "/work");
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![at_work(), at_work()];
     let refused = wv
         .run_wasm(&fixture("exit_code.wat"), &["exit"], opts)
         .unwrap_err();
@@ -421,10 +389,8 @@ fn private_roots() -> Vec<PathBuf> {
 #[test]
 fn a_private_root_is_private_and_removed_when_the_run_ends_or_fails_to_start() {
     let wv = front_door();
-    let opts = RunOptions {
-        root: Some(Root::Private),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.root = Some(Root::Private);
     let run = wv
         .start_wasm(&fixture("exit_code.wat"), &["exit"], opts)
         .unwrap();
@@ -443,11 +409,9 @@ fn a_private_root_is_private_and_removed_when_the_run_ends_or_fails_to_start() {
     }
     run.finish().unwrap();
     assert!(private_roots().is_empty());
-    let failing = RunOptions {
-        root: Some(Root::Private),
-        grants: vec![Grant::read_only("/no/such/host/folder", "/data")],
-        ..RunOptions::default()
-    };
+    let mut failing = RunOptions::default();
+    failing.root = Some(Root::Private);
+    failing.grants = vec![Grant::read_only("/no/such/host/folder", "/data")];
     assert!(
         wv.run_wasm(&fixture("exit_code.wat"), &["exit"], failing)
             .is_err()
@@ -460,10 +424,8 @@ fn a_folder_root_is_the_programs_slash() {
     let wv = front_door();
     let folder = tempfile::TempDir::new().unwrap();
     std::fs::write(folder.path().join("hello.txt"), b"data-from-root").unwrap();
-    let opts = RunOptions {
-        root: Some(Root::Folder(folder.path().to_path_buf())),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.root = Some(Root::Folder(folder.path().to_path_buf()));
     let done = wv
         .run_wasm(&fixture("fs_roundtrip.wat"), &["fs"], opts)
         .unwrap();
@@ -480,23 +442,19 @@ fn a_zip_mount_serves_its_files_and_is_read_only() {
         .unwrap();
     std::io::Write::write_all(&mut zip, b"data-from-zip").unwrap();
     zip.finish().unwrap();
-    let mount = |writable| Mount {
-        sandbox_path: "/".to_string(),
-        writable,
-        source: MountSource::Zip(path.clone()),
+    let mount = |writable| {
+        let mut mount = Mount::read_only(MountSource::Zip(path.clone()), "/");
+        mount.writable = writable;
+        mount
     };
-    let opts = RunOptions {
-        mounts: vec![mount(false)],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![mount(false)];
     let done = wv
         .run_wasm(&fixture("fs_roundtrip.wat"), &["fs"], opts)
         .unwrap();
     assert!(done.stdout.starts_with(b"data-from-zip"), "{done:?}");
-    let writable = RunOptions {
-        mounts: vec![mount(true)],
-        ..RunOptions::default()
-    };
+    let mut writable = RunOptions::default();
+    writable.mounts = vec![mount(true)];
     assert_eq!(
         wv.run_wasm(&fixture("fs_roundtrip.wat"), &["fs"], writable)
             .unwrap_err()
@@ -509,10 +467,8 @@ fn a_zip_mount_serves_its_files_and_is_read_only() {
 fn determinism_repeats_a_run_and_the_seed_keys_its_random_bytes() {
     let wv = front_door();
     let run = |seed: u8| {
-        let opts = RunOptions {
-            determinism: Determinism::deterministic([seed; 32]),
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.determinism = Determinism::deterministic([seed; 32]);
         wv.run_wasm(&fixture("determinism.wat"), &["det"], opts)
             .unwrap()
             .stdout
@@ -533,12 +489,10 @@ fn determinism_repeats_a_run_and_the_seed_keys_its_random_bytes() {
 fn pythons_own_options_are_checked_before_anything_starts() {
     let wv = front_door();
     let refused = |import_path: &[&str], grants: Vec<Grant>, local_imports: bool| {
-        let opts = RunOptions {
-            import_path: import_path.iter().map(|s| s.to_string()).collect(),
-            grants,
-            local_imports,
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.import_path = import_path.iter().map(|s| s.to_string()).collect();
+        opts.grants = grants;
+        opts.local_imports = local_imports;
         wv.run("python", &[], opts).unwrap_err().to_string()
     };
     let lib = tempfile::TempDir::new().unwrap();
@@ -556,17 +510,15 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         "import_path[0] '/lib' is served by grants[0], which is writable; \
          only a read-only grant may serve it"
     );
-    let whole = |writable| Mount {
-        sandbox_path: "/".to_string(),
-        writable,
-        source: MountSource::Memory(BTreeMap::new()),
+    let whole = |writable| {
+        let mut mount = Mount::read_only(MountSource::Memory(BTreeMap::new()), "/");
+        mount.writable = writable;
+        mount
     };
-    let under_a_mount = RunOptions {
-        import_path: vec!["/lib".to_string()],
-        grants: read_only(),
-        mounts: vec![whole(false)],
-        ..RunOptions::default()
-    };
+    let mut under_a_mount = RunOptions::default();
+    under_a_mount.import_path = vec!["/lib".to_string()];
+    under_a_mount.grants = read_only();
+    under_a_mount.mounts = vec![whole(false)];
     let served = wv
         .run("python", &[], under_a_mount)
         .unwrap_err()
@@ -575,18 +527,14 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         !served.contains("import_path"),
         "a read-only grant closer than a mount serves the entry: {served}"
     );
-    let by_the_mount = RunOptions {
-        import_path: vec!["/lib/x".to_string()],
-        mounts: vec![
-            whole(false),
-            Mount {
-                sandbox_path: "/lib".to_string(),
-                ..whole(false)
-            },
-        ],
-        grants: vec![Grant::read_only(lib.path(), "/")],
-        ..RunOptions::default()
-    };
+    let mut by_the_mount = RunOptions::default();
+    by_the_mount.import_path = vec!["/lib/x".to_string()];
+    by_the_mount.mounts = vec![whole(false), {
+        let mut o = whole(false);
+        o.sandbox_path = "/lib".to_string();
+        o
+    }];
+    by_the_mount.grants = vec![Grant::read_only(lib.path(), "/")];
     assert_eq!(
         wv.run("python", &[], by_the_mount).unwrap_err().to_string(),
         "import_path[0] '/lib/x' is served by mounts[1]; only a read-only grant may serve it"
@@ -603,10 +551,8 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         refused(&[], vec![], true).contains("local_imports"),
         "local imports need a Python set that names them"
     );
-    let local = RunOptions {
-        local_imports: true,
-        ..RunOptions::default()
-    };
+    let mut local = RunOptions::default();
+    local.local_imports = true;
     assert!(
         matches!(
             wv.run("python", &[], local),
@@ -614,10 +560,8 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         ),
         "a Python in the store that cannot take local imports is the store's shortfall"
     );
-    let jq = RunOptions {
-        import_path: vec!["/lib".to_string()],
-        ..RunOptions::default()
-    };
+    let mut jq = RunOptions::default();
+    jq.import_path = vec!["/lib".to_string()];
     assert_eq!(
         wv.run("jq", &[], jq).unwrap_err().to_string(),
         "import_path= is for the Python program alone, not 'jq'"
@@ -627,14 +571,11 @@ fn pythons_own_options_are_checked_before_anything_starts() {
 #[test]
 fn a_run_records_its_file_calls_under_a_mount_the_caller_serves() {
     let wv = front_door();
-    let served = RunOptions {
-        mounts: vec![Mount {
-            sandbox_path: "/work".to_string(),
-            writable: true,
-            source: MountSource::Provider(Arc::new(OneFile)),
-        }],
-        ..RunOptions::default()
-    };
+    let mut served = RunOptions::default();
+    served.mounts = vec![Mount::writable(
+        MountSource::Provider(Arc::new(OneFile)),
+        "/work",
+    )];
     let done = wv
         .run_wasm(&fixture("mount_write.wat"), &["mw_ok"], served)
         .unwrap();
@@ -716,13 +657,13 @@ fn write_and(end: &str) -> Vec<u8> {
 }
 
 fn refusing_mount(errno: Errno) -> RunOptions {
-    RunOptions {
-        mounts: vec![Mount {
-            sandbox_path: "/work".to_string(),
-            writable: true,
-            source: MountSource::Provider(Arc::new(RefusesAtClose(errno))),
-        }],
-        ..RunOptions::default()
+    {
+        let mut o = RunOptions::default();
+        o.mounts = vec![Mount::writable(
+            MountSource::Provider(Arc::new(RefusesAtClose(errno))),
+            "/work",
+        )];
+        o
     }
 }
 
@@ -916,11 +857,12 @@ fn an_open_names_a_folder_by_one_field() {
 fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
     let store = tempfile::TempDir::new().unwrap();
     let kept = tempfile::TempDir::new().unwrap();
-    let wv = Wasiverse::with_options(wasiverse::WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: wasiverse::Cache::Off,
-        protected: vec![kept.path().to_path_buf()],
-        ..wasiverse::WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = wasiverse::WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = wasiverse::Cache::Off;
+        o.protected = vec![kept.path().to_path_buf()];
+        o
     })
     .unwrap();
     let program = fixture("exit_code.wat");
@@ -928,14 +870,8 @@ fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
         (kept.path(), "a folder the caller protects"),
         (store.path(), "the program store"),
     ] {
-        let opts = RunOptions {
-            grants: vec![Grant {
-                host_path: host.to_path_buf(),
-                sandbox_path: "/data".into(),
-                writable: true,
-            }],
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.grants = vec![Grant::writable(host.to_path_buf(), "/data")];
         let refused = wv.run_wasm(&program, &["echo"], opts).unwrap_err();
         assert!(
             matches!(refused, wasiverse::Error::InvalidGrant { .. }),
@@ -950,30 +886,31 @@ fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
 fn no_grant_or_root_may_hold_the_folder_where_private_roots_are_made() {
     // The store is kept out of the temporary folder, so no refusal here is the store's.
     let store = tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap();
     let program = fixture("exit_code.wat");
     let temp = std::env::temp_dir();
     let above = temp.parent().unwrap().to_path_buf();
-    let grant = |host: &std::path::Path, writable| RunOptions {
-        grants: vec![Grant {
-            host_path: host.to_path_buf(),
-            sandbox_path: "/t".into(),
-            writable,
-        }],
-        ..RunOptions::default()
+    let grant = |host: &std::path::Path, writable| {
+        let mut o = RunOptions::default();
+        let mut granted = Grant::read_only(host, "/t");
+        granted.writable = writable;
+        o.grants = vec![granted];
+        o
     };
     let refusals = [
         grant(&temp, true),
         grant(&temp, false),
         grant(&above, true),
-        RunOptions {
-            root: Some(Root::Folder(temp.clone())),
-            ..RunOptions::default()
+        {
+            let mut o = RunOptions::default();
+            o.root = Some(Root::Folder(temp.clone()));
+            o
         },
     ];
     for opts in refusals {
@@ -1034,10 +971,8 @@ fn a_module_of_the_callers_own_starts_at_the_entry_point_it_names() {
     let wv = front_door();
     let wasm = wat::parse_str(ENTRIES).unwrap();
     let exit = |entrypoint: Entrypoint| {
-        let opts = RunOptions {
-            entrypoint,
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.entrypoint = entrypoint;
         wv.run_wasm(&wasm, &["entries"], opts).map(|c| c.exit_code)
     };
     assert_eq!(exit(Entrypoint::Command).unwrap(), Some(1));
@@ -1051,14 +986,11 @@ fn a_module_of_the_callers_own_starts_at_the_entry_point_it_names() {
     );
     assert!(missing.to_string().contains("no_such_export"), "{missing}");
     let empty = wv
-        .run_wasm(
-            b"not a module",
-            &["entries"],
-            RunOptions {
-                entrypoint: Entrypoint::Export(String::new()),
-                ..RunOptions::default()
-            },
-        )
+        .run_wasm(b"not a module", &["entries"], {
+            let mut o = RunOptions::default();
+            o.entrypoint = Entrypoint::Export(String::new());
+            o
+        })
         .unwrap_err();
     assert_eq!(
         empty.to_string(),
@@ -1070,10 +1002,8 @@ fn a_module_of_the_callers_own_starts_at_the_entry_point_it_names() {
 #[test]
 fn a_catalog_program_takes_its_entry_point_from_the_catalog() {
     let wv = front_door();
-    let opts = RunOptions {
-        entrypoint: wasiverse::Entrypoint::Reactor,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.entrypoint = wasiverse::Entrypoint::Reactor;
     let refused = wv.run("python", &[], opts).unwrap_err();
     assert!(
         matches!(refused, wasiverse::Error::Invalid { .. }),

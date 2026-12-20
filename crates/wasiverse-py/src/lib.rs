@@ -78,10 +78,8 @@ fn native_default_cache_dir() -> Option<String> {
 #[pyfunction]
 fn native_staged_bytes_limit(limits: &Bound<'_, PyDict>) -> PyResult<usize> {
     let own = wasiverse::RunOptions::default();
-    let options = wasiverse::RunOptions {
-        max_memory_bytes: front::named(limits, "max_memory_bytes", own.max_memory_bytes)?,
-        ..own
-    };
+    let mut options = wasiverse::RunOptions::default();
+    options.max_memory_bytes = front::named(limits, "max_memory_bytes", own.max_memory_bytes)?;
     Ok(options.staged_bytes_limit())
 }
 

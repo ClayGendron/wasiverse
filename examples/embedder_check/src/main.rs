@@ -47,11 +47,12 @@ const SUSPENDING_GUEST_WAT: &str = r#"
 
 fn run_embedder_check() {
     let store = tempfile::TempDir::new().expect("store folder");
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: Cache::Off,
-        pooling: true,
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o.pooling = true;
+        o
     })
     .expect("wasiverse");
 
@@ -66,10 +67,8 @@ fn run_embedder_check() {
     let suspending = wat::parse_str(SUSPENDING_GUEST_WAT).unwrap();
     // A run stepped by hand gives each host call to its caller. The callback would answer the
     // calls of a run that is not.
-    let opts = RunOptions {
-        on_host_call: Some(OnHostCall::new(|_| Some(b"ok".to_vec()))),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.on_host_call = Some(OnHostCall::new(|_| Some(b"ok".to_vec())));
     let mut run = wv
         .start_wasm(&suspending, &["suspend"], opts.clone())
         .expect("start");
@@ -110,14 +109,11 @@ fn run_embedder_check() {
     // 4. Two runs with the same seed and virtual clocks repeat byte for byte and fuel for fuel.
     let det_wasm = wat::parse_str(DETERMINISTIC_GUEST_WAT).unwrap();
     let run_once = || {
-        wv.run_wasm(
-            &det_wasm,
-            &["replay"],
-            RunOptions {
-                determinism: Determinism::deterministic([0x42; 32]),
-                ..RunOptions::default()
-            },
-        )
+        wv.run_wasm(&det_wasm, &["replay"], {
+            let mut o = RunOptions::default();
+            o.determinism = Determinism::deterministic([0x42; 32]);
+            o
+        })
         .expect("replay run")
     };
     let r1 = run_once();

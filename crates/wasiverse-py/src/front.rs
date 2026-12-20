@@ -139,14 +139,12 @@ impl NativeWasiverse {
             (false, None) => Cache::Default,
         };
         let catalog = catalog.map(|json| parse_catalog(&json)).transpose()?;
-        let door = Wasiverse::with_options(WasiverseOptions {
-            store: store.map(PathBuf::from),
-            catalog,
-            cache,
-            pooling,
-            protected: Vec::new(),
-        })
-        .map_err(error_to_py)?;
+        let mut options = WasiverseOptions::default();
+        options.store = store.map(PathBuf::from);
+        options.catalog = catalog;
+        options.cache = cache;
+        options.pooling = pooling;
+        let door = Wasiverse::with_options(options).map_err(error_to_py)?;
         Ok(Self {
             inner: Arc::new(door),
             made_in: std::process::id(),
@@ -591,6 +589,8 @@ fn display_to_py(py: Python<'_>, display: wasiverse::results::Display) -> PyResu
         let content = match content {
             DisplayData::Text(t) => t.into_pyobject(py)?.into_any(),
             DisplayData::Bytes(b) => PyBytes::new(py, &b).into_any(),
+            // A kind of content this binding does not know yet is left out.
+            _ => continue,
         };
         data.append((mime, content))?;
     }
@@ -700,21 +700,22 @@ pub(crate) fn shared(
         env: get::<BTreeMap<String, String>>(d, "env")?.unwrap_or_default(),
         grants: grants
             .into_iter()
-            .map(|(host_path, sandbox_path, writable)| Grant {
-                host_path: PathBuf::from(host_path),
-                sandbox_path,
-                writable,
+            .map(|(host_path, sandbox_path, writable)| {
+                let mut grant = Grant::read_only(PathBuf::from(host_path), sandbox_path);
+                grant.writable = writable;
+                grant
             })
             .collect(),
         mounts: mounts
             .into_iter()
-            .map(|(sandbox_path, writable, held)| Mount {
-                sandbox_path,
-                writable,
-                source: match held {
+            .map(|(sandbox_path, writable, held)| {
+                let source = match held {
                     Some(files) => MountSource::Memory(files.into_iter().collect()),
                     None => MountSource::Provider(Arc::clone(&provider)),
-                },
+                };
+                let mut mount = Mount::read_only(source, sandbox_path);
+                mount.writable = writable;
+                mount
             })
             .collect(),
         root,
@@ -761,41 +762,40 @@ pub(crate) fn run_options(
     };
     let own = RunOptions::default();
     let shared = shared(d, provider)?;
-    Ok(RunOptions {
-        entrypoint,
-        results: shared.results,
-        allow_host_call: get(d, "allow_host_call")?.unwrap_or(false),
-        env: shared.env,
-        stdin: get(d, "stdin")?.unwrap_or_default(),
-        grants: shared.grants,
-        mounts: shared.mounts,
-        root: shared.root,
-        cwd: shared.cwd,
-        import_path: shared.import_path,
-        local_imports: shared.local_imports,
-        max_memory_bytes: named(d, "max_memory_bytes", own.max_memory_bytes)?,
-        timeout: named_seconds(d, "timeout_s", own.timeout)?,
-        max_fuel: named(d, "max_fuel", own.max_fuel)?,
-        max_output_bytes: named(d, "max_output_bytes", own.max_output_bytes)?,
-        output_keep: output_keep(d)?,
-        max_file_calls: named(d, "max_file_calls", own.max_file_calls)?,
-        max_open_files: named(d, "max_open_files", own.max_open_files)?,
-        max_host_call_bytes: named(d, "max_host_call_bytes", own.max_host_call_bytes)?,
-        on_host_call: shared.host,
-        tools: shared.tools,
-        gate: shared.gate,
-        max_tool_requests: named(d, "max_tool_requests", own.max_tool_requests)?,
-        max_tool_request_bytes: named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?,
-        on_output: get::<bool>(d, "stream")?
-            .unwrap_or(false)
-            .then(|| OnOutput::new(|_| {})),
-        determinism: shared.determinism,
-        snapshot: shared.snapshot,
-        max_wasm_bytes: named(d, "max_wasm_bytes", own.max_wasm_bytes)?,
-        max_wasm_blocks: named(d, "max_wasm_blocks", own.max_wasm_blocks)?,
-        max_wasm_block_locals: named(d, "max_wasm_block_locals", own.max_wasm_block_locals)?,
-        ..own
-    })
+    let mut opts = RunOptions::default();
+    opts.entrypoint = entrypoint;
+    opts.results = shared.results;
+    opts.allow_host_call = get(d, "allow_host_call")?.unwrap_or(false);
+    opts.env = shared.env;
+    opts.stdin = get(d, "stdin")?.unwrap_or_default();
+    opts.grants = shared.grants;
+    opts.mounts = shared.mounts;
+    opts.root = shared.root;
+    opts.cwd = shared.cwd;
+    opts.import_path = shared.import_path;
+    opts.local_imports = shared.local_imports;
+    opts.max_memory_bytes = named(d, "max_memory_bytes", own.max_memory_bytes)?;
+    opts.timeout = named_seconds(d, "timeout_s", own.timeout)?;
+    opts.max_fuel = named(d, "max_fuel", own.max_fuel)?;
+    opts.max_output_bytes = named(d, "max_output_bytes", own.max_output_bytes)?;
+    opts.output_keep = output_keep(d)?;
+    opts.max_file_calls = named(d, "max_file_calls", own.max_file_calls)?;
+    opts.max_open_files = named(d, "max_open_files", own.max_open_files)?;
+    opts.max_host_call_bytes = named(d, "max_host_call_bytes", own.max_host_call_bytes)?;
+    opts.on_host_call = shared.host;
+    opts.tools = shared.tools;
+    opts.gate = shared.gate;
+    opts.max_tool_requests = named(d, "max_tool_requests", own.max_tool_requests)?;
+    opts.max_tool_request_bytes = named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?;
+    opts.on_output = get::<bool>(d, "stream")?
+        .unwrap_or(false)
+        .then(|| OnOutput::new(|_| {}));
+    opts.determinism = shared.determinism;
+    opts.snapshot = shared.snapshot;
+    opts.max_wasm_bytes = named(d, "max_wasm_bytes", own.max_wasm_bytes)?;
+    opts.max_wasm_blocks = named(d, "max_wasm_blocks", own.max_wasm_blocks)?;
+    opts.max_wasm_block_locals = named(d, "max_wasm_block_locals", own.max_wasm_block_locals)?;
+    Ok(opts)
 }
 
 fn determinism(d: &Bound<'_, PyDict>) -> PyResult<Determinism> {
@@ -807,16 +807,17 @@ fn determinism(d: &Bound<'_, PyDict>) -> PyResult<Determinism> {
         None => None,
     };
     let d0 = Determinism::default();
-    Ok(Determinism {
-        seed,
-        realtime_start_ns: get(d, "realtime_start_ns")?,
-        monotonic_start_ns: get(d, "monotonic_start_ns")?,
-        tick_per_call_ns: get(d, "tick_per_call_ns")?.unwrap_or(d0.tick_per_call_ns),
-        advance_on_poll_sleep: get(d, "advance_on_poll_sleep")?.unwrap_or(d0.advance_on_poll_sleep),
-        sort_readdir: get(d, "sort_readdir")?.unwrap_or(d0.sort_readdir),
-        normalize_filestat: get(d, "normalize_filestat")?.unwrap_or(d0.normalize_filestat),
-        canonicalize_nans: get(d, "canonicalize_nans")?.unwrap_or(d0.canonicalize_nans),
-    })
+    let mut fixed = Determinism::default();
+    fixed.seed = seed;
+    fixed.realtime_start_ns = get(d, "realtime_start_ns")?;
+    fixed.monotonic_start_ns = get(d, "monotonic_start_ns")?;
+    fixed.tick_per_call_ns = get(d, "tick_per_call_ns")?.unwrap_or(d0.tick_per_call_ns);
+    fixed.advance_on_poll_sleep =
+        get(d, "advance_on_poll_sleep")?.unwrap_or(d0.advance_on_poll_sleep);
+    fixed.sort_readdir = get(d, "sort_readdir")?.unwrap_or(d0.sort_readdir);
+    fixed.normalize_filestat = get(d, "normalize_filestat")?.unwrap_or(d0.normalize_filestat);
+    fixed.canonicalize_nans = get(d, "canonicalize_nans")?.unwrap_or(d0.canonicalize_nans);
+    Ok(fixed)
 }
 
 /// The library's deterministic preset for a 32-byte seed, as the fields `Determinism`

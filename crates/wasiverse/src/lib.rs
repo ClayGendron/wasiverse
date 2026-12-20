@@ -108,3 +108,164 @@ struct ARecordIsReadOnly;
 /// ```
 #[cfg(doctest)]
 struct TheEngineCacheIsTheCratesOwn;
+
+/// The options a caller fills can gain a field, and the enums a caller names can gain a case,
+/// in a later minor release: a caller builds options from their default and sets the fields it
+/// needs, and a `match` on one of the enums ends with an arm for the rest.
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use std::time::Duration;
+/// use wasiverse::{Cache, Determinism, Grant, Mount, MountSource, Root, RunOptions};
+/// use wasiverse::{SessionOptions, TurnOptions, WasiverseOptions};
+///
+/// let mut run = RunOptions::default();
+/// run.stdin = b"east\n".to_vec();
+/// run.grants = vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")];
+/// run.mounts = vec![
+///     Mount::read_only(MountSource::Memory(BTreeMap::new()), "/reports"),
+///     Mount::writable(MountSource::Memory(BTreeMap::new()), "/scratch"),
+/// ];
+/// run.root = Some(Root::Private);
+/// run.determinism = Determinism::deterministic([7; 32]);
+/// let mut session = SessionOptions::default();
+/// session.idle_timeout = None;
+/// let mut turn = TurnOptions::default();
+/// turn.stdin = b"west\n".to_vec();
+/// let mut front = WasiverseOptions::default();
+/// front.cache = Cache::Off;
+/// let mut fixed = Determinism::default();
+/// fixed.sort_readdir = true;
+/// assert!(run.mounts[1].writable && !run.mounts[0].writable);
+/// assert_eq!(run.mounts[0].sandbox_path, "/reports");
+/// # let _ = Duration::ZERO;
+/// ```
+///
+/// ```compile_fail,E0639
+/// let opts = wasiverse::RunOptions { stdin: vec![], ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let opts = wasiverse::SessionOptions { idle_timeout: None, ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let opts = wasiverse::TurnOptions { stdin: vec![], ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let opts = wasiverse::WasiverseOptions { pooling: true, ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let fixed = wasiverse::Determinism { sort_readdir: true, ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let grant = wasiverse::Grant {
+///     host_path: "data".into(),
+///     sandbox_path: "/data".into(),
+///     writable: false,
+/// };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let mount = wasiverse::Mount {
+///     sandbox_path: "/reports".into(),
+///     writable: false,
+///     source: wasiverse::MountSource::Zip("reports.zip".into()),
+/// };
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(source: &wasiverse::MountSource) -> &str {
+///     match source {
+///         wasiverse::MountSource::Memory(_) => "memory",
+///         wasiverse::MountSource::Zip(_) => "zip",
+///         wasiverse::MountSource::Provider(_) => "provider",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(root: &wasiverse::Root) -> &str {
+///     match root {
+///         wasiverse::Root::Private => "private",
+///         wasiverse::Root::Folder(_) => "folder",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(cache: &wasiverse::Cache) -> &str {
+///     match cache {
+///         wasiverse::Cache::Default => "default",
+///         wasiverse::Cache::Folder(_) => "folder",
+///         wasiverse::Cache::Off => "off",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(from: &wasiverse::SnapshotFrom) -> &str {
+///     match from {
+///         wasiverse::SnapshotFrom::Code(_) => "code",
+///         wasiverse::SnapshotFrom::Packages(_) => "packages",
+///         wasiverse::SnapshotFrom::AllPackages => "all",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(entry: &wasiverse::Entrypoint) -> &str {
+///     match entry {
+///         wasiverse::Entrypoint::Command => "command",
+///         wasiverse::Entrypoint::Reactor => "reactor",
+///         wasiverse::Entrypoint::Export(_) => "export",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(results: wasiverse::results::Results) -> &'static str {
+///     match results {
+///         wasiverse::results::Results::Off => "off",
+///         wasiverse::results::Results::Values => "values",
+///         wasiverse::results::Results::Figures => "figures",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(data: &wasiverse::results::DisplayData) -> &str {
+///     match data {
+///         wasiverse::results::DisplayData::Text(_) => "text",
+///         wasiverse::results::DisplayData::Bytes(_) => "bytes",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(keep: wasiverse::OutputKeep) -> &'static str {
+///     match keep {
+///         wasiverse::OutputKeep::Head => "head",
+///         wasiverse::OutputKeep::Tail => "tail",
+///     }
+/// }
+/// ```
+///
+/// What a run or a tool call hands back can gain a field too, so a caller reads it and does not
+/// build it.
+///
+/// ```compile_fail,E0639
+/// fn call(tool: wasiverse::Tool) -> wasiverse::ToolCall {
+///     wasiverse::ToolCall {
+///         seq: 1,
+///         tool,
+///         arguments: wasiverse::tools::Value::Null,
+///         request_bytes: 0,
+///     }
+/// }
+/// ```
+#[cfg(doctest)]
+struct OptionsCanGrow;

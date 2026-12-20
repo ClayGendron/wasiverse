@@ -256,9 +256,11 @@ fn display_json(d: &Display) -> Value {
     let data: Vec<Value> = d
         .data
         .iter()
-        .map(|(mime, content)| match content {
-            DisplayData::Text(t) => json!([mime, { "text": t }]),
-            DisplayData::Bytes(b) => json!([mime, { "b64": b64_encode(b) }]),
+        // A kind of content this binding does not know yet is left out.
+        .filter_map(|(mime, content)| match content {
+            DisplayData::Text(t) => Some(json!([mime, { "text": t }])),
+            DisplayData::Bytes(b) => Some(json!([mime, { "b64": b64_encode(b) }])),
+            _ => None,
         })
         .collect();
     json!({

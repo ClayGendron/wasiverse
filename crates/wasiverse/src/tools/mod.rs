@@ -20,7 +20,8 @@
 //!     Ok(Value::from(if code == "FR" { "EMEA" } else { "other" }))
 //! })?;
 //! let wv = Wasiverse::new()?;
-//! let opts = RunOptions { tools: vec![region], ..RunOptions::default() };
+//! let mut opts = RunOptions::default();
+//! opts.tools = vec![region];
 //! let code = "from host import tools\nprint(tools.lookup_region(code='FR'))";
 //! let done = wv.run("python", &["-c", code], opts)?;
 //! assert_eq!(done.stdout, b"EMEA\n");
@@ -243,6 +244,7 @@ impl ToolBuilder {
 
 /// One tool call, as the gate sees it and as a run stepped by hand hands it out.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ToolCall {
     /// The frame's number in this run or turn, from 1.
     pub seq: u64,

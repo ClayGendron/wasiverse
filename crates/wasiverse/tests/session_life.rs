@@ -68,11 +68,12 @@ sha256 = "{sha}"
     let dir = store.join("v0.1.0").join("life");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("life.wasm"), &wasm).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -117,11 +118,10 @@ fn served(
     + Sync
     + 'static,
 ) -> Vec<wasiverse::Mount> {
-    vec![wasiverse::Mount {
-        sandbox_path: "/m".to_string(),
-        writable: true,
-        source: wasiverse::MountSource::Provider(Arc::new(Served(serve))),
-    }]
+    vec![wasiverse::Mount::writable(
+        wasiverse::MountSource::Provider(Arc::new(Served(serve))),
+        "/m",
+    )]
 }
 
 /// A mount the test holds, as [`held_host`] holds a host function: each file call is told with
@@ -191,9 +191,10 @@ fn turn() -> TurnOptions {
 
 /// A session whose turns may ask the host, so a turn stepped by hand parks on the ask.
 fn asking() -> SessionOptions {
-    SessionOptions {
-        on_host_call: Some(OnHostCall::new(|_| None)),
-        ..SessionOptions::default()
+    {
+        let mut o = SessionOptions::default();
+        o.on_host_call = Some(OnHostCall::new(|_| None));
+        o
     }
 }
 
@@ -249,10 +250,8 @@ fn a_session_started_from_a_snapshot_needs_its_own_first_turn_too() {
     let s = wv.open_session("life", SessionOptions::default()).unwrap();
     s.run("x", turn()).unwrap();
     let image = s.snapshot().unwrap();
-    let fork = SessionOptions {
-        snapshot: Some(image),
-        ..SessionOptions::default()
-    };
+    let mut fork = SessionOptions::default();
+    fork.snapshot = Some(image);
     let forked = wv.open_session("life", fork).unwrap();
     let err = forked.snapshot().unwrap_err();
     assert_eq!(
@@ -355,10 +354,8 @@ fn a_serve_in_flight_refuses_every_call_at_once() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let (host, held) = held_host();
-    let opts = SessionOptions {
-        on_host_call: Some(host),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.on_host_call = Some(host);
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     let runner = Arc::clone(&s);
     let running = std::thread::spawn(move || runner.run("dwait", turn()));
@@ -395,10 +392,8 @@ fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code(
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let (mounts, held) = held_mount();
-    let opts = SessionOptions {
-        mounts,
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.mounts = mounts;
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     s.run("x", turn()).unwrap();
     let closer = Arc::clone(&s);
@@ -459,10 +454,8 @@ fn a_close_from_on_output_inside_run_returns_at_once() {
     let me: Arc<OnceLock<Arc<Session>>> = Arc::new(OnceLock::new());
     me.set(Arc::clone(&s)).ok().unwrap();
     let mine = Arc::clone(&me);
-    let streamed = TurnOptions {
-        on_output: Some(OnOutput::new(move |_| mine.get().unwrap().close())),
-        ..TurnOptions::default()
-    };
+    let mut streamed = TurnOptions::default();
+    streamed.on_output = Some(OnOutput::new(move |_| mine.get().unwrap().close()));
     let runner = Arc::clone(&s);
     let ran = at_once("a close from on_output", move || runner.run("x", streamed));
     ended(ran.unwrap_err(), "closed");
@@ -478,14 +471,12 @@ fn a_close_from_the_callers_code_during_the_sessions_own_close_returns() {
     let mine = Arc::clone(&me);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
-    let opts = SessionOptions {
-        mounts: served(move |_| {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            mine.get().unwrap().close();
-            Err(wasiverse::FsError::errno(wasiverse::Errno::Acces))
-        }),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.mounts = served(move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        mine.get().unwrap().close();
+        Err(wasiverse::FsError::errno(wasiverse::Errno::Acces))
+    });
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     me.set(Arc::clone(&s)).ok().unwrap();
     let closer = Arc::clone(&s);
@@ -511,10 +502,8 @@ fn a_close_during_runs_serve_of_a_tool_with_no_limit_returns() {
         Ok(wasiverse::tools::Value::Null)
     })
     .unwrap();
-    let opts = SessionOptions {
-        tools: vec![stuck],
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.tools = vec![stuck];
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     let runner = Arc::clone(&s);
     let running = std::thread::spawn(move || {
@@ -586,11 +575,7 @@ fn calls(count: &std::sync::atomic::AtomicUsize) -> usize {
 /// A writable folder the program sees as its only one, descriptor 3: the shutdown writes `seen`
 /// there.
 fn seen_folder(dir: &Path) -> Vec<wasiverse::Grant> {
-    vec![wasiverse::Grant {
-        host_path: dir.to_path_buf(),
-        sandbox_path: "/w".to_string(),
-        writable: true,
-    }]
+    vec![wasiverse::Grant::writable(dir.to_path_buf(), "/w")]
 }
 
 fn seen(dir: &Path) -> String {
@@ -624,14 +609,12 @@ fn a_close_calls_no_host_function_and_the_programs_call_fails() {
         let folder = TempDir::new().unwrap();
         let wv = front_door(store.path());
         let (count, bump) = counter();
-        let opts = SessionOptions {
-            on_host_call: Some(OnHostCall::new(move |_| {
-                bump();
-                Some(b"answered".to_vec())
-            })),
-            grants: seen_folder(folder.path()),
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.on_host_call = Some(OnHostCall::new(move |_| {
+            bump();
+            Some(b"answered".to_vec())
+        }));
+        opts.grants = seen_folder(folder.path());
         let s = wv.open_session("life", opts).unwrap();
         s.run("x", turn()).unwrap();
         ending.end(s);
@@ -654,15 +637,13 @@ fn a_close_calls_no_tool_and_no_gate_and_the_program_is_told_its_call_was_denied
             Ok(wasiverse::tools::Value::Null)
         })
         .unwrap();
-        let opts = SessionOptions {
-            tools: vec![ping],
-            gate: Some(wasiverse::tools::Gate::new(move |_| {
-                bump_gate();
-                Ok(true)
-            })),
-            grants: seen_folder(folder.path()),
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.tools = vec![ping];
+        opts.gate = Some(wasiverse::tools::Gate::new(move |_| {
+            bump_gate();
+            Ok(true)
+        }));
+        opts.grants = seen_folder(folder.path());
         let s = wv.open_session("life", opts).unwrap();
         s.run(KEEP_PING, turn()).unwrap();
         ending.end(s);
@@ -696,11 +677,9 @@ fn a_quits_shutdown_calls_no_tool_and_says_so_as_a_close_does() {
         Ok(wasiverse::tools::Value::Null)
     })
     .unwrap();
-    let opts = SessionOptions {
-        tools: vec![ping],
-        grants: seen_folder(folder.path()),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.tools = vec![ping];
+    opts.grants = seen_folder(folder.path());
     let s = wv.open_session("life", opts).unwrap();
     s.run(KEEP_PING, turn()).unwrap();
     s.run("q", turn()).unwrap();
@@ -727,10 +706,8 @@ fn a_shutdowns_file_calls_reach_the_callers_mount_at_a_close_and_at_a_quit() {
         let store = TempDir::new().unwrap();
         let wv = front_door(store.path());
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let opts = SessionOptions {
-            mounts: refusing_mount(&count),
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.mounts = refusing_mount(&count);
         let s = wv.open_session("life", opts).unwrap();
         s.run("x", turn()).unwrap();
         let before = calls(&count);
@@ -754,16 +731,14 @@ fn an_idle_or_lifetime_end_runs_no_shutdown_and_calls_nothing_of_the_callers() {
         let wv = front_door(store.path());
         let (count, bump) = counter();
         let bound = Some(Duration::from_millis(1));
-        let opts = SessionOptions {
-            on_host_call: Some(OnHostCall::new(move |_| {
-                bump();
-                None
-            })),
-            grants: seen_folder(folder.path()),
-            idle_timeout: if idle { bound } else { None },
-            lifetime: if idle { None } else { bound },
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.on_host_call = Some(OnHostCall::new(move |_| {
+            bump();
+            None
+        }));
+        opts.grants = seen_folder(folder.path());
+        opts.idle_timeout = if idle { bound } else { None };
+        opts.lifetime = if idle { None } else { bound };
         let s = wv.open_session("life", opts).unwrap();
         let reason = wasiverse::internal::wait_ended(&s, BACKSTOP);
         let want = if idle { "idle" } else { "lifetime" };

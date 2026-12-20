@@ -15,16 +15,10 @@ fn main() -> Result<(), wasiverse::Error> {
         ("q2.txt".to_string(), b"revenue 3606\n".to_vec()),
     ]);
     // a read-only folder served from memory
-    let reports = Mount {
-        sandbox_path: "/reports".to_string(),
-        writable: false,
-        source: MountSource::Memory(files),
-    };
+    let reports = Mount::read_only(MountSource::Memory(files), "/reports");
     let wv = Wasiverse::with_options(page_options())?;
-    let opts = RunOptions {
-        mounts: vec![reports],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![reports];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())

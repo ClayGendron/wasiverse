@@ -54,7 +54,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
 ## Standard Input
 
-`RunOptions` is a struct with public fields. Set the ones you need and take the rest from its default.
+`RunOptions` is a struct with public fields. Start from its default and set the ones you need. The option structs and the enums they take are marked `#[non_exhaustive]`, so a later release can add a field or a case. A `match` on one of the enums needs a last arm for the rest.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
@@ -63,7 +63,8 @@ fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     let code = "import sys\nfor line in sys.stdin:\n    print(line.strip().upper())";
     // give the program lines on standard input
-    let opts = RunOptions { stdin: b"east\nwest\n".to_vec(), ..RunOptions::default() };
+    let mut opts = RunOptions::default();
+    opts.stdin = b"east\nwest\n".to_vec();
     let done = wv.run("python", &["-c", code], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -100,13 +101,11 @@ print(len(rows), "rows,", total, "in all")
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // data is read-only and out is writable, with ten seconds and 256 MiB
-    let opts = RunOptions {
-        grants: vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")],
-        timeout: Some(Duration::from_secs(10)),
-        max_memory_bytes: Some(256 << 20),
-        max_fuel: Some(5_000_000_000),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.grants = vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")];
+    opts.timeout = Some(Duration::from_secs(10));
+    opts.max_memory_bytes = Some(256 << 20);
+    opts.max_fuel = Some(5_000_000_000);
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     println!("{:?} {:?}", done.exit_code, done.stopped);
@@ -123,7 +122,7 @@ Some(0) None
 
 ## Mounts
 
-A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount. Rust has no provider that answers by path, as Python's and Node's do, so a Rust caller serves a mount of its own by the handle protocol.
+A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `Mount::read_only(source, sandbox_path)` makes one, and `Mount::writable` lets the program write in it. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount. Rust has no provider that answers by path, as Python's and Node's do, so a Rust caller serves a mount of its own by the handle protocol.
 
 ```rust
 use std::collections::BTreeMap;
@@ -143,16 +142,10 @@ fn main() -> Result<(), wasiverse::Error> {
         ("q2.txt".to_string(), b"revenue 3606\n".to_vec()),
     ]);
     // a read-only folder served from memory
-    let reports = Mount {
-        sandbox_path: "/reports".to_string(),
-        writable: false,
-        source: MountSource::Memory(files),
-    };
+    let reports = Mount::read_only(MountSource::Memory(files), "/reports");
     let wv = Wasiverse::new()?;
-    let opts = RunOptions {
-        mounts: vec![reports],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![reports];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -205,7 +198,8 @@ fn main() -> Result<(), wasiverse::Error> {
         Ok(Value::from(json!(found)))
     })?;
     let wv = Wasiverse::new()?;
-    let opts = RunOptions { tools: vec![list_invoices], ..RunOptions::default() };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![list_invoices];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -258,11 +252,9 @@ fn main() -> Result<(), wasiverse::Error> {
         Ok(true)
     });
     let wv = Wasiverse::new()?;
-    let opts = RunOptions {
-        tools: vec![send],
-        gate: Some(gate),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![send];
+    opts.gate = Some(gate);
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -278,7 +270,7 @@ The result's `tools` records every call and what became of it. `max_tool_request
 
 ## Sessions and Snapshots
 
-`open_session` opens a session, one interpreter kept alive across turns. `session.run(code, TurnOptions)` runs a turn. `session.snapshot()` saves the session's memory, and `SessionOptions { snapshot, .. }` starts a new session from it. `snapshot.save(path)` writes a snapshot to a file, and `Snapshot::load(path)` reads it back. A session closes when you call `close()` or drop it.
+`open_session` opens a session, one interpreter kept alive across turns. `session.run(code, TurnOptions)` runs a turn. `session.snapshot()` saves the session's memory, and a `SessionOptions` whose `snapshot` is set starts a new session from it. `snapshot.save(path)` writes a snapshot to a file, and `Snapshot::load(path)` reads it back. A session closes when you call `close()` or drop it.
 
 ```rust
 use std::path::Path;
@@ -296,7 +288,8 @@ fn main() -> Result<(), wasiverse::Error> {
     base.close();
 
     let snapshot = Snapshot::load(Path::new("sales.snapshot"))?;
-    let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
+    let mut fork = SessionOptions::default();
+    fork.snapshot = Some(snapshot);
     let session = wv.open_session("python", fork)?;
     // this turn's own time limit
     let turn = TurnOptions::default().timeout(Duration::from_secs(5));
@@ -334,10 +327,8 @@ sales.sum()
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // keep the value of the last expression
-    let opts = RunOptions {
-        results: Results::Values,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.results = Results::Values;
     let done = wv.run("python", &["-c", CODE], opts)?;
     if let Some(value) = &done.value
         && let Some(DisplayData::Text(text)) = value.get("text/plain")
@@ -369,11 +360,9 @@ plt.show()
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // Matplotlib needs a writable folder, and a private root gives it one
-    let opts = RunOptions {
-        results: Results::Figures,
-        root: Some(Root::Private),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.results = Results::Figures;
+    opts.root = Some(Root::Private);
     let done = wv.run("python", &["-c", CODE], opts)?;
     for display in &done.displays {
         if let Some(DisplayData::Bytes(png)) = display.get("image/png") {
@@ -402,10 +391,8 @@ use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
 
 fn main() -> Result<(), wasiverse::Error> {
     // keep this application's programs in its own folder
-    let options = WasiverseOptions {
-        store: Some("programs".into()),
-        ..WasiverseOptions::default()
-    };
+    let mut options = WasiverseOptions::default();
+    options.store = Some("programs".into());
     let wv = Wasiverse::with_options(options)?;
     let done = wv.run("jq", &["-n", "[1,2]|add"], RunOptions::default())?;
     print!("{}", String::from_utf8_lossy(&done.stdout));

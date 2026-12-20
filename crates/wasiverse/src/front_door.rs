@@ -105,6 +105,7 @@ pub struct Completed {
 
 /// Where a `Wasiverse` keeps programs and compiled modules, and how it makes instances.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct WasiverseOptions {
     /// The store's folder; `None` is `$WASIVERSE_STORE`, else the platform's folder.
     pub store: Option<PathBuf>,
@@ -121,6 +122,7 @@ pub struct WasiverseOptions {
 
 /// Where a `Wasiverse` keeps the modules it compiles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cache {
     /// `$WASIVERSE_CACHE`, else the platform's cache folder.
     #[default]
@@ -133,6 +135,7 @@ pub enum Cache {
 
 /// What [`Wasiverse::make_snapshot`] makes a snapshot from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SnapshotFrom {
     /// Code the program runs once.
     Code(String),

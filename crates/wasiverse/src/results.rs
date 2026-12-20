@@ -60,6 +60,7 @@ pub struct Display {
 
 /// The content of one MIME type: text, or bytes for `image/png`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DisplayData {
     Text(String),
     Bytes(Vec<u8>),
@@ -74,6 +75,7 @@ impl Display {
 
 /// What results a run or a session keeps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Results {
     /// None: the door serves only the caller's host or tools.
     #[default]
