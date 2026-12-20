@@ -110,7 +110,7 @@ A mount is a folder whose files come from your code. Write a provider, an object
 - `list(path)` returns the folder's entries as `(name, kind)` pairs.
 - `read(path)` returns the file's bytes.
 
-Paths are relative to the mount and begin with `/`. A missing path raises `FileNotFoundError`, which the program sees as a missing file.
+Paths are relative to the mount and begin with `/`. A missing path raises `FileNotFoundError`, which the program sees as a missing file. `stat` answers `"dir"` for every folder your paths imply, even where a flat store keeps no entry for it. Otherwise a program's `..` and `chdir` there fail.
 
 ```python
 import wasiverse

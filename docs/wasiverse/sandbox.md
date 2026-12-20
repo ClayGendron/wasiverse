@@ -102,6 +102,8 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - Setting a file's times succeeds where `stat` finds the file, and changes nothing, since a provider keeps no times. Reading a link asks `stat`, and fails with EINVAL where the path exists, since a provider serves no links.
 - An error your code raises or throws that names an errno, EIO among them, is the program's answer. Any other error is a fault, and the program gets EIO.
 
+A provider's `stat` answers `"dir"` for every folder its paths imply. A provider over a flat store, such as an object store with a key `/d/x.txt` and no key `/d`, must still answer `/d` as a folder. Otherwise a program's `..` out of `/d` and a `chdir` into it fail.
+
 ## The File Record
 
 Every result has `files`, the record of what the program's file calls did. It means the same in every library, and a run with no file calls has an empty one. A session's turn has a record of its own.

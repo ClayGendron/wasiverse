@@ -27,6 +27,21 @@ class _NoRead:
         return []
 
 
+class _WithFolders(LoggingSource):
+    """A logging source that also answers `stat` for the folders its files' paths imply, as
+    every source must, so a program's `..` and `chdir` there work."""
+
+    def __init__(self, files: dict[str, bytes], folders: set[str]) -> None:
+        super().__init__(files)
+        self.folders = folders
+
+    def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
+        if path in self.folders:
+            self.paths.append(path)
+            return wasiverse.Stat("dir")
+        return super().stat(path)
+
+
 class _Missing(LoggingSource):
     def __init__(self, method: str) -> None:
         super().__init__()
@@ -144,8 +159,8 @@ def test_a_source_is_asked_only_for_clean_paths_inside_its_folder(artifacts_read
     """Dots, doubled slashes and a `..` that stays inside the mount are resolved before the
     source is asked; a climb above the mount is refused as not permitted, and a backslash and
     a part too long are refused, none of them asking the source; a folder open of a file is
-    refused without listing anything."""
-    source = LoggingSource({"/a.txt": b"A", "/d/x.txt": b"X"})
+    refused without listing anything. A climb out of `d` first asks the source what `d` is."""
+    source = _WithFolders({"/a.txt": b"A", "/d/x.txt": b"X"}, {"/d"})
     code = (
         "import errno, os\n"
         "def answer(path):\n"
@@ -172,6 +187,7 @@ def test_a_source_is_asked_only_for_clean_paths_inside_its_folder(artifacts_read
     asked = set(source.paths)
     assert all(p.startswith("/") and ".." not in p and "//" not in p for p in asked), asked
     assert all("\\" not in p and len(p) < 256 for p in asked), asked
+    assert asked == {"/a.txt", "/d"}, asked
 
 
 def test_files_open_on_a_mount_count_against_the_cap_on_open_files(artifacts_ready: Path) -> None:
