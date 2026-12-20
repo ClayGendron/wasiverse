@@ -216,9 +216,11 @@ function neverAwaited(tree, awaits) {
 }
 
 // A provider that serves by handle, at `/h`, which logs each request's kind and paths and finds
-// nothing, as Python's does.
-function handleProvider(log) {
+// nothing, as Python's does. With `file`, it serves `/f.txt` as handle 1, and answers each
+// request whose reply carries no value with nothing, as a function that returns nothing does.
+function handleProvider(log, file) {
   const at = (q) => `/${String(q).replace(/^\/+|\/+$/g, "")}`;
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
   return {
     handle: (req) => {
       const kind = Object.keys(req)[0];
@@ -228,6 +230,13 @@ function handleProvider(log) {
         if (typeof p[key] === "string") entry.push(at(p[key]));
       }
       log.push(entry);
+      if (file) {
+        if (kind === "Open" && at(p.path) === "/f.txt") return { Opened: { handle: 1, stat } };
+        if (kind === "StatHandle" && p.handle === 1) return { Stat: stat };
+        if (kind === "Write" && p.handle === 1) return { Written: p.data.length };
+        if (["Sync", "SetSize", "SetFlags"].includes(kind) && p.handle === 1) return undefined;
+        if (kind === "Close" && p.handle === 1) return undefined;
+      }
       throw fail("ENOENT");
     },
   };
@@ -393,7 +402,7 @@ for (const mode of ["sync", "async", "async_sync"]) {
     const options = { mounts: [new Mount(tree, "/w", { writable: true }), new Mount(readOnly, "/r")] };
     const handleAsked = [];
     if (c.handle_mount) {
-      options.mounts.push(new Mount(handleProvider(handleAsked), "/h", { writable: true }));
+      options.mounts.push(new Mount(handleProvider(handleAsked, c.handle_mount === "file"), "/h", { writable: true }));
     } else if (c.handle_files) {
       options.mounts.push(new Mount(handleTree(c), "/h", { writable: true }));
     }

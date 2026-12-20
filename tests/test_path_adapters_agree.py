@@ -318,10 +318,37 @@ def _never_awaited(tree: Tree, awaits: list[str]) -> None:
 
 class Handles:
     """A provider that serves by handle, at `/h`, which logs each call's name and paths and
-    finds nothing, as Node's does."""
+    finds nothing, as Node's does. With `file`, it serves `/f.txt` as handle 1, and answers each
+    call whose reply carries no value with nothing."""
 
-    def __init__(self) -> None:
+    def __init__(self, file: bool = False) -> None:
         self.log: list[list[str]] = []
+        if file:
+            self.open = self._open  # type: ignore[method-assign]
+            self.stat_handle = self._stat_handle  # type: ignore[method-assign]
+            self.write = self._write  # type: ignore[method-assign]
+            for name in ("sync", "set_size", "set_flags", "close"):
+                setattr(self, name, self._nothing(name))
+
+    def _open(self, path: str, **_: Any) -> Any:
+        self.log.append(["open", path])
+        if path != "/f.txt":
+            raise OSError(errno.ENOENT, "missing")
+        return 1, Stat("file", 0)
+
+    def _stat_handle(self, handle: int) -> Any:
+        self.log.append(["stat_handle"])
+        return Stat("file", 0)
+
+    def _write(self, handle: int, data: bytes, **_: Any) -> int:
+        self.log.append(["write"])
+        return len(data)
+
+    def _nothing(self, name: str) -> Any:
+        def call(*args: Any, **_: Any) -> None:
+            self.log.append([name])
+
+        return call
 
     def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
         return self._asked("read_at")
@@ -491,7 +518,7 @@ def python_row(case_id: str, mode: str) -> dict[str, Any]:
     read_only = kind(case, case.get("read_only_files", {}), cancel)
     _never_awaited(tree, case.get("awaits", []))
     mounts = [Mount(tree, "/w", writable=True), Mount(read_only, "/r")]
-    handles = Handles()
+    handles = Handles(case.get("handle_mount") == "file")
     if case.get("handle_mount"):
         mounts.append(Mount(handles, "/h", writable=True))
     elif "handle_files" in case:
@@ -573,7 +600,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 51
+    assert len(ids) == len(set(ids)) == 52
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

@@ -280,7 +280,7 @@ class HandleAdapter {
     } catch (err) {
       throw thrownBy(err);
     }
-    return thenOf(reply) ? reply : toWire(answered("handle", reply));
+    return thenOf(reply) ? reply : handleReply(req, answered("handle", reply));
   }
 
   async dispatchAsync(req) {
@@ -292,7 +292,7 @@ class HandleAdapter {
     } catch (err) {
       throw thrownBy(err);
     }
-    return toWire(answered("handle", reply));
+    return handleReply(req, answered("handle", reply));
   }
 
   // The caller's function keeps what it holds itself.
@@ -300,6 +300,32 @@ class HandleAdapter {
 }
 
 const U64_MAX = 2n ** 64n - 1n;
+
+// The requests whose reply carries no value.
+const UNIT_REPLIES = new Set([
+  "SetSize",
+  "SetFlags",
+  "Sync",
+  "Close",
+  "Mkdir",
+  "Remove",
+  "Rmdir",
+  "Rename",
+  "SetTimes",
+  "Symlink",
+  "Link",
+]);
+
+// A provider's reply to `req` as the addon reads it. A request whose reply carries no value is
+// answered by a function that returns nothing, as most JavaScript does, and `undefined` or
+// `null` is then the answer "Unit", which it may still give by name.
+function handleReply(req, reply) {
+  if (reply === undefined || reply === null) {
+    const kind = req !== null && typeof req === "object" ? Object.keys(req)[0] : undefined;
+    if (UNIT_REPLIES.has(kind)) return "Unit";
+  }
+  return toWire(reply);
+}
 
 function badAnswer(what) {
   return Object.assign(fsErr(`bad answer: ${what}`, "EIO"), { [FAULT]: true });

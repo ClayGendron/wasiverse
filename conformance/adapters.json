@@ -1286,6 +1286,17 @@
         "stdout": "True\nTrue\nTrue\nTrue\n",
         "faults": []
       }
+    },
+    {
+      "id": "a_handle_provider_that_answers_a_call_with_nothing_has_answered_it",
+      "files": {},
+      "handle_mount": "file",
+      "code": "import os\nf = open('/h/f.txt', 'w')\nf.write('hi')\nf.flush()\nos.fsync(f.fileno())\nos.ftruncate(f.fileno(), 1)\nf.close()\nprint('ok')\n",
+      "expect": {
+        "stdout": "ok\n",
+        "faults": [],
+        "refused": []
+      }
     }
   ]
 }

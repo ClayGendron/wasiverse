@@ -5509,6 +5509,42 @@ testCase("a_signal_aborted_in_the_hand_over_closes_each_open_file_and_ends_cance
   }
 });
 
+// A call whose reply carries no value, such as a close or a sync, is answered by a provider by
+// handle that returns nothing, as most JavaScript does: `undefined` and `null` are the answer
+// "Unit", blocking or async, with no fault. A close the caller was inside when it left may have
+// taken effect, and a close with no commit may then come for a handle the provider released:
+// one that answers it with nothing records no fault either. A call whose reply carries a value
+// is still the mount's fault when it is answered with `undefined`.
+testCase("a_handle_provider_that_returns_nothing_has_answered_a_call_with_no_value", async () => {
+  const { prepareMounts } = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
+  const held = new Set([1]);
+  for (const nothing of [undefined, null]) {
+    const handle = (req) => {
+      if (req.Close) held.delete(req.Close.handle);
+      return nothing;
+    };
+    for (const source of [{ handle }, { handle: async (req) => handle(req) }]) {
+      const adapter = prepareMounts([new Mount(source, "/w", { writable: true })]).served.get("/w");
+      const blocking = source.handle === handle;
+      for (const req of [
+        { Close: { handle: 7, commit: false } },
+        { Close: { handle: 1, commit: true } },
+        { Sync: { handle: 1, data_only: false } },
+        { SetSize: { handle: 1, size: 0 } },
+        { Mkdir: { path: "d" } },
+      ]) {
+        if (blocking) assert.equal(adapter.dispatchSync(req), "Unit", JSON.stringify(req));
+        assert.equal(await adapter.dispatchAsync(req), "Unit", JSON.stringify(req));
+      }
+      if (nothing === undefined) {
+        const stat = { StatHandle: { handle: 1 } };
+        if (blocking) assert.throws(() => adapter.dispatchSync(stat), /bad answer/);
+        await assert.rejects(adapter.dispatchAsync(stat), /bad answer/);
+      }
+    }
+  }
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;
