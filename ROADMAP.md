@@ -530,9 +530,33 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A time limit in a turn's hand-over stops the turn
 
-- **Today.** In Node's `runAsync`, a time limit that lands while an async provider serves a finished turn's hand-over, or a one-shot run's closes at its exit, cuts the call short after the grace, and that mount is called no more. The hand-over goes on with the other mounts while the cut-off call is still pending, so their syncs and committing closes overlap it. The turn returns with `stopped` null.
+- **Today.** In Node's `runAsync`, a time limit that lands while an async provider serves a finished turn's hand-over, or a one-shot run's closes at its exit, cuts the call short only when it does not settle within the grace, and that mount is then called no more. The hand-over goes on with the other mounts while the cut-off call is still pending, so their syncs and committing closes overlap it. The turn returns with `stopped` null. The session goes on, and every later call to that mount fails, in later turns and at `close()`, where it gets no close.
 - **Wanted.** The turn is stopped `timeout`, as a cancel in the hand-over stops it `cancelled`. Each file still open is closed with `commit` false.
 - **Where.** `crates/wasiverse-node/index.cjs:serveAsync`, `crates/wasiverse-core/src/session.rs:SessionMachine`.
+
+### The shutdown word says `stopped` exactly when a write was thrown away
+
+- **Today.** A cancel that comes after a quit's shutdown has made its last close says `stopped`, though every file was handed over. A Python `run_async` leave at a shutdown close says `finished`, though the later files were closed with `commit` false.
+- **Wanted.** `stopped` exactly when a file was closed without a commit.
+- **Where.** `crates/wasiverse-core/src/session.rs:ShutdownWork::run`.
+
+### A cancel in a quit's shutdown names its files in the record
+
+- **Today.** The turn's record names no file after a cancel in a quit's shutdown, though the files still open were closed with `commit` false. A cancel in the hand-over names them.
+- **Wanted.** Each such file is named as refused at `end`, with the cause `stopped`.
+- **Where.** `crates/wasiverse-core/src/session.rs:cancelled_in_shutdown`.
+
+### A stop's graces share one deadline
+
+- **Today.** In Node each mount whose call does not settle adds its own second, so two such mounts take two seconds.
+- **Wanted.** One deadline for all the closes a stop makes, or a page sentence that says the graces add up.
+- **Where.** `crates/wasiverse-node/index.cjs:settlesInGrace`, `docs/sessions.md`.
+
+### A file event does not copy the provider table
+
+- **Today.** Each file event a Rust caller steps copies every mount's path and provider into the guard it holds.
+- **Wanted.** The guard holds the shared table and one address.
+- **Where.** `crates/wasiverse/src/drive.rs:HostSide::on_request`, `crates/wasiverse/src/lower.rs:ProviderTable`.
 
 ### An idle or lifetime ending lets go of staged bytes at once
 
