@@ -820,51 +820,6 @@ pub fn keeps_locks(folder: &Path) -> bool {
     false
 }
 
-#[cfg(test)]
-mod keeps_locks_tests {
-    use super::{apple_fs_keeps_locks, linux_fs_keeps_locks};
-
-    #[test]
-    fn only_local_filesystems_known_to_keep_locks_are_trusted() {
-        for magic in [
-            0x0102_1994,
-            0x8584_58f6,
-            0xef53,
-            0x5846_5342,
-            0x9123_683e,
-            0xf2f5_2010,
-            0x2fc1_2fc1,
-            0x794c_7630,
-        ] {
-            assert!(linux_fs_keeps_locks(magic), "{magic:#x}");
-        }
-        // NFS, SMB, CIFS, SMB2, FUSE, 9P, Ceph, AFS, Lustre, proc, and one never seen.
-        for magic in [
-            0x6969,
-            0x517b,
-            0xff53_4d42,
-            0xfe53_4d42,
-            0x6573_5546,
-            0x0102_1997,
-            0x00c3_6400,
-            0x5346_414f,
-            0x0bd0_0bd0,
-            0x9fa0,
-            0x1234_5678,
-        ] {
-            assert!(!linux_fs_keeps_locks(magic), "{magic:#x}");
-        }
-        assert!(apple_fs_keeps_locks(true, "apfs"));
-        assert!(apple_fs_keeps_locks(true, "hfs"));
-        assert!(!apple_fs_keeps_locks(false, "apfs"));
-        for name in [
-            "nfs", "smbfs", "macfuse", "osxfuse", "webdav", "devfs", "msdos", "",
-        ] {
-            assert!(!apple_fs_keeps_locks(true, name), "{name}");
-        }
-    }
-}
-
 /// This boot of this kernel, which keeps the locks of every process under it.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn boot_id() -> Option<String> {
@@ -933,4 +888,49 @@ pub fn is_own_private_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| {
         meta.file_type().is_dir() && meta.uid() == current_euid() && meta.mode() & 0o777 == 0o700
     })
+}
+
+#[cfg(test)]
+mod keeps_locks_tests {
+    use super::{apple_fs_keeps_locks, linux_fs_keeps_locks};
+
+    #[test]
+    fn only_local_filesystems_known_to_keep_locks_are_trusted() {
+        for magic in [
+            0x0102_1994,
+            0x8584_58f6,
+            0xef53,
+            0x5846_5342,
+            0x9123_683e,
+            0xf2f5_2010,
+            0x2fc1_2fc1,
+            0x794c_7630,
+        ] {
+            assert!(linux_fs_keeps_locks(magic), "{magic:#x}");
+        }
+        // NFS, SMB, CIFS, SMB2, FUSE, 9P, Ceph, AFS, Lustre, proc, and one never seen.
+        for magic in [
+            0x6969,
+            0x517b,
+            0xff53_4d42,
+            0xfe53_4d42,
+            0x6573_5546,
+            0x0102_1997,
+            0x00c3_6400,
+            0x5346_414f,
+            0x0bd0_0bd0,
+            0x9fa0,
+            0x1234_5678,
+        ] {
+            assert!(!linux_fs_keeps_locks(magic), "{magic:#x}");
+        }
+        assert!(apple_fs_keeps_locks(true, "apfs"));
+        assert!(apple_fs_keeps_locks(true, "hfs"));
+        assert!(!apple_fs_keeps_locks(false, "apfs"));
+        for name in [
+            "nfs", "smbfs", "macfuse", "osxfuse", "webdav", "devfs", "msdos", "",
+        ] {
+            assert!(!apple_fs_keeps_locks(true, name), "{name}");
+        }
+    }
 }
