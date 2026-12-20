@@ -244,6 +244,25 @@ fn has_temp_files(dir: &Path) -> bool {
 }
 
 #[test]
+fn no_help_text_names_the_switch_that_only_tests_use() {
+    let mut shown = vec![cmd().arg("--help").output().unwrap()];
+    for sub in SUBCOMMANDS {
+        shown.push(cmd().args([sub, "--help"]).output().unwrap());
+    }
+    // A usage error prints the same text, so it is read too.
+    shown.push(
+        cmd()
+            .args(["download", "--no-such-option"])
+            .output()
+            .unwrap(),
+    );
+    for out in shown {
+        let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(!all.contains("unattested"), "{all}");
+    }
+}
+
+#[test]
 fn help_asked_for_goes_to_standard_output_and_a_usage_error_to_standard_error() {
     for args in [vec!["--help"], vec!["-h"], vec!["help"]] {
         let out = cmd().args(&args).output().unwrap();

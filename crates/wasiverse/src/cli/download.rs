@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
 use wasiverse::{DownloadFrom, DownloadedFile, Error, Wasiverse};
 
-const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--store <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--catalog <path>] [--allow-unattested-test-manifest] [--json]
+const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--store <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--catalog <path>] [--json]
 
 Downloads each program from the release ($WASIVERSE_BASE_URL or --base-url names a mirror), or
 reads the release's files from a folder with --from, and checks every file against its pin.";
