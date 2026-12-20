@@ -240,12 +240,11 @@ function checkedStatAt(pathKey) {
   };
 }
 
-// The functions that change what a provider holds. Each returns nothing, and a returned `Errno`
-// is that error, as in Python. Any other value they return is ignored.
-const CHANGING = new Set(["write", "mkdir", "remove", "rmdir", "rename"]);
-
+// A returned `Errno` is that error, from every function, as in Python. So a `read` whose file
+// holds the bare text of an `Errno` name gives it as bytes. The functions that change what a
+// provider holds return nothing, and any other value they return is ignored.
 function answered(name, value) {
-  if (CHANGING.has(name) && typeof value === "string" && Object.hasOwn(Errno, value)) {
+  if (typeof value === "string" && Object.hasOwn(Errno, value)) {
     throw fsErr(`${name} returned ${value}`, value);
   }
   return value;

@@ -111,7 +111,7 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - A stop at a limit, a cancel, or a trap throws away the writes not yet handed over. It leaves what your provider already has, such as an emptied file or a new empty one. The record names each file whose writes were thrown away.
 - Setting a file's times succeeds where `stat` finds the file, and changes nothing, since a provider keeps no times. Reading a link asks `stat`, and fails with EINVAL where the path exists, since a provider serves no links.
 - An error your code raises or throws that names an errno, EIO among them, is the program's answer. The errnos are the 23 that `Errno` names, EBADF and ELOOP among them, the same in Python and Node. Any other error is a fault, and the program gets EIO.
-- `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing. Returning an `Errno` is the same as raising or throwing it, in Python and in Node. Any other value they return is ignored.
+- Returning an `Errno` from any method, `stat`, `list`, and `read` among them, is the same as raising or throwing it, in Python and in Node. So in Node a `read` of a file whose whole text is an errno's name, such as `ENOENT`, returns it as a `Buffer`. `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing, and any other value they return is ignored.
 
 A provider that serves a mount by handle is asked to close an open file by the file's handle and `commit`. With `commit` it keeps the file's writes, and without it drops them. A close the end of a run or a session makes is asked the same way as the program's own, in Python, Node, and Rust, since a provider does the same for both.
 

@@ -886,6 +886,36 @@
       "expect": {
         "stdout": "3 1700000000123456789 1700000000123456789 1700000000123456789 1\n0 1700000000123456789 1700000000123456789 1700000000123456789 1\n"
       }
+    },
+    {
+      "id": "an_errno_a_lookup_returns_is_that_error",
+      "files": {
+        "/r": "data",
+        "/s": "s",
+        "/d/x": "x"
+      },
+      "returns": [
+        [
+          "stat",
+          "/s",
+          "EACCES"
+        ],
+        [
+          "read",
+          "/r",
+          "ENOENT"
+        ],
+        [
+          "list",
+          "/d",
+          "EACCES"
+        ]
+      ],
+      "code": "import os\nout = {}\nfor name, act in [('stat', lambda: os.stat('/w/s')), ('read', lambda: open('/w/r').read()), ('list', lambda: os.listdir('/w/d'))]:\n    try:\n        out[name] = act()\n    except OSError as e:\n        out[name] = e.errno\nprint(out)\n",
+      "expect": {
+        "stdout": "{'stat': 2, 'read': 44, 'list': 2}\n",
+        "faults": []
+      }
     }
   ]
 }
