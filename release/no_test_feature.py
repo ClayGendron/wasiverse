@@ -26,15 +26,16 @@ import zipfile
 from pathlib import Path
 
 # The name of each test switch, as a build with the feature holds it: the command's option, the
-# Python extension's download, any reset of the process's counters, and the Node addon's key for
-# a test catalog and its mark that it has the switches. Then the Node addon's function that
-# plants a panic, and the panic's own words, which only `test-panic` compiles in. A new switch
-# gets onto this list when it is put under a feature: the release tests count every use of each
-# feature in the sources, by file, and fail on a count they do not know until its name is here
-# and the count is recorded.
+# Python extension's download and its lists of ending words, any reset of the process's counters,
+# and the Node addon's key for a test catalog and its mark that it has the switches. Then the Node
+# addon's function that plants a panic, and the panic's own words, which only `test-panic`
+# compiles in. A new switch gets onto this list when it is put under a feature: the release tests
+# count every use of each feature in the sources, by file, and fail on a count they do not know
+# until its name is here and the count is recorded.
 NAMES = (
     b"test-catalog-modules",
     b"test_catalog_modules",
+    b"native_ending_words",
     b"reset_stats_for_test",
     b"testCatalogPath",
     b"TEST_SWITCHES",

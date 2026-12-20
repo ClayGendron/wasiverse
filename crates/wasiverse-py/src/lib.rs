@@ -84,7 +84,9 @@ fn native_staged_bytes_limit(limits: &Bound<'_, PyDict>) -> PyResult<usize> {
 }
 
 /// Every word of each set that says how a run, a session, or a write ended, as the library's
-/// enums give them, for the tests that hold Python's and Node's types to them.
+/// enums give them, for the tests that hold Python's and Node's types to them. Only a build for
+/// tests has it: the words a caller reads are the typed sets Python declares.
+#[cfg(feature = "test-switches")]
 #[pyfunction]
 fn native_ending_words() -> Vec<(&'static str, Vec<&'static str>)> {
     fn words<T>(all: &'static [T], word: fn(&'static T) -> &'static str) -> Vec<&'static str> {
@@ -359,6 +361,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
+    #[cfg(feature = "test-switches")]
     m.add_function(wrap_pyfunction!(native_ending_words, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     #[cfg(feature = "test-switches")]
