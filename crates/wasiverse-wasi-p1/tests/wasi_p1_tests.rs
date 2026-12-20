@@ -5444,3 +5444,19 @@ fn a_programs_own_path_of_4096_bytes_with_a_climb_is_looked_up_and_4097_is_too_l
         assert_eq!(e, want as u32, "own {len}");
     }
 }
+
+#[test]
+fn a_programs_own_path_is_held_to_4096_bytes_as_it_gives_them() {
+    // Dots and slashes that resolve to a short name: only the bound on the bytes the program
+    // gave can refuse the path, since what it resolves to is well within every later bound.
+    for (len, tail, want) in [
+        (4096usize, "dd", Errno::Success),
+        (4097, "ddd", Errno::NameTooLong),
+    ] {
+        let raw = format!("{}{tail}", "./".repeat(2047));
+        assert_eq!(raw.len(), len);
+        let fs = bound_memfs();
+        let (e, _, _) = atk_inline(atk_mount(&fs, true), "stat", &[raw.as_bytes()], None);
+        assert_eq!(e, want as u32, "own {len}");
+    }
+}

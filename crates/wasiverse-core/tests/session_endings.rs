@@ -229,6 +229,17 @@ fn a_close_that_lands_as_a_turn_finishes_ends_it_as_a_close_after_the_turn_does(
 }
 
 #[test]
+fn a_close_that_lands_as_the_program_exits_ends_the_session_as_the_exit_does() {
+    // The program exited before the close was seen, so it met no stop. Its exit ends the
+    // session, and the writes its exit handed over are kept, as when the close comes after.
+    let after = close_landing("x", CloseLands::AfterTheTurn);
+    let finishing = close_landing("x", CloseLands::AsTheTurnFinishes);
+    assert_eq!(after, finishing);
+    assert_eq!(after.1, "exit");
+    assert_eq!(after.0, ["close keeps=true"]);
+}
+
+#[test]
 fn a_close_that_lands_while_the_program_runs_stops_the_turn() {
     // The close is a stop: the program's shutdown is skipped and nothing it wrote is kept.
     for code in ["n", "q", "z"] {
