@@ -6,11 +6,13 @@ bootstrap selects it, unless the caller's environment names a backend, and sends
 cell leaves open at its end. Once the host keeps no more, the rest are closed unrendered.
 """
 
-from matplotlib.backend_bases import FigureManagerBase
-from matplotlib.backends.backend_agg import FigureCanvasAgg
+# Imported under private names: a backend module's public names are the three matplotlib reads,
+# `FigureCanvas`, `FigureManager` and `show`.
+from matplotlib.backend_bases import FigureManagerBase as _FigureManagerBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg as _FigureCanvasAgg
 
-FigureCanvas = FigureCanvasAgg
-FigureManager = FigureManagerBase
+FigureCanvas = _FigureCanvasAgg
+FigureManager = _FigureManagerBase
 
 
 def show(*args, **kwargs):

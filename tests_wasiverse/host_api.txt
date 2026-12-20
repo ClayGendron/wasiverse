@@ -22,8 +22,8 @@ module host.display
   def display(*objs)
 module host.figures
   __all__: (none)
-  FigureCanvas = FigureCanvasAgg
-  FigureManager = FigureManagerBase
+  FigureCanvas = _FigureCanvasAgg
+  FigureManager = _FigureManagerBase
   def show(*args, **kwargs)
 module host.tools
   __all__: made at import
