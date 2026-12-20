@@ -9,8 +9,8 @@ import { Mount, run, runAsync } from "../crates/wasiverse-node/index.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cases = JSON.parse(fs.readFileSync(path.join(here, "adapters.json"), "utf8")).cases;
 
-function fail(code) {
-  return Object.assign(new Error(code), { code });
+function fail(code, message = code) {
+  return Object.assign(new Error(message), { code });
 }
 
 function parentOf(p) {
@@ -21,22 +21,29 @@ function parentOf(p) {
 // A folder tree in memory that logs each call it answers, and aborts `controller` when it is
 // asked the call `cancelOn` names.
 class Tree {
-  constructor(files, cancelOn, controller) {
-    this.fileBytes = new Map(Object.entries(files).map(([p, text]) => [p, Buffer.from(text)]));
+  constructor(c, controller) {
+    this.fileBytes = new Map(Object.entries(c.files).map(([p, text]) => [p, Buffer.from(text)]));
+    this.denied = new Set(c.denied || []);
+    this.raises = c.raises || {};
     this.folders = new Set(["/"]);
     for (const p of this.fileBytes.keys()) {
       for (let d = parentOf(p); d !== "/"; d = parentOf(d)) this.folders.add(d);
     }
     this.log = [];
-    this.cancelOn = cancelOn;
+    this.cancelOn = c.cancel_on;
     this.controller = controller;
   }
 
+  // Log the call, and throw the trouble the case sets for its path: EACCES for a denied path,
+  // or the error it raises.
   asked(entry) {
     this.log.push(entry);
     if (this.cancelOn && entry[0] === this.cancelOn[0] && entry[1] === this.cancelOn[1]) {
       this.controller.abort();
     }
+    const trouble = this.raises[entry[1]];
+    if (trouble) throw trouble[0] === "EIO" ? fail("EIO", trouble[1]) : new TypeError(trouble[1]);
+    if (this.denied.has(entry[1])) throw fail("EACCES");
   }
 
   children(p) {
@@ -119,7 +126,7 @@ class Tree {
 const rows = [];
 for (const c of cases) {
   const controller = new AbortController();
-  const tree = new Tree(c.files, c.cancel_on, controller);
+  const tree = new Tree(c, controller);
   const o = c.options || {};
   const options = { mounts: [new Mount(tree, "/w", { writable: true })] };
   if (o.max_staged_bytes !== undefined) options.maxStagedBytes = o.max_staged_bytes;
@@ -141,7 +148,7 @@ for (const c of cases) {
     tree: tree.tree(),
     calls: done.files.calls,
     refused: done.files.refused.map((r) => [r.mount, r.method, r.paths, r.errno, r.at, r.cause]),
-    faults: done.files.faults.map((f) => [f.method, f.path]),
+    faults: done.files.faults.map((f) => [f.method, f.path, f.error]),
   });
 }
 process.stdout.write(JSON.stringify(rows));

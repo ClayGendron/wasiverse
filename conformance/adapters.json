@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "Programs run over one in-memory path provider through Python's and Node's path adapters. Each case names the adapter's rule it holds. Both libraries must give the program the same answers, ask the provider for the same changes in the same order, and leave it the same tree. A case with `differs` names a rule the two do not yet share, and is expected to fail until they do.",
+  "about": "Programs run over one in-memory path provider through Python's and Node's path adapters. Each case names the adapter's rule it holds. Both libraries must give the program the same answers, ask the provider the same calls in the same order, leave it the same tree, and give the same file record. `expect` names what the rule gives. `denied` paths answer every call with EACCES, and `raises` paths raise an error that names EIO, or a TypeError.",
   "cases": [
     {
       "id": "the_handle_table_keeps_each_open_file_apart",
@@ -14,14 +14,12 @@
       "files": {
         "/a.txt": "hello"
       },
-      "code": "import os\nf = open('/w/a.txt', 'w')\nprint(os.stat('/w/a.txt').st_size, os.path.getsize('/w/a.txt'))\nf.close()\nprint(open('/w/a.txt').read() == '')\nfd = os.open('/w/a.txt', os.O_WRONLY | os.O_TRUNC)\nos.write(fd, b'xy')\nos.close(fd)\nprint(open('/w/a.txt').read())\n",
-      "differs": "Python writes a file that an open creates or empties to the provider at the open, and Node at its close. The libraries do not yet share one rule for it."
+      "code": "import os\nf = open('/w/a.txt', 'w')\nprint(os.stat('/w/a.txt').st_size, os.path.getsize('/w/a.txt'))\nf.close()\nprint(open('/w/a.txt').read() == '')\nfd = os.open('/w/a.txt', os.O_WRONLY | os.O_TRUNC)\nos.write(fd, b'xy')\nos.close(fd)\nprint(open('/w/a.txt').read())\n"
     },
     {
       "id": "a_created_file_exists_before_it_is_closed",
       "files": {},
-      "code": "import os\nf = open('/w/new.txt', 'w')\nprint(os.path.exists('/w/new.txt'), sorted(os.listdir('/w')))\nf.write('n')\nf.close()\nprint(open('/w/new.txt').read())\ntry:\n    os.open('/w/new.txt', os.O_WRONLY | os.O_CREAT | os.O_EXCL)\nexcept OSError as e:\n    print('exclusive', e.errno)\n",
-      "differs": "Python writes a file that an open creates or empties to the provider at the open, and Node at its close. The libraries do not yet share one rule for it."
+      "code": "import os\nf = open('/w/new.txt', 'w')\nprint(os.path.exists('/w/new.txt'), sorted(os.listdir('/w')))\nf.write('n')\nf.close()\nprint(open('/w/new.txt').read())\ntry:\n    os.open('/w/new.txt', os.O_WRONLY | os.O_CREAT | os.O_EXCL)\nexcept OSError as e:\n    print('exclusive', e.errno)\n"
     },
     {
       "id": "a_rename_of_an_open_file_takes_its_writes_along",
@@ -66,7 +64,29 @@
       "options": {
         "max_fuel": 400000000
       },
-      "code": "import os\nx = os.open('/w/kept', os.O_WRONLY)\nos.write(x, b'lost')\nwhile True:\n    pass\n"
+      "code": "import os\nx = os.open('/w/kept', os.O_WRONLY)\nos.write(x, b'lost')\nwhile True:\n    pass\n",
+      "expect": {
+        "tree": {
+          "files": {
+            "/kept": "old"
+          },
+          "dirs": [
+            "/"
+          ]
+        },
+        "refused": [
+          [
+            "/w",
+            "close",
+            [
+              "/w/kept"
+            ],
+            "ECANCELED",
+            "exit",
+            "stopped"
+          ]
+        ]
+      }
     },
     {
       "id": "a_cancel_set_inside_a_provider_call_stops_the_run_after_it",
@@ -88,6 +108,150 @@
         "/d/x.txt": "x"
       },
       "code": "import os\nout = {}\nfor name, act in [('list', lambda: sorted(os.listdir('/w/d/.'))), ('stat', lambda: os.path.isdir('/w/d/.')), ('file', lambda: open('/w/a.txt/.').read()), ('mkdir', lambda: os.mkdir('/w/n/.')), ('rmdir', lambda: os.rmdir('/w/d/.'))]:\n    try:\n        out[name] = act()\n    except OSError as e:\n        out[name] = e.errno\nprint(out)\n"
+    },
+    {
+      "id": "a_stop_leaves_an_emptied_or_new_file_empty",
+      "files": {
+        "/old.txt": "old"
+      },
+      "options": {
+        "max_fuel": 400000000
+      },
+      "code": "f = open('/w/old.txt', 'w')\nf.write('lost'); f.flush()\ng = open('/w/new.txt', 'w')\ng.write('lost'); g.flush()\nwhile True:\n    pass\n",
+      "expect": {
+        "tree": {
+          "files": {
+            "/new.txt": "",
+            "/old.txt": ""
+          },
+          "dirs": [
+            "/"
+          ]
+        },
+        "refused": [
+          [
+            "/w",
+            "close",
+            [
+              "/w/old.txt"
+            ],
+            "ECANCELED",
+            "exit",
+            "stopped"
+          ],
+          [
+            "/w",
+            "close",
+            [
+              "/w/new.txt"
+            ],
+            "ECANCELED",
+            "exit",
+            "stopped"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a_failed_lookup_at_a_create_writes_nothing",
+      "files": {
+        "/locked": "kept"
+      },
+      "denied": [
+        "/locked"
+      ],
+      "code": "try:\n    open('/w/locked', 'a')\nexcept OSError as e:\n    print('append', e.errno)\ntry:\n    open('/w/locked', 'x')\nexcept OSError as e:\n    print('exclusive', e.errno)\n",
+      "expect": {
+        "stdout": "append 2\nexclusive 2\n",
+        "tree": {
+          "files": {
+            "/locked": "kept"
+          },
+          "dirs": [
+            "/"
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting_times_succeeds_and_reading_a_link_is_einval",
+      "files": {
+        "/a.txt": "a"
+      },
+      "code": "import os\nout = {}\nfor name, act in [('utime', lambda: os.utime('/w/a.txt', (1, 2))), ('utime missing', lambda: os.utime('/w/missing', (1, 2))), ('readlink', lambda: os.readlink('/w/a.txt')), ('readlink missing', lambda: os.readlink('/w/missing'))]:\n    try:\n        out[name] = act()\n    except OSError as e:\n        out[name] = e.errno\nprint(out)\n",
+      "expect": {
+        "stdout": "{'utime': None, 'utime missing': 44, 'readlink': 28, 'readlink missing': 44}\n"
+      }
+    },
+    {
+      "id": "an_errno_raised_on_purpose_is_an_answer_and_any_other_error_a_fault",
+      "files": {
+        "/eio.txt": "e",
+        "/bad.txt": "b"
+      },
+      "raises": {
+        "/eio.txt": [
+          "EIO",
+          "the disk said no"
+        ],
+        "/bad.txt": [
+          "TypeError",
+          "boom"
+        ]
+      },
+      "code": "for name in ('eio', 'bad'):\n    try:\n        open(f'/w/{name}.txt').read()\n    except OSError as e:\n        print(name, e.errno)\n",
+      "expect": {
+        "stdout": "eio 29\nbad 29\n",
+        "faults": [
+          [
+            "open",
+            "/w/bad.txt",
+            "read: TypeError: boom"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a_faults_reason_keeps_its_first_200_characters",
+      "files": {
+        "/long.txt": "l"
+      },
+      "raises": {
+        "/long.txt": [
+          "TypeError",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ]
+      },
+      "code": "try:\n    open('/w/long.txt').read()\nexcept OSError as e:\n    print(e.errno)\n",
+      "expect": {
+        "faults": [
+          [
+            "open",
+            "/w/long.txt",
+            "read: TypeError: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "the_record_keeps_the_first_1000_faults_and_refusals",
+      "files": {
+        "/bad.txt": "b"
+      },
+      "raises": {
+        "/bad.txt": [
+          "TypeError",
+          "boom"
+        ]
+      },
+      "denied": [
+        "/no"
+      ],
+      "code": "import os\nfor _ in range(1005):\n    try:\n        os.stat('/w/bad.txt')\n    except OSError:\n        pass\n    try:\n        os.mkdir('/w/no')\n    except OSError:\n        pass\n",
+      "expect": {
+        "faults_count": 1000,
+        "refused_count": 1000
+      }
     }
   ]
 }

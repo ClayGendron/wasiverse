@@ -5,9 +5,11 @@ Each case of `conformance/adapters.json` runs one Python program over the same i
 through both libraries: Python here, and Node in a child process through
 `conformance/adapter_driver.mjs`. A case names the adapter's rule it holds: the handle table, an
 open with truncate, a created file, a rename or a removal of an open file, the bound on staged
-bytes, when a write reaches the provider, a cancel set inside a provider call, and a path whose
-last part is `.`. The program's output, the changes the provider was asked to make in their
-order, the provider's tree after the run, and the run's file record must be the same in both.
+bytes, when a write reaches the provider, what a stop leaves behind, a failed lookup at a
+create, setting times and reading a link, which errors are answers and which are faults, the
+cut on a fault's reason, the caps on the record, a cancel set inside a provider call, and a path
+whose last part is `.`. The program's output, the calls the provider was asked in their order,
+the provider's tree after the run, and the run's file record must be the same in both.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -15,6 +17,7 @@ The Node side needs Node and the addon, and is skipped where either is absent. W
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -54,10 +57,11 @@ class Tree:
     """A folder tree in memory that logs each call it answers, as the Node driver's does, and
     sets `cancel` when it is asked the call `cancel_on` names."""
 
-    def __init__(
-        self, files: dict[str, str], cancel_on: list[str] | None, cancel: threading.Event
-    ) -> None:
+    def __init__(self, case: dict[str, Any], cancel: threading.Event) -> None:
+        files: dict[str, str] = case["files"]
         self.files = {p: text.encode("latin-1") for p, text in files.items()}
+        self.denied = set(case.get("denied", []))
+        self.raises: dict[str, list[str]] = case.get("raises", {})
         self.dirs = {"/"}
         for p in self.files:
             d = _parent(p)
@@ -65,13 +69,22 @@ class Tree:
                 self.dirs.add(d)
                 d = _parent(d)
         self.log: list[list[str]] = []
-        self.cancel_on = cancel_on
+        self.cancel_on: list[str] | None = case.get("cancel_on")
         self.cancel = cancel
 
-    def _asked(self, *entry: str) -> None:
+    def _asked(self, *entry: str) -> Errno | None:
+        """Log the call, and give the trouble the case sets for its path: EACCES for a denied
+        path, or the error it raises."""
         self.log.append(list(entry))
         if self.cancel_on is not None and list(entry[:2]) == self.cancel_on:
             self.cancel.set()
+        path = entry[1]
+        if path in self.raises:
+            kind, message = self.raises[path]
+            if kind == "EIO":
+                raise OSError(errno.EIO, message)
+            raise TypeError(message)
+        return Errno.EACCES if path in self.denied else None
 
     def _children(self, path: str) -> list[tuple[str, str]]:
         prefix = "/" if path == "/" else f"{path}/"
@@ -88,7 +101,9 @@ class Tree:
         return sorted(out)
 
     def stat(self, path: str) -> Stat | Errno:
-        self._asked("stat", path)
+        trouble = self._asked("stat", path)
+        if trouble is not None:
+            return trouble
         if path in self.dirs:
             return Stat("dir")
         if path in self.files:
@@ -96,7 +111,9 @@ class Tree:
         return Errno.ENOENT
 
     def list(self, path: str) -> list[tuple[str, str]] | Errno:
-        self._asked("list", path)
+        trouble = self._asked("list", path)
+        if trouble is not None:
+            return trouble
         if path in self.files:
             return Errno.ENOTDIR
         if path not in self.dirs:
@@ -104,13 +121,17 @@ class Tree:
         return self._children(path)
 
     def read(self, path: str) -> bytes | Errno:
-        self._asked("read", path)
+        trouble = self._asked("read", path)
+        if trouble is not None:
+            return trouble
         if path in self.dirs:
             return Errno.EISDIR
         return self.files.get(path, Errno.ENOENT)
 
     def write(self, path: str, data: bytes) -> Errno | None:
-        self._asked("write", path, bytes(data).decode("latin-1"))
+        trouble = self._asked("write", path, bytes(data).decode("latin-1"))
+        if trouble is not None:
+            return trouble
         if path in self.dirs:
             return Errno.EISDIR
         if _parent(path) not in self.dirs:
@@ -119,7 +140,9 @@ class Tree:
         return None
 
     def mkdir(self, path: str) -> Errno | None:
-        self._asked("mkdir", path)
+        trouble = self._asked("mkdir", path)
+        if trouble is not None:
+            return trouble
         if path in self.dirs or path in self.files:
             return Errno.EEXIST
         if _parent(path) not in self.dirs:
@@ -128,7 +151,9 @@ class Tree:
         return None
 
     def remove(self, path: str) -> Errno | None:
-        self._asked("remove", path)
+        trouble = self._asked("remove", path)
+        if trouble is not None:
+            return trouble
         if path in self.dirs:
             return Errno.EISDIR
         if self.files.pop(path, None) is None:
@@ -136,7 +161,9 @@ class Tree:
         return None
 
     def rmdir(self, path: str) -> Errno | None:
-        self._asked("rmdir", path)
+        trouble = self._asked("rmdir", path)
+        if trouble is not None:
+            return trouble
         if path in self.files:
             return Errno.ENOTDIR
         if path not in self.dirs:
@@ -147,7 +174,9 @@ class Tree:
         return None
 
     def rename(self, old_path: str, new_path: str) -> Errno | None:
-        self._asked("rename", old_path, new_path)
+        trouble = self._asked("rename", old_path, new_path)
+        if trouble is not None:
+            return trouble
         if old_path not in self.files:
             return Errno.ENOENT
         self.files[new_path] = self.files.pop(old_path)
@@ -160,7 +189,7 @@ class Tree:
 
 def python_row(case: dict[str, Any]) -> dict[str, Any]:
     cancel = threading.Event()
-    tree = Tree(case["files"], case.get("cancel_on"), cancel)
+    tree = Tree(case, cancel)
     options = case.get("options", {})
     done = wasiverse.run(
         "python",
@@ -182,7 +211,7 @@ def python_row(case: dict[str, Any]) -> dict[str, Any]:
             [r.mount, r.method, list(r.paths), r.errno.name, r.at, r.cause]
             for r in done.files.refused
         ],
-        "faults": [[f.method, f.path] for f in done.files.faults],
+        "faults": [[f.method, f.path, f.error] for f in done.files.faults],
     }
 
 
@@ -208,52 +237,25 @@ def node_rows() -> dict[str, dict[str, Any]]:
     return {row["id"]: row for row in json.loads(done.stdout)}
 
 
-CHANGES = ("write", "mkdir", "remove", "rmdir", "rename")
-
-# The full logs are held apart from the changes, since the lookups an open makes still differ.
-LOOKUPS_DIFFER = "Python opens a file with `read` alone, and Node asks `stat` before the `read`."
-
-
-def _param(case: dict[str, Any]) -> Any:
-    # A rule the two adapters do not yet share is expected to fail, and a pass is reported, so
-    # the mark goes when they come to agree.
-    marks = [pytest.mark.xfail(strict=True, reason=case["differs"])] if "differs" in case else []
-    return pytest.param(case, id=case["id"], marks=marks)
-
-
-def _seen(row: dict[str, Any]) -> dict[str, Any]:
-    changes = [entry for entry in row["asked"] if entry[0] in CHANGES]
-    return {key: value for key, value in row.items() if key != "asked"} | {"changes": changes}
-
-
 @pytest.mark.usefixtures("artifacts_ready")
-@pytest.mark.parametrize("case", [_param(c) for c in CASES])
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_python_and_node_serve_a_path_mount_alike(case: dict[str, Any]) -> None:
-    """The program sees the same, the provider is asked to make the same changes in the same
-    order and ends with the same tree, and the run's file record is the same."""
+    """The program sees the same, the provider is asked the same calls in the same order and
+    ends with the same tree, and the run's file record is the same. Where a case says what the
+    rule gives, Python gives it."""
     nodes = node_rows()
     python = python_row(case)
     assert python["stderr"] == "", python["stderr"]
-    assert _seen(python) == _seen(nodes[case["id"]])
-
-
-@pytest.mark.usefixtures("artifacts_ready")
-@pytest.mark.xfail(strict=True, reason=LOOKUPS_DIFFER)
-def test_python_and_node_ask_the_provider_the_same_calls() -> None:
-    """Over every case that agrees, the provider is asked the same calls in the same order, the
-    lookups too."""
-    nodes = node_rows()
-    agreed = [c for c in CASES if "differs" not in c]
-    assert [python_row(c)["asked"] for c in agreed] == [nodes[c["id"]]["asked"] for c in agreed]
+    for key, want in case.get("expect", {}).items():
+        got = len(python[key[: -len("_count")]]) if key.endswith("_count") else python[key]
+        assert got == want, (key, got)
+    assert python == nodes[case["id"]]
 
 
 def test_each_case_names_a_rule_once() -> None:
-    """The cases file holds each case once, each with a program and a starting tree, and says
-    which rules the adapters do not yet share."""
+    """The cases file holds each case once, each with a program and a starting tree, and no case
+    is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 10
+    assert len(ids) == len(set(ids)) == 16
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
-    assert [c["id"] for c in CASES if "differs" in c] == [
-        "an_open_with_truncate_empties_the_file_at_once",
-        "a_created_file_exists_before_it_is_closed",
-    ]
+    assert not any("differs" in c for c in CASES)
