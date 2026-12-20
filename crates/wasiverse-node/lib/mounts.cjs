@@ -66,12 +66,53 @@ class HandleAdapter {
     this.handle = handle;
   }
 
+  // A promise is left for the run to refuse, since a blocking run cannot wait for it.
   dispatchSync(req) {
-    return this.handle(req);
+    const reply = this.handle(req);
+    return reply !== null && typeof reply === "object" && typeof reply.then === "function"
+      ? reply
+      : toWire(reply);
   }
 
   async dispatchAsync(req) {
-    return this.handle(req);
+    return toWire(await this.handle(req));
+  }
+}
+
+const U64_MAX = 2n ** 64n - 1n;
+
+function badAnswer(what) {
+  return Object.assign(fsErr(`bad answer: ${what}`, "EIO"), { [FAULT]: true });
+}
+
+// A reply as the addon reads it: a copy of its plain values. A number must be finite, and a
+// BigInt from 0 to 2^64 - 1 goes as `{"$bigint": "<digits>"}`, since the bridge cannot carry
+// one. The addon then reads each number as its field takes it. A function, a symbol, a BigInt
+// out of range, or a reply nested past any reply's depth is the mount's fault, and so is any
+// value the addon cannot read, so no answer of a mount can end the run or the process.
+function toWire(value, depth = 0) {
+  if (depth > 16) throw badAnswer("nested too deep");
+  switch (typeof value) {
+    case "number":
+      if (!Number.isFinite(value)) throw badAnswer(`the number ${value}`);
+      return value;
+    case "bigint":
+      if (value < 0n || value > U64_MAX) throw badAnswer(`the number ${value}`);
+      return { $bigint: value.toString() };
+    case "string":
+    case "boolean":
+      return value;
+    case "object": {
+      if (value === null) return null;
+      if (Array.isArray(value)) return value.map((item) => toWire(item, depth + 1));
+      const out = {};
+      for (const [key, item] of Object.entries(value)) {
+        if (item !== undefined) out[key] = toWire(item, depth + 1);
+      }
+      return out;
+    }
+    default:
+      throw badAnswer(`a ${typeof value}`);
   }
 }
 
@@ -96,17 +137,20 @@ function isDirKind(info) {
   throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
 }
 
+// A stat's counts go to the addon as the provider gave them, so a value no count can be, such
+// as NaN, a fraction, or a string, is the provider's fault and not read as some other number.
 function makeStat(info, ino) {
   const isDir = isDirKind(info);
+  const given = info || {};
   return {
     dev: 1,
-    ino: Number((info && info.inode) || ino),
+    ino: given.inode || ino,
     file_type: isDir ? "Directory" : "RegularFile",
-    nlink: Number((info && info.nlink) || 1),
-    size: Number((info && info.size) || 0),
-    atim_ns: Number((info && info.atimeNs) || 0),
-    mtim_ns: Number((info && info.mtimeNs) || 0),
-    ctim_ns: Number((info && info.ctimeNs) || 0),
+    nlink: given.nlink ?? 1,
+    size: given.size ?? 0,
+    atim_ns: given.atimeNs ?? 0,
+    mtim_ns: given.mtimeNs ?? 0,
+    ctim_ns: given.ctimeNs ?? 0,
   };
 }
 
@@ -432,6 +476,14 @@ class PathMountAdapter {
   }
 
   dispatchSync(req) {
+    return toWire(this._dispatchSync(req));
+  }
+
+  async dispatchAsync(req) {
+    return toWire(await this._dispatchAsync(req));
+  }
+
+  _dispatchSync(req) {
     const kind = Object.keys(req)[0];
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
@@ -452,7 +504,7 @@ class PathMountAdapter {
     return next.value;
   }
 
-  async dispatchAsync(req) {
+  async _dispatchAsync(req) {
     const kind = Object.keys(req)[0];
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
