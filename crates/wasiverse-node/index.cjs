@@ -37,6 +37,7 @@ const {
   sendableChars,
   OTHER_OPTIONS_ROOM,
   base64Chars,
+  viewedBytes,
   useNative,
 } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -46,8 +47,9 @@ const { nativePackageDir } = require("./lib/platform.cjs");
 
 // The key a check of this package gives a catalog file under; not part of the package's API.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
-// The key a check gives the most bytes of memory files a run may send under, so that the refusal
-// of more is checked without hundreds of MiB; not part of the package's API.
+// The key a check gives the most characters the memory files and stdin may take of the text a
+// call sends under, so that the refusal of more is checked without hundreds of MiB; not part of
+// the package's API.
 const TEST_SENDABLE_CHARS = Symbol.for("wasiverse.testSendableChars");
 
 let cachedNative = null;
@@ -55,7 +57,8 @@ let nativeDir = null;
 // A catalog file a check of this package names for every front door made after it, the
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
-// The most bytes of memory files a check lets a run send, or null for the runtime's own.
+// The most characters a check lets the memory files and stdin take, or null for the runtime's
+// own.
 let testSendableChars = null;
 
 // A catalog file a check names, or null. Only an addon built with the test switches takes one;
@@ -224,15 +227,15 @@ function checkText(value, name) {
   return value;
 }
 
-// The input's bytes, or `undefined` when left out. Text that holds a lone surrogate is no text,
-// and is refused, never sent as U+FFFD. The bytes are sent as base64 only once their length has
-// been checked against what one string may hold.
+// The input's bytes, or `undefined` when left out: text as UTF-8, or a Uint8Array read as a
+// memory file's is. Text that holds a lone surrogate is no text, and is refused, never sent as
+// U+FFFD. The bytes are sent as base64 only once their length has been checked against what one
+// string may hold.
 function stdinOf(stdin) {
   if (stdin === undefined) return undefined;
-  if (typeof stdin === "string" && !stdin.isWellFormed()) {
-    throw invalid("stdin holds a lone surrogate, which is not text");
-  }
-  return toBuffer(stdin);
+  if (typeof stdin !== "string") return viewedBytes(stdin, "stdin");
+  if (!stdin.isWellFormed()) throw invalid("stdin holds a lone surrogate, which is not text");
+  return Buffer.from(stdin, "utf8");
 }
 
 function checkOutputKeep(value) {
@@ -1213,7 +1216,7 @@ class Wasiverse {
       what.packages = list === null ? null : [...list];
     }
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
-    const { native } = prepareOptions(rest, "session");
+    const { native } = prepareOptions(rest, "session", "a snapshot");
     const whatText = withinOneString(() => jsonText(what, "makeSnapshot's source"), "makeSnapshot's source");
     return new Snapshot(
       rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),

@@ -8,7 +8,6 @@ const {
   own,
   jsonText,
   withinOneString,
-  MAX_DEPTH,
   isObjectPrototype,
   refuseUnknown,
   checkSwitch,
@@ -152,15 +151,22 @@ function classToJSON(v) {
   return null;
 }
 
+// The most levels below a result that any value in it may sit. The tool protocol bounds a message
+// at 64 levels, and the engine keeps two of them for the message around the result and for a
+// tagged value's own object, so a deeper result fails there; it is refused here first, with the
+// same words.
+const RESULT_LEVELS = 62;
+
 // A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`. The
 // text is written here, never by `JSON.stringify` of an object, which would call a `toJSON` that
 // a prototype lends. A value JSON has no form for, a number that is not finite, a function or a
-// symbol where JSON would write `null`, a value that holds itself, or one nested more than
-// `MAX_DEPTH` deep, throws, and the call fails as the tool's fault, so no answer is changed on
-// its way to the program.
+// symbol where JSON would write `null`, a value that holds itself, or one more than
+// `RESULT_LEVELS` levels below the result, throws, and the call fails as the tool's fault, so no
+// answer is changed on its way to the program.
 function toWire(value) {
   const holding = new Set();
   const walk = (v, depth) => {
+    if (depth > RESULT_LEVELS) throw new TypeError(`the value nests deeper than ${RESULT_LEVELS} levels`);
     if (typeof v === "bigint") return `{"$bigint":${JSON.stringify(v.toString())}}`;
     if (typeof v === "number" && !Number.isFinite(v)) {
       throw new TypeError(`${v} has no JSON form`);
@@ -172,7 +178,6 @@ function toWire(value) {
     // A string, a number, or a boolean, as JSON writes the primitive, which reads no `toJSON`.
     if (typeof v !== "object") return JSON.stringify(v);
     if (holding.has(v)) throw new TypeError("a value that holds itself has no JSON form");
-    if (depth >= MAX_DEPTH) throw new TypeError(`the answer is nested more than ${MAX_DEPTH} deep`);
     holding.add(v);
     try {
       return walkObject(v, depth + 1);

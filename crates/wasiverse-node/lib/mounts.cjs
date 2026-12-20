@@ -85,6 +85,10 @@ const typedArrayName = getter(TYPED_ARRAY, Symbol.toStringTag);
 const viewBuffer = getter(TYPED_ARRAY, "buffer");
 const viewOffset = getter(TYPED_ARRAY, "byteOffset");
 const viewLength = getter(TYPED_ARRAY, "byteLength");
+// Throws for a view with no bytes to read: one whose memory was detached, or one past the end of
+// a resizable buffer that shrank, whose length and offset otherwise read as 0.
+const viewAt = TYPED_ARRAY.at;
+const bufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get;
 const mapSize = getter(Map.prototype, "size");
 
 // Whether `value` holds a Map's entries: a Map of any realm, or of a subclass. A Proxy over a Map,
@@ -117,8 +121,32 @@ function refusedKind(value, kind) {
   return claims ? `an object that only claims to be a ${kind}` : named;
 }
 
-// A file's bytes, copied: text as UTF-8, or a Uint8Array of any realm, a Buffer among them. A
-// view whose memory was detached is refused, never kept as an empty file.
+// The bytes of `data`, a Uint8Array of any realm, a Buffer among them, as a Buffer over the same
+// memory whose length is fixed now, so that a buffer that grows after cannot change what was
+// counted. Any other value, a Proxy over a Uint8Array among them, is refused by what it is. A
+// view with no bytes to read is refused, never read as empty: one whose memory was detached, or
+// one past the end of a resizable buffer that shrank. `what` names `data` in a refusal.
+function viewedBytes(data, what) {
+  if (typedArrayName.call(data) !== "Uint8Array") {
+    throw invalid(`${what} must be a Buffer, a Uint8Array, or a string, not ${refusedKind(data, "Uint8Array")}`);
+  }
+  try {
+    viewAt.call(data, 0);
+  } catch {
+    let detached = true;
+    try {
+      detached = bufferDetached ? bufferDetached.call(viewBuffer.call(data)) : true;
+    } catch {
+      // Only an ArrayBuffer can shrink; any other buffer that fails the read was detached.
+    }
+    const why = detached ? "whose memory was detached" : "whose memory shrank below it";
+    throw invalid(`${what} is a Uint8Array ${why}, which has no bytes to read`);
+  }
+  return Buffer.from(viewBuffer.call(data), viewOffset.call(data), viewLength.call(data));
+}
+
+// A file's bytes, copied: text as UTF-8, or a Uint8Array of any realm, a Buffer among them, read
+// as `viewedBytes` reads one.
 function fileBytes(key, data) {
   if (typeof data === "string") {
     // UTF-8 cannot hold a lone surrogate, which Buffer would change to U+FFFD with no word.
@@ -127,21 +155,7 @@ function fileBytes(key, data) {
     }
     return Buffer.from(data, "utf8");
   }
-  if (typedArrayName.call(data) !== "Uint8Array") {
-    throw invalid(
-      `a MemorySource's file ${quoted(key)} must be a Buffer, a Uint8Array, or a string, not ` +
-        refusedKind(data, "Uint8Array")
-    );
-  }
-  let view;
-  try {
-    view = Buffer.from(viewBuffer.call(data), viewOffset.call(data), viewLength.call(data));
-  } catch {
-    throw invalid(
-      `a MemorySource's file ${quoted(key)} is a Uint8Array whose memory was detached, which has no bytes to read`
-    );
-  }
-  return Buffer.from(view);
+  return Buffer.from(viewedBytes(data, `a MemorySource's file ${quoted(key)}`));
 }
 
 // What a value is, as a refusal names it.
@@ -1580,5 +1594,6 @@ module.exports = {
   sendableChars,
   OTHER_OPTIONS_ROOM,
   base64Chars,
+  viewedBytes,
   useNative,
 };

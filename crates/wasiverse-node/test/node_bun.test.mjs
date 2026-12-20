@@ -2454,7 +2454,10 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
     await assert.rejects(wv.download([, "toy"]), coded("download takes an array of program names"));
     const gone = "a Uint8Array whose memory was detached has no bytes to read";
     assert.throws(() => wv.runWasm(detached(), ["0"]), coded(gone));
-    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { stdin: detached() }), coded(gone));
+    assert.throws(
+      () => wv.runWasm(loadWasm("exit_code"), ["0"], { stdin: detached() }),
+      coded("stdin is a Uint8Array whose memory was detached, which has no bytes to read")
+    );
     assert.throws(() => deterministic(detached()), coded(gone));
     assert.throws(() => wv.run("toy", [], { entrypoint: "command" }), coded("unknown option 'entrypoint'"));
     assert.throws(() => wv.run("toy", [], { allowHostCall: true }), coded("unknown option 'allowHostCall'"));
@@ -2672,8 +2675,9 @@ testCase("a_plain_object_or_an_array_of_another_realm_is_taken", async () => {
 });
 
 // A value nested deeper than a hundred, or one that holds itself, is refused with a code and a
-// message that names where and the limit, as a schema, as an option, and as a tool's answer,
-// where it fails that call alone; never a stack overflow with no code.
+// message that names where and the limit, as a schema and as an option. A tool's answer has the
+// tool protocol's own limit, 62 levels below the answer for any value in it, and one past it, or
+// one that holds itself, fails that call alone. Neither is ever a stack overflow with no code.
 testCase("a_value_nested_too_deep_or_holding_itself_is_refused_by_name", () => {
   const deep = (n) => {
     let v = { type: "object" };
@@ -2697,11 +2701,23 @@ testCase("a_value_nested_too_deep_or_holding_itself_is_refused_by_name", () => {
   const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });
   const loop = [];
   loop.push(loop);
-  for (const [value, words] of [[deep(5000), "nested more than 100 deep"], [loop, "holds itself"]]) {
+  const answered = (value) => {
     const give = tool({ name: "give", description: "Give.", inputSchema: EMPTY, fn: () => value });
-    const done = runWasm(wasm, ["t"], { stdin: call, tools: [give] });
+    return runWasm(wasm, ["t"], { stdin: call, tools: [give] });
+  };
+  const nests = "its answer cannot be read: TypeError: the value nests deeper than 62 levels";
+  for (const [value, fault] of [[deep(5000), nests], [loop, "holds itself"]]) {
+    const done = answered(value);
     assert.equal(answers(done)[0].error.message, "give failed (internal error)");
-    assert.match(done.tools.outcomes[0].fault, new RegExp(words));
+    assert.match(done.tools.outcomes[0].fault, new RegExp(fault));
+  }
+  // A value 62 levels below the answer is sent, and one 63 below fails, whatever the value is.
+  const below = (levels, leaf) => (levels === 0 ? leaf : [below(levels - 1, leaf)]);
+  for (const leaf of [1, 2n ** 70n, Buffer.from("x"), [], {}, "s", null]) {
+    assert.equal(answers(answered(below(62, leaf)))[0].ok, true, String(leaf));
+    const done = answered(below(63, leaf));
+    assert.equal(answers(done)[0].error.message, "give failed (internal error)", String(leaf));
+    assert.equal(done.tools.outcomes[0].fault, nests, String(leaf));
   }
 });
 
@@ -5647,6 +5663,53 @@ testCase("a_memory_files_content_is_read_by_what_it_is", () => {
   assert.equal(new MemorySource({ a: other }).files.a.toString(), "hi");
   const inner = new Uint8Array([0, 104, 105, 0]).subarray(1, 3);
   assert.equal(new MemorySource({ a: inner }).files.a.toString(), "hi");
+  for (const view of [shrunkView(false), shrunkView(true)]) {
+    throwsWith(
+      () => new MemorySource({ a: view }),
+      ERROR_CODES.INVALID,
+      "a MemorySource's file \"a\" is a Uint8Array whose memory shrank below it, which has no bytes to read"
+    );
+  }
+});
+
+// A view of 4 bytes at 4 into a resizable buffer that then shrank to 2, so that the view lies past
+// the buffer's end: fixed at 4 bytes, or tracking the buffer's length.
+function shrunkView(tracking) {
+  const memory = new ArrayBuffer(8, { maxByteLength: 16 });
+  const view = tracking ? new Uint8Array(memory, 4) : new Uint8Array(memory, 4, 4);
+  memory.resize(2);
+  return view;
+}
+
+// `stdin` is text, or a Uint8Array of any realm, a Buffer among them, read as a memory file's
+// content is: an object that only claims to be a Uint8Array is refused by what it is, and a view
+// with no bytes to read is refused, never sent as no input. A view is read at the length it had
+// when it was checked, whatever its buffer does after.
+testCase("stdin_is_read_by_what_it_is", () => {
+  const wasm = loadWasm("echo_stdin_args");
+  const echoed = (stdin, options = {}) => runWasm(wasm, ["prog"], { stdin, ...options }).stdout.toString().split(":")[1];
+  assert.equal(echoed(vm.runInNewContext("new Uint8Array([104, 105])")), "hi");
+  assert.equal(echoed(new Uint8Array([0, 104, 105, 0]).subarray(1, 3)), "hi");
+  const claims = "stdin must be a Buffer, a Uint8Array, or a string, not an object that only claims to be a Uint8Array";
+  for (const stand of [new Proxy(new Uint8Array(4), {}), new Proxy(Buffer.from("ab"), {}), Object.create(Uint8Array.prototype)]) {
+    throwsWith(() => echoed(stand), ERROR_CODES.INVALID, claims);
+  }
+  throwsWith(() => echoed(5), ERROR_CODES.INVALID, "stdin must be a Buffer, a Uint8Array, or a string, not number");
+  const detached = new Uint8Array(8);
+  structuredClone(detached.buffer, { transfer: [detached.buffer] });
+  throwsWith(() => echoed(detached), ERROR_CODES.INVALID, "stdin is a Uint8Array whose memory was detached, which has no bytes to read");
+  for (const view of [shrunkView(false), shrunkView(true)]) {
+    throwsWith(() => echoed(view), ERROR_CODES.INVALID, "stdin is a Uint8Array whose memory shrank below it, which has no bytes to read");
+  }
+  const memory = new ArrayBuffer(3, { maxByteLength: 3000 });
+  new Uint8Array(memory).set([104, 105, 33]);
+  const env = {
+    get GROW() {
+      memory.resize(3000);
+      return "x";
+    },
+  };
+  assert.equal(echoed(new Uint8Array(memory), { env }), "hi!");
 });
 
 // A MemorySource not made by its constructor holds nothing, and is refused with the library's
@@ -5766,6 +5829,12 @@ testCase("what_is_sent_as_one_string_is_checked_against_one_limit_before_any_tex
         () => wv.openSession("toy", { mounts: [mount(1000)] }),
         ERROR_CODES.INVALID,
         over("a session", b64(1000) + names, b64(999) + names,
+          `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
+      );
+      throwsWith(
+        () => wv.makeSnapshot("toy", { code: "1" }, { mounts: [mount(1000)] }),
+        ERROR_CODES.INVALID,
+        over("a snapshot", b64(1000) + names, b64(999) + names,
           `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
       );
       const session = wv.openSession("toy", { mounts: [mount(999)] });
