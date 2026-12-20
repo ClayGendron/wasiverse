@@ -363,7 +363,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.equal(trappedWrite.exitCode, null);
   assert.equal(rwStore.get("/out.txt").toString("utf8"), "");
   assert.deepEqual(trappedWrite.files.refused, [
-    { mount: "/", method: "close", paths: ["/out.txt"], errno: "ECANCELED", at: "exit", cause: "stopped" },
+    { mount: "/", method: "close", paths: ["/out.txt"], errno: "ECANCELED", at: "end", cause: "stopped" },
   ]);
 
   // Normal close (argc=1) commits sequential "AAA" + "BBB" -> "AAABBB".
@@ -2299,7 +2299,7 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
     assert.deepEqual([done.exitCode, kept ? null : done.stopped !== null], [exitCode, kept ? null : true], label);
     assert.deepEqual(
       done.files.refused.map((r) => [r.method, r.paths, r.errno, r.at, r.cause]),
-      kept ? [] : [["close", ["/work/out.txt"], "ECANCELED", "exit", "stopped"]],
+      kept ? [] : [["close", ["/work/out.txt"], "ECANCELED", "end", "stopped"]],
       label,
     );
     assert.deepEqual(writes, kept ? [["/out.txt", ""], ["/out.txt", "saved"]] : [["/out.txt", ""]], label);

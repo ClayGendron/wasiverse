@@ -749,7 +749,9 @@ impl NativeSession {
     /// lives. A session past its idle time or its lifetime ends here.
     #[napi(getter, catch_unwind)]
     pub fn ended_reason(&self) -> Option<String> {
-        self.session.ended_reason()
+        self.session
+            .ended_reason()
+            .map(|end| end.as_str().to_string())
     }
 
     /// Resolves with why the session ended once it has, or `null` once `backstop_ms` has
@@ -767,7 +769,9 @@ impl NativeSession {
     /// How the program's own shutdown went once the session ended, or `null` before.
     #[napi(getter, catch_unwind)]
     pub fn shutdown_outcome(&self) -> Option<String> {
-        self.session.shutdown_outcome().map(str::to_string)
+        self.session
+            .shutdown_outcome()
+            .map(|outcome| outcome.to_string())
     }
 
     #[napi(catch_unwind)]

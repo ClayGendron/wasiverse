@@ -273,7 +273,7 @@ pub fn completed_json(c: Completed) -> Value {
     let truncated: Vec<&str> = c.truncated.iter().map(|s| stream_name(*s)).collect();
     json!({
         "exitCode": c.exit_code,
-        "stopped": c.stopped,
+        "stopped": c.stopped.as_ref().map(wasiverse::StopReason::as_str),
         "stdoutB64": b64_encode(&c.stdout),
         "stderrB64": b64_encode(&c.stderr),
         "fuelUsed": c.fuel_used.map(js_count),

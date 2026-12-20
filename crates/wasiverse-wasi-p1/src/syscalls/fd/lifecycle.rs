@@ -8,6 +8,7 @@ use super::super::{
 use crate::fs::{FsReply, FsRequest, WasiHostAccess};
 use crate::state::{FdEntry, WasiState};
 use crate::types::{Errno, rights};
+use crate::words::RefusedAt;
 use wasmtime::{Caller, Linker, Result as WasmtimeResult};
 
 pub(super) fn register<T: WasiHostAccess + 'static>(linker: &mut Linker<T>) -> WasmtimeResult<()> {
@@ -323,7 +324,7 @@ async fn handle_sync<T: WasiHostAccess>(
         handle,
         data_only,
     };
-    let write_at = held_writes.then_some("sync");
+    let write_at = held_writes.then_some(RefusedAt::Sync);
     match dispatch_fs_at(caller, mount_idx, req, vec![rel_path], write_at).await? {
         Ok(_) => {
             if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd)

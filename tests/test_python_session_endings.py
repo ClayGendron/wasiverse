@@ -828,7 +828,7 @@ def test_a_turn_hands_its_open_files_writes_over_unless_it_is_stopped(
             assert source.writes("/f.txt") == [b"", b"data"], source.log
         else:
             thrown = wasiverse.RefusedWrite(
-                "/w", "close", ("/w/f.txt",), wasiverse.Errno.ECANCELED, "exit", "stopped"
+                "/w", "close", ("/w/f.txt",), wasiverse.Errno.ECANCELED, "end", "stopped"
             )
             assert (done.files.refused, done.files.refused_total) == ((thrown,), 1)
             assert source.writes("/f.txt") == [b""], source.log

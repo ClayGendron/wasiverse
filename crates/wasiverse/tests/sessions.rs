@@ -11,6 +11,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
+use wasiverse::{SessionEnd, ShutdownOutcome, StopReason};
 use wasiverse_catalog::sha256_hex;
 
 fn repo_root() -> PathBuf {
@@ -154,15 +155,12 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
     };
     assert_eq!(s.run("two;", with_stdin).unwrap().stdout, b"<in>one;two;");
     let exited = s.run("x", TurnOptions::default()).unwrap();
-    assert_eq!(
-        (exited.exit_code, s.ended_reason().as_deref()),
-        (Some(3), None)
-    );
+    assert_eq!((exited.exit_code, s.ended_reason()), (Some(3), None));
     assert_eq!(s.shutdown_outcome(), None);
     let quit = s.run("q", TurnOptions::default()).unwrap();
     assert_eq!(
-        (quit.exit_code, s.ended_reason().as_deref()),
-        (Some(7), Some("quit"))
+        (quit.exit_code, s.ended_reason()),
+        (Some(7), Some(SessionEnd::Quit))
     );
     assert!(s.shutdown_outcome().is_some());
     let Err(Error::SessionEnded { reason }) = s.run("three;", TurnOptions::default()) else {
@@ -494,7 +492,7 @@ fn a_cancelled_turn_stops_and_the_next_turn_runs() {
         ..TurnOptions::default()
     };
     let done = s.run("two;", stopped).unwrap();
-    assert_eq!(done.stopped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stopped, Some(StopReason::Cancelled));
     assert_eq!(done.stdout, b"");
 }
 
@@ -590,8 +588,8 @@ fn a_closed_session_says_its_program_shut_down() {
     s.run("one;", TurnOptions::default()).unwrap();
     s.close();
     assert_eq!(
-        (s.ended_reason().as_deref(), s.shutdown_outcome()),
-        (Some("closed"), Some("finished"))
+        (s.ended_reason(), s.shutdown_outcome()),
+        (Some(SessionEnd::Closed), Some(ShutdownOutcome::Finished))
     );
 }
 
@@ -757,8 +755,8 @@ fn an_idle_session_ends_at_its_idle_time_with_no_call_and_skips_its_shutdown() {
         Some("idle"),
         "the timer ends the idle session before the backstop"
     );
-    assert_eq!(s.ended_reason().as_deref(), Some("idle"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Idle));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let err = s.run("x", TurnOptions::default()).unwrap_err();
     assert!(matches!(err, wasiverse::Error::SessionEnded { ref reason } if reason == "idle"));
 }
@@ -812,5 +810,5 @@ fn the_timer_ends_a_session_without_calling_the_callers_code() {
         at_open,
         "no call after the open"
     );
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
 }

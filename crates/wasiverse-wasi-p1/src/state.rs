@@ -8,6 +8,7 @@ use crate::path::{compute_nested_mounts, normalize_guest_mount_path};
 use crate::types::{
     DEFAULT_MAX_FILE_CALLS, DEFAULT_MAX_OPEN_FILES, DirEntry, Errno, FileRecord, WasiExit, rights,
 };
+use crate::words::{RefusedAt, RefusedCause};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -516,7 +517,7 @@ impl WasiState {
         method: &str,
         paths: &[String],
         err: &FsError,
-        write_at: Option<&str>,
+        write_at: Option<RefusedAt>,
     ) {
         let paths: Vec<String> = paths
             .iter()
@@ -529,12 +530,14 @@ impl WasiState {
         }
         let Some(at) = write_at else { return };
         let cause = if err.is_fault {
-            "fault"
+            RefusedCause::Fault
         } else {
             match err.errno {
-                Errno::Fbig => "limit",
-                Errno::Perm | Errno::Acces | Errno::Rofs | Errno::NoSpc | Errno::Dquot => "refused",
-                _ if at != "call" => "refused",
+                Errno::Fbig => RefusedCause::Limit,
+                Errno::Perm | Errno::Acces | Errno::Rofs | Errno::NoSpc | Errno::Dquot => {
+                    RefusedCause::Denied
+                }
+                _ if at != RefusedAt::Call => RefusedCause::Denied,
                 _ => return,
             }
         };
@@ -549,8 +552,14 @@ impl WasiState {
         if let Some((mount_idx, path)) = self.holds_writes(fd) {
             let mount = self.mounts[mount_idx].guest_path.clone();
             let path = self.sandbox_path(mount_idx, &path);
-            self.file_record
-                .record_refused(&mount, "sync", vec![path], Errno::Io, "exit", "limit");
+            self.file_record.record_refused(
+                &mount,
+                "sync",
+                vec![path],
+                Errno::Io,
+                RefusedAt::End,
+                RefusedCause::Limit,
+            );
         }
     }
 
@@ -573,7 +582,7 @@ impl WasiState {
     /// hand them over.
     fn record_lost_writes(&mut self, fd: u32, method: &str, err: &FsError) {
         if let Some((mount_idx, path)) = self.holds_writes(fd) {
-            self.record_failure(mount_idx, method, &[path], err, Some("exit"));
+            self.record_failure(mount_idx, method, &[path], err, Some(RefusedAt::End));
         }
     }
 
@@ -601,8 +610,8 @@ impl WasiState {
                 "close",
                 vec![path],
                 Errno::Canceled,
-                "exit",
-                "stopped",
+                RefusedAt::End,
+                RefusedCause::Stopped,
             );
         }
     }
@@ -773,7 +782,7 @@ impl WasiState {
         if let Err(err) = self.close_inline_fd(fd, commit)
             && let Some((mount_idx, path)) = held
         {
-            self.record_failure(mount_idx, "close", &[path], &err, Some("exit"));
+            self.record_failure(mount_idx, "close", &[path], &err, Some(RefusedAt::End));
         }
     }
 

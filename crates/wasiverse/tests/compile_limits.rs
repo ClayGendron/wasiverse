@@ -4,7 +4,7 @@
 //! compile took counts against the call's time limit.
 
 use std::time::{Duration, Instant};
-use wasiverse::{Cache, Error, RunOptions, Wasiverse, WasiverseOptions};
+use wasiverse::{Cache, Error, RunOptions, StopReason, Wasiverse, WasiverseOptions};
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
@@ -131,7 +131,11 @@ fn the_time_a_compile_takes_counts_against_the_time_limit() {
     );
     // The compile used the whole limit, so none of the program ran: it ends as a timeout.
     assert_eq!(
-        (done.stopped.as_deref(), done.exit_code, done.fuel_used),
+        (
+            done.stopped.as_ref().map(StopReason::as_str),
+            done.exit_code,
+            done.fuel_used
+        ),
         (Some("timeout"), None, Some(0))
     );
     // A compiled file is kept, so a second call has the whole limit for the program.

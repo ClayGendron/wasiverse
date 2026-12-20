@@ -11,7 +11,8 @@ use wasiverse_core::config::{PoolConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::expiry::Expiry;
 use wasiverse_core::session::{
-    Expired, SessionMachine, SessionPhase, SharedMachine, ShutdownOutcome, TurnConfig, TurnStep,
+    Expired, SessionEnd, SessionMachine, SessionPhase, SharedMachine, ShutdownOutcome, TurnConfig,
+    TurnStep,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostReply;
@@ -86,7 +87,7 @@ fn an_idle_session_ends_idle_at_its_due_time_and_skips_its_shutdown() {
         panic!("a session at its idle due time ends");
     };
     drop(released);
-    assert_eq!(m.ended(), Some("idle"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Idle));
     assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Skipped));
     assert_eq!(m.phase(), SessionPhase::Ended);
     assert!(matches!(m.expire_if_due(at), Expired::Off));
@@ -98,7 +99,7 @@ fn the_lifetime_wins_when_both_bounds_are_due() {
     let mut m = open(&sandbox, Some(1), Some(2));
     let past_both = m.lifetime_ends_at().unwrap() + Duration::from_secs(1);
     assert!(matches!(m.expire_if_due(past_both), Expired::Ended(_)));
-    assert_eq!(m.ended(), Some("lifetime"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Lifetime));
 }
 
 #[test]
@@ -170,12 +171,12 @@ fn a_sweep_skips_a_held_machine_and_queues_it_again() {
     assert_eq!(queue.due_of(s.number()), Some(at));
     let ended = s.with(|_held| queue.sweep(at));
     assert_eq!(ended, 0, "a machine whose lock is held is not touched");
-    assert_eq!(s.with(|m| m.ended().map(str::to_string)), None);
+    assert_eq!(s.with(|m| m.ended().map(ToString::to_string)), None);
     let again = queue.due_of(s.number()).expect("queued again");
     assert!(again > at, "it is looked at again later");
     assert_eq!(queue.sweep(again), 1);
     assert_eq!(
-        s.with(|m| m.ended().map(str::to_string)),
+        s.with(|m| m.ended().map(ToString::to_string)),
         Some("idle".into())
     );
     assert_eq!(queue.len(), 0);
@@ -237,7 +238,7 @@ fn a_waiter_wakes_only_once_the_timer_freed_the_session() {
         };
         assert_eq!(sweeper.join().unwrap(), Some(1));
         let (reason, still_granted) = waiter.join().unwrap();
-        assert_eq!(reason.as_deref(), Some("idle"));
+        assert_eq!(reason, Some(SessionEnd::Idle));
         assert!(!still_granted, "the grant was freed before the waiter woke");
     }
 }
@@ -263,7 +264,7 @@ fn two_sessions_due_at_one_moment_both_end() {
     assert_eq!(queue.sweep(moment), 2);
     for s in [&a, &b] {
         assert_eq!(
-            s.with(|m| m.ended().map(str::to_string)),
+            s.with(|m| m.ended().map(ToString::to_string)),
             Some("idle".into())
         );
         assert_eq!(

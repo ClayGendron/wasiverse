@@ -333,7 +333,8 @@ pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<PyObject> 
     }
     let refused = PyList::empty(py);
     for r in rec.refused {
-        refused.append((r.mount, r.method, r.paths, r.errno.as_u16(), r.at, r.cause))?;
+        let (at, cause) = (r.at.as_str(), r.cause.as_str());
+        refused.append((r.mount, r.method, r.paths, r.errno.as_u16(), at, cause))?;
     }
     d.set_item("calls", calls)?;
     d.set_item("faults", faults)?;

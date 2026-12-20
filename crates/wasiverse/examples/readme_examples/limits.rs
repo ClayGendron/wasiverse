@@ -13,7 +13,7 @@ fn main() -> Result<(), wasiverse::Error> {
         ..Default::default()
     };
     let done = wv.run("python", &["-c", code_spin], opts)?;
-    println!("time    -> {}", done.stopped.unwrap_or_default());
+    println!("time    -> {}", done.stopped.map(|s| s.to_string()).unwrap_or_default());
 
     let code_heavy = "print(sum(n * n for n in range(10**9)))";
     let opts = RunOptions {
@@ -21,7 +21,7 @@ fn main() -> Result<(), wasiverse::Error> {
         ..Default::default()
     };
     let done = wv.run("python", &["-c", code_heavy], opts)?;
-    println!("compute -> {}", done.stopped.unwrap_or_default());
+    println!("compute -> {}", done.stopped.map(|s| s.to_string()).unwrap_or_default());
 
     let code_big = "data = bytearray(512 * 1024 * 1024)";
     let opts = RunOptions {

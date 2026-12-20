@@ -78,9 +78,8 @@ pub struct Wasiverse {
 pub struct Completed {
     /// The program's exit status, or `None` when it was stopped.
     pub exit_code: Option<u8>,
-    /// Why the program was stopped (`"out of fuel"`, `"timeout"`, `"cancelled"`, a trap), or
-    /// `None`.
-    pub stopped: Option<String>,
+    /// Why the program was stopped, or `None` when it exited.
+    pub stopped: Option<crate::StopReason>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     /// Instructions the program used, or `None` when an interrupt stopped it mid-count.

@@ -917,7 +917,7 @@ pub(crate) fn completed(
     }
     Completed {
         exit_code: out.termination.exit_code(),
-        stopped: out.termination.trapped_string(),
+        stopped: crate::StopReason::of(&out.termination),
         stdout: out.stdout,
         stderr: out.stderr,
         fuel_used: out.fuel_used,

@@ -85,6 +85,28 @@ fn native_staged_bytes_limit(limits: &Bound<'_, PyDict>) -> PyResult<usize> {
     Ok(options.staged_bytes_limit())
 }
 
+/// Every word of each set that says how a run, a session, or a write ended, as the library's
+/// enums give them, for the tests that hold Python's and Node's types to them.
+#[pyfunction]
+fn native_ending_words() -> Vec<(&'static str, Vec<&'static str>)> {
+    fn words<T>(all: &'static [T], word: fn(&'static T) -> &'static str) -> Vec<&'static str> {
+        all.iter().map(word).collect()
+    }
+    vec![
+        ("stopped", words(wasiverse::StopReason::ALL, |w| w.as_str())),
+        (
+            "ended_reason",
+            words(wasiverse::SessionEnd::ALL, |w| w.as_str()),
+        ),
+        (
+            "shutdown_outcome",
+            words(wasiverse::ShutdownOutcome::ALL, |w| w.as_str()),
+        ),
+        ("at", words(wasiverse::RefusedAt::ALL, |w| w.as_str())),
+        ("cause", words(wasiverse::RefusedCause::ALL, |w| w.as_str())),
+    ]
+}
+
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
 /// into the guarded module cache) through the front door's download.
 #[pyfunction]
@@ -339,6 +361,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
+    m.add_function(wrap_pyfunction!(native_ending_words, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     #[cfg(feature = "test-switches")]
     m.add_function(wrap_pyfunction!(native_download_test_catalog_modules, m)?)?;

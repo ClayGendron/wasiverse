@@ -551,7 +551,7 @@ fn first_run_download(
 
 fn emit_run_output(opts: &RunOpts, label: &str, out: Completed) -> u8 {
     let exit_code = out.exit_code;
-    let stopped = out.stopped.as_deref();
+    let stopped = out.stopped.as_ref().map(wasiverse::StopReason::as_str);
     let cli_exit = exit_code.unwrap_or(125);
     if opts.json {
         let st = process().stats.snapshot();

@@ -29,7 +29,9 @@ from wasiverse._types import (
     Mount,
     OutputChunk,
     OutputFeed,
+    SessionEnd,
     SessionEnded,
+    ShutdownOutcome,
     _check_count,
     _check_seconds,
     _check_text,
@@ -149,7 +151,7 @@ class Session:
         # The native session, until a close or a forked child lets go of it; then `_let_go_of`
         # keeps why it ended and how its shutdown went, the last answers it gave.
         self._native: Any = None
-        self._last_answers: tuple[str | None, str | None] = (None, None)
+        self._last_answers: tuple[SessionEnd | None, ShutdownOutcome | None] = (None, None)
         self._private_root: _DoorRoot | None = None
         self._root_finalizer: weakref.finalize[Any, Any] | None = None
         self._tool_loop: Any = None
@@ -266,11 +268,11 @@ class Session:
             raise SessionEnded(self._last_answers[0] or "closed")
         return native
 
-    def _ended(self, native: Any) -> str | None:
+    def _ended(self, native: Any) -> SessionEnd | None:
         """Why the session ended, or `None` while it lives. Each way of learning of an ending
         comes here, so whatever the ending, the tool loop and the bytes staged for the
         program's open files are let go of at once."""
-        reason: str | None = native.ended()
+        reason: SessionEnd | None = native.ended()
         if reason is not None:
             self._close_tool_loop()
             self._dispatcher.end()
@@ -295,7 +297,7 @@ class Session:
         process().unregister_session(self)
 
     @property
-    def ended_reason(self) -> str | None:
+    def ended_reason(self) -> SessionEnd | None:
         """Why the session ended, or `None` while it is open. Wasiverse ends a session past its
         idle time or its lifetime when it is read."""
         native = self._native
@@ -304,12 +306,13 @@ class Session:
         return self._ended(native)
 
     @property
-    def shutdown_outcome(self) -> str | None:
+    def shutdown_outcome(self) -> ShutdownOutcome | None:
+        """How the program's own shutdown went once the session ended, or `None` before."""
         native = self._native
         if native is None:
             return self._last_answers[1]
         self._ended(native)
-        outcome: str | None = native.shutdown_outcome()
+        outcome: ShutdownOutcome | None = native.shutdown_outcome()
         return outcome
 
     def __enter__(self) -> Session:

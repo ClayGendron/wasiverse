@@ -14,6 +14,7 @@ use wasiverse::{
     Next, Session, SessionOptions, TurnOptions, Wasiverse,
 };
 use wasiverse::{Cache, WasiverseOptions};
+use wasiverse::{SessionEnd, ShutdownOutcome};
 use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of the Node library share. Its turn opens `/work/out.txt`,
@@ -164,7 +165,7 @@ fn a_stopped_turn_throws_its_open_files_writes_away_and_names_them() {
     for (code, opts) in [("f", fuel), ("t", TurnOptions::default())] {
         let (exit, stopped, causes, log) = turn(code, opts);
         assert_eq!((exit, stopped), (None, true), "{code}");
-        assert_eq!(causes, ["close Canceled exit stopped"], "{code}");
+        assert_eq!(causes, ["close Canceled end stopped"], "{code}");
         assert_eq!(log, ["close keeps=false"], "{code}");
     }
 }
@@ -214,8 +215,8 @@ fn a_close_during_a_turn_stops_it_and_throws_its_open_files_writes_away() {
     written.recv().unwrap();
     session.close();
     let _ = turn.join().unwrap();
-    assert_eq!(session.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(session.shutdown_outcome(), Some("skipped"));
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     assert_eq!(*kept.0.lock().unwrap(), ["close keeps=false"]);
 }
 
@@ -366,8 +367,19 @@ fn a_close_of_a_turn_parked_on_its_caller_ends_it_at_the_callers_answer() {
         session.answer(Answer::File(probe.serve(parked))).unwrap();
         step_to_end(&session, &probe);
         assert_eq!(*probe.kept.0.lock().unwrap(), log, "{code}");
-        assert_eq!(session.ended_reason().as_deref(), Some(reason), "{code}");
-        assert_eq!(session.shutdown_outcome(), Some(outcome), "{code}");
+        assert_eq!(
+            session.ended_reason().as_ref().map(SessionEnd::as_str),
+            Some(reason),
+            "{code}"
+        );
+        assert_eq!(
+            session
+                .shutdown_outcome()
+                .as_ref()
+                .map(ShutdownOutcome::as_str),
+            Some(outcome),
+            "{code}"
+        );
         let me = std::thread::current().id();
         assert!(
             probe.threads.lock().unwrap().iter().all(|t| *t == me),
@@ -405,7 +417,7 @@ fn a_close_while_the_caller_serves_a_parked_write_leaves_the_mount_to_the_caller
     let me = std::thread::current().id();
     assert!(probe.threads.lock().unwrap().iter().all(|t| *t == me));
     assert_eq!(*probe.kept.0.lock().unwrap(), ["close keeps=false"]);
-    assert_eq!(session.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
 }
 
 #[test]

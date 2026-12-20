@@ -14,6 +14,7 @@ use wasiverse::{
     Cache, Completed, Error, Grant, RunOptions, SessionOptions, TurnOptions, Wasiverse,
     WasiverseOptions,
 };
+use wasiverse::{SessionEnd, StopReason};
 use wasiverse_catalog::{CatalogManifest, sha256_hex};
 use wasiverse_store::ArtifactStore;
 use wasiverse_store::download::DownloadSource;
@@ -219,7 +220,7 @@ fn a_javascript_session_keeps_its_declarations_echoes_and_refuses_a_static_impor
         )
     );
     assert_eq!(out(&turn(&mut s, "process.exit(2)")), (Some(2), "", ""));
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
     let Err(Error::SessionEnded { reason }) = s.run("1", TurnOptions::default()) else {
         panic!("a turn after process.exit must be refused");
     };
@@ -267,7 +268,7 @@ fn a_perl_session_keeps_our_and_loses_my() {
         (Some(255), "", "nope\n")
     );
     assert_eq!(out(&turn(&mut s, "exit 4")), (Some(4), "", ""));
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
 }
 
 /// Two sessions from one snapshot: each starts with the state at the snapshot, neither sees the
@@ -347,7 +348,16 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         matches!(&refused, Error::SessionEnded { reason } if reason == line),
         "{program}: {refused:?}"
     );
-    assert_eq!(s.ended_reason().as_deref(), Some(line), "{program}");
+    let ended = s.ended_reason();
+    assert_eq!(
+        ended.as_ref().map(SessionEnd::as_str),
+        Some(line),
+        "{program}"
+    );
+    assert!(
+        matches!(ended, Some(SessionEnd::CwdNotEntered(_))),
+        "{program}"
+    );
 }
 
 #[test]
@@ -409,7 +419,7 @@ fn a_javascript_top_level_await_that_never_settles_ends_the_session() {
             "wasiverse: the turn's top-level await never settled\n"
         )
     );
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
 }
 
 #[test]
@@ -423,7 +433,7 @@ fn javascript_process_exit_after_an_await_stops_the_turn_at_once() {
         "setTimeout(() => console.log('after'), 0); await null; process.exit(3)",
     );
     assert_eq!(out(&done), (Some(3), "", ""));
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
 }
 
 #[test]
@@ -642,7 +652,7 @@ fn a_turns_fuel_limit_stops_it_in_a_session_opened_with_none() {
         ..TurnOptions::default()
     };
     let done = s.run("for (;;) {}", limited).unwrap();
-    assert_eq!(done.stopped.as_deref(), Some("out of fuel"), "{done:?}");
+    assert_eq!(done.stopped, Some(StopReason::OutOfFuel), "{done:?}");
 }
 
 #[test]

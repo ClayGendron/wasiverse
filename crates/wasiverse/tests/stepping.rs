@@ -8,10 +8,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use wasiverse::StopReason;
 use wasiverse::{
     Answer, CancelHandle, Determinism, Errno, Event, FsError, FsReply, FsRequest, Grant,
     HandleFileProvider, Mount, MountSource, Next, OnHostCall, OnOutput, OutputChunk, OutputStream,
-    Root, Run, RunOptions, Wasiverse,
+    RefusedAt, RefusedCause, Root, Run, RunOptions, Wasiverse,
 };
 use wasiverse::{Cache, WasiverseOptions};
 
@@ -348,7 +349,7 @@ fn a_cancelled_handle_stops_a_run_that_starts_after() {
     let done = wv
         .run_wasm(&fixture("spin_infinite.wat"), &["spin"], opts)
         .unwrap();
-    assert_eq!(done.stopped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stopped, Some(StopReason::Cancelled));
     assert_eq!(done.fuel_used, None);
 }
 
@@ -369,7 +370,7 @@ fn a_run_handle_cancels_from_another_thread() {
     let Next::Done(done) = run.step().unwrap() else {
         panic!("expected the end");
     };
-    assert_eq!(done.stopped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stopped, Some(StopReason::Cancelled));
 }
 
 #[test]
@@ -727,7 +728,7 @@ fn refusing_mount(errno: Errno) -> RunOptions {
 
 fn refusals(
     done: &wasiverse::Completed,
-) -> Vec<(String, String, Vec<String>, Errno, String, String)> {
+) -> Vec<(String, String, Vec<String>, Errno, RefusedAt, RefusedCause)> {
     done.files
         .refused
         .iter()
@@ -744,17 +745,20 @@ fn the_record_names_a_write_the_folder_refused_at_close_or_at_exit_by_its_sandbo
     let closed = wv
         .run_wasm(&write_then(true), &["w"], refusing_mount(Errno::NoSpc))
         .unwrap();
-    let at = |at: &str, cause: &str| {
+    let at = |at: RefusedAt, cause: RefusedCause| {
         vec![(
             "/work".to_string(),
             "close".to_string(),
             vec!["/work/out.txt".to_string()],
             Errno::NoSpc,
-            at.to_string(),
-            cause.to_string(),
+            at,
+            cause,
         )]
     };
-    assert_eq!(refusals(&closed), at("close", "refused"));
+    assert_eq!(
+        refusals(&closed),
+        at(RefusedAt::Close, RefusedCause::Denied)
+    );
     assert_eq!(closed.files.refused_total, 1);
     let faults: Vec<_> = closed
         .files
@@ -768,7 +772,7 @@ fn the_record_names_a_write_the_folder_refused_at_close_or_at_exit_by_its_sandbo
         .run_wasm(&write_then(false), &["w"], refusing_mount(Errno::NoSpc))
         .unwrap();
     assert_eq!(exited.exit_code, Some(0));
-    assert_eq!(refusals(&exited), at("exit", "refused"));
+    assert_eq!(refusals(&exited), at(RefusedAt::End, RefusedCause::Denied));
 }
 
 #[test]
@@ -787,8 +791,8 @@ fn the_record_names_the_writes_a_stop_threw_away() {
             "close".to_string(),
             vec!["/work/out.txt".to_string()],
             Errno::Canceled,
-            "exit".to_string(),
-            "stopped".to_string(),
+            RefusedAt::End,
+            RefusedCause::Stopped,
         )]
     );
     assert_eq!(done.files.refused_total, 1);
@@ -807,8 +811,8 @@ fn the_record_names_a_write_to_a_read_only_mount_as_refused_at_the_call() {
             "open".to_string(),
             vec!["/work/out.txt".to_string()],
             Errno::Perm,
-            "call".to_string(),
-            "read-only".to_string(),
+            RefusedAt::Call,
+            RefusedCause::ReadOnly,
         )]
     );
 }

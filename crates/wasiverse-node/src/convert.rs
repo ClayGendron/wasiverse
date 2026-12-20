@@ -32,7 +32,7 @@ pub fn lib_err(err: Error) -> napi::Error {
                 "stdoutB64": b64_encode(&o.stdout),
                 "stderrB64": b64_encode(&o.stderr),
                 "exitCode": o.exit_code,
-                "stopped": o.stopped,
+                "stopped": o.stopped.as_ref().map(wasiverse::StopReason::as_str),
             })),
         });
         let detail = b64_encode(detail.to_string().as_bytes());

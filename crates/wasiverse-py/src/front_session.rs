@@ -388,11 +388,13 @@ impl NativeDoorSession {
     /// Why the session ended, or will once the shutdown under way returns. A session past its
     /// idle time or its lifetime ends here.
     fn ended(&self, py: Python<'_>) -> Option<String> {
-        self.read(py, Session::ended_reason)
+        self.read(py, |s| s.ended_reason().map(|end| end.as_str().to_string()))
     }
 
-    fn shutdown_outcome(&self, py: Python<'_>) -> Option<&'static str> {
-        self.read(py, Session::shutdown_outcome)
+    fn shutdown_outcome(&self, py: Python<'_>) -> Option<String> {
+        self.read(py, |s| {
+            s.shutdown_outcome().map(|outcome| outcome.to_string())
+        })
     }
 
     /// Wait, with Python's lock released, until the session has ended, and return why; `None`

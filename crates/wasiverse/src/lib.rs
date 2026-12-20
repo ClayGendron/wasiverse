@@ -17,6 +17,7 @@
 
 mod catalog;
 mod drive;
+mod endings;
 mod error;
 mod front_door;
 #[doc(hidden)]
@@ -34,6 +35,7 @@ pub mod tools;
 
 pub use catalog::Catalog;
 pub use drive::{Answer, Event, Next, Run};
+pub use endings::{SessionEnd, ShutdownOutcome, StopReason};
 pub use error::{
     EngineError, EngineErrorKind, Error, Feature, SnapshotOutput, SnapshotUse, StoreError,
 };
@@ -54,7 +56,8 @@ pub use session::Session;
 pub use snapshot::{DownloadedFile, Snapshot, SnapshotOrigin};
 pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_wasi_p1::{
-    Errno, FileFault, FileRecord, FsError, FsReply, FsRequest, RefusedWrite,
+    Errno, FileFault, FileRecord, FsError, FsReply, FsRequest, RefusedAt, RefusedCause,
+    RefusedWrite,
 };
 // The parts of a file request and of its reply, which a `HandleFileProvider` reads and writes.
 pub use wasiverse_wasi_p1::{
@@ -76,7 +79,14 @@ pub use wasiverse_wasi_p1::{
 ///
 /// ```compile_fail,E0624
 /// let mut record = wasiverse::FileRecord::default();
-/// record.record_refused("/data", "write", vec![], wasiverse::Errno::Rofs, "call", "read-only");
+/// record.record_refused(
+///     "/data",
+///     "write",
+///     vec![],
+///     wasiverse::Errno::Rofs,
+///     wasiverse::RefusedAt::Call,
+///     wasiverse::RefusedCause::ReadOnly,
+/// );
 /// ```
 ///
 /// ```

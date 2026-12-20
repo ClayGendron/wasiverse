@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use wasiverse::results::{Display, DisplayData, Results};
 use wasiverse::{
-    Catalog, Error, Grant, Session, SessionOptions, Snapshot, TurnOptions, Wasiverse,
+    Catalog, Error, Grant, Session, SessionEnd, SessionOptions, Snapshot, TurnOptions, Wasiverse,
     WasiverseOptions,
 };
 
@@ -143,7 +143,7 @@ fn plain(display: &Display) -> Value {
 
 fn with_ended(mut row: Map<String, Value>, session: &Session) -> Value {
     if let Some(reason) = session.ended_reason() {
-        row.insert("ended".into(), Value::from(reason));
+        row.insert("ended".into(), Value::from(reason.as_str()));
     }
     Value::Object(row)
 }
@@ -227,7 +227,8 @@ impl Run<'_> {
         }
         if step.close {
             session.close();
-            return json!({ "ended": session.ended_reason() });
+            let ended = session.ended_reason();
+            return json!({ "ended": ended.as_ref().map(SessionEnd::as_str) });
         }
         json!({ "error": "Driver", "message": "a step names no action" })
     }

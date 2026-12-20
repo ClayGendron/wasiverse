@@ -22,6 +22,39 @@ from wasiverse.tools import ToolRecord
 
 _UNSET: Any = object()
 
+# The words that say how a run, a session, and a write ended, as the core's `as_str` gives them.
+# A type checker reads the words; a trap's text, or the line of a session whose working
+# directory could not be entered, is any other `str`.
+
+# Why the program was stopped: one of these words, or a trap's text.
+StopReason = (
+    Literal[
+        "timeout",
+        "out of fuel",
+        "out of file calls",
+        "cancelled",
+        "memory limit exceeded",
+        "uncaught exception",
+    ]
+    | str
+)
+
+# Why a session ended: one of these words, a `StopReason` of the turn that ended it, or the line
+# of a first turn that could not enter the working directory.
+SessionEnd = (
+    Literal["closed", "idle", "lifetime", "quit", "exit", "error", "forked", "snapshot error"]
+    | StopReason
+)
+
+# How the program's own shutdown went once its session ended.
+ShutdownOutcome = Literal["finished", "stopped", "skipped"]
+
+# Where a write was refused.
+RefusedAt = Literal["call", "close", "sync", "end"]
+
+# Why a write was refused.
+RefusedCause = Literal["read-only", "denied", "fault", "limit", "stopped"]
+
 
 def _default_async_workers() -> int:
     return min(8, os.cpu_count() or 1)
@@ -279,16 +312,16 @@ class FileFault:
 class RefusedWrite:
     """One write that did not reach its folder. `mount` is the mount's or grant's path in the
     sandbox, `method` the file call, and `paths` the paths in the sandbox. `at` is where it was
-    refused: `"call"`, `"close"`, `"sync"`, or `"exit"`, at the end of the run or the turn. `cause`
-    is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, a `"limit"`, or
+    refused: at the `"call"`, a `"close"`, a `"sync"`, or the `"end"` of the run or the turn.
+    `cause` is `"read-only"`, `"denied"` by the folder, a `"fault"` of your code, a `"limit"`, or
     `"stopped"`, a write a stop threw away."""
 
     mount: str
     method: str
     paths: tuple[str, ...]
     errno: Errno
-    at: str
-    cause: str
+    at: RefusedAt
+    cause: RefusedCause
 
 
 @dataclass(frozen=True)
@@ -473,7 +506,7 @@ class Completed:
     exit_code: int | None
     stdout: bytes
     stderr: bytes
-    stopped: str | None
+    stopped: StopReason | None
     fuel_used: int | None
     truncated: tuple[str, ...] = ()
     files: FileRecord = field(default_factory=FileRecord)

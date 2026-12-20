@@ -638,7 +638,7 @@ def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> Non
             (f"/w/open{i}", "open", Errno.EIO, "call", "fault", "/w"),
             (f"/w/close{i}", "close", Errno.EIO, "close", "fault", "/w"),
             (f"/w/call{i}", "mkdir", Errno.EIO, "call", "fault", "/w"),
-            (f"/w/exit{i}", "close", Errno.EIO, "exit", "fault", "/w"),
+            (f"/w/exit{i}", "close", Errno.EIO, "end", "fault", "/w"),
         ]
     assert refused == sorted(want)
     assert all(isinstance(r, RefusedWrite) for r in done.files.refused)

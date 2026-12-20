@@ -23,8 +23,8 @@ use wasiverse::results::{DisplayData, Results};
 use wasiverse::{
     Answer, Cache, CancelHandle, Catalog, Completed, Determinism, EngineErrorKind, Errno, Error,
     Event, FsError, FsReply, FsRequest, Grant, HandleFileProvider, Mount, MountSource, Next,
-    OnHostCall, OnOutput, OutputKeep, OutputStream, Root, Run, RunOptions, SnapshotFrom, Wasiverse,
-    WasiverseOptions,
+    OnHostCall, OnOutput, OutputKeep, OutputStream, Root, Run, RunOptions, SnapshotFrom,
+    StopReason, Wasiverse, WasiverseOptions,
 };
 
 /// A mount Python serves. A run stepped by hand hands each of its file operations to Python, so
@@ -57,7 +57,7 @@ pub fn error_to_py(err: Error) -> PyErr {
                 let d = PyDict::new(py);
                 let filled = (|| -> PyResult<()> {
                     d.set_item("exit_code", out.exit_code)?;
-                    d.set_item("stopped", out.stopped.as_deref())?;
+                    d.set_item("stopped", out.stopped.as_ref().map(StopReason::as_str))?;
                     d.set_item("fuel_used", py.None())?;
                     d.set_item("stdout", PyBytes::new(py, &out.stdout))?;
                     d.set_item("stderr", PyBytes::new(py, &out.stderr))
@@ -559,7 +559,7 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
 pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
     let d = PyDict::new(py);
     d.set_item("exit_code", done.exit_code)?;
-    d.set_item("stopped", done.stopped)?;
+    d.set_item("stopped", done.stopped.as_ref().map(StopReason::as_str))?;
     d.set_item("stdout", PyBytes::new(py, &done.stdout))?;
     d.set_item("stderr", PyBytes::new(py, &done.stderr))?;
     d.set_item("fuel_used", done.fuel_used)?;

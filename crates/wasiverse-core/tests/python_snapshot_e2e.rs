@@ -13,7 +13,7 @@ use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::{CoreError, Termination};
-use wasiverse_core::session::TurnConfig;
+use wasiverse_core::session::{SessionEnd, TurnConfig};
 use wasiverse_core::snapshot::Snapshot;
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest};
@@ -304,7 +304,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     ));
 
     session.close();
-    assert_eq!(session.ended(), Some("closed"));
+    assert_eq!(session.ended(), Some(&SessionEnd::Closed));
 
     // Restore reloaded checkpoint into a fresh session and verify `x == 42` survived!
     let mut restored_session = sandbox
@@ -367,7 +367,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     assert_eq!(t_quit.termination, Termination::Exited(3));
     assert_eq!(String::from_utf8_lossy(&t_quit.stdout).trim(), "bye");
     assert!(t_quit.ended_session);
-    assert_eq!(restored_session.ended(), Some("quit"));
+    assert_eq!(restored_session.ended(), Some(&SessionEnd::Quit));
 
     // 5. Exercise prepare_snapshot (prelude snapshot) + loading from a normal 0755 directory +
     //    matplotlib/mpl-data inner-member ZipFs reads!

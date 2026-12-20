@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! WASI preview1 constants, ABI types, error codes, and filesystem call records.
 
+use crate::words::{RefusedAt, RefusedCause};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -443,12 +444,10 @@ pub struct RefusedWrite {
     /// The paths in the sandbox it was for.
     pub paths: Vec<String>,
     pub errno: Errno,
-    /// Where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the
-    /// run or the end of the turn.
-    pub at: String,
-    /// Why: `"read-only"`, `"refused"` by the folder, a `"fault"` of the caller's code, a
-    /// `"limit"`, or `"stopped"` for a write a stop threw away.
-    pub cause: String,
+    /// Where it was refused.
+    pub at: RefusedAt,
+    /// Why it was refused.
+    pub cause: RefusedCause,
 }
 
 /// What a run's file calls did: how many of each call, the calls the caller's code answered
@@ -494,8 +493,8 @@ impl FileRecord {
         method: &str,
         paths: Vec<String>,
         errno: Errno,
-        at: &str,
-        cause: &str,
+        at: RefusedAt,
+        cause: RefusedCause,
     ) {
         self.refused_total += 1;
         if self.refused.len() < MAX_RECORDED_REFUSALS {
@@ -504,8 +503,8 @@ impl FileRecord {
                 method: method.to_string(),
                 paths,
                 errno,
-                at: at.to_string(),
-                cause: cause.to_string(),
+                at,
+                cause,
             });
         }
     }
@@ -539,8 +538,8 @@ mod record_tests {
                 "close",
                 vec![format!("/m/{i}")],
                 Errno::Io,
-                "close",
-                "refused",
+                RefusedAt::Close,
+                RefusedCause::Denied,
             );
         }
         assert_eq!(MAX_RECORDED_FAULTS, 1000);

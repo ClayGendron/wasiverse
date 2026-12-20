@@ -14,6 +14,7 @@ use wasiverse::{
     Answer, Cache, Error, Event, Next, OnHostCall, OnOutput, Session, SessionOptions, TurnOptions,
     Wasiverse, WasiverseOptions,
 };
+use wasiverse::{SessionEnd, ShutdownOutcome};
 use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of a session's life share, in Rust and Node: its turn `d`
@@ -297,8 +298,8 @@ fn an_ended_session_answers_every_call_with_its_reason_and_a_close_does_nothing(
     ended(s.snapshot().unwrap_err(), "quit");
     s.close();
     s.request_close();
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
-    assert_eq!(s.shutdown_outcome(), Some("finished"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Finished));
     assert_eq!(s.wait_limit(), None);
 }
 
@@ -328,8 +329,8 @@ fn a_step_in_flight_refuses_every_call_at_once_and_a_close_waits_for_it() {
     assert_eq!((answers.3, answers.4, answers.5), (None, None, None));
     let closer = Arc::clone(&s);
     at_once("a close during a step", move || closer.close());
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let _ = stepping.join().unwrap();
 }
 
@@ -345,7 +346,7 @@ fn a_close_requested_during_a_step_returns_at_once_and_the_step_ends_the_session
     s.request_close();
     let reason = wasiverse::internal::wait_ended(&s, BACKSTOP);
     assert_eq!(reason.as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let _ = stepping.join().unwrap();
 }
 
@@ -385,7 +386,7 @@ fn a_serve_in_flight_refuses_every_call_at_once() {
     drop(release);
     // An open session's shutdown runs in this call, and it calls no host function.
     s.request_close();
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
     assert!(entered.try_recv().is_err(), "the shutdown called the host");
 }
 
@@ -419,7 +420,7 @@ fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code(
             probe.wait_limit(),
         )
     });
-    assert_eq!(answers.0.as_deref(), Some("closed"), "the reason to come");
+    assert_eq!(answers.0, Some(SessionEnd::Closed), "the reason to come");
     assert_eq!(answers.1, None);
     ended(answers.2, "closed");
     ended(answers.3, "closed");
@@ -432,8 +433,8 @@ fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code(
     });
     held.release.send(()).unwrap();
     closing.join().unwrap();
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("finished"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Finished));
 }
 
 #[test]
@@ -445,8 +446,8 @@ fn a_close_from_another_thread_ends_a_parked_turn_at_once() {
     assert!(matches!(s.step().unwrap(), Next::Event(_)));
     let closer = Arc::clone(&s);
     at_once("a close of a parked turn", move || closer.close());
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     ended(s.step().unwrap_err(), "closed");
 }
 
@@ -465,8 +466,8 @@ fn a_close_from_on_output_inside_run_returns_at_once() {
     let runner = Arc::clone(&s);
     let ran = at_once("a close from on_output", move || runner.run("x", streamed));
     ended(ran.unwrap_err(), "closed");
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
 }
 
 #[test]
@@ -492,8 +493,8 @@ fn a_close_from_the_callers_code_during_the_sessions_own_close_returns() {
         closer.close()
     });
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("finished"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Finished));
 }
 
 #[test]
@@ -529,8 +530,8 @@ fn a_close_during_runs_serve_of_a_tool_with_no_limit_returns() {
     at_once("a close during a tool with no limit", move || {
         closer.close()
     });
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let _ = running.join().unwrap();
     drop(release);
 }
@@ -703,7 +704,7 @@ fn a_quits_shutdown_calls_no_tool_and_says_so_as_a_close_does() {
     let s = wv.open_session("life", opts).unwrap();
     s.run(KEEP_PING, turn()).unwrap();
     s.run("q", turn()).unwrap();
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
     assert_eq!(calls(&tool_calls), 0);
     assert_eq!(
         seen(folder.path()),
@@ -767,7 +768,7 @@ fn an_idle_or_lifetime_end_runs_no_shutdown_and_calls_nothing_of_the_callers() {
         let reason = wasiverse::internal::wait_ended(&s, BACKSTOP);
         let want = if idle { "idle" } else { "lifetime" };
         assert_eq!(reason.as_deref(), Some(want));
-        assert_eq!(s.shutdown_outcome(), Some("skipped"));
+        assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
         assert_eq!(calls(&count), 0);
         assert!(!folder.path().join("seen").exists());
     }

@@ -379,8 +379,8 @@ pub struct SnapshotOutput {
     pub stderr: Vec<u8>,
     /// The code's exit status, when it exited.
     pub exit_code: Option<u8>,
-    /// How the code was stopped, when it was: "out of fuel", "timeout", or a trap's message.
-    pub stopped: Option<String>,
+    /// How the code was stopped, when it was.
+    pub stopped: Option<crate::StopReason>,
 }
 
 impl From<CoreError> for Error {
@@ -402,7 +402,7 @@ impl From<CoreError> for Error {
                 completed: output.map(|o| {
                     Box::new(SnapshotOutput {
                         exit_code: o.termination.exit_code(),
-                        stopped: o.termination.trapped_string(),
+                        stopped: crate::StopReason::of(&o.termination),
                         stdout: o.stdout,
                         stderr: o.stderr,
                     })

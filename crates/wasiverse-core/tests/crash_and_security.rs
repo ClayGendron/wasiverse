@@ -19,7 +19,9 @@ use wasiverse_core::error::{CoreError, Termination};
 use wasiverse_core::grants::{
     GrantJudgeContext, check_snapshot_dir_against_writable_grants, judge_host_grants,
 };
-use wasiverse_core::session::{Closing, Expired, ShutdownOutcome, TurnConfig, TurnStep};
+use wasiverse_core::session::{
+    Closing, Expired, SessionEnd, ShutdownOutcome, TurnConfig, TurnStep,
+};
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest, Step, StepPhase};
 use wasiverse_core::wasi_p1::{
@@ -1262,7 +1264,7 @@ fn a_session_its_timer_ends_or_that_is_dropped_sends_no_close_to_a_served_mount(
                 panic!("the session was not due");
             };
             drop(released);
-            assert_eq!(sess.ended(), Some("idle"));
+            assert_eq!(sess.ended(), Some(&SessionEnd::Idle));
         }
         drop(sess);
         let served = served.into_inner();
@@ -1307,7 +1309,11 @@ fn a_close_that_lands_as_a_turn_finishes_closes_a_served_preopens_handle() {
             let done = work.run(&mut |seq, req| served.borrow_mut().answer(seq, req));
             sess.end_shutdown(done);
         }
-        assert_eq!(sess.ended(), Some(ended), "{turn_ending:?}");
+        assert_eq!(
+            sess.ended().map(SessionEnd::as_str),
+            Some(ended),
+            "{turn_ending:?}"
+        );
         assert_eq!(
             sess.shutdown_outcome(),
             Some(&ShutdownOutcome::Clean),
@@ -1472,7 +1478,7 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
         .expect("run quit turn");
     assert_eq!(out.termination, Termination::Exited(7));
     assert!(out.ended_session);
-    assert_eq!(sess.ended(), Some("quit"));
+    assert_eq!(sess.ended(), Some(&SessionEnd::Quit));
     assert!(matches!(
         sess.shutdown_outcome(),
         Some(ShutdownOutcome::Trapped(_))

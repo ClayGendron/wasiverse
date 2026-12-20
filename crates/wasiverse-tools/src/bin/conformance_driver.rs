@@ -551,7 +551,7 @@ fn run_case(wv: &Wasiverse, wasm_dir: &Path, case: &Case) -> Value {
     let mut row = json!({
         "id": case.id,
         "exit_code": out.exit_code,
-        "stopped": out.stopped,
+        "stopped": out.stopped.as_ref().map(wasiverse::StopReason::as_str),
         "stdout_b64": b64_encode(&out.stdout),
         "stderr_b64": b64_encode(&out.stderr),
         "fuel_used": out.fuel_used,

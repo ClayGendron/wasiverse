@@ -13,6 +13,7 @@ pub use crate::fs::{WasiHostAccess, WasiHostReply, WasiHostRequest};
 use crate::fs::{FsError, FsReply, FsRequest, HandleFs};
 use crate::state::{FdEntry, MountBackend, WasiState};
 use crate::types::Errno;
+use crate::words::{RefusedAt, RefusedCause};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -108,8 +109,8 @@ pub(crate) fn record_mount_rofs(
         method,
         paths,
         Errno::Perm,
-        "call",
-        "read-only",
+        RefusedAt::Call,
+        RefusedCause::ReadOnly,
     );
     Errno::Perm
 }
@@ -242,19 +243,19 @@ pub(crate) async fn dispatch_fs<T: WasiHostAccess>(
         mount_idx,
         req,
         record_paths,
-        is_write.then_some("call"),
+        is_write.then_some(RefusedAt::Call),
     )
     .await
 }
 
 /// Charge and send a call, as `dispatch_fs` does, which keeps the program's writes at
-/// `write_at` when it names a place: `"call"`, `"close"`, or `"sync"`.
+/// `write_at` when it names a place: at the call, a close, or a sync.
 pub(crate) async fn dispatch_fs_at<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     mount_idx: usize,
     req: FsRequest,
     record_paths: Vec<String>,
-    write_at: Option<&str>,
+    write_at: Option<RefusedAt>,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
     check_interrupted_before_host(caller, mount_idx)?;
     let count_calls = caller.data().wasi().mounts[mount_idx].count_calls;
@@ -289,19 +290,19 @@ pub(crate) async fn close_removed_handle<T: WasiHostAccess>(
             .try_charge_file_call(req.method_name());
     }
     let commits = matches!(req, FsRequest::Close { commit: true, .. });
-    let write_at = (commits && held_writes).then_some("close");
+    let write_at = (commits && held_writes).then_some(RefusedAt::Close);
     send_fs(caller, mount_idx, req, record_paths, write_at).await
 }
 
 /// Send a call that has been charged, read the interrupt after a call on a served mount, and
-/// record what a failure says. `write_at` names where the call keeps the program's writes,
-/// `"call"`, `"close"`, or `"sync"`, and is `None` for a call that keeps none.
+/// record what a failure says. `write_at` names where the call keeps the program's writes, at
+/// the call, a close, or a sync, and is `None` for a call that keeps none.
 async fn send_fs<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     mount_idx: usize,
     req: FsRequest,
     record_paths: Vec<String>,
-    write_at: Option<&str>,
+    write_at: Option<RefusedAt>,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
     let method = req.method_name();
     let raw = dispatch_raw(caller, mount_idx, req).await;

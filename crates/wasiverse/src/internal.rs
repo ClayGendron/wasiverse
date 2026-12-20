@@ -106,7 +106,7 @@ pub struct EndWatch(wasiverse_core::session::SharedMachine);
 impl EndWatch {
     /// As [`wait_ended`].
     pub fn wait(&self, backstop: std::time::Duration) -> Option<String> {
-        self.0.wait_ended(backstop)
+        self.0.wait_ended(backstop).map(|end| end.to_string())
     }
 }
 
