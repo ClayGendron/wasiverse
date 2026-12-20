@@ -999,6 +999,18 @@
           ]
         ]
       }
+    },
+    {
+      "id": "a_file_has_one_inode_from_its_full_path_by_stat_by_handle_and_by_listing",
+      "files": {
+        "/d/x": "dx",
+        "/e/x": "ex"
+      },
+      "code": "import os\nfor p in ('/w/d/x', '/w/e/x', '/w/d'):\n    fd = os.open(p, os.O_RDONLY)\n    parent, name = p.rsplit('/', 1)\n    listed = [e.inode() for e in os.scandir(parent) if e.name == name]\n    print(os.stat(p).st_ino == os.fstat(fd).st_ino == listed[0])\n    os.close(fd)\nprint(os.stat('/w/d/x').st_ino != os.stat('/w/e/x').st_ino)\n",
+      "expect": {
+        "stdout": "True\nTrue\nTrue\nTrue\n",
+        "faults": []
+      }
     }
   ]
 }
