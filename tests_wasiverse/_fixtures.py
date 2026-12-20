@@ -40,11 +40,12 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 _STAGED_PYTHON_NAMES = {"python-MANIFEST": "MANIFEST", "python-SHA256SUMS": "SHA256SUMS"}
 
 
-def stage_store(store: Path) -> None:
+def stage_store(store: Path, guests: Path | None = None) -> None:
     """Put each staged program's files where the store keeps them, `<store>/<tag>/<path>`, so a run
     finds them by name as it finds a download. A file is linked where the file system allows it,
     since a copy of Python's set costs hundreds of megabytes, and copied otherwise. A link already
-    in place is left alone and a stale one replaced; a program not built here stays absent."""
+    in place is left alone and a stale one replaced; a program not built here stays absent. It is
+    safe to call from several processes at once."""
     import tomllib
 
     catalog = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
@@ -60,21 +61,35 @@ def stage_store(store: Path) -> None:
                 asset = str(item["asset_name"])
                 source = store / _STAGED_PYTHON_NAMES.get(asset, asset)
             else:
-                source = GUESTS_DIR / local.name
+                source = (guests or GUESTS_DIR) / local.name
             target = store / tag / local
             if not source.is_file():
                 continue
-            if target.exists():
-                if os.path.samefile(source, target):
-                    continue
-                target.unlink()
+            if target.exists() and os.path.samefile(source, target):
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
+            # Test workers stage the same store at the same moment. Each makes the file under a
+            # name of its own and renames it into place, so no worker finds a file half made
+            # or taken away, and the last rename leaves the same file as the first.
+            mine = target.with_name(f".{target.name}.{os.getpid()}.staging")
             try:
-                os.link(source, target)
-            except OSError:
-                import shutil
+                try:
+                    os.link(source, mine)
+                except OSError:
+                    import shutil
 
-                shutil.copyfile(source, target)
+                    shutil.copyfile(source, mine)
+                try:
+                    os.replace(mine, target)
+                except OSError:
+                    # Windows refuses to replace a file another worker has open. That worker
+                    # put it there a moment ago, so it is kept when it holds the same bytes.
+                    import filecmp
+
+                    if not (target.is_file() and filecmp.cmp(source, target, shallow=False)):
+                        raise
+            finally:
+                mine.unlink(missing_ok=True)
 
 
 # Set to "1" where the staged Python set is built from this tree and is always there, as in the
