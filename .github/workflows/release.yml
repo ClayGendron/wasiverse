@@ -2116,6 +2116,12 @@ jobs:
             stage_listed incoming/stage1 STAGE1_SHA256SUMS
           fi
           if [ "$BUILD_RUNNERS" = "true" ]; then
+            # The download takes every upload whose name starts packed-, each checked only
+            # against the sums inside it, so the release takes one folder for each platform of
+            # the table and refuses any other.
+            want="$(python3 -I release/platforms.py list | cut -f1 | sed 's/^/packed-/' | LC_ALL=C sort)"
+            got="$(find incoming/packed -mindepth 1 -maxdepth 1 | sed 's|^incoming/packed/||' | LC_ALL=C sort)"
+            [ "$got" = "$want" ] || { echo "ERROR: the packed uploads are not one for each platform: ${got//$'\n'/ }" >&2; exit 1; }
             for dir in incoming/packed/*/; do
               stage_listed "${dir%/}" PACKED_SHA256SUMS
             done

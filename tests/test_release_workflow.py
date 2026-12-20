@@ -1641,6 +1641,36 @@ def test_the_release_reads_no_cache_the_other_workflows_write(wf: dict[str, Any]
         assert "wasiverse-py-layers-" not in other.read_text(encoding="utf-8"), other.name
 
 
+def test_the_release_takes_one_packed_upload_for_each_platform_and_no_other(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    """The download takes every upload whose name matches `packed-*`, and each is checked only
+    against the sums inside it. So the folders must be exactly one for each platform."""
+    attest = job(wf, "stage2-attest-and-verify")
+    step = attest["steps"][step_index(attest, "for dir in incoming/packed/*/; do")]
+    start = step["run"].index('want="$(python3 -I release/platforms.py list')
+    end = step["run"].index("for dir in incoming/packed/*/; do")
+    check = "set -euo pipefail\n" + step["run"][start:end]
+    names = _release_module("platforms").NAMES
+    cases = {
+        "each once": ([f"packed-{n}" for n in names], True),
+        "one more": ([f"packed-{n}" for n in names] + ["packed-other"], False),
+        "one missing": ([f"packed-{n}" for n in names[1:]], False),
+        "none": ([], False),
+    }
+    for i, (what, (folders, passes)) in enumerate(cases.items()):
+        cwd = tmp_path / str(i)
+        (cwd / "release").mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / "release" / "platforms.py", cwd / "release" / "platforms.py")
+        (cwd / "incoming" / "packed").mkdir(parents=True)
+        for folder in folders:
+            (cwd / "incoming" / "packed" / folder).mkdir()
+        done = run_bash(check, cwd, {})
+        assert (done.returncode == 0) is passes, (what, done.stderr)
+        if not passes:
+            assert "not one for each platform" in done.stderr, what
+
+
 def _npm_setup(j: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The job's Node step and the guard step right after it."""
     steps = j["steps"]
