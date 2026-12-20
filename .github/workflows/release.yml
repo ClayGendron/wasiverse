@@ -286,7 +286,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/release-guests
-          uv sync --group dev
+          uv sync --locked --group dev
 
           if [ "$BUILD_PYTHON" = "true" ]; then
             scripts/00_download.sh
@@ -721,7 +721,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv sync --group dev
+          uv sync --locked --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels build/bun
@@ -1961,7 +1961,7 @@ jobs:
           set -euo pipefail
           [ "$SHARD" != "none" ] || { echo "ERROR: unexpected sentinel shard 'none'" >&2; exit 1; }
           (cd incoming/packed && sha256sum -c PACKED_SHA256SUMS)
-          uv sync --group dev
+          uv sync --locked --group dev
           uv pip install --force-reinstall --no-deps incoming/packed/wasiverse-*.whl
 
           PY_STORE="$(mktemp -d)"
