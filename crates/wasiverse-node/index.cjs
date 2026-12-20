@@ -1155,7 +1155,7 @@ module.exports = {
 Object.defineProperty(module.exports, TEST_SENDABLE_BYTES, {
   set(bytes) {
     if (bytes !== null && !hasTestSwitches(loadNative())) {
-      throw invalid("this build of wasiverse has no test switches, so it takes no test ceiling");
+      throw invalid("this build of wasiverse has no test switches, so it takes no test limit on the bytes sent");
     }
     testSendableBytes = bytes;
   },
