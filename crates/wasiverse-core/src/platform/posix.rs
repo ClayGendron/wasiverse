@@ -962,11 +962,33 @@ impl OwnPrivateDir {
     }
 
     /// Remove the folder `name` in the folder, and all it holds. A link is removed, never
-    /// followed. A folder of this user's that does not let its owner list, enter, or change it
-    /// is first given those rights back. Nothing there is in use, so the work is done one
-    /// folder at a time with one descriptor open, going back up by `..` and checking each
-    /// step's identity. An absent `name` is not an error. On an error what is left stays.
+    /// followed. A filesystem mounted inside is never entered, and the removal stops there. A
+    /// folder of this user's that does not let its owner list, enter, or change it is first given
+    /// those rights back. Nothing there is in use, so the work is done one folder at a time with
+    /// one descriptor open, going back up by `..` and checking each step's identity. An absent
+    /// `name` is not an error. On an error what is left stays.
     pub fn remove_tree(&self, name: &str) -> io::Result<()> {
+        self.remove_tree_on(name, None)
+    }
+
+    /// [`Self::remove_tree`], with the device the held folder is taken to be on given by a test.
+    fn remove_tree_on(&self, name: &str, device: Option<u64>) -> io::Result<()> {
+        // A folder on another device is a filesystem mounted inside the tree. Its files are not
+        // the tree's to remove, so the removal stops there and the tree is left.
+        let device = match device {
+            Some(device) => device,
+            None => stat_id(&fstat_fd(self.fd.as_raw_fd())?).0,
+        };
+        let on_this_device = |st: &libc::stat| {
+            if stat_id(st).0 == device {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "a filesystem is mounted inside the folder",
+                ))
+            }
+        };
         let top = c_name(name)?;
         let st = match stat_at(self.fd.as_raw_fd(), &top) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -978,6 +1000,7 @@ impl OwnPrivateDir {
                 "not a folder",
             ));
         }
+        on_this_device(&st)?;
         /// A folder on the way down: who it is, its name in its parent, and the folders in it
         /// still to remove.
         struct Level {
@@ -1002,6 +1025,7 @@ impl OwnPrivateDir {
                     unlink_at(current.as_raw_fd(), &child, 0)?;
                     continue;
                 }
+                on_this_device(&st)?;
                 let next = open_subdir(current.as_raw_fd(), &child, &st)?;
                 let folders = clear_files(&next)?;
                 current = next;
@@ -1274,6 +1298,22 @@ mod own_private_dir_tests {
         std::fs::write(base.path().join("real"), b"mark").expect("a file");
         std::os::unix::fs::symlink(base.path().join("real"), folder.join("link")).expect("a link");
         assert!(held.open_lock("link").is_err());
+    }
+
+    #[test]
+    fn a_removal_never_enters_a_folder_on_another_device() {
+        let base = tempfile::tempdir().expect("a folder");
+        let folder = base.path().join("held");
+        std::fs::create_dir_all(folder.join("root").join("mounted")).expect("a folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("set");
+        std::fs::write(folder.join("root").join("mounted").join("kept"), b"kept").expect("a file");
+        let held = OwnPrivateDir::open(&folder).expect("held");
+        // Taking the tree to be on another device makes every folder in it look like a mount.
+        assert!(held.remove_tree_on("root", Some(u64::MAX)).is_err());
+        let kept = folder.join("root").join("mounted").join("kept");
+        assert_eq!(std::fs::read(kept).expect("kept"), b"kept");
+        held.remove_tree("root").expect("removed");
+        assert!(!folder.join("root").exists());
     }
 
     #[test]
