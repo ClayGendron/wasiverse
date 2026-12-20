@@ -205,6 +205,11 @@ pub fn walk_host_path(
             continue;
         }
         if seg == ".." {
+            // The kernel steps to a parent only from a folder. A path that steps past a file
+            // names nothing, and is refused here as the kernel would refuse it.
+            if !stack.last().unwrap().2.is_dir() {
+                return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+            }
             if stack.len() > 1 {
                 stack.pop();
             }

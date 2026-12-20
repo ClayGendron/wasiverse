@@ -527,6 +527,19 @@ mod missing_folder_tests {
         // A folder another run made first is left as it is.
         create_missing_folders(&walked).expect("made twice");
     }
+
+    #[test]
+    fn a_parent_step_past_a_file_is_not_a_folder() {
+        let base = tempfile::tempdir().expect("a folder");
+        std::fs::write(base.path().join("a-file"), b"x").expect("a file");
+        std::fs::create_dir(base.path().join("there")).expect("a folder");
+        for last in ["missing", "there"] {
+            let path = base.path().join("a-file").join("..").join(last);
+            let refused = walk_host_path(&path, true, true).expect_err("a file has no parent step");
+            assert_eq!(refused.raw_os_error(), Some(libc::ENOTDIR), "{last}");
+        }
+        assert!(!base.path().join("missing").exists());
+    }
 }
 
 #[cfg(test)]
