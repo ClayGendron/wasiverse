@@ -375,4 +375,4 @@ The names differ, and so do some units. A time limit of ten seconds is `timeout_
 | A session's idle limit | `idle_timeout_s`, seconds | `idleTimeoutMs`, milliseconds | `idle_timeout`, a `Duration` | none | 15 minutes |
 | A session's lifetime | `lifetime_s`, seconds | `lifetimeMs`, milliseconds | `lifetime`, a `Duration` | none | none |
 
-In Rust, a run's limit is an `Option`, and `None` means no limit, apart from `max_staged_bytes`, where it takes the default. A session's `timeout` and a turn's limits are `Option<Option<_>>`. There `None` takes the default, or the session's, and `Some(None)` lifts it.
+In Rust, a run's limit is an `Option`, and `None` means no limit, apart from `max_staged_bytes`, where it takes the default. A turn's limits are `Option<Option<_>>`. There `None` takes the session's, and `Some(None)` lifts it. A session's `timeout` limits each turn, and its `snapshot_timeout` limits `make_snapshot`, 600 seconds by default.

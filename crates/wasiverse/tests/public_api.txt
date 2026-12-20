@@ -619,7 +619,8 @@ wasiverse::SessionOptions
     pub local_imports: bool
     pub results: crate::results::Results
     pub max_memory_bytes: Option<usize>
-    pub timeout: Option<Option<Duration>>
+    pub timeout: Option<Duration>
+    pub snapshot_timeout: Option<Duration>
     pub max_fuel: Option<u64>
     pub max_output_bytes: Option<usize>
     pub max_file_calls: Option<u64>
@@ -636,9 +637,7 @@ wasiverse::SessionOptions
     pub lifetime: Option<Duration>
     pub shutdown_timeout: Duration
     pub snapshot: Option<Snapshot>
-    pub fn snapshot_timeout(&self) -> Option<Duration>
     pub fn staged_bytes_limit(&self) -> usize
-    pub fn turn_timeout(&self) -> Option<Duration>
     impl Default for SessionOptions
 wasiverse::ShutdownOutcome
   #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

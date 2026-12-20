@@ -1190,16 +1190,9 @@ def every_default_findings(pages: dict[str, str]) -> list[str]:
                                 f"{written(staged_ceiling)} or the memory limit"
                             )
                         continue
-                    if struct == "SessionOptions" and field == "timeout":
-                        want = code_value(core["timeout_s"], core)[1]
-                        if (
-                            stated(part) != want
-                            or f"{snapshot_s:g} seconds for `make_snapshot`" not in part
-                        ):
-                            found.append(
-                                f"{where}: {part}, and the code gives {want:g} a turn "
-                                f"and {snapshot_s:g} a snapshot"
-                            )
+                    if struct == "SessionOptions" and field == "snapshot_timeout":
+                        if stated(part) != snapshot_s:
+                            found.append(f"{where}: {part}, and the code gives {snapshot_s:g}")
                         continue
                     want = (
                         ("w", "session")

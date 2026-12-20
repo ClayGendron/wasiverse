@@ -79,7 +79,7 @@ WEST
 
 A `Grant` gives a program a folder from your machine. `Grant::read_only(host_path, sandbox_path)` grants it read-only, and `Grant::writable` lets the program write in it. A relative host path is read from the folder your process runs in.
 
-Every limit is a field of `RunOptions`. A limit set to `None` has no limit, apart from `max_staged_bytes`, where `None` takes the default. A session's `timeout` and a turn's limits are `Option<Option<_>>`, as [their tables](#fields-of-sessionoptions) say. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
+Every limit is a field of `RunOptions`. A limit set to `None` has no limit, apart from `max_staged_bytes`, where `None` takes the default. A turn's limits are `Option<Option<_>>`, as [its table](#fields-of-turnoptions) says. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
 
 ```rust
 use std::time::Duration;
@@ -599,7 +599,8 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `env`, `grants`, `mounts`, `root`, `cwd`, `import_path`, `local_imports`, `determinism` | As in `RunOptions`, for the whole session | as in `RunOptions` |
 | `results` | `Results::Values` or `Results::Figures`, for each turn of the `python` program | `Results::Off` |
 | `max_memory_bytes` | Memory limit | 1 GiB |
-| `timeout` | Each turn's time limit, and the limit on `make_snapshot`. It is an `Option<Option<Duration>>`. `None` takes the default, and `Some(None)` lifts it | 60 seconds a turn, 600 seconds for `make_snapshot` |
+| `timeout` | Each turn's time limit | 60 seconds |
+| `snapshot_timeout` | The time limit on `make_snapshot` | 600 seconds |
 | `max_fuel` | Each turn's compute limit, in instructions | none |
 | `max_output_bytes` | Bytes kept of each output stream of a turn | 16 MiB |
 | `max_file_calls` | File-call limit of a turn | 10,000 |
@@ -614,7 +615,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `shutdown_timeout` | How long the program's own shutdown may take at a close | 5 seconds |
 | `snapshot` | A `Snapshot` to start from. The session is a fork of the session that made it | none |
 
-`staged_bytes_limit()`, `turn_timeout()`, and `snapshot_timeout()` give those limits with their defaults worked out.
+`staged_bytes_limit()` gives the bytes the mounts may hold, with the default worked out.
 
 ### Fields of `TurnOptions`
 

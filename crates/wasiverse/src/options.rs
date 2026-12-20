@@ -498,10 +498,11 @@ pub struct SessionOptions {
     pub results: crate::results::Results,
     /// Memory limit in bytes; `None` for none.
     pub max_memory_bytes: Option<usize>,
-    /// Each turn's wall-clock limit, and the limit on making a snapshot. `None` names none and
-    /// takes wasiverse's own: a minute for a turn and ten minutes for a snapshot.
-    /// `Some(None)` lifts it.
-    pub timeout: Option<Option<Duration>>,
+    /// Each turn's wall-clock limit; `None` for none. A minute by default.
+    pub timeout: Option<Duration>,
+    /// The wall-clock limit on making a snapshot from these options; `None` for none. Ten
+    /// minutes by default, since importing many packages takes longer than a turn.
+    pub snapshot_timeout: Option<Duration>,
     /// Each turn's fuel limit; `None` for none.
     pub max_fuel: Option<u64>,
     /// Bytes kept of each output stream of a turn; `None` for no limit.
@@ -560,27 +561,13 @@ impl RunOptions {
     }
 }
 
-/// How long making a snapshot may take when its options name no timeout. Importing many
-/// packages takes longer than a turn.
+/// How long making a snapshot may take when its options name no other limit.
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(600);
 
 impl SessionOptions {
     /// The bytes the session's memory mounts may hold together, the default resolved.
     pub fn staged_bytes_limit(&self) -> usize {
         staged_bytes_limit(self.max_staged_bytes, self.max_memory_bytes)
-    }
-
-    /// Each turn's time limit: the one these options name, or wasiverse's own, a minute.
-    /// `None` for none.
-    pub fn turn_timeout(&self) -> Option<Duration> {
-        self.timeout
-            .unwrap_or_else(|| Defaults::default().timeout_s.map(Duration::from_secs_f64))
-    }
-
-    /// The time limit on making a snapshot from these options: the one they name, or ten
-    /// minutes. `None` for none.
-    pub fn snapshot_timeout(&self) -> Option<Duration> {
-        self.timeout.unwrap_or(Some(SNAPSHOT_DEADLINE))
     }
 }
 
@@ -597,7 +584,8 @@ impl Default for SessionOptions {
             local_imports: false,
             results: crate::results::Results::Off,
             max_memory_bytes: d.max_memory_bytes,
-            timeout: None,
+            timeout: d.timeout_s.map(Duration::from_secs_f64),
+            snapshot_timeout: Some(SNAPSHOT_DEADLINE),
             max_fuel: d.max_fuel,
             max_output_bytes: d.max_output_bytes,
             max_file_calls: d.max_file_calls,
@@ -736,7 +724,7 @@ impl Limits {
         Self {
             max_memory_bytes: opts.max_memory_bytes,
             max_open_files: opts.max_open_files,
-            timeout: opts.timeout.flatten(),
+            timeout: opts.timeout,
             idle_timeout: opts.idle_timeout,
             lifetime: opts.lifetime,
         }
@@ -837,9 +825,8 @@ mod defaults {
     fn a_session_that_names_no_limit_gets_a_runs_and_its_own_bounds() {
         let (d, run) = (SessionOptions::default(), RunOptions::default());
         assert_eq!(d.max_memory_bytes, run.max_memory_bytes);
-        assert_eq!(d.timeout, None);
-        assert_eq!(d.turn_timeout(), run.timeout);
-        assert_eq!(d.snapshot_timeout(), Some(Duration::from_secs(600)));
+        assert_eq!(d.timeout, run.timeout);
+        assert_eq!(d.snapshot_timeout, Some(Duration::from_secs(600)));
         assert_eq!(d.max_fuel, run.max_fuel);
         assert_eq!(d.max_output_bytes, run.max_output_bytes);
         assert_eq!(d.max_file_calls, run.max_file_calls);

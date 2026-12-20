@@ -270,7 +270,7 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
     let python_judge = python.judge(&opts.grants);
     let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
-        deadline: opts.turn_timeout(),
+        deadline: opts.timeout,
         max_output_bytes: opts.max_output_bytes,
         tools: opts.tools,
         max_tool_requests: opts.max_tool_requests,
@@ -1247,5 +1247,35 @@ mod tests {
             }
             assert_eq!(work.worker(), (!matches!(work, Work::Idle)).then_some(me));
         }
+    }
+
+    /// A session's options hold a minute for each turn and ten minutes for a snapshot unless
+    /// the caller names another, and `None` is no limit, as on a run: a session opened with
+    /// `timeout = None` gives the engine no time limit, not the minute it gives by default.
+    #[test]
+    fn a_session_opened_with_no_timeout_has_none_and_one_left_alone_a_minute() {
+        let store = tempfile::TempDir::new().unwrap();
+        let wv = crate::Wasiverse::with_options(crate::WasiverseOptions {
+            store: Some(store.path().to_path_buf()),
+            cache: crate::Cache::Off,
+            ..crate::WasiverseOptions::default()
+        })
+        .unwrap();
+        let minute = Duration::from_secs(60);
+        let defaults = SessionOptions::default();
+        assert_eq!(defaults.timeout, Some(minute));
+        assert_eq!(defaults.snapshot_timeout, Some(Duration::from_secs(600)));
+        let held = |timeout| {
+            let opts = SessionOptions {
+                timeout,
+                ..SessionOptions::default()
+            };
+            let opened = lower_session(&wv, opts).unwrap();
+            (opened.turn_defaults.deadline, opened.cfg.default_deadline)
+        };
+        assert_eq!(held(None), (None, None));
+        assert_eq!(held(Some(minute)), (Some(minute), Some(minute)));
+        let short = Duration::from_secs(5);
+        assert_eq!(held(Some(short)), (Some(short), Some(short)));
     }
 }

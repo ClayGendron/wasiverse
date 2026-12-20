@@ -351,7 +351,7 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
         (
             {
                 let mut o = SessionOptions::default();
-                o.timeout = Some(Some(Duration::ZERO));
+                o.timeout = Some(Duration::ZERO);
                 o
             },
             positive("timeout"),
@@ -371,7 +371,7 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
     }
     let mut lifted = SessionOptions::default();
     lifted.max_memory_bytes = Some(4 << 30);
-    lifted.timeout = Some(None);
+    lifted.timeout = None;
     lifted.lifetime = None;
     lifted.max_open_files = None;
     lifted.shutdown_timeout = Duration::ZERO;

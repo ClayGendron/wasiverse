@@ -56,7 +56,12 @@ pub(crate) fn session_options(
     opts.local_imports = shared.local_imports;
     opts.results = shared.results;
     opts.max_memory_bytes = named(d, "max_memory_bytes", own.max_memory_bytes)?;
-    opts.timeout = timeout_named(d)?;
+    // One option limits each turn and the making of a snapshot alike. Left out, each has its
+    // own default.
+    if let Some(timeout) = timeout_named(d)? {
+        opts.timeout = timeout;
+        opts.snapshot_timeout = timeout;
+    }
     opts.max_fuel = named(d, "max_fuel", own.max_fuel)?;
     opts.max_output_bytes = named(d, "max_output_bytes", own.max_output_bytes)?;
     opts.max_file_calls = named(d, "max_file_calls", own.max_file_calls)?;
@@ -110,9 +115,9 @@ pub(crate) fn native_settled_limits<'py>(
     if session || snapshot {
         let opts = session_options(options, None)?;
         let deadline = if snapshot {
-            opts.snapshot_timeout()
+            opts.snapshot_timeout
         } else {
-            opts.turn_timeout()
+            opts.timeout
         };
         limits_into!(out, opts, deadline);
         out.set_item("idle_timeout_s", opts.idle_timeout.map(|d| d.as_secs_f64()))?;

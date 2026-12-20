@@ -641,9 +641,9 @@ impl Stats {
     }
 }
 
-/// `opts` with the timeout that making a snapshot from them has, named or not, in place.
+/// `opts` with the limit on making a snapshot in place of a turn's.
 fn with_snapshot_deadline(mut opts: SessionOptions) -> SessionOptions {
-    opts.timeout = Some(opts.snapshot_timeout());
+    opts.timeout = opts.snapshot_timeout;
     opts
 }
 
@@ -732,17 +732,17 @@ mod snapshot_timeout {
     #[test]
     fn a_snapshot_waits_ten_minutes_unless_the_caller_names_a_deadline() {
         let made = with_snapshot_deadline(SessionOptions::default());
-        assert_eq!(made.timeout, Some(Some(Duration::from_secs(600))));
+        assert_eq!(made.timeout, Some(Duration::from_secs(600)));
         for named in [
             Some(Duration::from_secs(5)),
             Some(Duration::from_secs(60)),
             None,
         ] {
             let opts = SessionOptions {
-                timeout: Some(named),
+                snapshot_timeout: named,
                 ..SessionOptions::default()
             };
-            assert_eq!(with_snapshot_deadline(opts).timeout, Some(named));
+            assert_eq!(with_snapshot_deadline(opts).timeout, named);
         }
     }
 }

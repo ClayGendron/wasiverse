@@ -403,23 +403,24 @@ fn make_snapshot_runs_code_in_a_new_session_and_keeps_its_memory() {
 
 #[test]
 fn a_snapshots_deadline_is_the_one_its_caller_named_or_ten_minutes() {
-    // A caller who names the session's own minute gets a minute, not the ten a caller who names
-    // nothing gets; one who lifts the deadline gets none.
+    // A caller who names the session's own minute for a snapshot gets a minute, not the ten a
+    // caller who names nothing gets; one who lifts the deadline gets none. A turn's limit is a
+    // field of its own.
     let minute = Duration::from_secs(60);
     let named = |timeout| {
         let mut o = SessionOptions::default();
-        o.timeout = timeout;
+        o.snapshot_timeout = timeout;
         o
     };
     let unnamed = SessionOptions::default();
-    assert_eq!(unnamed.snapshot_timeout(), Some(Duration::from_secs(600)));
-    assert_eq!(unnamed.turn_timeout(), Some(minute));
-    assert_eq!(named(Some(Some(minute))).snapshot_timeout(), Some(minute));
-    assert_eq!(named(Some(Some(minute))).turn_timeout(), Some(minute));
-    assert_eq!(named(Some(None)).snapshot_timeout(), None);
-    assert_eq!(named(Some(None)).turn_timeout(), None);
+    assert_eq!(unnamed.snapshot_timeout, Some(Duration::from_secs(600)));
+    assert_eq!(unnamed.timeout, Some(minute));
+    assert_eq!(named(Some(minute)).snapshot_timeout, Some(minute));
+    assert_eq!(named(Some(minute)).timeout, Some(minute));
+    assert_eq!(named(None).snapshot_timeout, None);
+    assert_eq!(named(None).timeout, Some(minute));
     let short = Duration::from_secs(5);
-    assert_eq!(named(Some(Some(short))).snapshot_timeout(), Some(short));
+    assert_eq!(named(Some(short)).snapshot_timeout, Some(short));
 }
 
 #[test]

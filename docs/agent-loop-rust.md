@@ -186,7 +186,7 @@ fn new_session(wv: &Wasiverse) -> Result<Session, Error> {
     opts.grants = vec![Grant::read_only("data", "/data")];
     opts.tools = vec![send_reminder()?];
     opts.gate = Some(gate());
-    opts.timeout = Some(Some(Duration::from_secs(30)));
+    opts.timeout = Some(Duration::from_secs(30));
     opts.max_fuel = Some(8_000_000_000);
     opts.max_memory_bytes = Some(512 << 20);
     opts.max_output_bytes = Some(20_000);
@@ -198,7 +198,7 @@ fn new_session(wv: &Wasiverse) -> Result<Session, Error> {
 
 - **The grant** gives the program the invoices, read-only, at `/data`.
 - **The tools and the gate** let the program send reminders, and only the ones your gate allows.
-- **The time limit** stops a turn after 30 seconds on the clock. A session's `timeout` is an `Option<Option<Duration>>`, and `Some(None)` would lift it.
+- **The time limit** stops a turn after 30 seconds on the clock. `None` would lift it.
 - **The fuel** stops a turn after eight billion instructions. Loading pandas takes a little over half of that.
 - **The memory limit** holds the interpreter to 512 MiB.
 - **The output limit** keeps at most 20,000 bytes of each stream, about as much as you would send back to the model in one message.

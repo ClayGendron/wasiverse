@@ -436,7 +436,12 @@ pub fn session_options(o: &Value, owner: u64) -> napi::Result<SessionOptions> {
     opts.import_path = s.import_path;
     opts.local_imports = s.local_imports;
     opts.max_memory_bytes = limit_usize(o, "maxMemoryBytes", d.max_memory_bytes)?;
-    opts.timeout = timeout_named(o)?;
+    // One option limits each turn and the making of a snapshot alike. Left out, each has its
+    // own default.
+    if let Some(named) = timeout_named(o)? {
+        opts.timeout = named;
+        opts.snapshot_timeout = named;
+    }
     opts.max_fuel = limit(o, "maxFuel", d.max_fuel)?;
     opts.max_output_bytes = limit_usize(o, "maxOutputBytes", d.max_output_bytes)?;
     opts.max_file_calls = limit(o, "maxFileCalls", d.max_file_calls)?;
@@ -470,7 +475,7 @@ fn timeout_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
 /// for no bound.
 pub fn snapshot_deadline_ms(o: &Value) -> napi::Result<Option<f64>> {
     let opts = session_options(o, 0)?;
-    Ok(opts.snapshot_timeout().map(|d| d.as_secs_f64() * 1000.0))
+    Ok(opts.snapshot_timeout.map(|d| d.as_secs_f64() * 1000.0))
 }
 
 /// A turn's options: a limit left out is the session's, and `null` lifts it for this turn.
