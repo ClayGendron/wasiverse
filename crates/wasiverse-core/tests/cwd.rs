@@ -139,7 +139,7 @@ fn run_config_refuses_each_bad_cwd_before_the_guest_starts() {
         words,
     } in refusals()
     {
-        let pre = sandbox.prepare_arbitrary_wasm(&wasm, false).unwrap();
+        let pre = sandbox.prepare_arbitrary_wasm(&wasm, false, None).unwrap();
         let config = RunConfig {
             cwd: cwd.map(str::to_string),
             env: env_of(&env),
@@ -165,7 +165,7 @@ fn session_config_refuses_each_bad_cwd_before_the_guest_starts() {
         words,
     } in refusals()
     {
-        let pre = sandbox.prepare_arbitrary_wasm(&wasm, false).unwrap();
+        let pre = sandbox.prepare_arbitrary_wasm(&wasm, false, None).unwrap();
         let config = SessionConfig {
             cwd: cwd.map(str::to_string),
             env: env_of(&env),
@@ -185,7 +185,7 @@ fn a_starting_image_takes_no_cwd_and_no_pwd() {
     let sandbox = engine();
     let wasm = wat::parse_str(ENV_PRINT).unwrap();
     for (cwd, env) in [(Some("/"), vec![]), (None, vec!["PWD"])] {
-        let pre = sandbox.prepare_arbitrary_wasm(&wasm, false).unwrap();
+        let pre = sandbox.prepare_arbitrary_wasm(&wasm, false, None).unwrap();
         let config = SessionConfig {
             cwd: cwd.map(str::to_string),
             env: env_of(&env),

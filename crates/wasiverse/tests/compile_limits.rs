@@ -147,3 +147,37 @@ fn the_time_a_compile_takes_counts_against_the_time_limit() {
         .unwrap();
     assert_eq!((again.stopped, again.exit_code), (None, Some(0)));
 }
+
+#[test]
+fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
+    let wv = front_door();
+    let module = loops_and_locals(10, 11);
+    let strict = || RunOptions {
+        max_wasm_block_locals: Some(99),
+        ..RunOptions::default()
+    };
+    // On a cold cache the file is over the limit and is refused uncompiled.
+    assert!(refusal(&wv, &module, strict()).contains("over max_wasm_block_locals (99)"));
+    let loose = RunOptions {
+        max_wasm_block_locals: None,
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        wv.run_wasm(&module, &["m"], loose).unwrap().exit_code,
+        Some(0)
+    );
+    // The limits bound compiling, not running. These bytes are compiled now, so they run from
+    // the cache under the stricter limit.
+    assert_eq!(
+        wv.run_wasm(&module, &["m"], strict()).unwrap().exit_code,
+        Some(0)
+    );
+    // The size is checked on every call, a cached file's too.
+    let small = RunOptions {
+        max_wasm_bytes: Some(10),
+        ..RunOptions::default()
+    };
+    assert!(refusal(&wv, &module, small).contains("over max_wasm_bytes (10)"));
+    // Another front door keeps a cache of its own, so there the file is refused again.
+    assert!(refusal(&front_door(), &module, strict()).contains("max_wasm_block_locals (99)"));
+}

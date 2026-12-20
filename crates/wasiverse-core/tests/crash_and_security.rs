@@ -1864,7 +1864,7 @@ fn dropping_sandbox_engine_keeps_epoch_ticker_alive_for_live_step_machine() {
         )
         .unwrap();
         let pre = sandbox
-            .prepare_arbitrary_wasm(&wat::parse_str(spin_wat).unwrap(), false)
+            .prepare_arbitrary_wasm(&wat::parse_str(spin_wat).unwrap(), false, None)
             .unwrap();
         sandbox
             .start_step_machine(
@@ -1976,7 +1976,7 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
       )
     )"#;
     let pre = sandbox
-        .prepare_arbitrary_wasm(&wat::parse_str(sleep_wat).unwrap(), false)
+        .prepare_arbitrary_wasm(&wat::parse_str(sleep_wat).unwrap(), false, None)
         .unwrap();
     let deadline = Duration::from_millis(80);
     let mut machine = sandbox

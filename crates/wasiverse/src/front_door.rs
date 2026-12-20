@@ -519,13 +519,13 @@ impl Wasiverse {
         };
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         crate::lower::refuse_module_call(&crate::lower::Call::of_run(&opts, &argv))?;
-        crate::lower::check_wasm_limits(wasm, &opts)?;
+        let limits = crate::lower::compile_limits(wasm, &opts)?;
         let engine = self.engine_for(&opts.determinism)?;
         let links_door = opts.allow_host_call;
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
-        let pre = engine.prepare_arbitrary_wasm(wasm, links_door)?;
+        let pre = engine.prepare_arbitrary_wasm(wasm, links_door, Some(&limits))?;
         started.spend(began.elapsed());
         let judge = self.judge(GrantJudgeContext::default(), started.scratch.as_ref());
         let (mounts, guard) = engine.prepare_host_grants(&started.grants, &judge)?;

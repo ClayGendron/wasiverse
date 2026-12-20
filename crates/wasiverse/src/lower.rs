@@ -715,9 +715,14 @@ pub(crate) fn pre_copy_cap(
     }
 }
 
-/// Refuse a WebAssembly file of the caller's own that is over a compile limit of `opts`, before
-/// anything compiles it, with a message that names the limit.
-pub(crate) fn check_wasm_limits(wasm: &[u8], opts: &RunOptions) -> Result<(), Error> {
+/// The compile limits of `opts`, checked to be positive, for the engine to hold a file to before
+/// it compiles it. The size of `wasm` is checked here, on every call, since it costs nothing.
+/// The rest are checked only when the file is about to be compiled: one compiled before
+/// compiles nothing.
+pub(crate) fn compile_limits(
+    wasm: &[u8],
+    opts: &RunOptions,
+) -> Result<wasiverse_core::wasm_limits::WasmLimits, Error> {
     let positive = |name: &str| {
         crate::options::invalid(format!("{name} must be positive, or None for no limit"))
     };
@@ -735,7 +740,13 @@ pub(crate) fn check_wasm_limits(wasm: &[u8], opts: &RunOptions) -> Result<(), Er
         max_blocks: opts.max_wasm_blocks,
         max_block_locals: opts.max_wasm_block_locals,
     };
-    wasiverse_core::wasm_limits::check_wasm_limits(wasm, &limits).map_err(crate::options::invalid)
+    let size = wasiverse_core::wasm_limits::WasmLimits {
+        max_blocks: None,
+        max_block_locals: None,
+        ..limits
+    };
+    wasiverse_core::wasm_limits::check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;
+    Ok(limits)
 }
 
 /// A run's options, lowered for the engine, until the module is prepared.

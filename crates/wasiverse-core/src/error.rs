@@ -88,6 +88,10 @@ pub enum CoreError {
     InvalidCwd(String),
     #[error("snapshot mismatch: {0}")]
     SnapshotMismatch(String),
+    /// A WebAssembly file of the caller's own over a compile limit, refused before it was
+    /// compiled. Its message names the limit.
+    #[error("{0}")]
+    OverCompileLimit(String),
     /// A snapshot, or a part of its file, over a size limit: the memory limit a start was given,
     /// the most a load reads, or the most a header may hold. It is a limit, not a sign that the
     /// snapshot is another program's, so its message stands alone.

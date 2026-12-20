@@ -25,6 +25,8 @@ pub mod process;
 pub mod session;
 pub mod snapshot;
 pub mod step;
+// The front door's check of a file before a compile. Public for the front door alone.
+#[doc(hidden)]
 pub mod wasm_limits;
 
 use crate::cache::{ArbitraryWasmCache, CacheConfig, DEFAULT_ARBITRARY_LRU_BYTES, ModuleCache};
@@ -258,16 +260,18 @@ impl SandboxEngine {
     /// Compile and pre-link a WebAssembly file of the caller's own through the process-private
     /// in-memory LRU cache (never persisted to disk `.cwasm`), enforcing strict import validation.
     /// The file is trusted to compile. Nothing here stops the compile: not a deadline, a memory
-    /// limit, or a cancel. [`wasm_limits::check_wasm_limits`] refuses a file before it gets here.
+    /// limit, or a cancel. A file not compiled yet is first held to `limits`, when they are
+    /// given, by [`wasm_limits::check_wasm_limits`]. One compiled before is not checked again.
     pub fn prepare_arbitrary_wasm(
         &self,
         wasm_bytes: &[u8],
         allow_host_call: bool,
+        limits: Option<&wasm_limits::WasmLimits>,
     ) -> Result<InstancePre<StoreState>, CoreError> {
         process().check_not_forked()?;
         let (module, _) = self
             .arbitrary_cache
-            .compile_or_get(&self.engine, wasm_bytes)?;
+            .compile_or_get(&self.engine, wasm_bytes, limits)?;
         self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
         self.prepare_module(&module, allow_host_call)
     }
@@ -284,7 +288,7 @@ impl SandboxEngine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
-        let pre = self.prepare_arbitrary_wasm(wasm_bytes, config.host_door_enabled)?;
+        let pre = self.prepare_arbitrary_wasm(wasm_bytes, config.host_door_enabled, None)?;
         self.run_sync(pre, config, handler)
     }
 

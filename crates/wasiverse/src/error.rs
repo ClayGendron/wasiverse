@@ -390,6 +390,8 @@ impl From<CoreError> for Error {
             CoreError::SnapshotMismatch(reason) => Self::SnapshotMismatch { reason },
             // A snapshot over a limit is refused as any other size past its limit is.
             CoreError::SnapshotTooLarge(message) => Self::Invalid { message },
+            // A file over a compile limit is refused as any other size past its limit is.
+            CoreError::OverCompileLimit(message) => Self::Invalid { message },
             CoreError::SnapshotFailed {
                 reason,
                 message,
