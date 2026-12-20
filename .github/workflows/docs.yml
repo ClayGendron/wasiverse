@@ -8,7 +8,9 @@ name: docs
 on:
   pull_request:
   push:
-    tags: ["wasiverse-v*"]
+    # A tag with a hyphen after its version, such as wasiverse-v0.1.0-rc.1, rehearses a release
+    # and publishes nothing, so it deploys no site.
+    tags: ["wasiverse-v*", "!wasiverse-v*-*"]
   workflow_dispatch:
 
 permissions: {}

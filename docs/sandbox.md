@@ -59,7 +59,7 @@ A grant's first path is the folder on your machine, its `host_path`. The second 
 
 A read-only grant is a promise that the program cannot change those files. Two grants can break that promise when they name the same files. Say you grant `data` read-only at `/data`, and the folder that holds `data` writable at `/work`. The program cannot write `/data/sales.csv`. It can write `/work/data/sales.csv`, which is the same file. wasiverse refuses such a pair before the run starts. A read-only grant may not be the folder of a writable grant, or a folder inside it. Two grants may not share a `sandbox_path` either.
 
-A symbolic link inside a granted folder cannot lead out of it. A symbolic link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant. The program sees `PermissionError`. Inside a grant, `..` works as on Linux. It climbs out of a folder. After a link, it climbs from where the link leads. After a file it is `NotADirectoryError`, and after a missing name `FileNotFoundError`. A name that ends in `/` names a folder, so a create there is `IsADirectoryError`, even where nothing is there. A hard link is the file it names, wherever else that file is linked. A grant serves it as it serves any other file in the folder.
+A symbolic link inside a granted folder cannot lead out of it. A symbolic link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant. The program sees `PermissionError`. Inside a grant, `..` works as on Linux. It climbs out of a folder. After a link, it climbs from where the link leads. After a file it is `NotADirectoryError`, and after a missing name `FileNotFoundError`. A name that ends in `/` names a folder. A create of one, in a folder that is there, is `IsADirectoryError`, even where nothing is there. A hard link is the file it names, wherever else that file is linked. A grant serves it as it serves any other file in the folder.
 
 ## The Working Directory
 
@@ -80,7 +80,7 @@ The temporary folder this process uses is guarded, since private roots are made 
 
 The rule covers only this process's temporary folder. A process with another `TMPDIR` may grant the folder where this one makes its roots. Other users cannot open your roots at all, since each is for your user alone.
 
-Grants and mounts sit on top of the root at their own paths. The root is checked as a writable grant is. A read-only grant of a folder inside it is refused, because the program could change that folder through `/`. In Python and Node the option is `root`, `True` or a path. In Rust it is `root: Some(Root::Private)` or `Some(Root::Folder(path))`.
+Grants and mounts sit on top of the root at their own paths. A grant or a mount inside a grant sits on top of that grant in the same way. It does not hide what the grant holds beneath it. A link in the grant to that folder still reaches the grant's files there, and so does another spelling of its name on a disk that ignores case. To keep the program out of a folder, leave it out of the grant. The root is checked as a writable grant is. A read-only grant of a folder inside it is refused, because the program could change that folder through `/`. In Python and Node the option is `root`, `True` or a path. In Rust it is `root: Some(Root::Private)` or `Some(Root::Folder(path))`.
 
 ## Mounts
 
@@ -174,7 +174,7 @@ Memory may be at most 4 GiB. Tools, sessions, and snapshots take limits of their
 | A session's lifetime | `lifetime_s` | none |
 | `make_snapshot`'s time | `timeout_s` | 600 seconds |
 
-A file call is one request from the program to wasiverse's file layer. Each read, each write, and each look-up counts. A write counts one file call for each 64 KiB it moves. Python's own modules and its built-in packages are not files in your grants, and importing them costs no file call. `import pandas` runs under a file-call limit of 0.
+A file call is one request from wasiverse's file layer to a grant or a mount. Each read, each write, and each look-up counts. One call of the program's can make several. A path that climbs out of a name with `..` looks up each name it climbs out of, and each look-up counts. A write counts one file call for each 64 KiB it moves. Python's own modules and its built-in packages are not files in your grants, and importing them costs no file call. `import pandas` runs under a file-call limit of 0.
 
 A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `stopped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped, and the result's `truncated` names the stream that was cut.
 

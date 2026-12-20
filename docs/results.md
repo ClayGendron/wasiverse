@@ -70,16 +70,32 @@ Every other turn leaves the session open. A turn whose code raises an error does
 
 A session that ends frees its interpreter's memory. What else happens depends on how it ends.
 
-- **A close.** Call `close()`, or leave a `with` block. The program's own shutdown runs then, such as Python's exit handlers. It runs for a session closed before its first turn too, so the exit handlers a snapshot registered run. A close that comes while a turn is running stops the turn and skips the shutdown.
-- **The shutdown calls none of your code but your mounts.** A close can come at any time and on any thread, as when the process exits. So the shutdown calls none of your tools, gates, or host functions. A tool call it makes raises `ToolDenied`, and a host call fails. What it writes to a writable mount still reaches your mount.
-- **The shutdown's writes.** A shutdown that finishes hands over the writes of the files still open. So does one that exits, as an exit handler that calls `os._exit` does. A shutdown that hits its time limit or traps throws those writes away. No record names them, because a close returns no result. What the shutdown prints is dropped for the same reason.
-- **How the shutdown went.** `shutdown_outcome` is `finished`, `stopped`, or `skipped`, or none before the end. In Node and Bun it is `shutdownOutcome`. `skipped` means the shutdown did not run. That is so after a close during a turn, at the idle limit or the lifetime, and when the program refuses its shutdown.
-- **The thread your mount runs on.** Your mount runs on the thread that closes the session. That may be the garbage collector's thread, or the process's exit. In Python the GIL is held then. In Node and Bun, a session that garbage collection or the process's exit closes cannot call your JavaScript. Its file calls to a mount you serve fail with `ENOSYS`, so the mount gets none of its writes.
-- **The idle limit and the lifetime.** A timer ends the session at its idle limit or its lifetime in every library, with no call from you. Its memory goes back then. Its program's shutdown does not run, and none of your code is called.
-- **A turn's open files.** A turn that ends hands the writes of each file still open to the mount you serve, whether its code finishes, raises an error, or exits, as `os._exit` does. A program that ends its session with `quit` hands them over at the shutdown. A turn that is stopped throws them away, and its record names them, refused at `"exit"` with cause `"stopped"`. A file an open created or emptied is already at your mount, empty, since the open wrote it at once.
-- **Files left open on a handle mount.** A file the program holds open on a mount you serve is closed, without saving, when you close the session, when a turn is stopped, and when the program exits. Your mount is called for it on the thread that closes the session or runs the turn. A session that ends at its idle limit or its lifetime, that is dropped without a close, or whose snapshot fails, calls none of your code. Its writes reached your mount at the end of the turn that made them. A mount that serves handles gets no `close` for the files left open. Free what it holds for them once the session ends.
+- **A close.** Call `close()`, or leave a `with` block. A session you drop is closed too, at the drop in Rust, and in Python and Node when garbage collection or the process's exit gets to it. The program's own shutdown runs then, such as Python's exit handlers. It runs for a session closed before its first turn too, so the exit handlers a snapshot registered run.
+- **A close during a turn.** A close that comes while the program is still running a turn stops the turn, and the shutdown is skipped. A close that comes once the program has finished its turn, before the turn has returned to you, is a close after the turn, and the shutdown runs.
+- **The shutdown calls none of your code but your mounts.** A close can come at any time and on any thread, as when the process exits. So the shutdown calls none of your tools, gates, or host functions. A tool call it makes raises `ToolDenied`, and a host call fails. What the shutdown prints is dropped, because a close returns no result.
+- **How the shutdown went.** `shutdown_outcome` is `finished`, `stopped`, or `skipped`, or none before the end. In Node and Bun it is `shutdownOutcome`. A shutdown that returns or exits, as an exit handler that calls `os._exit` does, is `finished`. `skipped` means the shutdown did not run. That is so after a close during a turn, at the idle limit or the lifetime, and when the program has no shutdown or refuses it.
+- **The idle limit and the lifetime.** A timer ends the session at its idle limit or its lifetime in every library, with no call from you. Its memory goes back then. Between turns, its program's shutdown does not run, and none of your code is called. A turn running at the lifetime is stopped.
 
-[Keep a Session](sessions.md#handle-an-ended-session) shows how to plan for each end. [Mounts](sandbox.md#mounts) gives the rules of a mount.
+A file the program leaves open on a mount you serve holds its writes in your process. Each ending hands them to your mount, or throws them away.
+
+| Ending | The writes of a file still open | Where your mount is called |
+|---|---|---|
+| The turn's code finishes, raises an error, or calls `sys.exit` | Handed over as the turn ends. The file stays open for the next turn | The thread that runs the turn |
+| The program exits, as `os._exit` does | Handed over, and the file is closed | The thread that runs the turn |
+| The program quits, as `exit()` in Python or `process.exit()` in JavaScript does | Handed over as the turn ends, before the shutdown runs. What the shutdown writes is handed over when it returns or exits, as at a close | The thread that runs the turn |
+| A stop, at a limit, a trap, a cancel, or a close while the program runs | Thrown away | The thread that runs the turn |
+| A close after the turn, or once the program has finished it | Handed over as the turn ends. What the shutdown writes is handed over when it returns or exits, and thrown away when it traps, runs past `shutdown_timeout`, is given no time, or the program has none or refuses it | The thread that closes the session, or the one that runs the turn |
+| The idle limit, or the lifetime between turns | Handed over at the end of the turn that made them, unless that turn's record names them | Not called |
+| The lifetime while a turn runs | Thrown away, as at any stop | The thread that runs the turn |
+| A snapshot that fails | None is held, since a snapshot is refused while a file is open | Not called |
+
+A turn that is stopped throws the writes away, and its record names them, refused at `"exit"` with cause `"stopped"`. A turn a close stops returns no record, and nor does a shutdown that does not finish, which throws away what it wrote. A file an open created or emptied is already at your mount, empty, since the open wrote it at once.
+
+A close may call your mount on a thread you did not pick, the garbage collector's or the process's exit, in Python with the GIL held. A shutdown calls your mount as a blocking run does. In Python a method that is `async def` cannot be awaited there, and gets none of the shutdown's writes. In Node and Bun, a shutdown that runs off JavaScript's thread, after `runAsync` or at garbage collection or the process's exit, cannot call your JavaScript. Its file calls to a mount you serve fail with `ENOSYS`, so the mount gets none of its writes. In both, a turn's own writes reached your mount as the turn ended.
+
+A session that its idle limit or its lifetime ends between turns calls none of your code. So a mount that serves handles gets no `close` for the files left open. Free what it holds for them once the session ends.
+
+[Handle an Ended Session](sessions.md#handle-an-ended-session) shows how to plan for each end. [Mounts](sandbox.md#mounts) gives the rules of a mount.
 
 ## Errors in Every Library
 

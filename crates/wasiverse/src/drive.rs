@@ -459,6 +459,16 @@ impl HostSide {
         self.snapshot_memory_sha256.clone()
     }
 
+    /// The answer a closed session gives the event that waits now, if one waits: a host call
+    /// fails, a file operation is cancelled, and a gate or a tool is answered cancelled.
+    pub(crate) fn closed_answer(&self) -> Option<Answer> {
+        Some(match self.waiting?.1 {
+            Waiting::Raw => Answer::HostCall(None),
+            Waiting::File => Answer::File(Err(FsError::errno(Errno::Canceled))),
+            Waiting::Gate | Waiting::Tool => Answer::Cancelled,
+        })
+    }
+
     /// The reply the engine resumes with. A step while an event waits for its answer is refused.
     pub(crate) fn take_reply(&mut self) -> Result<Option<HostReply>, Error> {
         self.ready_to_step()?;

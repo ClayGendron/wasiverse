@@ -166,7 +166,7 @@ def test_an_exit_handler_that_exits_ends_the_shutdown_there(
     )
     s.run(handler_writing("/w/h.txt") + "import os\natexit.register(os._exit, 5)\n")
     s.close()
-    assert s.ended_reason == "closed"
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "finished")
     assert wasiverse.stats()["sessions_open"] == before
     assert not (tmp_path / "h.txt").exists()
 
@@ -831,3 +831,46 @@ def test_a_turn_hands_its_open_files_writes_over_unless_it_is_stopped(
             assert (done.files.refused, done.files.refused_total) == ((thrown,), 1)
             assert source.writes("/f.txt") == [b""], source.log
     assert source.writes("/f.txt")[-1] == (b"data" if stopped is None else b""), source.log
+
+
+class AsyncLoggingSource(LoggingSource):
+    """A `LoggingSource` whose `write` is a coroutine, as an async provider's is."""
+
+    async def write(self, path: str, data: bytes) -> None:  # type: ignore[override]
+        super().write(path, data)
+
+
+QUIT_LEFT_OPEN = (
+    "import atexit, os\n"
+    "fd = os.open('/w/f.txt', os.O_WRONLY | os.O_CREAT | os.O_TRUNC)\n"
+    "os.write(fd, b'data')\n"
+)
+QUIT_WAYS = ["run", "run_async", "run_async with an async provider", "a shutdown that hangs"]
+
+
+@pytest.mark.parametrize("way", QUIT_WAYS)
+def test_a_turn_that_quits_hands_its_open_files_writes_over_in_the_turn(
+    artifacts_ready: Path, way: str
+) -> None:
+    """`exit()` ends the session, and the turn hands its open file's writes over before the
+    shutdown runs, so they reach the mount whatever the shutdown can do: where it cannot await
+    an async provider, and when it runs past its time and is stopped."""
+    source = AsyncLoggingSource() if "async provider" in way else LoggingSource()
+    hangs = way == "a shutdown that hangs"
+    code = QUIT_LEFT_OPEN + ("atexit.register(lambda: [0 for _ in iter(int, 1)])\n" * hangs)
+    s = wasiverse.open_session(
+        "python",
+        mounts=[wasiverse.Mount(source, "/w", writable=True)],
+        shutdown_timeout_s=1 if hangs else 5,
+    )
+    if way.startswith("run_async"):
+        done = asyncio.run(s.run_async(code + "exit(5)\n"))
+    else:
+        done = s.run(code + "exit(5)\n")
+    s.close()
+    assert done.files is not None
+    assert (done.exit_code, done.stopped, done.files.refused) == (5, None, ())
+    assert s.ended_reason == "quit"
+    assert source.writes("/f.txt")[:2] == [b"", b"data"], source.log
+    assert source.files["/f.txt"] == b"data", source.log
+    assert s.shutdown_outcome == ("stopped" if hangs else "finished")

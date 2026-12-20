@@ -164,24 +164,54 @@ fn a_quits_shutdown_is_handed_back_by_the_turns_end() {
 }
 
 #[test]
-fn a_close_recorded_during_a_turn_ends_it_closed_with_its_shutdown_skipped() {
-    let sandbox = engine();
-    let mut m = open(&sandbox);
-    let mut stepper = m.start_turn_step(turn("i")).unwrap();
-    assert!(matches!(m.begin_close(), Closing::Recorded));
-    let finished = loop {
-        match stepper.step(None) {
-            Ok(wasiverse_core::session::TurnStep::Done(fin)) => break Some(fin),
-            Ok(_) => {}
-            Err(_) => break None,
+fn a_close_recorded_around_a_turns_end_ends_it_closed_whichever_side_wins() {
+    // A close recorded before the program runs stops the turn, and the shutdown is skipped. One
+    // recorded once the program has run its turn to its end, before the session takes it back,
+    // is a close of the session that follows: the shutdown the caller is handed runs, and this
+    // program's returns at once.
+    for close_first in [true, false] {
+        let sandbox = engine();
+        let mut m = open(&sandbox);
+        let mut stepper = m.start_turn_step(turn("i")).unwrap();
+        if close_first {
+            assert!(matches!(m.begin_close(), Closing::Recorded));
         }
-    };
-    match finished {
-        Some(fin) => assert!(m.return_turn(fin).1.is_none()),
-        None => m.abort_in_flight_turn("closed"),
+        let finished = loop {
+            match stepper.step(None) {
+                Ok(wasiverse_core::session::TurnStep::Done(fin)) => break Some(fin),
+                Ok(_) => {}
+                Err(_) => break None,
+            }
+        };
+        if !close_first {
+            assert!(matches!(m.begin_close(), Closing::Recorded));
+        }
+        let closing = match finished {
+            Some(fin) => m.return_turn(fin).1,
+            None => {
+                m.abort_in_flight_turn("closed");
+                None
+            }
+        };
+        assert_eq!(closing.is_some(), !close_first, "close first {close_first}");
+        if let Some(work) = closing {
+            assert_eq!(m.phase(), SessionPhase::Stopping);
+            assert_eq!(m.stopping_reason(), Some("closed"));
+            let done = work.run(&mut |_, req| panic!("the shutdown asked for {req:?}"));
+            m.end_shutdown(done);
+        }
+        assert_eq!(m.ended(), Some("closed"), "close first {close_first}");
+        let outcome = if close_first {
+            ShutdownOutcome::Skipped
+        } else {
+            ShutdownOutcome::Clean
+        };
+        assert_eq!(
+            m.shutdown_outcome(),
+            Some(&outcome),
+            "close first {close_first}"
+        );
     }
-    assert_eq!(m.ended(), Some("closed"));
-    assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Skipped));
 }
 
 #[test]

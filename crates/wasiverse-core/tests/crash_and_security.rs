@@ -1219,9 +1219,11 @@ fn a_session_its_timer_ends_or_that_is_dropped_sends_no_close_to_a_served_mount(
 #[test]
 fn a_close_that_lands_as_a_turn_finishes_closes_a_served_preopens_handle() {
     // The program runs to its end, or quits, and only then, before the session takes the turn
-    // back, is a close asked for. The caller that takes the turn back closes the handle.
+    // back, is a close asked for. The program met no stop, so its shutdown runs as after a
+    // close that came once the turn was back, and the caller that takes the turn back runs it
+    // and closes the handle, once.
     let shutdown = r#"(func (export "shutdown") (result i32) (i32.const 0))"#;
-    for turn_ending in ["", "(return (i32.const 263))"] {
+    for (turn_ending, ended) in [("", "closed"), ("(return (i32.const 263))", "quit")] {
         let served = std::cell::RefCell::new(ServedFolder::default());
         let mut sess =
             served_folder_session(turn_ending, shutdown, Duration::from_secs(5), &served);
@@ -1250,10 +1252,10 @@ fn a_close_that_lands_as_a_turn_finishes_closes_a_served_preopens_handle() {
             let done = work.run(&mut |seq, req| served.borrow_mut().answer(seq, req));
             sess.end_shutdown(done);
         }
-        assert_eq!(sess.ended(), Some("closed"), "{turn_ending:?}");
+        assert_eq!(sess.ended(), Some(ended), "{turn_ending:?}");
         assert_eq!(
             sess.shutdown_outcome(),
-            Some(&ShutdownOutcome::Skipped),
+            Some(&ShutdownOutcome::Clean),
             "{turn_ending:?}"
         );
         drop(sess);

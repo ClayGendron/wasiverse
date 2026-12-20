@@ -1732,20 +1732,17 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
     assert.deepEqual(writes, kept ? [["/out.txt", ""], ["/out.txt", "saved"]] : [["/out.txt", ""]], label);
   }
   // `runAsync` takes its steps off JavaScript's thread. A turn that ends there hands its writes
-  // over as `run` does, but a quit's shutdown runs there too, where JavaScript cannot be called,
-  // so the mount gets none of the shutdown's writes.
-  for (const [code, served] of [["n", true], ["x", true], ["q", false]]) {
+  // over as `run` does, a quit included, since a quitting turn hands them over before its
+  // shutdown runs. The shutdown runs there too, where JavaScript cannot be called, so only what
+  // the shutdown itself writes would miss the mount.
+  for (const code of ["n", "x", "q", "s"]) {
     const writes = [];
     const mount = keeping(writes);
     const sess = wv.openSession("scribe", { mounts: [mount] });
     const done = await sess.runAsync(code);
     sess.close();
     assert.deepEqual([done.stopped, done.files.refused], [null, []], `async ${code}`);
-    assert.deepEqual(
-      writes,
-      served ? [["/out.txt", ""], ["/out.txt", "saved"]] : [["/out.txt", ""]],
-      `async ${code}`,
-    );
+    assert.deepEqual(writes, [["/out.txt", ""], ["/out.txt", "saved"]], `async ${code}`);
   }
 });
 

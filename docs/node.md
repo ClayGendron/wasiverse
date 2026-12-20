@@ -434,7 +434,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 | `lifetimeMs` | How long the session may live from its opening, or `null` for no limit | none |
 | `shutdownTimeoutMs` | How long the program's own shutdown may take at a close. It takes no `null` | 5,000 |
 
-The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. Garbage collection or the process's exit may close a session. Its shutdown still runs. It cannot call your JavaScript, so each file call to a mount you serve fails with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls.
+The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. Garbage collection or the process's exit may close a session. Its shutdown still runs. It cannot call your JavaScript, so each file call to a mount you serve fails with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls. The turn hands its own writes to your mount before the shutdown runs.
 
 ### Options of a Turn
 

@@ -21,6 +21,7 @@ use wasiverse_core::session::{
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
+use wasiverse_core::wasi_p1::{Errno, FsError};
 
 /// A catalog program kept alive across turns, opened by [`crate::Wasiverse::open_session`].
 ///
@@ -577,12 +578,8 @@ impl Session {
         let (finished, host) = match stepped {
             Stepped::Event(event) => {
                 if slot.with(|m| m.close_requested()) {
-                    // The turn's memory is given back before a close that waits is told.
-                    drop(turn);
-                    slot.with(|m| m.abort_in_flight_turn("closed"));
-                    slot.work = Work::Idle;
                     drop(slot);
-                    return Err(self.ended_error());
+                    return Err(self.end_closed(turn, Some(event)));
                 }
                 slot.work = Work::Parked(turn);
                 return Ok(Next::Event(event));
@@ -657,15 +654,58 @@ impl Session {
         guard.disarm();
         let mut slot = self.slot();
         if slot.with(|m| m.close_requested()) {
-            // The turn's memory is given back before a close that waits is told.
-            drop(turn);
-            slot.with(|m| m.abort_in_flight_turn("closed"));
-            slot.work = Work::Idle;
+            slot.work = Work::Stepping(me);
             drop(slot);
-            return Err(self.ended_error());
+            return Err(self.end_closed(turn, None));
         }
         slot.work = Work::Parked(turn);
         served
+    }
+
+    /// End a turn a close was asked for during, on this thread, from `event` or from where it
+    /// stands, and give the error a call on the ended session gets.
+    fn end_closed(&self, mut turn: Box<Turn>, event: Option<Event>) -> Error {
+        let mut guard = Unwinding::new(self, "closed");
+        let stepped = match event {
+            Some(event) => self.finish_closed(&mut turn, Some(event)),
+            None => match step_turn(&mut turn) {
+                Stepped::Event(event) => self.finish_closed(&mut turn, Some(event)),
+                ended => ended,
+            },
+        };
+        guard.disarm();
+        let _ = self.after_step(turn, stepped);
+        self.ended_error()
+    }
+
+    /// Run a turn a close was asked for to its end, answering `event`, or else what the turn
+    /// waits on, and each event after. The close's cancel stops the program at its next check.
+    /// What the turn still asks of a mount, its hand-over of the files it holds open above all,
+    /// reaches the caller's provider, so a close takes no writes the program had handed over.
+    /// Nothing else of the caller's is called: a tool or a gate is answered cancelled, and a
+    /// host call fails.
+    fn finish_closed(&self, turn: &mut Turn, mut event: Option<Event>) -> Stepped {
+        loop {
+            let answer = match event.take().or_else(|| turn.host.take_event()) {
+                Some(Event::Output(_)) => None,
+                Some(Event::File { mount, request }) => Some(Answer::File(
+                    match self.callbacks.providers.provider_at(&mount) {
+                        Some(provider) => provider.serve(request),
+                        None => Err(FsError::errno(Errno::NoSys)),
+                    },
+                )),
+                Some(_) | None => turn.host.closed_answer(),
+            };
+            if let Some(answer) = answer
+                && let Err(e) = turn.host.answer(answer)
+            {
+                return Stepped::Failed(e);
+            }
+            match step_turn(turn) {
+                Stepped::Event(next) => event = Some(next),
+                ended => return ended,
+            }
+        }
     }
 
     /// Answer the event the last step returned.
@@ -785,9 +825,20 @@ impl Session {
                 return;
             }
             Work::Parked(_) => {
-                // The turn's memory is given back before a close that waits is told.
-                drop(std::mem::replace(&mut slot.work, Work::Idle));
-                slot.with(|m| m.abort_in_flight_turn("closed"));
+                // The turn waits on its caller. This thread answers it as a closed session
+                // does and runs the turn to its end, so the mounts get the turn's hand-over.
+                slot.with(|m| {
+                    let _ = m.begin_close();
+                });
+                let Work::Parked(mut turn) = std::mem::replace(&mut slot.work, Work::Stepping(me))
+                else {
+                    unreachable!("the slot held a parked turn");
+                };
+                drop(slot);
+                let mut guard = Unwinding::new(self, "closed");
+                let stepped = self.finish_closed(&mut turn, None);
+                guard.disarm();
+                let _ = self.after_step(turn, stepped);
                 return;
             }
             work => work.worker(),

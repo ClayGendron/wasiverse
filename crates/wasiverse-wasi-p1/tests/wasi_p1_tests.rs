@@ -2754,6 +2754,39 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
 }
 
 #[test]
+fn each_name_a_climb_looks_at_counts_against_the_file_call_limit() {
+    // One stat of `a/b/c/../../..` asks the mount for the three names it climbs out of, and
+    // then for the folder it names: four file calls.
+    for (limit, done) in [(3, false), (4, true)] {
+        let fs = MemFs::new(false, 4096);
+        fs.add_dir("a/b/c");
+        let cfg = WasiConfig {
+            max_file_calls: Some(limit),
+            mounts: vec![MountSpec::new(
+                "/w",
+                false,
+                MountBackend::Inline(fs.into_arc()),
+            )],
+            ..WasiConfig::default()
+        };
+        let rows: &[(&str, &[&str])] = &[("stat", &["a/b/c/../../.."])];
+        let (res, state, _) = run_wat(&rows_wat(rows), cfg);
+        let calls: u64 = state.file_record().calls.values().sum();
+        if done {
+            res.unwrap();
+            assert_eq!(calls, 4);
+        } else {
+            let err = res.expect_err("the climb must reach the limit");
+            assert!(matches!(
+                err.downcast_ref::<WasiExit>(),
+                Some(WasiExit::OutOfFileCalls)
+            ));
+            assert_eq!(calls, 3);
+        }
+    }
+}
+
+#[test]
 fn builtin_mounts_do_not_consume_max_file_calls_budget() {
     let stdlib = MemFs::new(false, 4096);
     stdlib.add_file_bytes("mod.py", b"x = 1".to_vec());
@@ -4510,6 +4543,197 @@ fn a_climb_out_of_a_link_climbs_from_where_it_leads_on_a_host_folder() {
             .is_none()
     );
     assert_eq!(std::fs::read(tmp.path().join("f")).unwrap(), b"outside");
+}
+
+/// Climbs through links in `/w` where a memory mount sits at `/w/n`, over the tree of
+/// `nested_mount_tree`. Each path's text stays out of `n`, but where its links lead passes
+/// through it, so each is refused as not permitted: a mount is never reached through the
+/// folder of the mount that holds it.
+const AROUND_A_NESTED_MOUNT_ROWS: &[DotRow] = &[
+    ("stat", &["lns/.."], Errno::Perm),
+    ("open", &["lns/../shadow.txt"], Errno::Perm),
+    ("stat", &["lns/../sub"], Errno::Perm),
+    ("stat", &["lup/.."], Errno::Perm),
+    ("mkdir", &["lns/../made"], Errno::Perm),
+    ("stat", &["n"], Errno::Perm),
+    ("stat", &["d/.."], Errno::Success),
+    ("stat", &["ld/../d"], Errno::Success),
+];
+
+/// A memory tree with the folder `n`, which holds `shadow.txt` and the folder `sub`, the folder
+/// `d`, and the links `lns` to `n/sub`, `lup` to `d/../n/sub`, and `ld` to `d`.
+fn nested_mount_tree() -> Arc<dyn HandleFs> {
+    let fs = MemFs::new(true, 1024 * 1024);
+    fs.add_file_bytes("n/shadow.txt", b"shadow".to_vec());
+    fs.add_dir("n/sub");
+    fs.add_dir("d");
+    let fs = fs.into_arc();
+    for (target, link) in NESTED_MOUNT_LINKS {
+        fs.symlink(target, link).unwrap();
+    }
+    fs
+}
+
+const NESTED_MOUNT_LINKS: &[(&str, &str)] = &[("n/sub", "lns"), ("d/../n/sub", "lup"), ("d", "ld")];
+
+/// The mounts of a climb around a nested mount: `outer` at `/w`, the program's descriptor 3,
+/// and an empty memory mount at `/w/n`.
+fn around_a_nested_mount(outer: MountBackend) -> WasiConfig {
+    WasiConfig {
+        mounts: vec![
+            MountSpec {
+                guest_path: "/w".into(),
+                writable: true,
+                backend: outer,
+                count_calls: true,
+            },
+            MountSpec {
+                guest_path: "/w/n".into(),
+                writable: true,
+                backend: MountBackend::Inline(MemFs::new(true, 1024).into_arc()),
+                count_calls: true,
+            },
+        ],
+        ..WasiConfig::default()
+    }
+}
+
+/// Check the rows around a nested mount, with `outer` serving `/w` from `fs`, and that no
+/// row made anything in `fs`.
+fn assert_climbs_around_a_nested_mount(fs: &Arc<dyn HandleFs>, served: bool) {
+    let rows = AROUND_A_NESTED_MOUNT_ROWS;
+    let wat = rows_wat(&calls_of(rows));
+    let (res, _, mem) = if served {
+        let mut asked = Vec::new();
+        run_wat_with_host(
+            &wat,
+            around_a_nested_mount(MountBackend::Host { mount_id: 7 }),
+            |req| serve_from(fs.as_ref(), &mut asked, req),
+        )
+    } else {
+        run_wat(
+            &wat,
+            around_a_nested_mount(MountBackend::Inline(Arc::clone(fs))),
+        )
+    };
+    res.unwrap();
+    let got = (0..rows.len())
+        .map(|row| read_u32_le(&mem, row * 4))
+        .collect();
+    assert_rows(rows, got);
+    for gone in ["made", "n/made"] {
+        let errno = fs.stat_path(gone, false).map(|_| ()).map_err(|e| e.errno);
+        assert_eq!(errno, Err(Errno::NoEnt), "{gone}");
+    }
+}
+
+#[test]
+fn a_climb_through_a_link_never_reaches_into_a_nested_mount_on_memfs() {
+    assert_climbs_around_a_nested_mount(&nested_mount_tree(), false);
+}
+
+#[test]
+fn a_climb_through_a_link_never_reaches_into_a_nested_mount_on_a_served_mount() {
+    assert_climbs_around_a_nested_mount(&nested_mount_tree(), true);
+}
+
+#[cfg(all(feature = "os-fs", unix))]
+#[test]
+fn a_climb_through_a_link_never_reaches_into_a_nested_mount_on_a_host_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("n/sub")).unwrap();
+    std::fs::write(root.join("n/shadow.txt"), b"shadow").unwrap();
+    std::fs::create_dir(root.join("d")).unwrap();
+    for (target, link) in NESTED_MOUNT_LINKS {
+        std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+    }
+    let fs = HostDirFs::open_ambient(root, true).unwrap().into_arc();
+    assert_climbs_around_a_nested_mount(&fs, false);
+}
+
+/// Answer a served mount whose every name is a folder but the last names `links` holds, each
+/// a link to its target, noting each path the mount is asked for in `asked`.
+fn serve_links(
+    links: &[(&str, String)],
+    asked: &mut Vec<String>,
+    req: WasiHostRequest,
+) -> WasiHostReply {
+    let WasiHostRequest::Fs(fs_req) = req else {
+        panic!("unexpected host request {req:?}");
+    };
+    let link_of = |path: &str| {
+        let last = path.rsplit('/').next().unwrap_or("");
+        links
+            .iter()
+            .find(|(name, _)| *name == last)
+            .map(|(_, t)| t.clone())
+    };
+    WasiHostReply::Fs(match fs_req {
+        FsRequest::StatPath { path, .. } => {
+            asked.push(path.clone());
+            Ok(FsReply::Stat(match link_of(&path) {
+                Some(target) => FileStat::symlink(2, target.len() as u64, 0),
+                None => FileStat::directory(1, 0),
+            }))
+        }
+        FsRequest::Readlink { path, .. } => {
+            asked.push(path.clone());
+            link_of(&path)
+                .map(FsReply::LinkTarget)
+                .ok_or_else(|| FsError::errno(Errno::Inval))
+        }
+        other => panic!("unexpected file request {other:?}"),
+    })
+}
+
+#[test]
+fn a_link_target_or_a_walked_path_past_4096_bytes_is_enametoolong() {
+    // A link's target is a path, held to a path's 4,096 bytes, and so is each path a walk
+    // passes through, so no lookup is ever asked for a longer one.
+    let links = [
+        ("ok", format!("{}b", "b/".repeat(999))),
+        ("long", "a/".repeat(2500)),
+        ("huge", "a/".repeat(20_000)),
+        ("l1", format!("{}l2", "b/".repeat(1000))),
+        ("l2", format!("{}c", "c/".repeat(1100))),
+    ];
+    let rows: &[DotRow] = &[
+        ("stat", &["ok/.."], Errno::Success),
+        ("stat", &["long/.."], Errno::NameTooLong),
+        ("stat", &["huge/.."], Errno::NameTooLong),
+        ("stat", &["l1/../.."], Errno::NameTooLong),
+    ];
+    for row in rows {
+        let mut asked = Vec::new();
+        let (res, _, mem) = run_wat_with_host(
+            &rows_wat(&calls_of(std::slice::from_ref(row))),
+            served_mount_config(),
+            |req| serve_links(&links, &mut asked, req),
+        );
+        res.unwrap();
+        assert_rows(std::slice::from_ref(row), vec![read_u32_le(&mem, 0)]);
+        let longest = asked.iter().map(String::len).max().unwrap_or(0);
+        assert!(
+            longest <= 4096,
+            "{row:?} asked for a path of {longest} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_long_walk_on_a_served_mount_stops_at_an_interrupt() {
+    // Each `..` a walk climbs is a lookup on the served mount, and the run is read for an
+    // interrupt before each, so a deadline or a cancel stops a long walk between two of them.
+    let links = [("lw", format!("{}d", "d/../".repeat(800)))];
+    let rows: &[(&str, &[&str])] = &[("stat", &["lw/.."])];
+    let mut asked = Vec::new();
+    let (res, _, _) = run_wat_interrupted(&rows_wat(rows), served_mount_config(), 10, |req| {
+        serve_links(&links, &mut asked, req)
+    });
+    let err = res.expect_err("the run must be interrupted");
+    assert!(format!("{err:#}").contains("interrupted"), "{err:#}");
+    assert!(asked.len() < 10, "asked {} lookups", asked.len());
 }
 
 /// A writable mount the caller serves at `/remote`.

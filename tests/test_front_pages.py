@@ -553,6 +553,35 @@ def test_the_separation_check_fails_where_it_finds_nothing_to_look_for(tmp_path:
         separation_hits(root, kept_apart(root))
 
 
+def wheel_version(crate: str) -> str:
+    """A crate's version as a wheel carries it: `0.1.0-rc.1` is `0.1.0rc1`."""
+    core, _, pre = crate.partition("-")
+    return core + pre.replace(".", "")
+
+
+def test_every_package_carries_the_workspaces_version() -> None:
+    """The crates take the workspace's version. The wheel and the npm packages each write their
+    own, so each is held to it here: a release whose packages disagree is refused by a registry
+    after the others have published."""
+    assert wheel_version("0.1.0") == "0.1.0"
+    assert wheel_version("0.1.0-rc.1") == "0.1.0rc1"
+    version = crate_version(ROOT)
+    python = tomllib.loads((ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8"))
+    assert python["project"]["version"] == wheel_version(version)
+    init = (ROOT / "python" / "wasiverse" / "__init__.py").read_text(encoding="utf-8")
+    assert re.findall(r'^__version__ = "([^"]+)"$', init, re.M) == [wheel_version(version)]
+    node = ROOT / "crates" / "wasiverse-node"
+    root = json.loads((node / "package.json").read_text(encoding="utf-8"))
+    platforms = sorted((node / "npm").glob("*/package.json"))
+    assert len(platforms) >= 6
+    assert root["version"] == version
+    for path in platforms:
+        pkg = json.loads(path.read_text(encoding="utf-8"))
+        assert pkg["version"] == version, path.relative_to(ROOT)
+        assert root["optionalDependencies"][pkg["name"]] == version, pkg["name"]
+    assert set(root["optionalDependencies"].values()) == {version}
+
+
 def test_the_published_fields_name_the_new_addresses() -> None:
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     package = cargo["workspace"]["package"]
@@ -615,7 +644,9 @@ def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
     workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
     on = workflow[workflow.index("\non:\n") : workflow.index("\npermissions:")]
     assert "  pull_request:\n" in on
-    assert re.findall(r"tags: \[([^\]]*)\]", on) == ['"wasiverse-v*"']
+    # A tag with a hyphen after the version is a rehearsal's (`wasiverse-v0.1.0-rc.1`): it
+    # publishes nothing, and so no site.
+    assert re.findall(r"tags: \[([^\]]*)\]", on) == ['"wasiverse-v*", "!wasiverse-v*-*"']
     assert "branches" not in on
     assert "  workflow_dispatch:\n" in on
     builds = re.findall(r"^\s+run: uv run --group docs mkdocs build --strict(.*)$", workflow, re.M)

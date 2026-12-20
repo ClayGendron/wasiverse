@@ -828,13 +828,12 @@ impl SessionMachine {
             };
 
             // A program that ends itself hands its open files' writes over, as a run's exit
-            // does. Only a stop throws them away. A quit hands them over at the shutdown.
-            if let Some(reason) = ended_reason.as_deref()
-                && reason != "quit"
-            {
-                finish_open_handles(&mut live.store, reason == "exit").await;
-            } else if ended_reason.is_none() {
-                flush_dirty_host_handles(&mut live.store).await;
+            // does. Only a stop throws them away. A turn that returns, or quits, hands them over
+            // here and leaves the files open, so the turn's own writes never wait on a shutdown
+            // that may not reach the mount, and its record names any that fail.
+            match ended_reason.as_deref() {
+                None | Some("quit") => flush_dirty_host_handles(&mut live.store).await,
+                Some(reason) => finish_open_handles(&mut live.store, reason == "exit").await,
             }
 
             let output = TurnOutput {
@@ -896,8 +895,9 @@ impl SessionMachine {
     /// once, its shutdown skipped, after a trap or a close that stopped the turn; or, after a
     /// quit, it moves to [`SessionPhase::Stopping`] and hands back its shutdown, to run with no
     /// lock held and give to [`Self::end_shutdown`]. A close asked for once the program had
-    /// already run to its end or quit hands back a shutdown too, which runs none of the program
-    /// and only closes the handles it still holds.
+    /// already run its turn to its end is answered as a close of the open session that follows
+    /// it: the program's shutdown is handed back to run. One asked for once the program had
+    /// quit leaves the quit's own shutdown to run.
     pub fn return_turn(
         &mut self,
         finished: TurnStepFinished,
@@ -910,20 +910,17 @@ impl SessionMachine {
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
         if self.close_requested {
-            // A turn stopped by the close closed its handles as it ended. One that ran to its
-            // end, or quit, first still holds them, so the caller taking the turn back closes
-            // them, uncommitted, with none of the program run.
-            if finished
-                .fatal_reason
-                .as_deref()
-                .is_some_and(|reason| reason != "quit")
-            {
-                self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
-                return (finished.output, None);
+            // The program met no stop if it ran its turn to its end or quit, so the close is
+            // answered as one that came just after: its writes are handed over, whichever side
+            // won. A turn the close or anything else stopped closed its handles as it ended.
+            match finished.fatal_reason.as_deref() {
+                None => return (finished.output, Some(self.begin_shutdown("closed"))),
+                Some("quit") => {}
+                Some(_) => {
+                    self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
+                    return (finished.output, None);
+                }
             }
-            let mut closing = self.begin_shutdown("closed");
-            closing.timeout = Duration::ZERO;
-            return (finished.output, Some(closing));
         }
         let mut output = finished.output;
         match finished.fatal_reason {
@@ -1112,9 +1109,15 @@ where
             }
             let _ = arm_guest_fuel(&mut live.store, fuel, slice)?;
             // A shutdown that ends with an exit of the program's own, as an exit handler may,
-            // hands the open files' writes over. A shutdown stopped at its limit or by a trap
-            // throws them away.
-            let mut exited = false;
+            // has finished, as one that returns has, and hands the open files' writes over. A
+            // shutdown stopped at its limit or by a trap throws them away.
+            let ended = |e: wasmtime::Error| {
+                if is_program_exit(&e) {
+                    ShutdownOutcome::Clean
+                } else {
+                    ShutdownOutcome::Trapped(format!("{e:#}"))
+                }
+            };
             let outcome = if let Ok(f) = live
                 .instance
                 .get_typed_func::<(), i32>(&mut live.store, "shutdown")
@@ -1123,10 +1126,7 @@ where
                     // -1 is the program's refusal: it ran none of its shutdown.
                     Ok(-1) => ShutdownOutcome::Skipped,
                     Ok(_) => ShutdownOutcome::Clean,
-                    Err(e) => {
-                        exited = is_program_exit(&e);
-                        ShutdownOutcome::Trapped(format!("{e:#}"))
-                    }
+                    Err(e) => ended(e),
                 }
             } else if let Ok(f) = live
                 .instance
@@ -1134,15 +1134,12 @@ where
             {
                 match f.call_async(&mut live.store, ()).await {
                     Ok(()) => ShutdownOutcome::Clean,
-                    Err(e) => {
-                        exited = is_program_exit(&e);
-                        ShutdownOutcome::Trapped(format!("{e:#}"))
-                    }
+                    Err(e) => ended(e),
                 }
             } else {
                 ShutdownOutcome::Skipped
             };
-            let keeps = exited || matches!(outcome, ShutdownOutcome::Clean);
+            let keeps = matches!(outcome, ShutdownOutcome::Clean);
             finish_open_handles(&mut live.store, keeps).await;
             Ok(outcome)
         }),

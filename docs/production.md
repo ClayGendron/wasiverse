@@ -264,7 +264,7 @@ A session holds its program's memory until it ends. Shut down in three steps.
 
 1. **Close each conversation's session when the conversation ends.** When the process exits, wasiverse closes every session still open. `stats()` counts the sessions still open.
 2. **Close sessions yourself, on a thread you choose, if a mount of yours must not be called at exit or from garbage collection.** A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. [When a Session Ends](results.md#when-a-session-ends) says what the shutdown may call, and on which thread.
-3. **Free what a mount that serves handles holds once its session ends.** A session ended by its idle limit or its lifetime calls none of your code. Such a mount gets no `close` for the files left open.
+3. **Free what a mount that serves handles holds once its session ends.** A session ended by its idle limit, or by its lifetime between turns, calls none of your code. Such a mount gets no `close` for the files left open.
 
 To stop a run, cancel it, as the end of this section shows. In Python, the end of the main thread stops async calls too, as [Without Blocking](python.md#without-blocking) says.
 

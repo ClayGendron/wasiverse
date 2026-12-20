@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 //! What a session's turn does with the writes of a file still open on a mount the caller serves.
 //! A program that ends itself, by `proc_exit`, by quitting, or by an exit in its shutdown, hands
-//! them over, as a run's exit does. Only a stop, at a limit or a trap, throws them away, and the
-//! turn's record names them.
+//! them over, as a run's exit does. Only a stop, at a limit, a trap, or a close while the program
+//! runs, throws them away. The record of a turn that returns names them.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -131,11 +131,17 @@ fn turn(code: &str, opts: TurnOptions) -> (Option<u8>, bool, Vec<String>, Vec<St
 
 #[test]
 fn a_turn_that_ends_itself_hands_its_open_files_writes_over() {
-    for (code, exit_code) in [("x", 3), ("q", 7), ("s", 7)] {
+    // An exit closes the files. A quit hands their writes over in the turn, by a sync, before
+    // any shutdown runs, and the shutdown's close keeps what came after.
+    for (code, exit_code, kept) in [
+        ("x", 3, &["close keeps=true"][..]),
+        ("q", 7, &["sync", "close keeps=true"][..]),
+        ("s", 7, &["sync", "close keeps=true"][..]),
+    ] {
         let (exit, stopped, causes, log) = turn(code, TurnOptions::default());
         assert_eq!((exit, stopped), (Some(exit_code), false), "{code}");
         assert_eq!(causes, Vec::<String>::new(), "{code}");
-        assert_eq!(log, ["close keeps=true"], "{code}");
+        assert_eq!(log, kept, "{code}");
     }
 }
 
@@ -159,4 +165,77 @@ fn a_stopped_turn_throws_its_open_files_writes_away_and_names_them() {
         assert_eq!(causes, ["close Canceled exit stopped"], "{code}");
         assert_eq!(log, ["close keeps=false"], "{code}");
     }
+}
+
+/// A `Kept` mount that also says, once, when the program first writes.
+struct Watched {
+    kept: Arc<Kept>,
+    wrote: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl HandleFileProvider for Watched {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let is_write = matches!(request, FsRequest::Write { .. });
+        let reply = self.kept.serve(request);
+        if is_write && let Some(wrote) = self.wrote.lock().unwrap().take() {
+            let _ = wrote.send(());
+        }
+        reply
+    }
+}
+
+#[test]
+fn a_close_during_a_turn_stops_it_and_throws_its_open_files_writes_away() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let kept = Arc::new(Kept::default());
+    let (wrote, written) = std::sync::mpsc::channel();
+    let session = Arc::new(
+        wv.open_session(
+            "scribe",
+            SessionOptions {
+                mounts: vec![Mount {
+                    sandbox_path: "/work".to_string(),
+                    writable: true,
+                    source: MountSource::Provider(Arc::new(Watched {
+                        kept: kept.clone(),
+                        wrote: Mutex::new(Some(wrote)),
+                    })),
+                }],
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    let running = Arc::clone(&session);
+    let turn = std::thread::spawn(move || running.run("z", TurnOptions::default()));
+    written.recv().unwrap();
+    session.close();
+    let _ = turn.join().unwrap();
+    assert_eq!(session.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(session.shutdown_outcome(), Some("skipped"));
+    assert_eq!(*kept.0.lock().unwrap(), ["close keeps=false"]);
+}
+
+#[test]
+fn a_dropped_session_is_closed_and_hands_its_open_files_writes_over() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let kept = Arc::new(Kept::default());
+    let session = wv
+        .open_session(
+            "scribe",
+            SessionOptions {
+                mounts: vec![Mount {
+                    sandbox_path: "/work".to_string(),
+                    writable: true,
+                    source: MountSource::Provider(kept.clone()),
+                }],
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap();
+    session.run("n", TurnOptions::default()).unwrap();
+    drop(session);
+    assert_eq!(*kept.0.lock().unwrap(), ["sync", "close keeps=true"]);
 }
