@@ -280,9 +280,10 @@ import { runAsync } from "wasiverse";
 // twenty requests, and at most four programs run at once
 const requests = Array.from({ length: 20 }, (_, n) => n);
 const answers = [];
+const limits = { maxMemoryBytes: 256 << 20 };
 async function worker() {
   for (let n = requests.shift(); n !== undefined; n = requests.shift()) {
-    const done = await runAsync("python", ["-c", `print(${n} * ${n})`], { maxMemoryBytes: 256 << 20 });
+    const done = await runAsync("python", ["-c", `print(${n} * ${n})`], limits);
     answers[n] = done.stdout.toString().trim();
   }
 }
