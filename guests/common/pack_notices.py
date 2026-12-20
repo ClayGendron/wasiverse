@@ -2,8 +2,9 @@
 
 A Rust crate whose package carries no licence file gets a notice written from its Cargo.toml: its
 name, version, authors, and repository, then the text of each licence its expression names, from
-`guests/common/licence-texts/`. A crate that names no licence, or one with no text there, stops
-the build with its name.
+`guests/common/licence-texts/`. A NOTICE or COPYRIGHT file is no licence file, so a crate that
+carries only those gets the written notice beside them. A crate that names no licence, or one
+with no text there, stops the build with its name.
 """
 
 from __future__ import annotations
@@ -155,12 +156,15 @@ def _crate_notices(pkg: dict[str, Any], pkg_dir: Path) -> list[tuple[str, bytes]
         if not path.is_file():
             raise ValueError(f"its Cargo.toml names license-file {named_file!r}, which is absent")
         found.setdefault(path.name, path.read_bytes())
-    if found:
-        return sorted(found.items())
     expr = pkg.get("license")
+    # A NOTICE or COPYRIGHT file names the holders and holds no terms. The terms are a file named
+    # as a licence, or the file the Cargo.toml names when it gives no expression.
+    if any(notices.is_licence_name(name) for name in found) or (named_file and not expr):
+        return sorted(found.items())
     if not expr:
         raise ValueError("names no licence and carries no licence file")
-    return [("LICENSE.txt", _written_notice(pkg, expr))]
+    found["LICENSE.txt"] = _written_notice(pkg, expr)
+    return sorted(found.items())
 
 
 def _collect_cargo_notices(manifest_path: Path) -> list[tuple[str, bytes]]:
