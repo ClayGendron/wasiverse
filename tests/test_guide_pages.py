@@ -1,7 +1,8 @@
 """The Python examples of the guide pages are code that runs. These pages teach a task from
 start to end: an agent loop, a run that fails, the choice of a run or a session, a service in
-production, a program's files, its limits, and the values and figures it returns. Each Python block runs as the page shows it, and what it prints is the page's output
-block after it, with fuel counts masked.
+production, a program's files, its limits, and the values and figures it returns. Each Python
+block runs as the page shows it, and what it prints is the page's output block after it, with
+fuel counts masked.
 
 A page's blocks run in order in one process. A block that starts with its own imports starts a
 new script; a block that uses names an earlier one made goes on from it, as a reader would run

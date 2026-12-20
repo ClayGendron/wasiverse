@@ -55,8 +55,9 @@ To keep what the program writes there, pass a folder of yours as `root` instead.
 A mount is a folder whose files come from your code instead of your disk. It can serve records from a database as files, or keep what a program writes in memory for you to read after the run.
 
 1. Write a provider, an object of yours that answers the program's file calls.
-2. Pass it as a mount, with the path where the program sees it.
-3. Read the file record after the run, to see what your provider answered wrongly and which writes it did not take.
+2. Have its `stat` answer `"dir"` for every folder its paths imply, even where a flat store keeps no entry for it. Otherwise a program's `..` and `chdir` there fail.
+3. Pass it as a mount, with the path where the program sees it.
+4. Read the file record after the run, to see what your provider answered wrongly and which writes it did not take.
 
 Each library's page shows its providers and a mount that runs: [Python](python.md#mounts), [Node and Bun](node.md), and [Rust](rust.md). [Mounts](sandbox.md#mounts) gives the rules every provider meets.
 
