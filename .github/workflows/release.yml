@@ -1886,9 +1886,9 @@ jobs:
 
           # In either lane, the command and the Python package each download python and awk
           # through the catalog built into them, and run each first time precompiled: compiled 0,
-          # loaded 1.
+          # loaded 1. An empty list is written so that bash before 4.4 gives nothing for it.
           WORK="$(mktemp -d)"
-          env "${gate_env[@]}" python3 -I release/run_release_programs.py \
+          env ${gate_env[@]+"${gate_env[@]}"} python3 -I release/run_release_programs.py \
             --work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python
 
           if [ "$STAGE1_RAN" = "true" ]; then
