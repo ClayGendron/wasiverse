@@ -193,37 +193,78 @@ function checkPlain(value, what) {
   if (!plain) throw invalid(`${what} must be a plain object`);
 }
 
-// Refuse what JSON text would write as something else: an object that is not plain, a number
-// that is not finite, a function, a symbol, or text that is not well-formed, which the addon
-// cannot read.
-function sendable(value, where) {
+// The deepest a value the library writes as JSON may nest: an object or an array this many
+// inside another. A deeper one is refused by name, and so is one that holds itself, which is
+// endlessly deep, so neither ends in a stack overflow with no code.
+const MAX_DEPTH = 100;
+
+// `value` as the JSON text the addon reads, written by the library's own walk. `JSON.stringify`
+// calls a `toJSON` it finds on any object or array, from any prototype, so a function put on
+// `Object.prototype` or `Array.prototype` could rewrite what the addon reads, a grant among it.
+// The walk reads each object's own keys and each array's own items, and writes each string and
+// number through `JSON.stringify` of the primitive, which reads no `toJSON`. It refuses what
+// JSON would write as something else: an object that is not plain, a number that is not finite,
+// a function, a symbol, or a BigInt. Text that is not well-formed is refused too, or, with
+// `mend`, has each lone surrogate made U+FFFD.
+function jsonText(value, where, mend = false, depth = 0) {
   switch (typeof value) {
     case "undefined":
+      return "null";
     case "boolean":
-      return;
+      return value ? "true" : "false";
     case "number":
       if (!Number.isFinite(value)) throw invalid(`${where} must be a finite number`);
-      return;
+      return JSON.stringify(value);
     case "string":
-      if (!value.isWellFormed()) throw invalid(`${where} holds a lone surrogate, which is not text`);
-      return;
+      return JSON.stringify(wellFormedText(value, where, mend));
     case "object": {
-      if (value === null) return;
+      if (value === null) return "null";
+      if (depth >= MAX_DEPTH) {
+        throw invalid(`${where} is nested more than ${MAX_DEPTH} deep, or holds itself`, RangeError);
+      }
       if (Array.isArray(value)) {
-        if (Object.getPrototypeOf(value) !== Array.prototype) throw invalid(`${where} must be an array`);
-        for (let i = 0; i < value.length; i++) sendable(value[i], `${where}[${i}]`);
-        return;
+        checkArray(value, where);
+        const items = [];
+        for (let i = 0; i < value.length; i++) {
+          const item = Object.hasOwn(value, i) ? value[i] : undefined;
+          items.push(jsonText(item, `${where}[${i}]`, mend, depth + 1));
+        }
+        return `[${items.join(",")}]`;
       }
       checkPlain(value, where);
-      for (const [key, item] of Object.entries(value)) {
-        if (!key.isWellFormed()) throw invalid(`${where} has a key with a lone surrogate, which is not text`);
-        sendable(item, `${where}.${key}`);
+      const fields = [];
+      for (const key of Object.keys(value)) {
+        const item = value[key];
+        if (item === undefined) continue;
+        if (!mend && !key.isWellFormed()) {
+          throw invalid(`${where} has a key with a lone surrogate, which is not text`);
+        }
+        const name = JSON.stringify(mend ? key.toWellFormed() : key);
+        fields.push(`${name}:${jsonText(item, `${where}.${key}`, mend, depth + 1)}`);
       }
-      return;
+      return `{${fields.join(",")}}`;
     }
     default:
       throw invalid(`${where} cannot be sent`);
   }
+}
+
+// Text the addon can read: refused when it holds a lone surrogate, or with `mend`, each one made
+// U+FFFD, as a string reaches the addon in any other way.
+function wellFormedText(text, where, mend) {
+  if (text.isWellFormed()) return text;
+  if (mend) return text.toWellFormed();
+  throw invalid(`${where} holds a lone surrogate, which is not text`);
+}
+
+// Refuse a value that is not an array of the kind JSON writes as one.
+function checkArray(value, where) {
+  if (Object.getPrototypeOf(value) !== Array.prototype) throw invalid(`${where} must be an array`);
+}
+
+// Refuse what JSON text would write as something else, as `jsonText` does.
+function sendable(value, where) {
+  jsonText(value, where);
 }
 
 // An options object: `undefined` or `null` for none, or a plain object, as its own keys alone.
@@ -463,6 +504,8 @@ module.exports = {
   ownOptions,
   checkPlain,
   sendable,
+  jsonText,
+  MAX_DEPTH,
   ownValue,
   hasTestSwitches,
   refuseUnknown,

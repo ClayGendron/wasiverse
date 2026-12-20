@@ -6,7 +6,8 @@ const {
   checkMillis,
   describeError,
   own,
-  sendable,
+  jsonText,
+  MAX_DEPTH,
   refuseUnknown,
   checkSwitch,
   fromBase64,
@@ -36,6 +37,9 @@ const TOOL_KEYS = new Set([
   "name", "description", "inputSchema", "outputSchema", "fn", "timeoutMs", "validatesInput", ...HINTS,
 ]);
 
+// Each tool's schemas as the JSON text written when it was made.
+const schemaTexts = new WeakMap();
+
 // A tool a program may call: its name, its description, the schema its arguments must fit, and
 // the function that answers. `timeoutMs` bounds how long an async run waits for the function.
 class Tool {
@@ -51,11 +55,13 @@ class Tool {
     if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
     refuseUnknown(spec, TOOL_KEYS, `${name}: `);
     // A schema is sent as JSON text, so it is plain data: no object of the caller's is written by
-    // its own `toJSON`.
-    sendable(inputSchema, `${name}: inputSchema`);
-    if (spec.outputSchema !== undefined && spec.outputSchema !== null) {
-      sendable(spec.outputSchema, `${name}: outputSchema`);
-    }
+    // its own `toJSON`, nor by one a prototype lends. Its text is written here, once, so a later
+    // change to the caller's object, or a getter, never changes what was checked.
+    const outputGiven = spec.outputSchema !== undefined && spec.outputSchema !== null;
+    schemaTexts.set(this, {
+      input: jsonText(inputSchema, `${name}: inputSchema`),
+      output: outputGiven ? jsonText(spec.outputSchema, `${name}: outputSchema`) : undefined,
+    });
     if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
       checkMillis(spec.timeoutMs, `${name}: timeoutMs`, `${name}: timeoutMs must be a positive number`);
     }
@@ -75,8 +81,8 @@ class Tool {
     const out = {
       name: this.name,
       description: this.description,
-      inputSchemaJson: JSON.stringify(this.inputSchema),
-      outputSchemaJson: this.outputSchema === null ? undefined : JSON.stringify(this.outputSchema),
+      inputSchemaJson: schemaTexts.get(this).input,
+      outputSchemaJson: schemaTexts.get(this).output,
       timeoutMs: this.timeoutMs ?? undefined,
       validatesInput: this.validatesInput,
     };
@@ -124,45 +130,70 @@ function fromWire(text) {
   });
 }
 
-// A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`. A
-// value JSON has no form for, a number that is not finite, a function or a symbol where JSON
-// would write `null`, or a value that holds itself, throws, and the call fails as the tool's
-// fault, so no answer is changed on its way to the program.
+// The `toJSON` a tool's value has of its own or from its own class, such as a `Date`'s, or null.
+// One every object or every array inherits, from `Object.prototype` or `Array.prototype`, is
+// never called: a result is the caller's own value, and `JSON.stringify` users expect its class's
+// `toJSON`, but a function put on those prototypes would rewrite every tool's answer.
+function classToJSON(v) {
+  for (let o = v; o !== null; o = Object.getPrototypeOf(o)) {
+    if (o === Object.prototype || o === Array.prototype) return null;
+    const found = Object.getOwnPropertyDescriptor(o, "toJSON");
+    if (found) {
+      const f = "value" in found ? found.value : found.get ? Reflect.apply(found.get, v, []) : undefined;
+      return typeof f === "function" ? f : null;
+    }
+  }
+  return null;
+}
+
+// A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`. The
+// text is written here, never by `JSON.stringify` of an object, which would call a `toJSON` that
+// a prototype lends. A value JSON has no form for, a number that is not finite, a function or a
+// symbol where JSON would write `null`, a value that holds itself, or one nested more than
+// `MAX_DEPTH` deep, throws, and the call fails as the tool's fault, so no answer is changed on
+// its way to the program.
 function toWire(value) {
   const holding = new Set();
-  const walk = (v) => {
-    if (typeof v === "bigint") return { $bigint: v.toString() };
+  const walk = (v, depth) => {
+    if (typeof v === "bigint") return `{"$bigint":${JSON.stringify(v.toString())}}`;
     if (typeof v === "number" && !Number.isFinite(v)) {
       throw new TypeError(`${v} has no JSON form`);
     }
     if (typeof v === "function" || typeof v === "symbol") {
       throw new TypeError(`a ${typeof v} has no JSON form`);
     }
-    if (v && typeof v === "object") {
-      if (holding.has(v)) throw new TypeError("a value that holds itself has no JSON form");
-      holding.add(v);
-      try {
-        return walkObject(v);
-      } finally {
-        holding.delete(v);
-      }
+    if (v === undefined || v === null) return "null";
+    // A string, a number, or a boolean, as JSON writes the primitive, which reads no `toJSON`.
+    if (typeof v !== "object") return JSON.stringify(v);
+    if (holding.has(v)) throw new TypeError("a value that holds itself has no JSON form");
+    if (depth >= MAX_DEPTH) throw new TypeError(`the answer is nested more than ${MAX_DEPTH} deep`);
+    holding.add(v);
+    try {
+      return walkObject(v, depth + 1);
+    } finally {
+      holding.delete(v);
     }
-    return v === undefined ? null : v;
   };
-  const walkObject = (v) => {
+  const walkObject = (v, depth) => {
     if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
-      return { $bytes: Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64") };
+      const b64 = Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64");
+      return `{"$bytes":${JSON.stringify(b64)}}`;
     }
-    if (Array.isArray(v)) return v.map(walk);
-    if (typeof v.toJSON === "function") return walk(v.toJSON());
+    if (Array.isArray(v)) {
+      const items = [];
+      for (let i = 0; i < v.length; i++) items.push(walk(Object.hasOwn(v, i) ? v[i] : undefined, depth));
+      return `[${items.join(",")}]`;
+    }
+    const own = classToJSON(v);
+    if (own) return walk(Reflect.apply(own, v, [""]), depth);
     // JSON drops `undefined` and functions; the tag shape is read from what remains.
     const kept = Object.entries(v).filter(([, item]) => item !== undefined && typeof item !== "function");
     if (kept.length === 1 && TAGS.includes(kept[0][0])) {
-      return { $object: [[kept[0][0], walk(kept[0][1])]] };
+      return `{"$object":[[${JSON.stringify(kept[0][0])},${walk(kept[0][1], depth)}]]}`;
     }
-    return Object.fromEntries(kept.map(([k, item]) => [k, walk(item)]));
+    return `{${kept.map(([k, item]) => `${JSON.stringify(k)}:${walk(item, depth)}`).join(",")}}`;
   };
-  return JSON.stringify(walk(value));
+  return walk(value, 0);
 }
 
 // A failure as the native answer carries it: a tool's error and a refusal keep their kind and

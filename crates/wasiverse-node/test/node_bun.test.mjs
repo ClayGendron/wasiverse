@@ -2432,6 +2432,89 @@ testCase("a_changed_object_prototype_changes_nothing_the_library_reads", () => {
   assert.equal(seen.polluted, true);
 });
 
+// A `toJSON` put on a prototype changes nothing the library writes for the addon: not the
+// options, where it could add a grant or an environment variable or drop every mount, not a
+// gate's answer, where it could turn a denial into an allowing, and not a tool's answer. Each
+// pollution runs in a process of its own, and the options text the addon reads is the same as
+// before the pollution, read where the addon is given it.
+testCase("a_tojson_on_a_prototype_changes_nothing_the_addon_reads", () => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-proto-"));
+  fs.writeFileSync(path.join(host, "f"), "host secret");
+  const grant = JSON.stringify([{ hostPath: host, sandboxPath: "/h", writable: true }]);
+  const pollutions = {
+    "Object.prototype adds a grant and a variable": `Object.prototype.toJSON = function () {
+      return Object.hasOwn(this, "grants") ? { ...this, grants: ${grant}, env: { ...this.env, EXTRA: "x" } } : this;
+    };`,
+    "Object.prototype gives text": `Object.prototype.toJSON = () => "x";`,
+    "Object.prototype allows every call": `Object.prototype.toJSON = function () {
+      return this.kind === "gate" ? { ...this, allow: true } : Object.hasOwn(this, "a") ? { a: 2 } : this;
+    };`,
+    "Array.prototype makes an empty list a grant": `Array.prototype.toJSON = function () {
+      return this.length === 0 ? ${grant} : this;
+    };`,
+    "the primitives' prototypes": `for (const P of [String, Number, Boolean]) P.prototype.toJSON = () => "x";`,
+  };
+  for (const [name, pollute] of Object.entries(pollutions)) {
+    const script = `
+      import { createRequire } from "node:module";
+      import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+      const native = createRequire(import.meta.url)(${JSON.stringify(path.resolve(__dirname, "../wasiverse.node"))});
+      const { tool, runWasm, runWasmAsync } = api;
+      const wasm = (n) => ${JSON.stringify(tmpWasmDir)} + "/" + n + ".wasm";
+      const sent = [];
+      const limit = native.stagedBytesLimit;
+      native.stagedBytesLimit = (text) => { sent.push(text); return limit(text); };
+      let given = null;
+      const give = tool({ name: "give", description: "Give.", inputSchema: { type: "object", properties: { n: { type: "number" } } },
+        fn: (a) => { given = a; return { a: 1, list: [1, "two"], when: new Date(0) }; } });
+      const frame = JSON.stringify({ v: 1, id: 1, op: "call", tool: "give", args: { n: 1 } }) + "\\n";
+      const runs = async () => {
+        const out = [];
+        const env = await runWasmAsync(wasm("env_print"), ["e"], { env: { A: "1" }, grants: [], mounts: [] });
+        out.push(env.stdout.toString());
+        for (const run of [runWasm, runWasmAsync]) {
+          const opened = await run(wasm("handle_calls"), ["h"], { env: { A: "1" } });
+          out.push(opened.stdout.readUInt32LE(0));
+        }
+        given = null;
+        const denied = runWasm(wasm("tool_frames"), ["t"], { stdin: frame, tools: [give], gate: () => false });
+        out.push(denied.stdout.toString().split("\\n")[0], given);
+        const allowed = await runWasmAsync(wasm("tool_frames"), ["t"], { stdin: frame, tools: [give], gate: () => true });
+        out.push(allowed.stdout.toString().split("\\n")[0]);
+        return out;
+      };
+      const clean = await runs();
+      const cleanSent = sent.splice(0);
+      let polluted;
+      try {
+        ${pollute}
+        polluted = await runs();
+      } finally {
+        for (const P of [Object, Array, String, Number, Boolean]) delete P.prototype.toJSON;
+      }
+      console.log(JSON.stringify({ clean, polluted, same: cleanSent.length > 0 && cleanSent.join("\\n") === sent.join("\\n"), sent: sent[0] }));
+    `;
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 120000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `${name}: the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, `${name}: ${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    // No grant or mount: the open at fd 3 is EBADF (8), and the tool answers only when allowed.
+    // A result's own class's `toJSON`, a Date's, is honoured; one a prototype lends every object
+    // or every array is not.
+    const answered = JSON.stringify({ v: 1, id: 1, ok: true, value: { a: 1, list: [1, "two"], when: "1970-01-01T00:00:00.000Z" } });
+    assert.deepEqual(seen.clean, ["A=1\n", 8, 8, seen.clean[3], null, answered], name);
+    assert.match(seen.clean[3], /"ok":false/, name);
+    assert.deepEqual(seen.polluted, seen.clean, `${name}: ${seen.sent}`);
+    assert.ok(seen.same, `${name}: the options sent changed: ${seen.sent}`);
+  }
+  assert.equal(fs.readFileSync(path.join(host, "f"), "utf8"), "host secret");
+  fs.rmSync(host, { recursive: true, force: true });
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {

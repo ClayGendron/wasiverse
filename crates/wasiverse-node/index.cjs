@@ -18,7 +18,7 @@ const {
   own,
   ownOptions,
   checkPlain,
-  sendable,
+  jsonText,
   ownValue,
   hasTestSwitches,
   refuseUnknown,
@@ -330,17 +330,13 @@ function checkEnv(env) {
   return out;
 }
 
-// Options as the JSON text the addon reads. JSON carries only an object's own keys, so the addon
-// never reads a key the caller's objects inherit. Every value has been checked and copied by
-// then; the walk refuses anything that was not, so no object of the caller's is written by its
-// own `toJSON`, and a number JSON cannot hold is never written as `null`.
+// Options as the JSON text the addon reads, written by the library's own walk: only each
+// object's own keys, and no `toJSON` of any prototype, so neither a key the caller's objects
+// inherit nor a function put on `Object.prototype` or `Array.prototype` changes what the addon
+// reads. Every value has been checked and copied by then; the walk refuses anything that was
+// not, and a number JSON cannot hold is never written as `null`.
 function jsonOf(native) {
-  sendable(native, "options");
-  try {
-    return JSON.stringify(native);
-  } catch (err) {
-    throw invalid(`options cannot be sent: ${errorMessageOf(err)}`);
-  }
+  return jsonText(native, "options");
 }
 
 // The output callback, which receives each piece of output as `{ stream, data, truncated }`.
@@ -510,19 +506,16 @@ function faultOf(kind, message) {
   }
 }
 
-// A string with each lone surrogate made U+FFFD, as a string reaches the addon in any other way.
-function wellFormed(_key, value) {
-  return typeof value === "string" && typeof value.toWellFormed === "function" ? value.toWellFormed() : value;
-}
-
-// An answer as the JSON text the addon reads. JSON carries only what the answer holds as its own,
-// never what a change to `Object.prototype` adds, and a value it cannot carry fails the call it
-// answers.
+// An answer as the JSON text the addon reads, written by the library's own walk: only what the
+// answer holds as its own, and no `toJSON` of any prototype, so a change to `Object.prototype`
+// can neither add to an answer nor turn a denial into an allowing. Each lone surrogate is made
+// U+FFFD, as a string reaches the addon in any other way, and a value the walk cannot write
+// fails the call it answers.
 function wire(answer) {
   try {
-    return JSON.stringify(answer, wellFormed);
+    return jsonText(answer, "the answer", true);
   } catch (err) {
-    return JSON.stringify(faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`));
+    return jsonText(faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`), "the answer", true);
   }
 }
 
