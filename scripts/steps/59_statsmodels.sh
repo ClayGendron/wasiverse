@@ -1,13 +1,13 @@
 #!/bin/sh
-# Step 59: statsmodels 0.15.0 for wasm32-wasip1 (Decision 4): meson through
+# Step 59: statsmodels 0.15.0 for wasm32-wasip1: meson through
 # recipes/wasi-statsmodels.cross against step 40's numpy and step 57's scipy, whose Cython
 # declarations scripts/stage_scipy_cimports.sh stages under build/scipy-cimport, as
 # scikit-learn's step does. Each extension module becomes a static archive beside a .deps file, as scripts/wasi-cc makes
 # them; the four init names that would clash in one static link are renamed per file through
-# recipes/statsmodels_file_includes.txt and recipes/statsmodels-renames/ (Decision 5). statsmodels'
+# recipes/statsmodels_file_includes.txt and recipes/statsmodels-renames/. statsmodels'
 # version script imports setuptools_scm and packaging at configure time: the recipe's stand-in
 # (recipes/setuptools_scm_stand_in, which reads the sdist's PKG-INFO) and the pinned packaging wheel
-# are on PYTHONPATH for meson setup alone (Decision 3). Three gates: the configured version is the
+# are on PYTHONPATH for meson setup alone. Three gates: the configured version is the
 # sdist's, scipy's blas_int found, and the per-file include log (each entry matched exactly one
 # compile). The Python package is the patched sdist's statsmodels/ folder as an install places it
 # (meson installs its subfolders with install_subdir and generates no Python file from an sdist):
@@ -60,7 +60,7 @@ cd "$SRC"
 PYTHONPATH="$HERE/recipes/setuptools_scm_stand_in:$PACKAGING:$PYTHONPATH" \
   meson setup "$BUILD" $MESON_WRAP --cross-file "$B/wasi-statsmodels.cross" --buildtype=release -Db_ndebug=if-release
 SETUP="$BUILD/meson-logs/meson-log.txt"
-# The version gate (Decision 3): the stand-in's answer is the sdist's own, and the sdist's
+# The version gate: the stand-in's answer is the sdist's own, and the sdist's
 # _version.py, which meson installs as it is, says the same.
 grep -q -x -F "Project version: $VERSION" "$SETUP" || die "meson configured another version than $VERSION ($SETUP)"
 grep -q -x -F "Version: $VERSION" "$SRC/PKG-INFO" || die "build/$TOP/PKG-INFO is not version $VERSION"

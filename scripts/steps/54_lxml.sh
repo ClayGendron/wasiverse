@@ -5,8 +5,8 @@
 # 35 compiles SQLite's amalgamation, with lxml's own macros for a static build. Each module becomes
 # a static archive beside a .deps file, written by scripts/wasi-cc at its import path under
 # build/lxml-build/ for step 60, as numpy's and pandas' are. The package's Python files go under
-# build/lxml-install/ for step 70, without lxml.isoschematron (Decision 8). lxml's five
-# Cython-compiled Python modules stay plain Python (Decision 1). Needs steps 10, 20 and 36.
+# build/lxml-install/ for step 70, without lxml.isoschematron. lxml's five Cython-compiled
+# Python modules stay plain Python. Needs steps 10, 20 and 36.
 set -eu
 . "$(dirname "$0")/common.sh"
 

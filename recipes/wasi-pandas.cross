@@ -1,4 +1,4 @@
-# Meson cross file: pandas 3.1.0 -> wasm32-wasip1 as static archives (spec 003).
+# Meson cross file: pandas 3.1.0 -> wasm32-wasip1 as static archives.
 # Paths are rewritten by the build steps (the @ROOT@ token, replaced by the repository root, and @SDK@, by
 # scripts/line.conf's WASI_SDK_DIR) so the file stays relocatable.
 [binaries]
@@ -27,7 +27,7 @@ skip_sanity_check = true
 [built-in options]
 # -ffile-prefix-map: no builder's path in __FILE__ strings, so the binary's hash does not depend on the checkout.
 c_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-include', '@ROOT@/recipes/pandas_rename.h', '-D_WASI_EMULATED_SIGNAL', '-D_WASI_EMULATED_PROCESS_CLOCKS', '-D_WASI_EMULATED_GETPID', '-DNPY_NO_SIGNAL', '-Wno-return-type']
-# C++ exceptions in their standard form (wasi-sdk's CppExceptions.md, 33 and 34; spec 005, Decision 3).
+# C++ exceptions in their standard form: wasm's exception-handling instructions, not the legacy ones.
 # XSIMD_WITH_EMULATED: pandas builds its moments for wasm32 on its scalar path, but its shared header
 # names xsimd's batch API, which xsimd declares only when it finds a SIMD architecture; the guest
 # is built without SIMD128, so xsimd's emulated architecture, plain scalar code, declares it.

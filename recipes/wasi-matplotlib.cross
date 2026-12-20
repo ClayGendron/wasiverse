@@ -1,4 +1,4 @@
-# Meson cross file: matplotlib 3.11.2 -> wasm32-wasip1 as static archives (spec 023, step 55).
+# Meson cross file: matplotlib 3.11.2 -> wasm32-wasip1 as static archives (step 55).
 # The build step rewrites @ROOT@ (the repository root) and @SDK@ (scripts/line.conf's
 # WASI_SDK_DIR), as for the numpy and pandas cross files.
 [binaries]
@@ -32,10 +32,10 @@ pkg_config_libdir = ['@ROOT@/build/plot-libs/lib/pkgconfig', '@ROOT@/build/zlib-
 [built-in options]
 # -ffile-prefix-map: no builder's path in __FILE__ strings (pybind11's headers held 12 in the
 # research binary), so the binary's hash does not depend on the checkout. -I: qhull's headers,
-# which matplotlib's configure checked for while qhull had no .pc (step 37 writes one since spec
-# 037, which its configure finds first).
+# which matplotlib's configure checked for while qhull had no .pc (step 37 now writes one, which
+# its configure finds first).
 c_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-I@ROOT@/build/plot-libs/include', '-fwasm-exceptions', '-mllvm', '-wasm-enable-sjlj', '-mllvm', '-wasm-use-legacy-eh=false']
-# C++ exceptions in their standard form (spec 005, Decision 3).
+# C++ exceptions in their standard form: wasm's exception-handling instructions, not the legacy ones.
 cpp_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-I@ROOT@/build/plot-libs/include', '-fwasm-exceptions', '-mllvm', '-wasm-use-legacy-eh=false', '-fexceptions']
 # The configure step's find_library('qhull_r') links a test program; the one real link is python.wasm's.
 c_link_args = ['-L@ROOT@/build/plot-libs/lib']

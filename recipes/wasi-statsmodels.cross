@@ -1,4 +1,4 @@
-# Meson cross file: statsmodels 0.15.0 -> wasm32-wasip1 as static archives (spec 045, step 59).
+# Meson cross file: statsmodels 0.15.0 -> wasm32-wasip1 as static archives (step 59).
 # The build step rewrites @ROOT@ (the repository root) and @SDK@ (scripts/line.conf's WASI_SDK_DIR),
 # as for the pandas, scipy and scikit-learn cross files.
 [binaries]
@@ -32,6 +32,6 @@ skip_sanity_check = true
 # cython), so no C++ flags; no setjmp flags: statsmodels calls no setjmp. numpy's include folder
 # comes from the target Python's numpy (statsmodels/meson.build runs np.get_include()), which step
 # 59 points at step 40's host stand-in. The names that would clash in one static link are renamed
-# per file, through recipes/statsmodels_file_includes.txt (Decision 5), never here.
+# per file, through recipes/statsmodels_file_includes.txt, never here.
 c_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-D_WASI_EMULATED_SIGNAL', '-D_WASI_EMULATED_PROCESS_CLOCKS', '-D_WASI_EMULATED_GETPID', '-DNPY_NO_SIGNAL', '-Wno-return-type']
 # No link args: every extension module becomes an archive, and the one real link is python.wasm's.

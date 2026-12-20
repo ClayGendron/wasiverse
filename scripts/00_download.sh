@@ -359,7 +359,7 @@ get https://files.pythonhosted.org/packages/ba/07/bd78e6a8fae171ea041ef5bba3ed21
 get https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz pillow-13.0.0.tar.gz
 # Pillow's JPEG codec: libjpeg-turbo at Pillow 13.0.0's own pinned version, compiled without SIMD
 get https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.0/libjpeg-turbo-3.2.0.tar.gz libjpeg-turbo-3.2.0.tar.gz
-# matplotlib's second milestone: contourpy's sdist, whose C++ is compiled
+# matplotlib's compiled dependency: contourpy's sdist, whose C++ is compiled
 get https://files.pythonhosted.org/packages/83/5a/a55177dd22553a277388e8a1b3220e92de91bacb28356cdc73caa240121d/contourpy-1.4.0.tar.gz contourpy-1.4.0.tar.gz
 # lxml: libxml2 and libxslt, the newest release of each, and lxml's sdist, whose
 # Cython-generated C is compiled
@@ -546,7 +546,7 @@ get https://raw.githubusercontent.com/numpy/numpydoc/894c8c47646fcbb4eae4fca068c
 get https://raw.githubusercontent.com/django/django/1dae4ac1778f04805c0ed62c8debb13b281ba02b/LICENSE django-1dae4ac1-LICENSE
 get https://raw.githubusercontent.com/pytest-dev/pytest/0d90a31d4a647fa7ba0d53a05b9266c2d4aaa05a/LICENSE pytest-0d90a31d-LICENSE
 # The notice of the project statsmodels' parallel_func is copied from, which carries no full notice
-# of its own (Decision 13): MNE-Python's licence at the last commit that touched it
+# of its own: MNE-Python's licence at the last commit that touched it
 get https://raw.githubusercontent.com/mne-tools/mne-python/2c4a3b03968a29570f87c3d741d2adc53b35f1dc/LICENSE.txt mne-python-2c4a3b03-LICENSE.txt
 # The notice of Vega-Lite, whose JSON schema altair ships and generates its schema modules from,
 # which altair's wheel does not carry: its licence at the commit its tag v6.4.1 names

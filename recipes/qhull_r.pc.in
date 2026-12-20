@@ -1,7 +1,7 @@
-# qhull's libqhull_r as step 37 builds it (spec 037, Decision 8, condition a): scipy asks meson for
-# dependency('qhull_r', version : '8.0.2'), which only a .pc answers with CMake disabled. Step 37
-# copies this file to build/plot-libs/lib/pkgconfig/qhull_r.pc as it is; every path is relative to
-# that folder, so the file names no build host.
+# qhull's libqhull_r as step 37 builds it, so scipy links that qhull and not its own. scipy asks
+# meson for dependency('qhull_r', version : '8.0.2'), which only a .pc answers with CMake disabled.
+# Step 37 copies this file to build/plot-libs/lib/pkgconfig/qhull_r.pc as it is; every path is
+# relative to that folder, so the file names no build host.
 prefix=${pcfiledir}/../..
 libdir=${prefix}/lib
 includedir=${prefix}/include

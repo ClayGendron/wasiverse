@@ -7,7 +7,7 @@ where upstream builds a `zipfile.Path`, which parses the whole directory, on eve
 and on the first metadata query.
 
 `ZipDirectoryPath` is `zipfile.Path`'s `Traversable` with zipimport's dict as its name set: the same
-`is_dir`, `exists`, `is_file`, `joinpath`, `name`, `parent`, `str` and `open` (Decision 6). Its
+`is_dir`, `exists`, `is_file`, `joinpath`, `name`, `parent`, `str` and `open`. Its
 bytes come from a strict, bounded member reader: a stored or deflated member of at most 1 MiB whose
 local header, size and CRC-32 all agree with the directory. Any other member, any failed test and
 any error is opened by upstream's `zipfile.Path`, with its checks, its streaming and its errors.

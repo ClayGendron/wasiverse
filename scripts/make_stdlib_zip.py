@@ -41,7 +41,7 @@ files are stored at their paths under the folder, sorted, with the same fixed ti
 outer member is deflated like every other, so the data is compressed once. zipimport reads the
 whole directory at every plain start, so 204 files of matplotlib's `mpl-data` cost one entry;
 the runner extracts the inner archive and grants it read-only at the path
-matplotlib computes (Decision 5). An inner folder with no member stops the build.
+matplotlib computes. An inner folder with no member stops the build.
 
 `--source` keeps a folder's Python source too: each of its `.py` files is packed, bytes unchanged,
 beside the `.pyc` compiled from it. zipimport takes the `.pyc` first, so an import costs no more;

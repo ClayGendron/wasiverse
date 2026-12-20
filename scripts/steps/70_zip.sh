@@ -17,11 +17,11 @@
 # Pillow's, kiwisolver's and matplotlib's Python files from step 55, the four pure wheels, and their
 # METADATA; matplotlib's backends but the ten a plot and its saves can use, its testing and
 # sphinxext folders, and every tests/ folder stay out; its mpl-data goes in as one member, an inner
-# archive the runner extracts and grants at the path matplotlib computes (Decision 5). contourpy:
+# archive the runner extracts and grants at the path matplotlib computes. contourpy:
 # its Python package from step 55, its _build_config.py made host-neutral as numpy's
 # __config__ is, and its METADATA from the pinned sdist. lxml:
-# its Python package from step 54 without isoschematron, whose stand-in takes its place
-# (Decision 8), and its METADATA from the pinned sdist. Tier A: twenty-seven
+# its Python package from step 54 without isoschematron, whose stand-in takes its place,
+# and its METADATA from the pinned sdist. Tier A: twenty-seven
 # pure wheels, and the pure package folders of pyyaml's, markupsafe's and networkx's sdists, each
 # unpacked from its pin, given its carried patches, and staged under build/pure-install/, since
 # each sdist keeps an .egg-info beside the package, which the zip refuses at a tree's top; their
@@ -36,9 +36,9 @@
 # nothing): no JPEG decoder could read them, so their loaders fail by name. seaborn and reportlab:
 # seaborn's package from its sdist, which holds the licences of the code it vendors,
 # staged beside tier A's, its METADATA its PKG-INFO; reportlab's wheel, without its fonts (their
-# licences are not approved, and reportlab cannot read them from a zip; Decision 4) and, until a
-# later change ships it with Tyler C. Sarna's acknowledgement, without its barcode folder
-# (Decision 4a), both by the same --drop; and one empty stand-in packed twice at the zip's top, as
+# licences are not approved, and reportlab cannot read them from a zip) and, until a
+# later change ships it with Tyler C. Sarna's acknowledgement, without its barcode folder,
+# both by the same --drop; and one empty stand-in packed twice at the zip's top, as
 # reportlab_mods.py and reportlab_settings.py, which reportlab imports before it would run
 # ~/.reportlab_mods or ~/.reportlab_settings from the home folder as code, so it runs neither.
 # statsmodels: its package as step 59 staged it from the

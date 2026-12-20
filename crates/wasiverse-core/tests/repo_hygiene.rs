@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
-//! Repository hygiene checks for the Rust workspace (`crates/`, `manifests/`, `examples/`) and the
-//! build that makes the programs (`guests/`, `recipes/`, `scripts/`):
+//! Repository hygiene checks for the Rust workspace (`crates/`, `manifests/`, `examples/`), the
+//! build that makes the programs (`guests/`, `recipes/`, `scripts/`), the release (`release/`,
+//! `.github/`), and the tests (`tests_wasiverse/`, `conformance/`):
 //! enforces embedder neutrality (the names in `crates/embedders.list`) and keeps internal
 //! archive citations out of production code and comments, the program manuals and their
-//! example files.
+//! example files. A comment gives its reason in words: it names no specification, decision,
+//! question, review finding, audit, round, phase, or milestone of the work that made it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -63,6 +65,15 @@ fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
                         | "sh"
                         | "patch"
                         | "txt"
+                        | "cross"
+                        | "in"
+                        | "yml"
+                        | "yaml"
+                        | "wat"
+                        | "ps1"
+                        | "pm"
+                        | "rb"
+                        | "conf"
                 )
             )
         {
@@ -75,10 +86,84 @@ fn has_word_part_case_insensitive(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(needle)
 }
 
-fn contains_archive_citation(line: &str) -> Option<&'static str> {
+/// Whether `at` in `text` starts a word: no letter, digit, or underscore just before it.
+fn starts_word(text: &str, at: usize) -> bool {
+    text[..at]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+}
+
+/// A word of `words` at a word's start, in its singular or plural, then a space and a number:
+/// "Decision 6", "decisions 3 and 4", "round 2".
+fn names_a_numbered(lower: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| {
+        lower.match_indices(word).any(|(at, _)| {
+            let rest = &lower[at + word.len()..];
+            let rest = rest.strip_prefix('s').unwrap_or(rest);
+            let digits = rest.trim_start_matches([' ', '\t']);
+            starts_word(lower, at)
+                && digits.len() < rest.len()
+                && digits.starts_with(|c: char| c.is_ascii_digit())
+        })
+    })
+}
+
+/// A review's finding number standing alone: "F3", "F-12". Lint codes ("F401"), a PDF's font
+/// names ("/F1"), and hex digits in a path or a hash are not one.
+fn names_a_finding_number(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    line.match_indices('F').any(|(at, _)| {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        if before.is_some_and(|b| b.is_ascii_alphanumeric() || b"_/+.#-".contains(&b)) {
+            return false;
+        }
+        let rest = &line[at + 1..];
+        let rest = rest.strip_prefix('-').unwrap_or(rest);
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let after = rest.as_bytes().get(digits);
+        (1..=2).contains(&digits) && !after.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    })
+}
+
+/// An audit cited by its number or its finding: "audit 7", "audit #2", "audit F3", "audit
+/// finding". The verb, and Python's audit hooks, are not one.
+fn names_an_audit(lower: &str) -> bool {
+    lower.match_indices("audit").any(|(at, _)| {
+        let rest = &lower[at + "audit".len()..];
+        let next = rest.trim_start_matches([' ', '\t']);
+        starts_word(lower, at)
+            && next.len() < rest.len()
+            && (next.starts_with(|c: char| c.is_ascii_digit() || c == '#')
+                || next.starts_with("finding")
+                || next.starts_with("round")
+                || (next.starts_with('f') && names_a_finding_number(&next.to_uppercase())))
+    })
+}
+
+/// A specification cited across a line break: a line that ends in "spec", and the next comment
+/// line that starts with its number.
+fn continues_a_spec_citation(before: &str, line: &str) -> bool {
+    let ended = before.trim_end().to_lowercase();
+    let body = line.trim_start_matches([' ', '\t', '#', '*', '/', ';']);
+    (ended.ends_with(" spec") || ended.ends_with("(spec"))
+        && body.len() >= 3
+        && body.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+}
+
+fn contains_archive_citation(line: &str, reads_context_folder: bool) -> Option<&'static str> {
     let lower = line.to_lowercase();
-    if lower.contains("context/") {
+    if lower.contains("context/") && !reads_context_folder {
         return Some("context/ path");
+    }
+    if names_a_numbered(&lower, &["decision", "question", "round", "phase"]) {
+        return Some("numbered decision, question, round, or phase citation");
+    }
+    if lower.contains("milestone") {
+        return Some("milestone citation");
+    }
+    if names_a_finding_number(line) || names_an_audit(&lower) {
+        return Some("review finding or audit citation");
     }
     if lower.contains("constitution") {
         return Some("constitution reference");
@@ -130,8 +215,9 @@ fn sanitize_line_for_embedder_scan(rel: &Path, line: &str) -> String {
 }
 
 // The build's recipes and scripts are read too: the in-sandbox package and the programs' start
-// code come from them, and their comments follow the same rule.
-const SCANNED_DIRS: [&str; 10] = [
+// code come from them, and their comments follow the same rule. So are the release's scripts and
+// workflows.
+const SCANNED_DIRS: [&str; 12] = [
     "crates",
     "manifests",
     "examples",
@@ -142,13 +228,28 @@ const SCANNED_DIRS: [&str; 10] = [
     "guests",
     "recipes",
     "scripts",
+    "release",
+    ".github",
 ];
+
+/// The older product's own release workflow: wasiverse's checks read none of its files.
+const NOT_SCANNED: [&str; 1] = [".github/workflows/wasi-python-release.yml"];
+
+/// Files that read and write the `context/` folder as data. A `context/` path there names a file
+/// the code opens, not a document a comment cites.
+const READS_CONTEXT_FOLDER: [&str; 2] =
+    ["release/ci_plan.py", ".github/workflows/accept-release.yml"];
 
 fn collect_scanned_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for subdir in SCANNED_DIRS {
         collect_source_files(root, &root.join(subdir), &mut files);
     }
+    files.retain(|f| {
+        !NOT_SCANNED
+            .iter()
+            .any(|n| f.strip_prefix(root).is_ok_and(|r| r == Path::new(n)))
+    });
     files.sort();
     files
 }
@@ -168,7 +269,10 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
         // A violation names its file with forward slashes on every system, so the report reads
         // the same wherever the scan runs.
         let shown = rel.to_string_lossy().replace('\\', "/");
+        let reads_context_folder = READS_CONTEXT_FOLDER.contains(&shown.as_str());
+        let mut prev = "";
         for (idx, line) in content.lines().enumerate() {
+            let before = std::mem::replace(&mut prev, line);
             if is_patch && !(line.starts_with('+') && !line.starts_with("+++")) {
                 continue;
             }
@@ -181,8 +285,12 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
                     ));
                 }
             }
-            if let Some(reason) = contains_archive_citation(line) {
+            if let Some(reason) = contains_archive_citation(line, reads_context_folder) {
                 violations.push(format!("{shown}:{line_no}: {reason}"));
+            } else if continues_a_spec_citation(before, line) {
+                violations.push(format!(
+                    "{shown}:{line_no}: numbered specification/review citation across two lines"
+                ));
             }
         }
     }
@@ -211,6 +319,72 @@ fn rust_workspace_is_embedder_neutral_and_citation_free() {
         "workspace hygiene violations:\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn a_citation_in_any_of_its_forms_fails_the_scan_in_every_scanned_folder() {
+    let tree = tempfile::tempdir().expect("temporary tree");
+    let planted = [
+        ("guests/demo/build.sh", "# The flags (Decision 6)."),
+        (
+            "recipes/wasi-demo.cross",
+            "# Static archives (spec 037, step 57).",
+        ),
+        ("recipes/demo.pc.in", "# As step 37 builds it (decision 8)."),
+        (
+            "scripts/steps/demo.sh",
+            "# Its second milestone: the sdist.",
+        ),
+        ("release/demo.py", "# Kept, as question 4 asked."),
+        ("tests_wasiverse/test_demo.py", "# Fixed in round 3."),
+        ("conformance/demo.wat", ";; Held since phase 2."),
+        (
+            ".github/workflows/demo.yml",
+            "# The gate the review named F3.",
+        ),
+        (".github/actions/demo/action.yml", "# Its reason (F-12)."),
+        (
+            "scripts/demo.py",
+            "# Kept since the audit's finding: audit 7.",
+        ),
+        (
+            "recipes/demo.h",
+            "/* Through recipes/demo.txt (spec\n * 037): its init name. */",
+        ),
+    ];
+    for (rel, line) in planted {
+        let path = tree.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("{line}\n")).unwrap();
+    }
+    // Words that look like a citation and are not one.
+    let clean = [
+        "from sklearn.tree import DecisionTreeClassifier",
+        "import orjson  # noqa: F401",
+        "content = b\"BT /F1 14 Tf\"",
+        "an audit hook sees teardown, and the license check audits every crate",
+        "The interpreter starts in two phases; its core phase comes first.",
+        "dtype=[(\"a\", \"<i4\"), (\"b\", \"<f8\")]",
+        "the decision job reads the plan",
+    ];
+    fs::write(
+        tree.path().join("scripts/clean.py"),
+        clean.join("\n") + "\n",
+    )
+    .unwrap();
+    let files = collect_scanned_files(tree.path());
+    assert_eq!(files.len(), planted.len() + 1, "{files:?}");
+    let violations = scan_violations(tree.path(), &files, &[]);
+    for (rel, text) in planted {
+        let line = text.lines().count();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.starts_with(&format!("{rel}:{line}:"))),
+            "{rel} not found in {violations:?}"
+        );
+    }
+    assert_eq!(violations.len(), planted.len(), "{violations:?}");
 }
 
 #[test]

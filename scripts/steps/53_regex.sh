@@ -2,8 +2,8 @@
 # Step 53: regex 2026.9.29's one C extension module, regex._regex, for wasm32-wasip1.
 # Its two C files are compiled here as regex's setup.py compiles them: setup.py adds
 # one macro, Py_GIL_DISABLED, and only on a free-threaded CPython, which the line's is not. The
-# tree gets its one carried patch first (recipes/patches/regex-2026.9.29/, Decision 3: five
-# callbacks gain the parameter CPython passes). The module becomes a static archive beside a .deps
+# tree gets its one carried patch first (recipes/patches/regex-2026.9.29/: five callbacks gain
+# the parameter CPython passes). The module becomes a static archive beside a .deps
 # file, written by scripts/wasi-cc at its import path under build/regex-build/ for step 60, as
 # numpy's and pandas' are. The package's Python files are staged under build/regex-install/ for
 # step 70: the sdist keeps regex.egg-info/ beside the package, which the zip refuses at a tree's

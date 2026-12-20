@@ -1,5 +1,5 @@
-/* For sklearn.svm._libsvm_sparse only, through recipes/sklearn_file_includes.txt
- * Decision 6). Its generated C includes svm/src/libsvm/libsvm_sparse_helper.c, whose functions are
+/* For sklearn.svm._libsvm_sparse only, through recipes/sklearn_file_includes.txt.
+ * Its generated C includes svm/src/libsvm/libsvm_sparse_helper.c, whose functions are
  * global, and fifteen of them share a name with a function of _libsvm's helper or _liblinear's:
  * harmless in separate shared objects, a duplicate symbol in one static link. _libsvm's keep their
  * names; these take a prefix, in the one translation unit that defines and calls them. */

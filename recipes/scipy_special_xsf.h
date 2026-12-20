@@ -1,5 +1,5 @@
-/* For scipy.special's C++ files that include xsf, through recipes/scipy_file_includes.txt (spec
- * 037, Decision 6; Revised at build). xsf defines its functions in headers and marks each
+/* For scipy.special's C++ files that include xsf, through recipes/scipy_file_includes.txt.
+ * xsf defines its functions in headers and marks each
  * XSF_HOST_DEVICE; 453 of them are also `inline`, about forty are not, so two modules that include
  * the same header each define those forty: harmless in two shared objects, a duplicate symbol in
  * one static link. xsf's config.h is read first (it is #pragma once), and XSF_HOST_DEVICE then

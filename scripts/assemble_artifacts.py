@@ -38,8 +38,8 @@ PACKAGES = {
     "six": "1.17.0",
     "regex": "2026.9.29",
     # matplotlib: the package, its compiled dependencies, the C libraries linked in, the
-    # header-only C++ compiled in, and the pure packages in the zip. Its second milestone:
-    # contourpy, and qhull, linked with matplotlib's _qhull.
+    # header-only C++ compiled in, and the pure packages in the zip. Then contourpy, and qhull,
+    # linked with matplotlib's _qhull.
     "matplotlib": "3.11.2",
     "pillow": "13.0.0",
     "kiwisolver": "1.5.1",
@@ -432,7 +432,7 @@ Diabetes (load_diabetes; B. Efron, T. Hastie, I. Johnstone and R. Tibshirani, 20
 
 The two sample photographs of sklearn/datasets/images/ (CC BY 2.0) are not in this release.
 """
-# statsmodels' terms (Decision 13), as scikit-learn's: its licence, COPYRIGHTS.txt (the
+# statsmodels' terms, as scikit-learn's: its licence, COPYRIGHTS.txt (the
 # numpy, scipy, pandas, matplotlib, scikit-learn and qsturng-py code it carries), the licences of
 # its two folders that have their own, each bundled component the build's notice sweep found, the
 # pinned licence texts of the two projects whose adapted code carries none, and its datasets'
@@ -464,7 +464,7 @@ STATSMODELS_PINNED = (
     ("numpydoc-894c8c47-LICENSE.txt", "numpydoc, for statsmodels/tools/docstring.py"),
 )
 # The datasets that ship (each module's COPYRIGHT says public domain) and those whose files stay
-# out (Decision 9), each named with its module's own statement.
+# out, each named with its module's own statement.
 STATSMODELS_DATASETS = (
     "anes96", "co2", "danish_data", "elec_equip", "elnino", "engel", "grunfeld", "longley",
     "macrodata", "modechoice", "nile", "randhie", "stackloss", "statecrime", "strikes", "sunspots",
@@ -1150,7 +1150,7 @@ def dataset_copyright(tree: Path, name: str) -> str:
 
 
 def statsmodels_parts(tree: Path, d: Path) -> list[tuple[str, bytes]]:
-    """LICENSES/statsmodels.txt's parts, in order (Decision 13)."""
+    """LICENSES/statsmodels.txt's parts, in order."""
     parts = [(f"statsmodels {n}", (tree / n).read_bytes()) for n in STATSMODELS_FILES]
     parts += [
         (f"statsmodels {n}, lines {a}-{b}", lines_notice(tree / n, a, b, words))

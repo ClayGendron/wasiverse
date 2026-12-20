@@ -21,7 +21,7 @@ tar -xzf "$TARBALL" -C "$B"
 patch_tree "$SRC"
 cp -Rp "$SRC" "$WORK"
 
-# The make line (Decision 4). Every host fact that reaches a compile is pinned here: the Fortran
+# The make line. Every host fact that reaches a compile is pinned here: the Fortran
 # vendor f_check would otherwise take from a compiler on PATH (it falls back to GFORTRAN when it
 # finds none, f_check:63-68), and the core count getarch writes (it reaches a compile only through
 # NUM_THREADS, pinned too). HOSTCC builds OpenBLAS's getarch for the build host. c_check names NM
@@ -31,7 +31,7 @@ cp -Rp "$SRC" "$WORK"
 #   -DNO_SYSV_IPC            no System V shared memory
 #   -include sched.h         its one WASI call, sched_yield, which python.wasm already imports
 #   recipes/openblas-include an empty <sys/ipc.h>, which memory.c includes outside its guard
-# WASM128_GENERIC compiles OpenBLAS's kernels with -msimd128: the one new wasm feature (decision 29).
+# WASM128_GENERIC compiles OpenBLAS's kernels with -msimd128, wasm's 128-bit SIMD.
 CFLAGS="-O2 -ffile-prefix-map=$HERE=/wasi-python-build -D_WASI_EMULATED_SIGNAL"
 CFLAGS="$CFLAGS -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID -D_WASI_EMULATED_MMAN"
 CFLAGS="$CFLAGS -DNO_SYSV_IPC -include sched.h -DARCH_WASM -I$HERE/recipes/openblas-include"
@@ -60,7 +60,7 @@ cat "$WORK/config.h"
 echo "warnings: $(grep -c 'warning:' "$WORK.log" || :)"
 grep -o '\[-W[a-z0-9-]*\]' "$WORK.log" | sort | uniq -c | sort -rn || :
 
-# The link-whole gate (Decision 4): every object linked into one module, libc left undefined; one
+# The link-whole gate: every object linked into one module, libc left undefined; one
 # `signature mismatch` per name whose callers and definition disagree. A clash a direct call never
 # reaches would trap at run time through a pointer, so none may be left.
 mkdir -p "$GATE"

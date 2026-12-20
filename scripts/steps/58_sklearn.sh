@@ -1,11 +1,11 @@
 #!/bin/sh
 # Step 58: scikit-learn 1.9.1 for wasm32-wasip1: meson through
 # recipes/wasi-sklearn.cross against step 40's numpy and step 57's scipy, whose Cython
-# declarations scripts/stage_scipy_cimports.sh stages under build/scipy-cimport (Decision 4). Each
+# declarations scripts/stage_scipy_cimports.sh stages under build/scipy-cimport. Each
 # extension module becomes a static archive beside a .deps file, as scripts/wasi-cc makes them; the
 # names that would clash in one static link are renamed per file through
-# recipes/sklearn_file_includes.txt and recipes/sklearn-renames/ (Decision 6). Three gates: no
-# OpenMP (meson found none, and no compile has -fopenmp; Decision 3), scipy's blas_int found, and
+# recipes/sklearn_file_includes.txt and recipes/sklearn-renames/. Three gates: no OpenMP (meson
+# found none, and no compile has -fopenmp), scipy's blas_int found, and
 # the per-file include log (each entry matched exactly one compile). The Python package is the
 # patched sdist's sklearn/ folder, as an install places it (scikit-learn installs it with
 # install_subdir and generates no Python file), under build/sklearn-install; the extension
@@ -36,7 +36,7 @@ tar -xzf "$TARBALL" -C "$B"
 patch_tree "$SRC"
 mkdir -p "$BUILD"
 
-# scipy's cython_blas, cython_lapack and cython_special declarations (Decision 4).
+# scipy's cython_blas, cython_lapack and cython_special declarations.
 sh "$HERE/scripts/stage_scipy_cimports.sh" "$B/scipy-1.18.1" "$B/scipy-build" "$CIMPORT"
 
 sed "s#@ROOT@#$HERE#g; s#@SDK@#$WASI_SDK_DIR#g; s#@NUMPY_INCLUDE@#$NUMPY_INCLUDE#g" \
@@ -55,7 +55,7 @@ cd "$SRC"
 meson setup "$BUILD" $MESON_WRAP --cross-file "$B/wasi-sklearn.cross" --buildtype=release -Db_ndebug=if-release
 SETUP="$BUILD/meson-logs/meson-log.txt"
 grep -q -x -F "Project version: 1.9.1" "$SETUP" || die "meson configured another version than 1.9.1 ($SETUP)"
-# No OpenMP (Decision 3): wasi-sdk ships no omp.h and no runtime, and the cross file lets meson find
+# No OpenMP: wasi-sdk ships no omp.h and no runtime, and the cross file lets meson find
 # no host library. A future SDK with one would also need threads, which the guest lacks.
 grep -q -F "Run-time dependency OpenMP for c found: NO" "$SETUP" \
   || die "meson found OpenMP for wasm32-wasip1 ($SETUP); the guest has no threads"
@@ -85,7 +85,7 @@ cp -R "$SRC/sklearn" "$INST/sklearn"
 [ -f "$INST/sklearn/__init__.py" ] && [ -f "$INST/sklearn/utils/_repr_html/estimator.css" ] \
   || die "the scikit-learn package lacks __init__.py or utils/_repr_html/estimator.css"
 
-# The extension modules' list from meson's install plan, nothing copied (Decision 5).
+# The extension modules' list from meson's install plan, nothing copied.
 out=$("$HOSTPY" "$HERE/scripts/install_from_plan.py" --modules-only "$BUILD" "$BUILD/extension-modules.txt" "$SUFFIX")
 echo "$out"
 [ "$out" = "$MODULES extension modules listed; 0 tagged tests left out" ] \

@@ -48,7 +48,7 @@ sed "s#@ROOT@#$HERE#g; s#@SDK@#$WASI_SDK_DIR#g; s#@NUMPY_INCLUDE@#$NUMPY_INCLUDE
 # pkgconf sees exactly four folders, and none of the host's: PKG_CONFIG_LIBDIR replaces its default
 # search path, so a host's own openblas.pc can never be found if one of ours is missing. The fourth
 # is step 37's, for qhull_r.pc: scipy links step 37's qhull, the one matplotlib's _qhull links, and
-# never compiles its vendored copy (Decision 8, condition b).
+# never compiles its vendored copy.
 PCDIRS="$OB/lib/pkgconfig:$NUMPY_SITE/_core/lib/pkgconfig:$TOOLS/pybind11/pybind11/share/pkgconfig"
 PCDIRS="$PCDIRS:$B/plot-libs/lib/pkgconfig"
 export PKG_CONFIG_PATH="$PCDIRS" PKG_CONFIG_LIBDIR="$PCDIRS"
@@ -91,7 +91,7 @@ grep -v '^#' "$BUILD/file-includes.txt" | while read -r suffix header count; do
   echo "per-file include: $suffix -> ${header##*/}, $n compile(s)"
 done
 
-# scipy's side of the LAPACK ABI (Decision 6): six shims of ours, compiled alone, no rename header.
+# scipy's side of the LAPACK ABI: six shims of ours, compiled alone, no rename header.
 "$SDK/bin/clang" --target=wasm32-wasip1 -O2 -ffile-prefix-map="$HERE=/wasi-python-build" \
   -c "$HERE/recipes/scipy_lapack_shims.c" -o "$SHIMS/scipy_lapack_shims.o"
 "$SDK/bin/llvm-ar" rcD "$SHIMS/libscipy_lapack_shims.a" "$SHIMS/scipy_lapack_shims.o"
@@ -115,7 +115,7 @@ done < "$BUILD/extension-modules.txt"
 n=$(find "$MODS" -name "*$SUFFIX" | wc -l | tr -d ' ')
 echo "scipy: $n extension archives under build/scipy-modules"
 
-# The direct-call gate (Decision 6): f2py calls LAPACK through pointers, so a clash there links
+# The direct-call gate: f2py calls LAPACK through pointers, so a clash there links
 # silently and traps at run time. Every routine of _fblas and _flapack is called directly in one
 # file, compiled with _flapackmodule.c's own command and its per-file include, and linked with what
 # the two modules link, OpenBLAS and the shims; a signature mismatch or undefined symbol stops here.

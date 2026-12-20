@@ -27,7 +27,7 @@ done
 # python, python3 and python<major>.<minor>, each exec'ing $HOSTPY, and common.sh puts it first on
 # PATH, so meson's find_program, an `env python3` shebang (HarfBuzz's and matplotlib's generators)
 # and configure's probes (CPython's PYTHON_FOR_REGEN) all find the pinned interpreter. Behind it,
-# scripts/build.sh puts a refusing stand-in for every other Python name. The gate (Decision 5):
+# scripts/build.sh puts a refusing stand-in for every other Python name. The gate:
 # each name resolves to the shim, and the route a shebang takes reaches the pinned prefix.
 SHIM="$T/host-python"
 mkdir -p "$SHIM"
