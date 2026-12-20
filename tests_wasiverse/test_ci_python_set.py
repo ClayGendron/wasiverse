@@ -750,8 +750,9 @@ def test_the_path_adapters_are_held_alike_where_the_addon_is_built() -> None:
     command = next(line for line in lines if name in line)
     assert "WASIVERSE_REQUIRE_JAVASCRIPT=1" in command
     check = (REPO_ROOT / name).read_text(encoding="utf-8")
-    assert 'REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"' in check
-    assert "pytest.fail(" in check
+    assert "absent(" in check and "REQUIRE_JAVASCRIPT)" in check
+    fixtures = (REPO_ROOT / "tests_wasiverse" / "_fixtures.py").read_text(encoding="utf-8")
+    assert 'REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"' in fixtures
 
 
 def test_the_conformance_job_runs_the_readmes_examples_through_every_library() -> None:
