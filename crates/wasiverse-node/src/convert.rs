@@ -604,6 +604,255 @@ mod tests {
         }
     }
 
+    /// A module of one function that holds `blocks` empty blocks, each a branch to the compile
+    /// estimate, written byte by byte so no compiler of text is needed.
+    fn module_of_blocks(blocks: usize) -> Vec<u8> {
+        fn leb(mut n: usize, out: &mut Vec<u8>) {
+            loop {
+                let byte = (n & 0x7f) as u8;
+                n >>= 7;
+                if n == 0 {
+                    out.push(byte);
+                    return;
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        let mut body = vec![0x00];
+        for _ in 0..blocks {
+            body.extend([0x02, 0x40, 0x0b]);
+        }
+        body.push(0x0b);
+        let mut code = vec![0x01];
+        leb(body.len(), &mut code);
+        code.extend(body);
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        out.extend([
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a,
+        ]);
+        leb(code.len(), &mut out);
+        out.extend(code);
+        out
+    }
+
+    /// The words of a message that name an option as Python spells it: a name with an
+    /// underscore, a name written with `=`, or Python's `True` or `None`.
+    fn python_words(message: &str) -> Vec<&str> {
+        message
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '='))
+            .filter(|w| w.contains('_') || w.ends_with('=') || matches!(*w, "True" | "None"))
+            .collect()
+    }
+
+    /// Every template is held to the engine's own words: each is met by a real refusal the
+    /// engine writes, through the front door Node calls, and a Node caller reads it naming each
+    /// option as Node spells it. A reworded engine message, or a template with no refusal here,
+    /// fails this test. Every refusal comes before a file of a program is read, so a store that
+    /// holds nothing serves.
+    #[test]
+    fn each_template_is_the_engines_own_message_and_reads_in_node_words() {
+        use std::collections::BTreeMap;
+        use wasiverse::results::Results;
+        use wasiverse::tools::{Tool, Value as ToolValue};
+        use wasiverse::{
+            Grant, Mount, MountSource, OnHostCall, RunOptions, Wasiverse, WasiverseOptions,
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("wasiverse-node-templates-{}", std::process::id()));
+        let mut options = WasiverseOptions::default();
+        options.store = Some(dir.join("store"));
+        options.cache = wasiverse::Cache::Off;
+        let wv = Wasiverse::with_options(options).unwrap();
+        let small = module_of_blocks(1);
+        let costly = module_of_blocks(1000);
+        let host = || Some(OnHostCall::new(|_| None));
+        let tool = |schema: &str| {
+            Tool::builder("t", "T.", ToolValue::parse(schema).unwrap(), |_| {
+                Ok(ToolValue::Null)
+            })
+        };
+        let run = |program: &str, args: &[&str], set: &dyn Fn(&mut RunOptions)| {
+            let mut opts = RunOptions::default();
+            set(&mut opts);
+            wv.run(program, args, opts).expect_err("refused")
+        };
+        let wasm = |module: &[u8], set: &dyn Fn(&mut RunOptions)| {
+            let mut opts = RunOptions::default();
+            set(&mut opts);
+            wv.run_wasm(module, &["m"], opts).expect_err("refused")
+        };
+        let schema = |text: &str| tool(text).build().expect_err("refused");
+
+        // Each template's engine words, the real refusal that writes them, and the names a Node
+        // caller reads in it.
+        let rows: Vec<(&str, Error, &[&str])> = vec![
+            (
+                "tools and on_host_call cannot be passed together",
+                wasm(&small, &|o| {
+                    o.tools = vec![tool(r#"{"type": "object"}"#).build().unwrap()];
+                    o.on_host_call = host();
+                }),
+                &["onHostCall"],
+            ),
+            (
+                "results and host cannot be used together: the displays come through the import \
+                 that host hands to your function; pass one",
+                run("python", &[], &|o| {
+                    o.results = Results::Values;
+                    o.on_host_call = host();
+                }),
+                &["onHostCall"],
+            ),
+            (
+                "max_memory_bytes cannot exceed 4 GiB ({n})",
+                wasm(&small, &|o| o.max_memory_bytes = Some((4 << 30) + 1)),
+                &["maxMemoryBytes"],
+            ),
+            (
+                "the WebAssembly file is {n} bytes, over max_wasm_bytes ({n})",
+                wasm(&small, &|o| o.max_wasm_bytes = Some(10)),
+                &["maxWasmBytes"],
+            ),
+            (
+                "function {n} of the WebAssembly file has an estimated compile cost of at least \
+                 {n}, over max_wasm_function_cost ({n}), mostly from {}",
+                wasm(&costly, &|o| o.max_wasm_function_cost = Some(1)),
+                &["maxWasmFunctionCost"],
+            ),
+            // Node refuses both options as unknown for a module of the caller's own before the
+            // engine sees them, so this refusal reaches no Node caller today. It is held to the
+            // engine's words all the same, so the table never keeps a stale line.
+            (
+                "import_path= and local_imports= are for the Python program alone",
+                wasm(&small, &|o| o.local_imports = true),
+                &["importPath", "localImports"],
+            ),
+            (
+                "local_imports= is for the Python program alone: other programs reach the files \
+                 beside them by their own rules",
+                run("jq", &[], &|o| o.local_imports = true),
+                &["localImports"],
+            ),
+            (
+                "import_path= is for the Python program alone, not '{}'",
+                run("jq", &[], &|o| o.import_path = vec!["/lib".into()]),
+                &["importPath"],
+            ),
+            (
+                "results= is for the Python program alone, not '{}'",
+                run("jq", &[], &|o| o.results = Results::Values),
+                &["results"],
+            ),
+            (
+                "results= is for the Python program alone, not a WebAssembly file of your own",
+                wasm(&small, &|o| o.results = Results::Values),
+                &["results"],
+            ),
+            // Node refuses this option as unknown for a catalog program before the engine sees
+            // it, so this refusal too reaches no Node caller today.
+            (
+                "allow_host_call is for a WebAssembly file of your own; a catalog program's entry \
+                 says whether it may make host calls",
+                run("jq", &[], &|o| o.allow_host_call = true),
+                &["allowHostCall"],
+            ),
+            (
+                "{}: pass local_imports= instead",
+                run("python", &["-Xhost-local-imports"], &|_| {}),
+                &["localImports"],
+            ),
+            (
+                "{}: pass results= instead",
+                run("python", &["-Xhost-results"], &|_| {}),
+                &["results"],
+            ),
+            (
+                "import_path[{n}]: duplicate import_path '{}'",
+                run("python", &[], &|o| {
+                    o.import_path = vec!["/lib".into(), "/lib".into()];
+                    o.grants = vec![Grant::read_only(&dir, "/lib")];
+                }),
+                &["importPath"],
+            ),
+            (
+                "import_path[{n}]{}",
+                run("python", &[], &|o| o.import_path = vec!["lib".into()]),
+                &["importPath"],
+            ),
+            (
+                "grants[{n}]: sandbox_path must be absolute, got '{}'",
+                wasm(&small, &|o| o.grants = vec![Grant::read_only(&dir, "lib")]),
+                &["sandboxPath"],
+            ),
+            (
+                "mounts[{n}]: sandbox_path must be absolute, got '{}'",
+                wasm(&small, &|o| {
+                    o.mounts = vec![Mount::read_only(
+                        MountSource::Memory(BTreeMap::new()),
+                        "lib",
+                    )];
+                }),
+                &["sandboxPath"],
+            ),
+            (
+                "{} that max_staged_bytes allows",
+                wasm(&small, &|o| {
+                    let files = BTreeMap::from([("s".to_string(), b"xx".to_vec())]);
+                    o.mounts = vec![Mount::read_only(MountSource::Memory(files), "/a")];
+                    o.max_staged_bytes = Some(1);
+                }),
+                &["maxStagedBytes"],
+            ),
+            (
+                "{}; pass validates_input=True if the tool checks it",
+                schema(
+                    r#"{"type": "object", "properties": {"a": {"type": "number", "multipleOf": -1}}}"#,
+                ),
+                &["validatesInput: true"],
+            ),
+            (
+                "{}; pass validates_input=True if the tool checks its own input",
+                schema(r#"{"type": "object", "unknownWord": 1}"#),
+                &["validatesInput: true"],
+            ),
+            (
+                "{}; pass validates_input=True if the tool checks its own input (pattern stays \
+                 refused: a regular expression run on a program's text can backtrack without end)",
+                schema(
+                    r#"{"type": "object", "properties": {"a": {"type": "string", "pattern": "x"}}}"#,
+                ),
+                &["validatesInput: true"],
+            ),
+        ];
+
+        for (i, (python, _)) in NODE_WORDS.iter().enumerate() {
+            let held = rows.iter().filter(|(row, ..)| row == python).count();
+            assert_eq!(held, 1, "template {i} has {held} rows, not one: {python}");
+        }
+        assert_eq!(rows.len(), NODE_WORDS.len(), "a row names no template");
+        for (template, err, names) in rows {
+            let engine = err.to_string();
+            let first = NODE_WORDS
+                .iter()
+                .position(|(python, node)| in_template(&engine, python, node).is_some());
+            assert_eq!(
+                first.map(|i| NODE_WORDS[i].0),
+                Some(template),
+                "the engine's own message is not its template's: {engine}"
+            );
+            let reason = lib_err(err).reason;
+            let read = reason
+                .split_once("] ")
+                .map_or(reason.as_str(), |(_, rest)| rest);
+            for name in names {
+                assert!(read.contains(name), "{read} names no {name}");
+            }
+            assert_eq!(python_words(read), Vec::<&str>::new(), "{read}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_count_no_u64_holds_is_refused_and_never_saturates() {
         for n in [1e300, 2f64.powi(64)] {

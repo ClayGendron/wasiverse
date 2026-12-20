@@ -332,9 +332,15 @@ testCase("a_message_names_options_as_node_spells_them_and_keeps_the_callers_text
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-names-"));
   const plain = loadWasm("exit_code");
   const manifestPath = path.join(dir, "catalog.toml");
-  fs.writeFileSync(manifestPath, CATALOG_HEAD + catalogEntry(dir, "python", "", false, false, "plain", plain));
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD +
+      catalogEntry(dir, "python", "", false, false, "plain", plain) +
+      catalogEntry(dir, "plain", "", false, false, "plain", plain)
+  );
   const wv = storeFront({ dir, manifestPath });
   const python = (args, options) => () => wv.run("python", args, options);
+  const notPython = (options) => () => wv.run("plain", [], options);
   const wasm = (options) => () => wv.runWasm(plain, ["m"], options);
   const tmp = os.tmpdir();
   const withSchema = (name, inputSchema) => ({
@@ -359,6 +365,12 @@ testCase("a_message_names_options_as_node_spells_them_and_keeps_the_callers_text
         "onHostCall answers; pass one",
     ],
     [wasm({ results: true }), "results is for the Python program alone, not a WebAssembly file of your own"],
+    [notPython({ importPath: ["/lib"] }), "importPath is for the Python program alone, not 'plain'"],
+    [
+      notPython({ localImports: true }),
+      "localImports is for the Python program alone: other programs reach the files beside them by their own rules",
+    ],
+    [notPython({ results: true }), "results is for the Python program alone, not 'plain'"],
     [
       wasm({ grants: [{ hostPath: tmp, sandboxPath: "it's/max_memory_bytes" }] }),
       "grants[0]: sandboxPath must be absolute, got 'it's/max_memory_bytes'",
