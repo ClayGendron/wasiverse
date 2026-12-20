@@ -34,6 +34,9 @@ class MemorySource {
   }
 }
 
+// The handlers a writable mount served by path needs beyond `stat`, `list`, and `read`.
+const CHANGING_METHODS = ["write", "mkdir", "remove", "rmdir", "rename"];
+
 // The options a `Mount` takes.
 const MOUNT_KEYS = new Set(["writable"]);
 
@@ -64,6 +67,12 @@ class Mount {
       this.kind = "handles";
     } else if (["stat", "list", "read"].every((m) => typeof source[m] === "function")) {
       this.kind = "paths";
+      // A writable mount served by path needs every method that changes a file, so one left out
+      // is refused before any run, as in Python, not met as EPERM by the program.
+      const missing = CHANGING_METHODS.filter((m) => typeof source[m] !== "function");
+      if (this.writable && missing.length > 0) {
+        throw invalid(`writable mount '${sandboxPath}' needs the handlers ${missing.join(", ")}`);
+      }
     } else {
       throw invalid(
         `mount '${sandboxPath}' needs a MemorySource, the handlers stat, list and read, or a handle function`

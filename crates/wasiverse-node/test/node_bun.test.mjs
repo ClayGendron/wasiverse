@@ -72,6 +72,15 @@ function freshFront(options = {}) {
   return new Wasiverse({ store: storeDir, disableCache: true, ...options });
 }
 
+// The handlers a writable mount served by path needs beside `write`, each answering EPERM, for a
+// test whose program only reads and writes files.
+const refusingChanges = {
+  mkdir: () => Errno.EPERM,
+  remove: () => Errno.EPERM,
+  rmdir: () => Errno.EPERM,
+  rename: () => Errno.EPERM,
+};
+
 const tests = [];
 function testCase(name, fn) {
   tests.push({ name, fn });
@@ -352,6 +361,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
         write: async (p, data) => {
           rwStore.set(p, Buffer.from(data));
         },
+        ...refusingChanges,
       },
       "/",
       { writable: true }
@@ -450,7 +460,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
       JSON.stringify(options)
     );
   }
-  assert.equal(new Mount(pathHandlers, "/", { writable: true }).writable, true);
+  assert.equal(new Mount({ ...pathHandlers, ...refusingChanges, write() {} }, "/", { writable: true }).writable, true);
   assert.equal(new Mount(pathHandlers, "/", { writable: null }).writable, false);
   assert.equal(new Mount(pathHandlers, "/", Object.create({ writable: true })).writable, false);
   Object.prototype.writable = true;
@@ -460,6 +470,15 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   } finally {
     delete Object.prototype.writable;
   }
+
+  // A writable mount served by path needs every handler that changes a file. One left out is
+  // refused before any run, as in Python, rather than met as EPERM by the program.
+  const { rename: _rename, ...noRename } = { ...pathHandlers, write() {}, mkdir() {}, remove() {}, rmdir() {}, rename() {} };
+  assert.throws(
+    () => new Mount(noRename, "/w", { writable: true }),
+    (err) => err instanceof TypeError && err.message === "writable mount '/w' needs the handlers rename"
+  );
+  assert.equal(new Mount(noRename, "/w").writable, false);
 
   // A source that is none of the three forms, or a mount that is not a Mount, is refused.
   assert.throws(
@@ -767,6 +786,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
       write: async (p, data) => {
         written.push([p, Buffer.from(data).toString("utf8")]);
       },
+      ...refusingChanges,
     },
     "/",
     { writable: true }
@@ -823,6 +843,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
       write: async (p, data) => {
         refusedWrites.push([p, Buffer.from(data).toString("utf8")]);
       },
+      ...refusingChanges,
     },
     "/",
     { writable: true }
@@ -1272,6 +1293,7 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
       write: async (p, data) => {
         smallFiles.set(p, Buffer.from(data));
       },
+      ...refusingChanges,
     },
     "/",
     { writable: true }
@@ -2281,6 +2303,7 @@ testCase("a_close_serves_the_callers_mount_as_a_turn_that_is_not_async_does", as
       read: (p) => files.get(p),
       write: (p, data) =>
         later ? new Promise((resolve) => setTimeout(() => resolve(keep(p, data)), 0)) : keep(p, data),
+      ...refusingChanges,
     };
     return { files, mount: new Mount(handlers, "/w", { writable: true }) };
   };
@@ -2496,6 +2519,10 @@ testCase("an_exit_or_a_garbage_collection_runs_the_shutdown_and_cannot_serve_a_m
             list: () => [],
             read: () => Buffer.alloc(0),
             write: (p, data) => fs.writeFileSync(out + "/written", Buffer.from(data)),
+            mkdir: () => {},
+            remove: () => {},
+            rmdir: () => {},
+            rename: () => {},
           },
           "/w",
           { writable: true },
