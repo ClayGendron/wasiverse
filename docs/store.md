@@ -42,7 +42,7 @@ On Linux, `XDG_CACHE_HOME` moves the cache. `WASIVERSE_CACHE` names another cach
 
 With no cache, each process compiles each program at its first use.
 
-A compiled program in the cache runs only as the program it was compiled from, as [Downloads and the Cache](security.md#downloads-and-the-cache) explains. An entry left by an earlier version of wasiverse is compiled again once, with no warning.
+A compiled program wasiverse wrote to the cache runs only as the program it was compiled from. [Downloads and the Cache](security.md#downloads-and-the-cache) says what is checked at a start and what `wasiverse verify --cache` checks. An entry left by an earlier version of wasiverse is compiled again once, with no warning.
 
 ### A Private Cache
 
