@@ -828,7 +828,15 @@ function checkWasiverseOptions(options) {
 }
 
 function readWasm(wasm) {
-  if (typeof wasm === "string") return fs.readFileSync(wasm);
+  if (typeof wasm === "string") {
+    // A file that cannot be read is refused as a catalog file that cannot be read is, with the
+    // library's code, and the system's error kept as its cause.
+    try {
+      return fs.readFileSync(wasm);
+    } catch (err) {
+      throw Object.assign(invalid(`cannot read the module ${wasm}: ${errorMessageOf(err)}`, Error), { cause: err });
+    }
+  }
   if (Buffer.isBuffer(wasm) || wasm instanceof Uint8Array) return toBuffer(wasm);
   throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
 }

@@ -1388,6 +1388,19 @@ testCase("a_time_limit_past_a_timers_reach_still_waits", async () => {
   }
 });
 
+// A module's path that cannot be read is refused with the library's code, as a catalog file that
+// cannot be read is, and the system's error is kept as its cause.
+testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () => {
+  const missing = path.join(tmpWasmDir, "no-such-module.wasm");
+  const refused = (err) =>
+    err.code === ERROR_CODES.INVALID &&
+    err.message.startsWith(`cannot read the module ${missing}: `) &&
+    err.cause?.code === "ENOENT";
+  assert.throws(() => runWasm(missing, []), refused);
+  await assert.rejects(runWasmAsync(missing, []), refused);
+  assert.throws(() => runWasm(tmpWasmDir, []), (err) => err.code === ERROR_CODES.INVALID && err.cause?.code === "EISDIR");
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
