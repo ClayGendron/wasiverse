@@ -896,8 +896,9 @@ impl SessionMachine {
     /// once, its shutdown skipped, after a trap or a close that stopped the turn; or, after a
     /// quit, it moves to [`SessionPhase::Stopping`] and hands back its shutdown, to run with no
     /// lock held and give to [`Self::end_shutdown`]. A close asked for once the program had
-    /// already run to its end or quit hands back a shutdown too, which runs none of the program
-    /// and only closes the handles it still holds.
+    /// already run its turn to its end is answered as a close of the open session that follows
+    /// it: the program's shutdown is handed back to run. One asked for once the program had
+    /// quit leaves the quit's own shutdown to run.
     pub fn return_turn(
         &mut self,
         finished: TurnStepFinished,
@@ -910,20 +911,17 @@ impl SessionMachine {
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
         if self.close_requested {
-            // A turn stopped by the close closed its handles as it ended. One that ran to its
-            // end, or quit, first still holds them, so the caller taking the turn back closes
-            // them, uncommitted, with none of the program run.
-            if finished
-                .fatal_reason
-                .as_deref()
-                .is_some_and(|reason| reason != "quit")
-            {
-                self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
-                return (finished.output, None);
+            // The program met no stop if it ran its turn to its end or quit, so the close is
+            // answered as one that came just after: its writes are handed over, whichever side
+            // won. A turn the close or anything else stopped closed its handles as it ended.
+            match finished.fatal_reason.as_deref() {
+                None => return (finished.output, Some(self.begin_shutdown("closed"))),
+                Some("quit") => {}
+                Some(_) => {
+                    self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
+                    return (finished.output, None);
+                }
             }
-            let mut closing = self.begin_shutdown("closed");
-            closing.timeout = Duration::ZERO;
-            return (finished.output, Some(closing));
         }
         let mut output = finished.output;
         match finished.fatal_reason {
