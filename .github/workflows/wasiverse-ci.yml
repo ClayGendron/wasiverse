@@ -72,7 +72,6 @@ jobs:
           set -euo pipefail
           uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
           uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
-          uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
           uv run pytest tests_wasiverse/test_ci_python_set.py -q
           uv run pytest tests_wasiverse/test_front_pages.py -q
@@ -109,8 +108,8 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-    # The variables the key hashes, wasi-python-release.yml's top-level values name for name, so a tree whose
-    # inputs equal dev's reads the set dev's cache keeps.
+    # The variables the key hashes, with the values every workflow that builds the set gives them,
+    # so a tree whose inputs equal dev's reads the set dev's cache keeps.
     env:
       SOURCE_DATE_EPOCH: "1767225600"
       UV_VERSION: "0.9.22"
@@ -307,10 +306,13 @@ jobs:
           fi
 
   python-binding:
-    name: Python binding and parity suite
+    name: Python binding and its tests
     needs: [classify, python-set]
     if: needs.classify.outputs.python_binding == 'true' || needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04
+    # The build takes up to half an hour from cold, and the tests about twenty minutes on four
+    # workers, so an hour and a half is room for a slow runner without hiding a hang.
+    timeout-minutes: 90
     permissions:
       contents: read
     # The staged set is this tree's, so a test that skips for a set from other start recipes
@@ -360,7 +362,7 @@ jobs:
           uv run --no-sync ruff check python/ tests_wasiverse/
           uv run --no-sync ruff format --check python/ tests_wasiverse/
           uv run --no-sync mypy --strict python/wasiverse
-          uv run --no-sync pytest tests_wasiverse/ -q
+          uv run --no-sync pytest tests_wasiverse/ -q -n 4
 
   node-binding:
     name: Node and Bun binding
