@@ -677,8 +677,9 @@ export type ErrnoName =
  * The errors a mount's code may give a file call. Each is one frozen value, so a string a mount
  * returns is always data. An errno from another copy of the library in the same process counts
  * too, but a structured clone or a JSON copy of one does not: throw an error whose `code` is the
- * errno's name where a value may have crossed such a copy. Return one from any path provider
- * method, or throw an error whose `code` is one or its name; any other error is `EIO`.
+ * errno's name where a value may have crossed such a copy. Return one from any method, a handle
+ * provider's `handle` among them, or throw an error whose `code` is one or its name; any other
+ * error is `EIO`.
  * `EOPNOTSUPP` is read as `ENOTSUP`. `String(Errno.ENOENT)` is `"ENOENT"`.
  */
 export declare class Errno {

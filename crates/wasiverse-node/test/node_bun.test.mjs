@@ -2710,6 +2710,41 @@ testCase("a_promise_from_a_path_provider_in_a_blocking_run_is_a_fault_and_never_
   }
 });
 
+// A handle provider may return an errno from any request, as a path provider may, from either
+// copy of the library. A structured clone of one is a fault that says to throw an error instead.
+testCase("a_handle_provider_may_return_an_errno_from_either_copy_of_the_library", async () => {
+  const here = libraryCopy(false);
+  const copy = libraryCopy(true);
+  const request = { StatPath: { path: "a", follow_symlinks: true } };
+  for (const how of ["sync", "async"]) {
+    for (const [value, want] of [
+      [Errno.ENOENT, { errno: "NoEnt", message: "handle returned ENOENT", is_fault: false }],
+      [copy.api.Errno.EACCES, { errno: "Acces", message: "handle returned EACCES", is_fault: false }],
+    ]) {
+      for (const lib of [here, copy]) {
+        const wrap = how === "async" ? async () => value : () => value;
+        const adapter = lib.mounts.prepareMounts([new lib.api.Mount({ handle: wrap }, "/h")]).served.get("/h");
+        let got;
+        try {
+          got = how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request);
+        } catch (err) {
+          got = lib.errors.fsError(err);
+        }
+        assert.deepEqual(got, want, how);
+      }
+    }
+    const adapter = here.mounts.prepareMounts([new Mount({ handle: () => structuredClone(Errno.EIO) }, "/h")]).served.get("/h");
+    let got;
+    try {
+      got = how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request);
+    } catch (err) {
+      got = here.errors.fsError(err);
+    }
+    assert.equal(got.is_fault, true);
+    assert.ok(got.message.includes("whose name is EIO, which is not an Errno"), got.message);
+  }
+});
+
 testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_value_from_a_change_a_fault", async () => {
   const here = libraryCopy(false);
   const copy = libraryCopy(true);

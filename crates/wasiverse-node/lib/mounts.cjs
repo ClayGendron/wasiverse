@@ -268,7 +268,8 @@ class HandleAdapter {
     this.handle = handle;
   }
 
-  // A promise is left for the run to refuse, since a blocking run cannot wait for it.
+  // A promise is left for the run to refuse, since a blocking run cannot wait for it. A returned
+  // `Errno`, from any copy of the library, is that error, as from a path provider's function.
   dispatchSync(req) {
     let reply;
     try {
@@ -276,7 +277,7 @@ class HandleAdapter {
     } catch (err) {
       throw thrownBy(err);
     }
-    return thenOf(reply) ? reply : toWire(reply);
+    return thenOf(reply) ? reply : toWire(answered("handle", reply));
   }
 
   async dispatchAsync(req) {
@@ -286,7 +287,7 @@ class HandleAdapter {
     } catch (err) {
       throw thrownBy(err);
     }
-    return toWire(reply);
+    return toWire(answered("handle", reply));
   }
 
   // The caller's function keeps what it holds itself.

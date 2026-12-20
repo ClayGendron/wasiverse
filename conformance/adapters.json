@@ -1224,6 +1224,18 @@
         "stdout": "/w True True\n/w True True\n/h True True\n/h True True\n",
         "faults": []
       }
+    },
+    {
+      "id": "a_handle_provider_may_return_an_errno_from_any_request",
+      "files": {},
+      "handle_files": {
+        "/d/x": "x"
+      },
+      "code": "import errno, os\ndef t(name, f):\n    try:\n        f()\n        print(name, 'ok')\n    except OSError as e:\n        print(name, errno.errorcode[e.errno])\nt('stat', lambda: os.stat('/h/none'))\nt('open', lambda: open('/h/none'))\nt('create', lambda: open('/h/no/a', 'w'))\nt('mkdir', lambda: os.mkdir('/h/d'))\nt('remove', lambda: os.remove('/h/none'))\nt('rmdir', lambda: os.rmdir('/h/d'))\nt('rename', lambda: os.rename('/h/none', '/h/b'))\nt('listdir', lambda: os.listdir('/h/d'))\n",
+      "expect": {
+        "stdout": "stat ENOENT\nopen ENOENT\ncreate ENOENT\nmkdir EEXIST\nremove ENOENT\nrmdir ENOTEMPTY\nrename ENOENT\nlistdir ok\n",
+        "faults": []
+      }
     }
   ]
 }
