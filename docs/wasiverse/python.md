@@ -71,7 +71,7 @@ got b'step 2\n'
 exit 0
 ```
 
-To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `stopped` set to `"cancelled"`. When your own provider, tool, or callback sets it, wasiverse asks your code for nothing more in that run. It only tells a provider to close what the program still held open, without saving.
+To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `stopped` set to `"cancelled"`. The program sees a cancel at its next check, so one more tool call or output callback may reach your code after you set the event. When your own provider, tool, or callback sets it, wasiverse asks your code for nothing more in that run. It only tells a provider to close what the program still held open, without saving.
 
 ## Grants and Limits
 
