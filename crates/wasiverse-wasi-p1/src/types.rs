@@ -464,7 +464,8 @@ impl DirPage {
     }
 }
 
-/// A file call the caller's code answered wrongly, as a run's file record keeps it.
+/// A file call the caller's code answered wrongly, or an open of a zip mount's file that found no
+/// room to hold it, as a run's file record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FileFault {

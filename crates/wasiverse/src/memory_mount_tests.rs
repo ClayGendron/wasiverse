@@ -132,6 +132,8 @@ const LIMIT: usize = 1000;
 const EFBIG: u8 = 22;
 /// A read-only mount refuses a create with EPERM.
 const EPERM: u8 = 63;
+/// A zip file the mounts have no room to hold is not opened, with ENOMEM.
+const ENOMEM: u8 = 48;
 
 fn front_door(store: &std::path::Path, catalog: Option<Catalog>) -> Wasiverse {
     Wasiverse::with_options(WasiverseOptions {
@@ -305,3 +307,53 @@ sha256 = "{sha}"
     }
 }
 
+/// A zip archive at `path` of one compressed file, `z`, of `len` bytes.
+fn zip_of_one(path: &std::path::Path, len: usize) {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let deflated = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    w.start_file("z", deflated).unwrap();
+    w.write_all(&vec![b'x'; len]).unwrap();
+    w.finish().unwrap();
+}
+
+#[test]
+fn a_zip_mounts_open_file_shares_the_limit_and_one_with_no_room_is_recorded() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path(), None);
+    let zip = store.path().join("one.zip");
+    zip_of_one(&zip, 300);
+    let mounts = |start| {
+        vec![
+            Mount::read_only(MountSource::Zip(zip.clone()), "/m"),
+            memory(&[("s", start)], "/n", true),
+        ]
+    };
+    // A compressed file is held whole while it is open, so it needs room for its 300 bytes.
+    let done = wv
+        .run_wasm(&read_named(), &["read", "z"], options(mounts(LIMIT - 300)))
+        .unwrap();
+    assert_eq!((done.exit_code, done.stdout.len()), (Some(0), 300));
+    assert!(done.files.faults.is_empty(), "{:?}", done.files.faults);
+    // With one byte less room, the program's open fails, and the caller reads why in the record.
+    let done = wv
+        .run_wasm(&read_named(), &["read", "z"], options(mounts(LIMIT - 299)))
+        .unwrap();
+    assert_eq!(done.exit_code, Some(ENOMEM));
+    let faults: Vec<_> = done
+        .files
+        .faults
+        .iter()
+        .map(|f| (f.method.as_str(), f.path.as_str(), f.error.as_str()))
+        .collect();
+    assert_eq!(
+        faults,
+        [(
+            "open",
+            "/m/z",
+            "no room to hold its 300 bytes: the mounts held in memory hold 701 of the 1000 \
+             bytes they may"
+        )]
+    );
+}

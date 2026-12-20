@@ -380,10 +380,12 @@ pub struct RunOptions {
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_call_bytes: Option<usize>,
     /// The most bytes the memory mounts may hold together, read-only or writable: their starting
-    /// files, the program's writes to them, and a zip mount's unpacked files. A write past it
-    /// fails with EFBIG, and starting files past it are refused before any work. `None` for the
-    /// default: the smaller of `max_memory_bytes` and 64 MiB, so what a program stages stays
-    /// within what it may use. Staged bytes are the host's memory, not the program's: a value
+    /// files, the program's writes to them, and each compressed file of a zip mount from its open
+    /// to its close. A write past it fails with EFBIG, and starting files past it are refused
+    /// before any work. An open of a zip's file with no room fails with ENOMEM, and the result's
+    /// file record keeps it as a fault. A zip's archive itself counts against no limit. `None`
+    /// for the default: the smaller of `max_memory_bytes` and 64 MiB, so what a program stages
+    /// stays within what it may use. Staged bytes are the host's memory, not the program's: a value
     /// named here is not bounded by `max_memory_bytes`. Unlike other limits, `None` is never "no
     /// bound".
     pub max_staged_bytes: Option<usize>,
@@ -512,10 +514,12 @@ pub struct SessionOptions {
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_call_bytes: Option<usize>,
     /// The most bytes the memory mounts may hold together, read-only or writable: their starting
-    /// files, the program's writes to them, and a zip mount's unpacked files. A write past it
-    /// fails with EFBIG, and starting files past it are refused before any work. `None` for the
-    /// default: the smaller of `max_memory_bytes` and 64 MiB, so what a program stages stays
-    /// within what it may use. Staged bytes are the host's memory, not the program's: a value
+    /// files, the program's writes to them, and each compressed file of a zip mount from its open
+    /// to its close. A write past it fails with EFBIG, and starting files past it are refused
+    /// before any work. An open of a zip's file with no room fails with ENOMEM, and the result's
+    /// file record keeps it as a fault. A zip's archive itself counts against no limit. `None`
+    /// for the default: the smaller of `max_memory_bytes` and 64 MiB, so what a program stages
+    /// stays within what it may use. Staged bytes are the host's memory, not the program's: a value
     /// named here is not bounded by `max_memory_bytes`. Unlike other limits, `None` is never "no
     /// bound".
     pub max_staged_bytes: Option<usize>,
