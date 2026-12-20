@@ -170,6 +170,30 @@ class PathMountAdapter {
     }
   }
 
+  // A removed file's open handles keep their bytes for the program but are not written back,
+  // so a close does not bring the file back.
+  _markRemoved(pathKey) {
+    const prefix = `${pathKey}/`;
+    for (const h of this.handles.values()) {
+      if (h.path === pathKey || h.path.startsWith(prefix)) {
+        h.removed = true;
+        h.dirty = false;
+      }
+    }
+  }
+
+  // An open file that is renamed takes its writes to its new name. A file the rename replaced
+  // is gone, as if removed.
+  _markRenamed(oldPath, newPath) {
+    this._markRemoved(newPath);
+    const prefix = `${oldPath}/`;
+    for (const h of this.handles.values()) {
+      if (h.removed) continue;
+      if (h.path === oldPath) h.path = newPath;
+      else if (h.path.startsWith(prefix)) h.path = newPath + h.path.slice(oldPath.length);
+    }
+  }
+
   _requireHandle(id) {
     const h = this.handles.get(id);
     if (!h) throw fsErr("bad handle", "EBADF");
@@ -202,6 +226,7 @@ class PathMountAdapter {
       buf,
       held: buf.length,
       dirty,
+      removed: false,
       stat: statObj,
       dirEntries: null,
     });
@@ -234,7 +259,7 @@ class PathMountAdapter {
       chunk.copy(nextBuf, offset);
       h.buf = nextBuf;
       h.held = nextLen;
-      h.dirty = true;
+      h.dirty = !h.removed;
       h.stat.size = h.buf.length;
       return { Written: chunk.length };
     }
@@ -250,7 +275,7 @@ class PathMountAdapter {
       h.buf.copy(nextBuf, 0, 0, Math.min(h.buf.length, nextSize));
       h.buf = nextBuf;
       h.held = nextSize;
-      h.dirty = true;
+      h.dirty = !h.removed;
       h.stat.size = nextSize;
       return "Unit";
     }
@@ -335,19 +360,20 @@ class PathMountAdapter {
       this._ask("mkdir", [normMountPath(p.path)]);
       return "Unit";
     }
-    if (kind === "Remove") {
-      if (!this.writable || !this.h.remove) throw fsErr("read-only", "EPERM");
-      this._ask("remove", [normMountPath(p.path)]);
-      return "Unit";
-    }
-    if (kind === "Rmdir") {
-      if (!this.writable || !this.h.rmdir) throw fsErr("read-only", "EPERM");
-      this._ask("rmdir", [normMountPath(p.path)]);
+    if (kind === "Remove" || kind === "Rmdir") {
+      const method = kind === "Remove" ? "remove" : "rmdir";
+      if (!this.writable || !this.h[method]) throw fsErr("read-only", "EPERM");
+      const pathKey = normMountPath(p.path);
+      this._ask(method, [pathKey]);
+      this._markRemoved(pathKey);
       return "Unit";
     }
     if (kind === "Rename") {
       if (!this.writable || !this.h.rename) throw fsErr("read-only", "EPERM");
-      this._ask("rename", [normMountPath(p.old_path), normMountPath(p.new_path)]);
+      const oldPath = normMountPath(p.old_path);
+      const newPath = normMountPath(p.new_path);
+      this._ask("rename", [oldPath, newPath]);
+      this._markRenamed(oldPath, newPath);
       return "Unit";
     }
     throw fsErr(`unsupported fs op ${kind}`, "ENOTSUP");
@@ -427,19 +453,20 @@ class PathMountAdapter {
       await this._askAsync("mkdir", [normMountPath(p.path)]);
       return "Unit";
     }
-    if (kind === "Remove") {
-      if (!this.writable || !this.h.remove) throw fsErr("read-only", "EPERM");
-      await this._askAsync("remove", [normMountPath(p.path)]);
-      return "Unit";
-    }
-    if (kind === "Rmdir") {
-      if (!this.writable || !this.h.rmdir) throw fsErr("read-only", "EPERM");
-      await this._askAsync("rmdir", [normMountPath(p.path)]);
+    if (kind === "Remove" || kind === "Rmdir") {
+      const method = kind === "Remove" ? "remove" : "rmdir";
+      if (!this.writable || !this.h[method]) throw fsErr("read-only", "EPERM");
+      const pathKey = normMountPath(p.path);
+      await this._askAsync(method, [pathKey]);
+      this._markRemoved(pathKey);
       return "Unit";
     }
     if (kind === "Rename") {
       if (!this.writable || !this.h.rename) throw fsErr("read-only", "EPERM");
-      await this._askAsync("rename", [normMountPath(p.old_path), normMountPath(p.new_path)]);
+      const oldPath = normMountPath(p.old_path);
+      const newPath = normMountPath(p.new_path);
+      await this._askAsync("rename", [oldPath, newPath]);
+      this._markRenamed(oldPath, newPath);
       return "Unit";
     }
     throw fsErr(`unsupported fs op ${kind}`, "ENOTSUP");

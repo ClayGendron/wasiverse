@@ -494,6 +494,9 @@ jobs:
           # here, and a skip for any of them is a failure.
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_snapshot_across_libraries.py -q
+          # Python's and Node's path adapters give one program the same answers. The addon is
+          # here, and a skip for want of it is a failure.
+          WASIVERSE_REQUIRE_JAVASCRIPT=1 uv run --no-sync pytest tests_wasiverse/test_path_adapters_agree.py -q
 
   guests:
     name: Guest build and license verification
