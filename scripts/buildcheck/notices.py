@@ -4,15 +4,19 @@ The Python program's notices are one file per component, `<component>.txt`, in i
 `LICENSES/` folder or the `python-notices.zip` the release packs from it. Each is made of parts,
 each headed by a line `==== <label> ====`. A component is each `package` line of the set's
 MANIFEST, under the name its notice takes, and each library linked in that no package line
-names. Some notices must also carry the licences of code their package vendors or adapts,
-because compiling to bytecode drops the comments that held them; `VENDORED` names words each
-such notice must hold. tqdm's licence asks that its source travel with the program, so the
-notices carry its pinned wheel too.
+names. A package's notice opens with a part `==== <name> <version> ====`, the version the
+MANIFEST lists, so a notice left from another build is found. Each Rust crate the set links has
+an `x-rust-crate <crate> <version> <component>` line in the MANIFEST, and a part in that
+component's notice whose label starts with the crate's name and version. Some notices must
+also carry the licences of code their package vendors or adapts, because compiling to bytecode
+drops the comments that held them; `VENDORED` names words each such notice must hold. tqdm's
+licence asks that its source travel with the program, so the notices carry its pinned wheel too.
 
 Every other program ships a notices zip packed by `guests/common/pack_notices.py`: the runtime's
 notices under `runtime/`, the program's own under `<program>/`, a notice folder for each Rust
 crate its `THIRD-PARTY-CRATES.txt` lists, and one for each CPAN distribution its
-`CPAN-LICENSES.txt` lists.
+`CPAN-LICENSES.txt` lists. A program that bundles crates or distributions must carry its list,
+and the list must name something: a missing list would otherwise leave nothing to check.
 
 Standard library only, like every check under `scripts/buildcheck`.
 """
@@ -20,6 +24,7 @@ Standard library only, like every check under `scripts/buildcheck`.
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -90,20 +95,38 @@ def read_notices(where: Path) -> dict[str, bytes]:
         return {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
 
 
+def _lines(manifest: str, kind: str, fields: int) -> tuple[list[list[str]], list[str]]:
+    """The MANIFEST's lines of one kind, split, and an error for each that does not split into
+    `fields` words."""
+    found, errors = [], []
+    for number, line in enumerate(manifest.splitlines(), 1):
+        parts = line.split()
+        if not parts or parts[0] != kind:
+            continue
+        if len(parts) == fields:
+            found.append(parts[1:])
+        else:
+            noun = "package" if kind == "package" else "crate"
+            errors.append(f"MANIFEST line {number} is no {noun} line: {line!r}")
+    return found, errors
+
+
 def components(manifest: str) -> list[tuple[str, str]]:
     """Each component the MANIFEST lists, as (the name its notice takes, its version)."""
-    found = []
-    for line in manifest.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[0] == "package":
-            found.append((RENAMED.get(parts[1], parts[1]), parts[2]))
-    return found
+    found, _ = _lines(manifest, "package", 3)
+    return [(RENAMED.get(name, name), version) for name, version in found]
+
+
+def _labels(body: bytes) -> list[str]:
+    return [m.decode("utf-8", "replace") for m in re.findall(rb"^==== (.*) ====$", body, re.M)]
 
 
 def python_notice_errors(found: Mapping[str, bytes], manifest: str) -> list[str]:
     """What the Python program's notices lack, given its MANIFEST."""
-    errors = []
+    _, errors = _lines(manifest, "package", 3)
     versions = dict(components(manifest))
+    if not versions:
+        errors.append("the MANIFEST lists no package")
     for name in [*LINKED, *versions]:
         body = found.get(f"{name}.txt")
         if body is None:
@@ -113,14 +136,36 @@ def python_notice_errors(found: Mapping[str, bytes], manifest: str) -> list[str]
         elif not body.startswith(PART_HEADER):
             errors.append(f"{name}.txt has no part header")
         else:
+            first = _labels(body)[0]
+            if name in versions and first != f"{name} {versions[name]}":
+                errors.append(
+                    f"{name}.txt is not {name} {versions[name]}'s notice: its first part is "
+                    f"{first!r}"
+                )
             errors += [
                 f"{name}.txt lacks {word!r}"
                 for word in VENDORED.get(name, ())
                 if word.encode() not in body
             ]
+    errors += _crate_errors(found, manifest)
     if "tqdm" in versions:
         source = f"tqdm-{versions['tqdm']}-source.whl"
         errors += _wheel_errors(source, found.get(source))
+    return errors
+
+
+def _crate_errors(found: Mapping[str, bytes], manifest: str) -> list[str]:
+    """Each crate the set links, as its MANIFEST lists it, against the notice it names."""
+    crates, errors = _lines(manifest, "x-rust-crate", 4)
+    links_rust = any(line.split()[:1] == ["x-rust"] for line in manifest.splitlines())
+    if links_rust and not crates and not errors:
+        errors.append("the MANIFEST lists no crate, though the set links Rust (x-rust)")
+    for crate, version, component in crates:
+        body = found.get(f"{component}.txt")
+        if body is None:
+            errors.append(f"{component}.txt is missing: it holds {crate} {version}'s notice")
+        elif not any(label.startswith(f"{crate} {version} ") for label in _labels(body)):
+            errors.append(f"{component}.txt has no part for {crate} {version}, a crate it links")
     return errors
 
 
@@ -153,14 +198,18 @@ def program_notice_errors(
     own: Iterable[str],
     runtime: Iterable[str],
     rust_runtime: Iterable[str],
-    elsewhere: Mapping[str, str] | None = None,
+    lists: Iterable[str] = (),
 ) -> list[str]:
     """What a program's notices zip lacks: each of `runtime` under `runtime/`, and each of
-    `rust_runtime` too when the program lists Rust crates; each of `own` under `<program>/`; a
-    notice for each crate and CPAN distribution it lists. A crate whose name starts with a key of
-    `elsewhere` has its licence at that key's path instead, and a crate of this project needs
-    none."""
+    `rust_runtime` too when the program lists Rust crates; each of `own` under `<program>/`; each
+    list in `lists`, naming something; a notice for each crate and CPAN distribution it lists,
+    under the crate's exact name and version. A crate of this project needs none."""
     errors = []
+    for listing in lists:
+        if listing not in found:
+            errors.append(f"{listing} is missing: {program} bundles what it lists")
+        elif not _listed(found, listing):
+            errors.append(f"{listing} lists nothing")
     rust = "THIRD-PARTY-CRATES.txt" in found
     wanted = [f"runtime/{n}" for n in runtime]
     wanted += [f"runtime/{n}" for n in rust_runtime] if rust else []
@@ -171,14 +220,7 @@ def program_notice_errors(
             name, version = line.split(":", 1)[0].split()
             if name.startswith(OWN_CRATE):
                 continue
-            prefix = next((p for p in (elsewhere or {}) if name.startswith(p)), None)
-            if prefix is not None:
-                path = (elsewhere or {})[prefix]
-                if not found.get(path):
-                    errors.append(
-                        f"{path} is missing: {name} {version}'s licence is meant to be there"
-                    )
-            elif not _has_notice(found, f"crates/{name}-{version}/"):
+            if not _has_notice(found, f"crates/{name}-{version}/"):
                 errors.append(f"crates/{name}-{version}/ holds no notice for {name} {version}")
     if "CPAN-LICENSES.txt" in found:
         for line in _listed(found, "CPAN-LICENSES.txt"):

@@ -49,11 +49,17 @@ def _wheel() -> bytes:
     return out.getvalue()
 
 
+# Each package's notice opens with a part naming the package and the version the set ships.
+VERSIONS = {"numpy": "2.5.4", "sqlite": "3540100", "tqdm": "4.70.1"}
+
+
 def _python_notices() -> dict[str, bytes]:
     found = {
         f"{name}.txt": _part(f"{name} LICENSE", "Permission is granted.")
         for name in ("cpython", "numpy", "sqlite", "tqdm", "wasi-libc", "llvm-runtimes")
     }
+    for name, version in VERSIONS.items():
+        found[f"{name}.txt"] = _part(f"{name} {version}", "Its notices.") + found[f"{name}.txt"]
     for name, words in notices.VENDORED.items():
         if f"{name}.txt" in found:
             found[f"{name}.txt"] += b"".join(_part(w, w) for w in words)
@@ -114,6 +120,79 @@ def test_tqdm_ships_its_source_beside_its_notice() -> None:
     ]
 
 
+def test_a_notice_for_another_version_than_the_set_ships_is_named() -> None:
+    found = _python_notices()
+    found["numpy.txt"] = found["numpy.txt"].replace(
+        b"==== numpy 2.5.4 ====", b"==== numpy 2.4.0 ===="
+    )
+    del found["sqlite.txt"]
+    found["sqlite.txt"] = _part("sqlite LICENSE", "Permission is granted.")
+    assert notices.python_notice_errors(found, MANIFEST) == [
+        "numpy.txt is not numpy 2.5.4's notice: its first part is 'numpy 2.4.0'",
+        "sqlite.txt is not sqlite 3540100's notice: its first part is 'sqlite LICENSE'",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("manifest", "error"),
+    [
+        ("python 3.15.2\n", "the MANIFEST lists no package"),
+        (
+            MANIFEST + "package scipy 1.18.1 extra\n",
+            "MANIFEST line 5 is no package line: 'package scipy 1.18.1 extra'",
+        ),
+        (MANIFEST + "package scipy\n", "MANIFEST line 5 is no package line: 'package scipy'"),
+    ],
+)
+def test_a_package_list_that_is_empty_or_unread_is_named(manifest: str, error: str) -> None:
+    assert error in notices.python_notice_errors(_python_notices(), manifest)
+
+
+# A set with Rust: rust-std's notice, and two crates the build linked, each into one package.
+RUST_MANIFEST = (
+    MANIFEST
+    + "package rust-std 1.100.0\npackage pydantic-core 2.50.4\nx-rust 1.100.0 panic=unwind\n"
+    + "x-rust-crate cfg-if 1.0.4 rust\nx-rust-crate ahash 0.8.12 pydantic-core\n"
+)
+
+
+def _rust_notices() -> dict[str, bytes]:
+    found = _python_notices()
+    found["rust.txt"] = _part("rust 1.100.0", "Its notices.") + _part(
+        "cfg-if 1.0.4 LICENSE-MIT", "MIT"
+    )
+    found["pydantic-core.txt"] = (
+        _part("pydantic-core 2.50.4", "Its notices.")
+        + _part("pydantic-core LICENSE", "MIT")
+        + _part("ahash 0.8.12 LICENSE-MIT", "MIT")
+    )
+    return found
+
+
+def test_each_crate_a_python_package_links_has_its_part_in_that_packages_notice() -> None:
+    found = _rust_notices()
+    assert notices.python_notice_errors(found, RUST_MANIFEST) == []
+    found["pydantic-core.txt"] = found["pydantic-core.txt"].replace(
+        b"==== ahash 0.8.12 LICENSE-MIT ====", b"==== ahash 0.8.11 LICENSE-MIT ===="
+    )
+    assert notices.python_notice_errors(found, RUST_MANIFEST) == [
+        "pydantic-core.txt has no part for ahash 0.8.12, a crate it links"
+    ]
+
+
+def test_a_set_with_rust_that_lists_no_crate_is_named() -> None:
+    manifest = "".join(
+        line + "\n" for line in RUST_MANIFEST.splitlines() if not line.startswith("x-rust-crate")
+    )
+    assert notices.python_notice_errors(_rust_notices(), manifest) == [
+        "the MANIFEST lists no crate, though the set links Rust (x-rust)"
+    ]
+    bad = RUST_MANIFEST + "x-rust-crate ahash 0.8.12\n"
+    assert notices.python_notice_errors(_rust_notices(), bad) == [
+        "MANIFEST line 10 is no crate line: 'x-rust-crate ahash 0.8.12'"
+    ]
+
+
 def test_notices_are_read_from_a_folder_or_an_archive(tmp_path: Path) -> None:
     folder = tmp_path / "LICENSES"
     folder.mkdir()
@@ -139,13 +218,9 @@ def _program(crates: str = "", cpan: str = "") -> dict[str, bytes]:
     return found
 
 
-def _program_errors(
-    found: dict[str, bytes],
-    own: tuple[str, ...] = ("demo-LICENSE",),
-    elsewhere: dict[str, str] | None = None,
-) -> list[str]:
+def _program_errors(found: dict[str, bytes], own: tuple[str, ...] = ("demo-LICENSE",)) -> list[str]:
     return notices.program_notice_errors(
-        "demo", found, own=own, runtime=RUNTIME, rust_runtime=RUST_RUNTIME, elsewhere=elsewhere
+        "demo", found, own=own, runtime=RUNTIME, rust_runtime=RUST_RUNTIME
     )
 
 
@@ -176,15 +251,31 @@ def test_a_rust_program_needs_rusts_own_notices() -> None:
     assert _program_errors(found) == ["runtime/rust-std-LICENSE-MIT.txt is missing"]
 
 
-def test_a_crate_of_this_project_or_one_whose_licence_ships_elsewhere_needs_no_crate_notice() -> (
-    None
-):
+def test_a_crate_of_this_project_needs_no_notice_and_every_other_crate_needs_its_own() -> None:
     found = _program(crates="wasiverse-demo 0.1.0: Apache-2.0\njaq-core 3.1.2: MIT\n")
-    assert _program_errors(found, elsewhere={"jaq": "demo/demo-LICENSE"}) == []
-    del found["demo/demo-LICENSE"]
-    assert _program_errors(found, own=(), elsewhere={"jaq": "demo/jaq-LICENSE"}) == [
-        "demo/jaq-LICENSE is missing: jaq-core 3.1.2's licence is meant to be there"
-    ]
+    found["demo/jaq-LICENSE-MIT"] = b"terms"
+    assert _program_errors(found) == ["crates/jaq-core-3.1.2/ holds no notice for jaq-core 3.1.2"]
+    found["crates/jaq-core-3.1.2/LICENSE.txt"] = b"terms"
+    assert _program_errors(found) == []
+
+
+@pytest.mark.parametrize("listing", ["THIRD-PARTY-CRATES.txt", "CPAN-LICENSES.txt"])
+def test_a_program_without_the_list_of_what_it_bundles_is_named(listing: str) -> None:
+    found = _program()
+    assert notices.program_notice_errors(
+        "demo", found, own=("demo-LICENSE",), runtime=RUNTIME, rust_runtime=(), lists=(listing,)
+    ) == [f"{listing} is missing: demo bundles what it lists"]
+    found[listing] = b"# nothing listed\n"
+    rust_runtime = RUST_RUNTIME if listing.startswith("THIRD") else ()
+    found.update({f"runtime/{n}": b"terms" for n in rust_runtime})
+    assert notices.program_notice_errors(
+        "demo",
+        found,
+        own=("demo-LICENSE",),
+        runtime=RUNTIME,
+        rust_runtime=rust_runtime,
+        lists=(listing,),
+    ) == [f"{listing} lists nothing"]
 
 
 def test_each_cpan_distribution_a_program_bundles_needs_its_notice() -> None:
@@ -211,16 +302,17 @@ def test_the_python_set_carries_a_notice_for_every_component() -> None:
 
 
 # Each program other than Python, by its folder under guests/, with its notices file and the
-# crates whose licence ships in the program's own folder instead of under crates/.
-PROGRAMS = {
-    "awk": ("awk-notices.zip", {}),
-    "jq": ("jq-notices.zip", {"jaq": "jq/jaq-LICENSE-MIT"}),
-    "js": ("js-notices.zip", {}),
-    "perl": ("perl-notices.zip", {}),
-    "rg": ("rg-notices.zip", {}),
-    "sed": ("sed-notices.zip", {}),
-    "sqlite3": ("sqlite3-notices.zip", {}),
-    "utils": ("wasiverse-utils-notices.zip", {}),
+# lists of what it bundles that it must carry: Rust's crates, or Perl's CPAN distributions.
+CRATES = ("THIRD-PARTY-CRATES.txt",)
+PROGRAMS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "awk": ("awk-notices.zip", ()),
+    "jq": ("jq-notices.zip", CRATES),
+    "js": ("js-notices.zip", CRATES),
+    "perl": ("perl-notices.zip", ("CPAN-LICENSES.txt",)),
+    "rg": ("rg-notices.zip", CRATES),
+    "sed": ("sed-notices.zip", ()),
+    "sqlite3": ("sqlite3-notices.zip", ()),
+    "utils": ("wasiverse-utils-notices.zip", CRATES),
 }
 COMMON = REPO_ROOT / "guests" / "common" / "LICENSES"
 
@@ -267,7 +359,7 @@ def test_the_catalog_names_the_python_sets_notices() -> None:
 
 @pytest.mark.parametrize("program", list(PROGRAMS))
 def test_each_built_program_carries_a_notice_for_every_component(program: str) -> None:
-    file, elsewhere = PROGRAMS[program]
+    file, lists = PROGRAMS[program]
     require_built_guest(program, (file,))
     own = sorted(p.name for p in (REPO_ROOT / "guests" / program / "LICENSES").iterdir())
     found = notices.read_notices(GUESTS_DIR / file)
@@ -277,6 +369,52 @@ def test_each_built_program_carries_a_notice_for_every_component(program: str) -
         own=tuple(own),
         runtime=_common(rust=False),
         rust_runtime=_common(rust=True),
-        elsewhere=elsewhere,
+        lists=lists,
     )
     assert errors == [], "\n".join(errors)
+
+
+# What the build writes for the rules above: scripts/assemble_artifacts.py, read as the build
+# runs it, with scripts/ on the path.
+
+
+def _assembler():  # type: ignore[no-untyped-def]
+    import assemble_artifacts
+
+    return assemble_artifacts
+
+
+def test_the_build_opens_each_package_notice_with_the_version_it_ships() -> None:
+    build = _assembler()
+    parts = [("numpy LICENSE.txt", b"terms")]
+    opened = build.version_parts("numpy", parts)
+    assert opened[0][0] == f"numpy {build.PACKAGES['numpy']}"
+    assert opened[1:] == parts
+    assert build.version_parts("rust", parts)[0][0] == f"rust {build.PACKAGES['rust-std']}"
+    # A library no package line names keeps its notice as it is.
+    assert build.version_parts("cpython", parts) == parts
+    manifest = "".join(f"package {n} {v}\n" for n, v in build.PACKAGES.items())
+    found = {
+        f"{name}.txt": build.notice(build.version_parts(name, parts))
+        for name, _ in notices.components(manifest)
+    }
+    assert not [e for e in notices.python_notice_errors(found, manifest) if "first part" in e]
+
+
+def test_the_build_lists_each_crate_it_links_in_the_manifest() -> None:
+    build = _assembler()
+    lines = build.crate_lines()
+    tables = {
+        "pyo3": build.PYO3_CRATES,
+        "pydantic-core": build.PYDANTIC_CORE_CRATES,
+        "rpds-py": build.RPDS_PY_CRATES,
+        "python-calamine": build.CALAMINE_CRATES,
+        "rust": build.STD_CRATES,
+    }
+    # One line per crate, though a crate may have several licence files in its table.
+    assert len(lines) == len(set(lines))
+    assert set(lines) == {
+        f"x-rust-crate {name} {version} {component}"
+        for component, table in tables.items()
+        for name, version, _ in table
+    }

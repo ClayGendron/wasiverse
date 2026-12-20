@@ -21,6 +21,7 @@ import zipfile
 from pathlib import Path
 
 import line
+from buildcheck.notices import RENAMED as NOTICE_NAMES
 from litter import has_litter, is_litter
 
 LINE = line.read()
@@ -1510,6 +1511,40 @@ def calamine_parts(root: Path, b: Path, d: Path) -> list[tuple[str, bytes]]:
     return parts
 
 
+# Each crate table, by the component whose notice holds its crates' parts.
+CRATE_TABLES = {
+    "pyo3": PYO3_CRATES,
+    "pydantic-core": PYDANTIC_CORE_CRATES,
+    "rpds-py": RPDS_PY_CRATES,
+    "python-calamine": CALAMINE_CRATES,
+    "rust": STD_CRATES,
+}
+
+
+def crate_lines() -> list[str]:
+    """MANIFEST's line for each crate the set links, naming the notice that holds its part, so
+    the shipped set can be checked crate by crate. A crate with several licence files in its
+    table has one line."""
+    return sorted(
+        {
+            f"x-rust-crate {name} {version} {component}"
+            for component, table in CRATE_TABLES.items()
+            for name, version, _ in table
+        }
+    )
+
+
+def version_parts(component: str, parts: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """A package's notice parts, opened by one that names the package and the version this set
+    ships, so a notice left from another build is found. A library no package line names keeps
+    its parts as they are."""
+    versions = {NOTICE_NAMES.get(name, name): v for name, v in PACKAGES.items()}
+    if component not in versions:
+        return parts
+    label = f"{component} {versions[component]}"
+    return [(label, f"The notices of {label}, the version this set ships.\n".encode()), *parts]
+
+
 def crate_notice_errors(b: Path) -> list[str]:
     """The notice tables against step 52's build graph: one name each way."""
     tables = PYO3_CRATES + PYDANTIC_CORE_CRATES + RPDS_PY_CRATES + CALAMINE_CRATES + STD_CRATES
@@ -1924,7 +1959,7 @@ def main() -> None:
     for component, parts in licences.items():
         if not parts:
             raise SystemExit(f"no licence text found for {component}")
-        (new / "LICENSES" / f"{component}.txt").write_bytes(notice(parts))
+        (new / "LICENSES" / f"{component}.txt").write_bytes(notice(version_parts(component, parts)))
 
     pins = [
         line.split()
@@ -1949,6 +1984,7 @@ def main() -> None:
         "x-pins every-supported-build-host",
         f"x-wizer {wizer}",
         f"x-rust {LINE['RUST_VERSION']} panic={LINE['RUST_PANIC']}",
+        *crate_lines(),
         f"x-source-date-epoch {os.environ['SOURCE_DATE_EPOCH']}",
         f"x-host-features {host_features((root / HOST_FEATURES_RECIPE).read_text())}",
         f"x-preimport {preimport_list((root / PREIMPORT_RECIPE).read_text())}",
