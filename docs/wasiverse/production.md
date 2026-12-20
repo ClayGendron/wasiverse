@@ -152,6 +152,8 @@ A snapshot belongs to the program files that made it. After you download a new r
 
 A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError`, whose message names the fork and says to make the first call after it or to start the worker with the spawn method.
 
+After its first call that runs a program, a process has threads of wasiverse's own. One keeps time for the limits, and it lives as long as the process. A call that makes a private root may start one more, which removes roots that killed processes left behind, and ends when it is done. Python 3.12 and later warns at `os.fork()` in a process with more than one thread, so a fork after a wasiverse call gives a `DeprecationWarning`. Under `-W error` the warning is an error. The spawn method, or a fork before the first call, avoids both.
+
 ## Limits for Untrusted Code
 
 A model's code is untrusted code. It may loop forever, print a gigabyte, or ask for all the memory it can. Start every run with limits you chose, and change them only after you measure. [When a Run Fails](when-a-run-fails.md) shows how to measure a workload's fuel.
