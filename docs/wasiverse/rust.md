@@ -10,6 +10,8 @@ cargo add wasiverse
 
 The crate builds with Rust 1.97 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled programs on disk for the next process.
 
+A program may make Wasmtime engines of its own beside wasiverse's, before or after its first call, when they use the same Wasmtime as wasiverse. On macOS, set `Config::macos_use_mach_ports(false)` on each, as wasiverse does. Wasmtime panics when two engines in one process catch faults in different ways.
+
 ```toml
 [dependencies.wasiverse]
 version = "0.1"
