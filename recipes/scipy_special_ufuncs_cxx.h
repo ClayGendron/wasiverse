@@ -1,9 +1,9 @@
-/* For scipy.special's _ufuncs_cxx, through recipes/scipy_file_includes.txt:
- * xsf's functions inline (recipes/scipy_special_xsf.h), and what xsf defines in
- * headers outside XSF_HOST_DEVICE renamed for this module alone: the namespaces xsf::numpy (its
- * ufunc, gufunc and set_error_check_fpe) and xsf::numbers (i_v), wrap_PyUFunc_getfperr, and
- * xsf::struve_h and struve_l (xsf/struve.h). scipy.special._ufuncs keeps the names; each copy is
- * the same code. */
+/* For scipy.special's _ufuncs_cxx, through recipes/scipy_file_includes.txt. It makes xsf's
+ * functions inline, as recipes/scipy_special_xsf.h does for every module that includes xsf. It also
+ * renames, for this module alone, what xsf defines in headers outside XSF_HOST_DEVICE: the
+ * namespaces xsf::numpy (its ufunc, gufunc and set_error_check_fpe) and xsf::numbers (i_v),
+ * wrap_PyUFunc_getfperr, and xsf::struve_h and struve_l (xsf/struve.h). scipy.special._ufuncs keeps
+ * the names, and each copy is the same code. */
 #include "scipy_special_xsf.h"
 #define numpy numpy_ufuncs_cxx
 #define numbers numbers_ufuncs_cxx

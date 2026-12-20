@@ -5,8 +5,8 @@
 # extension module becomes a static archive beside a .deps file, as scripts/wasi-cc makes them; the
 # names that would clash in one static link are renamed per file through
 # recipes/sklearn_file_includes.txt and recipes/sklearn-renames/. Three gates: no OpenMP (meson
-# found none, and no compile has -fopenmp), scipy's blas_int found, and
-# the per-file include log (each entry matched exactly one compile). The Python package is the
+# found none, and no compile has -fopenmp), scipy's blas_int found, and the per-file include log
+# (each entry matched exactly one compile). The Python package is the
 # patched sdist's sklearn/ folder, as an install places it (scikit-learn installs it with
 # install_subdir and generates no Python file), under build/sklearn-install; the extension
 # modules' list, from meson's install plan, goes to build/sklearn-build/extension-modules.txt, and

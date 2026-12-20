@@ -38,8 +38,8 @@ PACKAGES = {
     "six": "1.17.0",
     "regex": "2026.9.29",
     # matplotlib: the package, its compiled dependencies, the C libraries linked in, the
-    # header-only C++ compiled in, and the pure packages in the zip. Then contourpy, and qhull,
-    # linked with matplotlib's _qhull.
+    # header-only C++ compiled in, and the pure packages in the zip. contourpy and qhull come last:
+    # qhull is linked with matplotlib's _qhull.
     "matplotlib": "3.11.2",
     "pillow": "13.0.0",
     "kiwisolver": "1.5.1",

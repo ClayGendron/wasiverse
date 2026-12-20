@@ -17,7 +17,8 @@
  * so).
  *
  * Remove this file, and its two cross-file lines, when wasi-libc's <fenv.h> defines the flags (the
- * #error below stops the build that day) or when a numpy release keeps its own status without them. */
+ * #error below stops the build that day) or when a numpy release keeps its own status without
+ * them. */
 #ifndef WASI_PYTHON_NPY_FENV_FLAGS_H
 #define WASI_PYTHON_NPY_FENV_FLAGS_H
 

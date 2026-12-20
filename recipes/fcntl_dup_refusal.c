@@ -9,10 +9,9 @@
  *
  * Step 60 compiles this file into the reactor's link with -Wl,--wrap=fcntl, so every fcntl call
  * reaches __wrap_fcntl and the real function is __real_fcntl. It changes no upstream source.
- * Remove this file, and
- * its wrap flag, when a wasi-sdk release's fcntl answers ENOTSUP for these two commands on
- * preview1. No check turns red that day: wasi-libc's own fcntl and the
- * next toolchain move's recipe table are the signals.
+ * Remove this file, and its wrap flag, when a wasi-sdk release's fcntl answers ENOTSUP for these
+ * two commands on preview1. No check turns red that day: wasi-libc's own fcntl and the next
+ * toolchain move's recipe table are the signals.
  *
  * fcntl is variadic. wasm32 clang passes a null vararg buffer to a call with no variadic
  * arguments, so the argument is read only for the commands that take one: F_SETFD and F_SETFL an

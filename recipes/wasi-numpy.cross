@@ -11,7 +11,8 @@ nm = '@ROOT@/build/tools/@SDK@/bin/llvm-nm'
 python = '@ROOT@/scripts/python-wasi-cross'
 cython = '@ROOT@/build/tools/pylib/bin/cython'
 # numpy finds the set's OpenBLAS (step 38) through step 10's pinned pkgconf and OpenBLAS's own
-# openblas.pc, which step 40 alone puts on the search path; no CMake method, since `cmake` names none.
+# openblas.pc, which step 40 alone puts on the search path. There is no CMake method: `cmake`
+# below names a path that does not exist.
 pkg-config = '@ROOT@/build/tools/pylib/pkgconf/.bin/pkgconf'
 cmake = '@ROOT@/build/no-cmake'
 

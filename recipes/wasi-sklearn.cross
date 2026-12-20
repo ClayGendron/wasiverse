@@ -36,8 +36,8 @@ numpy-include-dir = '@NUMPY_INCLUDE@'
 # The names that would clash in one static link are renamed per file, through
 # recipes/sklearn_file_includes.txt, never here.
 c_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-D_WASI_EMULATED_SIGNAL', '-D_WASI_EMULATED_PROCESS_CLOCKS', '-D_WASI_EMULATED_GETPID', '-DNPY_NO_SIGNAL', '-Wno-return-type']
-# C++ exceptions in their standard form, wasm's exception-handling instructions and not the legacy
-# ones, as for numpy and pandas:
+# C++ exceptions in their standard form (wasm's exception-handling instructions, not the legacy
+# ones), as for numpy and pandas:
 # neighbors/_partition_nodes.pyx declares a C++ call `except +`, and the standard containers of the
 # tree and neighbour modules throw through it.
 cpp_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-fwasm-exceptions', '-mllvm', '-wasm-use-legacy-eh=false', '-D_WASI_EMULATED_SIGNAL', '-D_WASI_EMULATED_PROCESS_CLOCKS', '-D_WASI_EMULATED_GETPID', '-DNPY_NO_SIGNAL', '-fexceptions', '-Wno-return-type']

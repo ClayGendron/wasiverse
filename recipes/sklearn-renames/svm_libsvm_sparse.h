@@ -1,8 +1,8 @@
-/* For sklearn.svm._libsvm_sparse only, through recipes/sklearn_file_includes.txt.
- * Its generated C includes svm/src/libsvm/libsvm_sparse_helper.c, whose functions are
- * global, and fifteen of them share a name with a function of _libsvm's helper or _liblinear's:
- * harmless in separate shared objects, a duplicate symbol in one static link. _libsvm's keep their
- * names; these take a prefix, in the one translation unit that defines and calls them. */
+/* For sklearn.svm._libsvm_sparse only, through recipes/sklearn_file_includes.txt. Its generated C
+ * includes svm/src/libsvm/libsvm_sparse_helper.c, whose functions are global. Fifteen of them share
+ * a name with a function of _libsvm's helper or _liblinear's. That is harmless in separate shared
+ * objects and a duplicate symbol in one static link. _libsvm's keep their names, and these take a
+ * prefix, in the one translation unit that defines and calls them. */
 #define copy_intercept sklearn_libsvm_sparse_copy_intercept
 #define copy_n_iter sklearn_libsvm_sparse_copy_n_iter
 #define copy_nSV sklearn_libsvm_sparse_copy_nSV

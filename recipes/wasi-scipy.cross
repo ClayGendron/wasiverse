@@ -37,10 +37,10 @@ numpy-include-dir = '@NUMPY_INCLUDE@'
 # clash in one static link. The setjmp flags: f2py's callbacks, _zeros, QUADPACK,
 # SuperLU, qhull and ccallback.h use setjmp, which wasi-libc implements with wasm exceptions.
 c_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-include', '@ROOT@/recipes/scipy_rename.h', '-D_WASI_EMULATED_SIGNAL', '-D_WASI_EMULATED_PROCESS_CLOCKS', '-D_WASI_EMULATED_GETPID', '-DNPY_NO_SIGNAL', '-fwasm-exceptions', '-mllvm', '-wasm-enable-sjlj', '-mllvm', '-wasm-use-legacy-eh=false']
-# C++ exceptions in their standard form, wasm's exception-handling instructions and not the legacy
-# ones, the same include and setjmp flags,
-# and three switches: ducc0 without its thread pool, HiGHS asking for one thread (it then starts
-# numThreads - 1 = 0 workers), and Boost.Math's default policy without promotion to long double,
-# which on wasm32 is software binary128 (scipy's own policies already set it).
+# C++ exceptions in their standard form (wasm's exception-handling instructions, not the legacy
+# ones), the same include and setjmp flags, and three switches: ducc0 without its thread pool,
+# HiGHS asking for one thread (it then starts numThreads - 1 = 0 workers), and Boost.Math's
+# default policy without promotion to long double, which on wasm32 is software binary128 (scipy's
+# own policies already set it).
 cpp_args = ['-ffile-prefix-map=@ROOT@=/wasi-python-build', '-include', '@ROOT@/recipes/scipy_rename.h', '-D_WASI_EMULATED_SIGNAL', '-D_WASI_EMULATED_PROCESS_CLOCKS', '-D_WASI_EMULATED_GETPID', '-DNPY_NO_SIGNAL', '-fwasm-exceptions', '-mllvm', '-wasm-enable-sjlj', '-mllvm', '-wasm-use-legacy-eh=false', '-fexceptions', '-DDUCC0_NO_LOWLEVEL_THREADING', '-DHIGHS_NO_DEFAULT_THREADS', '-DBOOST_MATH_PROMOTE_DOUBLE_POLICY=false']
 # No link args: every extension module becomes an archive, and the one real link is python.wasm's.
