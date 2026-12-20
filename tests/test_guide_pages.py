@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._fixtures import REPO_ROOT
+from tests._fixtures import DOCS_DIR, REPO_ROOT
 from tests.first_examples import require_programs
 from tests.page_examples import (
     BLOCK_DRIVER,
@@ -30,7 +30,7 @@ from tests.page_examples import (
     run_python,
 )
 
-DOCS = REPO_ROOT / "docs"
+DOCS = DOCS_DIR
 
 NEW, AFTER = "new", "after"
 

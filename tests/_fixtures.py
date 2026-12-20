@@ -12,6 +12,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEST_CACHE_DIR = REPO_ROOT / "build" / "wasiverse-test-cache"
 TEST_ARTIFACTS_DIR = REPO_ROOT / "build" / "artifacts"
+# The documentation site's pages. Every check that reads a page finds it here.
+DOCS_DIR = REPO_ROOT / "docs"
 
 
 @pytest.fixture(autouse=True)

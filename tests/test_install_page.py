@@ -7,12 +7,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tests._fixtures import REPO_ROOT
+from tests._fixtures import DOCS_DIR, REPO_ROOT
 from tests.test_install_sh import crate_version
 from tests.test_package_manifests import generate
 from tests.test_render_install_scripts import made_up_sums
 
-PAGE = REPO_ROOT / "docs" / "install.md"
+PAGE = DOCS_DIR / "install.md"
 DOWNLOAD = "https://github.com/ClayGendron/wasiverse/releases/download/"
 LATEST = "releases/latest"
 

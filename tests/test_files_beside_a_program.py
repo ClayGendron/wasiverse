@@ -23,6 +23,7 @@ from wasiverse import Grant, Mount
 
 from tests import manual_examples
 from tests._fixtures import (
+    DOCS_DIR,
     GUESTS_DIR,
     REPO_ROOT,
     REQUIRE_BUILT_GUESTS,
@@ -612,7 +613,7 @@ def test_home_names_a_folder_jq_searches(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def test_the_security_page_names_every_variable_that_names_code() -> None:
-    page = (REPO_ROOT / "docs" / "security.md").read_text(encoding="utf-8")
+    page = (DOCS_DIR / "security.md").read_text(encoding="utf-8")
     section = page.partition("## A Call's Environment")[2].split("\n## ")[0]
     for variable in ("PERL5LIB", "PERLLIB", "PERL5OPT", "HOME"):
         assert f"`{variable}`" in section, variable
@@ -620,7 +621,7 @@ def test_the_security_page_names_every_variable_that_names_code() -> None:
 
 # The table on the programs page: each row is run, and loads the file it names.
 
-PROGRAMS_PAGE = REPO_ROOT / "docs" / "programs.md"
+PROGRAMS_PAGE = DOCS_DIR / "programs.md"
 FROM_HELPER = b"from helper\n"
 
 

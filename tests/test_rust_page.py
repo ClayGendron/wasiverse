@@ -17,12 +17,12 @@ from pathlib import Path
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests._fixtures import REPO_ROOT, TEST_CACHE_DIR
+from tests._fixtures import DOCS_DIR, REPO_ROOT, TEST_CACHE_DIR
 from tests._install import built_example, clean_env, serving
 from tests.first_examples import require_programs
 from tests.page_examples import blocks, code_with_output, masked, store_of
 
-PAGE = REPO_ROOT / "docs" / "rust.md"
+PAGE = DOCS_DIR / "rust.md"
 SOURCES = REPO_ROOT / "crates" / "wasiverse" / "examples" / "rust_page"
 AS_SHOWN = "Wasiverse::new()"
 AS_TESTED = "Wasiverse::with_options(page_options())"

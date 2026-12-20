@@ -24,7 +24,7 @@ from types import ModuleType
 
 import pytest
 
-from tests._fixtures import REPO_ROOT, absent
+from tests._fixtures import DOCS_DIR, REPO_ROOT, absent
 
 SIGNING = REPO_ROOT / "release" / "signing"
 TAG = "refs/tags/wasiverse-v0.1.0"
@@ -801,7 +801,7 @@ def test_a_reader_s_checks_judge_codesign_and_the_log_and_print_spctl(tmp_path: 
 
 
 def test_the_install_page_gives_a_reader_the_same_checks() -> None:
-    page = (REPO_ROOT / "docs" / "install.md").read_text(encoding="utf-8")
+    page = (DOCS_DIR / "install.md").read_text(encoding="utf-8")
     lines = page.splitlines()
     for line in (
         "codesign --verify --strict wasiverse",
@@ -817,14 +817,14 @@ def test_the_install_page_gives_a_reader_the_same_checks() -> None:
 
 
 def test_the_pages_say_the_windows_command_is_not_signed() -> None:
-    install = REPO_ROOT / "docs" / "install.md"
+    install = DOCS_DIR / "install.md"
     page = install.read_text(encoding="utf-8")
     assert "On Windows, `wasiverse.exe` is not signed." in page
     for words in ("SmartScreen", "Smart App Control", "SHA256SUMS"):
         assert words in page, words
     pages = [
         REPO_ROOT / "README.md",
-        *sorted((REPO_ROOT / "docs").rglob("*.md")),
+        *sorted((DOCS_DIR).rglob("*.md")),
         *sorted((REPO_ROOT / "crates").glob("*/README.md")),
     ]
     claims = (

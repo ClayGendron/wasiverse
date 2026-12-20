@@ -21,12 +21,12 @@ from pathlib import Path
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests._fixtures import REPO_ROOT, TEST_CACHE_DIR
+from tests._fixtures import DOCS_DIR, TEST_CACHE_DIR
 from tests._install import built_command, clean_env, serving
 from tests.first_examples import require_programs
 from tests.page_examples import code_with_output, fingerprint, masked, store_of
 
-PAGE = REPO_ROOT / "docs" / "cli.md"
+PAGE = DOCS_DIR / "cli.md"
 
 EVERY = ("python", "js", "perl", "jq", "awk", "utils", "sqlite3", "rg", "sed")
 

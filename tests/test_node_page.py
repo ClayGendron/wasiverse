@@ -17,12 +17,12 @@ from pathlib import Path
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests._fixtures import REPO_ROOT, TEST_CACHE_DIR, require_javascript
+from tests._fixtures import DOCS_DIR, REPO_ROOT, TEST_CACHE_DIR, require_javascript
 from tests._install import clean_env, serving
 from tests.first_examples import require_programs
 from tests.page_examples import blocks, code_with_output, masked, store_of
 
-PAGE = REPO_ROOT / "docs" / "node.md"
+PAGE = DOCS_DIR / "node.md"
 PACKAGE = REPO_ROOT / "crates" / "wasiverse-node"
 SOURCES = PACKAGE / "test" / "node_page"
 RUNNER = PACKAGE / "test" / "node_page_run.mjs"
