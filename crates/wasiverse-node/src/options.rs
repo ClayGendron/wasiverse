@@ -5,9 +5,12 @@
 
 use crate::convert::{b64_decode, invalid, limit, limit_usize, millis, text, u64_of};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use wasiverse::results::Results;
 use wasiverse::tools::{Gate, Tool, Value as ToolValue};
@@ -16,13 +19,59 @@ use wasiverse::{
     MountSource, OnHostCall, OnOutput, OutputKeep, Root, RunOptions, SessionOptions, TurnOptions,
 };
 
-/// A mount JavaScript serves: a stepped run hands each operation out, so this is never called.
-struct ServedByJavaScript;
+/// A mount JavaScript serves. A stepped run hands each operation out as an event. A session's
+/// shutdown calls this instead, on the thread that closes it. A `close()` from JavaScript sets
+/// the function that serves its own session's mounts for as long as it runs. A drop at a
+/// garbage collection or at the environment's end has no such function, since JavaScript cannot
+/// be called there, and each operation fails with ENOSYS.
+struct ServedByJavaScript {
+    mount: String,
+    owner: u64,
+}
 
 impl HandleFileProvider for ServedByJavaScript {
-    fn serve(&self, _request: FsRequest) -> Result<FsReply, FsError> {
-        Err(FsError::errno(Errno::NoSys))
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let server = SERVERS.with(|s| {
+            let s = s.borrow();
+            s.iter()
+                .rev()
+                .find(|(owner, _)| *owner == self.owner)
+                .map(|(_, f)| Rc::clone(f))
+        });
+        match server {
+            Some(serve) => serve(&self.mount, request),
+            None => Err(FsError::errno(Errno::NoSys)),
+        }
     }
+}
+
+/// What serves a session's mounts during its close: the mount's `sandboxPath` and the request.
+pub type Server = Rc<dyn Fn(&str, FsRequest) -> Result<FsReply, FsError>>;
+
+thread_local! {
+    /// The servers of the closes under way on this thread, the innermost last. Each is found by
+    /// its session's own number, so a close inside another serves only its own mounts.
+    static SERVERS: RefCell<Vec<(u64, Server)>> = const { RefCell::new(Vec::new()) };
+}
+
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+
+/// A number no other session's mounts have.
+pub fn new_owner() -> u64 {
+    NEXT_OWNER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Run `f` with `server` serving the mounts of session `owner` on this thread, and no longer.
+pub fn serving<R>(owner: u64, server: Server, f: impl FnOnce() -> R) -> R {
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            SERVERS.with(|s| s.borrow_mut().pop());
+        }
+    }
+    SERVERS.with(|s| s.borrow_mut().push((owner, server)));
+    let _pop = Pop;
+    f()
 }
 
 /// Everything a run and a session share, read from `o`.
@@ -42,13 +91,13 @@ struct Shared {
     results: Results,
 }
 
-fn shared(o: &Value) -> napi::Result<Shared> {
+fn shared(o: &Value, owner: u64) -> napi::Result<Shared> {
     let env = match o.get("env") {
         None | Some(Value::Null) => BTreeMap::new(),
         Some(v) => serde_json::from_value(v.clone())
             .map_err(|_| invalid("env must be an object of strings"))?,
     };
-    let mounts = mounts(o)?;
+    let mounts = mounts(o, owner)?;
     let max_staged_bytes = limit_usize(o, "maxStagedBytes", None)?;
     let tools = tools(o)?;
     let gate = o
@@ -139,8 +188,9 @@ fn grants(o: &Value) -> napi::Result<Vec<Grant>> {
         .collect()
 }
 
-/// The mounts. What the writable ones hold is bounded by the run's `maxStagedBytes`.
-fn mounts(o: &Value) -> napi::Result<Vec<Mount>> {
+/// The mounts, those JavaScript serves belonging to `owner`. What the writable ones hold is
+/// bounded by the run's `maxStagedBytes`.
+fn mounts(o: &Value, owner: u64) -> napi::Result<Vec<Mount>> {
     let Some(list) = o.get("mounts").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
@@ -167,7 +217,10 @@ fn mounts(o: &Value) -> napi::Result<Vec<Mount>> {
                 }
                 MountSource::Memory(files)
             }
-            Some("served") => MountSource::Provider(Arc::new(ServedByJavaScript)),
+            Some("served") => MountSource::Provider(Arc::new(ServedByJavaScript {
+                mount: sandbox_path.clone(),
+                owner,
+            })),
             _ => return Err(invalid(format!("mount '{sandbox_path}' has no kind"))),
         };
         out.push(Mount {
@@ -322,7 +375,7 @@ pub fn staged_bytes_limit(o: &Value) -> napi::Result<usize> {
 /// A run's options.
 pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
     let d = RunOptions::default();
-    let s = shared(o)?;
+    let s = shared(o, 0)?;
     Ok(RunOptions {
         entrypoint: match text(o, "entrypoint") {
             None | Some("command") => Entrypoint::Command,
@@ -363,10 +416,11 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
     })
 }
 
-/// A session's options.
-pub fn session_options(o: &Value) -> napi::Result<SessionOptions> {
+/// A session's options, its served mounts belonging to `owner`; 0 belongs to no session whose
+/// close serves them.
+pub fn session_options(o: &Value, owner: u64) -> napi::Result<SessionOptions> {
     let d = SessionOptions::default();
-    let s = shared(o)?;
+    let s = shared(o, owner)?;
     let shutdown_timeout = match o.get("shutdownTimeoutMs") {
         None => d.shutdown_timeout,
         Some(v) => match v.as_f64() {
@@ -417,7 +471,7 @@ fn timeout_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
 /// The time making a snapshot with these session options may take, in milliseconds; `None`
 /// for no bound.
 pub fn snapshot_deadline_ms(o: &Value) -> napi::Result<Option<f64>> {
-    let opts = session_options(o)?;
+    let opts = session_options(o, 0)?;
     Ok(opts.snapshot_timeout().map(|d| d.as_secs_f64() * 1000.0))
 }
 

@@ -1603,6 +1603,113 @@ testCase("a_close_calls_nothing_of_the_callers_and_the_program_is_told", async (
   }
 });
 
+// A mount the caller serves is still served at a close, as in a turn that is not async, so what
+// the program's shutdown writes there reaches it. Here the mount is the program's one folder.
+// A function that returns a promise is not awaited there: a write that settles later has not
+// reached the mount when the close returns.
+testCase("a_close_serves_the_callers_mount_as_a_turn_that_is_not_async_does", async () => {
+  const wv = storeFront(lifeStore());
+  const servedMount = (later) => {
+    const files = new Map();
+    const keep = (p, data) => files.set(p, Buffer.from(data).toString());
+    const handlers = {
+      stat: (p) => {
+        if (p === "/") return { kind: "dir", size: 0 };
+        if (!files.has(p)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        return { kind: "file", size: files.get(p).length };
+      },
+      list: () => [...files.keys()].map((k) => ({ name: k.slice(1), kind: "file" })),
+      read: (p) => files.get(p),
+      write: (p, data) =>
+        later ? new Promise((resolve) => setTimeout(() => resolve(keep(p, data)), 0)) : keep(p, data),
+    };
+    return { files, mount: new Mount(handlers, "/w", { writable: true }) };
+  };
+  for (const ending of ["close", "dispose"]) {
+    for (const later of [false, true]) {
+      const { files, mount } = servedMount(later);
+      const sess = wv.openSession("life", { onHostCall: () => Buffer.from("answered"), mounts: [mount] });
+      sess.run("x");
+      if (ending === "close") sess.close();
+      else sess[Symbol.dispose]();
+      assert.deepEqual([sess.endedReason, sess.shutdownOutcome], ["closed", "finished"]);
+      const want = later ? [] : [["/seen", "fault"]];
+      assert.deepEqual([...files], want, `${ending}, promises: ${later}`);
+    }
+  }
+});
+
+// A session that the process's exit or a garbage collection closes still runs its shutdown, which
+// writes `seen` to a granted folder. JavaScript cannot be called there, so a mount the caller
+// serves gets none of the program's file calls. The garbage collection is Node's alone.
+testCase("an_exit_or_a_garbage_collection_runs_the_shutdown_and_cannot_serve_a_mount", async () => {
+  const { dir, manifestPath } = lifeStore();
+  const ends = process.versions.bun ? ["exit"] : ["exit", "gc"];
+  for (const end of ends) {
+    for (const folder of ["grant", "mount"]) {
+      const out = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-ending-"));
+      const script = `
+        import fs from "node:fs";
+        import { Wasiverse, Mount, stats } from ${JSON.stringify(
+          pathToFileURL(path.resolve(__dirname, "../index.mjs")).href,
+        )};
+        const out = ${JSON.stringify(out)};
+        const wv = new Wasiverse({
+          store: ${JSON.stringify(dir)},
+          disableCache: true,
+          [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(manifestPath)},
+        });
+        const served = new Mount(
+          {
+            stat: (p) => {
+              fs.appendFileSync(out + "/calls", p + "\\n");
+              if (p === "/") return { kind: "dir", size: 0 };
+              throw Object.assign(new Error("missing"), { code: "ENOENT" });
+            },
+            list: () => [],
+            read: () => Buffer.alloc(0),
+            write: (p, data) => fs.writeFileSync(out + "/written", Buffer.from(data)),
+          },
+          "/w",
+          { writable: true },
+        );
+        const folder = ${JSON.stringify(folder)} === "grant"
+          ? { grants: [{ hostPath: out, sandboxPath: "/w", writable: true }] }
+          : { mounts: [served] };
+        let s = wv.openSession("life", { onHostCall: () => Buffer.from("answered"), ...folder });
+        s.run("x");
+        fs.rmSync(out + "/calls", { force: true });
+        if (${JSON.stringify(end)} === "gc") {
+          s = null;
+          for (let i = 0; i < 100 && stats().sessionsOpen > 0; i += 1) {
+            globalThis.gc();
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          if (stats().sessionsOpen > 0) process.exit(8);
+        }
+      `;
+      const flags = end === "gc" ? ["--expose-gc"] : [];
+      const proc = spawnSync(process.execPath, [...flags, "--input-type=module", "-e", script], {
+        cwd: REPO_ROOT,
+        timeout: 30000,
+        encoding: "utf8",
+      });
+      try {
+        assert.equal(proc.status, 0, `${end} ${folder}: ${proc.stdout} ${proc.stderr}`);
+        const files = fs.readdirSync(out).sort();
+        if (folder === "grant") {
+          assert.equal(fs.readFileSync(path.join(out, "seen"), "utf8"), "fault", end);
+        } else {
+          assert.deepEqual(files, [], `${end}: the mount was called`);
+        }
+      } finally {
+        fs.rmSync(out, { recursive: true, force: true });
+      }
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
   const store = doorStore();
   const wv = storeFront(store);

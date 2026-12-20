@@ -659,9 +659,12 @@ class Session {
   }
 
   // End the session. It never waits: a step under way ends the session when it returns, and a
-  // turn waiting on the caller's gate or tool stops waiting and settles.
+  // turn waiting on the caller's gate or tool stops waiting and settles. The program's shutdown
+  // runs here, and a mount the caller serves answers its file calls as in a turn that is not
+  // async.
   close() {
-    this._native.close();
+    const handlers = this._handlers;
+    this._native.close((ev) => serveSync(ev, handlers));
     this._closing.abort();
   }
 }

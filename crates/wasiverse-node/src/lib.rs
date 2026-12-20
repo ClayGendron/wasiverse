@@ -18,7 +18,7 @@ use crate::process::{acquire_worker_pool, begin_env_task};
 use crate::snapshots::NativeSnapshot;
 use crate::worker::WorkerPool;
 use napi::bindgen_prelude::{AsyncTask, Buffer};
-use napi::{Env, JsObject, Result, Task};
+use napi::{Env, JsFunction, JsObject, Result, Task};
 use napi_derive::napi;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::RunningCalls;
 use wasiverse::{
-    Cache, CancelHandle, Catalog, Next, Run, Session, SnapshotFrom, Wasiverse, WasiverseOptions,
+    Answer, Cache, CancelHandle, Catalog, Errno, Event, FsError, FsReply, FsRequest, Next, Run,
+    Session, SnapshotFrom, Wasiverse, WasiverseOptions,
 };
 
 /// The bytes the writable mounts of a run or a session with these options may hold together;
@@ -159,10 +160,11 @@ impl NativeWasiverse {
         options: Value,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSession> {
-        let mut opts = options::session_options(&options)?;
+        let owner = options::new_owner();
+        let mut opts = options::session_options(&options, owner)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         let session = self.inner.open_session(&program, opts).map_err(lib_err)?;
-        Ok(NativeSession::new(session))
+        Ok(NativeSession::new(session, owner))
     }
 
     /// A snapshot of `program` made from `{code}`, `{packages}`, or `{packages: null}` for every
@@ -188,7 +190,7 @@ impl NativeWasiverse {
                 ));
             }
         };
-        let mut opts = options::session_options(&options)?;
+        let mut opts = options::session_options(&options, 0)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         self.inner
             .make_snapshot(&program, from, opts)
@@ -596,6 +598,8 @@ pub struct NativeSession {
     running: RunningCalls,
     /// Waits for the session's end, off JavaScript's thread.
     end: wasiverse::internal::EndWatch,
+    /// The number its served mounts know it by, so its close serves them.
+    owner: u64,
 }
 
 /// A wait for a session's end, off JavaScript's thread.
@@ -618,8 +622,9 @@ impl Task for WaitEnded {
 }
 
 impl NativeSession {
-    fn new(session: Session) -> Self {
+    fn new(session: Session, owner: u64) -> Self {
         Self {
+            owner,
             end: wasiverse::internal::end_watch(&session),
             program: session.program().to_string(),
             running: session.running_calls(),
@@ -730,10 +735,39 @@ impl NativeSession {
     }
 
     /// End the session, never waiting on a step or a shutdown in flight: the one in flight ends
-    /// the session when it is done. An open session's shutdown runs here.
+    /// the session when it is done. An open session's shutdown runs here, and `serve` answers
+    /// each file call it makes to a mount JavaScript serves, as a turn's file event is answered.
     #[napi]
-    pub fn close(&self) {
-        self.session.request_close();
+    pub fn close(&self, env: Env, serve: JsFunction) {
+        let server: options::Server =
+            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
+        options::serving(self.owner, server, || self.session.request_close());
+    }
+}
+
+/// Answer a file call at a close by calling `serve` with the call as a turn's file event, and
+/// reading its answer as a turn's. A call that fails, or an answer that is not a file's, is the
+/// mount's fault.
+fn serve_by_call(
+    env: &Env,
+    serve: &JsFunction,
+    mount: &str,
+    request: FsRequest,
+) -> std::result::Result<FsReply, FsError> {
+    let fault = |e: napi::Error| FsError::fault(Errno::Io, e.reason);
+    let event = next_json(Next::Event(Event::File {
+        mount: mount.to_string(),
+        request,
+    }));
+    let arg = env.to_js_value(&event).map_err(fault)?;
+    let out = serve.call(None, &[arg]).map_err(fault)?;
+    let answer: Value = env.from_js_value(out).map_err(fault)?;
+    match answer_of(&answer).map_err(fault)? {
+        Answer::File(result) => result,
+        _ => Err(FsError::fault(
+            Errno::Io,
+            "a mount's answer was not a file's",
+        )),
     }
 }
 
