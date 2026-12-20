@@ -492,6 +492,8 @@ function serveSync(ev, handlers) {
 
 // Wait for `work`, or for the signal or `limitMs`, whichever comes first. A result that stopped
 // carries the work still pending, which the run counts as left running until it settles.
+const TIMER_MAX_MS = 2 ** 31 - 1;
+
 function race(work, signal, limitMs) {
   const pending = Promise.resolve().then(work);
   const racers = [pending.then((value) => ({ value }))];
@@ -507,9 +509,19 @@ function race(work, signal, limitMs) {
     );
   }
   if (limitMs !== null && limitMs !== undefined) {
+    // A timer holds at most 2^31 - 1 milliseconds, and a longer one fires at once, so a longer
+    // limit is waited for in pieces, each up to the end of the limit.
+    const end = performance.now() + limitMs;
     racers.push(
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ stopped: "timeout", pending }), Math.ceil(limitMs));
+        const arm = (left) => {
+          if (left > TIMER_MAX_MS) {
+            timer = setTimeout(() => arm(Math.ceil(end - performance.now())), TIMER_MAX_MS);
+          } else {
+            timer = setTimeout(() => resolve({ stopped: "timeout", pending }), Math.max(left, 0));
+          }
+        };
+        arm(Math.ceil(limitMs));
       })
     );
   }

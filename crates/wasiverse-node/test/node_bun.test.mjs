@@ -1363,6 +1363,31 @@ testCase("tools_gate_allows_refuses_and_names_the_call", async () => {
   assert.deepEqual(asyncDone.tools.outcomes, done.tools.outcomes);
 });
 
+// A time limit past what one of JavaScript's timers holds, 2^31 - 1 milliseconds, still waits
+// that long: an awaited tool is not cut off after a millisecond.
+testCase("a_time_limit_past_a_timers_reach_still_waits", async () => {
+  const wasm = loadWasm("tool_frames");
+  const later = (timeoutMs) =>
+    tool({
+      name: "later",
+      description: "Answers after a moment.",
+      inputSchema: EMPTY,
+      timeoutMs,
+      fn: () => new Promise((resolve) => setTimeout(() => resolve("late"), 30)),
+    });
+  const stdin = frames({ v: 1, id: 1, op: "call", tool: "later", args: {} });
+  const want = [{ v: 1, id: 1, ok: true, value: "late" }];
+  for (const [toolMs, runMs] of [
+    [2 ** 31, undefined],
+    [1e12, null],
+    [undefined, 2 ** 32],
+    [undefined, 1e15],
+  ]) {
+    const done = await runWasmAsync(wasm, ["t"], { stdin, tools: [later(toolMs)], timeoutMs: runMs });
+    assert.deepEqual(answers(done), want, `tool ${toolMs}, run ${runMs}`);
+  }
+});
+
 testCase("a_tool_past_its_time_limit_is_answered_timeout_in_an_async_run", async () => {
   const wasm = loadWasm("tool_frames");
   const slow = tool({
