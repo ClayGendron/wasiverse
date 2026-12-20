@@ -1,6 +1,7 @@
 | `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
-| `max_wasm_blocks` | The most blocks, loops, and ifs one function of that file may hold | 10,000 |
-| `max_wasm_block_locals` | The most one function's blocks times its locals may come to | 1,000,000 |
+| `max_wasm_branches` | The most branches one function of that file may hold | 25,000 |
+| `max_wasm_branch_locals` | The most one function's branches times its locals may come to | 1,500,000 |
+| `max_wasm_branch_values` | The most one function's branches times the values its blocks carry may come to | 30,000,000 |
 # Rust
 
 The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the list of programs built into the crate. This page goes from adding it to tools, sessions, and results, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.

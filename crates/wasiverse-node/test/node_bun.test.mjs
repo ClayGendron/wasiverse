@@ -293,22 +293,24 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
       (err) => err.code === "ERR_WASIVERSE_INVALID" && err.message.includes(words)
     );
   const started = Date.now();
-  refused(loopsAndLocals(3000, 3000), {}, "over max_wasm_block_locals (1000000)");
-  refused(loopsAndLocals(0, 10001), {}, "over max_wasm_blocks (10000)");
+  refused(loopsAndLocals(3000, 3000), {}, "over max_wasm_branch_locals (1500000)");
+  refused(loopsAndLocals(0, 12501), {}, "over max_wasm_branches (25000)");
   assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
   const small = loopsAndLocals(10, 10);
   refused(small, { maxWasmBytes: 100 }, "over max_wasm_bytes (100)");
-  refused(small, { maxWasmBlocks: 9 }, "over max_wasm_blocks (9)");
-  refused(small, { maxWasmBlockLocals: 99 }, "over max_wasm_block_locals (99)");
+  refused(small, { maxWasmBranches: 9 }, "over max_wasm_branches (9)");
+  refused(small, { maxWasmBranchLocals: 99 }, "over max_wasm_branch_locals (99)");
+  refused(small, { maxWasmBranchValues: 0 }, "max_wasm_branch_values must be positive");
   await assert.rejects(
-    wv.runWasmAsync(small, ["m"], { maxWasmBlocks: 9 }),
+    wv.runWasmAsync(small, ["m"], { maxWasmBranches: 9 }),
     (err) => err.code === "ERR_WASIVERSE_INVALID"
   );
   assert.throws(() => wv.run("python", [], { maxWasmBytes: 1 }), /unknown option 'maxWasmBytes'/);
   const lifted = wv.runWasm(small, ["m"], {
     maxWasmBytes: small.length,
-    maxWasmBlocks: null,
-    maxWasmBlockLocals: null,
+    maxWasmBranches: null,
+    maxWasmBranchLocals: null,
+    maxWasmBranchValues: null,
   });
   assert.equal(lifted.exitCode, 0);
 });

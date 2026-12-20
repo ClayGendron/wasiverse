@@ -49,9 +49,11 @@ Options:
     --max-file-calls <N>       File-call limit
     --max-open-files <N>       Open-file limit
     --max-wasm-bytes <N|none>  With --wasm, the largest file compiled, bytes
-    --max-wasm-blocks <N|none> With --wasm, the most blocks one function may hold
-    --max-wasm-block-locals <N|none>  With --wasm, the most of one function's blocks times
-                               its locals
+    --max-wasm-branches <N|none>  With --wasm, the most branches one function may hold
+    --max-wasm-branch-locals <N|none>  With --wasm, the most of one function's branches
+                               times its locals
+    --max-wasm-branch-values <N|none>  With --wasm, the most of one function's branches
+                               times the values its blocks carry
     --seed <hex64>             Seed the program's random numbers
     --virtual-clock            Give the program a clock that only it moves
     --store <path>             The program store ($WASIVERSE_STORE)
@@ -77,8 +79,9 @@ struct RunOpts {
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
     max_wasm_bytes: Option<usize>,
-    max_wasm_blocks: Option<u64>,
-    max_wasm_block_locals: Option<u64>,
+    max_wasm_branches: Option<u64>,
+    max_wasm_branch_locals: Option<u64>,
+    max_wasm_branch_values: Option<u64>,
     grants: Vec<HostGrant>,
     root: Option<PathBuf>,
     cwd: Option<String>,
@@ -110,8 +113,9 @@ fn default_run_opts() -> RunOpts {
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
         max_wasm_bytes: RunOptions::default().max_wasm_bytes,
-        max_wasm_blocks: RunOptions::default().max_wasm_blocks,
-        max_wasm_block_locals: RunOptions::default().max_wasm_block_locals,
+        max_wasm_branches: RunOptions::default().max_wasm_branches,
+        max_wasm_branch_locals: RunOptions::default().max_wasm_branch_locals,
+        max_wasm_branch_values: RunOptions::default().max_wasm_branch_values,
         grants: Vec::new(),
         root: None,
         cwd: None,
@@ -248,11 +252,14 @@ fn apply_limit_flag(
                 .transpose()
                 .map_err(|_| "--max-wasm-bytes is too large")?;
         }
-        "--max-wasm-blocks" => {
-            opts.max_wasm_blocks = compile_limit(args, idx, "--max-wasm-blocks")?;
+        "--max-wasm-branches" => {
+            opts.max_wasm_branches = compile_limit(args, idx, "--max-wasm-branches")?;
         }
-        "--max-wasm-block-locals" => {
-            opts.max_wasm_block_locals = compile_limit(args, idx, "--max-wasm-block-locals")?;
+        "--max-wasm-branch-locals" => {
+            opts.max_wasm_branch_locals = compile_limit(args, idx, "--max-wasm-branch-locals")?;
+        }
+        "--max-wasm-branch-values" => {
+            opts.max_wasm_branch_values = compile_limit(args, idx, "--max-wasm-branch-values")?;
         }
         _ => return Ok(false),
     }
@@ -439,8 +446,9 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
         o.max_file_calls = opts.max_file_calls;
         o.max_open_files = opts.max_open_files;
         o.max_wasm_bytes = opts.max_wasm_bytes;
-        o.max_wasm_blocks = opts.max_wasm_blocks;
-        o.max_wasm_block_locals = opts.max_wasm_block_locals;
+        o.max_wasm_branches = opts.max_wasm_branches;
+        o.max_wasm_branch_locals = opts.max_wasm_branch_locals;
+        o.max_wasm_branch_values = opts.max_wasm_branch_values;
         o.determinism = determinism;
         o
     }
