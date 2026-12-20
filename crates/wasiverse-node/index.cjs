@@ -855,7 +855,16 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
       const pending = Object.hasOwn(answer, "pending") ? answer.pending : undefined;
       const rest = Object.assign(Object.create(null), answer);
       delete rest.pending;
-      rethrow(() => answerWith(stepper, handlers, ev.kind, wire(rest)));
+      // A panic in the answer gives the turn up, and the addon asks for its closes on this
+      // thread, which cannot await there. They are kept and made one at a time, each awaited,
+      // before the error is raised, as a leave's are.
+      const closes = handlers.serveClosing ? closesLater(handlers) : null;
+      try {
+        rethrow(() => (closes ? stepper.answer(ev.kind, wire(rest), closes.serve) : stepper.answer(ev.kind, wire(rest))));
+      } catch (err) {
+        await closes?.made();
+        throw err;
+      }
       if (pending) pending.then(() => running.ended(), () => running.ended());
     }
   } finally {

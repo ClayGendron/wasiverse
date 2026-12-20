@@ -5220,13 +5220,26 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(scribeCatalog)},
     });
     const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
-    for (const pass of ["run", "runAsync", "run alone"]) {
-      const how = pass === "runAsync" ? "runAsync" : "run";
+    for (const pass of ["run", "runAsync", "run alone", "runAsync, async"]) {
+      const how = pass.startsWith("runAsync") ? "runAsync" : "run";
       const log = [];
       const name = (h) => (h === 1 ? "a" : "b");
+      const counts = { now: 0, most: 0 };
+      // An async provider counts the calls it has in flight; each takes a moment.
+      const slow = (handle) => async (req) => {
+        counts.now += 1;
+        counts.most = Math.max(counts.most, counts.now);
+        try {
+          const reply = handle(req);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return reply;
+        } finally {
+          counts.now -= 1;
+        }
+      };
       const mount = new Mount(
         {
-          handle: (req) => {
+          handle: (pass.endsWith("async") ? slow : (handle) => handle)((req) => {
             const kind = Object.keys(req)[0];
             const p = req[kind];
             if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
@@ -5239,7 +5252,7 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
             }
             if (kind === "Close") log.push("close " + name(p.handle) + " keeps=" + p.commit);
             return "Unit";
-          },
+          }),
         },
         "/work",
         { writable: true },
@@ -5252,6 +5265,7 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       } catch (err) {
         seen["duo " + pass] = tell(err);
       }
+      seen["duo " + pass + " in flight"] = [counts.now, counts.most];
       seen["duo " + pass + " ended"] = [s.endedReason, s.shutdownOutcome];
       seen["duo " + pass + " log"] = log;
       s.close();
@@ -5287,7 +5301,9 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       assert.equal(seen[`answer ${how} ended`], "closed");
       assert.deepEqual(seen[`answer ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
     }
-    for (const how of ["run", "runAsync", "run alone"]) {
+    // An async provider's closes are made one at a time, each awaited, before the promise
+    // rejects.
+    for (const how of ["run", "runAsync", "run alone", "runAsync, async"]) {
       assert.deepEqual(seen[`duo ${how}`], [
         ERROR_CODES.RUNTIME,
         "an internal error ended the session: a panic planted at answer",
@@ -5295,6 +5311,7 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       assert.deepEqual(seen[`duo ${how} ended`], ["closed", "skipped"], how);
       assert.deepEqual(seen[`duo ${how} log`], ["sync a", "close a keeps=false", "close b keeps=false"], how);
     }
+    assert.deepEqual(seen["duo runAsync, async in flight"], [0, 1]);
     assert.equal(seen["answer sessions left open"], 0);
     assert.equal(seen["a session after"], "one;");
   } finally {
@@ -6215,16 +6232,18 @@ function throwingAnswers(wv, armed) {
 
 // An async provider by handle is asked one call at a time, at a cancel and at a leave as in a
 // run: a call the cancel cut short is awaited before the first close, and a leave's closes are
-// made one at a time, each awaited, all before the caller's promise settles.
+// made one at a time, each awaited, all before the caller's promise settles. Both come at the
+// run's exit, inside the committing close of `a`, so two files or three are still open.
 testCase("an_async_provider_is_asked_one_call_at_a_time_at_a_cancel_and_a_leave", async () => {
   const wv = freshFront();
-  for (const how of ["cancel", "leave"]) {
+  const at = "close a keeps=true";
+  for (const [how, closes] of [["cancel", "bc"], ["leave", "abc"]]) {
     const log = [];
     const counts = { now: 0, most: 0 };
     const ac = new AbortController();
     let tripped = false;
     const inner = trioHandles(log, (entry) => {
-      if (entry !== "write a") return;
+      if (entry !== at) return;
       tripped = true;
       if (how === "cancel") ac.abort();
     }).source.handle;
@@ -6256,7 +6275,7 @@ testCase("an_async_provider_is_asked_one_call_at_a_time_at_a_cancel_and_a_leave"
     const row = `${how}: ${JSON.stringify(log)}`;
     assert.equal(counts.now, 0, `every call settled before the caller's promise: ${row}`);
     assert.equal(counts.most, 1, row);
-    assert.deepEqual(log.slice(log.indexOf("write a") + 1), ["close a keeps=false"], row);
+    assert.deepEqual(log.slice(log.indexOf(at) + 1), [...closes].map((f) => `close ${f} keeps=false`), row);
   }
 });
 
