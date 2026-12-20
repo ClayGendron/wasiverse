@@ -2489,6 +2489,73 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
   }
 });
 
+// A mount served by handle for the duo program: `a.txt` is handle 1 and `b.txt` handle 2. It
+// logs each sync and close by the file's name, and calls `onSync` with the name before a sync.
+function duoHandles(log, onSync = () => {}) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const name = (h) => (h === 1 ? "a" : "b");
+  return new Mount(
+    {
+      handle: (req) => {
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+        if (kind === "Open") return { Opened: { handle: p.path.endsWith("a.txt") ? 1 : 2, stat } };
+        if (kind === "StatHandle") return { Stat: stat };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "Sync") {
+          onSync(name(p.handle));
+          log.push(`sync ${name(p.handle)}`);
+        }
+        if (kind === "Close") log.push(`close ${name(p.handle)} keeps=${p.commit}`);
+        return "Unit";
+      },
+    },
+    "/work",
+    { writable: true },
+  );
+}
+
+// An error thrown out of the driver as the turn hands its two files over, here by the answer to
+// the sync of `a`, gives the turn's event up. What was handed over before is kept, and nothing
+// was: so no more is synced, each file is closed with no commit, and the shutdown is skipped.
+testCase("a_turn_its_driver_leaves_by_a_thrown_error_keeps_only_what_was_handed_over", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-duo-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  try {
+    for (const how of ["run", "runAsync"]) {
+      const log = [];
+      let armed = false;
+      const sess = wv.openSession("duo", { mounts: [duoHandles(log, (f) => { armed = f === "a"; })] });
+      const answer = sess._native.answer.bind(sess._native);
+      // The error is thrown before the addon is reached, so no barrier in the addon sees it,
+      // and the session's own abandon alone ends the turn.
+      sess._native.answer = (...args) => {
+        if (armed) {
+          armed = false;
+          throw new Error("an internal error");
+        }
+        return answer(...args);
+      };
+      await assert.rejects(async () => sess[how]("n"), /an internal error/);
+      assert.deepEqual(
+        [sess.endedReason, sess.shutdownOutcome],
+        ["closed", "skipped"],
+        `${how}: ${JSON.stringify(log)}`,
+      );
+      assert.deepEqual(log, ["sync a", "close a keeps=false", "close b keeps=false"], how);
+      assert.throws(() => sess.run("n"), { code: "ERR_WASIVERSE_SESSION_ENDED" });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // A session that the process's exit or a garbage collection closes still runs its shutdown, which
 // writes `seen` to a granted folder. JavaScript cannot be called there, so a mount the caller
 // serves gets none of the program's file calls. The garbage collection is Node's alone.
@@ -3169,7 +3236,9 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
   const scribeCatalog = path.join(scribeDir, "catalog.toml");
   fs.writeFileSync(
     scribeCatalog,
-    CATALOG_HEAD + catalogEntry(scribeDir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+    CATALOG_HEAD +
+      catalogEntry(scribeDir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")) +
+      catalogEntry(scribeDir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
   );
   const script = `
     import { createRequire } from "node:module";
@@ -3250,6 +3319,52 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       }
       s.close();
     }
+    // The same as the turn hands its two files over: the panic lands at the answer to the sync
+    // of a.txt. Nothing was fully handed over, so each file is closed with no commit. In "run
+    // alone" the session's own abandon after a thrown error is taken away, so what the panic's
+    // barrier does is seen by itself.
+    const duo = new Wasiverse({
+      store: ${JSON.stringify(scribeDir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(scribeCatalog)},
+    });
+    const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+    for (const pass of ["run", "runAsync", "run alone"]) {
+      const how = pass === "runAsync" ? "runAsync" : "run";
+      const log = [];
+      const name = (h) => (h === 1 ? "a" : "b");
+      const mount = new Mount(
+        {
+          handle: (req) => {
+            const kind = Object.keys(req)[0];
+            const p = req[kind];
+            if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+            if (kind === "Open") return { Opened: { handle: p.path.endsWith("a.txt") ? 1 : 2, stat } };
+            if (kind === "StatHandle") return { Stat: stat };
+            if (kind === "Write") return { Written: p.data.length };
+            if (kind === "Sync") {
+              if (name(p.handle) === "a") native.plantPanic("answer");
+              log.push("sync " + name(p.handle));
+            }
+            if (kind === "Close") log.push("close " + name(p.handle) + " keeps=" + p.commit);
+            return "Unit";
+          },
+        },
+        "/work",
+        { writable: true },
+      );
+      const s = duo.openSession("duo", { mounts: [mount] });
+      if (pass === "run alone") s._abandon = () => {};
+      try {
+        await s[how]("n");
+        seen["duo " + pass] = "returned";
+      } catch (err) {
+        seen["duo " + pass] = tell(err);
+      }
+      seen["duo " + pass + " ended"] = [s.endedReason, s.shutdownOutcome];
+      seen["duo " + pass + " log"] = log;
+      s.close();
+    }
     seen["answer sessions left open"] = stats().sessionsOpen - opened;
     seen["a session after"] = wv.openSession("toy").run("one;").stdout.toString();
     console.log(JSON.stringify(seen));
@@ -3280,6 +3395,14 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       ]);
       assert.equal(seen[`answer ${how} ended`], "closed");
       assert.deepEqual(seen[`answer ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
+    }
+    for (const how of ["run", "runAsync", "run alone"]) {
+      assert.deepEqual(seen[`duo ${how}`], [
+        ERROR_CODES.RUNTIME,
+        "an internal error ended the session: a panic planted at answer",
+      ]);
+      assert.deepEqual(seen[`duo ${how} ended`], ["closed", "skipped"], how);
+      assert.deepEqual(seen[`duo ${how} log`], ["sync a", "close a keeps=false", "close b keeps=false"], how);
     }
     assert.equal(seen["answer sessions left open"], 0);
     assert.equal(seen["a session after"], "one;");
