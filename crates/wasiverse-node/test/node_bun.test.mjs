@@ -4189,3 +4189,21 @@ async function main() {
 }
 
 await main();
+
+// A close the caller was inside when it left may have taken effect, and a close with no commit
+// may then come for the same handle. A provider that answers it as done, with "Unit", gets a
+// plain answer from the handle adapter, blocking or async: no fault, and nothing thrown.
+testCase("a_second_close_of_a_released_handle_is_no_fault", async () => {
+  const { prepareMounts } = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
+  const held = new Set([1]);
+  const handle = (req) => {
+    if (req.Close) held.delete(req.Close.handle);
+    return "Unit";
+  };
+  for (const source of [{ handle }, { handle: async (req) => handle(req) }]) {
+    const adapter = prepareMounts([new Mount(source, "/w", { writable: true })]).served.get("/w");
+    const close = { Close: { handle: 7, commit: false } };
+    if (source.handle === handle) assert.deepEqual(adapter.dispatchSync(close), "Unit");
+    assert.deepEqual(await adapter.dispatchAsync(close), "Unit");
+  }
+});

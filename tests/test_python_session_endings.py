@@ -1036,6 +1036,10 @@ class StagingHandles:
         self.log.append(("sync", path, None))
 
     def close(self, handle: int, *, commit: bool = True) -> None:
+        # A close the caller left part way may already have released the handle, and a close
+        # with no commit then comes for it again: it is done.
+        if handle not in self.staged:
+            return
         path, buf = self.staged.pop(handle)
         if path != "/":
             self.log.append(("close", path, commit))
@@ -1529,3 +1533,20 @@ def test_a_run_its_caller_leaves_commits_nothing_after_and_closes_its_open_files
         closed = [path for _, path, _ in after]
         assert sorted(closed) == sorted({"/x.txt", "/a.txt", "/b.txt"} - kept), source.log
         assert source.staged == {}, source.log
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["blocking", "async def"])
+def test_a_second_close_of_a_released_handle_is_no_fault(asynchronous: bool) -> None:
+    """A close the caller was inside when it left may have taken effect, and a close with
+    `commit` false may then come for the same handle. A provider that answers it with nothing
+    gets a plain answer: the adapter records no fault and raises nothing."""
+    from wasiverse import _mounts
+
+    source: Any = AsyncStagingHandles("") if asynchronous else StagingHandles("")
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(source, "/w", writable=True))
+    request = {"op": "close", "mount_id": 1, "handle": 7, "commit": False}
+    if asynchronous:
+        reply = asyncio.run(adapter.handle_async(0, request))
+    else:
+        reply = adapter.handle_sync(0, request)
+    assert reply == {"seq": 0, "kind": "fs", "reply": "unit"}, reply
