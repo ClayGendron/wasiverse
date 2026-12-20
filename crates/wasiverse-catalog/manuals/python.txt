@@ -32,7 +32,7 @@ DIFFERENCES
     available; pure-Python ones on a granted path can be imported. It
     reads and writes only files in folders granted to the run. Full
     lists of what is built in and what is not are in the documentation
-    (docs/reference/limitations.md and docs/reference/packages.md).
+    (docs/python-packages.md).
 
 EXIT STATUS
     0   The program finished.

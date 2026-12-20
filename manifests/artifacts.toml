@@ -16,7 +16,7 @@ snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Statically linked CPython 3.15 with NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and office packages."
 manuals = { "python" = "python.txt", "python3" = "python.txt" }
-manual_sha256 = { "python.txt" = "7dc53306665e0a65f2bb7cf9c4a7e0180e17fc8a5c5548a7a12a295a090ba538" }
+manual_sha256 = { "python.txt" = "c781dee1e328805c0a7f5bfc349d2bf260dda6d096948d1d5778e8a452ec1928" }
 
 [[programs.files]]
 role = "snapshot"
