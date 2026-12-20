@@ -221,7 +221,17 @@ function stdinOf(stdin) {
   if (typeof stdin === "string" && !stdin.isWellFormed()) {
     throw invalid("stdin holds a lone surrogate, which is not text");
   }
-  return toBuffer(stdin).toString("base64");
+  const bytes = toBuffer(stdin);
+  // Base64 takes four characters for each three bytes, and a string past the runtime's longest
+  // throws a RangeError with no code, so such an input is refused by name.
+  try {
+    return bytes.toString("base64");
+  } catch (err) {
+    throw Object.assign(
+      invalid(`stdin is ${bytes.length} bytes, too large to send as one string; serve it from a mount`, RangeError),
+      { cause: err }
+    );
+  }
 }
 
 function checkOutputKeep(value) {

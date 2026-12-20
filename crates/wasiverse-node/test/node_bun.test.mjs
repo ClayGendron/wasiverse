@@ -2638,6 +2638,17 @@ testCase("a_lone_surrogate_is_refused_by_the_option_that_holds_it", () => {
   fs.rmSync(store.dir, { recursive: true, force: true });
 });
 
+// An input too large for the runtime to write as one base64 string is refused by name, with a
+// code, never with the runtime's own RangeError. Bun's longest string is longer than Node's.
+testCase("an_input_too_large_to_send_is_refused_naming_stdin", () => {
+  if (process.versions.bun) return;
+  const big = Buffer.alloc(403 * 2 ** 20);
+  assert.throws(
+    () => runWasm(loadWasm("exit_code"), ["m"], { stdin: big }),
+    (err) => err.code === ERROR_CODES.INVALID && /^stdin is \d+ bytes, too large to send/.test(err.message)
+  );
+});
+
 // An answer's `pending` is read as the answer's own: one a change to `Object.prototype` lends
 // every object never says a call still runs has ended.
 testCase("a_pending_on_object_prototype_ends_no_call_left_running", () => {
