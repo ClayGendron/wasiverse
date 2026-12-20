@@ -356,8 +356,8 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         "{program}"
     );
     assert!(
-        matches!(ended, Some(SessionEnd::CwdNotEntered(_))),
-        "{program}"
+        matches!(&ended, Some(SessionEnd::CwdNotEntered { line: got, .. }) if got == line),
+        "{program}: {ended:?}"
     );
 }
 

@@ -62,7 +62,7 @@ pub use snapshot::{DownloadedFile, Snapshot, SnapshotOrigin};
 pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_wasi_p1::{
     Errno, FileFault, FileRecord, FsError, FsReply, FsRequest, RefusedAt, RefusedCause,
-    RefusedWrite,
+    RefusedWrite, UnknownWord,
 };
 // The parts of a file request and of its reply, which a `HandleFileProvider` reads and writes.
 // Each is this crate's promise as much as a type defined here.
@@ -405,9 +405,10 @@ struct OptionsCanGrow;
 #[cfg(doctest)]
 struct FileTypesCanGrow;
 
-/// The fields of a request, an event, or an error the library makes can grow too: an arm that
-/// names them ends with `..`. A caller builds a request with its constructor, never by its
-/// fields, and only the library builds an event or one of these errors.
+/// The fields of a request, an event, an error, or an ending the library makes can grow too: an
+/// arm that names them ends with `..`. A caller builds a request with its constructor, never by
+/// its fields, and only the library builds an event, one of these errors, or an ending that
+/// carries text.
 ///
 /// ```
 /// use wasiverse::{Error, Event, Feature, FsRequest};
@@ -437,7 +438,19 @@ struct FileTypesCanGrow;
 ///         _ => 0,
 ///     }
 /// }
-/// # let _ = (close, mount, name, with);
+/// fn trap(stop: &wasiverse::StopReason) -> Option<&str> {
+///     match stop {
+///         wasiverse::StopReason::Trap { message, .. } => Some(message),
+///         _ => None,
+///     }
+/// }
+/// fn line(end: &wasiverse::SessionEnd) -> Option<&str> {
+///     match end {
+///         wasiverse::SessionEnd::CwdNotEntered { line, .. } => Some(line),
+///         _ => None,
+///     }
+/// }
+/// # let _ = (close, mount, name, with, trap, line);
 /// ```
 ///
 /// ```compile_fail,E0638
@@ -476,8 +489,34 @@ struct FileTypesCanGrow;
 /// }
 /// ```
 ///
+/// ```compile_fail,E0638
+/// fn trap(stop: &wasiverse::StopReason) -> Option<&str> {
+///     match stop {
+///         wasiverse::StopReason::Trap { message } => Some(message),
+///         _ => None,
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0638
+/// fn line(end: &wasiverse::SessionEnd) -> Option<&str> {
+///     match end {
+///         wasiverse::SessionEnd::CwdNotEntered { line } => Some(line),
+///         _ => None,
+///     }
+/// }
+/// ```
+///
 /// ```compile_fail,E0639
 /// let request = wasiverse::FsRequest::Close { mount_id: 0, handle: 1, commit: true };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let stop = wasiverse::StopReason::Trap { message: "stack overflow".into() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let end = wasiverse::SessionEnd::CwdNotEntered { line: "wasiverse: cannot enter".into() };
 /// ```
 ///
 /// ```compile_fail,E0639

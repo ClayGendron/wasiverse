@@ -722,7 +722,7 @@ fn refusals(
 }
 
 #[test]
-fn the_record_names_a_write_the_folder_refused_at_close_or_at_exit_by_its_sandbox_path() {
+fn the_record_names_a_write_the_folder_refused_at_close_or_at_the_end_by_its_sandbox_path() {
     let wv = front_door();
     let closed = wv
         .run_wasm(&write_then(true), &["w"], refusing_mount(Errno::NoSpc))

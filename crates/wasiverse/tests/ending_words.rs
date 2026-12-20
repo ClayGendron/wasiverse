@@ -5,7 +5,10 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use wasiverse::{RefusedAt, RefusedCause, SessionEnd, ShutdownOutcome, StopReason};
+use wasiverse::{
+    Cache, RefusedAt, RefusedCause, RunOptions, SessionEnd, ShutdownOutcome, StopReason,
+    UnknownWord, Wasiverse, WasiverseOptions,
+};
 
 /// The home of each set: the page, and the first cell of its table's header.
 const HOMES: [(&str, &str); 5] = [
@@ -80,15 +83,92 @@ fn each_table_of_ending_words_holds_the_words_the_library_gives() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A trap is made by the library, as the program stops, and a caller only reads it: the arm that
+/// names it ends with `..`, so its fields can grow.
 #[test]
 fn a_case_that_carries_text_is_not_a_word() {
-    assert!(
-        StopReason::ALL
-            .iter()
-            .all(|w| !matches!(w, StopReason::Trap(_)))
-    );
-    let carried = SessionEnd::Stopped(StopReason::Trap("stack overflow".to_string()));
-    assert_eq!(carried.as_str(), "stack overflow");
-    assert_eq!(carried.to_string(), "stack overflow");
+    let store = tempfile::TempDir::new().unwrap();
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o
+    })
+    .unwrap();
+    let wasm = wat::parse_file(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/fixtures/trap_unreachable.wat"),
+    )
+    .unwrap();
+    let done = wv
+        .run_wasm(&wasm, &["trap"], RunOptions::default())
+        .unwrap();
+    let stop = done.stopped.expect("the trap stopped the program");
+    let message = match &stop {
+        StopReason::Trap { message, .. } => message.clone(),
+        other => panic!("not a trap: {other:?}"),
+    };
+    assert_eq!(message, "wasm `unreachable` instruction executed");
+    assert_eq!(stop.as_str(), message);
+    assert_eq!(stop.to_string(), message);
+    assert!(!StopReason::ALL.contains(&stop));
+    let carried = SessionEnd::Stopped(stop);
+    assert_eq!(carried.as_str(), message);
+    assert_eq!(carried.to_string(), message);
     assert!(!SessionEnd::ALL.contains(&carried));
+}
+
+/// Each word parses back to the case that gave it, and to that case alone.
+fn round_trips<T>(all: &[T], word: impl Fn(&T) -> &str)
+where
+    T: std::str::FromStr<Err = UnknownWord> + PartialEq + std::fmt::Debug,
+{
+    for case in all {
+        assert_eq!(word(case).parse::<T>().as_ref(), Ok(case), "{case:?}");
+    }
+}
+
+/// `text` is no word of `set`, and the refusal names both.
+fn refused<T>(set: &str, text: &str)
+where
+    T: std::str::FromStr<Err = UnknownWord> + std::fmt::Debug,
+{
+    let err = text.parse::<T>().unwrap_err();
+    assert_eq!((err.set, err.word.as_str()), (set, text));
+    assert_eq!(err.to_string(), format!("{text:?} is not a word of {set}"));
+}
+
+#[test]
+fn each_word_parses_back_to_its_case() {
+    round_trips(StopReason::ALL, StopReason::as_str);
+    round_trips(SessionEnd::ALL, SessionEnd::as_str);
+    round_trips(ShutdownOutcome::ALL, ShutdownOutcome::as_str);
+    round_trips(RefusedAt::ALL, RefusedAt::as_str);
+    round_trips(RefusedCause::ALL, RefusedCause::as_str);
+    // A session stopped with a turn gives the stop's word, and that word parses back to it.
+    let stopped: Vec<SessionEnd> = StopReason::ALL
+        .iter()
+        .cloned()
+        .map(SessionEnd::Stopped)
+        .collect();
+    round_trips(&stopped, SessionEnd::as_str);
+}
+
+#[test]
+fn any_other_text_is_refused_by_name() {
+    for text in ["", "bogus", "Timeout", " timeout", "exited"] {
+        refused::<StopReason>("StopReason", text);
+        refused::<SessionEnd>("SessionEnd", text);
+        refused::<ShutdownOutcome>("ShutdownOutcome", text);
+        refused::<RefusedAt>("RefusedAt", text);
+        refused::<RefusedCause>("RefusedCause", text);
+    }
+    // The text a trap or a working directory carries can be anything, so it is not parsed.
+    refused::<StopReason>("StopReason", "stack overflow");
+    refused::<SessionEnd>("SessionEnd", "stack overflow");
+    let line = "wasiverse: cannot enter working directory /work/nowhere: No such file or directory";
+    refused::<SessionEnd>("SessionEnd", line);
+    // A set's word is none of another's.
+    refused::<StopReason>("StopReason", "closed");
+    refused::<ShutdownOutcome>("ShutdownOutcome", "timeout");
 }

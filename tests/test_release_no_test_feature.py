@@ -148,7 +148,7 @@ GATED = {
     "crates/wasiverse/src/cli/download.rs": (7, ("test-catalog-modules",)),
     "crates/wasiverse/src/front_door.rs": (5, ()),
     "crates/wasiverse/src/internal.rs": (1, ()),
-    "crates/wasiverse-py/src/lib.rs": (5, ("test_catalog_modules",)),
+    "crates/wasiverse-py/src/lib.rs": (7, ("test_catalog_modules", "native_ending_words")),
     "crates/wasiverse-node/src/lib.rs": (3, ("testCatalogPath", "TEST_SWITCHES")),
 }
 

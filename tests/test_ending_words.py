@@ -1,7 +1,11 @@
 """The words that tell a caller how a run, a session, its shutdown, and a write ended are typed:
 Python's results name each set as a `Literal`, and Node's declarations as a union. Each holds
 the words the library's enums give, no more and no fewer. A set whose values may also be a
-trap's text, or a line of the program's, takes any other string as well."""
+trap's text, or a line of the program's, takes any other string as well.
+
+The engine's lists of words come from a function only a build for tests has, so these checks need
+a wheel built with the `test-switches` feature; the wheels a release ships are built without it.
+"""
 
 from __future__ import annotations
 
@@ -18,8 +22,16 @@ from wasiverse._types import RefusedAt, RefusedCause, SessionEnd, ShutdownOutcom
 NODE_TYPES = Path(__file__).resolve().parents[1] / "crates" / "wasiverse-node" / "index.d.ts"
 
 
+FEATURE = "test-switches"
+
+
 def _native_words() -> dict[str, set[str]]:
-    return {name: set(words) for name, words in process().load_native().native_ending_words()}
+    """The engine's words of each set; a skip on a build without the feature. A strict run builds
+    its wheel with the feature, so there the skip fails."""
+    found = getattr(process().load_native(), "native_ending_words", None)
+    if found is None:
+        pytest.skip(f"the wheel was built without the {FEATURE} feature")
+    return {name: set(words) for name, words in found()}
 
 
 def _python_words(alias: Any) -> tuple[set[str], bool]:

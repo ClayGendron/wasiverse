@@ -100,6 +100,7 @@ fn the_file_types_may_be_shared() {
     shared::<wasiverse::StopReason>();
     shared::<wasiverse::SessionEnd>();
     shared::<wasiverse::ShutdownOutcome>();
+    shared::<wasiverse::UnknownWord>();
     shared::<AccessMode>();
     shared::<DirEntry>();
     shared::<DirPage>();
