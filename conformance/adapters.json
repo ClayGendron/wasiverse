@@ -79,6 +79,13 @@
       }
     },
     {
+      "id": "an_offset_past_2_53_is_past_the_largest_file_and_reaches_no_provider",
+      "files": {
+        "/f": "abc"
+      },
+      "code": "import os\na = os.open('/w/f', os.O_RDWR)\nr = []\nfor act in (lambda: os.pwrite(a, b'x', 2**60), lambda: os.ftruncate(a, 2**60), lambda: os.pread(a, 4, 2**60), lambda: os.pread(a, 4, 0)):\n    try:\n        r.append(act())\n    except OSError as e:\n        r.append(e.errno)\nos.close(a)\nprint(r, open('/w/f', 'rb').read())\n"
+    },
+    {
       "id": "a_stop_throws_away_the_writes_of_an_open_file",
       "files": {
         "/kept": "old"
