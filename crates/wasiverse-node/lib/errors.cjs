@@ -144,13 +144,19 @@ function normalizeU64Opt(val, name) {
 // One past the most milliseconds a duration holds, 2^64 seconds.
 const MILLIS_END = 2 ** 64 * 1000;
 
+// The shortest time the engine holds, one nanosecond, in milliseconds.
+const MILLIS_LEAST = 1e-6;
+
 // A time in milliseconds that is a finite number, above 0 or, with `zero`, not below it, and no
 // more than a duration holds, so no value can end the process as the engine converts it. `wrong`
-// is the message for a value of the wrong type or sign.
+// is the message for a value of the wrong type or sign. A time that must be above 0 is refused
+// below one nanosecond too, since the engine would round it to no time at all and refuse it in
+// its own words.
 function checkMillis(val, name, wrong, zero = false) {
   if (typeof val !== "number") throw invalid(wrong);
   if (!Number.isFinite(val) || val < 0 || (val === 0 && !zero)) throw invalid(wrong, RangeError);
   if (val >= MILLIS_END) throw invalid(`${name} is too large: ${val} milliseconds`, RangeError);
+  if (!zero && val < MILLIS_LEAST) throw invalid(`${name} is shorter than a nanosecond`, RangeError);
   return val;
 }
 

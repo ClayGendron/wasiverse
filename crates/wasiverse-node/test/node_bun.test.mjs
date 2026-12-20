@@ -4820,6 +4820,16 @@ testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
         cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
       }
     }
+    // A time too short to hold, which would round to no time at all.
+    for (const v of [1e-9, Number.MIN_VALUE]) {
+      cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
+      cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
+      cases.push(["session timeoutMs " + v, () => wv.openSession("toy", { timeoutMs: v })]);
+      cases.push(["tool timeoutMs " + v, () => t(v)]);
+      for (const key of ["idleTimeoutMs", "lifetimeMs"]) {
+        cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
+      }
+    }
     for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
       cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
       cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
@@ -4871,6 +4881,15 @@ testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
       for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
         assert.deepEqual(seen[`${key} ${v}`], tooLarge(key, v));
       }
+    }
+    const tooShort = (name) => ["RangeError", ERROR_CODES.INVALID, `${name} is shorter than a nanosecond`];
+    for (const v of [1e-9, Number.MIN_VALUE]) {
+      assert.deepEqual(seen[`run timeoutMs ${v}`], tooShort("timeoutMs"));
+      assert.deepEqual(seen[`turn timeoutMs ${v}`], tooShort("timeoutMs"));
+      assert.deepEqual(seen[`session timeoutMs ${v}`], tooShort("timeoutMs"));
+      assert.deepEqual(seen[`tool timeoutMs ${v}`], tooShort("t: timeoutMs"));
+      assert.deepEqual(seen[`idleTimeoutMs ${v}`], tooShort("idleTimeoutMs"));
+      assert.deepEqual(seen[`lifetimeMs ${v}`], tooShort("lifetimeMs"));
     }
     const positive = (name) => `${name} must be finite and positive, or null for no limit`;
     for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
