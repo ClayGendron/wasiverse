@@ -15,7 +15,7 @@ const {
   errnoCode,
   fsError,
 } = require("./lib/errors.cjs");
-const { Mount, prepareMounts } = require("./lib/mounts.cjs");
+const { MemorySource, Mount, prepareMounts } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
   "./lib/tools.cjs"
 );
@@ -858,6 +858,7 @@ module.exports = {
   Snapshot,
   Completed,
   Display,
+  MemorySource,
   Mount,
   Tool,
   ToolError,

@@ -13,6 +13,7 @@ import apiDefault, {
   Snapshot,
   Completed,
   Display,
+  MemorySource,
   Mount,
   Tool,
   ToolError,
@@ -86,6 +87,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     "Display",
     "ERROR_CODES",
     "Errno",
+    "MemorySource",
     "Mount",
     "PROTOCOL_VERSION",
     "Session",
@@ -375,7 +377,8 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
     (err) =>
       err instanceof TypeError &&
       err.code === ERROR_CODES.INVALID &&
-      err.message === "mount '/' needs files, the handlers stat, list and read, or a handle function"
+      err.message ===
+        "mount '/' needs a MemorySource, the handlers stat, list and read, or a handle function"
   );
   assert.throws(
     () => runWasm(fsWasm, ["fs"], { mounts: [{ files: {} }] }),
@@ -409,10 +412,27 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
 
   // Memory mounts hold their files, and a folder listed in `dirs` exists empty.
   const memRes = runWasm(fsWasm, ["fs"], {
-    mounts: [new Mount({ files: { "hello.txt": "from-memory" }, dirs: ["empty"] }, "/")],
+    mounts: [new Mount(new MemorySource({ "hello.txt": "from-memory" }, ["empty"]), "/")],
   });
   assert.equal(memRes.exitCode, 0);
   assert.equal(memRes.stdout.toString("utf8"), "from-memory|ROFS");
+
+  // A path provider that happens to have a `files` property is served by path, and a plain
+  // object of files is no source at all: memory is mounted only through a MemorySource.
+  const shaped = {
+    files: { "hello.txt": "not served" },
+    stat: (p) => (p === "/" ? { kind: "dir" } : { kind: "file", size: 9 }),
+    list: () => [{ name: "hello.txt", kind: "file" }],
+    read: () => Buffer.from("by path!!"),
+  };
+  const shapedMount = new Mount(shaped, "/");
+  assert.equal(shapedMount.kind, "paths");
+  const shapedRes = runWasm(fsWasm, ["fs"], { mounts: [shapedMount] });
+  assert.equal(shapedRes.stdout.toString("utf8"), "by path!!|ROFS");
+  assert.throws(
+    () => new Mount({ files: { "hello.txt": "x" } }, "/"),
+    (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID
+  );
 });
 
 testCase("host_door_sync_async_thrown_error_and_explicit_null_limit_override", async () => {

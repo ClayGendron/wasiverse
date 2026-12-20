@@ -10,14 +10,32 @@ const {
   FAULT,
 } = require("./errors.cjs");
 
-// A folder the program sees at `sandboxPath`, served by `source`: files held in memory
-// (`{ files, dirs }`), handlers by path (`stat`, `list`, `read`, and for a writable
-// mount `write`, `mkdir`, `remove`, `rmdir`, `rename`), or one handler by open handle (`handle`),
-// which answers each file request as the engine writes it.
+// Files held in memory, by path, with empty folders. A caller makes one to mount files from
+// memory, so that no object of its own is taken for one by the shape it happens to have.
+class MemorySource {
+  constructor(files, dirs) {
+    if (!files || typeof files !== "object" || Array.isArray(files)) {
+      throw invalid("a MemorySource's files must be an object of paths to bytes or text");
+    }
+    if (dirs !== undefined && !Array.isArray(dirs)) {
+      throw invalid("a MemorySource's dirs must be an array of paths");
+    }
+    this.files = Object.freeze({ ...files });
+    this.dirs = Object.freeze([...(dirs || [])]);
+    Object.freeze(this);
+  }
+}
+
+// A folder the program sees at `sandboxPath`, served by `source`: a `MemorySource`, handlers
+// by path (`stat`, `list`, `read`, and for a writable mount `write`, `mkdir`, `remove`,
+// `rmdir`, `rename`), or one handler by open handle (`handle`), which answers each file request
+// as the engine writes it.
 class Mount {
   constructor(source, sandboxPath, options) {
     if (!source || typeof source !== "object") {
-      throw invalid("a Mount's source must be an object: { files }, path handlers, or { handle }");
+      throw invalid(
+        "a Mount's source must be an object: a MemorySource, path handlers, or { handle }"
+      );
     }
     if (typeof sandboxPath !== "string") {
       throw invalid("a Mount's sandboxPath must be a string");
@@ -25,15 +43,15 @@ class Mount {
     this.source = source;
     this.sandboxPath = sandboxPath;
     this.writable = Boolean(options && options.writable);
-    if (typeof source.handle === "function") {
-      this.kind = "handles";
-    } else if (source.files && typeof source.files === "object") {
+    if (source instanceof MemorySource) {
       this.kind = "memory";
+    } else if (typeof source.handle === "function") {
+      this.kind = "handles";
     } else if (["stat", "list", "read"].every((m) => typeof source[m] === "function")) {
       this.kind = "paths";
     } else {
       throw invalid(
-        `mount '${sandboxPath}' needs files, the handlers stat, list and read, or a handle function`
+        `mount '${sandboxPath}' needs a MemorySource, the handlers stat, list and read, or a handle function`
       );
     }
     Object.freeze(this);
@@ -487,7 +505,7 @@ function prepareMounts(mounts) {
         kind: "memory",
         sandboxPath: m.sandboxPath,
         writable: m.writable,
-        dirs: m.source.dirs || [],
+        dirs: [...m.source.dirs],
         files,
       });
       continue;
@@ -503,6 +521,7 @@ function prepareMounts(mounts) {
 }
 
 module.exports = {
+  MemorySource,
   Mount,
   prepareMounts,
 };

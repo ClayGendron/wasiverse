@@ -125,7 +125,7 @@ q2.txt revenue 3606
 
 A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes the file, and those to a file still open reach it when the program exits. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
 
-Two other sources need no functions of this shape. `{ files, dirs }` serves files from memory, by path, with empty folders. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
+Two other sources need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
 
 ## Tools
 
@@ -430,7 +430,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 
 | Source | What it serves |
 |---|---|
-| `{ files, dirs }` | Files from memory, by path, and empty folders |
+| `new MemorySource(files, dirs)` | Files from memory, by path, and empty folders |
 | `{ stat, list, read }` | Files your code serves by path, a `FileProvider`. A `Stat`'s `kind` is `"file"` or `"dir"`. A `WritableFileProvider` adds `write`, `mkdir`, `remove`, `rmdir`, and `rename` |
 | `{ handle(request) }` | Every file call, answered by your code, a `HandleFileProvider` |
 

@@ -338,8 +338,8 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
   const out = await child(
     `const caught = [];
      const tries = [
-       { mounts: [new api.Mount({ files: {} }, "/usr/local/lib")] },
-       { mounts: [new api.Mount({ files: {} }, "/usr/local/lib/site")] },
+       { mounts: [new api.Mount(new api.MemorySource({}), "/usr/local/lib")] },
+       { mounts: [new api.Mount(new api.MemorySource({}), "/usr/local/lib/site")] },
        { grants: [{ hostPath: ${JSON.stringify(host)}, sandboxPath: "/usr/local/lib" }] },
      ];
      for (const options of tries) {

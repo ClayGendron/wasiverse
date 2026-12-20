@@ -133,11 +133,12 @@ export interface PathListEntry {
   kind?: "file" | "dir";
 }
 
-/** Files a mount holds in memory. A writable one counts against the run's `maxStagedBytes`. */
-export interface MemorySource {
-  files: Record<string, Buffer | Uint8Array | string>;
+/** Files a mount holds in memory, by path, with empty folders. */
+export declare class MemorySource {
+  constructor(files: Record<string, Buffer | Uint8Array | string>, dirs?: string[]);
+  readonly files: Readonly<Record<string, Buffer | Uint8Array | string>>;
   /** Empty folders, by path. */
-  dirs?: string[];
+  readonly dirs: readonly string[];
 }
 
 /** A mount served by path: the handlers the program's file calls reach. */
@@ -603,6 +604,7 @@ declare const defaultExport: {
   Snapshot: typeof Snapshot;
   Completed: typeof Completed;
   Display: typeof Display;
+  MemorySource: typeof MemorySource;
   Mount: typeof Mount;
   Tool: typeof Tool;
   ToolError: typeof ToolError;

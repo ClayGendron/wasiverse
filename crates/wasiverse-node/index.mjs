@@ -11,6 +11,7 @@ export const {
   Snapshot,
   Completed,
   Display,
+  MemorySource,
   Mount,
   Tool,
   ToolError,
