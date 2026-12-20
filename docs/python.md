@@ -305,7 +305,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `output_keep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `max_file_calls` | File-call limit | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
-| `max_staged_bytes` | Limit on the bytes your mounts hold in memory together, across all of them. `None` gives the default, not no limit | the smaller of `max_memory_bytes` and 64 MiB |
+| `max_staged_bytes` | Limit on the bytes the writable mounts hold in your process's memory. The `MemorySource` mounts share one such limit, and the mounts your providers serve by path share another. `None` gives the default, not no limit | the smaller of `max_memory_bytes` and 64 MiB |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `max_tool_requests` | Limit on tool requests | 1,000 |

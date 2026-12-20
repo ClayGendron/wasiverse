@@ -41,7 +41,7 @@ A run's environment is part of its program. `PERL5LIB`, `PERLLIB`, and `PERL5OPT
 
 ## Limits
 
-Every run has limits, enforced in Rust. Two parts are held in the library's own language. Python and Node count the bytes staged for a mount your code serves by path. Node's `runAsync` times its wait for a function of yours with a JavaScript timer.
+Every run has limits, enforced in Rust. Three parts are held in the library's own language. Python and Node count the bytes staged for a mount your code serves by path. Node's `runAsync` times its wait for a function of yours with a JavaScript timer. Python times its wait for a tool function of yours that is `async` with an `asyncio` wait.
 
 - **Fuel and time limits.** Wasmtime counts instructions as fuel and stops a runaway loop at an exact count. A time limit is enforced by stopping the program, even while it sleeps or waits on a tool. A mount provider of yours is waited for. In Python and in Node's blocking calls, a run whose time passes while a provider answers is stopped once the provider returns. A provider's own time is yours to bound. A WebAssembly file with a `start` function has its fuel set before that function runs.
 - **Memory, output, and files.** Each program's memory is capped by a limiter that refuses growth past `max_memory_bytes`. Standard output and standard error are each kept up to `max_output_bytes`, from the start or from the end. File calls and open files are counted exactly.
