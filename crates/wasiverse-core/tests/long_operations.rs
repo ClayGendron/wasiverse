@@ -183,3 +183,26 @@ fn a_close_recorded_during_a_turn_ends_it_closed_with_its_shutdown_skipped() {
     assert_eq!(m.ended(), Some("closed"));
     assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Skipped));
 }
+
+#[test]
+fn a_shutdown_the_program_refuses_ends_skipped() {
+    let sandbox = engine();
+    let refusing = REACTOR.replace(
+        r#"(func (export "shutdown") (result i32) (i32.const 0))"#,
+        r#"(func (export "shutdown") (result i32) (i32.const -1))"#,
+    );
+    assert_ne!(refusing, REACTOR);
+    let wasm = wat::parse_str(&refusing).unwrap();
+    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
+    let pre = sandbox.prepare_module(&module, true).unwrap();
+    let mut m = sandbox
+        .open_session(pre, SessionConfig::default(), noop)
+        .unwrap();
+    m.run_turn(turn("i"), noop).unwrap();
+    let Closing::Shutdown(work) = m.begin_close() else {
+        panic!("an open session's close hands over its shutdown");
+    };
+    m.end_shutdown(work.run(&mut noop));
+    assert_eq!(m.ended(), Some("closed"));
+    assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Skipped));
+}

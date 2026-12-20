@@ -1120,6 +1120,8 @@ where
                 .get_typed_func::<(), i32>(&mut live.store, "shutdown")
             {
                 match f.call_async(&mut live.store, ()).await {
+                    // -1 is the program's refusal: it ran none of its shutdown.
+                    Ok(-1) => ShutdownOutcome::Skipped,
                     Ok(_) => ShutdownOutcome::Clean,
                     Err(e) => {
                         exited = is_program_exit(&e);

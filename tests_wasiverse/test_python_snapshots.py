@@ -473,13 +473,6 @@ def test_a_session_closed_before_any_turn_shuts_down(artifacts_ready: Path) -> N
     assert (plain.ended_reason, plain.shutdown_outcome) == ("closed", "finished")
 
 
-# Today the program refuses a shutdown before its first turn (recipes/reactor_main.c, `shutdown`
-# returns -1 while `turned` is 0), and the session reports "finished" all the same, since the
-# host reads no answer from `shutdown`. The mark fails the test once the handlers run.
-@pytest.mark.xfail(
-    strict=True,
-    reason="a session closed before any turn skips its snapshot's exit handlers",
-)
 def test_a_session_closed_before_any_turn_runs_its_snapshots_exit_handlers(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
@@ -498,6 +491,32 @@ def test_a_session_closed_before_any_turn_runs_its_snapshots_exit_handlers(
         pass
     assert s.shutdown_outcome == "finished"
     assert (tmp_path / "bye.txt").read_text() == "bye"
+
+
+def test_a_session_from_a_sessions_snapshot_closed_before_any_turn_runs_its_exit_handlers(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A session started from another session's snapshot and closed before any turn runs the
+    exit handlers the first session registered, as that session's own close does."""
+    (tmp_path / "live").mkdir()
+    (tmp_path / "copy").mkdir()
+    handler = (
+        "import atexit\n"
+        "def bye():\n"
+        "    with open('/out/bye.txt', 'w') as f:\n"
+        "        f.write('bye')\n"
+        "atexit.register(bye)\n"
+    )
+    live_grants = [wasiverse.Grant(tmp_path / "live", "/out", writable=True)]
+    with wasiverse.open_session("python", grants=live_grants) as live:
+        _ok(live.run(handler))
+        made = live.snapshot()
+    copy_grants = [wasiverse.Grant(tmp_path / "copy", "/out", writable=True)]
+    with wasiverse.open_session("python", snapshot=made, grants=copy_grants) as s:
+        pass
+    assert (live.shutdown_outcome, s.shutdown_outcome) == ("finished", "finished")
+    assert (tmp_path / "live" / "bye.txt").read_text() == "bye"
+    assert (tmp_path / "copy" / "bye.txt").read_text() == "bye"
 
 
 def test_a_session_from_a_snapshot_starts_with_its_memory_and_shuts_down(

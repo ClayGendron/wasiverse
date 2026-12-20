@@ -1068,23 +1068,29 @@ reactor_turn_input(int32_t ptr, int32_t len)
     return 0;
 }
 
-/* A session's end: Python's normal shutdown, once, in an instance whose last turn returned.
- * gc.unfreeze() first, so a snapshot's frozen heap is finalized as CPython's own heap is.
- * Returns 0, or 120 when finalization reported an error, as run does; -1 for a refusal, which
- * runs no Python. */
+/* A session's end: Python's normal shutdown, once, whether a turn ran or not, so a session from a
+ * snapshot or a checkpoint that is closed before its first turn still runs the exit handlers its
+ * code registered. An instance a checkpoint's image was copied into is resumed first, as its
+ * first turn would be. gc.unfreeze() first, so a snapshot's frozen heap is finalized as
+ * CPython's own. Returns 0, or 120 when finalization or the resume reported an error, as run
+ * does; 0 with no interpreter yet, which has nothing to end; -1 for a refusal, which runs no
+ * Python: during a turn or a prepare, after run or a failed prepare, and a second time. */
 __attribute__((export_name("shutdown")))
 int
 reactor_shutdown(void)
 {
     drop_stdin(); /* a stdin no turn took */
-    if (preparing || checkpointing) {
-        return -1;
-    }
-    pinned = 0;
-    if (!turned || in_turn || shut) {
+    if (preparing || (prepare_called && !prepared) || run_called || in_turn || shut) {
         return -1;
     }
     shut = 1;
+    if (resume_if_restored() < 0) {
+        return 120;
+    }
+    pinned = 0;
+    if (!initialized) {
+        return 0;
+    }
     if (prepared) {
         int rc = end_prepared() < 0 ? 120 : 0;
         fflush(NULL);

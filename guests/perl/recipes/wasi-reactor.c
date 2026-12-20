@@ -725,16 +725,28 @@ done:
 }
 
 /* The session's end: END blocks, then the interpreter's destruction, as a run ends. Returns
- * Perl's status; -1 refuses: before a turn, during one, in a snapshot's copy before its first
- * turn, and a second time. */
+ * Perl's status, or 1 when a snapshot's copy could not enter its working directory; -1 refuses:
+ * during a turn, after run or prepare, and a second time. A session closed before any turn ends
+ * too: a snapshot's copy is resumed as its first turn would resume it, so its END blocks run, and
+ * an instance with no interpreter yet has nothing to end. */
 __attribute__((export_name("shutdown"))) int32_t wasi_perl_shutdown(void);
 __attribute__((export_name("shutdown"))) int32_t wasi_perl_shutdown(void)
 {
-    if (!turned || in_turn || shut || checkpointing)
+    if (in_turn || shut || run_called || prepare_called)
         return -1;
+    resume_if_restored();
     shut = 1;
     if (my_perl == NULL)
         return 0;
+    if (resuming) {
+        resuming = 0;
+        entered_dir = 1;
+        if (wasiverse_start_dir_status() != 0) {
+            (fflush)(NULL);
+            return 1;
+        }
+        resume_interpreter();
+    }
     int status = perl_destruct(my_perl);
     perl_free(my_perl);
     my_perl = NULL;

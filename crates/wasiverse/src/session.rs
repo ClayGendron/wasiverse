@@ -408,8 +408,8 @@ impl Session {
     }
 
     /// How the program's own shutdown went once the session ended: `finished` when it returned,
-    /// `stopped` when it trapped or ran past its bound, `skipped` when it was not run. `None`
-    /// until the session has ended.
+    /// `stopped` when it trapped or ran past its bound, `skipped` when it was not run or the
+    /// program refused it. `None` until the session has ended.
     pub fn shutdown_outcome(&self) -> Option<&'static str> {
         self.machine.with(|m| {
             m.shutdown_outcome().map(|o| match o {

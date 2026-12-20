@@ -377,16 +377,25 @@ done:
 }
 
 /* The session's end: the process's 'exit' handlers with the status the session quit with, or 0.
- * Returns 0, or 1 when a handler threw; -1 refuses: before a turn returned, during one, in a
- * snapshot's copy before its first turn, and a second time. */
+ * Returns 0, or 1 when a handler threw or a snapshot's copy could not be resumed; -1 refuses:
+ * during a turn, and a second time. A session closed before any turn ends too: a snapshot's copy
+ * is resumed as its first turn would resume it, so the handlers its code registered run, and an
+ * instance with no runtime yet has nothing to end. */
 __attribute__((export_name("shutdown"))) int32_t wasiverse_js_shutdown(void);
 __attribute__((export_name("shutdown"))) int32_t wasiverse_js_shutdown(void)
 {
-    if (!turned || in_turn || shut || checkpointing)
+    if (in_turn || shut)
         return -1;
+    resume_if_restored();
     shut = 1;
     int rc = 0;
-    if (ctx != NULL) {
+    if (resuming) {
+        resuming = 0;
+        entered_dir = 1;
+        if (wasiverse_start_dir_status() != 0 || resume_program() != 0)
+            rc = 1;
+    }
+    if (rc == 0 && ctx != NULL) {
         wasiverse_js_exit_requested = 0;
         rc = wasiverse_js_emit_exit(ctx, quit_status);
     }
