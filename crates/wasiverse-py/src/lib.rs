@@ -88,7 +88,7 @@ fn native_staged_bytes_limit(limits: &Bound<'_, PyDict>) -> PyResult<usize> {
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
 /// into the guarded module cache) through the front door's download.
 #[pyfunction]
-#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None, catalog=None))]
+#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, from_dir=None, catalog=None))]
 #[allow(clippy::too_many_arguments)]
 fn native_download_programs(
     py: Python<'_>,
@@ -99,9 +99,98 @@ fn native_download_programs(
     cpu_profile: &str,
     base_url: Option<String>,
     manifest_path: Option<String>,
-    allow_unattested_test_manifest: bool,
     from_dir: Option<String>,
     catalog: Option<String>,
+) -> PyResult<Vec<PyObject>> {
+    download_programs(
+        py,
+        programs,
+        store_dir,
+        cache_dir,
+        disable_cache,
+        cpu_profile,
+        base_url,
+        manifest_path,
+        from_dir,
+        catalog,
+        false,
+    )
+}
+
+/// The download above, in a build made for tests, where a catalog of the caller's own may put
+/// the compiled modules it pins into an explicit cache folder of the caller's own. A cache entry
+/// does not record who put it there, and the engine loads it as native code, so a build that
+/// ships has no such function.
+#[cfg(feature = "unattested-test-manifest")]
+#[pyfunction]
+#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, from_dir=None, catalog=None))]
+#[allow(clippy::too_many_arguments)]
+fn native_download_unattested_for_test(
+    py: Python<'_>,
+    programs: Vec<String>,
+    store_dir: Option<String>,
+    cache_dir: Option<String>,
+    disable_cache: bool,
+    cpu_profile: &str,
+    base_url: Option<String>,
+    manifest_path: Option<String>,
+    from_dir: Option<String>,
+    catalog: Option<String>,
+) -> PyResult<Vec<PyObject>> {
+    download_programs(
+        py,
+        programs,
+        store_dir,
+        cache_dir,
+        disable_cache,
+        cpu_profile,
+        base_url,
+        manifest_path,
+        from_dir,
+        catalog,
+        true,
+    )
+}
+
+/// Whether a catalog of the caller's own may install the compiled modules it pins: only in a
+/// build made for tests, when the call asks for it, into an explicit cache folder of its own.
+#[cfg(feature = "unattested-test-manifest")]
+fn custom_catalog_installs(
+    unattested: bool,
+    disable_cache: bool,
+    cache_dir: Option<&str>,
+) -> PyResult<bool> {
+    if !unattested || disable_cache {
+        return Ok(false);
+    }
+    let Some(explicit_cache) = cache_dir else {
+        return Err(PyValueError::new_err(
+            "allow_unattested_test_manifest requires an explicit non-default cache_dir",
+        ));
+    };
+    wasiverse::internal::check_unattested_cache_dir(std::path::Path::new(explicit_cache))
+        .map_err(|e| PyValueError::new_err(format!("allow_unattested_test_manifest: {e}")))?;
+    Ok(true)
+}
+
+#[cfg(not(feature = "unattested-test-manifest"))]
+fn custom_catalog_installs(_: bool, _: bool, _: Option<&str>) -> PyResult<bool> {
+    Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_programs(
+    py: Python<'_>,
+    programs: Vec<String>,
+    store_dir: Option<String>,
+    cache_dir: Option<String>,
+    disable_cache: bool,
+    cpu_profile: &str,
+    base_url: Option<String>,
+    manifest_path: Option<String>,
+    from_dir: Option<String>,
+    catalog: Option<String>,
+    unattested: bool,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
     use wasiverse::internal::{CacheConfig, PoolConfig};
@@ -140,19 +229,10 @@ fn native_download_programs(
         None => wasiverse::Wasiverse::default_store_folder().map_err(front::error_to_py)?,
     };
 
-    let allow_cwasm = if !is_custom_manifest {
-        !disable_cache
-    } else if !allow_unattested_test_manifest || disable_cache {
-        false
+    let allow_cwasm = if is_custom_manifest {
+        custom_catalog_installs(unattested, disable_cache, cache_dir.as_deref())?
     } else {
-        let Some(ref explicit_cache) = cache_dir else {
-            return Err(PyValueError::new_err(
-                "allow_unattested_test_manifest requires an explicit non-default cache_dir",
-            ));
-        };
-        wasiverse::internal::check_unattested_cache_dir(std::path::Path::new(explicit_cache))
-            .map_err(|e| PyValueError::new_err(format!("allow_unattested_test_manifest: {e}")))?;
-        true
+        !disable_cache
     };
 
     let profile = cpu_profile.to_string();
@@ -172,13 +252,17 @@ fn native_download_programs(
         let mut pool_cfg = PoolConfig::on_demand();
         pool_cfg.cpu_profile = profile;
         let store = wasiverse::internal::store_of(resolved_store, chosen);
-        let mut door =
-            wasiverse::internal::from_parts(store, pool_cfg, cache_cfg).map_err(engine)?;
+        let door = wasiverse::internal::from_parts(store, pool_cfg, cache_cfg).map_err(engine)?;
         // The front door decides whether a download installs compiled modules, as every
         // download does; a catalog of the caller's own is let in only where it allowed one.
-        if is_custom_manifest && allow_cwasm {
-            wasiverse::internal::allow_unattested_test_manifest(&mut door).map_err(engine)?;
-        }
+        #[cfg(feature = "unattested-test-manifest")]
+        let door = {
+            let mut door = door;
+            if is_custom_manifest && allow_cwasm {
+                wasiverse::internal::allow_unattested_test_manifest(&mut door).map_err(engine)?;
+            }
+            door
+        };
         // "all" names every program of the catalog, by tier and then name; the front door
         // resolves and checks the rest.
         let mut selected: Vec<String> = Vec::new();
@@ -263,6 +347,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
+    #[cfg(feature = "unattested-test-manifest")]
+    m.add_function(wrap_pyfunction!(native_download_unattested_for_test, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use wasiverse::Wasiverse;
-use wasiverse::internal::{CacheConfig, check_unattested_cache_dir};
+use wasiverse::internal::CacheConfig;
 use wasiverse_catalog::CatalogManifest;
 
 /// Pop the next argument value for flag `name`, returning an error message if missing.
@@ -72,7 +72,8 @@ pub fn resolve_cache_config(
 ///
 /// Custom `--catalog` files cannot populate any computable default user cache or the default
 /// system guarded `.cwasm` cache unless explicitly authorized for an isolated non-overlapping
-/// test `--cache-dir` verified by OS file identity.
+/// test `--cache-dir` verified by OS file identity. Only a build made for tests can authorize it.
+#[cfg(feature = "unattested-test-manifest")]
 pub fn custom_manifest_allows_cwasm(
     explicit_cache: Option<&Path>,
     system_cache: bool,
@@ -92,7 +93,7 @@ pub fn custom_manifest_allows_cwasm(
                 .to_string(),
         );
     };
-    check_unattested_cache_dir(cache_path)
+    wasiverse::internal::check_unattested_cache_dir(cache_path)
         .map_err(|e| format!("--allow-unattested-test-manifest refused: {e}"))?;
     Ok(true)
 }

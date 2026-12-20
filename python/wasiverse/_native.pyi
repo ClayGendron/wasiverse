@@ -119,7 +119,6 @@ def native_download_programs(
     cpu_profile: str = "portable",
     base_url: str | None = None,
     manifest_path: str | None = None,
-    allow_unattested_test_manifest: bool = False,
     from_dir: str | None = None,
     catalog: str | None = None,
 ) -> list[dict[str, Any]]: ...

@@ -116,6 +116,8 @@ impl LoopbackServer {
         self.hits.load(Ordering::Acquire)
     }
 
+    // Only the tests of a build made for tests count requests twice.
+    #[cfg_attr(not(feature = "unattested-test-manifest"), allow(dead_code))]
     fn reset_hits(&self) {
         self.hits.store(0, Ordering::Release);
     }
@@ -277,8 +279,9 @@ fn bare_download_exits_2_catalog_succeeds_and_run_with_downloads_off_exits_3() {
     assert!(m_err.contains("run 'wasiverse download awk'"), "{m_err}");
 }
 
+/// A catalog of the caller's own installs no compiled module: the cache stays empty.
 #[test]
-fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath() {
+fn a_catalog_of_the_callers_own_installs_no_compiled_module() {
     let fx = build_demo_fixture();
     let platform = current_host_platform();
     let mut routes = BTreeMap::new();
@@ -294,9 +297,7 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
 
     let store_tmp = TempDir::new().unwrap();
     let cache_tmp = TempDir::new().unwrap();
-    let cache_dir = cache_tmp.path().join("guarded-cache");
 
-    // Custom manifest without --allow-unattested-test-manifest must NOT ingest .cwasm into cache.
     let no_cwasm_cache = cache_tmp.path().join("no-cwasm-cache");
     let dl_no_cwasm = Command::new(cli_bin())
         .args([
@@ -320,6 +321,31 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
         String::from_utf8_lossy(&dl_no_cwasm.stderr)
     );
     assert!(!no_cwasm_cache.exists() || std::fs::read_dir(&no_cwasm_cache).unwrap().count() == 0);
+    // The program alone is fetched; the compiled module is not even asked for.
+    assert_eq!(server.hit_count(), 1);
+}
+
+/// In a build made for tests, a catalog of the caller's own may fill a cache folder of the
+/// caller's own, so the tests can check the precompiled path end to end.
+#[cfg(feature = "unattested-test-manifest")]
+#[test]
+fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath() {
+    let fx = build_demo_fixture();
+    let platform = current_host_platform();
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        "/v0.1.0-test/demo.wasm.zst".to_string(),
+        fx.wasm_zst.clone(),
+    );
+    routes.insert(
+        format!("/v0.1.0-test/demo-{platform}-portable.cwasm.zst"),
+        fx.cwasm_zst.clone(),
+    );
+    let server = LoopbackServer::start(routes);
+
+    let store_tmp = TempDir::new().unwrap();
+    let cache_tmp = TempDir::new().unwrap();
+    let cache_dir = cache_tmp.path().join("guarded-cache");
 
     // Explicit non-default test cache with --allow-unattested-test-manifest ingests .cwasm + .blake3.
     let dl = Command::new(cli_bin())
@@ -654,6 +680,7 @@ fn arbitrary_wasm_stays_out_of_disk_cache_and_enforces_imports_and_grants() {
     assert_eq!(meta["engine_compat_hash"].as_str().unwrap().len(), 16);
 }
 
+#[cfg(feature = "unattested-test-manifest")]
 #[test]
 fn unattested_manifest_rejects_default_cache_aliases_and_missing_sidecar_fails_verify() {
     let fixture = build_demo_fixture();

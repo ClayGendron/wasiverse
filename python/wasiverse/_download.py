@@ -63,7 +63,6 @@ def fetch(
     cpu_profile: str = "portable",
     base_url: str | None = None,
     manifest: str | os.PathLike[str] | None = None,
-    allow_unattested_test_manifest: bool = False,
 ) -> list[dict[str, Any]]:
     """Download into the store `p` names, with the knobs the command line and the tests turn:
     the CPU profile of the precompiled modules, a mirror, and a catalog of the caller's."""
@@ -86,7 +85,6 @@ def fetch(
             cpu_profile=cpu_profile,
             base_url=base_url,
             manifest_path=manifest_str,
-            allow_unattested_test_manifest=allow_unattested_test_manifest,
             from_dir=from_str,
             catalog=None if manifest_str is not None else _artifacts.catalog_override(),
         )

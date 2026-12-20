@@ -15,6 +15,9 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 extension-module = ["pyo3/extension-module"]
+# For tests alone, never for a wheel that ships: adds a download that lets a catalog of the
+# caller's own put the compiled modules it pins into a cache folder of the caller's.
+unattested-test-manifest = ["wasiverse/unattested-test-manifest"]
 
 [dependencies]
 pyo3 = { workspace = true }

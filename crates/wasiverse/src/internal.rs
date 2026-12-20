@@ -18,6 +18,7 @@ pub use crate::store::{EngineCache, default_store, system_cache_folder};
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
+#[cfg(feature = "unattested-test-manifest")]
 pub use wasiverse_core::grants::check_unattested_cache_dir;
 pub use wasiverse_store::ArtifactStore;
 
@@ -190,8 +191,9 @@ pub mod listing {
 }
 
 /// Let a catalog other than the built-in one put the compiled modules it pins into `wv`'s
-/// cache, for tests; the cache must be a folder of the caller's own.
-#[cfg(feature = "download")]
+/// cache, for tests; the cache must be a folder of the caller's own. Only a build made for
+/// tests has it.
+#[cfg(feature = "unattested-test-manifest")]
 pub fn allow_unattested_test_manifest(wv: &mut Wasiverse) -> Result<(), Error> {
     wv.allow_unattested_test_manifest()
 }

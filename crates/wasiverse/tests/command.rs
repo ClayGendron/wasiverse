@@ -262,6 +262,37 @@ fn no_help_text_names_the_switch_that_only_tests_use() {
     }
 }
 
+/// A catalog of the caller's own may put compiled code into a cache only in a build made for
+/// tests. The command a release ships is not one, so it does not know the switch at all.
+#[cfg(not(feature = "unattested-test-manifest"))]
+#[test]
+fn the_released_command_does_not_know_the_switch_that_lets_a_catalog_fill_a_cache() {
+    let tmp = TempDir::new().unwrap();
+    let catalog = tmp.path().join("catalog.toml");
+    std::fs::write(&catalog, wasiverse::internal::built_in_catalog_toml()).unwrap();
+    let cache = tmp.path().join("cache");
+    let out = cmd()
+        .args(["download", "python", "--catalog"])
+        .arg(&catalog)
+        .arg("--allow-unattested-test-manifest")
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg("--store")
+        .arg(tmp.path().join("store"))
+        // An empty folder to read from, so no build of the command makes a request.
+        .arg("--from")
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("unknown option '--allow-unattested-test-manifest' for download"),
+        "{err}"
+    );
+    assert!(!cache.exists(), "nothing may be put in the cache");
+}
+
 #[test]
 fn help_asked_for_goes_to_standard_output_and_a_usage_error_to_standard_error() {
     for args in [vec!["--help"], vec!["-h"], vec!["help"]] {

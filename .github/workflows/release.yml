@@ -705,7 +705,11 @@ jobs:
           mkdir -p build/wheels build/bun
           cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
-          (cd python && ../build/maturin-venv/bin/maturin build --release --locked -o ../build/wheels)
+          # This wheel is built for the tests alone and is never packed. Its test feature lets a
+          # catalog the tests write put compiled code into a cache folder of their own, which
+          # the wheels the release ships cannot do. Features named here replace the package's
+          # own, so the extension's is named too.
+          (cd python && ../build/maturin-venv/bin/maturin build --release --locked --features extension-module,unattested-test-manifest -o ../build/wheels)
           # The wheel carries its command, as every wheel the release publishes does.
           cargo build --release --locked -p wasiverse
           python3 -I release/pack_wheel.py build/wheels/wasiverse-*.whl target/release/wasiverse
@@ -1574,6 +1578,16 @@ jobs:
           [ "$got" = "$want" ] || { echo "ERROR: the wheel's command says '$got'" >&2; exit 1; }
           # Importing the package does not load its library; asking for the counts does.
           "$vbin/python" -c 'import wasiverse; wasiverse.stats(); print("wheel: import wasiverse", wasiverse.__version__)'
+          # The packed command and wheel are built without the test feature, so neither knows the
+          # switch that lets a catalog of the caller's own put compiled code into a cache. The
+          # command reads from an empty folder, so it makes no request whatever it does.
+          mkdir -p build/no-files
+          status=0
+          "$binary" download python --allow-unattested-test-manifest --from build/no-files \
+            --store build/no-store > /dev/null 2> build/refused.txt || status=$?
+          [ "$status" = 2 ] || { echo "ERROR: the packed command took the test switch ($status)" >&2; exit 1; }
+          grep -F "unknown option '--allow-unattested-test-manifest' for download" build/refused.txt
+          "$vbin/python" -c 'from wasiverse import _native; assert not hasattr(_native, "native_download_unattested_for_test")'
 
           # The root and this row's platform package from their packed files; the other
           # platforms' packages are optional and left out.
@@ -1669,6 +1683,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --workspace --locked
+          # The command's tests of a catalog that fills a cache need a build made for tests.
+          cargo test --locked -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
           cargo test --manifest-path examples/embedder_check/Cargo.toml --locked
       - name: Windows - a run whose reader has gone prints nothing and exits 1
         if: runner.os == 'Windows'
@@ -1824,6 +1840,13 @@ jobs:
           uv sync --group dev
           uv pip install --force-reinstall --no-deps incoming/packed/wasiverse-*.whl
 
+          # Where the gate's downloads come from. With Stage 1's files, a mirror on this machine
+          # serves them. A runner lane builds no programs: the command's catalog is the committed
+          # one, and its programs and precompiled modules are those the release it names
+          # published, so they come from there, as they do for a user. That also holds the new
+          # engine to the precompiled modules that catalog pins, since a download refuses one of
+          # another engine.
+          gate_env=()
           if [ "$STAGE1_RAN" = "true" ]; then
             SERVE_ROOT="$(mktemp -d)"
             mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
@@ -1832,13 +1855,17 @@ jobs:
             HTTP_PID="$!"
             trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
             sleep 1
+            gate_env=(WASIVERSE_BASE_URL="http://127.0.0.1:18941")
+          fi
 
-            # The command and the Python package each download python and awk from the mirror the
-            # environment names, and run each first time precompiled: compiled 0, loaded 1.
-            WORK="$(mktemp -d)"
-            WASIVERSE_BASE_URL="http://127.0.0.1:18941" python3 -I release/run_release_programs.py \
-              --work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python
+          # In either lane, the command and the Python package each download python and awk
+          # through the catalog built into them, and run each first time precompiled: compiled 0,
+          # loaded 1.
+          WORK="$(mktemp -d)"
+          env "${gate_env[@]}" python3 -I release/run_release_programs.py \
+            --work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python
 
+          if [ "$STAGE1_RAN" = "true" ]; then
             # The Python set just downloaded from the release's own files runs wasiverse's own
             # tests of running Python: sessions, snapshots, results, mounts, tools, host calls,
             # escapes through paths and links, and the data stack. The set is staged where the
@@ -1862,6 +1889,8 @@ jobs:
               tests_wasiverse/test_numpy_and_pandas_answer_as_natively.py \
               tests_wasiverse/test_a_program_cannot_exhaust_its_host.py
           else
+            # The download tests on the packed wheel. Those of a catalog that fills a cache need a
+            # build made for tests, which the jobs that build one run.
             uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
           fi
 

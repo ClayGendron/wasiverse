@@ -218,7 +218,11 @@ jobs:
           cargo clippy -p wasiverse-wasi-p1 --all-targets -- -D warnings
           cargo clippy -p wasiverse-core --no-default-features --all-targets -- -D warnings
           cargo clippy --workspace --all-targets -- -D warnings
+          # The tests of a catalog that fills a cache need a build made for tests; the rest
+          # run on the build that ships.
+          cargo clippy -p wasiverse --all-targets --features unattested-test-manifest -- -D warnings
           cargo test --workspace -- --skip python_snapshot_runs_session_snapshot_and_door_end_to_end
+          cargo test -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
           cargo test --release -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
           core_pkg_list="$(cargo package -p wasiverse-core --locked --no-verify --list)"
@@ -298,7 +302,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy -p wasiverse --all-targets -- -D warnings
+          cargo clippy -p wasiverse --all-targets --features unattested-test-manifest -- -D warnings
           cargo test -p wasiverse
+          cargo test -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
           tree="$(cargo tree -p wasiverse --features cli --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3|napi|clap)\b'; then
             echo "ERROR: forbidden crate in the wasiverse command" >&2
@@ -352,11 +358,16 @@ jobs:
           uv venv build/linker-venv
           uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
           cargo clippy -p wasiverse-py --all-targets -- -D warnings
+          cargo clippy -p wasiverse-py --all-targets --features unattested-test-manifest -- -D warnings
           mkdir -p build/wheels
           # The notices read every crate's manifest offline, so every crate is fetched first.
           cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
+          # The wheel is built for the tests, whose checks of a catalog that fills a cache need the
+          # test feature. A release builds its wheels without it. Features named here replace the
+          # package's own, so the extension's is named too.
           (cd python && PATH="$PWD/../build/linker-venv/bin:$PATH" ../build/maturin-venv/bin/maturin build --release \
+            --features extension-module,unattested-test-manifest \
             --target x86_64-unknown-linux-gnu --compatibility manylinux_2_28 --zig -o ../build/wheels)
           # The wheel's command is linked against the same glibc floor as its extension.
           PATH="$PWD/build/linker-venv/bin:$PATH" cargo zigbuild --release --locked \

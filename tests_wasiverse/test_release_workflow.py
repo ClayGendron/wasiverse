@@ -1073,7 +1073,11 @@ def test_one_judge_holds_every_count_of_a_run(wf: dict[str, Any]) -> None:
     gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
     assert in_order(
         gate,
-        'WASIVERSE_BASE_URL="http://127.0.0.1:18941" python3 -I release/run_release_programs.py',
+        "gate_env=()",
+        'if [ "$STAGE1_RAN" = "true" ]; then',
+        'gate_env=(WASIVERSE_BASE_URL="http://127.0.0.1:18941")',
+        "fi",
+        'env "${gate_env[@]}" python3 -I release/run_release_programs.py',
         '--work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python',
     )
     for script in ("run_release_programs.py", "container_check.sh"):
@@ -1564,3 +1568,47 @@ def test_actionlint_and_shellcheck_pass() -> None:
         [shellcheck, *map(str, shell)], cwd=REPO_ROOT, capture_output=True, text=True
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+TEST_FEATURE = "unattested-test-manifest"
+# The jobs that build something only to test it, and never pack or publish what they build.
+TEST_BUILDS = ("test-built-guests", "test-hosted")
+
+
+def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, Any]) -> None:
+    """A build with the test feature lets a catalog of the caller's own put compiled code into a
+    cache. No job that builds, packs, signs, or publishes what a release ships turns it on; the
+    jobs that test it do, and the packed command and wheel are seen to lack the switch."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    for name, j in wf["jobs"].items():
+        text = yaml.safe_dump(j)
+        assert "--all-features" not in text, name
+        if name not in TEST_BUILDS:
+            assert TEST_FEATURE not in text, name
+    guests = scripts(job(wf, "test-built-guests"))
+    assert in_order(
+        guests,
+        f"maturin build --release --locked --features extension-module,{TEST_FEATURE} -o"
+        " ../build/wheels",
+        "uv run --no-sync pytest tests_wasiverse/ -q",
+    )
+    hosted = scripts(job(wf, "test-hosted"))
+    assert in_order(
+        hosted,
+        '"$binary" download python --allow-unattested-test-manifest',
+        "unknown option '--allow-unattested-test-manifest' for download",
+        "native_download_unattested_for_test",
+        "cargo test --workspace --locked",
+        f"cargo test --locked -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e",
+    )
+    ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    binding = scripts(job(ci, "python-binding"))
+    # The build's lines joined where each ends in `\`.
+    built = " ".join(binding.replace("\\\n", " ").split())
+    assert f"maturin build --release --features extension-module,{TEST_FEATURE}" in built
+    assert f"cargo clippy -p wasiverse-py --all-targets --features {TEST_FEATURE}" in binding
+    for name in ("rust-core", "cli"):
+        run = scripts(job(ci, name))
+        assert f"-p wasiverse --all-targets --features {TEST_FEATURE} -- -D warnings" in run, name
+        assert f"cargo test -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e" in run

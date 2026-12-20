@@ -3,9 +3,11 @@
 //! each file against its pinned SHA-256, and put it in the store. A program already in place is
 //! checked and left alone, with no request made.
 
+#[cfg(feature = "unattested-test-manifest")]
+use crate::args::custom_manifest_allows_cwasm;
 use crate::args::{
-    custom_manifest_allows_cwasm, load_manifest, next_val, resolve_cache_config,
-    resolve_selected_programs, resolve_store_dir, validate_cpu_profile,
+    load_manifest, next_val, resolve_cache_config, resolve_selected_programs, resolve_store_dir,
+    validate_cpu_profile,
 };
 use crate::catalog::print_catalog_table;
 use crate::output::{self, errln, outln};
@@ -31,6 +33,9 @@ struct DownloadOpts {
     base_url: Option<String>,
     from: Option<PathBuf>,
     manifest: Option<PathBuf>,
+    /// Only a build made for tests knows the switch: a cache entry does not record who put it
+    /// there, and the engine loads it as native code.
+    #[cfg(feature = "unattested-test-manifest")]
     allow_unattested_test_manifest: bool,
     json: bool,
     help: bool,
@@ -48,6 +53,7 @@ fn parse_download_args(args: &[String]) -> Result<DownloadOpts, String> {
         base_url: None,
         from: None,
         manifest: None,
+        #[cfg(feature = "unattested-test-manifest")]
         allow_unattested_test_manifest: false,
         json: false,
         help: false,
@@ -59,6 +65,7 @@ fn parse_download_args(args: &[String]) -> Result<DownloadOpts, String> {
             "--all" => opts.all = true,
             "--system-cache" => opts.system_cache = true,
             "--compile" => opts.compile = true,
+            #[cfg(feature = "unattested-test-manifest")]
             "--allow-unattested-test-manifest" => opts.allow_unattested_test_manifest = true,
             "--json" => opts.json = true,
             "--programs" => {
@@ -125,6 +132,7 @@ pub fn cmd_download(args: &[String]) -> u8 {
 fn run_download(
     opts: DownloadOpts,
     manifest: wasiverse_catalog::CatalogManifest,
+    #[cfg_attr(not(feature = "unattested-test-manifest"), allow(unused_variables))]
     is_custom_manifest: bool,
 ) -> u8 {
     let csv = opts.programs.join(",");
@@ -136,6 +144,9 @@ fn run_download(
             return 2;
         }
     };
+    // A catalog of the caller's own installs no compiled module. In a build made for tests, the
+    // switch lets it install into a cache folder of the caller's own.
+    #[cfg(feature = "unattested-test-manifest")]
     let allow_cwasm = if is_custom_manifest {
         match custom_manifest_allows_cwasm(
             opts.cache_dir.as_deref(),
@@ -168,7 +179,7 @@ fn run_download(
     let mut pool_cfg = PoolConfig::on_demand();
     pool_cfg.cpu_profile = opts.cpu_profile.clone();
     let store = ArtifactStore::new(store_dir, manifest);
-    let mut wv = match internal::from_parts(store, pool_cfg, cache_cfg) {
+    let wv = match internal::from_parts(store, pool_cfg, cache_cfg) {
         Ok(w) => w,
         Err(e) => {
             errln!("error: engine init failed: {e}");
@@ -177,13 +188,18 @@ fn run_download(
     };
     // Wasiverse decides whether a download installs compiled modules; a catalog of the
     // caller's own is let in only for a cache folder of its own, as the options checked above.
-    if is_custom_manifest
-        && allow_cwasm
-        && let Err(e) = wasiverse::internal::allow_unattested_test_manifest(&mut wv)
-    {
-        errln!("error: --allow-unattested-test-manifest refused: {e}");
-        return 2;
-    }
+    #[cfg(feature = "unattested-test-manifest")]
+    let wv = {
+        let mut wv = wv;
+        if is_custom_manifest
+            && allow_cwasm
+            && let Err(e) = wasiverse::internal::allow_unattested_test_manifest(&mut wv)
+        {
+            errln!("error: --allow-unattested-test-manifest refused: {e}");
+            return 2;
+        }
+        wv
+    };
     execute_downloads(&opts, &selected, &wv)
 }
 

@@ -9,10 +9,11 @@ from tests_wasiverse._skips import HOST_REASONS
 
 HERE = Path(__file__).resolve().parent
 
-# Plain skips kept on purpose. Every job that runs strict builds a wheel and, where it builds
-# the programs, the command, so a strict run fails if either goes missing.
+# Plain skips kept on purpose. Every job that runs strict builds a wheel made for tests and,
+# where it builds the programs, the command, so a strict run fails if one goes missing.
 EVERY_STRICT_JOB_HAS = {
     "test_release_signing.py": ["this tree has no built command under target/"],
+    "test_unattested_catalog.py": ["the wheel was built without the x feature"],
     "test_wheel.py": ["no wasiverse wheel under build/wheels/ and $x is not set"],
 }
 # A host's reason written with a value in it, which the check reads as `x`.

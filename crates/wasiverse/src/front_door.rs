@@ -66,8 +66,9 @@ pub struct Wasiverse {
     /// The caller's folders no writable grant may reach.
     protected: Vec<PathBuf>,
     /// Whether a catalog other than the built-in one may put compiled modules in the engine's
-    /// cache, which the caller has said is a folder of its own.
-    #[cfg(feature = "download")]
+    /// cache, which the caller has said is a folder of its own. Only a build made for tests
+    /// has it.
+    #[cfg(feature = "unattested-test-manifest")]
     unattested_cache: bool,
 }
 
@@ -260,7 +261,7 @@ impl Wasiverse {
             pool,
             cache,
             protected: Vec::new(),
-            #[cfg(feature = "download")]
+            #[cfg(feature = "unattested-test-manifest")]
             unattested_cache: false,
         })
     }
@@ -316,8 +317,9 @@ impl Wasiverse {
     /// Let a catalog other than the built-in one put the compiled modules it pins into the
     /// engine's cache, for tests. The cache must be a folder of the caller's own, apart from
     /// every default cache; without this, a download with such a catalog compiles nothing
-    /// ahead.
-    #[cfg(feature = "download")]
+    /// ahead. A cache entry does not record who put it there, and the engine loads it as native
+    /// code, so only a build made for tests has this.
+    #[cfg(feature = "unattested-test-manifest")]
     pub(crate) fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
         let Some(dir) = self.engine.module_cache().cache_dir() else {
             return Err(crate::options::invalid(
@@ -330,15 +332,17 @@ impl Wasiverse {
     }
 
     /// Whether a download may install compiled modules: only into a cache folder, and then the
-    /// built-in catalog's always, another catalog's only when the caller allowed it for a
-    /// cache of its own.
+    /// built-in catalog's always. Another catalog's only in a build made for tests, when the
+    /// caller allowed it for a cache of its own.
     #[cfg(feature = "download")]
     pub(crate) fn installs_precompiled(&self) -> bool {
         if self.engine.module_cache().cache_dir().is_none() {
             return false;
         }
         let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
-        attested || self.unattested_cache
+        #[cfg(feature = "unattested-test-manifest")]
+        let attested = attested || self.unattested_cache;
+        attested
     }
 
     pub(crate) fn store(&self) -> &ArtifactStore {
@@ -675,8 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_built_in_catalog_installs_compiled_modules_into_a_folder_unless_the_caller_allows_it()
-     {
+    fn only_the_built_in_catalog_installs_compiled_modules_into_a_folder() {
         let embedded = CatalogManifest::embedded().unwrap();
         let cache = tempfile::TempDir::new().unwrap();
         assert!(front_door(embedded.clone(), Some(cache.path())).installs_precompiled());
@@ -684,6 +687,15 @@ mod tests {
         assert!(!front_door(embedded.clone(), None).installs_precompiled());
         let mut other = embedded;
         other.release_tag = "v0.0.0-test".to_string();
+        assert!(!front_door(other, Some(cache.path())).installs_precompiled());
+    }
+
+    #[cfg(feature = "unattested-test-manifest")]
+    #[test]
+    fn a_build_made_for_tests_lets_another_catalog_install_into_a_cache_of_the_callers_own() {
+        let mut other = CatalogManifest::embedded().unwrap();
+        other.release_tag = "v0.0.0-test".to_string();
+        let cache = tempfile::TempDir::new().unwrap();
         let mut wv = front_door(other.clone(), Some(cache.path()));
         assert!(!wv.installs_precompiled());
         wv.allow_unattested_test_manifest().unwrap();

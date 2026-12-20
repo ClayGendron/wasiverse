@@ -46,6 +46,8 @@ HOST_REASONS = tuple(
         r"a folder's mode bits bind on POSIX only",
         r"makes a symbolic link",
         r"needs a mode that binds",
+        r"a link needs a privilege on Windows",
+        r"the stand-in (command is a script|node and npm are scripts) with a #! line",
         r"platform \S+ skipped for inline cwasm test",
         # A system call or file kind this host does not have.
         r"os\.fork not available on this platform",

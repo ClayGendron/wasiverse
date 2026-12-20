@@ -6,11 +6,8 @@ import hashlib
 import http.server
 import importlib.util
 import json
-import os
 import shutil
 import socketserver
-import subprocess
-import sys
 import threading
 import tomllib
 from pathlib import Path
@@ -207,16 +204,6 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir(mode=0o700)
 
-        # Also test CLI default-cache alias refusal on unattested custom manifests.
-        custom_manifest = tmp_path / "custom.toml"
-        shutil.copy2(REPO_ROOT / "manifests" / "artifacts.toml", custom_manifest)
-        with pytest.raises(ValueError, match="explicit non-default cache_dir"):
-            _download.fetch(
-                {"programs": "python", "from_dir": None, "store": str(store_dir)},
-                manifest=custom_manifest,
-                allow_unattested_test_manifest=True,
-            )
-
         monkeypatch.setenv("WASIVERSE_BASE_URL", base_url)
         downloaded = wasiverse.Wasiverse(store=store_dir, cache_dir=cache_dir).download("python")
         roles = {row.role for row in downloaded}
@@ -246,156 +233,6 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         assert {p.name: p.downloaded for p in wasiverse.catalog()}["python"]
         done = wasiverse.run("python", ["-c", "print(6 * 7)"])
         assert done.exit_code == 0 and done.stopped is None and done.stdout == b"42\n"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path) -> None:
-    """W3 live-download check: downloaded .cwasm executes with compiled == 0 and loaded == 1."""
-    # Compile a tiny WASI command module and cross-compile its portable .cwasm via wasiverse CLI.
-    cli_name = "wasiverse.exe" if os.name == "nt" else "wasiverse"
-    cli_bin = REPO_ROOT / "target" / "debug" / cli_name
-    if not cli_bin.is_file():
-        subprocess.run(
-            ["cargo", "build", "-p", "wasiverse"],
-            cwd=REPO_ROOT,
-            check=True,
-            env={**os.environ, "CARGO_BUILD_JOBS": "2"},
-        )
-    # Minimal valid wasm printing nothing and exiting 0.
-    wasm_bytes = (
-        b"\x00asm\x01\x00\x00\x00"
-        b"\x01\x04\x01\x60\x00\x00"
-        b"\x03\x02\x01\x00"
-        b"\x05\x03\x01\x00\x01"
-        b"\x07\x13\x02\x06memory\x02\x00\x06_start\x00\x00"
-        b"\x0a\x04\x01\x02\x00\x0b"
-    )
-    wasm_path = tmp_path / "demo.wasm"
-    wasm_path.write_bytes(wasm_bytes)
-    cwasm_path = tmp_path / "demo-portable.cwasm"
-    proc = subprocess.run(
-        [
-            str(cli_bin),
-            "compile",
-            "--wasm",
-            str(wasm_path),
-            "--cpu-profile",
-            "portable",
-            "--out",
-            str(cwasm_path),
-            "--json",
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    meta = json.loads(proc.stdout)
-    cwasm_bytes = cwasm_path.read_bytes()
-
-    plat_map = {
-        ("linux", "x86_64"): "linux-x86_64",
-        ("linux", "aarch64"): "linux-aarch64",
-        ("darwin", "arm64"): "macos-aarch64",
-        ("darwin", "x86_64"): "macos-x86_64",
-        ("win32", "amd64"): "windows-x86_64",
-        ("win32", "x86_64"): "windows-x86_64",
-        ("win32", "arm64"): "windows-aarch64",
-        ("win32", "aarch64"): "windows-aarch64",
-    }
-    import platform as _plat
-
-    host_plat = plat_map.get((sys.platform, _plat.machine().lower()))
-    if host_plat is None:
-        pytest.skip(f"platform {sys.platform}/{_plat.machine()} skipped for inline cwasm test")
-
-    manifest_path = tmp_path / "demo-manifest.toml"
-    manifest_path.write_text(
-        "\n".join(
-            [
-                "schema_version = 1",
-                'release_tag = "demo-v0"',
-                'wasmtime_version = "51.0"',
-                'base_url = "http://127.0.0.1"',
-                "",
-                "[[programs]]",
-                'name = "demo"',
-                "aliases = []",
-                "tier = 1",
-                'version = "0.1.0"',
-                'license = "Apache-2.0"',
-                'exec_model = "command"',
-                "tools = false",
-                "sessions = false",
-                "snapshots = false",
-                'release_tag = "demo-v0"',
-                'description = "demo"',
-                "",
-                "[[programs.files]]",
-                'role = "plain"',
-                'local_path = "demo/demo.wasm"',
-                'asset_name = "demo.wasm"',
-                f'sha256 = "{_sha256(wasm_bytes)}"',
-                f"size_bytes = {len(wasm_bytes)}",
-                "",
-                "[[programs.files]]",
-                'role = "cwasm"',
-                'local_path = "demo/demo-portable.cwasm"',
-                'asset_name = "demo-portable.cwasm"',
-                f'sha256 = "{meta["sha256"]}"',
-                f"size_bytes = {len(cwasm_bytes)}",
-                f'platform = "{host_plat}"',
-                'cpu_profile = "portable"',
-                f'engine_compat_hash = "{meta["engine_compat_hash"]}"',
-                'guest_role = "plain"',
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    routes = {
-        "/demo-v0/demo.wasm": wasm_bytes,
-        "/demo-v0/demo-portable.cwasm": cwasm_bytes,
-    }
-    httpd, base_url, _ = _start_http_server(routes)
-    try:
-        store_dir = tmp_path / "store"
-        cache_dir = tmp_path / "cache"
-        cache_dir.mkdir(mode=0o700)
-        _download.fetch(
-            {"programs": "demo", "from_dir": None, "store": str(store_dir), "cache_dir": cache_dir},
-            base_url=base_url,
-            manifest=manifest_path,
-            allow_unattested_test_manifest=True,
-        )
-        # A fresh process runs the downloaded program at the front door, over this store, this
-        # cache folder and this catalog: its compiled module is loaded, and nothing compiled.
-        probe = (
-            "import json, sys, tomllib, wasiverse; "
-            "from wasiverse import _native; "
-            f"cat = json.dumps(tomllib.loads(open({str(manifest_path)!r}).read())); "
-            f"door = _native.NativeWasiverse(store={str(store_dir)!r}, "
-            f"cache_dir={str(cache_dir)!r}, disable_cache=False, pooling=False, catalog=cat); "
-            "before = wasiverse.stats(); "
-            "run = door.start('demo', [], {}); "
-            "after = wasiverse.stats(); "
-            "run.close(); "
-            "assert after['compiled'] == before['compiled'] == 0, (before, after); "
-            "assert after['loaded_from_cache'] == before['loaded_from_cache'] + 1 == 1, "
-            "(before, after); "
-            "print('W3_ZERO_COMPILE_OK')"
-        )
-        sub = subprocess.run(
-            [sys.executable, "-c", probe],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert "W3_ZERO_COMPILE_OK" in sub.stdout
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -613,3 +450,24 @@ def test_download_reads_the_catalog_that_stands_in(
     assert [r.sha256 for r in rows] == [hashlib.sha256(data).hexdigest()]
     assert Path(rows[0].path).read_bytes() == data
     assert Path(rows[0].path).is_relative_to(store)
+
+
+def test_the_package_takes_no_switch_that_lets_a_catalog_fill_a_cache(tmp_path: Path) -> None:
+    """Only a build made for tests lets a catalog of the caller's own put compiled code into a
+    cache. The package's download takes no such switch, and its native download does not
+    either, so no call into a wheel a release ships can do it."""
+    import inspect
+
+    assert "allow_unattested_test_manifest" not in inspect.signature(_download.fetch).parameters
+    params = {"programs": "python", "from_dir": str(tmp_path), "store": str(tmp_path / "s")}
+    with pytest.raises(TypeError):
+        _download.fetch(params, allow_unattested_test_manifest=True)  # type: ignore[call-arg]
+    native = process().load_native()
+    with pytest.raises(TypeError):
+        native.native_download_programs(
+            ["python"],
+            store_dir=str(tmp_path / "s"),
+            from_dir=str(tmp_path),
+            allow_unattested_test_manifest=True,
+        )
+    assert not (tmp_path / "s").exists()
