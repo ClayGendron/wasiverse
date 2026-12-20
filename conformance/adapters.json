@@ -1024,6 +1024,131 @@
         "stdout": "ENOENT EIO\n",
         "faults": []
       }
+    },
+    {
+      "id": "a_stat_names_a_kind_takes_no_other_key_no_null_and_a_size_under_2_63",
+      "files": {
+        "/nokind": "x",
+        "/extra": "x",
+        "/nullsize": "x",
+        "/nulltime": "x",
+        "/null": "x",
+        "/huge": "x"
+      },
+      "faults_by_place": true,
+      "answers": {
+        "stat /nokind": {
+          "kind": "$absent",
+          "size": 3
+        },
+        "stat /extra": {
+          "kind": "file",
+          "size": 1,
+          "extra": true
+        },
+        "stat /nullsize": {
+          "kind": "file",
+          "size": null
+        },
+        "stat /nulltime": {
+          "kind": "file",
+          "mtime": null
+        },
+        "stat /null": null,
+        "stat /huge": {
+          "kind": "file",
+          "size": 9223372036854775808
+        }
+      },
+      "code": "import os\nfor p in ('nokind', 'extra', 'nullsize', 'nulltime', 'null', 'huge'):\n    try:\n        os.stat('/w/' + p)\n        print(p, 'ok')\n    except OSError as e:\n        print(p, e.errno)\n",
+      "expect": {
+        "stdout": "nokind 29\nextra 29\nnullsize 29\nnulltime 29\nnull 29\nhuge 29\n"
+      }
+    },
+    {
+      "id": "a_root_stat_of_2_63_bytes_is_a_fault",
+      "files": {
+        "/a": "x"
+      },
+      "faults_by_place": true,
+      "answers": {
+        "stat /": {
+          "kind": "dir",
+          "size": 9223372036854775808
+        }
+      },
+      "code": "import os\ntry:\n    os.listdir('/w')\n    print('ok')\nexcept OSError as e:\n    print(e.errno)\n",
+      "expect": {
+        "stdout": "29\n"
+      }
+    },
+    {
+      "id": "a_listing_is_entries_with_a_plain_name_once_each_and_no_other_key",
+      "files": {
+        "/a/k": "",
+        "/b/k": "",
+        "/c/k": "",
+        "/d/k": "",
+        "/e/k": "",
+        "/f/k": "",
+        "/g/k": "",
+        "/h/k": ""
+      },
+      "faults_by_place": true,
+      "answers": {
+        "list /a": null,
+        "list /b": [
+          [
+            "..",
+            "file"
+          ]
+        ],
+        "list /c": [
+          [
+            "x/y",
+            "file"
+          ]
+        ],
+        "list /d": [
+          [
+            "x",
+            "file"
+          ],
+          [
+            "x",
+            "file"
+          ]
+        ],
+        "list /e": [
+          [
+            "",
+            "file"
+          ]
+        ],
+        "list /f": [
+          [
+            "x",
+            "file",
+            "extra"
+          ]
+        ],
+        "list /g": [
+          [
+            "x\u0000y",
+            "file"
+          ]
+        ],
+        "list /h": [
+          [
+            ".",
+            "dir"
+          ]
+        ]
+      },
+      "code": "import os\nfor p in 'abcdefgh':\n    try:\n        print(p, sorted(os.listdir('/w/' + p)))\n    except OSError as e:\n        print(p, e.errno)\n",
+      "expect": {
+        "stdout": "a 29\nb 29\nc 29\nd 29\ne 29\nf 29\ng 29\nh 29\n"
+      }
     }
   ]
 }

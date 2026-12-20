@@ -401,12 +401,16 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.equal(unnamed.files.faults[0].error, "stat: Error: EWHATEVER");
 
   // A stat whose kind is neither "file" nor "dir", that names it the old way, or that names
-  // none, is a fault that says so, not a file, as Python's `Stat` takes no stat without one.
+  // none, is a fault that says so, not a file, as Python's `Stat` takes no stat without one. So
+  // is a stat with a key a stat does not take, or a null count, as Python's `Stat` refuses them.
   for (const [stat, said] of [
     [{ kind: "folder" }, 'not "folder"'],
     [{ fileType: "dir" }, "not fileType"],
     [{ size: 3 }, "names its kind"],
     [{ kind: "dir", size: 2n ** 63n }, "size"],
+    [{ kind: "file", inode: 5 }, "not inode"],
+    [{ kind: "file", nlink: 2 }, "not nlink"],
+    [{ kind: "file", size: null }, "not null"],
   ]) {
     const odd = new Mount({ stat: () => stat, list: () => [], read: () => Buffer.alloc(0) }, "/");
     const res = await runWasmAsync(statWasm, [], { mounts: [odd] });
@@ -772,14 +776,14 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   // A stat's size past 32 bits reaches the program exactly, up to the largest integer a number
   // holds, in a blocking run and an async one. The inode number is the adapter's, the low 53
   // bits of the SHA-256 of the path, as in Python: a stat names a kind, a size, and a time, and
-  // an `inode`, an `nlink`, or another time it gives is not read.
+  // the adapter makes the rest.
   const statWasm = loadWasm("stat_inode");
   const wide = new Mount(
     {
       stat: (p) =>
         p === "/"
           ? { kind: "dir" }
-          : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1, nlink: 5, atimeNs: 7 },
+          : { kind: "file", size: 2 ** 40 + 3 },
       list: () => [{ name: "a", kind: "file" }],
       read: () => Buffer.alloc(0),
     },

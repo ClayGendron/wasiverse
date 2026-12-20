@@ -50,6 +50,9 @@ class Tree {
     this.time = c.mtime_ns === undefined ? {} : { mtimeNs: BigInt(c.mtime_ns) };
     // Whether `read` gives a file's text as a string, as JavaScript code often holds it.
     this.readAsText = Boolean(c.read_as_text);
+    // The answer each call gives in place of its own, by method and path, such as a stat with
+    // no kind or a listing with a name `..`, each a fault in both libraries.
+    this.answers = c.answers || {};
     // The errno each lookup returns, rather than throws, by method and path.
     this.returns = new Map((c.returns || []).map(([m, p, name]) => [`${m} ${p}`, Errno[name]]));
   }
@@ -84,6 +87,7 @@ class Tree {
 
   stat(p) {
     this.asked(["stat", p]);
+    if (Object.hasOwn(this.answers, `stat ${p}`)) return badAnswer(this.answers[`stat ${p}`]);
     if (this.returns.has(`stat ${p}`)) return this.returns.get(`stat ${p}`);
     if (p === "/" && this.rootIsFile) return { kind: "file", ...this.time };
     if (this.folders.has(p)) return { kind: "dir", ...this.time };
@@ -93,6 +97,7 @@ class Tree {
 
   list(p) {
     this.asked(["list", p]);
+    if (Object.hasOwn(this.answers, `list ${p}`)) return badAnswer(this.answers[`list ${p}`]);
     if (this.returns.has(`list ${p}`)) return this.returns.get(`list ${p}`);
     if (this.fileBytes.has(p)) throw fail("ENOTDIR");
     if (!this.folders.has(p)) throw fail("ENOENT");
@@ -167,6 +172,22 @@ for (const name of ["stat", "list", "read", "write", "mkdir", "remove", "rmdir",
   };
 }
 
+// The answer a case sets for one call, as Node spells it: `null` stays null, a stat is an object
+// of `kind`, `size`, and `mtimeNs`, with `$absent` for a key left out and `extra` for an `inode`,
+// and a listing is entries `{ name, kind }`, with a third item for an `inode`.
+function badAnswer(spec) {
+  if (spec === null) return null;
+  if (Array.isArray(spec)) {
+    return spec.map(([name, kind, extra]) => (extra === undefined ? { name, kind } : { name, kind, inode: 5 }));
+  }
+  const out = {};
+  if (spec.kind !== "$absent") out.kind = spec.kind;
+  if (Object.hasOwn(spec, "size")) out.size = typeof spec.size === "number" && spec.size >= 2 ** 53 ? BigInt(spec.size) : spec.size;
+  if (Object.hasOwn(spec, "mtime")) out.mtimeNs = spec.mtime;
+  if (spec.extra) out.inode = 5;
+  return out;
+}
+
 // A provider that serves by handle, at `/h`, which logs each request's kind and paths and finds
 // nothing, as Python's does.
 function handleProvider(log) {
@@ -227,7 +248,7 @@ for (const mode of ["sync", "async", "async_sync"]) {
       calls: done.files.calls,
       refused: done.files.refused.map((r) => [r.mount, r.method, r.paths, r.errno, r.at, r.cause]),
       refused_total: done.files.refusedTotal,
-      faults: done.files.faults.map((f) => [f.method, f.path, f.error]),
+      faults: done.files.faults.map((f) => (c.faults_by_place ? [f.method, f.path] : [f.method, f.path, f.error])),
     });
   }
 }
