@@ -2005,7 +2005,7 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
     assert.throws(() => wv.run("toy", [], { allowHostCall: true }), coded("unknown option 'allowHostCall'"));
     const limit = (name) => coded(`${name} must be positive, or null for no limit`);
     assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxOpenFiles: 0 }), limit("maxOpenFiles"));
-    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxWasmBlocks: 0 }), limit("maxWasmBlocks"));
+    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxWasmBranches: 0 }), limit("maxWasmBranches"));
     const sess = wv.openSession("toy", { shutdownTimeoutMs: null });
     assert.equal(sess.run("one;").exitCode, 0);
     sess.close();

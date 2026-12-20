@@ -271,8 +271,8 @@ mod tests {
             "lifetimeMs must be positive, or null for no limit"
         );
         assert_eq!(
-            said("max_wasm_blocks").unwrap(),
-            "maxWasmBlocks must be positive, or null for no limit"
+            said("max_wasm_branches").unwrap(),
+            "maxWasmBranches must be positive, or null for no limit"
         );
         assert_eq!(said("Max wasm"), None);
         assert_eq!(in_node_words("max_memory_bytes cannot exceed 4 GiB"), None);
