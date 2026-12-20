@@ -564,6 +564,76 @@ fn compile_out_is_refused_in_a_cache_folder_by_any_spelling() {
     }
 }
 
+/// A cache folder that does not exist yet is refused by the same rule: `--out` may not make it.
+/// Its nearest existing folder is compared by identity, and the rest of the way by name.
+#[test]
+fn compile_out_is_refused_in_a_cache_folder_not_made_yet() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let wasm = tmp.path().join("other.wasm");
+    std::fs::write(&wasm, guest_wasm(7)).unwrap();
+    let cache = tmp.path().join("new").join("cache");
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tmp.path(), elsewhere.join("link")).unwrap();
+    let mut spellings = vec![
+        cache.join("x.cwasm"),
+        cache.join("deeper").join("x.cwasm"),
+        elsewhere
+            .join("..")
+            .join("new")
+            .join("cache")
+            .join("x.cwasm"),
+    ];
+    if cfg!(unix) {
+        spellings.push(
+            elsewhere
+                .join("link")
+                .join("new")
+                .join("cache")
+                .join("x.cwasm"),
+        );
+    }
+    if cfg!(any(target_os = "macos", windows)) {
+        spellings.push(tmp.path().join("NEW").join("Cache").join("x.cwasm"));
+    }
+    let compile = |out: &Path, named: &[&str], env: Option<&Path>| {
+        let mut c = cmd();
+        c.args(["compile", "--wasm", wasm.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .args(named);
+        if let Some(dir) = env {
+            c.env("WASIVERSE_CACHE", dir);
+        }
+        c.output().unwrap()
+    };
+    let by_option = ["--cache-dir", cache.to_str().unwrap()];
+    for out in &spellings {
+        for (named, env) in [(&by_option[..], None), (&[][..], Some(cache.as_path()))] {
+            let got = compile(out, named, env);
+            assert_eq!(
+                got.status.code(),
+                Some(2),
+                "{}: {}",
+                out.display(),
+                text(&got.stderr)
+            );
+            assert!(
+                text(&got.stderr).contains("is inside the compile cache"),
+                "{}",
+                text(&got.stderr)
+            );
+        }
+    }
+    assert!(!tmp.path().join("new").exists());
+    // A folder beside the cache, not made yet either, is written.
+    let beside = tmp.path().join("new").join("other").join("x.cwasm");
+    let got = compile(&beside, &by_option, None);
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    assert!(beside.is_file());
+    assert!(!cache.exists());
+}
+
 fn walk_files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for e in std::fs::read_dir(dir).unwrap() {
