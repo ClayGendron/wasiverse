@@ -65,6 +65,9 @@ APART_EXCUSED_LINES = {
     "tests/test_ci_python_set.py": (
         '@pytest.mark.parametrize("name", ["wasi-python", "wasiverse"])'
     ),
+    "tests/test_release_workflow.py": (
+        'NOT_WASIVERSE = {".git", "target", "node_modules", "build", "wasi-python", ".venv"}'
+    ),
 }
 WASI_PYTHON_IMPORT = re.compile(
     r"\b(?:import|from)\s+wasi_python\b|(?:import_module|__import__)\(\s*.wasi_python"
