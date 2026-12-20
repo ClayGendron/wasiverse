@@ -394,13 +394,59 @@ const UNIT_REPLIES = new Set([
 
 // A provider's reply to `req` as the addon reads it. A request whose reply carries no value is
 // answered by a function that returns nothing, as most JavaScript does, and `undefined` or
-// `null` is then the answer "Unit", which it may still give by name.
+// `null` is then the answer "Unit", which it may still give by name. Any other value is a fault,
+// as from a path provider's function that changes files, and so is a write's count that is not
+// a whole number from 0 to the bytes it was given. Each such change has been made before its
+// answer is read, so the reason says it may stand.
 function handleReply(req, reply) {
-  if (reply === undefined || reply === null) {
-    const kind = req !== null && typeof req === "object" ? Object.keys(req)[0] : undefined;
-    if (UNIT_REPLIES.has(kind)) return "Unit";
+  const kind = req !== null && typeof req === "object" ? Object.keys(req)[0] : undefined;
+  if (UNIT_REPLIES.has(kind)) {
+    if (reply === undefined || reply === null || reply === "Unit") return "Unit";
+    throw providerFault(
+      `handle: returned ${describedReply(reply)} for ${kind}, ${CHANGE_MAY_STAND} A request that changes ` +
+        `files is answered with nothing or an Errno, ${RETURN_NOTHING}`
+    );
   }
+  if (kind === "Write") checkWritten(reply, req.Write.data.length);
   return toWire(reply);
+}
+
+// Refuse a write's answer unless it is `{ Written: n }`, `n` a whole number, or a BigInt, from 0
+// to `given`, the bytes the write was given. Reading the answer never throws.
+function checkWritten(reply, given) {
+  let shaped = false;
+  let count;
+  try {
+    shaped = reply !== null && typeof reply === "object" && !Array.isArray(reply) && Object.hasOwn(reply, "Written");
+    if (shaped) count = Object.getOwnPropertyDescriptor(reply, "Written")?.value;
+  } catch {
+    shaped = false;
+  }
+  if (!shaped) {
+    throw providerFault(
+      `handle: returned ${describedReply(reply)} for Write, ${CHANGE_MAY_STAND} A write is answered with ` +
+        "{ Written: n }, the count of bytes it wrote, or an Errno."
+    );
+  }
+  const whole =
+    (typeof count === "number" && Number.isInteger(count)) || typeof count === "bigint"
+      ? count >= 0 && count <= given
+      : false;
+  if (!whole) {
+    throw providerFault(
+      `handle: answered Write with a count of ${describedReply(count)}, not a whole number from 0 to the ` +
+        `${given} bytes it was given, ${CHANGE_MAY_STAND}`
+    );
+  }
+}
+
+// A reply as a fault names it, even when reading it throws.
+function describedReply(reply) {
+  try {
+    return described(reply);
+  } catch {
+    return "an object";
+  }
 }
 
 function badAnswer(what) {
@@ -707,10 +753,19 @@ function answered(name, value) {
     );
   }
   if (CHANGING_METHODS.includes(name) && value !== undefined && value !== null) {
-    throw providerFault(`${name}: returned ${described(value)}, where it returns nothing or an Errno`);
+    throw providerFault(
+      `${name}: returned ${described(value)}, ${CHANGE_MAY_STAND} A method that changes files returns ` +
+        `nothing or an Errno, ${RETURN_NOTHING}`
+    );
   }
   return value;
 }
+
+// What a fault for a change that returned a value tells its provider: the change was made before
+// the value was read, and the program was told it failed. Most such values come from an arrow
+// function whose body is the change itself, such as `map.set(p, d)`.
+const CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand.";
+const RETURN_NOTHING = "so return undefined, as an arrow function with a block body does.";
 
 // What a value that reads as an errno but is not one is, as a fault names it: an object whose
 // own `name` or `code` is an errno's name, such as a structured clone of an `Errno`, an error

@@ -3492,6 +3492,103 @@ testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_valu
   }
 });
 
+// A change whose function returns a value, as `map.set`, `set.add`, and `map.delete` do in an
+// arrow function's body, is a fault whose reason says what came, that the change may stand, and
+// what to return. The change stands in the provider's store, as the reason says.
+testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_what_to_return", async () => {
+  const here = libraryCopy(false);
+  const stands = "so the program was told EIO, though your change may stand.";
+  const byPath = (name, what) =>
+    `${name}: returned ${what}, ${stands} A method that changes files returns nothing or an Errno, ` +
+    "so return undefined, as an arrow function with a block body does.";
+  const byHandle = (kind, what) =>
+    `handle: returned ${what} for ${kind}, ${stands} A request that changes files is answered with ` +
+    "nothing or an Errno, so return undefined, as an arrow function with a block body does.";
+  for (const how of ["sync", "async"]) {
+    const files = new Map([["/a", Buffer.from("a")]]);
+    const dirs = new Set(["/", "/d"]);
+    const store = returning(undefined);
+    store.write = (p, d) => files.set(p, d);
+    store.remove = (p) => files.delete(p);
+    store.mkdir = (p) => dirs.add(p);
+    const write = await servedBy(here, store, CHANGE_REQUESTS.write, how);
+    assert.deepEqual(write, { errno: "Io", message: byPath("write", "an object of type Map"), is_fault: true });
+    assert.ok(files.has("/n"), "the write stands");
+    const remove = await servedBy(here, store, CHANGE_REQUESTS.remove, how);
+    assert.deepEqual(remove, { errno: "Io", message: byPath("remove", "the boolean true"), is_fault: true });
+    assert.ok(!files.has("/a"), "the remove stands");
+    const mkdir = await servedBy(here, store, CHANGE_REQUESTS.mkdir, how);
+    assert.deepEqual(mkdir, { errno: "Io", message: byPath("mkdir", "an object of type Set"), is_fault: true });
+    assert.ok(dirs.has("/x"), "the folder stands");
+
+    // By handle: a write is answered with its count, and any other request that changes files
+    // with nothing.
+    const held = new Map([["/a", Buffer.from("a")]]);
+    const folders = new Set(["/"]);
+    let written;
+    const handle = (req) => {
+      if (req.Mkdir) return folders.add(req.Mkdir.path);
+      if (req.Remove) return held.delete(req.Remove.path);
+      if (req.Write) return written(req.Write);
+      return undefined;
+    };
+    const adapter = here.mounts.prepareMounts([new Mount({ handle }, "/h", { writable: true })]).served.get("/h");
+    const ask = async (request) => {
+      try {
+        return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+      } catch (err) {
+        return here.errors.fsError(err);
+      }
+    };
+    const fault = (message) => ({ errno: "Io", message, is_fault: true });
+    assert.deepEqual(await ask({ Mkdir: { mount_id: 1, path: "x" } }), fault(byHandle("Mkdir", "an object of type Set")));
+    assert.ok(folders.has("x"), "the folder stands");
+    assert.deepEqual(await ask({ Remove: { mount_id: 1, path: "/a" } }), fault(byHandle("Remove", "the boolean true")));
+    assert.ok(!held.has("/a"), "the remove stands");
+    const writeRequest = { Write: { mount_id: 1, handle: 1, target: { At: 0 }, data: [104, 105, 33] } };
+    written = (p) => held.set("/f", Buffer.from(p.data));
+    assert.deepEqual(
+      await ask(writeRequest),
+      fault(
+        `handle: returned an object of type Map for Write, ${stands} A write is answered with ` +
+          "{ Written: n }, the count of bytes it wrote, or an Errno."
+      )
+    );
+    assert.equal(String(held.get("/f")), "hi!", "the write stands");
+    for (const [count, what] of [
+      [4, "the number 4"],
+      [-1, "the number -1"],
+      [1.5, "the number 1.5"],
+      [true, "the boolean true"],
+      [4n, "the bigint 4"],
+      ["3", 'the text "3"'],
+    ]) {
+      written = () => ({ Written: count });
+      assert.deepEqual(
+        await ask(writeRequest),
+        fault(
+          `handle: answered Write with a count of ${what}, not a whole number from 0 to the 3 bytes ` +
+            `it was given, ${stands}`
+        ),
+        String(count)
+      );
+    }
+    for (const count of [0, 3, 3n]) {
+      written = () => ({ Written: count });
+      assert.ok((await ask(writeRequest)).reply, String(count));
+    }
+    // "Unit" by name, nothing, and an Errno are each an answer.
+    for (const [value, want] of [
+      ["Unit", "Unit"],
+      [undefined, "Unit"],
+      [null, "Unit"],
+    ]) {
+      const quiet = here.mounts.prepareMounts([new Mount({ handle: () => value }, "/h", { writable: true })]);
+      assert.equal(quiet.served.get("/h").dispatchSync({ Rmdir: { mount_id: 1, path: "d" } }), want);
+    }
+  }
+});
+
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);

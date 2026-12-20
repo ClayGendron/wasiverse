@@ -274,7 +274,12 @@ export type FileRequest =
   | { Symlink: { mount_id: number; target: string; link_path: string } }
   | { Link: { mount_id: number; old_path: string; new_path: string; follow_symlinks: boolean } };
 
-/** A mount served by open handle: one function answers each file request as the engine writes it. */
+/**
+ * A mount served by open handle: one function answers each file request as the engine writes it.
+ * A request that changes files and carries no value back, such as `Mkdir` or `Close`, is answered
+ * with nothing, `"Unit"`, or an `Errno`, and a `Write` with `{ Written: n }`, from 0 to the bytes
+ * it was given. Any other answer is a fault, and the change the function made may stand.
+ */
 export interface HandleFileProvider {
   handle(request: FileRequest): unknown | Promise<unknown>;
 }
