@@ -256,7 +256,7 @@ impl Wasiverse {
         pool: PoolConfig,
         cache: CacheConfig,
     ) -> Result<Self, Error> {
-        let engine = SandboxEngine::new(pool.clone(), cache.clone())?;
+        let engine = SandboxEngine::new(pool.clone(), cache.clone()).map_err(Error::from_core)?;
         Ok(Self {
             store,
             engine,
@@ -284,7 +284,7 @@ impl Wasiverse {
             canonicalize_nans: true,
             ..self.pool.clone()
         };
-        let made = SandboxEngine::new(pool, self.cache.clone())?;
+        let made = SandboxEngine::new(pool, self.cache.clone()).map_err(Error::from_core)?;
         Ok(self.nan_engine.get_or_init(|| made))
     }
 
@@ -329,7 +329,7 @@ impl Wasiverse {
                 "allow_test_catalog_modules needs an engine with a cache folder of its own",
             ));
         };
-        wasiverse_core::grants::check_test_catalog_cache_dir(dir)?;
+        wasiverse_core::grants::check_test_catalog_cache_dir(dir).map_err(Error::from_core)?;
         self.test_catalog_cache = true;
         Ok(())
     }
@@ -528,10 +528,14 @@ impl Wasiverse {
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
-        let pre = engine.prepare_arbitrary_wasm(wasm, links_door, Some(&limits))?;
+        let pre = engine
+            .prepare_arbitrary_wasm(wasm, links_door, Some(&limits))
+            .map_err(Error::from_core)?;
         started.spend(began.elapsed());
         let judge = self.judge(GrantJudgeContext::default(), started.scratch.as_ref());
-        let (mounts, guard) = engine.prepare_host_grants(&started.grants, &judge)?;
+        let (mounts, guard) = engine
+            .prepare_host_grants(&started.grants, &judge)
+            .map_err(Error::from_core)?;
         started.cfg.mounts.extend(mounts);
         started.into_run(engine, pre, Some(guard))
     }
@@ -646,7 +650,9 @@ impl Started {
             .cfg
             .deadline
             .and_then(|d| Instant::now().checked_add(d));
-        let machine = engine.start_step_machine(pre, self.cfg)?;
+        let machine = engine
+            .start_step_machine(pre, self.cfg)
+            .map_err(Error::from_core)?;
         Ok(
             Run::new(machine, guard, self.setup, self.callbacks, self.scratch)
                 .out_of_time(self.out_of_time),

@@ -365,7 +365,8 @@ impl Session {
             opened.writable_home,
         )?;
         let machine = engine
-            .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))?
+            .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))
+            .map_err(Error::from_core)?
             .with_grant_guard(prepared.program.grant_guard);
         Ok(Self {
             machine: SharedMachine::new(machine),
@@ -485,7 +486,9 @@ impl Session {
         }
         let (turn, setup) = self.turn_config(code, opts);
         let defaults = &self.turn_defaults;
-        let machine = slot.with(|m| m.start_turn_step(turn))?;
+        let machine = slot
+            .with(|m| m.start_turn_step(turn))
+            .map_err(Error::from_core)?;
         // Every turn sets its own cap, so none is left from the turn before; a turn without
         // results or tools has the session's own limit.
         machine.set_max_host_request_bytes(crate::lower::pre_copy_cap(
@@ -753,14 +756,14 @@ impl Session {
             }
             let ready = slot.turn_returned;
             let work = slot.with(|m| -> Result<_, Error> {
-                m.check_bounds()?;
+                m.check_bounds().map_err(Error::from_core)?;
                 if let Some(refused) = refused {
                     return Err(refused);
                 }
                 if !ready {
                     return Err(no_turn_yet());
                 }
-                Ok(m.begin_checkpoint()?)
+                m.begin_checkpoint().map_err(Error::from_core)
             })?;
             slot.work = Work::Snapshotting(me);
             work
@@ -789,7 +792,7 @@ impl Session {
         if let Some(work) = shutdown {
             self.shut_down(work);
         }
-        Ok(Snapshot::of(made?))
+        Ok(Snapshot::of(made.map_err(Error::from_core)?))
     }
 
     /// End the session, running the program's own shutdown within the session's bound. During
@@ -994,7 +997,7 @@ fn step_turn(turn: &mut Turn) -> Stepped {
             }
             Ok(TurnStep::Yielded) => {}
             Ok(TurnStep::Done(finished)) => return Stepped::Done(finished),
-            Err(e) => return Stepped::Failed(e.into()),
+            Err(e) => return Stepped::Failed(Error::from_core(e)),
         }
     }
 }
@@ -1089,13 +1092,15 @@ pub(crate) fn make_snapshot(
         ..prepared.provenance
     };
     let _guard = prepared.program.grant_guard;
-    let made = engine.prepare_snapshot(
-        prepared.program.pre,
-        opened.cfg,
-        code,
-        provenance,
-        direct(&opened.callbacks),
-    )?;
+    let made = engine
+        .prepare_snapshot(
+            prepared.program.pre,
+            opened.cfg,
+            code,
+            provenance,
+            direct(&opened.callbacks),
+        )
+        .map_err(Error::from_core)?;
     drop(opened.scratch);
     Ok(Snapshot::of(made))
 }
