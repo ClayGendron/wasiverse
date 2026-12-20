@@ -172,13 +172,12 @@ fn comment_body(line: &str) -> &str {
 
 /// A citation that a line break cuts in two, in any comment style: the end of one line and the
 /// start of the next read as one cite what neither line cites alone.
-fn split_citation(before: &str, line: &str, reads_context_folder: bool) -> Option<&'static str> {
+fn split_citation(before: &str, line: &str) -> Option<&'static str> {
     if before.trim().is_empty() {
         return None;
     }
     let joined = format!("{} {}", comment_body(before).trim_end(), comment_body(line));
-    contains_archive_citation(&joined, reads_context_folder)
-        .filter(|_| contains_archive_citation(before, reads_context_folder).is_none())
+    contains_archive_citation(&joined).filter(|_| contains_archive_citation(before).is_none())
 }
 
 /// A word of `words` standing alone: not part of a longer word ("memory", "memoize").
@@ -191,9 +190,9 @@ fn names_a_word(lower: &str, words: &[&str]) -> bool {
     })
 }
 
-fn contains_archive_citation(line: &str, reads_context_folder: bool) -> Option<&'static str> {
+fn contains_archive_citation(line: &str) -> Option<&'static str> {
     let lower = line.to_lowercase();
-    if lower.contains("context/") && !reads_context_folder {
+    if lower.contains("context/") {
         return Some("context/ path");
     }
     if names_a_numbered(&lower, &["decision", "question", "round", "phase"]) {
@@ -267,17 +266,8 @@ const SCANNED_DIRS: [&str; 12] = [
     ".github",
 ];
 
-/// Files the scan does not read: the older product's own release workflow, which wasiverse's
-/// checks never read, and the list of names the scan looks for, which holds each of them.
-const NOT_SCANNED: [&str; 2] = [
-    ".github/workflows/wasi-python-release.yml",
-    "crates/embedders.list",
-];
-
-/// Files that read and write the `context/` folder as data. A `context/` path there names a file
-/// the code opens, not a document a comment cites.
-const READS_CONTEXT_FOLDER: [&str; 2] =
-    ["release/ci_plan.py", ".github/workflows/accept-release.yml"];
+/// The list of names the scan looks for holds each of them, so the scan does not read it.
+const NOT_SCANNED: [&str; 1] = ["crates/embedders.list"];
 
 fn collect_scanned_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -308,7 +298,6 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
         // A violation names its file with forward slashes on every system, so the report reads
         // the same wherever the scan runs.
         let shown = rel.to_string_lossy().replace('\\', "/");
-        let reads_context_folder = READS_CONTEXT_FOLDER.contains(&shown.as_str());
         let mut prev = "";
         for (idx, line) in content.lines().enumerate() {
             let before = std::mem::replace(&mut prev, line);
@@ -325,11 +314,9 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
                 }
             }
             let in_patch = |l: &str| !is_patch || (l.starts_with('+') && !l.starts_with("+++"));
-            if let Some(reason) = contains_archive_citation(line, reads_context_folder) {
+            if let Some(reason) = contains_archive_citation(line) {
                 violations.push(format!("{shown}:{line_no}: {reason}"));
-            } else if let Some(reason) =
-                split_citation(before, line, reads_context_folder).filter(|_| in_patch(before))
-            {
+            } else if let Some(reason) = split_citation(before, line).filter(|_| in_patch(before)) {
                 violations.push(format!("{shown}:{line_no}: {reason}, across two lines"));
             }
         }

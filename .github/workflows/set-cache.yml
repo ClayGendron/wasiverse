@@ -1,15 +1,15 @@
 # Dev's set cache: the writer to the cache every pull request can read.
 #
-# A run of the release workflow on a pull request into dev, or on dev itself, may reuse a set the
-# cache holds under its commit's key (release/set_key.py), but a pull request reads only its own
-# caches and those of dev, its base and the default branch. So on every push to dev (a pull
-# request's merge), this workflow looks the key up in dev's cache, and when it is absent builds
-# the set from the pins on arm64 Linux, checks it, and saves it. A cached set is rebuilt from the
-# pins and compared byte for byte at the weekly run, at the release pull request and at the tag,
-# so a stale set or a planted entry is caught before any release and never published.
-# It holds no secret, signs nothing and publishes nothing. Its env is wasi-python-release.yml's, name for name
-# and value for value, as the key holds it (the rules check). Third-party actions are pinned by
-# commit, their release named beside each. Values reach scripts through env:, never as expressions.
+# wasiverse-ci.yml's python-set job restores the Python set kept under its commit's key
+# (release/set_key.py), but a pull request reads only its own caches and those of its base and
+# the default branch. So on every push to dev (a pull request's merge), this workflow looks the
+# key up in dev's cache, and when it is absent builds the set from the pins on arm64 Linux,
+# checks it, and saves it. Every set a job takes is checked against its checkout before use, and
+# wasiverse's release never takes a kept set: it builds the Python program from the pins.
+# It holds no secret, signs nothing and publishes nothing. Its env is the python-set job's, name
+# for name and value for value, as the key holds it (a test of wasiverse's checks the two).
+# Third-party actions are pinned by commit, their release named beside each. Values reach
+# scripts through env:, never as expressions.
 name: set-cache
 
 on:

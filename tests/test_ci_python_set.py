@@ -31,7 +31,8 @@ from tests._fixtures import (
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI = WORKFLOWS / "wasiverse-ci.yml"
 TAKE_ACTION = REPO_ROOT / ".github" / "actions" / "python-set" / "action.yml"
-RELEASE = WORKFLOWS / "wasi-python-release.yml"
+# The writer to dev's set cache, whose sets a pull request's python-set job restores.
+SET_CACHE = WORKFLOWS / "set-cache.yml"
 SET_JOB = "python-set"
 SET_PATH = "wasi-python-set"
 CONSUMERS = ("rust-core", "python-binding", "conformance")
@@ -462,33 +463,32 @@ def test_the_actions_steps_pass_a_whole_set_and_refuse_every_broken_one(tmp_path
         assert line in failed.stdout + failed.stderr, (label, failed.stdout, failed.stderr)
 
 
-# The set job's environment is the build's.
+# The set job's environment is the build's, as the cache's writer gives it, so a pull request's
+# key finds the set dev's cache keeps.
 
 
-def env_problems(ci: dict[str, list[str]], release_text: str, names: tuple[str, ...]) -> list[str]:
-    release_env = _mapping(_block(_uncommented(release_text).splitlines(), "env", 0))
+def env_problems(ci: dict[str, list[str]], writer_text: str, names: tuple[str, ...]) -> list[str]:
+    writer_env = _mapping(_block(_uncommented(writer_text).splitlines(), "env", 0))
     job_env = _mapping(_block(ci.get(SET_JOB, []), "env", 4))
     problems = []
-    if set(release_env) != set(names):
-        problems.append(
-            f"wasi-python-release.yml's env is {sorted(release_env)}, the key reads {names}"
-        )
-    if job_env != release_env:
-        problems.append(f"{SET_JOB}'s env {job_env} is not wasi-python-release.yml's {release_env}")
+    if set(writer_env) != set(names):
+        problems.append(f"set-cache.yml's env is {sorted(writer_env)}, the key reads {names}")
+    if job_env != writer_env:
+        problems.append(f"{SET_JOB}'s env {job_env} is not set-cache.yml's {writer_env}")
     return problems
 
 
-def test_the_set_jobs_environment_is_release_ymls_name_for_name() -> None:
+def test_the_set_jobs_environment_is_set_caches_name_for_name() -> None:
     names = tuple(_load_set_key().ENV)
-    assert env_problems(_ci(), RELEASE.read_text(encoding="utf-8"), names) == []
+    assert env_problems(_ci(), SET_CACHE.read_text(encoding="utf-8"), names) == []
 
 
 def test_a_change_to_one_side_of_the_environment_is_seen() -> None:
     ci = _ci()
     names = tuple(_load_set_key().ENV)
-    release = RELEASE.read_text(encoding="utf-8")
-    changed = release.replace('UV_PYTHON: "3.14.2"', 'UV_PYTHON: "3.14.3"', 1)
-    assert changed != release
+    writer = SET_CACHE.read_text(encoding="utf-8")
+    changed = writer.replace('UV_PYTHON: "3.14.2"', 'UV_PYTHON: "3.14.3"', 1)
+    assert changed != writer
     assert env_problems(ci, changed, names) != []
 
 
