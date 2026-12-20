@@ -435,6 +435,73 @@ fn a_run_fetches_a_missing_program_once_and_then_runs_it() {
     assert_eq!(server.hits(), 1);
 }
 
+/// A compiled module in the cache is run only as the program it was compiled from. One compiled
+/// from another program and put under this program's name, by `compile --out` or by a copy, is
+/// not loaded: the run compiles its own program afresh. That holds in a new cache and over an
+/// entry the engine wrote itself.
+#[test]
+fn a_module_compiled_from_another_program_under_this_ones_name_is_not_run() {
+    let demo = Demo::new();
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+    let got = demo
+        .cmd("download", &["demo", "--from", folder.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    let other = demo.tmp.path().join("other.wasm");
+    std::fs::write(&other, guest_wasm(7)).unwrap();
+    let cache = demo.tmp.path().join("cache");
+
+    let run = |want_compiled: u64| {
+        let out = demo.cmd("run", &["--json", "demo"]).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+        assert_eq!(v["exit_code"], 0, "the run ran another program: {v}");
+        assert_eq!(v["stdout"], "hello\n", "{v}");
+        assert_eq!(v["stats"]["compiled"], want_compiled, "{v}");
+    };
+    // The name the run keeps demo's compiled module under, learned from a first run.
+    run(1);
+    let names: Vec<String> = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".cwasm"))
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    let entry = cache.join(&names[0]);
+    run(0);
+
+    let compile_out = |out: &Path| {
+        let done = cmd()
+            .args(["compile", "--wasm", other.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(done.status.code(), Some(0), "{}", text(&done.stderr));
+    };
+    // Over the entry the engine wrote.
+    compile_out(&entry);
+    run(1);
+    run(0);
+    // By a copy over that entry.
+    let elsewhere = demo.tmp.path().join("other.cwasm");
+    compile_out(&elsewhere);
+    std::fs::copy(&elsewhere, &entry).unwrap();
+    run(1);
+    // Into a new cache, under the name the entry would have.
+    std::fs::remove_dir_all(&cache).unwrap();
+    std::fs::create_dir(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    compile_out(&entry);
+    run(1);
+}
+
 /// A compiled module is loaded as code, so the cache folder must be its owner's alone. One that
 /// others may read or write is not used, and the command says so once on each call, in one
 /// line, while the run itself goes on.

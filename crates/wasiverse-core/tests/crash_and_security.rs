@@ -608,7 +608,6 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
         PoolConfig::single_slot(),
         CacheConfig {
             dir: Some(cache_dir.clone()),
-            write_blake3_sidecar: true,
             verify_blake3_on_load: true,
             ..CacheConfig::default()
         },

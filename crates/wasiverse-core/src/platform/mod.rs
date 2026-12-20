@@ -273,6 +273,26 @@ pub fn open_verified_cache_file(
     }
 }
 
+/// A stamp of the file `file` is open on, which changes when the file is replaced or written
+/// again: its size and the time of its last write, and on POSIX its inode. A copy of the file
+/// elsewhere, or another file renamed into its place, has another stamp.
+pub fn file_stamp(file: &File) -> io::Result<String> {
+    let meta = file.metadata()?;
+    let written = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(format!("{}:{}:{written}", meta.ino(), meta.len()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(format!("{}:{written}", meta.len()))
+    }
+}
+
 /// Atomically write `bytes` into `cache_dir / file_name` with restrictive permissions (`0600`, or
 /// `0644` for system caches), calling `sync_all` before rename so active `MAP_PRIVATE` readers
 /// never observe `SIGBUS` or partial contents.

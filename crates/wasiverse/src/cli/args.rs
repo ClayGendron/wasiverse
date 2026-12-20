@@ -63,7 +63,6 @@ pub fn resolve_cache_config(
     Ok(CacheConfig {
         dir,
         allow_system_cache: system_cache,
-        write_blake3_sidecar: true,
         ..CacheConfig::default()
     })
 }
