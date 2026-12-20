@@ -22,9 +22,18 @@ The first time you run a program, the command downloads it, checks every file ag
 | `manual` | Prints a program's manual |
 | `packages` | Lists the packages a program carries. Only `python` has a listing |
 | `compile` | Compiles a program to native code ahead of time |
-| `verify` | Checks downloaded programs against their pins |
+| `verify` | Checks downloaded programs against their pins, and the compile cache against its digests |
 
 `wasiverse --help` and `wasiverse <subcommand> --help` print help on standard output. A usage error prints it on standard error and exits 2. `wasiverse --version` prints the version, the build's platform, and the catalog's release.
+
+Four options mean the same in every subcommand that takes them.
+
+| Option | What it does | Default |
+|---|---|---|
+| `--store <path>` | Uses another store. `WASIVERSE_STORE` does the same | your platform's folder |
+| `--cache-dir <path>` | Keeps compiled programs in another folder. `WASIVERSE_CACHE` does the same | your platform's folder |
+| `--system-cache` | Uses the system's shared compile cache, `/usr/local/share/wasiverse/cache` on Linux and macOS, and `%ProgramData%\wasiverse\cache` on Windows. An administrator fills it, and others may read it. `--cache-dir` wins over it | off |
+| `--catalog <path>` | Reads the programs from a catalog file of your own in place of the built-in one. Such a catalog installs no compiled program into the default cache or the system cache | the built-in catalog |
 
 ## Run
 
@@ -45,6 +54,7 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--root <folder>` | Gives the program a folder from your machine as its `/`, writable | none |
 | `--cwd <path>` | Starts the program in this sandbox folder, which a grant or the root must serve | `/` |
 | `--env <KEY>=<VALUE>` | Gives the program one environment variable; repeat it for more. The program sees only the variables named here | none |
+| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program | none |
 | `--entrypoint <name>` | With `--wasm`, starts the WebAssembly file at this export, or `command` or `reactor` | `command` |
 | `--timeout-s <seconds>` | Time limit, in seconds | 60 |
 | `--max-fuel <n>` | Compute limit, in instructions | none |
@@ -56,9 +66,8 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--seed <64 hex digits>` | Seeds the random bytes the program reads | your system's random source |
 | `--virtual-clock` | Gives the program a clock that only it moves | your machine's clocks |
 | `--no-download` | Runs only a program already downloaded | off |
-| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program | none |
-| `--store <path>` | Runs from another store. `WASIVERSE_STORE` does the same | your platform's folder |
-| `--cache-dir <path>` | Keeps compiled programs in another folder. `WASIVERSE_CACHE` does the same | your platform's folder |
+| `--cpu-profile <profile>` | Compiles for any processor of your platform's kind, `portable`, or for this machine's processor alone, `native`. The profile is part of the compiled program's name in the cache | `portable` |
+| `--store`, `--cache-dir`, `--system-cache`, `--catalog` | As [above](#subcommands) | |
 | `--json` | Prints one JSON object with the output and the counters | off |
 
 `--seed` and `--virtual-clock` make a run repeatable. Either one also sorts folder listings, gives every file the same times, and makes NaN values the same on every processor.
@@ -121,22 +130,26 @@ With no program named, it lists the catalog on standard error and exits 2.
 | `--all` | Downloads every program |
 | `--from <folder>` | Reads the release's files from a folder and opens no connection |
 | `--base-url <url>` | Downloads from a mirror. `WASIVERSE_BASE_URL` does the same |
-| `--store <path>` | Keeps the programs in another store. `WASIVERSE_STORE` does the same |
-| `--cache-dir <path>` | Keeps compiled programs in another folder. `WASIVERSE_CACHE` does the same |
 | `--compile` | Compiles each program into the cache when the release has no compiled program for this platform |
+| `--cpu-profile <profile>` | With `--compile`, compiles for `portable` or `native`, as `run` does |
+| `--store`, `--cache-dir`, `--system-cache`, `--catalog` | As [above](#subcommands) |
 | `--json` | Prints the files it checked as JSON |
 
 A download that cannot reach a file, or cannot write it to the store, names the file and the reason and exits 1. A file that arrives and does not match its pin is refused, and the store keeps nothing of it.
 
 A mirror must be `https://`, or `http://` on a loopback address. A release has compiled programs for Linux, macOS, and Windows on x86-64 and aarch64. On those platforms, a download includes the compiled program, and the first run compiles nothing.
 
-## Catalog, Manual, and Packages
+## Catalog
 
-`wasiverse catalog` lists every program, its aliases, and its download size. `--json` prints the list as JSON.
+`wasiverse catalog` lists every program, its aliases, and its download size. `--json` prints the list as JSON. `--catalog` lists a catalog of your own.
 
-`wasiverse manual <name>` prints the manual of a program or an alias, whether or not it is downloaded. Each manual says how the program differs from the tool you know. An unknown name lists every name on standard error and exits 2.
+## Manual
 
-`wasiverse packages python` lists the packages the Python program carries, one per line, with its version and the names it is imported by. `--json` prints them as JSON. Another program exits 2 with one line that says it has no listing.
+`wasiverse manual <name>` prints the manual of a program or an alias, whether or not it is downloaded. Each manual says how the program differs from the tool you know. An unknown name lists every name on standard error and exits 2. It takes no option.
+
+## Packages
+
+`wasiverse packages python` lists the packages the Python program carries, one per line, with its version and the names it is imported by. `--json` prints them as JSON. `--store` and `--catalog` name another store and another catalog, as [above](#subcommands). Another program exits 2 with one line that says it has no listing.
 
 ```sh
 # read jq's manual and list Python's packages
@@ -144,16 +157,32 @@ wasiverse manual jq
 wasiverse packages python --json
 ```
 
-## Compile and Verify
+## Compile
 
-`wasiverse compile --program <name>` compiles a downloaded program into the cache. With `--target <triple>` and `--out <path>`, it compiles a WebAssembly file for another platform.
+`wasiverse compile --program <name>` compiles a downloaded program into the cache. `--wasm <path>` compiles a WebAssembly file of your own instead.
 
-`wasiverse verify --all` checks every program in the catalog against its SHA-256 digests, and `--programs jq,python` checks the ones named. A program that is not downloaded counts as missing. It prints one line per program and exits non-zero on any missing or changed byte. With neither option, it exits 2.
+| Option | What it does |
+|---|---|
+| `--program <name>` | Compiles a downloaded program |
+| `--wasm <path>` | Compiles a WebAssembly file of your own |
+| `--target <triple>` | Compiles for another platform, such as `aarch64-unknown-linux-gnu` |
+| `--out <path>` | Writes the compiled program to this file instead of the cache |
+| `--cpu-profile <profile>` | Compiles for `portable` or `native`, as `run` does |
+| `--store`, `--cache-dir`, `--system-cache`, `--catalog` | As [above](#subcommands) |
+| `--json` | Prints what it compiled as JSON |
+
+## Verify
+
+`wasiverse verify` checks downloaded programs against their SHA-256 digests. A program that is not downloaded counts as missing. It prints one line per program and exits non-zero on any missing or changed byte. With none of `--all`, `--programs`, and `--cache`, it exits 2.
+
+| Option | What it does |
+|---|---|
+| `--all` | Checks every program in the catalog |
+| `--programs <names>` | Checks the programs named, as `--programs jq,python` |
+| `--cache` | Checks each compiled program in the cache against the digest kept beside it |
+| `--store`, `--cache-dir`, `--system-cache`, `--catalog` | As [above](#subcommands) |
+| `--json` | Prints the report as JSON |
 
 ## The Store
 
 The store is the folder where downloaded programs are kept. The command, Python, Node, Bun, and Rust share one store. A program one of them downloaded is found by the others with no request. `WASIVERSE_STORE` or `--store` names another one. [Running in Production](production.md) covers where to put it on a server.
-
-## In One Line
-
-`wasiverse run` runs a program from your shell with the same grants and limits as the libraries, and downloads it on first use.

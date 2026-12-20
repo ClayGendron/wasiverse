@@ -242,6 +242,7 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
 | `SnapshotFailed` | A snapshot could not be made, because a file was left open, the code failed, or no turn of the session has returned yet |
+| `PoolExhausted` | A run of a `Wasiverse` made with `pooling=True` while every slot of its pool is in use |
 | `TypeError`, `ValueError` | An argument of the wrong type or value |
 
 [When a Run Fails](when-a-run-fails.md) shows each failure and what to do about it.
@@ -266,7 +267,22 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program, as `Program` |
 | `manual(name)` | Returns a program's manual |
-| `stats()` | Returns the process's counters |
+| `stats()` | Returns the process's counters, as a dictionary |
+
+### Counters
+
+`stats()` holds these counters, each a count for the whole process.
+
+| Counter | What it counts |
+|---|---|
+| `compiled` | Programs compiled to machine code |
+| `loaded_from_cache` | Programs loaded from the compile cache |
+| `written_to_cache` | Programs written to the compile cache |
+| `snapshots_made` | Snapshots made |
+| `snapshot_starts` | Runs and sessions started from a snapshot |
+| `sessions_open` | Sessions open now |
+| `tool_threads_running` | Threads running a tool call now |
+| `tool_calls_left_running` | Tool calls answered as timed out or cancelled whose functions still run. While 64 are running, every run refuses its next tool call |
 
 ### Options of a Run
 
@@ -300,6 +316,8 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `figures` | Return each Matplotlib figure as a PNG display | `False` |
 | `determinism` | A `Determinism` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
+| `entrypoint` | Where a WebAssembly file of your own starts, in `run_wasm`. `"command"` calls `_start`, `"reactor"` calls its `run` export, and any other name calls the export of that name | `"command"` |
+| `allow_host_call` | Let a WebAssembly file of your own that imports the host call start with no `on_host_call`, in `run_wasm` | `False` |
 
 `open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [Sessions and Snapshots](sessions.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. Close each session yourself, on a thread you choose, if a mount must not be called there. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
@@ -311,16 +329,34 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `source`, the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"paths"` or `"handles"` by how the provider answers |
 | `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended_reason` |
-| `Snapshot` | `save(path)`, `Snapshot.load(path)`, and `origin`, a `SnapshotOrigin` that names the program that made it |
+| `Snapshot` | `save(path)`, `Snapshot.load(path)`, `check()`, which raises `SnapshotMismatch` unless the program that made it is in the store with the same files, and `origin`, a `SnapshotOrigin` |
+| `SnapshotOrigin` | Where a snapshot came from. `program` names the program that made it, and `wasiverse_version` the version that made it. `code`, `code_sha256`, and `code_fuel_used` are the code it ran and the fuel that code used. `made_from` says whether it was made from `"code"` or another snapshot, whose memory digest is `parent_memory_sha256`. `memory_bytes` and `memory_sha256` measure its memory. `wasm_sha256` and `library_sha256` are the digests of the program's files. `home`, `sandbox_paths`, and `env_names` are the folder, the paths, and the variable names it was made with, and `made_at` is when |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports` |
 | `DownloadedFile` | `program`, `role`, `path`, `sha256`, and `size_bytes`, one file `download` checked |
 | `OutputChunk` | `stream`, `data`, and `truncated` |
 | `Display` | `data`, a dictionary of the display's forms by media type, `truncated`, `stdout_at`, and `stderr_at` |
 | `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
-| `FileProvider`, `WritableFileProvider` | The methods of a provider that serves a mount by path, read-only and writable |
-| `HandleFileProvider` | The methods of a provider that serves a mount by open handle |
-| `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
+| `FileProvider` | The methods of a provider that serves a mount by path, `stat`, `list`, and `read` |
+| `WritableFileProvider` | The methods a writable provider adds, `write`, `mkdir`, `remove`, `rmdir`, and `rename` |
+| `HandleFileProvider` | The methods of a provider that serves a mount by open handle. `open`, `read_at`, `write`, `set_size`, `set_flags`, `stat_handle`, `sync`, `close`, and `readdir_page` act on an open handle. `stat_path`, `mkdir`, `remove`, `rmdir`, and `rename` act on a path |
+| `Errno` | The errors a provider may raise for the program to see, by their WASI names, such as `Errno.ENOENT` |
+| `FileRecord` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn. `calls` counts the program's file calls by name, `faults` lists the calls your code answered wrongly, `refused` lists the writes that did not reach their folder, and `refused_total` counts every refused write |
+| `FileFault` | One call your code answered wrongly, with its `method`, its `path`, and the `error` |
+| `RefusedWrite` | One write that did not reach its folder, with the `mount`, the `method`, the `paths`, the `errno`, `at`, where it was refused, and `cause` |
+| `Determinism` | `seed`, 32 bytes or `None`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans`. A field left out changes nothing. `Determinism.deterministic(seed)` fixes them all |
+| `OutputFeed` | A feed to pass as `on_output` to `run_async` or `run_wasm_async`. Start the call as a task, then read its output with `async for chunk in feed.follow(task)`. One feed serves one call |
 | `Wasiverse` | A store, with every function above as a method |
 
-In `wasiverse.tools`, `tool` makes a tool, `Tool` is one, `ToolCall` is what a gate sees, `ToolRecord` and `ToolOutcome` are the record, and `stubs(tools)` renders tools for a prompt.
+### The Tools Module
+
+These are in `wasiverse.tools`. `ToolError`, `ToolDenied`, and `PROTOCOL_VERSION`, the version of the [tool protocol](tool-protocol.md), are there too.
+
+| Name | What it is |
+|---|---|
+| `tool(fn=None, *, name, description, input_schema, validates_input, timeout_s, read_only, destructive, idempotent, open_world)` | Makes a tool of a function, as a decorator with or without arguments. `name`, `description`, and `input_schema` replace what it reads from the function. `validates_input=True` says the function checks its own input, so the schema is not checked. `timeout_s` limits one call. `read_only`, `destructive`, `idempotent`, and `open_world` are labels the program sees, and they grant nothing |
+| `Tool` | A tool, with `name`, `description`, `fn`, `validates_input`, `timeout_s`, `read_only`, `destructive`, `idempotent`, and `open_world` |
+| `ToolCall` | What a gate sees of one call. `seq` is the request's number, from 1, `tool` the `Tool` called, `arguments` a copy of the checked arguments, and `request_bytes` the request's length |
+| `ToolRecord` | A run's `tools`. `requests` counts every request, `outcomes` lists the first 1,000, `unlisted` counts the rest, and `abandoned` counts the calls answered while their tool ran on |
+| `ToolOutcome` | One request. `seq`, `op`, which is `"list"`, `"call"`, or `None`, `tool`, `outcome`, `"ok"` or a [kind of failure](tool-protocol.md#kinds-of-failure), `message`, what the program was told, `request_bytes`, `response_bytes`, `fault`, an exception not meant for the program, and `abandoned`, whether the tool still ran when the program was answered |
+| `stubs(tools)` | Renders tools as the program sees them, for a prompt |
