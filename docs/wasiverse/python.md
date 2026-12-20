@@ -301,7 +301,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `determinism` | A `Determinism` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [Sessions and Snapshots](sessions.md#when-a-session-ends) says. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
 ### Types
 

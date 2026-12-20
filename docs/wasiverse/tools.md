@@ -187,12 +187,14 @@ Each kind of failure reaches the program as its own exception. In Python, each c
 | The program catches | When |
 |---|---|
 | `ToolArgumentError` | No tool has that name, or the arguments do not match its schema |
-| `ToolDenied` | The gate denied the call, or the tool raised `ToolDenied` |
+| `ToolDenied` | The gate denied the call, the tool raised `ToolDenied`, or the session is closing |
 | `ToolError` | The tool raised `ToolError`. Its message crosses, and any other exception crosses only as "internal error" |
 | `ToolTimeout` | The call ran past the tool's own timeout, or the run's time limit was near |
 | `ToolBudgetExceeded` | The run used up its tool calls |
 
 An exception in your tool never shows the program your stack trace. The program sees only a message you chose to raise.
+
+A session that is closing calls no tool. A close can come at a time and on a thread you did not pick, so each call the program's exit handlers make raises `ToolDenied`, and your gate is not asked.
 
 ## The Call Record
 

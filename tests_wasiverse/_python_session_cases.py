@@ -6,6 +6,7 @@ import threading
 from collections.abc import Callable
 
 import wasiverse
+from wasiverse.tools import tool
 
 # A turn that never ends on its own: only a limit, a cancel or a close stops it.
 LOOP = "while True:\n    pass\n"
@@ -90,3 +91,49 @@ class LoggingSource:
     def rename(self, src: str, dst: str) -> None:
         self.files[dst] = self.files.pop(src)
         self.log.append(("rename", f"{src} {dst}", b""))
+
+
+# A turn's code that registers an exit handler which calls the caller's host function and the
+# tool `ping`, and writes what each call raised, or that it was answered, to `/w/seen.txt`.
+CALLING_HANDLER = (
+    "import atexit\n"
+    "def _calls():\n"
+    "    seen = []\n"
+    "    for name, call in [('host', lambda: __import__('_host').call(b'x')),\n"
+    "                       ('tool', lambda: __import__('host.tools').tools.ping())]:\n"
+    "        try:\n"
+    "            call()\n"
+    "            seen.append(f'{name} answered')\n"
+    "        except Exception as e:\n"
+    "            seen.append(f'{name} {type(e).__name__}: {e}')\n"
+    "    with open('/w/seen.txt', 'w') as f:\n"
+    "        f.write('\\n'.join(seen))\n"
+    "atexit.register(_calls)\n"
+)
+
+# What `CALLING_HANDLER` writes of the call a session closing answers no more: its host call in a
+# session with a host function, and its tool call in a session with tools.
+SEEN_HOST = "host OSError: the host faulted while answering the door"
+SEEN_TOOL = "tool ToolDenied: ping was not called: a session that is closing calls no tool"
+
+
+class CallerCalls:
+    """The caller's host function, tool, and gate, each counting its calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+        def ping() -> str:
+            """Count."""
+            self.calls.append("tool")
+            return "p"
+
+        self.ping = tool(ping)
+
+    def host(self, frame: bytes) -> bytes:
+        self.calls.append("host")
+        return b"answered"
+
+    def gate(self, call: object) -> bool:
+        self.calls.append("gate")
+        return True

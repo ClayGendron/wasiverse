@@ -277,7 +277,7 @@ wasiverse run --json --no-download python -c "import pandas; print(pandas.__vers
 
 ## Shut Down
 
-A session holds its program's memory until it ends. Close each conversation's session when the conversation ends. When the process exits, wasiverse closes every session still open. When the main thread ends, wasiverse stops each async run or session turn still running, so the process can exit. One awaited on another thread is stopped too, because CPython takes no more work on its executors from then on. For the same reason a session turn started after that is stopped at once, and a new async run fails to start. A call that is not async is not stopped. A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. `stats()` counts the sessions still open.
+A session holds its program's memory until it ends. Close each conversation's session when the conversation ends. When the process exits, wasiverse closes every session still open. When the main thread ends, wasiverse stops each async run or session turn still running, so the process can exit. One awaited on another thread is stopped too, because CPython takes no more work on its executors from then on. For the same reason a session turn started after that is stopped at once, and a new async run fails to start. A call that is not async is not stopped. A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. That shutdown may run at the process's exit, on a thread you did not pick, so it calls none of your tools, gates, or host functions. `stats()` counts the sessions still open.
 
 ```python
 # one session per conversation, closed when each ends

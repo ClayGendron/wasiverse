@@ -1563,6 +1563,46 @@ testCase("a_close_during_runAsync_while_a_tool_with_no_limit_waits_returns_and_t
   assert.equal(sess.shutdownOutcome, "skipped");
 });
 
+// A close may come at a time and on a thread the caller did not pick, so its shutdown calls no
+// host function, tool, or gate of the caller's. The program's shutdown sends a frame through the
+// door and writes what it was answered to `seen`, in the one folder it is given.
+testCase("a_close_calls_nothing_of_the_callers_and_the_program_is_told", async () => {
+  const wv = storeFront(lifeStore());
+  const calls = [];
+  const ping = tool({
+    name: "ping",
+    description: "Count.",
+    inputSchema: EMPTY,
+    fn: () => {
+      calls.push("tool");
+      return "p";
+    },
+  });
+  const denied =
+    '{"v":1,"id":7,"ok":false,"error":{"kind":"denied","message":"ping was not called: a session that is closing calls no tool"}}';
+  const cases = [
+    [{ onHostCall: () => calls.push("host") && Buffer.from("answered") }, "x", "fault"],
+    [{ tools: [ping], gate: () => calls.push("gate") && true }, 'k{"v":1,"id":7,"op":"call","tool":"ping","args":{}}', denied],
+  ];
+  for (const [options, code, seen] of cases) {
+    for (const ending of ["close", "dispose"]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-closing-"));
+      try {
+        const grants = [{ hostPath: dir, sandboxPath: "/w", writable: true }];
+        const sess = wv.openSession("life", { ...options, grants });
+        sess.run(code);
+        if (ending === "close") sess.close();
+        else sess[Symbol.dispose]();
+        assert.deepEqual([sess.endedReason, sess.shutdownOutcome], ["closed", "finished"]);
+        assert.deepEqual(calls, [], ending);
+        assert.equal(fs.readFileSync(path.join(dir, "seen"), "utf8"), seen, ending);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
 testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
   const store = doorStore();
   const wv = storeFront(store);

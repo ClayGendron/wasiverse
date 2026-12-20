@@ -16,6 +16,7 @@ from wasiverse._process import process
 from wasiverse.tools import tool
 
 from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._python_session_cases import CALLING_HANDLER, CallerCalls
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -206,6 +207,34 @@ def test_a_session_given_a_lifetime_ends_at_it(artifacts_ready: Path) -> None:
         assert bounded.shutdown_outcome == "skipped"
         assert kept.ended_reason is None
         assert kept.run("print(2)\n").stdout == b"2\n"
+
+
+@pytest.mark.parametrize("bound", ["idle", "lifetime"])
+@pytest.mark.parametrize("tools", [False, True], ids=["host", "tools"])
+def test_a_timers_end_runs_no_exit_handler_and_calls_nothing_of_the_callers(
+    artifacts_ready: Path, tmp_path: Path, bound: str, tools: bool
+) -> None:
+    """A session the timer ends, at its idle time or its lifetime, skips its program's
+    shutdown: no exit handler runs, and no host function, tool, or gate of the caller's is
+    called on the timer's thread."""
+    caller = CallerCalls()
+    limit = {"idle": "idle_timeout_s", "lifetime": "lifetime_s"}[bound]
+    limits = {"idle_timeout_s": None, "lifetime_s": None, limit: 3}
+    grant = wasiverse.Grant(tmp_path, "/w", writable=True)
+    if tools:
+        s = wasiverse.open_session(
+            "python", grants=[grant], tools=[caller.ping], gate=caller.gate, **limits
+        )
+    else:
+        s = wasiverse.open_session("python", grants=[grant], on_host_call=caller.host, **limits)
+    try:
+        assert s.run(CALLING_HANDLER).exit_code == 0
+        assert process().wait_session_ended(s, BACKSTOP_S) == bound
+        assert s.shutdown_outcome == "skipped"
+    finally:
+        s.close()
+    assert caller.calls == []
+    assert not (tmp_path / "seen.txt").exists()
 
 
 def test_a_turn_asked_for_after_another_thread_closed_the_session_is_told_it_ended(

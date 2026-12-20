@@ -562,7 +562,8 @@ class Session:
     def close(self) -> None:
         """Close the session, running the program's own shutdown. A turn under way is cancelled
         and the session ends `closed`: wasiverse waits for a step in flight, and a turn that
-        waits on the caller's gate or tool ends at once, its wait in Python with it."""
+        waits on the caller's gate or tool ends at once, its wait in Python with it. The
+        shutdown calls no tool, gate, or host function of the caller's."""
         native = self._native
         if native is None:
             return

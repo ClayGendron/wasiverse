@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import gc
 import os
 import subprocess
 import sys
@@ -17,7 +18,11 @@ import wasiverse
 
 from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
 from tests_wasiverse._python_session_cases import (
+    CALLING_HANDLER,
     LOOP,
+    SEEN_HOST,
+    SEEN_TOOL,
+    CallerCalls,
     LoggingSource,
     blocking_tool,
     handler_writing,
@@ -208,6 +213,64 @@ def test_a_stopped_shutdown_calls_the_caller_no_more(artifacts_ready: Path) -> N
     with wasiverse.open_session("python") as other:
         other.run("print(1)")
     assert calls[0] == seen
+
+
+def _closing(tmp_path: Path, caller: CallerCalls, *, tools: bool) -> wasiverse.Session:
+    """A session with the caller's host function, or with its tool and gate, whose program has
+    an exit handler that calls both."""
+    grant = wasiverse.Grant(tmp_path, "/w", writable=True)
+    if tools:
+        s = wasiverse.open_session(
+            "python", grants=[grant], tools=[caller.ping], gate=caller.gate, shutdown_timeout_s=60
+        )
+    else:
+        s = wasiverse.open_session(
+            "python", grants=[grant], on_host_call=caller.host, shutdown_timeout_s=60
+        )
+    assert s.run(CALLING_HANDLER).exit_code == 0
+    return s
+
+
+@pytest.mark.parametrize("ending", ["close", "with", "garbage collection"])
+@pytest.mark.parametrize("tools", [False, True], ids=["host", "tools"])
+def test_a_close_calls_nothing_of_the_callers_and_the_program_is_told(
+    artifacts_ready: Path, tmp_path: Path, ending: str, tools: bool
+) -> None:
+    """A close runs the exit handlers, but no host function, tool, or gate of the caller's: a
+    close may come at a time and on a thread the caller did not pick. A host call fails with
+    `OSError`, and a tool call raises `ToolDenied`, which the handler can catch."""
+    caller = CallerCalls()
+    s = _closing(tmp_path, caller, tools=tools)
+    if ending == "close":
+        s.close()
+    elif ending == "with":
+        with s:
+            pass
+    else:
+        del s
+        gc.collect()
+    assert caller.calls == []
+    seen = (tmp_path / "seen.txt").read_text().splitlines()
+    assert seen[1 if tools else 0] == (SEEN_TOOL if tools else SEEN_HOST), seen
+
+
+def test_a_tool_call_refused_at_a_close_leaves_the_other_exit_handlers_to_run(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """An exit handler whose tool call is refused and not caught stops there, and the program's
+    other exit handlers still run."""
+    caller = CallerCalls()
+    with wasiverse.open_session(
+        "python",
+        grants=[wasiverse.Grant(tmp_path, "/w", writable=True)],
+        tools=[caller.ping],
+        shutdown_timeout_s=60,
+    ) as s:
+        s.run(handler_writing("/w/after.txt"))
+        s.run("import atexit\nfrom host import tools\natexit.register(tools.ping)\n")
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "finished")
+    assert caller.calls == []
+    assert (tmp_path / "after.txt").read_text() == "ran"
 
 
 @pytest.mark.parametrize("case", ["exit", "fuel", "close during a turn"])
@@ -493,6 +556,60 @@ def test_a_session_left_open_at_process_exit_runs_its_shutdown(
     script = AT_EXIT.replace("HANDLER", repr(handler_writing("/g/handler.txt")))
     assert _child(script, str(tmp_path)) == ["exiting"]
     assert (tmp_path / "handler.txt").read_text() == "ran"
+
+
+AT_EXIT_CALLING = r"""
+import sys
+import wasiverse
+from tests_wasiverse._python_session_cases import CALLING_HANDLER, CallerCalls
+
+folder, log, tools = sys.argv[1], sys.argv[2], sys.argv[3] == "tools"
+
+
+class Logged(CallerCalls):
+    "The caller's functions, each writing its call to a file the parent reads."
+
+    def __init__(self):
+        super().__init__()
+        self.calls = Log()
+
+
+class Log(list):
+    def append(self, name):
+        with open(log, "a") as f:
+            f.write(name + "\n")
+
+
+caller = Logged()
+grant = [wasiverse.Grant(folder, "/w", writable=True)]
+if tools:
+    s = wasiverse.open_session(
+        "python", grants=grant, tools=[caller.ping], gate=caller.gate, shutdown_timeout_s=60
+    )
+else:
+    s = wasiverse.open_session(
+        "python", grants=grant, on_host_call=caller.host, shutdown_timeout_s=60
+    )
+s.run(CALLING_HANDLER)
+print("exiting")
+"""
+
+
+@pytest.mark.parametrize("tools", [False, True], ids=["host", "tools"])
+def test_a_close_at_process_exit_calls_nothing_of_the_callers(
+    artifacts_ready: Path, tmp_path: Path, tools: bool
+) -> None:
+    """A session left open when the process exits runs its exit handlers, and they call no host
+    function, tool, or gate of the caller's, as at any other close."""
+    log = tmp_path / "calls.log"
+    folder = tmp_path / "w"
+    folder.mkdir()
+    assert _child(AT_EXIT_CALLING, str(folder), str(log), "tools" if tools else "host") == [
+        "exiting"
+    ]
+    assert not log.exists(), log.read_text()
+    seen = (folder / "seen.txt").read_text().splitlines()
+    assert seen[1 if tools else 0] == (SEEN_TOOL if tools else SEEN_HOST), seen
 
 
 AT_EXIT_MOUNT = r"""

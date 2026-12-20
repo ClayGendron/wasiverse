@@ -95,6 +95,51 @@ fn held_host() -> (OnHostCall, Held) {
     (host, Held { entered, release })
 }
 
+/// A mount the program sees as `/m`, its only folder, served by a function of the test's.
+struct Served<F>(F);
+
+impl<F> wasiverse::HandleFileProvider for Served<F>
+where
+    F: Fn(wasiverse::FsRequest) -> Result<wasiverse::FsReply, wasiverse::FsError> + Send + Sync,
+{
+    fn serve(
+        &self,
+        request: wasiverse::FsRequest,
+    ) -> Result<wasiverse::FsReply, wasiverse::FsError> {
+        (self.0)(request)
+    }
+}
+
+fn served(
+    serve: impl Fn(wasiverse::FsRequest) -> Result<wasiverse::FsReply, wasiverse::FsError>
+    + Send
+    + Sync
+    + 'static,
+) -> Vec<wasiverse::Mount> {
+    vec![wasiverse::Mount {
+        sandbox_path: "/m".to_string(),
+        writable: true,
+        source: wasiverse::MountSource::Provider(Arc::new(Served(serve))),
+    }]
+}
+
+/// A mount the test holds, as [`held_host`] holds a host function: each file call is told with
+/// its request, written out, and refused once the test releases it.
+fn held_mount() -> (Vec<wasiverse::Mount>, Held) {
+    let (told, entered) = mpsc::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    let (told, wait) = (Mutex::new(told), Mutex::new(wait));
+    let mount = served(move |request| {
+        let _ = told
+            .lock()
+            .unwrap()
+            .send(format!("{request:?}").into_bytes());
+        let _ = wait.lock().unwrap().recv();
+        Err(wasiverse::FsError::errno(wasiverse::Errno::Acces))
+    });
+    (mount, Held { entered, release })
+}
+
 impl Held {
     /// Wait for the next call, by its bytes.
     fn next(&self) -> Vec<u8> {
@@ -338,25 +383,30 @@ fn a_serve_in_flight_refuses_every_call_at_once() {
     assert_eq!(s.ended_reason(), None);
     let Held { entered, release } = held;
     drop(release);
+    // An open session's shutdown runs in this call, and it calls no host function.
     s.request_close();
-    assert_eq!(entered.recv_timeout(BACKSTOP).unwrap(), b"bye");
     assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert!(entered.try_recv().is_err(), "the shutdown called the host");
 }
 
 #[test]
 fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let (host, held) = held_host();
+    let (mounts, held) = held_mount();
     let opts = SessionOptions {
-        on_host_call: Some(host),
+        mounts,
         ..SessionOptions::default()
     };
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     s.run("x", turn()).unwrap();
     let closer = Arc::clone(&s);
     let closing = std::thread::spawn(move || closer.close());
-    assert_eq!(held.next(), b"bye", "the shutdown called the caller's code");
+    let asked = String::from_utf8(held.next()).unwrap();
+    assert!(
+        asked.contains("\"seen\""),
+        "the shutdown called the caller's mount: {asked}"
+    );
     let probe = Arc::clone(&s);
     let answers = at_once("a call during a close's shutdown", move || {
         (
@@ -428,11 +478,11 @@ fn a_close_from_the_callers_code_during_the_sessions_own_close_returns() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     let opts = SessionOptions {
-        on_host_call: Some(OnHostCall::new(move |_| {
+        mounts: served(move |_| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             mine.get().unwrap().close();
-            None
-        })),
+            Err(wasiverse::FsError::errno(wasiverse::Errno::Acces))
+        }),
         ..SessionOptions::default()
     };
     let s = Arc::new(wv.open_session("life", opts).unwrap());
@@ -510,4 +560,215 @@ fn a_step_before_the_last_event_is_answered_is_refused_and_the_turn_stays_parked
     s.answer(Answer::HostCall(Some(b"hi".to_vec()))).unwrap();
     assert!(matches!(s.step().unwrap(), Next::Done(_)));
     assert_eq!(s.run("x", turn()).unwrap().stdout, b"x");
+}
+
+/// A tool call the `life` program keeps for its shutdown: a `k` turn of this code.
+const KEEP_PING: &str = r#"k{"v":1,"id":7,"op":"call","tool":"ping","args":{}}"#;
+
+/// A count of calls, shared with the caller's function that makes them.
+fn counter() -> (
+    Arc<std::sync::atomic::AtomicUsize>,
+    impl Fn() + Send + Sync + 'static,
+) {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    let bump = move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    };
+    (count, bump)
+}
+
+fn calls(count: &std::sync::atomic::AtomicUsize) -> usize {
+    count.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A writable folder the program sees as its only one, descriptor 3: the shutdown writes `seen`
+/// there.
+fn seen_folder(dir: &Path) -> Vec<wasiverse::Grant> {
+    vec![wasiverse::Grant {
+        host_path: dir.to_path_buf(),
+        sandbox_path: "/w".to_string(),
+        writable: true,
+    }]
+}
+
+fn seen(dir: &Path) -> String {
+    String::from_utf8(std::fs::read(dir.join("seen")).expect("the shutdown wrote `seen`")).unwrap()
+}
+
+/// How a session the test opened is let go of.
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    Close,
+    RequestClose,
+    Drop,
+}
+
+impl Ending {
+    const ALL: [Ending; 3] = [Ending::Close, Ending::RequestClose, Ending::Drop];
+
+    fn end(self, s: Session) {
+        match self {
+            Ending::Close => s.close(),
+            Ending::RequestClose => s.request_close(),
+            Ending::Drop => drop(s),
+        }
+    }
+}
+
+#[test]
+fn a_close_calls_no_host_function_and_the_programs_call_fails() {
+    for ending in Ending::ALL {
+        let store = TempDir::new().unwrap();
+        let folder = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let (count, bump) = counter();
+        let opts = SessionOptions {
+            on_host_call: Some(OnHostCall::new(move |_| {
+                bump();
+                Some(b"answered".to_vec())
+            })),
+            grants: seen_folder(folder.path()),
+            ..SessionOptions::default()
+        };
+        let s = wv.open_session("life", opts).unwrap();
+        s.run("x", turn()).unwrap();
+        ending.end(s);
+        assert_eq!(calls(&count), 0, "{ending:?}: the shutdown called the host");
+        assert_eq!(seen(folder.path()), "fault", "{ending:?}");
+    }
+}
+
+#[test]
+fn a_close_calls_no_tool_and_no_gate_and_the_program_is_told_its_call_was_denied() {
+    for ending in Ending::ALL {
+        let store = TempDir::new().unwrap();
+        let folder = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let (tool_calls, bump_tool) = counter();
+        let (gate_calls, bump_gate) = counter();
+        let schema = wasiverse::tools::Value::parse(r#"{"type": "object", "properties": {}}"#);
+        let ping = wasiverse::tools::Tool::new("ping", "Count.", schema.unwrap(), move |_| {
+            bump_tool();
+            Ok(wasiverse::tools::Value::Null)
+        })
+        .unwrap();
+        let opts = SessionOptions {
+            tools: vec![ping],
+            gate: Some(wasiverse::tools::Gate::new(move |_| {
+                bump_gate();
+                Ok(true)
+            })),
+            grants: seen_folder(folder.path()),
+            ..SessionOptions::default()
+        };
+        let s = wv.open_session("life", opts).unwrap();
+        s.run(KEEP_PING, turn()).unwrap();
+        ending.end(s);
+        assert_eq!(
+            calls(&tool_calls),
+            0,
+            "{ending:?}: the shutdown ran the tool"
+        );
+        assert_eq!(
+            calls(&gate_calls),
+            0,
+            "{ending:?}: the shutdown asked the gate"
+        );
+        assert_eq!(
+            seen(folder.path()),
+            r#"{"v":1,"id":7,"ok":false,"error":{"kind":"denied","message":"ping was not called: a session that is closing calls no tool"}}"#,
+            "{ending:?}"
+        );
+    }
+}
+
+#[test]
+fn a_quits_shutdown_calls_no_tool_and_says_so_as_a_close_does() {
+    let store = TempDir::new().unwrap();
+    let folder = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let (tool_calls, bump_tool) = counter();
+    let schema = wasiverse::tools::Value::parse(r#"{"type": "object", "properties": {}}"#);
+    let ping = wasiverse::tools::Tool::new("ping", "Count.", schema.unwrap(), move |_| {
+        bump_tool();
+        Ok(wasiverse::tools::Value::Null)
+    })
+    .unwrap();
+    let opts = SessionOptions {
+        tools: vec![ping],
+        grants: seen_folder(folder.path()),
+        ..SessionOptions::default()
+    };
+    let s = wv.open_session("life", opts).unwrap();
+    s.run(KEEP_PING, turn()).unwrap();
+    s.run("q", turn()).unwrap();
+    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(calls(&tool_calls), 0);
+    assert_eq!(
+        seen(folder.path()),
+        r#"{"v":1,"id":7,"ok":false,"error":{"kind":"denied","message":"ping was not called: a session that is closing calls no tool"}}"#,
+    );
+}
+
+/// A mount whose every file call is counted and refused.
+fn refusing_mount(count: &Arc<std::sync::atomic::AtomicUsize>) -> Vec<wasiverse::Mount> {
+    let count = Arc::clone(count);
+    served(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(wasiverse::FsError::errno(wasiverse::Errno::Acces))
+    })
+}
+
+#[test]
+fn a_shutdowns_file_calls_reach_the_callers_mount_at_a_close_and_at_a_quit() {
+    for quit in [false, true] {
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let opts = SessionOptions {
+            mounts: refusing_mount(&count),
+            ..SessionOptions::default()
+        };
+        let s = wv.open_session("life", opts).unwrap();
+        s.run("x", turn()).unwrap();
+        let before = calls(&count);
+        if quit {
+            s.run("q", turn()).unwrap();
+        } else {
+            s.close();
+        }
+        assert!(
+            calls(&count) > before,
+            "quit {quit}: the mount was not asked"
+        );
+    }
+}
+
+#[test]
+fn an_idle_or_lifetime_end_runs_no_shutdown_and_calls_nothing_of_the_callers() {
+    for idle in [true, false] {
+        let store = TempDir::new().unwrap();
+        let folder = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let (count, bump) = counter();
+        let bound = Some(Duration::from_millis(1));
+        let opts = SessionOptions {
+            on_host_call: Some(OnHostCall::new(move |_| {
+                bump();
+                None
+            })),
+            grants: seen_folder(folder.path()),
+            idle_timeout: if idle { bound } else { None },
+            lifetime: if idle { None } else { bound },
+            ..SessionOptions::default()
+        };
+        let s = wv.open_session("life", opts).unwrap();
+        let reason = wasiverse::internal::wait_ended(&s, BACKSTOP);
+        let want = if idle { "idle" } else { "lifetime" };
+        assert_eq!(reason.as_deref(), Some(want));
+        assert_eq!(s.shutdown_outcome(), Some("skipped"));
+        assert_eq!(calls(&count), 0);
+        assert!(!folder.path().join("seen").exists());
+    }
 }

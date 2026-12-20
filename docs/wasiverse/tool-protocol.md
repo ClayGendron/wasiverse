@@ -76,7 +76,7 @@ Each failure has a kind. In the program, each kind is raised as a subclass of `h
 | `protocol` | `ToolProtocolError` | The frame breaks a rule below, or the answer does not match |
 | `unknown_tool` | `ToolArgumentError` (also `TypeError`) | No tool has that name |
 | `invalid_arguments` | `ToolArgumentError` | The arguments do not fit the input schema |
-| `denied` | `ToolDenied` (also `PermissionError`) | The gate or the tool denied the call |
+| `denied` | `ToolDenied` (also `PermissionError`) | The gate or the tool denied the call, or the session is closing |
 | `tool_error` | `ToolError` | The tool failed. Only a message it chose crosses |
 | `timeout` | `ToolTimeout` (also `TimeoutError`) | The call ran out of time |
 | `cancelled` | `ToolCancelled` | The run was cancelled during the call |

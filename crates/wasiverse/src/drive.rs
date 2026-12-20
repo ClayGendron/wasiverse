@@ -223,6 +223,8 @@ pub(crate) struct HostSide {
     /// When the call that waits was handed out. Its gate and its tool share the tool's time
     /// limit, counted from here.
     call_started: Option<Instant>,
+    /// The program's shutdown runs, and every tool call and host call is refused here.
+    shutting_down: bool,
 }
 
 /// What a [`HostSide`] starts from.
@@ -237,6 +239,11 @@ pub(crate) struct HostSetup {
     pub(crate) results: Option<ResultHost>,
     /// The tool calls left running, counted across a session's turns.
     pub(crate) running: RunningCalls,
+    /// The host answers a session's shutdown. A close may come at a drop or at the process's
+    /// exit, at a time and on a thread the caller did not choose. So no tool, gate, or host
+    /// function of the caller's runs then, and each such call is refused. A file call still
+    /// reaches the caller's mount.
+    pub(crate) shutting_down: bool,
 }
 
 impl HostSide {
@@ -268,6 +275,7 @@ impl HostSide {
             door_cap: None,
             running: setup.running,
             call_started: None,
+            shutting_down: setup.shutting_down,
         }
     }
 
@@ -394,7 +402,7 @@ impl HostSide {
         gate: bool,
     ) -> (Option<HostReply>, Option<Event>) {
         if let (Some((kind, message)), Some(tools)) =
-            (self.bound().refusal(call.tool.name()), self.tools.as_mut())
+            (self.refusal(call.tool.name()), self.tools.as_mut())
         {
             let response = Some(tools.interrupted(kind, message, false));
             self.waiting = None;
@@ -407,6 +415,15 @@ impl HostSide {
             self.waiting = Some((seq, Waiting::Tool));
             (None, Some(Event::Tool { call }))
         }
+    }
+
+    /// Why a call of the tool `name` may not start now: the kind and message it is answered with.
+    fn refusal(&self, name: &str) -> Option<(&'static str, String)> {
+        if self.shutting_down {
+            let why = "a session that is closing calls no tool";
+            return Some(("denied", format!("{name} was not called: {why}")));
+        }
+        self.bound().refusal(name)
     }
 
     /// A tool frame's step: the reply now, or the event the caller answers.
@@ -522,6 +539,14 @@ impl HostSide {
                     let step = tools.frame(&frame);
                     self.tool_step(seq, step)
                 }
+                // A host call in a shutdown fails as a host that could not answer does.
+                None if self.shutting_down => (
+                    Some(HostReply::ToolCall {
+                        seq,
+                        response: None,
+                    }),
+                    None,
+                ),
                 None => {
                     self.waiting = Some((seq, Waiting::Raw));
                     (None, Some(Event::HostCall { request: frame }))

@@ -328,8 +328,8 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
     })
 }
 
-/// A handler for the engine's own calls into the host, at a session's opening and its close and
-/// while a snapshot is made: what wasiverse answers, and the callbacks for the rest.
+/// A handler for the engine's own calls into the host while a session opens or a snapshot is
+/// made: what wasiverse answers, and the callbacks for the rest.
 fn direct(
     callbacks: &Callbacks,
 ) -> impl FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply + '_ {
@@ -535,6 +535,7 @@ impl Session {
             results: defaults
                 .result_host(opts.max_output_bytes.unwrap_or(defaults.max_output_bytes)),
             running: defaults.running.clone(),
+            shutting_down: false,
         };
         (turn, setup)
     }
@@ -609,9 +610,7 @@ impl Session {
             wasiverse_core::session::warn(warning);
         }
         if let Some(work) = shutdown {
-            // A quit's shutdown answers nothing of the caller's, as the engine's own does.
-            let mut noop = wasiverse_core::session::noop_reply;
-            self.shut_down(work, &mut noop);
+            self.shut_down(work);
         }
         if out.cwd_not_entered {
             return Err(Error::SessionEnded {
@@ -748,7 +747,7 @@ impl Session {
             wasiverse_core::session::warn(warning);
         }
         if let Some(work) = shutdown {
-            self.shut_down(work, &mut direct(&self.callbacks));
+            self.shut_down(work);
         }
         Ok(Snapshot::of(made?))
     }
@@ -759,7 +758,8 @@ impl Session {
     /// between steps ends at once. During a snapshot the close is done at its end. This waits
     /// for a step, a snapshot, or a shutdown under way on another thread; from the thread doing
     /// it, the caller's own code, it records the close and returns, as
-    /// [`Session::request_close`] does.
+    /// [`Session::request_close`] does. The shutdown calls no tool, gate, or host function of the
+    /// caller's, since a close may come at a drop or at the process's exit.
     pub fn close(&self) {
         self.close_and(true);
     }
@@ -780,7 +780,7 @@ impl Session {
                 if let Closing::Shutdown(work) = closing {
                     slot.work = Work::Stopping(me);
                     drop(slot);
-                    self.shut_down(work, &mut direct(&self.callbacks));
+                    self.shut_down(work);
                 }
                 return;
             }
@@ -801,14 +801,13 @@ impl Session {
         }
     }
 
-    /// Run the shutdown `work` with `host` and no lock held, then end the session. The slot names
-    /// this thread as the one stopping it.
-    fn shut_down<F>(&self, work: ShutdownWork, host: &mut F)
-    where
-        F: FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply,
-    {
+    /// Run the shutdown `work` with no lock held, then end the session. The slot names this
+    /// thread as the one stopping it. Every shutdown, a close's and a quit's alike, is answered
+    /// by [`Session::shutdown_host`].
+    fn shut_down(&self, work: ShutdownWork) {
         let reason = work.reason().to_string();
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(host)));
+        let mut host = self.shutdown_host();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(&mut host)));
         let done = match &ran {
             Ok(done) => ShutdownDone {
                 reason: done.reason.clone(),
@@ -826,6 +825,27 @@ impl Session {
         if let Err(panic) = ran {
             std::panic::resume_unwind(panic);
         }
+    }
+
+    /// The host a shutdown runs with. A close may come at a drop, at the process's exit, or on
+    /// another thread, at a time the caller did not choose. So a shutdown runs no tool, gate, or
+    /// host function of the caller's. A tool call is answered `denied`, and a host call fails as
+    /// a host that could not answer. The program's writes still reach the caller's mounts.
+    fn shutdown_host(&self) -> impl FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply {
+        let defaults = &self.turn_defaults;
+        let setup = HostSetup {
+            providers: self.callbacks.providers.clone(),
+            tools: defaults.tool_host(false),
+            results: defaults.result_host(defaults.max_output_bytes),
+            shutting_down: true,
+            ..HostSetup::default()
+        };
+        let mut host = HostSide::new(setup, None);
+        let callbacks = Callbacks {
+            providers: self.callbacks.providers.clone(),
+            ..Callbacks::default()
+        };
+        move |seq, request| host.reply_now(seq, request, &callbacks)
     }
 }
 
