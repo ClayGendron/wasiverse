@@ -916,6 +916,28 @@
         "stdout": "{'stat': 2, 'read': 44, 'list': 2}\n",
         "faults": []
       }
+    },
+    {
+      "id": "an_emptying_open_whose_lookup_is_refused_fails_with_it",
+      "files": {
+        "/locked": "kept"
+      },
+      "denied": [
+        "/locked"
+      ],
+      "code": "for mode in ('w', 'w+'):\n    try:\n        open('/w/locked', mode)\n    except OSError as e:\n        print(mode, e.errno)\n",
+      "expect": {
+        "stdout": "w 2\nw+ 2\n",
+        "changes": [],
+        "tree": {
+          "files": {
+            "/locked": "kept"
+          },
+          "dirs": [
+            "/"
+          ]
+        }
+      }
     }
   ]
 }

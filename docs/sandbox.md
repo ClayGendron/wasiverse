@@ -98,6 +98,7 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - An open that creates a file or empties it writes the empty file at once, with `write` and no bytes. The program finds the file by its path, and sees it emptied, as on a disk.
 - A call that Linux refuses reaches no method that changes anything, `write`, `mkdir`, `remove`, `rmdir`, or `rename`, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where emptiness counts. A file's folder is asked about only when it is not the mount's root, and only when the file is not there.
   - An open that creates a file asks `stat` of its folder. A missing folder is ENOENT, and a file there is ENOTDIR. An open that empties a folder is EISDIR.
+  - A lookup that fails with any errno but ENOENT, such as EACCES, fails the call with that errno, and nothing is written. Linux fails a call on a path it may not look up the same way. So a provider whose `stat` refuses a path refuses a create or an emptying open there too, even where its `write` would take the path.
   - `mkdir` asks `stat` of the path, and of its folder where the path is missing. A path that is there is EEXIST.
   - `remove` asks `stat` of the path. A folder is EISDIR, and a missing path is ENOENT, or ENOTDIR where its folder is a file.
   - `rmdir` asks `stat` of the path and `list` of it. A file is ENOTDIR, and a folder that holds anything ENOTEMPTY.

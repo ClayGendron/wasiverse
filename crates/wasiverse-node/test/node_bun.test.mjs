@@ -718,6 +718,32 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     ["/out.txt", ""],
     ["/out.txt", "AAABBB"],
   ]);
+
+  // A lookup the provider refuses fails the open with its errno, and nothing is written, as
+  // Linux fails an open of a path it may not look up. The program returns when its open fails.
+  const refusedStat = [];
+  const refusedWrites = [];
+  const lockedMount = new Mount(
+    {
+      stat: async (p) => {
+        if (p === "/") return { kind: "dir", size: 0 };
+        refusedStat.push(p);
+        throw Object.assign(new Error("access denied"), { code: "EACCES" });
+      },
+      list: async () => [],
+      read: async () => Buffer.alloc(0),
+      write: async (p, data) => {
+        refusedWrites.push([p, Buffer.from(data).toString("utf8")]);
+      },
+    },
+    "/",
+    { writable: true }
+  );
+  const locked = await runWasmAsync(writeWasm, ["prog"], { mounts: [lockedMount] });
+  assert.equal(locked.exitCode, 0);
+  assert.deepEqual(refusedStat, ["/out.txt"]);
+  assert.deepEqual(refusedWrites, [], "an open whose lookup is refused writes nothing");
+  assert.deepEqual(locked.files.faults, []);
 });
 
 // A mount served by handle, which keeps each request it is given and takes every open and write.
