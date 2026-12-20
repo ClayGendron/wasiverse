@@ -72,7 +72,7 @@ def fetch(
     selected = _normalize_program_list(p["programs"])
     store = p.get("store") or os.environ.get("WASIVERSE_STORE")
     resolved_store = str(Path(store).resolve()) if store else None
-    resolved_cache, disable_cache = _artifacts.resolve_cache_dir(p.get("cache_dir"))
+    resolved_cache = _artifacts.resolve_cache_dir(p.get("cache_dir"))
     manifest_str = str(Path(os.fspath(manifest)).resolve()) if manifest is not None else None
     from_str = str(Path(os.fspath(from_dir)).resolve()) if from_dir is not None else None
     native = process().load_native()
@@ -81,7 +81,7 @@ def fetch(
             selected,
             store_dir=resolved_store,
             cache_dir=resolved_cache,
-            disable_cache=disable_cache,
+            disable_cache=bool(p.get("disable_cache")),
             cpu_profile=cpu_profile,
             base_url=base_url,
             manifest_path=manifest_str,

@@ -295,7 +295,7 @@ def test_manual_is_the_front_doors_answer(stub_roots: Path) -> None:
     with pytest.raises(_native.NativeUnknownProgram) as native:
         door.manual("nosuch")
     with pytest.raises(wasiverse.UnknownProgram) as bound:
-        wasiverse.Wasiverse(store=str(stub_roots), cache_dir=False).manual("nosuch")
+        wasiverse.Wasiverse(store=str(stub_roots), disable_cache=True).manual("nosuch")
     assert str(native.value) == str(bound.value)
     assert str(bound.value).startswith("unknown name 'nosuch'; known names: ")
 

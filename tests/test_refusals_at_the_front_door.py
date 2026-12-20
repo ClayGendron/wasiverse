@@ -228,7 +228,7 @@ def test_the_options_python_once_refused_for_every_program_reach_another_program
     its arguments to the program that is not there."""
     empty = tmp_path / "empty"
     empty.mkdir()
-    wv = wasiverse.Wasiverse(store=str(empty), cache_dir=False)
+    wv = wasiverse.Wasiverse(store=str(empty), disable_cache=True)
     snap = _refused(
         lambda: wv.make_snapshot("js", "1", grants=[Grant(str(tmp_path), f"{LIBRARY}/x")]),
         wasiverse.NotDownloaded,
@@ -240,7 +240,7 @@ def test_the_options_python_once_refused_for_every_program_reach_another_program
 
 @pytest.mark.parametrize("names", [[], "", " , "])
 def test_a_download_of_no_names_is_the_front_doors_refusal(names: Any, tmp_path: Path) -> None:
-    wv = wasiverse.Wasiverse(store=str(tmp_path / "store"), cache_dir=False)
+    wv = wasiverse.Wasiverse(store=str(tmp_path / "store"), disable_cache=True)
     refused = _refused(lambda: wv.download(names), wasiverse.UnknownProgram)
     assert str(refused) == f"name a program; the catalog holds {_programs()}"
 

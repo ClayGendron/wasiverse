@@ -394,7 +394,7 @@ def test_a_download_that_cannot_reach_its_file_raises_download_failed(
     probe = socketserver.TCPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
     port = probe.server_address[1]
     probe.server_close()
-    wv = wasiverse.Wasiverse(store=str(tmp_path / "store"), cache_dir=False)
+    wv = wasiverse.Wasiverse(store=str(tmp_path / "store"), disable_cache=True)
     attempts = [
         lambda: wv.download("jq", from_dir=str(empty)),
         lambda: wv.download("jq"),
@@ -444,12 +444,34 @@ def test_download_reads_the_catalog_that_stands_in(
     stand_in = cat._replace(programs=programs, by_name={**cat.by_name})
     monkeypatch.setattr(_artifacts, "_catalog", lambda: stand_in)
     store = tmp_path / "store"
-    rows = wasiverse.Wasiverse(store=str(store), cache_dir=False).download(
+    rows = wasiverse.Wasiverse(store=str(store), disable_cache=True).download(
         "jq", from_dir=str(folder)
     )
     assert [r.sha256 for r in rows] == [hashlib.sha256(data).hexdigest()]
     assert Path(rows[0].path).read_bytes() == data
     assert Path(rows[0].path).is_relative_to(store)
+
+
+def test_a_download_through_a_wasiverse_without_a_cache_fills_no_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A `Wasiverse` made with `disable_cache=True` downloads with the cache off, so its
+    download compiles nothing into a cache folder."""
+    asked: list[dict[str, Any]] = []
+
+    class _Native:
+        def native_download_programs(self, programs: list[str], **kw: Any) -> list[Any]:
+            asked.append(kw)
+            return []
+
+    class _Process:
+        def load_native(self) -> _Native:
+            return _Native()
+
+    monkeypatch.setattr(_download, "process", lambda: _Process())
+    wasiverse.Wasiverse(store=str(tmp_path / "store"), disable_cache=True).download("jq")
+    wasiverse.Wasiverse(store=str(tmp_path / "store")).download("jq")
+    assert [kw["disable_cache"] for kw in asked] == [True, False]
 
 
 def test_the_package_takes_no_switch_that_lets_a_catalog_fill_a_cache(tmp_path: Path) -> None:

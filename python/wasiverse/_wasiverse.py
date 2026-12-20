@@ -49,14 +49,16 @@ class Wasiverse:
     def __init__(
         self,
         store: str | os.PathLike[str] | None = None,
-        cache_dir: str | os.PathLike[str] | bool | None = None,
+        *,
+        cache_dir: str | os.PathLike[str] | None = None,
         disable_cache: bool = False,
         pooling: bool = False,
-        *,
         trust_copied_cache: bool = False,
     ) -> None:
         if store is not None and not isinstance(store, (str, os.PathLike)):
             raise TypeError(f"store must be a path or None, not {type(store).__name__}")
+        if cache_dir is not None and not isinstance(cache_dir, (str, os.PathLike)):
+            raise TypeError(f"cache_dir must be a path or None, not {type(cache_dir).__name__}")
         for name, flag in (
             ("disable_cache", disable_cache),
             ("pooling", pooling),
@@ -64,7 +66,6 @@ class Wasiverse:
         ):
             if type(flag) is not bool:
                 raise TypeError(f"{name} must be True or False, not {type(flag).__name__}")
-        _artifacts.resolve_cache_dir(cache_dir)
         folder = None if store is None else os.path.abspath(os.fspath(store))
         self._place = _run.Place(folder, cache_dir, disable_cache, pooling, trust_copied_cache)
 

@@ -69,15 +69,12 @@ def _minimal_wasm_with_initial_pages(pages: int) -> bytes:
 
 def test_default_disk_cache_enabled_when_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     """When WASIVERSE_CACHE and WASI_PYTHON_CACHE are unset, a call keeps the disk cache on, in
-    the platform's default folder; `cache_dir=False` turns it off."""
+    the platform's default folder; `disable_cache=True` turns it off."""
     monkeypatch.delenv("WASIVERSE_CACHE", raising=False)
     monkeypatch.delenv("WASI_PYTHON_CACHE", raising=False)
-    explicit_dir, disable_cache = _artifacts.resolve_cache_dir(None)
-    assert explicit_dir is None
-    assert disable_cache is False
+    assert _artifacts.resolve_cache_dir(None) is None
     resolved = _native.native_default_cache_dir()
     assert resolved is not None and len(resolved) > 0
-    assert _artifacts.resolve_cache_dir(False) == (None, True)
 
 
 def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tamper(

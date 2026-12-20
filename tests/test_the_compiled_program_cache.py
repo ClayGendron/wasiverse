@@ -146,7 +146,19 @@ def test_trust_copied_cache_is_named_and_true_or_false() -> None:
 
     with pytest.raises(TypeError, match="trust_copied_cache must be True or False, not int"):
         wasiverse.Wasiverse(trust_copied_cache=1)  # type: ignore[arg-type]
-    with pytest.raises(TypeError):
-        wasiverse.Wasiverse(None, None, False, False, True)  # type: ignore[misc]
+    with pytest.raises(TypeError, match="positional argument"):
+        wasiverse.Wasiverse(None, True)  # type: ignore[misc, arg-type]
     shown = repr(wasiverse.Wasiverse(trust_copied_cache=True))
     assert shown.endswith("trust_copied_cache=True)"), shown
+
+
+def test_the_cache_is_turned_off_one_way_and_each_switch_is_named() -> None:
+    """`disable_cache=True` alone turns the cache off. `cache_dir` takes a path or None, so
+    True and False are refused, and every option after the store is a keyword alone."""
+    import wasiverse
+
+    for flag in (False, True):
+        with pytest.raises(TypeError, match="^cache_dir must be a path or None, not bool$"):
+            wasiverse.Wasiverse(cache_dir=flag)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="positional argument"):
+        wasiverse.Wasiverse(None, None)  # type: ignore[misc]

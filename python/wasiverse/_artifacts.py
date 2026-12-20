@@ -21,18 +21,15 @@ from wasiverse._types import Program
 _WASIVERSE_CACHE_ENV = "WASIVERSE_CACHE"
 
 
-def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None | bool) -> tuple[str | None, bool]:
-    """Resolve `cache_dir=` into `(explicit_dir, disable_cache)` honoring env fallbacks."""
-    if cache_dir is False:
-        return None, True
-    if cache_dir is True:
-        raise TypeError("cache_dir must be a path, None, or False; not True")
+def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None) -> str | None:
+    """The cache folder `cache_dir=` names, else `$WASIVERSE_CACHE`, made absolute; None for the
+    platform's default folder."""
     if cache_dir is not None:
-        return str(Path(os.fspath(cache_dir)).resolve()), False
+        return str(Path(os.fspath(cache_dir)).resolve())
     env = os.environ.get(_WASIVERSE_CACHE_ENV)
     if env:
-        return str(Path(env).resolve()), False
-    return None, False
+        return str(Path(env).resolve())
+    return None
 
 
 class _Catalog(NamedTuple):

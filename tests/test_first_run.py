@@ -132,7 +132,13 @@ def _fetch(program: str, store: Path, manifest: Path, from_dir: Path | None = No
     which only the library's own download seam takes."""
     from wasiverse import _download
 
-    params = {"programs": program, "from_dir": from_dir, "store": str(store), "cache_dir": False}
+    params = {
+        "programs": program,
+        "from_dir": from_dir,
+        "store": str(store),
+        "cache_dir": None,
+        "disable_cache": True,
+    }
     return _download.fetch(params, manifest=manifest)
 
 

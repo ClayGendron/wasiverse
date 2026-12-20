@@ -134,7 +134,7 @@ class Place(NamedTuple):
     """Where a `Wasiverse` keeps its programs and its compiled modules; None is the default."""
 
     store: str | None = None
-    cache_dir: str | os.PathLike[str] | bool | None = None
+    cache_dir: str | os.PathLike[str] | None = None
     disable_cache: bool = False
     pooling: bool = False
     trust_copied_cache: bool = False
@@ -161,11 +161,10 @@ def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, A
 def front_door(p: Mapping[str, Any] | None) -> Any:
     """The process's wasiverse for this call's store, cache folder and pooling."""
     q: Mapping[str, Any] = {} if p is None else p
-    cache_path, disable_cache = _artifacts.resolve_cache_dir(q.get("cache_dir"))
     return process().front_door(
         store=q.get("store"),
-        cache_dir=cache_path,
-        disable_cache=disable_cache or bool(q.get("disable_cache")),
+        cache_dir=_artifacts.resolve_cache_dir(q.get("cache_dir")),
+        disable_cache=bool(q.get("disable_cache")),
         pooling=bool(q.get("pooling")),
         catalog=_artifacts.catalog_override(),
         trust_copied_cache=bool(q.get("trust_copied_cache")),
