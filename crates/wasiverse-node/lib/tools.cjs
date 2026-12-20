@@ -6,6 +6,7 @@ const {
   checkMillis,
   describeError,
   own,
+  sendable,
   refuseUnknown,
   checkSwitch,
 } = require("./errors.cjs");
@@ -39,7 +40,7 @@ const TOOL_KEYS = new Set([
 class Tool {
   constructor(given) {
     if (!given || typeof given !== "object") throw invalid("tool() takes an object");
-    const spec = own(given);
+    const spec = own(given, "a tool's definition");
     const { name, description, inputSchema, fn } = spec;
     if (typeof name !== "string") throw invalid("a tool's name must be a string");
     if (typeof description !== "string") throw invalid(`${name}: description must be a string`);
@@ -48,6 +49,12 @@ class Tool {
     }
     if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
     refuseUnknown(spec, TOOL_KEYS, `${name}: `);
+    // A schema is sent as JSON text, so it is plain data: no object of the caller's is written by
+    // its own `toJSON`.
+    sendable(inputSchema, `${name}: inputSchema`);
+    if (spec.outputSchema !== undefined && spec.outputSchema !== null) {
+      sendable(spec.outputSchema, `${name}: outputSchema`);
+    }
     if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
       checkMillis(spec.timeoutMs, `${name}: timeoutMs`, `${name}: timeoutMs must be a positive number`);
     }

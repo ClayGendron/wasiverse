@@ -490,14 +490,15 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
 
   // A Mount's options are read as its own keys. `writable` is true or false, and any other key
   // is refused by name, so a misspelt option or a switch given as a string never passes as
-  // another value. A key the options only inherit is not read.
+  // another value. Options that inherit a key are no plain object, and are refused.
   const pathHandlers = { stat: () => ({ kind: "dir" }), list: () => [], read: () => Buffer.alloc(0) };
   for (const [options, message] of [
     [{ writable: "false" }, "a Mount's writable must be true or false"],
     [{ writable: 1 }, "a Mount's writable must be true or false"],
     [{ writeable: true }, "a Mount's unknown option 'writeable'"],
-    [true, "a Mount's options must be an object"],
-    [["writable"], "a Mount's options must be an object"],
+    [true, "a Mount's options must be a plain object"],
+    [["writable"], "a Mount's options must be a plain object"],
+    [Object.create({ writable: true }), "a Mount's options must be a plain object"],
   ]) {
     assert.throws(
       () => new Mount(pathHandlers, "/", options),
@@ -507,7 +508,6 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   }
   assert.equal(new Mount({ ...pathHandlers, ...refusingChanges, write() {} }, "/", { writable: true }).writable, true);
   assert.equal(new Mount(pathHandlers, "/", { writable: null }).writable, false);
-  assert.equal(new Mount(pathHandlers, "/", Object.create({ writable: true })).writable, false);
   Object.prototype.writable = true;
   try {
     assert.equal(new Mount(pathHandlers, "/").writable, false);
@@ -1798,6 +1798,151 @@ testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () =>
   assert.throws(() => runWasm(tmpWasmDir, []), (err) => err.code === ERROR_CODES.INVALID && err.cause?.code === "EISDIR");
 });
 
+// Every options object is a plain object, its prototype `Object.prototype` or none. A class's
+// instance or an `Object.create(base)` would keep its limits where a copy of its own keys loses
+// them, so it is refused by name, before a key is read; so are bytes, refused at once whatever
+// their size. A child runs the calls, so an abort is seen as the child's signal.
+testCase("an_options_object_that_is_not_plain_is_refused_before_a_key_is_read", () => {
+  const store = sessionStore();
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { Wasiverse, Mount, MemorySource, tool, Tool, deterministic } = api;
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const wv = new Wasiverse({
+      store: ${JSON.stringify(store.dir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(store.manifestPath)},
+    });
+    const sess = wv.openSession("toy");
+    class Limits { get timeoutMs() { return 1; } get maxFuel() { return 1000; } }
+    const kinds = {
+      "a class's instance": () => new Limits(),
+      "an object made from another": () => Object.assign(Object.create({ maxFuel: 1000, timeoutMs: 50 }), { env: {} }),
+      "a 100 MB Buffer": () => Buffer.alloc(100 << 20),
+      "a 30 MB Uint8Array": () => new Uint8Array(30 << 20),
+      "a Map": () => new Map(),
+    };
+    const places = {
+      "runWasm options": (bad) => wv.runWasm(wasm, ["0"], bad),
+      "runWasm options async": (bad) => wv.runWasmAsync(wasm, ["0"], bad),
+      "run options": (bad) => wv.run("toy", [], bad),
+      "run options async": (bad) => wv.runAsync("toy", [], bad),
+      "session options": (bad) => wv.openSession("toy", bad),
+      "makeSnapshot options": (bad) => wv.makeSnapshot("toy", { code: "one;" }, bad),
+      "makeSnapshot's source": (bad) => wv.makeSnapshot("toy", bad),
+      "a tool's definition": (bad) => tool(bad),
+      "a tool's definition by new": (bad) => new Tool(bad),
+      "Wasiverse options": (bad) => new Wasiverse(bad),
+      "a turn's options": (bad) => sess.run("one;", bad),
+      "a turn's options async": (bad) => sess.runAsync("one;", bad),
+      "download options": (bad) => wv.download(["toy"], bad),
+      "grants[0]": (bad) => wv.runWasm(wasm, ["0"], { grants: [bad] }),
+      "determinism": (bad) => wv.runWasm(wasm, ["0"], { determinism: bad }),
+      "env": (bad) => wv.runWasm(wasm, ["0"], { env: bad }),
+      "a Mount's options": (bad) => new Mount(new MemorySource({}), "/m", bad),
+    };
+    const seen = {};
+    for (const [place, call] of Object.entries(places)) {
+      for (const [kind, make] of Object.entries(kinds)) {
+        const bad = make();
+        const began = performance.now();
+        try {
+          await call(bad);
+          seen[place + " / " + kind] = ["taken"];
+        } catch (err) {
+          seen[place + " / " + kind] = [err.code, err.message, performance.now() - began];
+        }
+      }
+    }
+    sess.close();
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 240000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr.slice(-1500)}`);
+    assert.equal(proc.status, 0, proc.stderr.slice(-1500));
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    for (const [key, got] of Object.entries(seen)) {
+      const what = key.split(" / ")[0].replace(/ async$| by new$/, "").replace(/^makeSnapshot options$/, "session options");
+      const bytes = /Buffer|Uint8Array/.test(key);
+      assert.deepEqual(
+        got.slice(0, 2),
+        [ERROR_CODES.INVALID, `${what} must be a plain object${bytes ? ", not bytes" : ""}`],
+        key
+      );
+      assert.ok(got[2] < 1000, `${key} took ${got[2]} ms`);
+    }
+    assert.equal(Object.keys(seen).length, 17 * 5);
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
+// Every option is checked for its type before it is sent, and nothing of the caller's is sent
+// by its own `toJSON`: a `URL`, a `Date`, or an object that answers `true` is no folder, no
+// switch, and no environment; a number JSON cannot hold, and text that is not well-formed, are
+// refused by the option's name.
+testCase("every_option_is_checked_for_its_type_before_it_is_sent", () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const wasm = loadWasm("exit_code");
+  const yes = { toJSON: () => true };
+  const t = (inputSchema) => tool({ name: "t", description: "d", inputSchema, fn: () => 1 });
+  try {
+    for (const [options, message] of [
+      [{ root: new URL("file:///tmp/x") }, "root must be a folder's path; for a file URL, pass fileURLToPath(url)"],
+      [{ root: new Date(5) }, "root must be true, false, or a folder's path"],
+      [{ root: yes }, "root must be true, false, or a folder's path"],
+      [{ root: NaN }, "root must be true, false, or a folder's path"],
+      [{ root: Infinity }, "root must be true, false, or a folder's path"],
+      [{ root: Symbol("r") }, "root must be true, false, or a folder's path"],
+      [{ results: yes }, "results must be true or false"],
+      [{ figures: 1 }, "figures must be true or false"],
+      [{ allowHostCall: yes }, "allowHostCall must be true or false"],
+      [{ env: new Map([["A", "1"]]) }, "env must be a plain object"],
+      [{ env: { A: "1", toJSON() { return { HACK: "yes" }; } } }, "env.toJSON must be a string"],
+      [{ env: { A: 1 } }, "env.A must be a string"],
+      [{ determinism: { sortReaddir: yes } }, "determinism.sortReaddir must be true or false"],
+      [{ cwd: "/tmp\ud800" }, "options.cwd holds a lone surrogate, which is not text"],
+      [{ env: { A: "x\ud800" } }, "options.env.A holds a lone surrogate, which is not text"],
+      [{ env: { ["K\ud800"]: "1" } }, "options.env has a key with a lone surrogate, which is not text"],
+      [{ grants: [{ hostPath: "/tmp\ud800", sandboxPath: "/g" }] }, "options.grants[0].hostPath holds a lone surrogate, which is not text"],
+    ]) {
+      assert.throws(
+        () => wv.runWasm(wasm, ["0"], options),
+        (err) => err.code === ERROR_CODES.INVALID && err.message === message,
+        message
+      );
+    }
+    for (const [options, message] of [
+      [{ importPath: [{ toJSON: () => "/x" }] }, "importPath must be an array of strings"],
+      [{ importPath: "/x" }, "importPath must be an array of strings"],
+    ]) {
+      assert.throws(
+        () => wv.run("toy", [], options),
+        (err) => err.code === ERROR_CODES.INVALID && err.message === message,
+        message
+      );
+    }
+    for (const [schema, message] of [
+      [{ type: "object", properties: { d: new Date(0) } }, "t: inputSchema.properties.d must be a plain object"],
+      [{ type: "object", toJSON: () => ({}) }, "t: inputSchema.toJSON cannot be sent"],
+    ]) {
+      assert.throws(() => t(schema), (err) => err.code === ERROR_CODES.INVALID && err.message === message, message);
+    }
+    assert.throws(
+      () => new Wasiverse({ store: new URL("file:///tmp/s") }),
+      (err) => err.code === ERROR_CODES.INVALID && err.message === "store must be a string"
+    );
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
@@ -2201,7 +2346,7 @@ testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switc
   assert.throws(() => new Wasiverse({ storeDir: "x" }), (err) => err.message === "unknown option 'storeDir'");
   for (const [determinism, message] of [
     [{ sortReadDir: true }, "unknown option 'determinism.sortReadDir'"],
-    [true, "determinism must be an object"],
+    [true, "determinism must be a plain object"],
   ]) {
     assert.throws(
       () => runWasm(loadWasm("exit_code"), ["0"], { determinism }),
@@ -3388,8 +3533,9 @@ testCase("an_option_is_read_from_the_objects_own_keys_alone", () => {
     assert.deepEqual(seen["polluted run with no options"], [0, "ROFS"]);
     assert.deepEqual(seen["polluted front door"], [42, ""]);
     assert.deepEqual(seen["polluted tool"], [null]);
-    assert.deepEqual(seen["inherited options"], [0, "ROFS"]);
-    assert.deepEqual(seen["inherited grant"], [0, "ROFS"]);
+    // An object made from another is no plain object, so it is refused before it is read.
+    assert.deepEqual(seen["inherited options"], [ERROR_CODES.INVALID, "runWasm options must be a plain object"]);
+    assert.deepEqual(seen["inherited grant"], [ERROR_CODES.INVALID, "grants[0] must be a plain object"]);
     assert.deepEqual(seen["an object on the prototype"], [42, ""]);
     assert.deepEqual(seen.host, [], "nothing was written in the host folder");
   } finally {
