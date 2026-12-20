@@ -60,7 +60,7 @@ APART_EXCUSED_STRINGS = {
 # Single lines, held to their text, that name wasi-python's folder as a name and read nothing.
 APART_EXCUSED_LINES = {
     "release/ci_classifier.py": (
-        'DOCS_TOP_DIRS: frozenset[str] = frozenset({"docs", "context", "wasi-python"})'
+        'DOCS_TOP_DIRS: frozenset[str] = frozenset({"context", "wasi-python"})'
     ),
     "tests/test_ci_python_set.py": (
         '@pytest.mark.parametrize("name", ["wasi-python", "wasiverse"])'

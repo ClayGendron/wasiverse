@@ -41,15 +41,12 @@ def _all_true() -> dict[str, bool]:
     [
         ("empty_diff", [], _expected()),
         ("readme_only", ["README.md"], _expected()),
+        ("front_pages", ["README.md", "SECURITY.md"], _expected()),
+        # The site's pages are read by the page checks, which run in the Python job.
         (
-            "front_pages_and_site",
-            [
-                "README.md",
-                "SECURITY.md",
-                "docs/index.md",
-                "docs/assets/wasiverse-dark.svg",
-            ],
-            _expected(),
+            "site_pages",
+            ["docs/index.md", "docs/assets/wasiverse-dark.svg"],
+            _expected(python_binding=True),
         ),
         (
             "wasi_pythons_front_pages",
@@ -62,9 +59,8 @@ def _all_true() -> dict[str, bool]:
             _expected(python_binding=True, conformance=True),
         ),
         (
-            "docs_and_metadata_only",
+            "notes_and_metadata_only",
             [
-                "docs/usage.md",
                 "/".join(("context", "decisions.md")),
                 ".gitignore",
                 "LICENSE",

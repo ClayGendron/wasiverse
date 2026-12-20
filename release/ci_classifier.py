@@ -52,9 +52,12 @@ PYTHON_PREFIXES: tuple[str, ...] = (
 MANUAL_PREFIXES: tuple[str, ...] = ("crates/wasiverse-catalog/manuals/",)
 MANUAL_EXACT: frozenset[str] = frozenset({"tests/manual_examples.py"})
 
-# The site's pages, and wasi-python, the older product, which lives whole under wasi-python/ and
-# is released separately: a change to them runs none of wasiverse's tracks.
-DOCS_TOP_DIRS: frozenset[str] = frozenset({"docs", "context", "wasi-python"})
+# The notes, and wasi-python, the older product, which lives whole under wasi-python/ and is
+# released separately: a change to them runs none of wasiverse's tracks.
+DOCS_TOP_DIRS: frozenset[str] = frozenset({"context", "wasi-python"})
+
+# The site's pages: the page checks read them, and those run in the Python job.
+SITE_PREFIXES: tuple[str, ...] = ("docs/",)
 
 DOCS_EXACT: frozenset[str] = frozenset(
     {
@@ -173,6 +176,9 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             continue
         if path.startswith("guests/"):
             tracks["guests"] = True
+            continue
+        if path.startswith(SITE_PREFIXES):
+            tracks["python_binding"] = True
             continue
         if _is_docs_only(path):
             continue
