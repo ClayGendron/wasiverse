@@ -2549,3 +2549,21 @@ def test_the_site_deploys_a_release_tag_only_from_main(wf: dict[str, Any], tmp_p
     repo.git("update-ref", "-d", "refs/remotes/origin/main")
     done = run_bash(gate["run"], repo.at(repo.on_main), {"GITHUB_SHA": repo.on_main, "TAG": "x"})
     assert done.returncode != 0
+
+
+def test_the_built_guests_job_keeps_the_committed_catalog_for_the_readme_check(
+    wf: dict[str, Any],
+) -> None:
+    """`test-built-guests` replaces `manifests/artifacts.toml` with the freshly built Stage 1
+    guest pins before running the whole suite. It saves the checkout's committed catalog first
+    and passes it to `pytest` so the README size check stays held to the committed catalog while
+    names, order, and versions stay held to the built catalog."""
+    guests = scripts(job(wf, "test-built-guests"))
+    assert in_order(
+        guests,
+        "cp manifests/artifacts.toml build/committed-artifacts.toml",
+        "cp build/guest-pins.toml manifests/artifacts.toml",
+        "WASIVERSE_STRICT_SKIPS=1",
+        "WASIVERSE_COMMITTED_CATALOG=build/committed-artifacts.toml",
+        "pytest tests/ -q -n 4",
+    )

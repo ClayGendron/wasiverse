@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -253,10 +254,14 @@ def size_label(count: int) -> str:
     return f"{count} B"
 
 
-def catalog(root: Path) -> list[tuple[str, str, str]]:
+COMMITTED_CATALOG_ENV = "WASIVERSE_COMMITTED_CATALOG"
+
+
+def catalog(root: Path, manifest: Path | None = None) -> list[tuple[str, str, str]]:
     """(name, version, download size) of every catalog program, in the manifest's order. The
     size is of the program's own files as they travel, compressed where the manifest says so."""
-    doc = tomllib.loads((root / "manifests" / "artifacts.toml").read_text(encoding="utf-8"))
+    path = root / "manifests" / "artifacts.toml" if manifest is None else manifest
+    doc = tomllib.loads(path.read_text(encoding="utf-8"))
     return [
         (
             str(p["name"]),
@@ -458,7 +463,92 @@ def test_the_readmes_programs_are_the_catalogs() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     rows = table_rows(section(text, "The Programs"))
     assert all(len(r) == 4 and r[1] for r in rows), rows
-    assert [(r[0].strip("`"), r[2], r[3]) for r in rows] == catalog(ROOT)
+    shown = [(r[0].strip("`"), r[2], r[3]) for r in rows]
+    live = catalog(ROOT)
+    committed = os.environ.get(COMMITTED_CATALOG_ENV)
+    if committed is None:
+        assert shown == live
+        return
+    assert committed.strip(), f"{COMMITTED_CATALOG_ENV} is empty"
+    committed_path = Path(committed)
+    if not committed_path.is_absolute():
+        committed_path = ROOT / committed_path
+    assert committed_path.is_file(), f"{COMMITTED_CATALOG_ENV} is absent: {committed_path}"
+    assert shown == catalog(ROOT, committed_path)
+    assert [(name, ver) for name, ver, _ in shown] == [(name, ver) for name, ver, _ in live]
+
+
+def test_the_readmes_programs_check_holds_against_a_saved_committed_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a release job replaces manifests/artifacts.toml with freshly built guests whose
+    download sizes differ, saving the committed catalog in WASIVERSE_COMMITTED_CATALOG keeps
+    README's sizes held to the committed catalog while names, order, and versions are still held
+    to the live catalog."""
+    readme = (
+        "# Title\n\n## The Programs\n\n"
+        "| Program | What it is | Version | Download |\n"
+        "|---|---|---|---|\n"
+        "| `python` | CPython | 3.15.2 | 294.2 MiB |\n"
+        "| `jq` | jaq | 3.2.0 | 1.4 MiB |\n"
+    )
+    committed = (
+        '[[programs]]\nname = "python"\nversion = "3.15.2"\n'
+        "[[programs.files]]\nsize_bytes = 308500063\n\n"
+        '[[programs]]\nname = "jq"\nversion = "3.2.0"\n'
+        "[[programs.files]]\nsize_bytes = 3035870\ncompressed_size_bytes = 1518289\n"
+    )
+    built = (
+        '[[programs]]\nname = "python"\nversion = "3.15.2"\n'
+        "[[programs.files]]\nsize_bytes = 311427072\n\n"
+        '[[programs]]\nname = "jq"\nversion = "3.2.0"\n'
+        "[[programs.files]]\nsize_bytes = 3035870\ncompressed_size_bytes = 1572864\n"
+    )
+    (tmp_path / "README.md").write_text(readme, encoding="utf-8")
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "artifacts.toml").write_text(built, encoding="utf-8")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "committed-artifacts.toml").write_text(committed, encoding="utf-8")
+    monkeypatch.setattr("tests.test_front_pages.ROOT", tmp_path)
+
+    # Without the saved committed catalog, the size drift fails.
+    monkeypatch.delenv("WASIVERSE_COMMITTED_CATALOG", raising=False)
+    with pytest.raises(AssertionError):
+        test_the_readmes_programs_are_the_catalogs()
+
+    # With the saved committed catalog (relative or absolute), matching committed sizes and live
+    # names, order, and versions pass.
+    monkeypatch.setenv("WASIVERSE_COMMITTED_CATALOG", "build/committed-artifacts.toml")
+    test_the_readmes_programs_are_the_catalogs()
+    monkeypatch.setenv(
+        "WASIVERSE_COMMITTED_CATALOG", str(tmp_path / "build" / "committed-artifacts.toml")
+    )
+    test_the_readmes_programs_are_the_catalogs()
+    monkeypatch.setenv("WASIVERSE_COMMITTED_CATALOG", "build/committed-artifacts.toml")
+
+    # A wrong size in README against the committed catalog still fails.
+    (tmp_path / "README.md").write_text(readme.replace("294.2 MiB", "294.0 MiB"), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        test_the_readmes_programs_are_the_catalogs()
+    (tmp_path / "README.md").write_text(readme, encoding="utf-8")
+
+    # A version or order drift in the live catalog still fails.
+    (tmp_path / "manifests" / "artifacts.toml").write_text(
+        built.replace('version = "3.15.2"', 'version = "3.15.3"'), encoding="utf-8"
+    )
+    with pytest.raises(AssertionError):
+        test_the_readmes_programs_are_the_catalogs()
+    first, second = built.split("\n\n", 1)
+    (tmp_path / "manifests" / "artifacts.toml").write_text(f"{second}\n{first}\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        test_the_readmes_programs_are_the_catalogs()
+    (tmp_path / "manifests" / "artifacts.toml").write_text(built, encoding="utf-8")
+
+    # A missing, empty, or blank path fails closed.
+    for bad in ("build/absent.toml", "", "   "):
+        monkeypatch.setenv("WASIVERSE_COMMITTED_CATALOG", bad)
+        with pytest.raises(AssertionError):
+            test_the_readmes_programs_are_the_catalogs()
 
 
 def test_the_readmes_install_line_is_the_crates_version() -> None:

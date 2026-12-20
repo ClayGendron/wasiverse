@@ -705,6 +705,10 @@ jobs:
           # module: the checks serve the guests from one folder and count each request. The
           # download gate and the run of the macOS command load a precompiled module.
           python3 -I release/catalog_without_precompiled.py incoming/stage1-manifest/artifacts.toml build/guest-pins.toml
+          # Keep the checkout's committed catalog beside the built one so the README table check
+          # still holds the committed download sizes while holding names, order, and versions to
+          # the newly built catalog.
+          cp manifests/artifacts.toml build/committed-artifacts.toml
           cp build/guest-pins.toml manifests/artifacts.toml
           cp build/guest-pins.toml crates/wasiverse-catalog/artifacts.toml
           for f in incoming/guests/*; do
@@ -756,6 +760,7 @@ jobs:
           WASIVERSE_STRICT_SKIPS=1 WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 \
             WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_REQUIRE_TYPESCRIPT=0 \
             WASIVERSE_REQUIRE_RELEASE_LINT=0 WASIVERSE_REQUIRE_POWERSHELL=0 \
+            WASIVERSE_COMMITTED_CATALOG=build/committed-artifacts.toml \
             WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests/ -q -n 4
           # The program cases must also run Python's case on every surface, as in CI.
