@@ -1,0 +1,31 @@
+module host
+  __all__: PROTOCOL, ToolError, ToolDenied, ToolArgumentError, ToolTimeout, ToolCancelled, ToolTooLarge, ToolBudgetExceeded, ToolProtocolError
+  PROTOCOL = 1
+  exception ToolError(Exception)
+    kind = 'tool_error'
+  exception ToolDenied(ToolError, PermissionError)
+    kind = 'denied'
+  exception ToolArgumentError(ToolError, TypeError)
+    kind = 'invalid_arguments'
+  exception ToolTimeout(ToolError, TimeoutError)
+    kind = 'timeout'
+  exception ToolCancelled(ToolError)
+    kind = 'cancelled'
+  exception ToolTooLarge(ToolError)
+    kind = 'too_large'
+  exception ToolBudgetExceeded(ToolError)
+    kind = 'budget_exceeded'
+  exception ToolProtocolError(ToolError)
+    kind = 'protocol'
+module host.display
+  __all__: display
+  def display(*objs)
+module host.figures
+  __all__: (none)
+  FigureCanvas = FigureCanvasAgg
+  FigureManager = FigureManagerBase
+  def show(*args, **kwargs)
+module host.tools
+  __all__: made at import
+  def __dir__()
+  def __getattr__(name)
