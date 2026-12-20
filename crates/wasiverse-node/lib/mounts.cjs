@@ -12,6 +12,9 @@ const {
   codeOf,
   FAULT,
   Errno,
+  ownOptions,
+  refuseUnknown,
+  checkSwitch,
 } = require("./errors.cjs");
 
 // Files held in memory, by path, with empty folders. A caller makes one to mount files from
@@ -30,6 +33,9 @@ class MemorySource {
   }
 }
 
+// The options a `Mount` takes.
+const MOUNT_KEYS = new Set(["writable"]);
+
 // A folder the program sees at `sandboxPath`, served by `source`: a `MemorySource`, handlers
 // by path (`stat`, `list`, `read`, and for a writable mount `write`, `mkdir`, `remove`,
 // `rmdir`, `rename`), or one handler by open handle (`handle`), which answers each file request
@@ -44,9 +50,13 @@ class Mount {
     if (typeof sandboxPath !== "string") {
       throw invalid("a Mount's sandboxPath must be a string");
     }
+    // The options are read as their own keys alone, as every options object of the library is,
+    // so a key the caller misspelt, or one a change to `Object.prototype` lends, is never read.
+    const o = ownOptions(options, "a Mount's options");
+    refuseUnknown(o, MOUNT_KEYS, "a Mount's ");
     this.source = source;
     this.sandboxPath = sandboxPath;
-    this.writable = Boolean(options && options.writable);
+    this.writable = checkSwitch(o.writable, "a Mount's writable");
     if (source instanceof MemorySource) {
       this.kind = "memory";
     } else if (typeof source.handle === "function") {

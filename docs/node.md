@@ -428,7 +428,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 
 ### Mounts
 
-`new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. The source is one of three kinds.
+`new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. `writable` is `true` or `false`, and `false` when left out. Any other value, or any other key, is refused. The source is one of three kinds.
 
 | Source | What it serves |
 |---|---|

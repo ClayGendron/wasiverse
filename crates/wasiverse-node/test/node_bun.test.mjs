@@ -429,6 +429,34 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.ok(faultRes.files.faults.length >= 1, "expected recorded FileFault for throw null");
   assert.equal(faultRes.files.faults[0].error, "stat: null");
 
+  // A Mount's options are read as its own keys. `writable` is true or false, and any other key
+  // is refused by name, so a misspelt option or a switch given as a string never passes as
+  // another value. A key the options only inherit is not read.
+  const pathHandlers = { stat: () => ({ kind: "dir" }), list: () => [], read: () => Buffer.alloc(0) };
+  for (const [options, message] of [
+    [{ writable: "false" }, "a Mount's writable must be true or false"],
+    [{ writable: 1 }, "a Mount's writable must be true or false"],
+    [{ writeable: true }, "a Mount's unknown option 'writeable'"],
+    [true, "a Mount's options must be an object"],
+    [["writable"], "a Mount's options must be an object"],
+  ]) {
+    assert.throws(
+      () => new Mount(pathHandlers, "/", options),
+      (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID && err.message === message,
+      JSON.stringify(options)
+    );
+  }
+  assert.equal(new Mount(pathHandlers, "/", { writable: true }).writable, true);
+  assert.equal(new Mount(pathHandlers, "/", { writable: null }).writable, false);
+  assert.equal(new Mount(pathHandlers, "/", Object.create({ writable: true })).writable, false);
+  Object.prototype.writable = true;
+  try {
+    assert.equal(new Mount(pathHandlers, "/").writable, false);
+    assert.equal(new Mount(pathHandlers, "/", {}).writable, false);
+  } finally {
+    delete Object.prototype.writable;
+  }
+
   // A source that is none of the three forms, or a mount that is not a Mount, is refused.
   assert.throws(
     () => new Mount({ bogus: true }, "/"),
