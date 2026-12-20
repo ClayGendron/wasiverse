@@ -1976,6 +1976,60 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
   }
 });
 
+// A change to `Object.prototype` changes nothing the library reads of its own records: a tool
+// call is not read as stopped, output still comes, and an answer has no pending work it did not
+// make. A program's tool arguments with a key named `__proto__` are refused, as the tool's
+// refusal, so no merge in a tool can reach the host's prototypes. A child runs the calls.
+testCase("a_changed_object_prototype_changes_nothing_the_library_reads", () => {
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { tool, runWasm, runWasmAsync } = api;
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "tool_frames.wasm"))};
+    const frame = (args) => JSON.stringify({ v: 1, id: 1, op: "call", tool: "give", args }) + "\\n";
+    let given = null;
+    const give = tool({ name: "give", description: "Give.", inputSchema: { type: "object" }, fn: (a) => { given = a; return 7; } });
+    const seen = {};
+    for (const [key, value] of Object.entries({ stopped: "timeout", pending: { then() {} }, outputFailed: true, value: 99 })) {
+      Object.prototype[key] = value;
+    }
+    try {
+      for (const how of ["sync", "async"]) {
+        const run = how === "sync" ? runWasm : runWasmAsync;
+        const chunks = [];
+        const done = await run(wasm, ["t"], { stdin: frame({ a: 1 }), tools: [give], onOutput: (c) => chunks.push(c.stream) });
+        seen[how] = [done.exitCode, done.stdout.toString().split("\\n")[0], chunks.length > 0];
+        given = null;
+        const proto = await run(wasm, ["t"], { stdin: frame(JSON.parse('{"__proto__": {"polluted": 1}}')), tools: [give] });
+        seen[how + " __proto__"] = [proto.exitCode, proto.stdout.toString().split("\\n")[0], given === null];
+      }
+    } finally {
+      for (const key of ["stopped", "pending", "outputFailed", "value"]) delete Object.prototype[key];
+    }
+    seen.polluted = Object.prototype.polluted === undefined;
+    console.log(JSON.stringify(seen));
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: REPO_ROOT,
+    timeout: 60000,
+    encoding: "utf8",
+  });
+  assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+  assert.equal(proc.status, 0, proc.stderr);
+  const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+  const ok = JSON.stringify({ v: 1, id: 1, ok: true, value: 7 });
+  const refused = JSON.stringify({
+    v: 1,
+    id: 1,
+    ok: false,
+    error: { kind: "tool_error", message: "the arguments hold a key named __proto__, which is not taken" },
+  });
+  for (const how of ["sync", "async"]) {
+    assert.deepEqual(seen[how], [0, ok, true], how);
+    assert.deepEqual(seen[`${how} __proto__`], [0, refused, true], `${how} __proto__`);
+  }
+  assert.equal(seen.polluted, true);
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {

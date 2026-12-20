@@ -251,13 +251,15 @@ function prepareOptions(options, kind) {
   checkKeys(o, kind);
   const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
-  const handlers = {
+  // The run's own record, with no prototype, so `outputFailed` and the rest are read as its own.
+  const handlers = Object.assign(Object.create(null), {
     onHostCall: checkFunction(o.onHostCall, "onHostCall"),
     gate: checkFunction(o.gate, "gate"),
     onOutput: checkOutput(o),
     tools: tools.byName,
     served: mounts.served,
-  };
+    outputFailed: false,
+  });
   const native = {
     env: checkEnv(o.env),
     cwd: checkText(o.cwd, "cwd"),
@@ -350,7 +352,7 @@ function prepareTurn(options, session) {
     streamOutput: onOutput !== null,
   };
   assertNoBigInt(native, "options");
-  const handlers = { ...session, onOutput };
+  const handlers = Object.assign(Object.create(null), session, { onOutput, outputFailed: false });
   return { native: jsonOf(native), handlers };
 }
 
@@ -402,7 +404,7 @@ class Display {
   constructor(raw) {
     this.data = Object.freeze(
       Object.fromEntries(
-        raw.data.map(([mime, c]) => [mime, c.b64 === undefined ? c.text : Buffer.from(c.b64, "base64")])
+        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "b64") ? Buffer.from(c.b64, "base64") : c.text])
       )
     );
     this.truncated = Object.freeze(raw.truncated);
@@ -574,14 +576,17 @@ const TIMER_MAX_MS = 2 ** 31 - 1;
 
 function race(work, signal, limitMs) {
   const pending = Promise.resolve().then(work);
-  const racers = [pending.then((value) => ({ value }))];
+  // Each result is a record with no prototype, so a key a change to `Object.prototype` adds, such
+  // as `stopped`, is never read as the record's own.
+  const record = (fields) => Object.assign(Object.create(null), fields);
+  const racers = [pending.then((value) => record({ value }))];
   let timer = null;
   let onAbort = null;
   if (signal) {
-    if (signal.aborted) return Promise.resolve({ stopped: "cancelled", pending });
+    if (signal.aborted) return Promise.resolve(record({ stopped: "cancelled", pending }));
     racers.push(
       new Promise((resolve) => {
-        onAbort = () => resolve({ stopped: "cancelled", pending });
+        onAbort = () => resolve(record({ stopped: "cancelled", pending }));
         signal.addEventListener("abort", onAbort, { once: true });
       })
     );
@@ -596,7 +601,7 @@ function race(work, signal, limitMs) {
           if (left > TIMER_MAX_MS) {
             timer = setTimeout(() => arm(Math.ceil(end - performance.now())), TIMER_MAX_MS);
           } else {
-            timer = setTimeout(() => resolve({ stopped: "timeout", pending }), Math.max(left, 0));
+            timer = setTimeout(() => resolve(record({ stopped: "timeout", pending })), Math.max(left, 0));
           }
         };
         arm(Math.ceil(limitMs));
@@ -700,7 +705,10 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
       if (ev.kind === "done") return new Completed(ev.result);
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
-      const { pending, ...rest } = answer;
+      // An answer this package built; `pending` is read as its own, never from a prototype.
+      const pending = Object.hasOwn(answer, "pending") ? answer.pending : undefined;
+      const rest = Object.assign(Object.create(null), answer);
+      delete rest.pending;
       rethrow(() => answerWith(stepper, handlers, ev.kind, wire(rest)));
       if (pending) pending.then(() => running.ended(), () => running.ended());
     }

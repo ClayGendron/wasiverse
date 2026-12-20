@@ -100,14 +100,22 @@ function tagShaped(value) {
 
 // An argument value as JavaScript reads it: `{"$bytes": ...}` is a Buffer, `{"$bigint": ...}` a
 // BigInt, and `{"$object": ...}` the program's own object of that shape.
+//
+// A key named `__proto__` is refused, and the call fails as one the tool refused: an ordinary
+// assignment of that key, as a merge in a tool makes, changes an object's prototype, so a
+// program could reach the host's objects through it. No other key is dropped or refused.
 function fromWire(text) {
-  return JSON.parse(text, (_key, value) => {
+  return JSON.parse(text, (key, value) => {
+    if (key === "__proto__") throw new ToolError("the arguments hold a key named __proto__, which is not taken");
     switch (tagShaped(value)) {
       case "$bytes":
         return Buffer.from(value.$bytes, "base64");
       case "$bigint":
         return BigInt(value.$bigint);
       case "$object":
+        if (value.$object.some((entry) => Array.isArray(entry) && entry[0] === "__proto__")) {
+          throw new ToolError("the arguments hold a key named __proto__, which is not taken");
+        }
         return Object.fromEntries(value.$object);
       default:
         return value;

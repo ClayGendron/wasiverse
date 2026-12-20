@@ -243,6 +243,16 @@ function settled(reply) {
   return new Promise((resolve, reject) => Reflect.apply(then, reply, [resolve, reject]));
 }
 
+// A request as the path adapter reads it: a copy whose objects have no prototype, so a field a
+// request leaves out, such as a write's `At`, is never read from a change to `Object.prototype`.
+function requestOf(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(requestOf);
+  const out = Object.create(null);
+  for (const [key, item] of Object.entries(value)) out[key] = requestOf(item);
+  return out;
+}
+
 // A reply as the addon reads it. Any exception the copy raises is the mount's fault.
 function toWire(value) {
   try {
@@ -787,7 +797,7 @@ class PathMountAdapter {
   dispatchSync(req) {
     let reply;
     try {
-      reply = this._dispatchSync(req);
+      reply = this._dispatchSync(requestOf(req));
     } catch (err) {
       throw readingFault(err);
     }
@@ -797,7 +807,7 @@ class PathMountAdapter {
   async dispatchAsync(req) {
     let reply;
     try {
-      reply = await this._dispatchAsync(req);
+      reply = await this._dispatchAsync(requestOf(req));
     } catch (err) {
       throw readingFault(err);
     }
