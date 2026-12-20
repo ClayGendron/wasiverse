@@ -244,14 +244,14 @@
           "boom"
         ]
       },
-      "denied": [
-        "/no"
-      ],
       "code": "import os\nfor _ in range(1005):\n    try:\n        os.stat('/w/bad.txt')\n    except OSError:\n        pass\n    try:\n        os.mkdir('/w/no')\n    except OSError:\n        pass\n",
       "expect": {
         "faults_count": 1000,
         "refused_count": 1000
-      }
+      },
+      "refuses_changes": [
+        "/no"
+      ]
     },
     {
       "id": "a_name_with_a_colon_is_refused_before_the_provider_is_asked",
@@ -737,6 +737,132 @@
         "/a.txt": "ro"
       },
       "code": "import os\nfor what, call in [('open', lambda: open('/r/a.txt', 'w')), ('create', lambda: open('/r/new', 'x')), ('mkdir', lambda: os.mkdir('/r/d')), ('remove', lambda: os.remove('/r/a.txt')), ('rename', lambda: os.rename('/r/a.txt', '/r/b.txt'))]:\n    try:\n        call()\n    except OSError as e:\n        print(what, e.errno)\nprint(open('/r/a.txt').read(), os.listdir('/r'))\n"
+    },
+    {
+      "id": "a_create_linux_refuses_changes_nothing",
+      "files": {
+        "/f": "file f",
+        "/d/x.txt": "in d"
+      },
+      "code": "import errno, os\nW, C, T, X = os.O_WRONLY, os.O_CREAT, os.O_TRUNC, os.O_EXCL\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('trunc folder', lambda: os.open('/w/d', W | C | T))\nattempt('create under file', lambda: os.open('/w/f/x', W | C))\nattempt('exclusive under file', lambda: os.open('/w/f/x2', W | C | X))\nattempt('trunc under file', lambda: os.open('/w/f/x3', W | C | T))\nattempt('create under missing', lambda: os.open('/w/m/x', W | C))\nattempt('trunc under missing', lambda: os.open('/w/m/x', W | C | T))\nattempt('exclusive under missing', lambda: os.open('/w/m/x', W | C | X))\nattempt('create in folder', lambda: os.close(os.open('/w/d/new', W | C)))\n",
+      "expect": {
+        "stdout": "trunc folder EISDIR\ncreate under file ENOTDIR\nexclusive under file ENOTDIR\ntrunc under file ENOTDIR\ncreate under missing ENOENT\ntrunc under missing ENOENT\nexclusive under missing ENOENT\ncreate in folder ok\n",
+        "changes": [
+          [
+            "write",
+            "/d/new",
+            ""
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a_mkdir_linux_refuses_changes_nothing",
+      "files": {
+        "/f": "file f",
+        "/d/x.txt": "in d"
+      },
+      "code": "import errno, os\nW, C, T, X = os.O_WRONLY, os.O_CREAT, os.O_TRUNC, os.O_EXCL\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('under file', lambda: os.mkdir('/w/f/sub'))\nattempt('under missing', lambda: os.mkdir('/w/m/sub'))\nattempt('on file', lambda: os.mkdir('/w/f'))\nattempt('on folder', lambda: os.mkdir('/w/d'))\nattempt('in folder', lambda: os.mkdir('/w/d/e'))\n",
+      "expect": {
+        "stdout": "under file ENOTDIR\nunder missing ENOENT\non file EEXIST\non folder EEXIST\nin folder ok\n",
+        "changes": [
+          [
+            "mkdir",
+            "/d/e"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a_remove_linux_refuses_changes_nothing",
+      "files": {
+        "/f": "file f",
+        "/d/x.txt": "in d"
+      },
+      "code": "import errno, os\nW, C, T, X = os.O_WRONLY, os.O_CREAT, os.O_TRUNC, os.O_EXCL\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('remove folder', lambda: os.remove('/w/d'))\nattempt('remove under file', lambda: os.remove('/w/f/x'))\nattempt('remove missing', lambda: os.remove('/w/m'))\nattempt('rmdir file', lambda: os.rmdir('/w/f'))\nattempt('rmdir full folder', lambda: os.rmdir('/w/d'))\nattempt('rmdir under file', lambda: os.rmdir('/w/f/x'))\nattempt('rmdir missing', lambda: os.rmdir('/w/m'))\nattempt('remove file', lambda: os.remove('/w/d/x.txt'))\nattempt('rmdir empty folder', lambda: os.rmdir('/w/d'))\n",
+      "expect": {
+        "stdout": "remove folder EISDIR\nremove under file ENOTDIR\nremove missing ENOENT\nrmdir file ENOTDIR\nrmdir full folder ENOTEMPTY\nrmdir under file ENOTDIR\nrmdir missing ENOENT\nremove file ok\nrmdir empty folder ok\n",
+        "changes": [
+          [
+            "remove",
+            "/d/x.txt"
+          ],
+          [
+            "rmdir",
+            "/d"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a_rename_linux_refuses_changes_nothing",
+      "files": {
+        "/f": "file f",
+        "/d/x.txt": "in d"
+      },
+      "code": "import errno, os\nW, C, T, X = os.O_WRONLY, os.O_CREAT, os.O_TRUNC, os.O_EXCL\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nos.mkdir('/w/e')\nattempt('file onto folder', lambda: os.rename('/w/f', '/w/d'))\nattempt('folder onto file', lambda: os.rename('/w/d', '/w/f'))\nattempt('folder onto full folder', lambda: os.rename('/w/e', '/w/d'))\nattempt('folder into itself', lambda: os.rename('/w/d', '/w/d/sub'))\nattempt('under a file', lambda: os.rename('/w/f', '/w/d/x.txt/new'))\nattempt('under missing', lambda: os.rename('/w/f', '/w/m/new'))\nattempt('missing source', lambda: os.rename('/w/m', '/w/z'))\nattempt('onto itself', lambda: os.rename('/w/f', '/w/f'))\nattempt('file to new name', lambda: os.rename('/w/f', '/w/g'))\n",
+      "expect": {
+        "stdout": "file onto folder EISDIR\nfolder onto file ENOTDIR\nfolder onto full folder ENOTEMPTY\nfolder into itself EINVAL\nunder a file ENOTDIR\nunder missing ENOENT\nmissing source ENOENT\nonto itself ok\nfile to new name ok\n",
+        "changes": [
+          [
+            "mkdir",
+            "/e"
+          ],
+          [
+            "rename",
+            "/f",
+            "/g"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a_write_that_returns_an_errno_fails_with_it",
+      "files": {
+        "/a.txt": "old"
+      },
+      "write_returns": {
+        "errno": "ENOSPC"
+      },
+      "code": "import errno\nf = open('/w/a.txt', 'r+')\nf.write('new')\ntry:\n    f.close()\nexcept OSError as e:\n    print('close', errno.errorcode[e.errno])\nprint(open('/w/a.txt').read())\n",
+      "expect": {
+        "stdout": "close ENOSPC\nold\n",
+        "tree": {
+          "files": {
+            "/a.txt": "old"
+          },
+          "dirs": [
+            "/"
+          ]
+        }
+      }
+    },
+    {
+      "id": "a_path_inode_has_53_bits_the_same_in_both",
+      "files": {
+        "/a.txt": "a"
+      },
+      "code": "import os\nprint(os.stat('/w/a.txt').st_ino)\n",
+      "expect": {
+        "stdout": "1824661254240852\n"
+      }
+    },
+    {
+      "id": "the_inode_table_never_gives_two_live_files_one_number",
+      "files": {},
+      "code": "import os\nos.mkdir('/w/d')\nopen('/w/d/a', 'w').close()\nos.rename('/w/d/a', '/w/b')\nos.rename('/w/d', '/w/e')\nos.mkdir('/w/d')\nopen('/w/d/a', 'w').close()\nprint(os.path.samefile('/w/d/a', '/w/b'))\nos.mkdir('/w/q')\nopen('/w/q/x', 'w').close()\nos.rename('/w/q/x', '/w/k')\nos.rmdir('/w/q')\nos.mkdir('/w/y')\nopen('/w/y/x', 'w').close()\nos.rename('/w/y', '/w/q')\nprint(os.path.samefile('/w/q/x', '/w/k'))\ninos = [os.stat(p).st_ino for p in ('/w/b', '/w/d/a', '/w/e', '/w/k', '/w/q/x')]\nprint(len(set(inos)))\n",
+      "expect": {
+        "stdout": "False\nFalse\n5\n"
+      }
+    },
+    {
+      "id": "a_handle_provider_is_given_no_name_with_a_colon_or_backslash",
+      "files": {},
+      "handle_mount": true,
+      "code": "import errno, os\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('stat colon', lambda: os.stat('/h/a:b'))\nattempt('stat backslash', lambda: os.stat('/h/a\\\\b'))\nattempt('create colon', lambda: open('/h/x:y', 'w'))\nattempt('mkdir colon', lambda: os.mkdir('/h/c:d'))\nattempt('remove backslash', lambda: os.remove('/h/r\\\\s'))\nattempt('rename onto colon', lambda: os.rename('/h/ok', '/h/p:q'))\nattempt('stat plain', lambda: os.stat('/h/ok'))\n",
+      "expect": {
+        "stdout": "stat colon EINVAL\nstat backslash EINVAL\ncreate colon EINVAL\nmkdir colon EINVAL\nremove backslash EINVAL\nrename onto colon EINVAL\nstat plain ENOENT\n"
+      }
     }
   ]
 }

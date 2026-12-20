@@ -32,9 +32,11 @@ if str(SCRIPTS) not in sys.path:
 
 from buildcheck import notices  # noqa: E402
 
-# A MANIFEST of three packages, one of them named as its pin names it.
+# A MANIFEST of four packages, two of them named as their pins name them, and the one crate
+# the set links into Rust's own notice. Every set links Rust, so every MANIFEST lists a crate.
 MANIFEST = (
     "python 3.15.2\npackage numpy 2.5.4\npackage sqlite-autoconf 3540100\npackage tqdm 4.70.1\n"
+    "package rust-std 1.100.0\nx-rust 1.100.0 panic=unwind\nx-rust-crate cfg-if 1.0.4 rust\n"
 )
 
 
@@ -50,14 +52,15 @@ def _wheel() -> bytes:
 
 
 # Each package's notice opens with a part naming the package and the version the set ships.
-VERSIONS = {"numpy": "2.5.4", "sqlite": "3540100", "tqdm": "4.70.1"}
+VERSIONS = {"numpy": "2.5.4", "sqlite": "3540100", "tqdm": "4.70.1", "rust": "1.100.0"}
 
 
 def _python_notices() -> dict[str, bytes]:
     found = {
         f"{name}.txt": _part(f"{name} LICENSE", "Permission is granted.")
-        for name in ("cpython", "numpy", "sqlite", "tqdm", "wasi-libc", "llvm-runtimes")
+        for name in ("cpython", "numpy", "sqlite", "tqdm", "rust", "wasi-libc", "llvm-runtimes")
     }
+    found["rust.txt"] += _part("cfg-if 1.0.4 LICENSE-MIT", "MIT")
     for name, version in VERSIONS.items():
         found[f"{name}.txt"] = _part(f"{name} {version}", "Its notices.") + found[f"{name}.txt"]
     for name, words in notices.VENDORED.items():
@@ -139,28 +142,21 @@ def test_a_notice_for_another_version_than_the_set_ships_is_named() -> None:
         ("python 3.15.2\n", "the MANIFEST lists no package"),
         (
             MANIFEST + "package scipy 1.18.1 extra\n",
-            "MANIFEST line 5 is no package line: 'package scipy 1.18.1 extra'",
+            "MANIFEST line 8 is no package line: 'package scipy 1.18.1 extra'",
         ),
-        (MANIFEST + "package scipy\n", "MANIFEST line 5 is no package line: 'package scipy'"),
+        (MANIFEST + "package scipy\n", "MANIFEST line 8 is no package line: 'package scipy'"),
     ],
 )
 def test_a_package_list_that_is_empty_or_unread_is_named(manifest: str, error: str) -> None:
     assert error in notices.python_notice_errors(_python_notices(), manifest)
 
 
-# A set with Rust: rust-std's notice, and two crates the build linked, each into one package.
-RUST_MANIFEST = (
-    MANIFEST
-    + "package rust-std 1.100.0\npackage pydantic-core 2.50.4\nx-rust 1.100.0 panic=unwind\n"
-    + "x-rust-crate cfg-if 1.0.4 rust\nx-rust-crate ahash 0.8.12 pydantic-core\n"
-)
+# A set with a package of Rust, which links a crate into that package's notice.
+RUST_MANIFEST = MANIFEST + "package pydantic-core 2.50.4\nx-rust-crate ahash 0.8.12 pydantic-core\n"
 
 
 def _rust_notices() -> dict[str, bytes]:
     found = _python_notices()
-    found["rust.txt"] = _part("rust 1.100.0", "Its notices.") + _part(
-        "cfg-if 1.0.4 LICENSE-MIT", "MIT"
-    )
     found["pydantic-core.txt"] = (
         _part("pydantic-core 2.50.4", "Its notices.")
         + _part("pydantic-core LICENSE", "MIT")
@@ -180,12 +176,15 @@ def test_each_crate_a_python_package_links_has_its_part_in_that_packages_notice(
     ]
 
 
-def test_a_set_with_rust_that_lists_no_crate_is_named() -> None:
+@pytest.mark.parametrize("dropped", [("x-rust-crate",), ("x-rust-crate", "x-rust ")])
+def test_a_set_that_lists_no_crate_is_named(dropped: tuple[str, ...]) -> None:
+    """Every set links Rust's standard library, so a MANIFEST that lists no crate was written
+    by a build that left the crates out, whether or not it kept its `x-rust` line."""
     manifest = "".join(
-        line + "\n" for line in RUST_MANIFEST.splitlines() if not line.startswith("x-rust-crate")
+        line + "\n" for line in RUST_MANIFEST.splitlines() if not line.startswith(dropped)
     )
     assert notices.python_notice_errors(_rust_notices(), manifest) == [
-        "the MANIFEST lists no crate, though the set links Rust (x-rust)"
+        "the MANIFEST lists no crate, though every set links Rust"
     ]
     bad = RUST_MANIFEST + "x-rust-crate ahash 0.8.12\n"
     assert notices.python_notice_errors(_rust_notices(), bad) == [
@@ -259,6 +258,31 @@ def test_a_crate_of_this_project_needs_no_notice_and_every_other_crate_needs_its
     assert _program_errors(found) == []
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["LICENSE-MIT", "MIT-LICENSE", "LICENCE.md", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"],
+)
+def test_a_crate_folder_needs_a_file_named_as_a_licence_or_a_notice(name: str) -> None:
+    """A crate's README may say nothing of its licence, so it is no notice."""
+    found = _program(crates="memchr 2.7.4: MIT\n")
+    found["crates/memchr-2.7.4/README.md"] = b"about memchr"
+    assert _program_errors(found) == ["crates/memchr-2.7.4/ holds no notice for memchr 2.7.4"]
+    found[f"crates/memchr-2.7.4/{name}"] = b"terms"
+    assert _program_errors(found) == []
+
+
+def test_a_crate_that_names_its_licence_file_is_held_to_that_file() -> None:
+    """A crate whose Cargo.toml names a licence file in place of an expression is listed with
+    that file's path, and the file may take any name."""
+    found = _program(crates="demo-terms 1.0.0: docs/TERMS.md\n")
+    found["crates/demo-terms-1.0.0/README.md"] = b"about"
+    assert _program_errors(found) == [
+        "crates/demo-terms-1.0.0/ holds no notice for demo-terms 1.0.0"
+    ]
+    found["crates/demo-terms-1.0.0/TERMS.md"] = b"terms"
+    assert _program_errors(found) == []
+
+
 @pytest.mark.parametrize("listing", ["THIRD-PARTY-CRATES.txt", "CPAN-LICENSES.txt"])
 def test_a_program_without_the_list_of_what_it_bundles_is_named(listing: str) -> None:
     found = _program()
@@ -302,24 +326,9 @@ def test_the_python_set_carries_a_notice_for_every_component() -> None:
 
 
 # Each program other than Python, by its folder under guests/, with its notices file and the
-# lists of what it bundles that it must carry: Rust's crates, or Perl's CPAN distributions.
-CRATES = ("THIRD-PARTY-CRATES.txt",)
-PROGRAMS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "awk": ("awk-notices.zip", ()),
-    "jq": ("jq-notices.zip", CRATES),
-    "js": ("js-notices.zip", CRATES),
-    "perl": ("perl-notices.zip", ("CPAN-LICENSES.txt",)),
-    "rg": ("rg-notices.zip", CRATES),
-    "sed": ("sed-notices.zip", ()),
-    "sqlite3": ("sqlite3-notices.zip", ()),
-    "utils": ("wasiverse-utils-notices.zip", CRATES),
-}
-COMMON = REPO_ROOT / "guests" / "common" / "LICENSES"
-
-
-def _common(rust: bool) -> tuple[str, ...]:
-    names = sorted(p.name for p in COMMON.iterdir() if p.is_file())
-    return tuple(n for n in names if n.startswith("rust-std-") == rust)
+# lists of what it bundles that it must carry: Rust's crates, or Perl's CPAN distributions. The
+# release holds each program it built to the rule through the same table.
+PROGRAMS = notices.PROGRAMS
 
 
 def _catalog_notices() -> dict[str, str]:
@@ -359,19 +368,47 @@ def test_the_catalog_names_the_python_sets_notices() -> None:
 
 @pytest.mark.parametrize("program", list(PROGRAMS))
 def test_each_built_program_carries_a_notice_for_every_component(program: str) -> None:
-    file, lists = PROGRAMS[program]
+    file, _ = PROGRAMS[program]
     require_built_guest(program, (file,))
-    own = sorted(p.name for p in (REPO_ROOT / "guests" / program / "LICENSES").iterdir())
-    found = notices.read_notices(GUESTS_DIR / file)
-    errors = notices.program_notice_errors(
-        program,
-        found,
-        own=tuple(own),
-        runtime=_common(rust=False),
-        rust_runtime=_common(rust=True),
-        lists=lists,
-    )
+    errors = notices.built_program_errors(program, GUESTS_DIR / file, REPO_ROOT / "guests")
     assert errors == [], "\n".join(errors)
+
+
+def _packed(program: str, crates: dict[str, bytes], listed: str) -> bytes:
+    """A notices zip laid out as the build packs one for `program`, with `crates` beside."""
+    guests = REPO_ROOT / "guests"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for path in sorted((guests / "common" / "LICENSES").iterdir()):
+            z.writestr(f"runtime/{path.name}", path.read_bytes())
+        for path in sorted((guests / program / "LICENSES").iterdir()):
+            z.writestr(f"{program}/{path.name}", path.read_bytes())
+        for name, data in crates.items():
+            z.writestr(name, data)
+        z.writestr("THIRD-PARTY-CRATES.txt", "# crates\n" + listed)
+    return out.getvalue()
+
+
+def test_the_release_holds_each_program_it_built_to_the_rule(tmp_path: Path) -> None:
+    """The release's own check of the programs it built, `guests/_verify_oracles.py`, runs the
+    rule above. A notices zip that has each file its older check asked for, and still lacks a
+    crate's notice, stops the release."""
+    sys.path.insert(0, str(REPO_ROOT / "guests"))
+    import _verify_oracles as oracles
+
+    listed = "self_cell 1.3.0: Apache-2.0 (elected from Apache-2.0 OR GPL-2.0-only; zero GPL)\n"
+    crates = {}
+    for n in range(10):
+        listed += f"demo{n} 1.0.0: MIT\n"
+        crates[f"crates/demo{n}-1.0.0/LICENSE-MIT"] = b"terms"
+    crates["crates/self_cell-1.3.0/README.md"] = b"about"
+    zip_path = tmp_path / "jq-notices.zip"
+    zip_path.write_bytes(_packed("jq", crates, listed))
+    with pytest.raises(AssertionError, match=r"crates/self_cell-1\.3\.0/ holds no notice"):
+        oracles.verify_notices_zip("jq", zip_path)
+    crates["crates/self_cell-1.3.0/LICENSE-APACHE"] = b"terms"
+    zip_path.write_bytes(_packed("jq", crates, listed))
+    assert oracles.verify_notices_zip("jq", zip_path) == len(notices.read_notices(zip_path))
 
 
 # What the build writes for the rules above: scripts/assemble_artifacts.py, read as the build

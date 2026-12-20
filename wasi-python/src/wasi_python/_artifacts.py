@@ -17,23 +17,20 @@ _ARTIFACTS_ENV = "WASI_PYTHON_ARTIFACTS"
 
 
 def _checkout_artifact_dir() -> Path | None:
-    """A source checkout's set: only when this package is <project>/src/wasi_python/ and
-    <project>/pyproject.toml names wasi-python. The project sits in the repository whose build
-    makes the set, so the set is that repository's build/artifacts/, beside the project. A copy
-    installed with `pip install --target`, or vendored, inside some project never takes that
-    project's build/."""
+    """A source checkout's build/artifacts/: only when this package is <repo>/src/wasi_python/
+    and <repo>/pyproject.toml names wasi-python. A copy installed with `pip install --target`,
+    or vendored, inside some project never takes that project's build/."""
     package = Path(__file__).resolve().parent
     if package.parent.name != "src":
         return None
-    project = package.parent.parent
+    repo = package.parent.parent
     try:
         import tomllib
 
-        toml = (project / "pyproject.toml").read_text()
-        name = tomllib.loads(toml).get("project", {}).get("name")
+        name = tomllib.loads((repo / "pyproject.toml").read_text()).get("project", {}).get("name")
     except (OSError, ValueError, UnicodeDecodeError, AttributeError):
         return None
-    return project.parent / "build" / "artifacts" if name == "wasi-python" else None
+    return repo / "build" / "artifacts" if name == "wasi-python" else None
 
 
 _CHECKOUT_ARTIFACT_DIR = _checkout_artifact_dir()

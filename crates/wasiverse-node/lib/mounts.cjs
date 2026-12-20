@@ -9,6 +9,7 @@ const {
   describeError,
   namedErrno,
   FAULT,
+  Errno,
 } = require("./errors.cjs");
 
 // Files held in memory, by path, with empty folders. A caller makes one to mount files from
@@ -65,21 +66,64 @@ class HandleAdapter {
     this.handle = handle;
   }
 
+  // A promise is left for the run to refuse, since a blocking run cannot wait for it.
   dispatchSync(req) {
-    return this.handle(req);
+    const reply = this.handle(req);
+    return reply !== null && typeof reply === "object" && typeof reply.then === "function"
+      ? reply
+      : toWire(reply);
   }
 
   async dispatchAsync(req) {
-    return this.handle(req);
+    return toWire(await this.handle(req));
+  }
+
+  // The caller's function keeps what it holds itself.
+  end() {}
+}
+
+const U64_MAX = 2n ** 64n - 1n;
+
+function badAnswer(what) {
+  return Object.assign(fsErr(`bad answer: ${what}`, "EIO"), { [FAULT]: true });
+}
+
+// A reply as the addon reads it: a copy of its plain values. A number must be finite, and a
+// BigInt from 0 to 2^64 - 1 goes as `{"$bigint": "<digits>"}`, since the bridge cannot carry
+// one. The addon then reads each number as its field takes it. A function, a symbol, a BigInt
+// out of range, or a reply nested past any reply's depth is the mount's fault, and so is any
+// value the addon cannot read, so no answer of a mount can end the run or the process.
+function toWire(value, depth = 0) {
+  if (depth > 16) throw badAnswer("nested too deep");
+  switch (typeof value) {
+    case "number":
+      if (!Number.isFinite(value)) throw badAnswer(`the number ${value}`);
+      return value;
+    case "bigint":
+      if (value < 0n || value > U64_MAX) throw badAnswer(`the number ${value}`);
+      return { $bigint: value.toString() };
+    case "string":
+    case "boolean":
+      return value;
+    case "object": {
+      if (value === null) return null;
+      if (Array.isArray(value)) return value.map((item) => toWire(item, depth + 1));
+      const out = {};
+      for (const [key, item] of Object.entries(value)) {
+        if (item !== undefined) out[key] = toWire(item, depth + 1);
+      }
+      return out;
+    }
+    default:
+      throw badAnswer(`a ${typeof value}`);
   }
 }
 
-// A path's inode number: the first four bytes of the SHA-256 of its path, little-endian, with the
-// top bit cleared and the low bit set. Python computes the same number, and the addon takes a
-// number in 31 bits.
+// A path's inode number: the low 53 bits of the SHA-256 of its path, little-endian, or 1 where
+// those are 0. A number holds an integer exactly up to 53 bits, and Python computes the same.
 function pathIno(pathKey) {
   const digest = crypto.createHash("sha256").update(pathKey, "utf8").digest();
-  return (digest.readUInt32LE(0) & 0x7fffffff) | 1;
+  return (digest[6] & 0x1f) * 2 ** 48 + digest.readUIntLE(0, 6) || 1;
 }
 
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", and a file when
@@ -96,17 +140,20 @@ function isDirKind(info) {
   throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
 }
 
+// A stat's counts go to the addon as the provider gave them, so a value no count can be, such
+// as NaN, a fraction, or a string, is the provider's fault and not read as some other number.
 function makeStat(info, ino) {
   const isDir = isDirKind(info);
+  const given = info || {};
   return {
     dev: 1,
-    ino: Number((info && info.inode) || ino),
+    ino: given.inode || ino,
     file_type: isDir ? "Directory" : "RegularFile",
-    nlink: Number((info && info.nlink) || 1),
-    size: Number((info && info.size) || 0),
-    atim_ns: Number((info && info.atimeNs) || 0),
-    mtim_ns: Number((info && info.mtimeNs) || 0),
-    ctim_ns: Number((info && info.ctimeNs) || 0),
+    nlink: given.nlink ?? 1,
+    size: given.size ?? 0,
+    atim_ns: given.atimeNs ?? 0,
+    mtim_ns: given.mtimeNs ?? 0,
+    ctim_ns: given.ctimeNs ?? 0,
   };
 }
 
@@ -183,6 +230,23 @@ function checkedStatAt(pathKey) {
   };
 }
 
+// The functions that change what a provider holds. Each returns nothing, and a returned `Errno`
+// is that error, as in Python. Any other value they return is ignored.
+const CHANGING = new Set(["write", "mkdir", "remove", "rmdir", "rename"]);
+
+function answered(name, value) {
+  if (CHANGING.has(name) && typeof value === "string" && Object.hasOwn(Errno, value)) {
+    throw fsErr(`${name} returned ${value}`, value);
+  }
+  return value;
+}
+
+// The folder that holds `pathKey`, a path of the mount.
+function parentOf(pathKey) {
+  const at = pathKey.lastIndexOf("/");
+  return at <= 0 ? "/" : pathKey.slice(0, at);
+}
+
 function checkedList(items) {
   for (const entry of items || []) isDirKind(entry);
   return items || [];
@@ -198,12 +262,40 @@ class PathMountAdapter {
     // The inode numbers of the paths a rename moved a file to, and of those it left, so a file
     // keeps its number across a rename and a new file at the old path gets a new one.
     this.inodes = new Map();
-    this.renames = 0;
+    // The path that holds each of the table's numbers, so it gives no number twice.
+    this.held = new Map();
   }
 
   // The inode number of the file at `pathKey`.
   _ino(pathKey) {
-    return this.inodes.get(pathKey) || pathIno(pathKey);
+    const kept = this.inodes.get(pathKey);
+    if (kept !== undefined) return kept;
+    let ino = pathIno(pathKey);
+    if (this.held.has(ino)) {
+      // A file that moved away took this path's own number, so a file here gets one of its own.
+      ino = this._freshIno(pathKey);
+      this._holdIno(pathKey, ino);
+    }
+    return ino;
+  }
+
+  // A number for `pathKey` that the table holds for no path.
+  _freshIno(pathKey) {
+    for (let k = 1; ; k += 1) {
+      const ino = pathIno(`${pathKey}\0${k}`);
+      if (!this.held.has(ino)) return ino;
+    }
+  }
+
+  _holdIno(pathKey, ino) {
+    this.inodes.set(pathKey, ino);
+    this.held.set(ino, pathKey);
+  }
+
+  _dropIno(pathKey) {
+    const ino = this.inodes.get(pathKey);
+    this.inodes.delete(pathKey);
+    if (ino !== undefined && this.held.get(ino) === pathKey) this.held.delete(ino);
   }
 
   // Carry the inode numbers of `oldPath`, of what is under it, and of the files open there, to
@@ -222,18 +314,45 @@ class PathMountAdapter {
     }
     for (const p of [...this.inodes.keys()]) {
       if (p === oldPath || p === newPath || p.startsWith(oldPrefix) || p.startsWith(newPrefix)) {
-        this.inodes.delete(p);
+        this._dropIno(p);
       }
     }
-    this.renames += 1;
-    this.inodes.set(oldPath, pathIno(`${oldPath}\0${this.renames}`));
-    for (const [p, ino] of moved) this.inodes.set(p, ino);
+    for (const [p, ino] of moved) this._holdIno(p, ino);
+    this._holdIno(oldPath, this._freshIno(oldPath));
+  }
+
+  // A call that changes what a provider holds first checks what Linux checks, with the
+  // provider's `stat` and `list`, so a call Linux refuses reaches no function that changes
+  // anything. These steps make those lookups, as Python's adapter does.
+
+  // The folder that holds `pathKey` is one: a missing one is ENOENT, and a file ENOTDIR.
+  *_parentIsFolder(pathKey) {
+    const parent = parentOf(pathKey);
+    if (parent === "/") return;
+    const st = yield ["stat", [parent], checkedStatAt(parent)];
+    if (!isDirKind(st)) throw fsErr("not a directory", "ENOTDIR");
+  }
+
+  // The stat of `pathKey`, or null where it is missing.
+  *_statOrMissing(pathKey) {
+    try {
+      return yield ["stat", [pathKey], checkedStatAt(pathKey)];
+    } catch (err) {
+      if (mapJsErrno(err) === "NoEnt") return null;
+      throw err;
+    }
+  }
+
+  // The answer for a path `stat` found missing: its folder's, or ENOENT.
+  *_missing(pathKey) {
+    yield* this._parentIsFolder(pathKey);
+    throw fsErr("missing", "ENOENT");
   }
 
   // Call the provider's method `name`, and check its answer, in a sync run.
   _ask(name, args, check = (v) => v) {
     try {
-      return check(this.h[name](...args));
+      return check(answered(name, this.h[name](...args)));
     } catch (err) {
       throw namedFault(name, err);
     }
@@ -241,7 +360,7 @@ class PathMountAdapter {
 
   async _askAsync(name, args, check = (v) => v) {
     try {
-      return check(await this.h[name](...args));
+      return check(answered(name, await this.h[name](...args)));
     } catch (err) {
       throw namedFault(name, err);
     }
@@ -359,7 +478,25 @@ class PathMountAdapter {
     return null;
   }
 
+  // Let go of each open file and the bytes staged for it. The session or the run has ended, so
+  // no file of it is written or closed again.
+  end() {
+    for (const h of this.handles.values()) {
+      this.budget.release(h.held);
+      h.held = 0;
+    }
+    this.handles.clear();
+  }
+
   dispatchSync(req) {
+    return toWire(this._dispatchSync(req));
+  }
+
+  async dispatchAsync(req) {
+    return toWire(await this._dispatchAsync(req));
+  }
+
+  _dispatchSync(req) {
     const kind = Object.keys(req)[0];
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
@@ -380,7 +517,7 @@ class PathMountAdapter {
     return next.value;
   }
 
-  async dispatchAsync(req) {
+  async _dispatchAsync(req) {
     const kind = Object.keys(req)[0];
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
@@ -443,21 +580,51 @@ class PathMountAdapter {
     }
     if (kind === "Mkdir") {
       this._requireWritable("mkdir");
-      yield ["mkdir", [normMountPath(p.path)]];
+      const pathKey = normMountPath(p.path);
+      if ((yield* this._statOrMissing(pathKey)) !== null) throw fsErr("file exists", "EEXIST");
+      yield* this._parentIsFolder(pathKey);
+      yield ["mkdir", [pathKey]];
       return "Unit";
     }
+    // A `remove` takes a file, and a folder is EISDIR. An `rmdir` takes an empty folder, a file
+    // is ENOTDIR, and a folder that holds anything ENOTEMPTY.
     if (kind === "Remove" || kind === "Rmdir") {
       const method = kind === "Remove" ? "remove" : "rmdir";
       this._requireWritable(method);
       const pathKey = normMountPath(p.path);
+      const st = yield* this._statOrMissing(pathKey);
+      if (st === null) yield* this._missing(pathKey);
+      if (kind === "Remove" && isDirKind(st)) throw fsErr("is a directory", "EISDIR");
+      if (kind === "Rmdir") {
+        if (!isDirKind(st)) throw fsErr("not a directory", "ENOTDIR");
+        const items = yield ["list", [pathKey], checkedList];
+        if (items.length) throw fsErr("folder not empty", "ENOTEMPTY");
+      }
       yield [method, [pathKey]];
       this._markRemoved(pathKey);
       return "Unit";
     }
+    // A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto one that
+    // holds anything ENOTEMPTY. A folder into itself the file layer refuses before this.
     if (kind === "Rename") {
       this._requireWritable("rename");
       const oldPath = normMountPath(p.old_path);
       const newPath = normMountPath(p.new_path);
+      const src = yield* this._statOrMissing(oldPath);
+      if (src === null) yield* this._missing(oldPath);
+      if (newPath === oldPath) return "Unit";
+      const dst = yield* this._statOrMissing(newPath);
+      if (dst === null) {
+        // The folder that holds the source is one, since the source is in it.
+        if (parentOf(newPath) !== parentOf(oldPath)) yield* this._parentIsFolder(newPath);
+      } else if (!isDirKind(src) && isDirKind(dst)) {
+        throw fsErr("is a directory", "EISDIR");
+      } else if (isDirKind(src) && !isDirKind(dst)) {
+        throw fsErr("not a directory", "ENOTDIR");
+      } else if (isDirKind(dst)) {
+        const items = yield ["list", [newPath], checkedList];
+        if (items.length) throw fsErr("folder not empty", "ENOTEMPTY");
+      }
       yield ["rename", [oldPath, newPath]];
       this._markRenamed(oldPath, newPath);
       return "Unit";
@@ -500,15 +667,17 @@ class PathMountAdapter {
     const wantDir = Boolean(p.folder_only || flags.directory);
     const wantWrite = p.access === "WriteOnly" || p.access === "ReadWrite" || create || truncate;
     if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
-    if (wantDir || exclusive || (truncate && !create)) {
+    if (wantDir || exclusive || truncate) {
       let st = null;
       try {
         st = yield ["stat", [pathKey], checkedStatAt(pathKey)];
       } catch (err) {
-        if (!exclusive || mapJsErrno(err) !== "NoEnt") throw err;
+        if (!(create && (exclusive || truncate)) || mapJsErrno(err) !== "NoEnt") throw err;
       }
-      if (exclusive) {
-        if (st !== null) throw fsErr("file exists", "EEXIST");
+      if (st === null) {
+        yield* this._parentIsFolder(pathKey);
+      } else if (exclusive) {
+        throw fsErr("file exists", "EEXIST");
       } else if (isDirKind(st)) {
         if (wantWrite) throw fsErr("is a directory", "EISDIR");
         return this._registerOpened(pathKey, st, Buffer.alloc(0), p.fd_flags, false);
@@ -522,7 +691,10 @@ class PathMountAdapter {
       buf = yield ["read", [pathKey], toBuffer];
     } catch (err) {
       const errno = mapJsErrno(err);
-      if (errno === "NoEnt" && create) return yield* this._openEmpty(pathKey, p.fd_flags);
+      if (errno === "NoEnt" && create) {
+        yield* this._parentIsFolder(pathKey);
+        return yield* this._openEmpty(pathKey, p.fd_flags);
+      }
       if (errno === "IsDir" && !wantWrite) {
         return this._registerOpened(pathKey, { kind: "dir" }, Buffer.alloc(0), p.fd_flags, false);
       }

@@ -298,11 +298,10 @@ jobs:
                   zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
                   zi.external_attr = 0o644 << 16
                   zf.writestr(zi, p.read_bytes())
-          names = [p.name for p in files]
-          if not any(n.endswith("-source.whl") for n in names):
-              sys.exit(f"ERROR: python-notices.zip missing required copyleft source archive: {names[:10]}")
           print(f"Packed {len(files)} Python licence/source files into {out_zip}")
           PY
+            # The zip about to ship, held to the rule the tests hold the set to.
+            python3 -I scripts/buildcheck/notices.py python build/release-guests/python-notices.zip build/artifacts/MANIFEST
           fi
 
           if [ "$BUILD_GUESTS" = "true" ]; then

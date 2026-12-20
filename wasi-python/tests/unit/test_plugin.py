@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from harness import history, paths, plugin
+import wasi_python
+from harness import history, needs, paths, plugin
 
 INNER = """
 import pytest
@@ -680,6 +681,40 @@ def test_run_meta_records_the_sets_own_sha256sums(tmp_path, monkeypatch) -> None
     assert plugin.run_meta()["set_sums"] is None
     (tmp_path / "SHA256SUMS").write_text("x  python.wasm\n")
     assert plugin.run_meta()["set_sums"] == paths.sha256_file(tmp_path / "SHA256SUMS")
+
+
+def test_the_package_runs_on_the_set_the_judge_found() -> None:
+    """The judge finds the set in the repository's build/, beside this project. The package, as
+    it ships, looks for a checkout's set in its own project only, so the judge hands it the set
+    it found."""
+    needs.need("artifact dir")
+    found = paths.artifact_dir()
+    assert found is not None
+    assert wasi_python.artifacts().manifest.resolve() == found / "MANIFEST"
+
+
+@pytest.mark.parametrize(
+    ("given", "built", "want"),
+    [
+        (None, True, "built"),
+        ("", True, "built"),
+        ("/elsewhere", True, "/elsewhere"),
+        (None, False, None),
+    ],
+    ids=["unset", "empty", "a person's choice", "no set built"],
+)
+def test_the_judge_hands_the_package_the_repositorys_set(
+    tmp_path, monkeypatch, given, built, want
+) -> None:
+    """A set a person names stays theirs; else the repository's built set is named; else none."""
+    monkeypatch.setattr(paths, "BUILD", tmp_path)
+    if built:
+        (tmp_path / "artifacts").mkdir()
+        (tmp_path / "artifacts" / "MANIFEST").write_text("")
+    environ = {} if given is None else {paths.ARTIFACTS_ENV: given}
+    plugin.hand_over_the_set(environ)
+    expected = str(tmp_path / "artifacts") if want == "built" else want
+    assert environ.get(paths.ARTIFACTS_ENV) == (given if want is None else expected)
 
 
 # ---------------------------------------------------------------------------------------------

@@ -659,17 +659,18 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT
   );
 
-  // An open with O_CREAT and O_TRUNC asks no stat. It writes the empty file at the open, and
+  // An open with O_CREAT and O_TRUNC asks `stat` of the file alone, since a folder there is
+  // EISDIR and its own folder is the mount's root. It writes the empty file at the open, and
   // the program's bytes at the close.
-  let statCalled = false;
+  const statted = [];
   const written = [];
   const writeWasm = loadWasm("write_and_trap");
-  const eaccesMount = new Mount(
+  const servedMount = new Mount(
     {
       stat: async (p) => {
         if (p === "/") return { kind: "dir", size: 0 };
-        statCalled = true;
-        throw Object.assign(new Error("access denied"), { code: "EACCES" });
+        statted.push(p);
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
       },
       list: async () => [],
       read: async () => Buffer.alloc(0),
@@ -680,12 +681,185 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     "/",
     { writable: true }
   );
-  await runWasmAsync(writeWasm, ["prog"], { mounts: [eaccesMount] });
-  assert.equal(statCalled, false, "an open that empties the file asks no stat");
+  await runWasmAsync(writeWasm, ["prog"], { mounts: [servedMount] });
+
+  // A stat's inode number and size past 32 bits reach the program exactly, up to the largest
+  // integer a number holds, in a blocking run and an async one.
+  const statWasm = loadWasm("stat_inode");
+  const wide = new Mount(
+    {
+      stat: (p) => (p === "/" ? { kind: "dir" } : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1 }),
+      list: () => [{ name: "a", kind: "file" }],
+      read: () => Buffer.alloc(0),
+    },
+    "/"
+  );
+  for (const done of [
+    runWasm(statWasm, ["stat"], { mounts: [wide] }),
+    await runWasmAsync(statWasm, ["stat"], { mounts: [wide] }),
+  ]) {
+    assert.equal(done.exitCode, 0);
+    assert.deepEqual(
+      [done.stdout.readBigUInt64LE(0), done.stdout.readBigUInt64LE(8)],
+      [2n ** 53n - 1n, 2n ** 40n + 3n]
+    );
+  }
+  assert.deepEqual(statted, ["/out.txt"], "an open that empties the file asks stat of it alone");
   assert.deepEqual(written, [
     ["/out.txt", ""],
     ["/out.txt", "AAABBB"],
   ]);
+});
+
+// Every number in a mount's answer is a count from 0 to 2^64 - 1. A whole number up to
+// 2^53 - 1 and a BigInt up to 2^64 - 1 are read exactly. Any other value, a fraction, a whole
+// number past 2^53 - 1, a negative, a string, a BigInt out of range, a function, or a symbol, is
+// the mount's fault: the call it answered fails with EIO, and the run goes on.
+testCase("a_mount_answers_counts_to_2_64_and_any_other_number_is_its_fault", async () => {
+  const statWasm = loadWasm("stat_inode");
+  const stat = (ino, size) => ({
+    dev: 1,
+    ino,
+    file_type: "RegularFile",
+    nlink: 1,
+    size,
+    atim_ns: 0,
+    mtim_ns: 0,
+    ctim_ns: 0,
+  });
+  const serving = (ino, size) =>
+    new Mount(
+      {
+        handle: (req) => {
+          const kind = Object.keys(req)[0];
+          if (kind === "StatPath" && req[kind].path === "a") return { Stat: stat(ino, size) };
+          if (kind === "StatPath") return { Stat: { ...stat(1, 0), file_type: "Directory" } };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+      },
+      "/"
+    );
+  const read = [
+    [2 ** 53 - 1, 5, 2n ** 53n - 1n, 5n],
+    [2n ** 64n - 1n, 2n ** 40n, 2n ** 64n - 1n, 2n ** 40n],
+    [7n, 0, 7n, 0n],
+  ];
+  for (const [ino, size, wantIno, wantSize] of read) {
+    for (const done of [
+      runWasm(statWasm, ["stat"], { mounts: [serving(ino, size)] }),
+      await runWasmAsync(statWasm, ["stat"], { mounts: [serving(ino, size)] }),
+    ]) {
+      const label = String(ino);
+      assert.equal(done.exitCode, 0, label);
+      assert.deepEqual([done.stdout.readBigUInt64LE(0), done.stdout.readBigUInt64LE(8)], [wantIno, wantSize], label);
+      assert.deepEqual(done.files.faults, [], label);
+    }
+  }
+  const refused = [2 ** 60, 1.5, -1, NaN, Infinity, "5", 2n ** 64n, -1n, () => 1, Symbol("n"), null];
+  for (const ino of refused) {
+    for (const done of [
+      runWasm(statWasm, ["stat"], { mounts: [serving(ino, 0)] }),
+      await runWasmAsync(statWasm, ["stat"], { mounts: [serving(ino, 0)] }),
+    ]) {
+      const label = String(ino);
+      assert.equal(done.exitCode, 29, label); // EIO
+      assert.equal(done.files.faults.length, 1, label);
+    }
+  }
+});
+
+// A session that ends, whatever ended it, lets go of the bytes the path adapter staged for the
+// program's open files. The adapter's own table and count say so.
+testCase("an_ended_session_holds_no_staged_bytes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const endings = [
+    ["idle", { idleTimeoutMs: 300 }, async (sess) => { await sleep(600); return sess.endedReason; }],
+    ["lifetime", { lifetimeMs: 1500 }, async (sess) => { await sleep(1800); return sess.endedReason; }],
+    ["close", {}, async (sess) => { sess.close(); return sess.endedReason; }],
+    ["a stop", {}, async (sess) => { sess.run("f", { timeoutMs: 200 }); return sess.endedReason; }],
+    ["an exit", {}, async (sess) => { sess.run("x"); return sess.endedReason; }],
+    ["an async stop", {}, async (sess) => { await sess.runAsync("f", { timeoutMs: 200 }); return sess.endedReason; }],
+  ];
+  for (const [label, options, end] of endings) {
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
+        write: () => {},
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      },
+      "/work",
+      { writable: true }
+    );
+    const sess = wv.openSession("scribe", { mounts: [mount], ...options });
+    const adapter = sess._handlers.served.get("/work");
+    assert.equal(sess.run("n").exitCode, 0, label);
+    assert.deepEqual([adapter.handles.size, adapter.budget.usedBytes], [1, 5], label);
+    assert.notEqual(await end(sess), null, label);
+    assert.deepEqual([adapter.handles.size, adapter.budget.usedBytes], [0, 0], label);
+    sess.close();
+  }
+});
+
+// A mount's answer that cannot be read fails the call it answered, and the session goes on to
+// serve the next turn's calls.
+testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  for (const bad of [2 ** 60, 2n ** 64n, -1, "5"]) {
+    let size = bad;
+    const written = [];
+    const stat = () => ({ dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+    const mount = new Mount(
+      {
+        handle: (req) => {
+          const kind = Object.keys(req)[0];
+          const p = req[kind];
+          if (kind === "StatPath") return { Stat: { ...stat(), size: 0, file_type: "Directory" } };
+          if (kind === "Open") return { Opened: { handle: 7, stat: stat() } };
+          if (kind === "StatHandle") return { Stat: stat() };
+          if (kind === "Write") {
+            written.push(Buffer.from(p.data).toString());
+            return { Written: p.data.length };
+          }
+          return "Unit";
+        },
+      },
+      "/work",
+      { writable: true }
+    );
+    const sess = wv.openSession("scribe", { mounts: [mount] });
+    const label = String(bad);
+    const first = sess.run("n");
+    assert.equal(first.exitCode, 0, label);
+    assert.ok(first.files.faults.length >= 1, label);
+    assert.deepEqual(written, [], label);
+    size = 0;
+    const second = await sess.runAsync("n");
+    assert.deepEqual([second.exitCode, second.files.faults], [0, []], label);
+    assert.deepEqual(written, ["saved"], label);
+    assert.equal(sess.endedReason, null, label);
+    sess.close();
+  }
 });
 
 testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {

@@ -37,7 +37,7 @@ from wasiverse._types import (
 from wasiverse.tools import Tool, ToolCall
 
 
-def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any) -> None:
+def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any, dispatcher: Any) -> None:
     """Close a session the caller dropped unclosed; a forked child lets its copy go unrun."""
     try:
         if os.getpid() != owner_pid:
@@ -46,6 +46,7 @@ def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any) -> None:
             native.close()
             if tool_loop is not None:
                 tool_loop.close()
+            dispatcher.end()
     except Exception:
         pass
 
@@ -241,7 +242,12 @@ class Session:
         root = self._native.private_root()
         self._private_root = None if root is None else _DoorRoot(Path(root))
         self._root_finalizer = weakref.finalize(
-            self, _finalize_door_session, self._owner_pid, self._native, self._tool_loop
+            self,
+            _finalize_door_session,
+            self._owner_pid,
+            self._native,
+            self._tool_loop,
+            dispatcher,
         )
         process().register_session(self)
 
@@ -258,19 +264,27 @@ class Session:
             raise SessionEnded(self._last_answers[0] or "closed")
         return native
 
-    def _after_call(self, native: Any) -> None:
-        """Let the tool loop go at the first call that finds the session ended."""
-        if native.ended() is not None:
+    def _ended(self, native: Any) -> str | None:
+        """Why the session ended, or `None` while it lives. Each way of learning of an ending
+        comes here, so whatever the ending, the tool loop and the bytes staged for the
+        program's open files are let go of at once."""
+        reason: str | None = native.ended()
+        if reason is not None:
             self._close_tool_loop()
+            self._dispatcher.end()
+        return reason
+
+    def _after_call(self, native: Any) -> None:
+        """Let go of what an ending leaves at the first call that finds the session ended."""
+        self._ended(native)
 
     def _let_go_of(self, native: Any) -> None:
         """Once the session has ended, keep its last answers and let go of it and its private
         root; a session whose close is still under way on another thread is kept."""
-        reason = native.ended()
+        reason = self._ended(native)
         if reason is None:
             return
         self._last_answers = (reason, native.shutdown_outcome())
-        self._close_tool_loop()
         finalizer, self._root_finalizer = self._root_finalizer, None
         if finalizer is not None:
             finalizer.detach()
@@ -285,14 +299,14 @@ class Session:
         native = self._native
         if native is None:
             return self._last_answers[0]
-        reason: str | None = native.ended()
-        return reason
+        return self._ended(native)
 
     @property
     def shutdown_outcome(self) -> str | None:
         native = self._native
         if native is None:
             return self._last_answers[1]
+        self._ended(native)
         outcome: str | None = native.shutdown_outcome()
         return outcome
 

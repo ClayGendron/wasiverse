@@ -38,6 +38,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+# The one list of approved licences, which the check of the programs' crates reads too.
+sys.path.insert(0, str(REPO / "scripts"))
+from buildcheck.licences import APPROVED  # noqa: E402
+
 LICENCES = REPO / "release" / "licences"
 PINS = LICENCES / "SHA256SUMS"
 
@@ -47,26 +51,6 @@ BINARIES: dict[str, tuple[str, tuple[str, ...]]] = {
     "python": ("wasiverse-py", ("extension-module",)),
     "node": ("wasiverse-node", ()),
 }
-
-# The licences approved for the Rust crates linked into a wasiverse binary.
-APPROVED = frozenset(
-    {
-        "MIT",
-        "MIT-0",
-        "Apache-2.0",
-        "Apache-2.0 WITH LLVM-exception",
-        "BSD-2-Clause",
-        "BSD-3-Clause",
-        "ISC",
-        "Zlib",
-        "Unlicense",
-        "Unicode-3.0",
-        "CDLA-Permissive-2.0",
-        "BSL-1.0",
-        "0BSD",
-        "CC0-1.0",
-    }
-)
 
 # The order a choice among approved licences is made in, for the text a package without its own
 # files takes: the first approved choice that has a committed text.

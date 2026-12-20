@@ -67,7 +67,7 @@ got b'step 2\n'
 exit 0
 ```
 
-To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `stopped` set to `"cancelled"`. The program sees a cancel at its next check, so one more tool call or output callback may reach your code after you set the event. When your own provider, tool, or callback sets it, wasiverse asks your code for nothing more in that run. It only tells a provider to close what the program still held open, without saving.
+To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. A task cancelled while the run hands its open files over at the end can leave some of them written and others not, and the cancelled call returns no record. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `stopped` set to `"cancelled"`. The program sees a cancel at its next check, so one more tool call or output callback may reach your code after you set the event. When your own provider, tool, or callback sets it, wasiverse asks your code for nothing more in that run. It only tells a provider to close what the program still held open, without saving.
 
 When the main thread ends, wasiverse stops each async run or session turn still running, so the process can exit. One awaited on another thread is stopped too. CPython's executors take no new work once the main thread ends. For the same reason a session turn started after that is stopped at once, and a new async run fails to start. A call that is not async is not stopped.
 
@@ -147,7 +147,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. Other writes reach `write` when the program closes the file. Writes to a file still open reach it when the program exits, whatever its status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
+A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where a folder must be empty. An open that creates or empties a file writes the empty file at once. Other writes reach `write` when the program closes the file. Writes to a file still open reach it when the program exits, whatever its status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
 
 ## Tools
 

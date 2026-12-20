@@ -4,6 +4,7 @@ memory, with its own folders, environment, import path, tools, clock and randomn
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import zipfile
 from pathlib import Path
@@ -517,6 +518,87 @@ def test_a_session_from_a_sessions_snapshot_closed_before_any_turn_runs_its_exit
     assert (live.shutdown_outcome, s.shutdown_outcome) == ("finished", "finished")
     assert (tmp_path / "live" / "bye.txt").read_text() == "bye"
     assert (tmp_path / "copy" / "bye.txt").read_text() == "bye"
+
+
+SEEN_AT_EXIT = (
+    "import atexit, os, random\n"
+    "def bye():\n"
+    "    with open('/out/seen.txt', 'w') as f:\n"
+    "        f.write(repr((os.environ.get('K'), os.getcwd(), random.random())))\n"
+    "    with open('rel.txt', 'w') as f:\n"
+    "        f.write('rel')\n"
+    "atexit.register(bye)\n"
+)
+
+
+def _closed_copy(
+    made: wasiverse.Snapshot, folder: Path, *, turn: bool, **options: object
+) -> tuple[str | None, tuple[str, str, float], list[str]]:
+    """A session from `made` with K=copy and /out as its working directory, closed with or
+    without a turn: its shutdown's outcome, what its exit handler saw, and where its relative
+    write landed."""
+    (folder / "w").mkdir(parents=True)
+    grants = [wasiverse.Grant(folder, "/out", writable=True)]
+    with wasiverse.open_session(
+        "python", snapshot=made, grants=grants, env={"K": "copy"}, cwd="/out", **options
+    ) as s:
+        if turn:
+            _ok(s.run("pass"))
+    seen = ast.literal_eval((folder / "seen.txt").read_text())
+    landed = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("rel.txt"))
+    return s.shutdown_outcome, seen, landed
+
+
+def _made_in(folder: Path) -> wasiverse.Snapshot:
+    """A snapshot of a session opened with K=maker in /out/w, whose turn registered the handler."""
+    (folder / "w").mkdir(parents=True)
+    grants = [wasiverse.Grant(folder, "/out", writable=True)]
+    with wasiverse.open_session("python", grants=grants, env={"K": "maker"}, cwd="/out/w") as live:
+        _ok(live.run(SEEN_AT_EXIT))
+        return live.snapshot()
+
+
+def test_exit_handlers_of_a_copy_closed_before_any_turn_see_the_copys_own_session(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A copy closed before any turn starts as its first turn would before its handlers run: they
+    see its environment and working directory, a relative write lands in its folder, and its
+    random numbers are its own, as in a copy closed after a turn."""
+    made = _made_in(tmp_path / "maker")
+    for name, turn in (("closed", False), ("turned", True)):
+        outcome, (k, cwd, _), landed = _closed_copy(made, tmp_path / name, turn=turn)
+        assert (outcome, k, cwd, landed) == ("finished", "copy", "/out", ["rel.txt"]), name
+    draws = {_closed_copy(made, tmp_path / f"d{i}", turn=False)[1][2] for i in range(3)}
+    assert len(draws) == 3, draws
+
+
+def test_a_copy_closed_before_any_turn_on_a_missing_folder_runs_no_exit_handler(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A copy whose working directory cannot be entered ends before its handlers, as its first
+    turn would: none runs, and its shutdown is skipped."""
+    made = _made_in(tmp_path / "maker")
+    (tmp_path / "lost").mkdir()
+    grants = [wasiverse.Grant(tmp_path / "lost", "/out", writable=True)]
+    with wasiverse.open_session(
+        "python", snapshot=made, grants=grants, env={"K": "copy"}, cwd="/out/nowhere"
+    ) as s:
+        pass
+    assert (s.shutdown_outcome, sorted((tmp_path / "lost").rglob("*"))) == ("skipped", [])
+
+
+def test_seeded_copies_closed_before_any_turn_draw_the_seeds_numbers(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """With a seed, a copy closed before any turn draws what a copy closed after a turn draws."""
+    made = _made_in(tmp_path / "maker")
+    pinned = wasiverse.Determinism(seed=bytes(range(32)))
+    draws = [
+        _closed_copy(made, tmp_path / f"{turn}{i}", turn=turn, determinism=pinned)[1][2]
+        for turn in (False, True)
+        for i in range(2)
+    ]
+    assert len(set(draws)) == 1, draws
 
 
 def test_a_session_from_a_snapshot_starts_with_its_memory_and_shuts_down(

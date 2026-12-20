@@ -236,6 +236,54 @@ fn a_mount_the_caller_serves_is_handed_out_as_file_events() {
     assert!(mounts_seen.iter().all(|m| m == "/work"));
 }
 
+/// A mount that logs each path it is asked to stat, and finds none.
+#[derive(Default)]
+struct StatLog(Mutex<Vec<String>>);
+
+impl HandleFileProvider for StatLog {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        if let FsRequest::StatPath { path, .. } = request {
+            self.0.lock().unwrap().push(path);
+        }
+        Err(FsError::errno(Errno::NoEnt))
+    }
+}
+
+#[test]
+fn a_provider_is_given_no_path_with_a_colon_a_backslash_or_a_nul() {
+    let wv = front_door();
+    // The program stats `ok` on the mount, then the name, and exits with the name's errno.
+    for (name, spelled) in [("a:b", "a:b"), ("a\\b", "a\\5cb"), ("a\0b", "a\\00b")] {
+        let program = wat::parse_str(format!(
+            r#"(module
+              (import "wasi_snapshot_preview1" "path_filestat_get"
+                (func $stat (param i32 i32 i32 i32 i32) (result i32)))
+              (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 16) "{spelled}")
+              (data (i32.const 32) "ok")
+              (func (export "_start")
+                (drop (call $stat (i32.const 3) (i32.const 0) (i32.const 32) (i32.const 2) (i32.const 64)))
+                (call $exit
+                  (call $stat (i32.const 3) (i32.const 0) (i32.const 16) (i32.const 3) (i32.const 64)))))"#
+        ))
+        .unwrap();
+        let log = Arc::new(StatLog::default());
+        let opts = RunOptions {
+            mounts: vec![Mount {
+                sandbox_path: "/work".to_string(),
+                writable: false,
+                source: MountSource::Provider(log.clone()),
+            }],
+            ..RunOptions::default()
+        };
+        let done = wv.run_wasm(&program, &["stat"], opts).unwrap();
+        // EINVAL is 28, where the provider's ENOENT would be 44.
+        assert_eq!((name, done.exit_code), (name, Some(28)), "{done:?}");
+        assert_eq!(*log.0.lock().unwrap(), ["ok"], "{name}");
+    }
+}
+
 #[test]
 fn a_cancelled_handle_stops_a_run_that_starts_after() {
     let wv = front_door();

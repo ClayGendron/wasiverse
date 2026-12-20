@@ -2,13 +2,11 @@
 //! A step's event as JavaScript reads it, JavaScript's answer as the library takes it, and how
 //! a run ended.
 
-use crate::convert::{
-    MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, coded_error, invalid, js_count, text,
-};
+use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, invalid, js_count, text};
 use serde_json::{Value, json};
 use wasiverse::results::{Display, DisplayData};
 use wasiverse::tools::{ToolCall, ToolRecord, Value as ToolValue};
-use wasiverse::{Answer, Completed, Error, Event, FsError, FsReply, Next, OutputStream};
+use wasiverse::{Answer, Completed, Errno, Error, Event, FsError, FsReply, Next, OutputStream};
 
 fn stream_name(s: OutputStream) -> &'static str {
     match s {
@@ -148,6 +146,42 @@ fn refusal(e: &Value) -> Error {
     }
 }
 
+/// `v` with each number a file reply may hold read as an integer. Every number in a reply is a
+/// count from 0 to 2^64 - 1 (a byte of a read from 0 to 255). A whole JavaScript number up to
+/// 2^53 - 1 is exact, and the bridge reads one past 32 bits as a float, so it is made an integer
+/// here. A larger count comes as a BigInt, which the library sends as `{"$bigint": "<digits>"}`.
+/// Anything else, a fraction, a number past 2^53 - 1, a negative, or digits past 2^64 - 1, is
+/// left as it is, and the reply then fails to read as one, which makes it a fault.
+fn whole_numbers(v: Value) -> Value {
+    match v {
+        Value::Number(n) => match n.as_f64() {
+            Some(f)
+                if !n.is_i64()
+                    && !n.is_u64()
+                    && f.fract() == 0.0
+                    && f.abs() <= MAX_JS_SAFE_INTEGER as f64 =>
+            {
+                Value::from(f as i64)
+            }
+            _ => Value::Number(n),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(whole_numbers).collect()),
+        Value::Object(map) => {
+            if let (1, Some(Value::String(digits))) = (map.len(), map.get("$bigint"))
+                && let Ok(n) = digits.parse::<u64>()
+            {
+                return Value::from(n);
+            }
+            Value::Object(
+                map.into_iter()
+                    .map(|(k, v)| (k, whole_numbers(v)))
+                    .collect(),
+            )
+        }
+        other => other,
+    }
+}
+
 /// JavaScript's answer to the event that waits.
 pub fn answer_of(a: &Value) -> napi::Result<Answer> {
     match text(a, "kind") {
@@ -157,16 +191,17 @@ pub fn answer_of(a: &Value) -> napi::Result<Answer> {
         })),
         Some("file") => {
             if let Some(err) = a.get("error").filter(|v| !v.is_null()) {
-                let e: FsError = serde_json::from_value(err.clone()).map_err(|e| {
-                    coded_error("ERR_WASIVERSE_PROTOCOL", format!("invalid fs error: {e}"))
-                })?;
+                // A mount's answer that cannot be read is the mount's fault. It ends the call it
+                // answered with EIO, and the run or the session goes on.
+                let e = serde_json::from_value::<FsError>(err.clone())
+                    .unwrap_or_else(|e| FsError::fault(Errno::Io, format!("bad answer: {e}")));
                 return Ok(Answer::File(Err(e)));
             }
-            let reply: FsReply = serde_json::from_value(
+            let reply = serde_json::from_value::<FsReply>(whole_numbers(
                 a.get("reply").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|e| coded_error("ERR_WASIVERSE_PROTOCOL", format!("invalid fs reply: {e}")))?;
-            Ok(Answer::File(Ok(reply)))
+            ))
+            .map_err(|e| FsError::fault(Errno::Io, format!("bad answer: {e}")));
+            Ok(Answer::File(reply))
         }
         Some("gate") => Ok(Answer::Gate(
             match a.get("error").filter(|v| !v.is_null()) {

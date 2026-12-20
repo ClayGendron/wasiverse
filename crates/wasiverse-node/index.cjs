@@ -620,12 +620,22 @@ class Session {
 
   // Why the session ended, or null while it lives.
   get endedReason() {
-    return this._native.endedReason ?? null;
+    return this._ended();
   }
 
   // How the program's own shutdown went at a close, or null before one.
   get shutdownOutcome() {
+    this._ended();
     return this._native.shutdownOutcome ?? null;
+  }
+
+  // Why the session ended, or null while it lives. Each way of learning of an ending comes
+  // here, so whatever the ending, the bytes staged for the program's open files are let go of
+  // at once.
+  _ended() {
+    const reason = this._native.endedReason ?? null;
+    if (reason !== null) for (const adapter of this._handlers.served.values()) adapter.end();
+    return reason;
   }
 
   _start(code, options) {
@@ -640,7 +650,11 @@ class Session {
   run(code, options) {
     const handlers = this._start(code, options);
     const serve = (ev) => serveSync(ev, this._handlers);
-    return driveSync(this._native, handlers, () => this._native.stepSync(serve));
+    try {
+      return driveSync(this._native, handlers, () => this._native.stepSync(serve));
+    } finally {
+      this._ended();
+    }
   }
 
   async runAsync(code, options) {
@@ -651,11 +665,16 @@ class Session {
       return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn());
     } finally {
       either.release();
+      this._ended();
     }
   }
 
   snapshot() {
-    return new Snapshot(rethrow(() => this._native.snapshot()), this._maker);
+    try {
+      return new Snapshot(rethrow(() => this._native.snapshot()), this._maker);
+    } finally {
+      this._ended();
+    }
   }
 
   // End the session. It never waits: a step under way ends the session when it returns, and a
@@ -666,6 +685,7 @@ class Session {
     const handlers = this._handlers;
     this._native.close((ev) => serveSync(ev, handlers));
     this._closing.abort();
+    this._ended();
   }
 }
 

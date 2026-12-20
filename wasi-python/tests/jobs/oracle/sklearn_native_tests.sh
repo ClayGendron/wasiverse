@@ -19,7 +19,9 @@
 set -eu
 # It names what it needs itself, as common.sh does for a step: the repository, the pinned tools
 # of step 10, and common.sh's helpers.
-HERE=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P)
+PROJECT=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P)
+# The build (downloads/, build/, scripts/, and recipes/) is the repository's, above the project.
+HERE=$(dirname "$PROJECT")
 D="$HERE/downloads"
 B="$HERE/build"
 T="$B/tools"
@@ -50,9 +52,9 @@ export PYTHONHASHSEED=0
 unset VIRTUAL_ENV
 
 # The venv: the line's Python, the oracle's pins and the project's pytest, each with its hash.
-uv export --project "$HERE/tests/jobs/oracle" --frozen --no-emit-project --format requirements-txt \
+uv export --project "$PROJECT/tests/jobs/oracle" --frozen --no-emit-project --format requirements-txt \
   > "$N/oracle.txt"
-uv export --project "$HERE" --frozen --only-group dev --no-emit-project --format requirements-txt \
+uv export --project "$PROJECT" --frozen --only-group dev --no-emit-project --format requirements-txt \
   > "$N/pytest.txt"
 uv venv -q --python "$T/python/bin/python3" "$N/venv"
 VPY="$N/venv/bin/python"

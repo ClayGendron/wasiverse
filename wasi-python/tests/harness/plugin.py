@@ -24,6 +24,7 @@ import socket
 import subprocess
 import sys
 import tomllib
+from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -220,7 +221,17 @@ def head_moved(config: pytest.Config) -> str | None:
     return f"accept: HEAD moved during the run ({start[:12]} to {now[:12]})"
 
 
+def hand_over_the_set(environ: MutableMapping[str, str]) -> None:
+    """Name the repository's built set to the package, unless a person named one. The package
+    looks for a checkout's set in its own project only; the build puts it in the repository's
+    build/, beside the project."""
+    built = paths.BUILD / "artifacts"
+    if not environ.get(paths.ARTIFACTS_ENV) and (built / "MANIFEST").is_file():
+        environ[paths.ARTIFACTS_ENV] = str(built)
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    hand_over_the_set(os.environ)
     reason, progress = _opt(config, "--accept"), progress_dir(config)
     if not is_worker(config):  # the lane's guards run once, in the controller
         refusal = accept_refusal(reason, progress, paths.PROJECT)

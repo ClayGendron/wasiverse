@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -325,6 +326,19 @@ def test_every_manual_has_the_shape_and_its_pinned_digest() -> None:
         assert wasiverse.manual(sorted(names)[0]) == text
     assert errors == []
     assert total >= 57
+
+
+def test_every_page_a_manual_names_is_a_page_of_the_site() -> None:
+    """A manual sends its reader to the site by the page's path under docs/; each such page
+    exists, so a page that moves or another product's page is caught."""
+    named = {
+        (path.name, page)
+        for path in sorted(manual_examples.MANUALS_DIR.glob("*.txt"))
+        for page in re.findall(r"\bdocs/[\w./-]*\w", path.read_text(encoding="utf-8"))
+    }
+    assert named, "no manual names a page: the check would look for nothing"
+    missing = sorted(f"{file}: {page}" for file, page in named if not (REPO_ROOT / page).is_file())
+    assert missing == []
 
 
 def test_python_manual_examples_run_against_the_built_set(artifacts_ready: Path) -> None:

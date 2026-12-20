@@ -2,8 +2,9 @@
 
 A Rust crate whose package carries no licence file gets a notice written from its Cargo.toml: its
 name, version, authors, and repository, then the text of each licence its expression names, from
-`guests/common/licence-texts/`. A crate that names no licence, or one with no text there, stops
-the build with its name.
+`guests/common/licence-texts/`. A NOTICE or COPYRIGHT file is no licence file, so a crate that
+carries only those gets the written notice beside them. A crate that names no licence, or one
+with no text there, stops the build with its name.
 """
 
 from __future__ import annotations
@@ -13,12 +14,17 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+# A crate's notice files are found by the names the build's own check holds them to.
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from buildcheck import notices  # noqa: E402
+
 COMMON_LICENSES = REPO_ROOT / "guests" / "common" / "LICENSES"
 # The text of each licence a crate's Cargo.toml may name, by its SPDX identifier, for a crate whose
 # package carries no licence file of its own.
@@ -39,19 +45,6 @@ def _is_notice_filename(name: str) -> bool:
     if any(low.startswith(p) for p in _NOTICE_PREFIXES):
         return True
     return low in ("readme", "readme.md", "readme.txt", "meta.json", "meta.yml")
-
-
-# Words that mark a crate's licence file wherever they stand in its name: `LICENSE-MIT`,
-# `MIT-LICENSE`, `UNLICENSE`.
-_LICENCE_WORDS = ("license", "licence", "copying")
-_CODE_SUFFIXES = (".rs", ".py", ".sh", ".toml", ".json", ".yml", ".yaml", ".lock")
-
-
-def _is_crate_notice(low: str) -> bool:
-    """Whether a file at a crate's root, by its lowered name, is a notice of the crate's own."""
-    if low.endswith(_CODE_SUFFIXES):
-        return False
-    return low.startswith(_NOTICE_PREFIXES) or any(word in low for word in _LICENCE_WORDS)
 
 
 def _elected_spdx_note(expr: str) -> str:
@@ -155,8 +148,7 @@ def _crate_notices(pkg: dict[str, Any], pkg_dir: Path) -> list[tuple[str, bytes]
     """The notice files of one crate, by their name in its folder of the zip."""
     found: dict[str, bytes] = {}
     for child in sorted(pkg_dir.iterdir()):
-        low = child.name.lower()
-        if child.is_file() and _is_crate_notice(low):
+        if child.is_file() and notices.is_notice_name(child.name):
             found[child.name] = child.read_bytes()
     named_file = pkg.get("license_file")
     if named_file:
@@ -164,12 +156,15 @@ def _crate_notices(pkg: dict[str, Any], pkg_dir: Path) -> list[tuple[str, bytes]
         if not path.is_file():
             raise ValueError(f"its Cargo.toml names license-file {named_file!r}, which is absent")
         found.setdefault(path.name, path.read_bytes())
-    if found:
-        return sorted(found.items())
     expr = pkg.get("license")
+    # A NOTICE or COPYRIGHT file names the holders and holds no terms. The terms are a file named
+    # as a licence, or the file the Cargo.toml names when it gives no expression.
+    if any(notices.is_licence_name(name) for name in found) or (named_file and not expr):
+        return sorted(found.items())
     if not expr:
         raise ValueError("names no licence and carries no licence file")
-    return [("LICENSE.txt", _written_notice(pkg, expr))]
+    found["LICENSE.txt"] = _written_notice(pkg, expr)
+    return sorted(found.items())
 
 
 def _collect_cargo_notices(manifest_path: Path) -> list[tuple[str, bytes]]:

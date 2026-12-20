@@ -287,8 +287,9 @@ def test_a_prepared_image_is_reproducible(guest_turns, metric) -> None:
 def test_checkpoint_refuses(guest_turns, metric) -> None:
     """`checkpoint(1)` returns -1 and changes nothing before a turn, after `run`, on the plain
     reactor and while entered; `checkpoint(0)` returns -1 unless entered, and so does any other
-    argument; `shutdown` and `prepare` return -1 while entered. Once left, the live instance
-    goes on as it was."""
+    argument; `prepare` returns -1 while entered. Once left, the live instance goes on as it was.
+    `shutdown` while entered is a copy's: the image keeps the mark, so the instance cannot tell
+    itself from a copy, and it ends the session as a copy closed before any turn does."""
     calls = {}
     calls["before a turn"] = guest_turns("snapshot").checkpoint(1)
     ran = guest_turns("snapshot", argv=["-c", "pass"])
@@ -304,7 +305,6 @@ def test_checkpoint_refuses(guest_turns, metric) -> None:
     entered = t.checkpoint(1)
     assert (entered.value, entered.trapped) == (0, None), entered.describe()
     calls["entering twice"] = t.checkpoint(1)
-    calls["shutdown while entered"] = t.shutdown()
     calls["prepare while entered"] = t.prepare("print('ran')")
     left = t.checkpoint(0)
     assert (left.value, left.trapped) == (0, None), left.describe()
@@ -317,6 +317,11 @@ def test_checkpoint_refuses(guest_turns, metric) -> None:
     assert not found, scan.report(found, "checkpoint refusals")
     after = t.turn("print(x)")
     assert (after.value, after.stdout) == (0, b"1\n"), after.describe()
+    ending = guest_turns("snapshot")
+    assert ending.turn("x = 1").value == 0
+    assert ending.checkpoint(1).value == 0
+    ended = ending.shutdown()
+    assert (ended.value, ended.trapped) == (0, None), ended.describe()
     metric("fuel", entered.fuel + left.fuel)
 
 

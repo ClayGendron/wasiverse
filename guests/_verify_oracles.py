@@ -24,6 +24,11 @@ from typing import Any
 
 import wasiverse
 
+GUESTS = pathlib.Path(__file__).resolve().parent
+# The rule every program's notices are held to is the build's own check, under scripts/.
+sys.path.insert(0, str(GUESTS.parent / "scripts"))
+from buildcheck import notices  # noqa: E402
+
 RUST_GUESTS = frozenset({"utils", "rg", "jq", "js"})
 SELF_CELL_GUESTS = frozenset({"jq", "js"})
 PERL_CPAN_DISTS = (
@@ -50,14 +55,12 @@ AWK_P_EXCLUSIONS: dict[str, str] = {
 
 
 def verify_notices_zip(name: str, notices_path: pathlib.Path) -> int:
-    """Assert required runtime, third-party crate, and CPAN notices exist."""
+    """Hold a program's notices to the build's own rule, then to what this program bundles."""
+    errors = notices.built_program_errors(name, notices_path, GUESTS)
+    assert not errors, f"{name}: " + "; ".join(errors)
     with zipfile.ZipFile(notices_path, "r") as zf:
         names = set(zf.namelist())
-        assert any(n.startswith("runtime/wasi-libc") for n in names), f"{name}: missing wasi-libc"
-        assert any(n.startswith("runtime/llvm") for n in names), f"{name}: missing llvm notice"
         if name in RUST_GUESTS:
-            assert any(n.startswith("runtime/rust-std") for n in names), f"{name}: missing rust-std"
-            assert "THIRD-PARTY-CRATES.txt" in names, f"{name}: missing THIRD-PARTY-CRATES.txt"
             crate_files = [n for n in names if n.startswith("crates/")]
             assert len(crate_files) >= 10, f"{name}: expected >=10 crate notices, got {crate_files}"
             if name in SELF_CELL_GUESTS:
@@ -66,7 +69,6 @@ def verify_notices_zip(name: str, notices_path: pathlib.Path) -> int:
                     f"{name}: missing explicit Apache-2.0 election for self_cell 1.3.0"
                 )
         if name == "perl":
-            assert "CPAN-LICENSES.txt" in names, "perl: missing CPAN-LICENSES.txt"
             for dist in PERL_CPAN_DISTS:
                 assert any(n.startswith(f"cpan/{dist}-") for n in names), (
                     f"perl: missing bundled CPAN licence files for {dist}"

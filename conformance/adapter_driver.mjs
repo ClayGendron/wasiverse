@@ -16,6 +16,9 @@ function fail(code, message = code) {
   return Object.assign(new Error(message), { code });
 }
 
+// The provider's methods that change what it holds.
+const CHANGING = ["write", "mkdir", "remove", "rmdir", "rename"];
+
 function parentOf(p) {
   const at = p.lastIndexOf("/");
   return at <= 0 ? "/" : p.slice(0, at);
@@ -27,6 +30,7 @@ class Tree {
   constructor(c, files, controller) {
     this.fileBytes = new Map(Object.entries(files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
     this.denied = new Set(c.denied || []);
+    this.refusesChanges = new Set(c.refuses_changes || []);
     this.raises = c.raises || {};
     this.folders = new Set(["/"]);
     for (const p of this.fileBytes.keys()) {
@@ -40,7 +44,8 @@ class Tree {
   }
 
   // Log the call, and throw the trouble the case sets for its path: EACCES for a denied path,
-  // or the error it raises: one whose code is the errno it names, or a `TypeError`.
+  // EACCES for a change to a path whose changes it refuses, or the error it raises: one whose
+  // code is the errno it names, or a `TypeError`.
   asked(entry) {
     this.log.push(entry);
     if (this.cancelOn && entry[0] === this.cancelOn[0] && entry[1] === this.cancelOn[1]) {
@@ -48,6 +53,7 @@ class Tree {
     }
     const trouble = this.raises[entry[1]];
     if (trouble) throw trouble[0] === "TypeError" ? new TypeError(trouble[1]) : fail(trouble[0], trouble[1]);
+    if (CHANGING.includes(entry[0]) && this.refusesChanges.has(entry[1])) throw fail("EACCES");
     if (this.denied.has(entry[1])) throw fail("EACCES");
   }
 
@@ -91,8 +97,11 @@ class Tree {
     this.asked(["write", p, Buffer.from(data).toString("latin1")]);
     if (this.folders.has(p)) throw fail("EISDIR");
     if (!this.folders.has(parentOf(p))) throw fail("ENOENT");
+    const answer = this.writeReturns;
+    // A case may have each write answer an errno, which keeps nothing.
+    if (answer && typeof answer === "object") return Errno[answer.errno];
     this.fileBytes.set(p, Buffer.from(data));
-    return this.writeReturns;
+    return answer;
   }
 
   mkdir(p) {
@@ -118,6 +127,12 @@ class Tree {
 
   rename(a, b) {
     this.asked(["rename", a, b]);
+    if (this.folders.has(a)) {
+      const moved = (q) => (q === a || q.startsWith(`${a}/`) ? b + q.slice(a.length) : q);
+      this.folders = new Set([...this.folders].map(moved));
+      this.fileBytes = new Map([...this.fileBytes].map(([q, data]) => [moved(q), data]));
+      return;
+    }
     if (!this.fileBytes.has(a)) throw fail("ENOENT");
     this.fileBytes.set(b, this.fileBytes.get(a));
     this.fileBytes.delete(a);
@@ -138,6 +153,24 @@ for (const name of ["stat", "list", "read", "write", "mkdir", "remove", "rmdir",
   };
 }
 
+// A provider that serves by handle, at `/h`, which logs each request's kind and paths and finds
+// nothing, as Python's does.
+function handleProvider(log) {
+  const at = (q) => `/${String(q).replace(/^\/+|\/+$/g, "")}`;
+  return {
+    handle: (req) => {
+      const kind = Object.keys(req)[0];
+      const p = req[kind];
+      const entry = [kind.replace(/[A-Z]/g, (c, i) => (i ? "_" : "") + c.toLowerCase())];
+      for (const key of ["path", "old_path", "new_path", "link_path"]) {
+        if (typeof p[key] === "string") entry.push(at(p[key]));
+      }
+      log.push(entry);
+      throw fail("ENOENT");
+    },
+  };
+}
+
 // The case that raises each errno must raise every one Node's `Errno` names.
 const everyErrno = cases.find((c) => c.id === "every_errno_a_provider_raises_is_the_programs_answer");
 const raised = Object.keys(everyErrno.raises).map((p) => p.slice(1)).sort();
@@ -154,6 +187,10 @@ for (const mode of ["sync", "async", "async_sync"]) {
     const readOnly = new Kind(c, c.read_only_files || {}, controller);
     const o = c.options || {};
     const options = { mounts: [new Mount(tree, "/w", { writable: true }), new Mount(readOnly, "/r")] };
+    const handleAsked = [];
+    if (c.handle_mount) {
+      options.mounts.push(new Mount(handleProvider(handleAsked), "/h", { writable: true }));
+    }
     if (o.max_staged_bytes !== undefined) options.maxStagedBytes = o.max_staged_bytes;
     if (o.max_fuel !== undefined) options.maxFuel = o.max_fuel;
     if (c.cancel_on) options.signal = controller.signal;
@@ -170,6 +207,7 @@ for (const mode of ["sync", "async", "async_sync"]) {
       stderr: done.stderr.toString("utf8"),
       asked: tree.log,
       read_only_asked: readOnly.log,
+      handle_asked: handleAsked,
       tree: tree.tree(),
       read_only_tree: readOnly.tree(),
       calls: done.files.calls,

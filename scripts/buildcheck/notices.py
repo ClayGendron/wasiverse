@@ -7,16 +7,24 @@ MANIFEST, under the name its notice takes, and each library linked in that no pa
 names. A package's notice opens with a part `==== <name> <version> ====`, the version the
 MANIFEST lists, so a notice left from another build is found. Each Rust crate the set links has
 an `x-rust-crate <crate> <version> <component>` line in the MANIFEST, and a part in that
-component's notice whose label starts with the crate's name and version. Some notices must
-also carry the licences of code their package vendors or adapts, because compiling to bytecode
-drops the comments that held them; `VENDORED` names words each such notice must hold. tqdm's
-licence asks that its source travel with the program, so the notices carry its pinned wheel too.
+component's notice whose label starts with the crate's name and version. Every set links Rust,
+so every MANIFEST lists at least one crate. Some notices must also carry the licences of code
+their package vendors or adapts, because compiling to bytecode drops the comments that held them;
+`VENDORED` names words each such notice must hold. tqdm's licence asks that its source travel
+with the program, so the notices carry its pinned wheel too.
 
 Every other program ships a notices zip packed by `guests/common/pack_notices.py`: the runtime's
 notices under `runtime/`, the program's own under `<program>/`, a notice folder for each Rust
 crate its `THIRD-PARTY-CRATES.txt` lists, and one for each CPAN distribution its
-`CPAN-LICENSES.txt` lists. A program that bundles crates or distributions must carry its list,
-and the list must name something: a missing list would otherwise leave nothing to check.
+`CPAN-LICENSES.txt` lists. A crate's folder holds a file named as a licence or a notice, or the
+licence file its Cargo.toml names; a README alone is no notice. A CPAN distribution's folder may
+hold only its README and META files, since a Perl distribution states its licence there. A
+program that bundles crates or distributions must carry its list, and the list must name
+something: a missing list would otherwise leave nothing to check.
+
+The release runs this rule on the files it is about to publish, through the command line at
+the end of this module for Python's zip, and through `built_program_errors` in
+`guests/_verify_oracles.py` for every other program's.
 
 Standard library only, like every check under `scripts/buildcheck`.
 """
@@ -25,6 +33,7 @@ from __future__ import annotations
 
 import io
 import re
+import sys
 import zipfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -157,9 +166,9 @@ def python_notice_errors(found: Mapping[str, bytes], manifest: str) -> list[str]
 def _crate_errors(found: Mapping[str, bytes], manifest: str) -> list[str]:
     """Each crate the set links, as its MANIFEST lists it, against the notice it names."""
     crates, errors = _lines(manifest, "x-rust-crate", 4)
-    links_rust = any(line.split()[:1] == ["x-rust"] for line in manifest.splitlines())
-    if links_rust and not crates and not errors:
-        errors.append("the MANIFEST lists no crate, though the set links Rust (x-rust)")
+    # Every set links Rust's standard library, so a list of no crate is a list the build lost.
+    if not crates and not errors:
+        errors.append("the MANIFEST lists no crate, though every set links Rust")
     for crate, version, component in crates:
         body = found.get(f"{component}.txt")
         if body is None:
@@ -187,8 +196,45 @@ def _listed(found: Mapping[str, bytes], inventory: str) -> list[str]:
     return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
 
 
+# Words that mark a licence file wherever they stand in its name: `LICENSE-MIT`, `MIT-LICENSE`,
+# `UNLICENSE`, `COPYING.txt`. A file that opens with `artistic` holds Perl's Artistic licence.
+LICENCE_WORDS = ("license", "licence", "copying")
+LICENCE_STARTS = ("artistic",)
+# A notice beside the licence names its holders but holds no terms: `NOTICE`, `COPYRIGHT`.
+NOTICE_STARTS = ("notice", "copyright")
+# A source file that names the word, such as `license.rs`, is code, not a notice.
+CODE_SUFFIXES = (".rs", ".py", ".sh", ".toml", ".json", ".yml", ".yaml", ".lock")
+
+
+def is_licence_name(name: str) -> bool:
+    """Whether a file, by its name, holds the terms of a licence."""
+    low = name.lower()
+    if low.endswith(CODE_SUFFIXES):
+        return False
+    return low.startswith(LICENCE_STARTS) or any(word in low for word in LICENCE_WORDS)
+
+
+def is_notice_name(name: str) -> bool:
+    """Whether a file, by its name, is a licence or a notice that stands beside one."""
+    low = name.lower()
+    return is_licence_name(name) or (
+        low.startswith(NOTICE_STARTS) and not low.endswith(CODE_SUFFIXES)
+    )
+
+
 def _has_notice(found: Mapping[str, bytes], folder: str) -> bool:
     return any(name.startswith(folder) and data for name, data in found.items())
+
+
+def _has_crate_notice(found: Mapping[str, bytes], folder: str, named: str) -> bool:
+    """Whether a crate's folder holds a file named as a licence or a notice, or the licence file
+    its Cargo.toml names, which may take any name. A README is no notice."""
+    for name, data in found.items():
+        if name.startswith(folder) and data:
+            base = name.rsplit("/", 1)[-1]
+            if is_notice_name(base) or base == named:
+                return True
+    return False
 
 
 def program_notice_errors(
@@ -217,10 +263,13 @@ def program_notice_errors(
     errors += [f"{path} is missing" for path in wanted if not found.get(path)]
     if rust:
         for line in _listed(found, "THIRD-PARTY-CRATES.txt"):
-            name, version = line.split(":", 1)[0].split()
+            crate, _, licence = line.partition(":")
+            name, version = crate.split()
             if name.startswith(OWN_CRATE):
                 continue
-            if not _has_notice(found, f"crates/{name}-{version}/"):
+            # A crate with no expression is listed by the path of the licence file it names.
+            named = licence.strip().rsplit("/", 1)[-1]
+            if not _has_crate_notice(found, f"crates/{name}-{version}/", named):
                 errors.append(f"crates/{name}-{version}/ holds no notice for {name} {version}")
     if "CPAN-LICENSES.txt" in found:
         for line in _listed(found, "CPAN-LICENSES.txt"):
@@ -229,3 +278,61 @@ def program_notice_errors(
             if not _has_notice(found, f"cpan/{stem}/"):
                 errors.append(f"cpan/{stem}/ holds no notice")
     return errors
+
+
+# Each program other than Python, by its folder under guests/: the notices file it ships, and the
+# lists of what it bundles that it must carry, Rust's crates or Perl's CPAN distributions.
+CRATES = ("THIRD-PARTY-CRATES.txt",)
+PROGRAMS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "awk": ("awk-notices.zip", ()),
+    "jq": ("jq-notices.zip", CRATES),
+    "js": ("js-notices.zip", CRATES),
+    "perl": ("perl-notices.zip", ("CPAN-LICENSES.txt",)),
+    "rg": ("rg-notices.zip", CRATES),
+    "sed": ("sed-notices.zip", ()),
+    "sqlite3": ("sqlite3-notices.zip", ()),
+    "utils": ("wasiverse-utils-notices.zip", CRATES),
+}
+
+
+def built_program_errors(program: str, notices_file: Path, guests: Path) -> list[str]:
+    """What a built program's notices file lacks, against the notices its build packs from the
+    `guests` folder: the runtime's from `common/LICENSES`, Rust's among them, and the program's
+    own from `<program>/LICENSES`."""
+    _, lists = PROGRAMS[program]
+    common = sorted(p.name for p in (guests / "common" / "LICENSES").iterdir() if p.is_file())
+    own_dir = guests / program / "LICENSES"
+    own = sorted(p.relative_to(own_dir).as_posix() for p in own_dir.rglob("*") if p.is_file())
+    return program_notice_errors(
+        program,
+        read_notices(notices_file),
+        own=own,
+        runtime=[n for n in common if not n.startswith("rust-std-")],
+        rust_runtime=[n for n in common if n.startswith("rust-std-")],
+        lists=lists,
+    )
+
+
+def main(argv: list[str]) -> int:
+    """`python <set notices> <MANIFEST>` checks the Python program's notices; `program <name>
+    <notices zip> <guests folder>` checks another program's. Each error is printed, and any
+    error fails."""
+    if len(argv) == 3 and argv[0] == "python":
+        manifest = Path(argv[2]).read_text(encoding="utf-8")
+        errors = python_notice_errors(read_notices(Path(argv[1])), manifest)
+    elif len(argv) == 4 and argv[0] == "program" and argv[1] in PROGRAMS:
+        errors = built_program_errors(argv[1], Path(argv[2]), Path(argv[3]))
+    else:
+        print(
+            f"usage: notices.py python <notices> <MANIFEST> | program {{{','.join(PROGRAMS)}}} "
+            "<notices zip> <guests folder>",
+            file=sys.stderr,
+        )
+        return 2
+    for error in errors:
+        print(f"notices: {error}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -198,7 +198,7 @@ def test_a_crate_with_its_own_licence_file_ships_that_file_alone(
         ("MIT-LICENCE.md",),
         ("docs-COPYING.txt",),
         ("UNLICENSE",),
-        ("COPYRIGHT", "NOTICE"),
+        ("COPYING", "NOTICE"),
     ],
 )
 def test_a_licence_file_is_found_wherever_the_word_stands_in_its_name(
@@ -211,6 +211,31 @@ def test_a_licence_file_is_found_wherever_the_word_stands_in_its_name(
     crate = _crate(tmp_path / "reg", "demo", files={**files, "README.md": "about", "src.rs": ""})
     found = _pack(monkeypatch, tmp_path, [crate])
     assert _crate_files(found, "demo") == files
+
+
+@pytest.mark.parametrize("names", [("NOTICE",), ("COPYRIGHT",), ("COPYRIGHT", "NOTICE")])
+def test_a_crate_with_a_notice_and_no_licence_file_gets_its_licence_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    """A NOTICE or COPYRIGHT file names the crate's holders but holds no terms. So the text of
+    each licence the crate's Cargo.toml names is written beside it."""
+    files = {name: f"the holders in {name}" for name in names}
+    crate = _crate(tmp_path / "reg", "demo", license="MIT OR Apache-2.0", files=files)
+    found = _pack(monkeypatch, tmp_path, [crate])
+    shipped = _crate_files(found, "demo")
+    assert set(shipped) == {*names, "LICENSE.txt"}
+    assert {name: shipped[name] for name in names} == files
+    for name in ("MIT", "Apache-2.0"):
+        assert _body(name) in shipped["LICENSE.txt"]
+    assert _checker_errors(found) == []
+
+
+def test_a_crate_with_a_notice_and_no_licence_at_all_fails_the_build_with_its_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    crate = _crate(tmp_path / "reg", "demo", license=None, files={"NOTICE": "the holders"})
+    with pytest.raises(SystemExit, match=r"demo 1\.0\.0: names no licence"):
+        _pack(monkeypatch, tmp_path, [crate])
 
 
 def test_a_crate_whose_cargo_toml_names_a_licence_file_ships_that_file(
