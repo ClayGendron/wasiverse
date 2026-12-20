@@ -51,6 +51,7 @@ Version 0.1.2 changes nothing a caller sees. It gives each rule one home, splits
 - **Tests and CI.** Each test is seen green on CI's pinned Bun and TypeScript and on a runner of its own system, Windows among them. A `#[cfg(windows)]` test opens device names in a granted folder. A test holds a session's `peak_memory_bytes` across two turns. `compile_fail` doctests get a nightly job or a twin built the allowed way. The Node worker-pool test fails on the old rule on any machine. A bare `ruff format --check` agrees with CI.
 - **The test folders.** `tests/` is sorted into folders by kind, and its grab-bags dissolve. `tests/` and `conformance/` share one helper module, and the Rust tests share one too. The suites harness has one module for plans, groups, and tiers, and one for run types.
 - **Checks no job runs.** The release's built-programs job also runs the packed crates' install, the shipped programs' compile estimates, jq from a folder through Rust, `--cwd` on a built program, and the Node and Bun program checks. CI's Rust job runs the fuel slice sweep, and its conformance job runs peak memory and the not-downloaded errors through Node.
+- **A build that needs no outside host.** A release fetches each pinned source from its own host, so one host that does not answer stops the build. The pinned sources are kept in a mirror the build reads first, and each is still checked against its SHA-256. CI keeps its compiled Python between runs, since compiling it takes a runner about seven minutes.
 
 ## 0.2.0
 
