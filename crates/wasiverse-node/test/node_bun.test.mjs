@@ -2580,6 +2580,40 @@ testCase("a_plain_object_or_an_array_of_another_realm_is_taken", async () => {
   }
 });
 
+// A value nested deeper than a hundred, or one that holds itself, is refused with a code and a
+// message that names where and the limit, as a schema, as an option, and as a tool's answer,
+// where it fails that call alone; never a stack overflow with no code.
+testCase("a_value_nested_too_deep_or_holding_itself_is_refused_by_name", () => {
+  const deep = (n) => {
+    let v = { type: "object" };
+    for (let i = 0; i < n; i += 1) v = { type: "object", properties: { a: v } };
+    return v;
+  };
+  const cyclic = { type: "object", properties: {} };
+  cyclic.properties.self = cyclic;
+  for (const [what, schema] of [["deep", deep(5000)], ["cyclic", cyclic]]) {
+    assert.throws(
+      () => tool({ name: "t", description: "T.", inputSchema: schema, fn: () => 1 }),
+      (err) =>
+        err.code === ERROR_CODES.INVALID &&
+        err.message.startsWith("t: inputSchema.properties.a") === (what === "deep") &&
+        err.message.includes("nested more than 100 deep, or holds itself"),
+      what
+    );
+  }
+  tool({ name: "t", description: "T.", inputSchema: deep(40), fn: () => 1 });
+  const wasm = loadWasm("tool_frames");
+  const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });
+  const loop = [];
+  loop.push(loop);
+  for (const [value, words] of [[deep(5000), "nested more than 100 deep"], [loop, "holds itself"]]) {
+    const give = tool({ name: "give", description: "Give.", inputSchema: EMPTY, fn: () => value });
+    const done = runWasm(wasm, ["t"], { stdin: call, tools: [give] });
+    assert.equal(answers(done)[0].error.message, "give failed (internal error)");
+    assert.match(done.tools.outcomes[0].fault, new RegExp(words));
+  }
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
