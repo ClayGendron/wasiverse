@@ -274,6 +274,24 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** An entry is dropped when no file and no open file needs it, such as at a remove of a path that nothing holds open.
 - **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._moved`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
 
+### A write a provider answers with a count of 0 ends
+
+- **Today.** A handle provider that answers a count of 0 to every write is no fault, in Python, Node, or Rust. A program's buffered write then tries again and again until the time limit ends the run.
+- **Wanted.** A rule for a count of 0 to a write of some bytes, such as a fault after a set number in a row, held by a shared case, and a sentence on the mounts page.
+- **Where.** `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs:write_file`, `python/wasiverse/_mounts.py:_wrong_handle_answer`, `crates/wasiverse-node/lib/mounts.cjs:checkWritten`.
+
+### The engine holds a Rust provider's written count to the write
+
+- **Today.** The engine takes a Rust provider's `FsReply::Written(n)` as given, even when `n` is more than the bytes it sent. Python and Node refuse such a count as the provider's fault.
+- **Wanted.** A count past the bytes sent is the provider's fault in the engine, so all three libraries hold it alike.
+- **Where.** `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs:write_file`.
+
+### A file keeps its number when a folder above it is renamed
+
+- **Today.** A file under a renamed folder keeps its inode number while it is open. A file there that is not open takes the number of its new path. This holds on Python's path and handle mounts and on Node's path mount. Linux keeps every file's number across a rename.
+- **Wanted.** Every file under a renamed folder keeps its number, open or not, and the mounts page says so.
+- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._moved`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
+
 ## The Python library
 
 ### The word types are public
@@ -336,9 +354,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### File bytes in mount replies cross without arrays of numbers
 
-- **Today.** A read reply crosses as a JSON array of numbers, one per byte. An 8 MiB reply cost 1,977 MiB of host memory. Reads of 64 KiB from a 32 MiB staged file, to the time limit, added 704 MiB. The program chooses these reads.
+- **Today.** A read reply crosses as a JSON array of numbers, one per byte. An 8 MiB reply cost 1,977 MiB of host memory. Reads of 64 KiB from a 32 MiB staged file, to the time limit, added 704 MiB. The program chooses these reads. A handle provider's read may answer with a `Buffer` or a `Uint8Array`, but each is made into the same array of numbers. A 1 MiB read raised a run's peak by about 117 MiB, whether the bytes came as a `Buffer` or as an array.
 - **Wanted.** Bytes cross as base64 or as a `Buffer`, so the cost stays near the size.
-- **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._dispatchLocal` (the `Bytes` reply), `crates/wasiverse-node/lib/mounts.cjs:toWire`.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._dispatchLocal` (the `Bytes` reply), `crates/wasiverse-node/lib/mounts.cjs:toWire`, `crates/wasiverse-node/lib/mounts.cjs:byteValues`.
 
 ### A write-and-sync loop does not hand over the whole file each time
 
@@ -424,11 +442,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** The arguments are copied by index once, and that copy is checked and sent.
 - **Where.** `crates/wasiverse-node/index.cjs:checkArgs`.
 
-### A handle provider's counts are held to the request
+### A number past 2^53 - 1 in a handle answer says to use a `BigInt`
 
-- **Today.** A `Written` answer larger than the write is no fault. `2n ** 53n` reaches the program as 0, and `2 ** 53 - 1` gives `OSError` with errno 0. A number of 2^53 or more is a fault that says `invalid type: floating point ..., expected u64`, and does not say to answer with a `BigInt`.
-- **Wanted.** A `Written` larger than the write is the mount's fault. The fault for a number past 2^53 - 1 says to use a `BigInt`.
-- **Where.** `crates/wasiverse-node/src/events.rs` (the reply's numbers), `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs` (where `Written` is used).
+- **Today.** A number of 2^53 or more in a handle provider's answer, such as a stat's `size` or `ino`, is a fault that says `invalid type: floating point ..., expected u64`, and does not say to answer with a `BigInt`.
+- **Wanted.** The fault for a number past 2^53 - 1 names the field and says to use a `BigInt`.
+- **Where.** `crates/wasiverse-node/src/events.rs` (the reply's numbers).
+
+### A handle provider's replies are typed
+
+- **Today.** `index.d.ts` types `handle()` as returning `unknown`, so TypeScript checks no handle reply. A wrong reply is refused only when the program makes the call.
+- **Wanted.** `handle()` returns a union of each request's reply and `Errno`, so a type checker refuses a wrong variant or key where the provider is written.
+- **Where.** `crates/wasiverse-node/index.d.ts` (`HandleFileProvider`).
+- **Breaking.** A provider that type-checks today may not, though it runs as before.
 
 ### A buffer a provider detaches later is named in the fault
 
