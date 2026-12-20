@@ -91,7 +91,7 @@ def _assemble(repo: Path):
     sys.path.insert(0, str(repo / "scripts"))
     try:
         spec = importlib.util.spec_from_file_location(
-            "wasi_python_assemble", repo / "scripts" / "assemble_artifacts.py"
+            "set_key_assemble", repo / "scripts" / "assemble_artifacts.py"
         )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

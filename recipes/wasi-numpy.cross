@@ -23,7 +23,7 @@ cpu = 'wasm32'
 endian = 'little'
 
 [properties]
-# wasm32 `long double` is IEEE binary128 (sizeof == 16, fixtures/hello.c proved the size); numpy cannot run a probe binary.
+# wasm32 `long double` is IEEE binary128 (sizeof == 16, a probe compiled by wasi-sdk proved the size); numpy cannot run a probe binary.
 longdouble_format = 'IEEE_QUAD_LE'
 needs_exe_wrapper = true
 skip_sanity_check = true

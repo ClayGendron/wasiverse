@@ -1,7 +1,7 @@
 """Names an operating system or its helpers write into folders on their own:
 macOS Finder and its folder-size cache, Windows Explorer, and a volume's own folders. No build
 input reads them and no artifact may carry them. Wasiverse's suites keep the same set and rules in
-`tests_wasiverse/suites/places.py`; a check of wasiverse's holds the two equal."""
+`tests/suites/places.py`; a check of wasiverse's holds the two equal."""
 
 OS_LITTER = frozenset(
     {

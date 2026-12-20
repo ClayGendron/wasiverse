@@ -66,8 +66,8 @@ static const struct _frozen recipe_modules[] = {
 
 /* What the snapshot pre-imports: the stdlib's bootstrap, no package, for every package now and
  * later. This #define is the list's one source: MANIFEST's x-preimport
- * line is read from it (scripts/assemble_artifacts.py) and the judge holds it to
- * tests/harness/paths.py's PREIMPORT. The #ifndef is for stand-ins built by hand; no build step
+ * line is read from it (scripts/assemble_artifacts.py), and the check of what a run holds at
+ * its start keeps the same list. The #ifndef is for stand-ins built by hand; no build step
  * overrides it. */
 #ifndef PREIMPORT
 #define PREIMPORT "import encodings, io, os, sys, json, csv, re, _colorize"

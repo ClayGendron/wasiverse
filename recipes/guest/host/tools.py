@@ -180,7 +180,7 @@ def _call(name, arguments):
         raise _ToolProtocolError(f"{name}: {e}") from None
 
 
-# The signature and docstring rules match the host's `wasi_python.tools.stubs` exactly.
+# The signature and docstring rules match the host library's `wasiverse.tools.stubs` exactly.
 
 
 class _Hint:
