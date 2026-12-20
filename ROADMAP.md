@@ -22,8 +22,8 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### Signed Windows files
 
-- **Today.** Windows files ship unsigned. The release signs them only when the variable `WASIVERSE_WINDOWS_SIGNING_SERVICE` names a service, and it is `none`.
-- **Wanted.** Windows archives, the wheel's native module, and the npm addon are signed, and the release checks the signature as it does on macOS.
+- **Today.** Windows files ship unsigned. The release signs the two Windows commands, and checks their signatures, unless the variable `WASIVERSE_WINDOWS_SIGNING_SERVICE` is `none`, and it is `none`. Nothing signs the wheel's native module or the npm addon.
+- **Wanted.** A signing service is set, so the Windows commands are signed. The wheel's native module and the npm addon are signed too, and the release checks their signatures as it checks the commands'.
 - **Where.** `.github/workflows/release.yml:plan-lane` (`sign_windows`), `.github/workflows/release.yml:sign-windows`.
 
 ### A Homebrew tap the release updates
@@ -61,9 +61,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### One catalog file
 
-- **Today.** `manifests/artifacts.toml` and `crates/wasiverse-catalog/artifacts.toml` are the same bytes. A test holds them equal. The release writes one from the other and copies into both in three places. Fourteen tests read the root copy.
-- **Wanted.** `manifests/` is deleted. Every reader uses the crate's file. The equality test and the three copy steps go.
-- **Where.** `manifests/artifacts.toml`, `crates/wasiverse-catalog/src/lib.rs:EMBEDDED_MANIFEST_TOML`, `.github/workflows/release.yml`, `guests/verify_patches.py`, `release/ci_classifier.py`.
+- **Today.** `manifests/artifacts.toml` and `crates/wasiverse-catalog/artifacts.toml` are the same bytes. Two tests, one in Rust and one in Python, hold them equal. The release writes one from the other and copies into both in three places. Fourteen tests read the root copy.
+- **Wanted.** `manifests/` is deleted. Every reader uses the crate's file. The equality tests and the three copy steps go.
+- **Where.** `manifests/artifacts.toml`, `crates/wasiverse-catalog/src/lib.rs:EMBEDDED_MANIFEST_TOML`, `crates/wasiverse-catalog/src/lib.rs:workspace_manifest_matches_crate_embedded_manifest`, `tests/test_front_pages.py:test_the_two_copies_of_the_catalog_are_both_there_and_the_same`, `.github/workflows/release.yml`, `release/generate_wasiverse_manifest.py`, `guests/verify_patches.py`, `release/ci_classifier.py`.
 - **Why it waits.** It touches the release workflow in three places, and it costs the same after the release as before.
 
 ### The catalog's names say catalog
@@ -83,7 +83,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** Each `packed-*` folder is checked only against the sums inside the same upload. The check holds the folder names, not the bytes.
 - **Wanted.** Each digest passes through job outputs, as the first stage's manifest already does.
-- **Where.** `.github/workflows/release.yml:publish-github-release` and the jobs that download `packed-*`.
+- **Where.** `.github/workflows/release.yml:pack`, and the jobs that download `packed-*`, which are `stage2-attest-and-verify`, `test-hosted`, `test-containers`, `verify-w3-live-download-and-upstream`, and `verify-upstream-python-shards`.
 
 ### Every tool and secret of the release is pinned or short-lived
 
@@ -91,29 +91,23 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** Both tools pinned by digest. crates.io publishing by a short-lived token or trusted publishing.
 - **Where.** `.github/workflows/release.yml` (the `Install pinned Rust toolchain` steps, `setup-node`, `publish-crates`).
 
-### The site deploys only for a release that passed its gates
-
-- **Today.** `docs.yml` deploys on any `wasiverse-v*` tag that is not a pre-release. A real tag pushed before `main` moves is refused by the release, and the site still deploys with install lines that point at a release that does not exist.
-- **Wanted.** The site deploys after the release's gates pass, or checks the same ancestry first.
-- **Where.** `.github/workflows/docs.yml`.
-
 ### A rehearsal tag is not signed on any commit
 
 - **Today.** A rehearsal tag on any commit is signed with the real Apple keys and attested. Only the tag ruleset, which lets an admin alone push such a tag, limits it. No page says so.
-- **Wanted.** A rehearsal commit's parent must be on a protected branch. Until then the runbook and `SECURITY.md` say a rehearsal tag is signed and attested.
-- **Where.** `.github/workflows/release.yml:plan-lane`, `SECURITY.md`.
+- **Wanted.** A rehearsal commit's parent must be on a protected branch. Until then `SECURITY.md` and the security page say a rehearsal tag is signed and attested.
+- **Where.** `.github/workflows/release.yml:plan-lane`, `SECURITY.md`, `docs/security.md`.
 
 ### Only the publish jobs can publish
 
-- **Today.** The jobs that must check `prerelease` are a hard-coded list in a test. A new job with a write permission and no environment passes every test. A job on the list of rehearsal jobs may also hold a publish command, and only the registries' own settings stop it.
-- **Wanted.** A test holds that any job with a write permission, `id-token: write`, or a publishing environment checks `prerelease`. A test refuses `cargo publish`, `uv publish`, `twine`, `npm publish`, and `gh release` outside the publish jobs.
-- **Where.** `tests/test_release_workflow.py:PUBLISH_ONLY_JOBS`, `tests/test_release_workflow.py:SIGN_A_REHEARSAL`.
+- **Today.** A test holds that every job with a write permission, an environment, or a secret checks `prerelease`, except the jobs in `SIGN_A_REHEARSAL`. A job on that list may still hold a publish command, and only the registries' own settings stop it.
+- **Wanted.** A test refuses every publish command outside the publish jobs. That covers the release scripts' `publish` steps, `gh release create`, `upload`, and `edit`, and a bare `cargo publish`, `uv publish`, `twine`, or `npm publish`.
+- **Where.** `tests/test_release_workflow.py:SIGN_A_REHEARSAL`, `tests/test_release_workflow.py:PUBLISH_JOBS`, `release/crates_release.py`, `release/npm_release.py`, `release/pypi_readback.py`.
 
 ### The release tests are allow-lists that read everything they guard
 
-- **Today.** The release test misses the test feature named by a variable or set by `[tool.maturin] config`. The test-build jobs are checked against a short list of ways out. The scan of shipped binaries reads for a hand-written list of names and cannot see the core's own gate. The packed scan catches each case today. The check of the documented `gh attestation verify` line reads `docs/install.md` alone, so a line in `README.md`, `docs/security.md`, or an npm platform package's README is not checked, and two spaces after `gh` escape the filter.
-- **Wanted.** Ship jobs take only literal `--features`. Each test job's `uses:` is an allow-list and its permissions equal `contents: read`. The scan also reads each binary for the core's refusal text. The verify-line check reads every page and every package README, with any spacing.
-- **Where.** `tests/test_release_workflow.py:test_no_build_that_ships_can_be_given_the_test_feature`, `tests/test_release_workflow.py:test_a_build_with_the_test_switches_never_leaves_its_job`, `release/no_test_feature.py:NAMES`, `tests/test_install_page.py:metadata_files`.
+- **Today.** The release test misses the test feature named by a variable or set by `[tool.maturin] config`. The test-build jobs are checked against a short list of ways out. The packed scan catches each case today. The check of the documented `gh attestation verify` line reads every page and the crates' READMEs, but not an npm platform package's README.
+- **Wanted.** Ship jobs take only literal `--features`. Each test job's `uses:` is an allow-list and its permissions equal `contents: read`. The verify-line check also reads each npm platform package's README.
+- **Where.** `tests/test_release_workflow.py:test_no_build_that_ships_can_be_given_the_test_feature`, `tests/test_release_workflow.py:test_a_build_with_the_test_switches_never_leaves_its_job`, `tests/test_release_workflow.py:SENDS_OUT`, `tests/test_install_page.py:metadata_files`.
 
 ## The compile of a caller's WebAssembly file
 
@@ -134,20 +128,20 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** A refusal reports the estimate where it first passed the limit, as "at least 1001", and the counts of the term at that point. A caller choosing a new limit does not learn the function's whole estimate.
 - **Wanted.** The refusal measures the function to its end and reports its whole estimate and counts.
-- **Where.** `crates/wasiverse-core/src/wasm_limits.rs:over`.
+- **Where.** `crates/wasiverse-core/src/wasm_limits.rs:measure`, `crates/wasiverse-core/src/wasm_limits.rs:over`, the refusal's words in `docs/sandbox.md`, `docs/cli.md`, `docs/python.md`, and `docs/node.md`.
 
 ### Every public compile takes the limits
 
-- **Today.** `precompile_for_target` in the core crate is public and takes no limits. Its callers are the build and `compile --wasm`, which checks the file first. Its doc says so. Four more core functions compile a caller's bytes with no limit when they are given none: `SandboxEngine::load_or_compile_wasm(bytes, None)`, which also writes the disk cache, `prepare_arbitrary_wasm(.., None)`, `ModuleCache::load_or_compile_wasm`, and `ArbitraryWasmCache::compile_or_get(.., None)`. The core crate is not for direct use.
+- **Today.** `precompile_for_target` in the core crate is public and takes no limits. Its callers are the build and `compile --out`, which checks the file first. Its doc says so. Four more core functions take no limits at all and write the disk cache. They are `SandboxEngine::load_or_compile_wasm` and `SandboxEngine::load_or_compile_wasm_file`, and `ModuleCache::load_or_compile_wasm` and `ModuleCache::load_or_compile_wasm_file`. Their `Option` is the expected SHA-256. `prepare_arbitrary_wasm` and `ArbitraryWasmCache::compile_or_get` take the limits as an `Option`, and compile with none when given `None`. The core crate is not for direct use.
 - **Wanted.** Each takes the limits as an argument that is not optional, as `prepare_arbitrary_wasm` takes them now when they are given.
-- **Where.** `crates/wasiverse-core/src/lib.rs:precompile_for_target`, `SandboxEngine::load_or_compile_wasm`, `prepare_arbitrary_wasm`, `crates/wasiverse-core/src/cache.rs:ModuleCache::load_or_compile_wasm`, `ArbitraryWasmCache::compile_or_get`.
+- **Where.** `crates/wasiverse-core/src/lib.rs:precompile_for_target`, `SandboxEngine::load_or_compile_wasm`, `SandboxEngine::load_or_compile_wasm_file`, `prepare_arbitrary_wasm`, `crates/wasiverse-core/src/cache.rs:ModuleCache::load_or_compile_wasm`, `ModuleCache::load_or_compile_wasm_file`, `ArbitraryWasmCache::compile_or_get`.
 - **Breaking.** A public function's arguments change.
 
 ### A catalog of the caller's own is held to the limits
 
-- **Today.** A program of a catalog of the caller's own, which `--catalog` or a library's options name, is compiled with no compile limit and written to the disk cache. The caller chooses its file and its pin. The command's page and the security pages say so.
+- **Today.** A program of a catalog of the caller's own, which `--catalog` or a library's options name, is compiled with no compile limit and written to the disk cache. That holds for a run, for `compile --program` with no `--out`, and for `download --compile`. Only `compile --program --out` holds it to the two limits. The caller chooses its file and its pin. The command's page and the security pages say so.
 - **Wanted.** A program of a catalog other than the built-in one is held to `max_wasm_bytes` and `max_wasm_function_cost`, as a file of the caller's own is.
-- **Where.** `crates/wasiverse/src/program.rs`, `crates/wasiverse/src/cli/compile.rs`, `crates/wasiverse-core/src/lib.rs:load_or_compile_wasm_file`.
+- **Where.** `crates/wasiverse/src/program.rs`, `crates/wasiverse/src/cli/compile.rs`, `crates/wasiverse/src/cli/download.rs` (`--compile`), `crates/wasiverse-core/src/lib.rs:load_or_compile_wasm_file`.
 
 ### A cache file changed in place is told from a copy
 
@@ -178,7 +172,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** Wasmtime cannot stop a compile. A compile that uses the time limit ends as `timeout` only after it finishes. The pages tell a caller to compile a stranger's file in a process whose memory and time are capped from outside.
 - **Wanted.** wasiverse compiles a caller's file in a child process that it can kill at the time limit and cap in memory.
-- **Where.** `crates/wasiverse/src/front_door.rs` (`run_wasm`), `crates/wasiverse-core/src/cache.rs:load_or_compile_wasm`.
+- **Where.** `crates/wasiverse/src/front_door.rs` (`start_wasm`), `crates/wasiverse-core/src/cache.rs:ArbitraryWasmCache::compile_or_get`.
 - **Why it waits.** It needs a design.
 
 ## The compiled-program cache
@@ -192,13 +186,13 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### The Windows cache stamp on a network share
 
-- **Today.** On Windows the stamp holds the file index, the creation time, the size, and the last-write time. A share whose index changes between opens makes the stamp stale at every start. Then every start compiles, about 24 to 38 seconds for Python, with a warning that wrongly says the file is a copy.
+- **Today.** On Windows the stamp holds the volume serial number, the file index, the creation time, the size, and the last-write time. A share whose index or serial number changes between opens makes the stamp stale at every start. Then every start compiles, about 24 to 38 seconds for Python, with a warning that wrongly says the file is a copy.
 - **Wanted.** A measured answer on a network share, and a line on the production page.
 - **Where.** `crates/wasiverse-core/src/platform/mod.rs:file_stamp`, `docs/production.md`.
 
 ### Windows cache folder checks match POSIX's
 
-- **Today.** On Windows the check reads only allow entries of type 0 and counts no callback or conditional entries. No folder above the cache is checked. The folder is checked, closed, and the file then opened by path. On POSIX the ancestor check reads owner and mode, not ACLs.
+- **Today.** On Windows the check reads only allow entries of type 0 and counts no callback or conditional entries. No folder above the cache is checked for its owner or its ACL. The walk to it refuses only a reparse point. The folder is checked, closed, and the file then opened by path. On POSIX the ancestor check reads owner and mode, not ACLs.
 - **Wanted.** Every entry type counted, the ancestors checked, and the file opened from the checked folder handle. ACLs read above the folder on POSIX.
 - **Where.** `crates/wasiverse-core/src/platform/windows.rs:verify_handle_security`, `crates/wasiverse-core/src/platform/posix.rs:check_one_ancestor`.
 
@@ -212,35 +206,29 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### One path adapter in Rust under all three libraries
 
-- **Today.** The path adapter is written twice, about 800 lines in Python and 350 in Node, held alike by shared cases. Rust has no path provider. The staging budget is counted in each library.
+- **Today.** The path adapter is written twice, about 900 lines in Python and 550 in Node, held alike by shared cases. Rust has no path provider. The staging budget is counted in each library.
 - **Wanted.** One adapter in `crates/wasiverse` over a trait of the eight path methods, able to pause at each provider call. Python and Node forward to it. Rust gains `MountSource::Paths`.
 - **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter`, `crates/wasiverse/src/options.rs:MountSource`.
 - **Why it waits.** It is about 1,500 lines, and the shared cases hold the behaviour while it moves.
 
 ### Python and Node agree on an unknown handle and on a listing
 
-- **Today.** Python's path adapter answers an unknown handle with EINVAL, and Node's answers EBADF. Python takes any iterable of name and kind pairs from `list`, a generator and a `set` among them, and a set lists in no fixed order. Node takes an array alone, and a generator, `Map`, or `Set` is a fault.
+- **Today.** Python's path adapter answers an unknown handle with EINVAL, or ENOTDIR at a listing, and Node's answers EBADF. Python takes any iterable of name and kind pairs from `list`, a generator and a `set` among them, and a set lists in no fixed order. Node takes an array alone, and a generator, `Map`, or `Set` is a fault.
 - **Wanted.** EBADF in both. One rule for what a listing may be. Each held by a shared case.
 - **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._requireHandle`, `crates/wasiverse-node/lib/mounts.cjs:checkedList`.
 - **Breaking.** A program sees a different errno, and narrowing Python's rule refuses providers that work today.
 
 ### An emptying open on a path provider whose stat refuses
 
-- **Today.** An open with create and truncate asks `stat` first. When `stat` answers EACCES, the open fails, though `write` would take the file. A write-only folder no longer works.
-- **Wanted.** A decision, held by a test that uses EACCES, and a sentence on the mounts page.
-- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._openSteps`.
+- **Today.** An open with create and truncate asks `stat` first. When `stat` answers EACCES, the open fails, though `write` would take the file. The mounts page says so. Tests hold a `stat` that answers EACCES at an exclusive create and at an append, and none holds it at an emptying open.
+- **Wanted.** A shared case of an open with create and truncate whose `stat` answers EACCES.
+- **Where.** `conformance/adapters.json`, `python/wasiverse/_mounts.py:_PathMountAdapter`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._openSteps`.
 
 ### A bound on the provider calls one path call makes
 
 - **Today.** Each `..` after a name costs a lookup. 4,096 bytes of `d/..` cost 819 `stat` calls. Forty chained links cost 31,282 provider calls for one `stat`. The file-call limit bounds it, since each lookup is charged.
 - **Wanted.** A cap on the lookups of one call, and a sentence that a `..` path is charged per lookup.
 - **Where.** `crates/wasiverse-wasi-p1/src/syscalls/path.rs:walk_climbs`.
-
-### A mount over part of a grant hides the grant's files there
-
-- **Today.** A link inside a writable grant reaches the folder a nested mount covers. `open ln/shadow.txt` reads the host file, and a create through the link writes into the host folder.
-- **Wanted.** Such a mount is refused at setup, as a read-only grant inside a writable one is. Or the page says a mount over part of a grant does not hide it.
-- **Where.** `crates/wasiverse-core/src/grants.rs:judge_host_grants`, `docs/sandbox.md`.
 
 ### Windows names beyond device names
 
@@ -265,7 +253,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** An adapter's inode table grows by one entry for each fresh name a rename leaves, and only the run's end frees one. 1,000 atomic saves, each a write to a new temporary name and a rename onto the target, leave 1,001 entries on both of Python's adapters, and Node's path adapter keeps a table of the same kind. A session that saves under a fresh name each time grows its table without bound.
 - **Wanted.** An entry is dropped when no file and no open file needs it, such as at a remove of a path that nothing holds open.
-- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._moved`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
+- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._move_inos`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
 
 ### A write a provider answers with a count of 0 ends
 
@@ -283,7 +271,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** A file under a renamed folder keeps its inode number while it is open. A file there that is not open takes the number of its new path. This holds on Python's path and handle mounts and on Node's path mount. Linux keeps every file's number across a rename.
 - **Wanted.** Every file under a renamed folder keeps its number, open or not, and the mounts page says so.
-- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._moved`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
+- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._move_inos`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
 
 ## The Python library
 
@@ -317,7 +305,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** Python holds two copies for a run given `bytes`, and three for a run given a `bytearray` or text and for a session. A 64 MiB source added 192 MiB to a session.
 - **Wanted.** One copy in wasiverse beside the caller's own.
-- **Where.** `python/wasiverse/_types.py` (`MemorySource`), `crates/wasiverse-py/src/convert.rs`, `crates/wasiverse/src/session.rs` (the session's `lower::mounts`).
+- **Where.** `python/wasiverse/_types.py` (`MemorySource`), `python/wasiverse/_run.py:_held_files`, `crates/wasiverse-py/src/front.rs:shared`, `crates/wasiverse/src/session.rs` (the session's `lower::mounts`).
 
 ### A Ctrl-C in a tool reaches the caller
 
@@ -333,9 +321,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A provider's error while a session opens or closes is kept
 
-- **Today.** During a run, an unknown request part raises out of `run()`. While a session opens or closes, it is answered EIO, and the provider's exception is dropped. The comment on `unknown_request` names only the second path.
+- **Today.** During a run, an unknown request part raises out of `run()`. While a session opens or closes, it is answered EIO, and the provider's exception is dropped.
 - **Wanted.** Both paths agree, and the exception reaches the record or the caller.
-- **Where.** `crates/wasiverse-py/src/convert.rs:unknown_request`.
+- **Where.** `crates/wasiverse-py/src/convert.rs:unknown_request`, `crates/wasiverse-py/src/front_session.rs:PythonMount::serve`.
 
 ## The Node library
 
@@ -354,7 +342,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 ### A write-and-sync loop does not hand over the whole file each time
 
 - **Today.** Each sync hands the provider a view of the whole file. A program that rewrote a 60 MiB file and synced in a loop made 3,976 pairs in 60 seconds, 238 GB of views, and grew the host by 681 MiB. The time and file-call limits bound it.
-- **Wanted.** A sync hands over what changed, or the cost per sync is bounded, and the Node page says what a sync costs.
+- **Wanted.** A sync hands over what changed, or the cost per sync is bounded.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._syncedBytes`.
 
 ### Bun's send limit is measured at its edge
@@ -383,7 +371,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A caller's own throw while its options are read carries a code
 
-- **Today.** A throwing getter, a Proxy trap, or a `dirs` iterator passes its own error through with no wasiverse code. A Proxy that lies about its prototype passes the plainness check. One with a million keys takes 4.4 seconds to refuse. The walk that writes the options reads an array's length at each step, as does the walk that writes a tool's result. A Proxy array whose length grows ran 20 seconds to 2.4 GiB, then threw `Invalid array length` with no code.
+- **Today.** A throwing getter or a Proxy trap on an options object is refused with `ERR_WASIVERSE_INVALID`. A `dirs` iterator, or a getter or a Proxy trap inside a value the library writes as JSON, such as a tool's schema, passes its own error through with no wasiverse code. A Proxy that lies about its prototype passes the plainness check. One with a million keys takes 4.4 seconds to refuse. The walk that writes the options reads an array's length at each step, as does the walk that writes a tool's result. A Proxy array whose length grows ran 20 seconds to 2.4 GiB, then threw `Invalid array length` with no code.
 - **Wanted.** Each is refused with `ERR_WASIVERSE_INVALID` in words that name the option, and the page says a Proxy is read by its traps. Each walk reads an array's length once.
 - **Where.** `crates/wasiverse-node/lib/errors.cjs` (`checkPlain`, `jsonText`), `crates/wasiverse-node/lib/tools.cjs:toWire`, `crates/wasiverse-node/lib/mounts.cjs:MemorySource`.
 
@@ -401,7 +389,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A Node provider's wrong answers name what came
 
-- **Today.** Two reasons still mislead. A generator that `list` returns is named "an object of type object". An errno from a newer copy of the library, whose name this copy does not know, is a fault whose reason reads "a stat takes kind, size, mtimeNs, not name" from `stat`, or "returned an object of type Object" from a change, and never says it is an errno this version does not know.
+- **Today.** Two reasons still mislead. A generator that `list` returns is named "an object of type object". An errno from a newer copy of the library, whose name this copy does not know, is a fault whose reason says "a stat must be a plain object" from `stat`, or "returned an object of type Errno" from a change, and never says it is an errno this version does not know.
 - **Wanted.** Each reason names the type it got, as Python's do, and an errno this version does not know is named as one.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:described`, `crates/wasiverse-node/lib/mounts.cjs:checkedStat`, `crates/wasiverse-node/lib/mounts.cjs:lookalikeErrno`.
 
@@ -411,11 +399,11 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** An answer that settles within the grace is kept, and the record names what the mount took.
 - **Where.** `crates/wasiverse-node/index.cjs:race`, `crates/wasiverse-node/index.cjs:serveAsync`, `crates/wasiverse-node/index.cjs:driveAsync`.
 
-### The addon, its loader, and its types
+### The addon and its loader
 
-- **Today.** A panic in the addon is turned into an error, and Rust's default message still goes to the host's standard error. No version check ties the JavaScript to the addon it loads. `index.d.ts` types a handle request as `Record<string, unknown>`.
-- **Wanted.** A panic hook that keeps the message for the error alone. The package refuses an addon of another version by name. A union of the request kinds, with one type per field, as the page states them.
-- **Where.** `crates/wasiverse-node/src/lib.rs`, `crates/wasiverse-node/index.cjs` (the native loader), `crates/wasiverse-node/index.d.ts` (`HandleFileProvider`).
+- **Today.** A panic in the addon is turned into an error, and Rust's default message still goes to the host's standard error. No version check ties the JavaScript to the addon it loads.
+- **Wanted.** A panic hook that keeps the message for the error alone. The package refuses an addon of another version by name.
+- **Where.** `crates/wasiverse-node/src/lib.rs`, `crates/wasiverse-node/index.cjs` (the native loader).
 
 ### A cut after a write past the buffer does not move the whole file
 
@@ -454,12 +442,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** The adapter keeps no buffer a provider can detach, or the fault names the detached buffer.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter`.
 
-### A signal aborted inside a blocking run is seen
-
-- **Today.** In a blocking `run` or turn, a signal aborted while one of your functions runs, such as a tool or a host call, is not seen, even after the function returns. The result says `stopped: null`, and a session goes on.
-- **Wanted.** The run stops as cancelled once the function returns, and the page says when a blocking run sees a signal.
-- **Where.** `crates/wasiverse-node/index.cjs:driveSync`, `docs/node.md`.
-
 ### A memory source reads a `Map` by functions kept when the library loads
 
 - **Today.** `new MemorySource(map)` calls `Map.prototype.entries` as it is at the call, and steps its iterator by the iterator's own `next`. A program that patched `entries` to throw gets its own error, with no code. A patched `entries`, or a patched `next`, can give other files.
@@ -494,7 +476,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### The public record sees every change that breaks a caller
 
-- **Today.** The record misses the target of a type alias that is not re-exported, a `cfg` on a module or an impl block, a new `pub unsafe fn` or `pub async fn`, a trait impl's associated items, and an impl inside an inline module.
+- **Today.** The record misses the target of a type alias that is not re-exported, a `cfg` on a module or on an inherent impl block, a new `pub unsafe fn` or `pub async fn`, a trait impl's associated items, and an impl inside an inline module.
 - **Wanted.** Each is recorded, so the record test fails on each.
 - **Where.** `crates/wasiverse/tests/public_api.rs`.
 
@@ -502,7 +484,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** The re-exported file types derive `Serialize` and `Deserialize`, and their wire form is held by no record. A field added to a `#[non_exhaustive]` struct breaks reading old data unless it takes `#[serde(default)]`. `From<Value>` for `serde_json::Value` makes serde_json 1.x part of the API.
 - **Wanted.** A decision: the wire form is promised and recorded, or the derives leave the public types.
-- **Where.** `crates/wasiverse-wasi-p1/src/types.rs`, `crates/wasiverse/src/lib.rs`.
+- **Where.** `crates/wasiverse-wasi-p1/src/types.rs`, `crates/wasiverse/src/lib.rs`, `crates/wasiverse/src/tools/json.rs` (`Value`).
 - **Breaking.** Removing a derive breaks callers who use it.
 
 ### A binding is loud about a display kind it does not know
@@ -521,14 +503,14 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** `test-switches` is a cargo feature. It shows on crates.io, any dependent can turn it on, and features unify across one cargo call.
 - **Wanted.** A `cfg` set by a build script from an environment variable, which no dependent can set.
-- **Where.** `crates/wasiverse/Cargo.toml`, `crates/wasiverse-py/Cargo.toml`, `crates/wasiverse-node/Cargo.toml`.
+- **Where.** `crates/wasiverse-core/Cargo.toml`, `crates/wasiverse/Cargo.toml`, `crates/wasiverse-py/Cargo.toml`, `crates/wasiverse-node/Cargo.toml`.
 - **Breaking.** A published feature name goes away.
 
 ### Names that differ across the libraries
 
 - **Today.** Python names the folders `store`, `cache_dir`, and `disable_cache`, and Rust uses `Cache::{Default, Folder, Off}`. Rust has a `Results` enum where the others have two booleans. Rust's error code is `NOT_DOWNLOADED` and Node's is `ERR_WASIVERSE_NOT_DOWNLOADED`.
 - **Wanted.** One set of words for each, chosen once.
-- **Where.** `crates/wasiverse/src/front_door.rs` (`Cache`), `crates/wasiverse/src/results.rs` (`Results`), `crates/wasiverse/src/error.rs`, `python/wasiverse/_front.py` (`Wasiverse.__init__`).
+- **Where.** `crates/wasiverse/src/front_door.rs` (`Cache`), `crates/wasiverse/src/results.rs` (`Results`), `crates/wasiverse/src/error.rs`, `python/wasiverse/_wasiverse.py` (`Wasiverse.__init__`).
 - **Breaking.** Public names change.
 
 ## Sessions, leaves, and cancels
@@ -536,7 +518,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 ### `Session::abandon` refuses a thread that does not hold the event
 
 - **Today.** The doc says only the thread that holds the event may call it. Nothing checks. From another thread, the abandon closes every file while the holder is still inside the provider, so two calls reach one mount at once.
-- **Wanted.** A call from another thread is refused, as `close()` refuses for another closer.
+- **Wanted.** A call from another thread is refused, or leaves the turn to the holder, as `close()` from another thread does.
 - **Where.** `crates/wasiverse/src/session.rs:Session::abandon`.
 - **Breaking.** A call that runs today is refused.
 
@@ -544,7 +526,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** A `KeyboardInterrupt` raised in a provider during the program's shutdown, at a quit or a close, never reaches the caller. `run` or `close` returns with `shutdown_outcome` `finished`. A path provider's shutdown write is lost without a word.
 - **Wanted.** The interrupt ends the shutdown and reaches the caller.
-- **Where.** `crates/wasiverse/src/session.rs:shut_down`, `python/wasiverse/_session.py:Session`.
+- **Where.** `crates/wasiverse/src/session.rs:shut_down`, `python/wasiverse/_session.py:Session`, `crates/wasiverse-py/src/front_session.rs:PythonMount::serve`.
 
 ### A mount's panic leaves a healthy mount's files closed
 
@@ -566,7 +548,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A time limit in a turn's hand-over stops the turn
 
-- **Today.** In Node's `runAsync`, a time limit that lands while an async provider serves a finished turn's hand-over, or a one-shot run's closes at its exit, cuts the call short only when it does not settle within the grace, and that mount is then called no more. The hand-over goes on with the other mounts while the cut-off call is still pending, so their syncs and committing closes overlap it. The turn returns with `stopped` null. The session goes on, and every later call to that mount fails, in later turns and at `close()`, where it gets no close.
+- **Today.** In Node's `runAsync`, a time limit that lands while an async provider serves a finished turn's hand-over, or a one-shot run's closes at its exit, answers the call it catches ECANCELED once the call settles or its grace ends. A call that does not settle within the grace leaves that mount called no more. The hand-over goes on with the other mounts while that call is still pending, so their syncs and committing closes overlap it. The turn returns with `stopped` null. The session goes on, and every later call to that mount fails, in later turns and at `close()`, where it gets no close.
 - **Wanted.** The turn is stopped `timeout`, as a cancel in the hand-over stops it `cancelled`. Each file still open is closed with `commit` false.
 - **Where.** `crates/wasiverse-node/index.cjs:serveAsync`, `crates/wasiverse-core/src/session.rs:SessionMachine`.
 
@@ -586,7 +568,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** In Node each mount whose call does not settle adds its own second, so two such mounts take two seconds.
 - **Wanted.** One deadline for all the closes a stop makes, or a page sentence that says the graces add up.
-- **Where.** `crates/wasiverse-node/index.cjs:settlesInGrace`, `docs/sessions.md`.
+- **Where.** `crates/wasiverse-node/index.cjs:settlesInGrace`, `docs/results.md`.
 
 ### A file event does not copy the provider table
 
@@ -606,11 +588,11 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** Each open file gets one close with `commit` false, awaited one at a time under a bounded drain. The drain awaits the shielded closes again at each cancel, and cuts off a close that has not returned by its bound. A plain `asyncio.shield` is not sound: a second cancel ends the caller's wait while the closes go on after the caller has left, and a close that never returns holds the leave.
 - **Where.** `python/wasiverse/_session.py` (`_door_abort`), `python/wasiverse/_drive.py` (`drain`, `_drive_async`), `python/wasiverse/_mounts.py:_HandleMountAdapter`.
 
-### The pages state the races at an ending
+### The pages say how long a tool call waits with no time limit
 
-- **Today.** A close that lands as the program exits may end the session `exit` with the writes kept. A lifetime that passes while the caller serves the final sync ends the session `lifetime` with the writes kept. A record-only close's shutdown runs on the caller's stepping thread. A tool call with a cancel and no time limit ends after 3,600 seconds. The endings table states none of these.
-- **Wanted.** A sentence for each.
-- **Where.** `docs/sessions.md`, `docs/when-a-run-fails.md`.
+- **Today.** A tool call with a cancel and no time limit ends after 3,600 seconds. No page says so.
+- **Wanted.** A sentence on the page.
+- **Where.** `crates/wasiverse/src/tools/bound.rs:WAIT_CEILING`, `docs/results.md`, `docs/tools.md`.
 
 ## Memory and zip mounts
 
@@ -657,18 +639,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** The standard library is checked when a run starts and then read through the checked handle. A rename over it is not seen, but bytes written in place, or through a hard link, are read as changed. Listing a program's packages checks the file and then opens it again by path, so a rename between the two lists another archive's packages. The store is trusted, so neither is a hole in the model.
 - **Wanted.** A private copy, or a check on each read, and the page says the check is at the start of each run. The listing reads through the checked handle.
-- **Where.** `crates/wasiverse-wasi-p1/src/mem_fs.rs` (`add_readonly_host_file`), `crates/wasiverse/src/program.rs:CheckedLibrary`, `crates/wasiverse/src/listing.rs:packages`.
+- **Where.** `crates/wasiverse-wasi-p1/src/mem_fs.rs` (`add_readonly_host_handle`), `crates/wasiverse/src/program.rs:CheckedLibrary`, `crates/wasiverse/src/listing.rs:packages`.
 
 ### Download waits on a page, and an overall bound
 
-- **Today.** A download fails below about 64 KiB a second on average, after a 1 MiB allowance. A 110 MB file is bounded at about 29 minutes and Python's files at about 80. No page says so, and there is no overall bound.
+- **Today.** A download fails below about 64 KiB a second on average, after a 1 MiB allowance. A 110 MB file is bounded at about 29 minutes and Python's files at about 80. The store page gives the waits, and the install page does not. There is no overall bound.
 - **Wanted.** The waits on the install page, and one bound for the whole download.
-- **Where.** `crates/wasiverse-store/src/download.rs`, `docs/install.md`.
+- **Where.** `crates/wasiverse-store/src/download.rs`, `docs/install.md`, `docs/store.md`.
 
 ### A private root has a size bound
 
-- **Today.** `root=True` makes a folder in the temporary folder with no size limit. A 3 GiB sparse file was accepted.
-- **Wanted.** A limit on what a private root holds, or a page that says it fills the temporary folder.
+- **Today.** `root=True` makes a folder in the temporary folder with no size limit. A 3 GiB sparse file was accepted. `SECURITY.md` names the disk a private root fills as yours to guard. The security page's note on your disk names writable grants alone.
+- **Wanted.** A limit on what a private root holds, or the security page says it fills the temporary folder.
 - **Where.** `crates/wasiverse/src/private_root.rs:Scratch`, `docs/security.md`.
 
 ### A read-only grant above the temporary folder hides other runs' roots
@@ -683,23 +665,17 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** Each part is made relative to a held handle of its parent, as on POSIX.
 - **Where.** `crates/wasiverse-core/src/platform/windows.rs:make_private_dirs`.
 
-### The threat model names the variables wasiverse adds
-
-- **Today.** `SECURITY.md` says the program sees only the environment variables you pass. wasiverse adds `PWD`, `HOME`, `TMPDIR`, and `PYTHONTZPATH`. None is a host value.
-- **Wanted.** The sentence names them.
-- **Where.** `SECURITY.md`, `crates/wasiverse/src/program.rs`.
-
 ## Code structure
 
 ### What a path names is decided once
 
-- **Today.** Ten handlers call the link walk by hand at 14 sites. Twenty reads of `trailing_slash` and `last_is_dot*` sit across ten handlers. The limit of 40 links is defined three times. `ResolvedPath.trailing_slash` also means "the last part is `.`".
+- **Today.** Ten handlers call the link walk by hand at 13 sites. Twenty reads of `trailing_slash` and `last_is_dot*` sit across ten handlers. The limit of 40 links is defined three times. `ResolvedPath.trailing_slash` also means "the last part is `.`".
 - **Wanted.** `resolve_dir_and_path` calls the walk and returns what the path names, and handlers match on that. The field is `names_folder`. One link limit.
 - **Where.** `crates/wasiverse-wasi-p1/src/path.rs:ResolvedPath`, `crates/wasiverse-wasi-p1/src/syscalls/path.rs`.
 
 ### The private root has one owner and one name
 
-- **Today.** The type is `Scratch`, the module `private_root.rs`, and the option `Root::Private`. The grammar of a root's name is written in the core and again in the sweep. The sweep's thread is started detached, and its only record is the static `REMOVING_IN`.
+- **Today.** The type is `Scratch`, the module `private_root.rs`, and the option `Root::Private`. The core refuses a grant at any name that starts with a root's prefix, in any case. The sweep takes only a name of the full grammar, so the two rules differ. The sweep's thread is started detached, and its only record is the static `REMOVING_IN`.
 - **Wanted.** `PrivateRoot`. One home for the name grammar. The sweep's thread and flag belong to the process state that owns every other process-wide thing.
 - **Where.** `crates/wasiverse/src/private_root.rs:Scratch`, `crates/wasiverse/src/private_root.rs:REMOVING_IN`, `crates/wasiverse-core/src/grants.rs`.
 
@@ -717,7 +693,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### The options share one shape
 
-- **Today.** `RunOptions` and `SessionOptions` share about 18 fields. The core's `RunConfig` and `SessionConfig` do the same, and bridges exist only for that.
+- **Today.** `RunOptions` and `SessionOptions` share 23 fields. The core's `RunConfig` and `SessionConfig` do the same, and bridges exist only for that.
 - **Wanted.** One struct for what a program may reach and use, inside both options types.
 - **Where.** `crates/wasiverse/src/options.rs`, `crates/wasiverse-core/src/config.rs`.
 - **Breaking.** Public fields move.
@@ -730,7 +706,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### The Python program builds as a peer
 
-- **Today.** Eight programs build under `guests/<name>/`. Python builds from `scripts/` (64 files), `recipes/` (133 files, mixing what ships with what builds), and `guests/python/build_layered.sh`. There are two pin lists, two output folders, and three cache keys. Six scripts have no caller: `bench_native.py`, `bench_native_pandas.py`, `compare_snapshots.py`, `audit_openblas_void.py`, `make_openblas_void_patch.sh`, and `openblas_make_void.py`.
+- **Today.** Eight programs build under `guests/<name>/`. Python builds from `scripts/` (65 files), `recipes/` (133 files, mixing what ships with what builds), and `guests/python/build_layered.sh`. There are two pin lists, two output folders, and three cache keys. Six scripts have no caller in the build. They are `bench_native.py`, `bench_native_pandas.py`, `compare_snapshots.py`, `audit_openblas_void.py`, `make_openblas_void_patch.sh`, and `openblas_make_void.py`. Two of them are run only by a check of wasi-python's.
 - **Wanted.** One folder per program under `programs/`, with one entry, one pin list, and the shipped source apart from the build inputs. The six scripts go.
 - **Where.** `scripts/`, `recipes/`, `downloads/SHA256SUMS`, `guests/SHA256SUMS`, `guests/python/build_layered.sh`, `release/set_key.py`.
 - **Why it waits.** It moves about 200 files and is too large to make safely beside a first release.
@@ -739,7 +715,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** The tests of wasiverse's Python build (`test_line.py`, `test_build_progress.py`, `test_patches.py`, `test_set_key.py`) sit in wasi-python's folder, under its `tests/unit/`, and nothing runs them. `test_set_key.py` calls `gate_files`, which `release/set_key.py` lacks. The built set is named `wasi-python-set` in CI, and the build's folder is `/wasi-python-build`.
 - **Wanted.** The build's tests run under `tests/` as build tests. The names say wasiverse. The separation test also holds the reverse direction, with a list of what wasi-python still reads.
-- **Where.** wasi-python's `tests/unit/`, `.github/workflows/wasiverse-ci.yml`, `guests/python/build_layered.sh:CANONICAL_BUILD_ROOT`, `tests/test_front_pages.py`.
+- **Where.** wasi-python's `tests/unit/`, `.github/workflows/wasiverse-ci.yml`, `.github/workflows/set-cache.yml`, `guests/python/build_layered.sh:CANONICAL_BUILD_ROOT`, `tests/test_front_pages.py`.
 
 ### `release/` holds the release's files only
 
@@ -755,7 +731,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### The test folder is sorted by kind
 
-- **Today.** `tests/` holds 122 files. 54 run no program, and only names tell the kinds apart. Four grab-bags remain: `test_audit_regressions.py`, `test_runner_and_limits.py`, `test_tools_results_output.py`, and `test_sessions_snapshots_wasm_cli.py`. `test_session_programs.py` and `test_program_sessions.py` mirror each other. `conformance/programs.py` imports test modules, one by a private name, and a test module imports it back. The Rust tests have no shared module, and `crash_and_security.rs` is 2,344 lines on six subjects.
+- **Today.** `tests/` holds about 130 test files. 54 run no program, and only names tell the kinds apart. Four grab-bags remain: `test_audit_regressions.py`, `test_runner_and_limits.py`, `test_tools_results_output.py`, and `test_sessions_snapshots_wasm_cli.py`. `test_session_programs.py` and `test_program_sessions.py` mirror each other. `conformance/programs.py` imports test modules, one by a private name, and a test module imports it back. The Rust tests have no shared module, and `crash_and_security.rs` is about 2,400 lines on six subjects.
 - **Wanted.** Folders for pages, build, release, CI, and the repository. The grab-bags dissolve. One shared helper module for `tests/` and `conformance/`. A shared module for the Rust tests.
 - **Where.** `tests/`, `tests/_fixtures.py`, `conformance/programs.py`, `crates/wasiverse-core/tests/crash_and_security.rs`.
 
@@ -763,19 +739,19 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** `Stream` and `Session` are defined in both `pytest_suites.py` and `cpython_suite.py`, and other run types twice. `TIERS` and `SHARD_LIST` are each defined twice. "upstream" is used 143 times.
 - **Wanted.** One module owns plans, groups, and tiers, and one owns the run types.
-- **Where.** `tests/suites/pytest_suites.py`, `tests/suites/cpython_suite.py`, `tests/suites/tiers.py`, `tests/suites/shards.py`.
+- **Where.** `tests/suites/pytest_suites.py`, `tests/suites/cpython_suite.py`, `tests/suites/tiers.py`, `tests/suites/shards.py`, `tests/suites/places.py`.
 
 ### Small structural names
 
-- **Today.** Two types are named `CancelHandle`, the core's and the front door's. The bindings' event kinds are `raw` and `fs` where Rust says `HostCall` and `File`. The tool-thread count is kept in Python and mirrored into the core. `Bound` means a call's time limits in Rust and a keyword in Python. The check before program code runs is called at three entries. Every module of the core and the file layer is `pub`.
+- **Today.** Two types are named `CancelHandle`, the core's and the front door's. The bindings' event kinds are `raw` and `fs` where Rust says `HostCall` and `File`. The tool-thread count is kept in Python and mirrored into the core. `Bound` means a call's time limits in Rust and a keyword in Python's `_bound_keywords`. The check before program code runs is called at three entries. Every module of the core and the file layer is `pub` but two, the core's `ending` and the file layer's `words`.
 - **Wanted.** One name for each idea, one function for the entry check, and modules public only where a crate means them to be.
-- **Where.** `crates/wasiverse-core/src/step.rs:CancelHandle`, `python/wasiverse/_drive.py`, `crates/wasiverse-node/src/events.rs`, `crates/wasiverse-core/src/lib.rs`, `crates/wasiverse-wasi-p1/src/lib.rs`.
+- **Where.** `crates/wasiverse-core/src/step.rs:CancelHandle`, `python/wasiverse/_drive.py`, `crates/wasiverse-node/src/events.rs`, `python/wasiverse/tools.py:_bound_keywords`, `crates/wasiverse-core/src/lib.rs`, `crates/wasiverse-wasi-p1/src/lib.rs`.
 
 ## Tests and CI
 
 ### Each test is seen green on CI's pinned tools and on its own system
 
-- **Today.** CI pins Bun 1.2.14, and every local run of the Node suite and its abort, wedge, and fuzz probes used Bun 1.4.4. CI pins TypeScript 6.0.2 with `@types/node` 26.1.2, and local checks used 5.0.2 and 5.8.3. Windows and Linux code was only type-checked and linted from macOS. Not yet seen on their own systems are the Windows cache stamp tests, the trailing-slash answer on Windows, `catch_unwind` across the MSVC unwinder with thin LTO, the zig-linked glibc 2.28 addon unwinding, and the addon's Rust tests linking on Linux.
+- **Today.** CI pins Bun 1.2.14. The Node suite has passed on it on Linux, and its abort, wedge, and fuzz probes were run only on Bun 1.4.4. CI pins TypeScript 6.0.2 with `@types/node` 26.1.2, and local checks used 5.0.2 and 5.8.3. Windows code was only type-checked and linted from macOS. Not yet seen on their own systems are the Windows cache stamp tests, the trailing-slash answer on Windows, `catch_unwind` across the MSVC unwinder with thin LTO, and the zig-linked glibc 2.28 addon unwinding.
 - **Wanted.** Each seen green on the pinned versions and on a runner of its own system.
 - **Where.** `.github/workflows/wasiverse-ci.yml`, `.github/workflows/release.yml:test-hosted`, `crates/wasiverse-node/test/node_bun.test.mjs`.
 
@@ -787,8 +763,8 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### Shared handle-mount cases for the size bound and the inode
 
-- **Today.** The engine's check that a stat of 2^63 bytes is a fault is held only by a Rust test. Python's handle inode from the full path is held only by one Python test. Removing both passes all shared cases.
-- **Wanted.** Shared cases on a handle mount, by path, by open, and by handle, with `stat`, `fstat`, and `scandir`.
+- **Today.** Shared cases hold a handle file's stat of 2^63 bytes as a fault by path, by open, and by handle, and a handle file's inode by `stat`, `fstat`, and `scandir`. No shared case lists a handle file of 2^63 bytes with `scandir`.
+- **Wanted.** A shared case of `scandir` over a handle file of 2^63 bytes.
 - **Where.** `conformance/adapters.json`, `tests/test_path_adapters_agree.py`.
 
 ### A test of a session's peak memory
@@ -813,8 +789,8 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A release workflow for wasi-python
 
-- **Today.** wasi-python lives under `wasi-python/` and has no release workflow. Its release checks skip by a need, and 77 checks need the workflow that was removed. The precheck's `WORKFLOW` names `.github/workflows/wasi-python-release.yml`, which does not exist. Its `HOOK_BODY` runs `release/precheck.py` from the repository's root, where it is not, so a hook installed by `--install` would fail every push.
-- **Wanted.** A release workflow of its own, named `wasi-python-release.yml`, with its PyPI publisher moved to that name. The hook changes into `wasi-python/` first.
+- **Today.** wasi-python lives under `wasi-python/` and has no release workflow. Its release checks skip by a need, and 77 checks need the workflow that was removed. The precheck's `WORKFLOW` names `.github/workflows/wasi-python-release.yml` inside wasi-python's folder, and its checks look for that file at the repository's root. Neither exists. Its `HOOK_BODY` runs `release/precheck.py` from the repository's root, where it is not, so a hook installed by `--install` would fail every push.
+- **Wanted.** A release workflow of its own, named `wasi-python-release.yml`, with its PyPI publisher moved to that name. The precheck names it at the repository's root. The hook changes into `wasi-python/` first.
 - **Where.** `.github/workflows/`, `wasi-python/release/precheck.py:WORKFLOW`, `wasi-python/release/precheck.py:HOOK_BODY`.
 
 ### CI for wasi-python
@@ -854,14 +830,14 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** On macOS a fault or SIGILL handler set after wasiverse's first run would kill or hang the process at the next trap, so wasiverse refuses every later run. A second WebAssembly engine made in the same process, such as the `wasmtime` Python package, causes the same refusal. So does a second installed copy of the Node package, such as a provider package's own: once the second copy's engine starts, every run of the first throws `ERR_WASIVERSE_RUNTIME`, since its handler for SIGSEGV was replaced. Two copies can share `Errno` values, and only one of them may run programs.
 - **Wanted.** wasiverse survives a handler set later, or restores its own, so the refusal can go, and two copies of the Node package each run programs in one process.
-- **Where.** `crates/wasiverse-core/src/process.rs`, `docs/when-a-run-fails.md`.
+- **Where.** `crates/wasiverse-core/src/process.rs`, `docs/results.md`, `docs/when-a-run-fails.md`.
 
 ## To confirm
 
 These were measured and not traced in the code, so each needs a check before work starts.
 
 - **Two descriptors on one path-mount file.** Each does not see the other's writes until a sync and a reopen, and a zero-length `pwrite` past the end extends the file. Both were measured on Node.
-- **`compile --out` into a missing cache folder.** The folder was made at mode 0755.
-- **A constructor for `Answer::Ended`.** It is a struct variant in `crates/wasiverse/src/drive.rs`. Check whether it is `#[non_exhaustive]` with a constructor beside it.
-- **`manual()` for an unknown name, and a hidden public `peak_memory_bytes`.** Both were left as they are in the public names.
+- **`compile --out` into a missing folder.** The folder is made by `create_dir_all`, so at mode 0755 under a umask of 022, where a cache folder is made at 0700. An `--out` inside a cache is refused. Check whether a missing `--out` folder should be made for the user alone.
+- **A constructor for `Answer::Ended`.** It is a struct variant in `crates/wasiverse/src/drive.rs`. The enum is `#[non_exhaustive]`, and the variant is not and has no constructor, so a caller builds it by its fields. Check whether it needs a constructor before a field is added.
+- **`manual()` for an unknown name.** Python raises `UnknownProgram`, Rust returns `None`, and Node returns `null`. It was left as it is in the public names.
 - **`runWasm(path)` shows the first four bytes of a host file in its error.**
