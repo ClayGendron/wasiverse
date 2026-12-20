@@ -2390,6 +2390,125 @@ testCase("a_sessions_bounds_are_checked_and_default_to_idle_alone", () => {
   }
 });
 
+// Every number an option takes is checked before the engine converts it: a value no limit can
+// hold is refused by name, and never ends the process. A child runs the calls, so an abort is
+// seen as the child's signal and not as this suite's end.
+testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
+  const store = sessionStore();
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { Wasiverse, tool } = api;
+    const wv = new Wasiverse({
+      store: ${JSON.stringify(store.dir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(store.manifestPath)},
+    });
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const t = (timeoutMs) => tool({ name: "t", description: "d", inputSchema: {}, fn: () => 1, timeoutMs });
+    const turn = (opts) => {
+      const s = wv.openSession("toy");
+      try { return s.run("one;", opts); } finally { s.close(); }
+    };
+    const cases = [];
+    for (const v of [1e300, Number.MAX_VALUE, 2 ** 64 * 1000]) {
+      cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
+      cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
+      cases.push(["session timeoutMs " + v, () => wv.openSession("toy", { timeoutMs: v })]);
+      cases.push(["tool timeoutMs " + v, () => t(v)]);
+      for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
+        cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
+      }
+    }
+    for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
+      cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
+      cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
+      cases.push(["tool timeoutMs " + v, () => t(v)]);
+      for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
+        cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
+      }
+    }
+    const counts = ["maxMemoryBytes", "maxFuel", "maxOutputBytes", "maxFileCalls", "maxOpenFiles",
+      "maxHostCallBytes", "maxStagedBytes", "maxToolRequests", "maxToolRequestBytes"];
+    for (const v of [1e300, 2 ** 64, 2n ** 64n, NaN, Infinity, -1, 1.5, "5"]) {
+      for (const key of counts) {
+        cases.push([key + " " + v, () => wv.runWasm(wasm, ["0"], { [key]: v })]);
+      }
+      for (const key of ["maxFuel", "maxOutputBytes"]) {
+        cases.push(["turn " + key + " " + v, () => turn({ [key]: v })]);
+      }
+      for (const key of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
+        cases.push(["determinism." + key + " " + v,
+          () => wv.runWasm(wasm, ["0"], { determinism: { [key]: v } })]);
+      }
+    }
+    const seen = {};
+    for (const [name, call] of cases) {
+      try {
+        call();
+        seen[name] = "accepted";
+      } catch (err) {
+        seen[name] = [err.constructor.name, err.code, err.message];
+      }
+    }
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    const tooLarge = (name, v) => ["RangeError", ERROR_CODES.INVALID, `${name} is too large: ${v} milliseconds`];
+    for (const v of [1e300, Number.MAX_VALUE, 2 ** 64 * 1000]) {
+      assert.deepEqual(seen[`run timeoutMs ${v}`], tooLarge("timeoutMs", v));
+      assert.deepEqual(seen[`turn timeoutMs ${v}`], tooLarge("timeoutMs", v));
+      assert.deepEqual(seen[`session timeoutMs ${v}`], tooLarge("timeoutMs", v));
+      assert.deepEqual(seen[`tool timeoutMs ${v}`], tooLarge("t: timeoutMs", v));
+      for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
+        assert.deepEqual(seen[`${key} ${v}`], tooLarge(key, v));
+      }
+    }
+    const positive = (name) => `${name} must be finite and positive, or null for no limit`;
+    for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
+      const kind = typeof v === "number" ? "RangeError" : "TypeError";
+      assert.deepEqual(seen[`run timeoutMs ${v}`], [kind, ERROR_CODES.INVALID, positive("timeoutMs")]);
+      assert.deepEqual(seen[`turn timeoutMs ${v}`], [kind, ERROR_CODES.INVALID, positive("timeoutMs")]);
+      assert.deepEqual(seen[`tool timeoutMs ${v}`], [kind, ERROR_CODES.INVALID, "t: timeoutMs must be a positive number"]);
+      assert.deepEqual(seen[`idleTimeoutMs ${v}`], [kind, ERROR_CODES.INVALID, positive("idleTimeoutMs")]);
+      assert.deepEqual(seen[`lifetimeMs ${v}`], [kind, ERROR_CODES.INVALID, positive("lifetimeMs")]);
+      assert.deepEqual(seen[`shutdownTimeoutMs ${v}`], [
+        kind,
+        ERROR_CODES.INVALID,
+        "shutdownTimeoutMs must be finite and not negative",
+      ]);
+    }
+    const counts = ["maxMemoryBytes", "maxFuel", "maxOutputBytes", "maxFileCalls", "maxOpenFiles",
+      "maxHostCallBytes", "maxStagedBytes", "maxToolRequests", "maxToolRequestBytes"];
+    const countRefusal = (name, v) => {
+      if (v === 2n ** 64n) return ["RangeError", ERROR_CODES.INVALID, `${name} out of u64 range`];
+      if (v === 1e300 || v === 2 ** 64) {
+        return ["RangeError", ERROR_CODES.INVALID, `${name} must be at most 18446744073709551615; got ${v}`];
+      }
+      return ["RangeError", ERROR_CODES.INVALID, `${name} must be a non-negative integer, bigint, or null`];
+    };
+    for (const v of [1e300, 2 ** 64, 2n ** 64n, NaN, Infinity, -1, 1.5, "5"]) {
+      for (const key of counts) assert.deepEqual(seen[`${key} ${v}`], countRefusal(key, v), `${key} ${v}`);
+      for (const key of ["maxFuel", "maxOutputBytes"]) {
+        assert.deepEqual(seen[`turn ${key} ${v}`], countRefusal(key, v), `turn ${key} ${v}`);
+      }
+      for (const key of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
+        const name = `determinism.${key}`;
+        assert.deepEqual(seen[`${name} ${v}`], countRefusal(name, v), `${name} ${v}`);
+      }
+    }
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
 testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () => {
   const sessWasm = loadWasm("broken_reactor");
   // This reactor has no `_start`: a command entry is refused by the engine, a missing

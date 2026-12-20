@@ -104,7 +104,30 @@ function normalizeU64Opt(val, name) {
   if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
     throw invalid(`${name} must be a non-negative integer, bigint, or null`, RangeError);
   }
+  // A number at or past 2^64 is no count a limit holds, and would reach the engine as its top.
+  if (val >= 2 ** 64) {
+    throw invalid(`${name} must be at most 18446744073709551615; got ${val}`, RangeError);
+  }
   return val;
+}
+
+// One past the most milliseconds a duration holds, 2^64 seconds.
+const MILLIS_END = 2 ** 64 * 1000;
+
+// A time in milliseconds that is a finite number, above 0 or, with `zero`, not below it, and no
+// more than a duration holds, so no value can end the process as the engine converts it. `wrong`
+// is the message for a value of the wrong type or sign.
+function checkMillis(val, name, wrong, zero = false) {
+  if (typeof val !== "number") throw invalid(wrong);
+  if (!Number.isFinite(val) || val < 0 || (val === 0 && !zero)) throw invalid(wrong, RangeError);
+  if (val >= MILLIS_END) throw invalid(`${name} is too large: ${val} milliseconds`, RangeError);
+  return val;
+}
+
+// A limit in milliseconds an option may leave out (`undefined`), lift (`null`), or give.
+function millisOpt(val, name) {
+  if (val === undefined || val === null) return val;
+  return checkMillis(val, name, `${name} must be finite and positive, or null for no limit`);
 }
 
 function assertNoBigInt(value, fieldPath) {
@@ -228,6 +251,8 @@ module.exports = {
   FAULT,
   toBuffer,
   normalizeU64Opt,
+  checkMillis,
+  millisOpt,
   assertNoBigInt,
   mapJsErrno,
   errnoCode,

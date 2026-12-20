@@ -11,6 +11,8 @@ const {
   errorMessageOf,
   toBuffer,
   normalizeU64Opt,
+  checkMillis,
+  millisOpt,
   assertNoBigInt,
   errnoCode,
   fsError,
@@ -114,7 +116,7 @@ function determinismToNative(determinism) {
     out.seed = Buffer.from(out.seed.buffer, out.seed.byteOffset, out.seed.byteLength).toString("hex");
   }
   for (const k of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
-    if (typeof out[k] === "bigint") out[k] = out[k].toString();
+    out[k] = normalizeU64Opt(out[k], `determinism.${k}`);
   }
   return out;
 }
@@ -192,7 +194,7 @@ function prepareOptions(options, kind) {
     grants: checkGrants(o.grants),
     mounts: mounts.native,
     maxMemoryBytes: normalizeU64Opt(o.maxMemoryBytes, "maxMemoryBytes"),
-    timeoutMs: o.timeoutMs,
+    timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
     maxFileCalls: normalizeU64Opt(o.maxFileCalls, "maxFileCalls"),
@@ -209,8 +211,12 @@ function prepareOptions(options, kind) {
     figures: o.figures,
   };
   if (kind === "session") {
-    for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
-      if (o[key] !== undefined) native[key] = o[key];
+    for (const key of ["idleTimeoutMs", "lifetimeMs"]) {
+      if (o[key] !== undefined) native[key] = millisOpt(o[key], key);
+    }
+    if (o.shutdownTimeoutMs !== undefined) {
+      const wrong = "shutdownTimeoutMs must be finite and not negative";
+      native.shutdownTimeoutMs = checkMillis(o.shutdownTimeoutMs, "shutdownTimeoutMs", wrong, true);
     }
   } else {
     native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
@@ -239,7 +245,7 @@ function prepareTurn(options, session) {
   const onOutput = checkOutput(o);
   const native = {
     stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
-    timeoutMs: o.timeoutMs,
+    timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
     outputKeep: o.outputKeep,

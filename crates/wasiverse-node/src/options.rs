@@ -3,7 +3,9 @@
 //! functions: a tool, the gate, a raw host, a mount it serves, and the output callbacks each
 //! stand here for a function the JavaScript layer calls when the run hands out the event.
 
-use crate::convert::{b64_decode, invalid, limit, limit_usize, millis, text, u64_of};
+use crate::convert::{
+    b64_decode, duration_of_ms, invalid, limit, limit_usize, millis, text, u64_of,
+};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -263,7 +265,7 @@ fn tools(o: &Value) -> napi::Result<Vec<Tool>> {
             if let Some(ms) = t.get("timeoutMs").filter(|v| !v.is_null()) {
                 match ms.as_f64() {
                     Some(ms) if ms.is_finite() && ms > 0.0 => {
-                        b = b.timeout(Duration::from_secs_f64(ms / 1000.0));
+                        b = b.timeout(duration_of_ms(&format!("{name}: timeoutMs"), ms)?);
                     }
                     _ => {
                         return Err(invalid(format!(
@@ -424,7 +426,7 @@ pub fn session_options(o: &Value, owner: u64) -> napi::Result<SessionOptions> {
     let shutdown_timeout = match o.get("shutdownTimeoutMs") {
         None => d.shutdown_timeout,
         Some(v) => match v.as_f64() {
-            Some(ms) if ms.is_finite() && ms >= 0.0 => Duration::from_secs_f64(ms / 1000.0),
+            Some(ms) if ms.is_finite() && ms >= 0.0 => duration_of_ms("shutdownTimeoutMs", ms)?,
             _ => return Err(invalid("shutdownTimeoutMs must be finite and not negative")),
         },
     };

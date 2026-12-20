@@ -1,6 +1,6 @@
 "use strict";
 
-const { ERROR_CODES, invalid } = require("./errors.cjs");
+const { ERROR_CODES, invalid, checkMillis } = require("./errors.cjs");
 
 // A tool's failure the program reads as the tool's own error, with this message.
 class ToolError extends Error {
@@ -36,9 +36,7 @@ class Tool {
     }
     if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
     if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
-      if (typeof spec.timeoutMs !== "number" || !(spec.timeoutMs > 0) || !Number.isFinite(spec.timeoutMs)) {
-        throw invalid(`${name}: timeoutMs must be a positive number`, RangeError);
-      }
+      checkMillis(spec.timeoutMs, `${name}: timeoutMs`, `${name}: timeoutMs must be a positive number`);
     }
     this.name = name;
     this.description = description;
