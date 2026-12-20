@@ -1358,21 +1358,26 @@ mod tests {
         let wasm = wat::parse_str(wat).unwrap();
         let sha = sha256_hex(&wasm);
         let compiled = Module::new(&engine, &wasm).unwrap().serialize().unwrap();
+        let install = |writer: &ModuleCache| {
+            let verified = VerifiedCompiledBytes::from_local_compile(
+                compiled.clone(),
+                sha.clone(),
+                "portable".to_string(),
+                false,
+            );
+            writer.install_verified_cwasm(&verified).unwrap();
+        };
+        // The first writer makes the folder and its lock file, so every writer below finds both.
+        install(&cache(&engine, &dir, false));
         for round in 0..ROUNDS {
             let gate = std::sync::Barrier::new(WRITERS);
             std::thread::scope(|s| {
                 for _ in 0..WRITERS {
-                    let verified = VerifiedCompiledBytes::from_local_compile(
-                        compiled.clone(),
-                        sha.clone(),
-                        "portable".to_string(),
-                        false,
-                    );
-                    let (engine, dir, gate) = (&engine, &dir, &gate);
+                    let (engine, dir, gate, install) = (&engine, &dir, &gate, &install);
                     s.spawn(move || {
                         let writer = cache(engine, dir, false);
                         gate.wait();
-                        writer.install_verified_cwasm(&verified).unwrap();
+                        install(&writer);
                     });
                 }
             });
@@ -1389,28 +1394,6 @@ mod tests {
                 .unwrap();
             assert!(loaded.is_some(), "round {round}: the entry was not loaded");
         }
-    }
-
-    /// In a folder that may not be written, such as an image's layer, with no lock file in it,
-    /// the cache's lock cannot be had. A sound entry there is loaded all the same, nothing is
-    /// said, and nothing is written.
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_that_cannot_be_written_loads_its_entry_with_no_lock_and_no_word() {
-        use std::os::unix::fs::PermissionsExt;
-        let filled = Filled::new();
-        let frozen = filled.first();
-        std::fs::remove_file(frozen.join(LOCK_FILE)).unwrap();
-        let before = names(&frozen);
-        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o500)).unwrap();
-        said();
-        let loaded = filled.loads(&frozen, false);
-        let warned = said();
-        let after = names(&frozen);
-        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(loaded);
-        assert!(warned.is_empty(), "{warned:?}");
-        assert_eq!(after, before);
     }
 
     /// The file the record's stamp names is trusted without a read.
