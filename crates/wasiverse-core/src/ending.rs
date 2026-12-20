@@ -99,6 +99,17 @@ pub(crate) enum FileAction {
     Leave,
 }
 
+/// What a close asked for while a turn ran does with the session once the turn is back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterClose {
+    /// The close is answered as one that came just after the turn: the shutdown runs.
+    Shutdown,
+    /// The session ends as the turn's own ending would have ended it.
+    AsTheTurnEnded,
+    /// The session ends `closed` at once, its shutdown skipped.
+    EndNow,
+}
+
 impl Ending {
     /// The one rule for the files a program leaves open. A program that ends itself hands their
     /// writes over: a turn that returns or quits with a sync, since its files stay open, and an
@@ -116,11 +127,25 @@ impl Ending {
             Self::Abandoned => FileAction::Leave,
         }
     }
+
+    /// What a close asked for while a turn ran does once the turn ends this way. A program that
+    /// met no stop ended its turn as it would have with no close, and its files went as that
+    /// ending sends them. So a turn that returned is answered as a close just after it, and a
+    /// quit or an exit ends the session as it would have. A turn the close or anything else
+    /// stopped threw its files' writes away, and the session ends at once. Only a turn's
+    /// endings come here; the others are not a turn's, and end the session at once too.
+    pub(crate) fn after_close(self) -> AfterClose {
+        match self {
+            Self::Returned => AfterClose::Shutdown,
+            Self::Quit | Self::Exited => AfterClose::AsTheTurnEnded,
+            Self::Stopped | Self::ClosedUnrun | Self::Abandoned => AfterClose::EndNow,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Ending, FileAction};
+    use super::{AfterClose, Ending, FileAction};
 
     #[test]
     fn each_ending_does_one_thing_with_the_files_left_open() {
@@ -134,6 +159,19 @@ mod tests {
         ];
         for (ending, action) in table {
             assert_eq!(ending.files(), action, "{ending:?}");
+        }
+    }
+
+    #[test]
+    fn a_close_asked_for_during_a_turn_goes_as_the_turn_ended() {
+        let table = [
+            (Ending::Returned, AfterClose::Shutdown),
+            (Ending::Quit, AfterClose::AsTheTurnEnded),
+            (Ending::Exited, AfterClose::AsTheTurnEnded),
+            (Ending::Stopped, AfterClose::EndNow),
+        ];
+        for (ending, after) in table {
+            assert_eq!(ending.after_close(), after, "{ending:?}");
         }
     }
 }

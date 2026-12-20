@@ -31,8 +31,8 @@
 
 use crate::config::{OutputConfig, SessionConfig};
 use crate::door::DoorState;
-use crate::ending::Ending;
 pub use crate::ending::SessionEnd;
+use crate::ending::{AfterClose, Ending};
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::expiry::Expiry;
@@ -762,6 +762,7 @@ impl SessionMachine {
                     live,
                     output: out,
                     fatal_reason: Some(SessionEnd::Stopped(Termination::OutOfFuel)),
+                    ending: Ending::Stopped,
                 });
             }
 
@@ -865,6 +866,7 @@ impl SessionMachine {
                 live,
                 output,
                 fatal_reason: ended_reason,
+                ending,
             })
         });
 
@@ -908,7 +910,8 @@ impl SessionMachine {
     /// lock held and give to [`Self::end_shutdown`]. A close asked for once the program had
     /// already run its turn to its end is answered as a close of the open session that follows
     /// it: the program's shutdown is handed back to run. One asked for once the program had
-    /// quit leaves the quit's own shutdown to run.
+    /// quit or exited leaves the session to end as that ending ends it. The turn's ending
+    /// decides which, by the same rule that sent its open files.
     pub fn return_turn(
         &mut self,
         finished: TurnStepFinished,
@@ -921,19 +924,15 @@ impl SessionMachine {
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
         if self.close_requested {
-            // The program met no stop if it ran its turn to its end, quit, or exited, so the
-            // close is answered as one that came just after: its writes are handed over, and an
-            // exit or a quit ends the session as it would have. A turn the close or anything else
-            // stopped closed its handles as it ended.
-            match finished.fatal_reason {
-                None => {
+            match finished.ending.after_close() {
+                AfterClose::Shutdown => {
                     return (
                         finished.output,
                         Some(self.begin_shutdown(SessionEnd::Closed)),
                     );
                 }
-                Some(SessionEnd::Quit | SessionEnd::Exit) => {}
-                Some(_) => {
+                AfterClose::AsTheTurnEnded => {}
+                AfterClose::EndNow => {
                     self.mark_ended_and_drop(SessionEnd::Closed, ShutdownOutcome::Skipped);
                     return (finished.output, None);
                 }
@@ -1438,6 +1437,8 @@ pub struct TurnStepFinished {
     live: LiveInstance,
     pub output: TurnOutput,
     fatal_reason: Option<SessionEnd>,
+    /// How the turn ended, as the rule for its open files saw it.
+    ending: Ending,
 }
 
 /// One step outcome from a suspendable session turn.
