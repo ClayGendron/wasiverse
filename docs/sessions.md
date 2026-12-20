@@ -227,6 +227,8 @@ A file the program leaves open on a mount you serve holds its writes in your pro
 | The idle limit, or the lifetime between turns | Handed over at the end of the turn that made them, unless that turn's record names them | Not called |
 | The lifetime while the program runs | Thrown away, as at any stop | The thread that runs the turn |
 | The lifetime once the program has finished its turn, as your code serves its hand-over | What your code served is kept, and the rest is not handed over | The thread that runs the turn |
+| Your code leaves a turn by an error while it is serving the turn's files, or drops the session during a turn | What your code answered before it left is kept. Every file still open, the one whose call it left among them, is closed with `commit` false, and nothing more is written. The shutdown is skipped, and the session ends `closed`, or as the program's exit or quit. | The thread that leaves the turn |
+| A panic in a mount your Rust code serves | Not handed over, and no file is closed, since a close would call the mount that panicked. The session ends `error`, its shutdown skipped. | Not called again |
 | A snapshot that fails | None is held, since a snapshot is refused while a file is open | Not called |
 
 `shutdown_outcome` says how the program's own shutdown went once the session ended. Node names it `shutdownOutcome`. It is `None` in Python, `null` in Node, and `None` in Rust until the session has ended.
