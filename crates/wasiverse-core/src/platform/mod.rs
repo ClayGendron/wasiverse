@@ -48,10 +48,14 @@ pub fn current_pid() -> u32 {
     }
 }
 
+/// A signal's handler as an address, with whether it is handed each fault's details, or `None`
+/// when it cannot be read.
+pub type TrapHandler = Option<(usize, bool)>;
+
 /// Each signal Wasmtime catches a program's faults with, by name, and the process's handler for
-/// it now. Windows has none: there Wasmtime catches faults with a vectored exception handler,
-/// which a handler added later does not replace.
-pub fn trap_signal_handlers() -> Vec<(&'static str, Option<usize>)> {
+/// it now, with whether it is handed each fault's details. Windows has none: there Wasmtime catches
+/// faults with a vectored exception handler, which a handler added later does not replace.
+pub fn trap_signal_handlers() -> Vec<(&'static str, TrapHandler)> {
     #[cfg(unix)]
     {
         posix::trap_signals()

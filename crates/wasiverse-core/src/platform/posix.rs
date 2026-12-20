@@ -33,15 +33,24 @@ pub fn trap_signals() -> Vec<(libc::c_int, &'static str)> {
     signals
 }
 
-/// The handler the process has now for `signum`, as an address, or `None` if it cannot be read.
+/// The handler the process has now for `signum`, as an address and whether it is handed each
+/// fault's details (`SA_SIGINFO`), or `None` if it cannot be read. The engine's handler reads the
+/// faulting registers from those details, and where the kernel passes none without the flag, as
+/// Linux does on 64-bit Arm, it would read them from nothing. Its other flags do not decide
+/// whether a fault is caught. It returns by changing the registers it was handed, so the mask
+/// and `SA_NODEFER` matter only to a fault inside it. `SA_ONSTACK` matters only once the stack
+/// has run out, where the engine ends the process in any case. `SA_RESETHAND` puts the default
+/// action back after a fault, whose address the next check sees.
 #[allow(unsafe_code)]
-pub fn signal_handler(signum: libc::c_int) -> Option<usize> {
+pub fn signal_handler(signum: libc::c_int) -> Option<(usize, bool)> {
     // SAFETY: with no new action, `sigaction` only writes the current one into `current`, a
     // zeroed value of the right type.
     unsafe {
         let mut current: libc::sigaction = std::mem::zeroed();
-        (libc::sigaction(signum, std::ptr::null(), &mut current) == 0)
-            .then_some(current.sa_sigaction)
+        (libc::sigaction(signum, std::ptr::null(), &mut current) == 0).then_some((
+            current.sa_sigaction,
+            current.sa_flags & libc::SA_SIGINFO != 0,
+        ))
     }
 }
 

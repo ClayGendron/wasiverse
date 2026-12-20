@@ -311,6 +311,40 @@ fn chained() {
     println!("every trap a trap, and every other fault passed on");
 }
 
+/// Each trap signal's handler put back at the same address without `flag`, as `signal()` puts
+/// back the handler it handed out, and the actions it took the place of.
+fn put_back_without(flag: libc::c_int) -> Vec<(libc::c_int, libc::sigaction)> {
+    SIGNALS
+        .iter()
+        .map(|&signum| {
+            // SAFETY: `old` is a zeroed value of the right type, which `sigaction` fills with the
+            // current action; the new action is that action with one flag less.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(signum, std::ptr::null(), &mut old), 0);
+                let mut action = old;
+                action.sa_flags &= !flag;
+                assert_eq!(libc::sigaction(signum, &action, std::ptr::null_mut()), 0);
+                (signum, old)
+            }
+        })
+        .collect()
+}
+
+/// The engine's own handler put back without `SA_SIGINFO`. Where the kernel then passes the
+/// handler no fault's details, as Linux does on 64-bit Arm, the engine would read its registers
+/// from nothing and the process would crash. The address is the same and the flag is not, so
+/// every program is refused before it runs. Put back as it was, programs run again.
+fn flags() {
+    let sandbox = engine();
+    every_trap_is_a_trap(&sandbox);
+    let old = put_back_without(libc::SA_SIGINFO);
+    every_trap_is_refused(&sandbox);
+    put_back(&old);
+    every_trap_is_a_trap(&sandbox);
+    println!("refused, never killed");
+}
+
 fn in_child(case: &str, test: &str, want: &str) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
@@ -347,6 +381,17 @@ fn a_handler_installed_before_the_engine_leaves_every_trap_a_trap() {
         Ok("before") => before(),
         Ok(_) => {}
         Err(_) => in_child("before", BEFORE, "every trap came back as a trap"),
+    }
+}
+
+const FLAGS: &str = "a_handler_put_back_without_its_fault_details_refuses_the_program";
+
+#[test]
+fn a_handler_put_back_without_its_fault_details_refuses_the_program() {
+    match std::env::var(CHILD_ENV).as_deref() {
+        Ok("flags") => flags(),
+        Ok(_) => {}
+        Err(_) => in_child("flags", FLAGS, "refused, never killed"),
     }
 }
 

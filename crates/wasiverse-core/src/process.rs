@@ -25,7 +25,7 @@
 
 use crate::error::CoreError;
 use crate::expiry::Expiry;
-use crate::platform::{FileIdentity, current_pid, trap_signal_handlers};
+use crate::platform::{FileIdentity, TrapHandler, current_pid, trap_signal_handlers};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -190,7 +190,7 @@ pub struct ProcessState {
     pub(crate) expiry: Arc<Expiry>,
     /// Each signal Wasmtime catches a program's faults with, and the handler it had once the
     /// first engine started, which is Wasmtime's own.
-    trap_handlers: OnceLock<Vec<(&'static str, Option<usize>)>>,
+    trap_handlers: OnceLock<Vec<(&'static str, TrapHandler)>>,
 }
 
 impl ProcessState {
