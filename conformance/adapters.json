@@ -1124,7 +1124,8 @@
         "/e/k": "",
         "/f/k": "",
         "/g/k": "",
-        "/h/k": ""
+        "/h/k": "",
+        "/i/k": ""
       },
       "faults_by_place": true,
       "answers": {
@@ -1175,11 +1176,17 @@
             ".",
             "dir"
           ]
+        ],
+        "list /i": [
+          [
+            "x\ud800",
+            "file"
+          ]
         ]
       },
-      "code": "import os\nfor p in 'abcdefgh':\n    try:\n        print(p, sorted(os.listdir('/w/' + p)))\n    except OSError as e:\n        print(p, e.errno)\n",
+      "code": "import os\nfor p in 'abcdefghi':\n    try:\n        print(p, sorted(os.listdir('/w/' + p)))\n    except OSError as e:\n        print(p, e.errno)\n",
       "expect": {
-        "stdout": "a 29\nb 29\nc 29\nd 29\ne 29\nf 29\ng 29\nh 29\n"
+        "stdout": "a 29\nb 29\nc 29\nd 29\ne 29\nf 29\ng 29\nh 29\ni 29\n"
       }
     },
     {
@@ -1234,6 +1241,42 @@
       "code": "import errno, os\ndef t(name, f):\n    try:\n        f()\n        print(name, 'ok')\n    except OSError as e:\n        print(name, errno.errorcode[e.errno])\nt('stat', lambda: os.stat('/h/none'))\nt('open', lambda: open('/h/none'))\nt('create', lambda: open('/h/no/a', 'w'))\nt('mkdir', lambda: os.mkdir('/h/d'))\nt('remove', lambda: os.remove('/h/none'))\nt('rmdir', lambda: os.rmdir('/h/d'))\nt('rename', lambda: os.rename('/h/none', '/h/b'))\nt('listdir', lambda: os.listdir('/h/d'))\n",
       "expect": {
         "stdout": "stat ENOENT\nopen ENOENT\ncreate ENOENT\nmkdir EEXIST\nremove ENOENT\nrmdir ENOTEMPTY\nrename ENOENT\nlistdir ok\n",
+        "faults": []
+      }
+    },
+    {
+      "id": "a_handle_stat_of_2_63_bytes_is_a_fault_by_path_by_open_and_by_handle",
+      "files": {},
+      "handle_files": {
+        "/big": "",
+        "/ok": "",
+        "/late": ""
+      },
+      "handle_sizes": {
+        "/big": "9223372036854775808",
+        "/ok": "9223372036854775807",
+        "/late": "9223372036854775808"
+      },
+      "handle_late_sizes": [
+        "/late"
+      ],
+      "faults_by_place": true,
+      "code": "import os\ndef t(f):\n    try:\n        return f()\n    except OSError as e:\n        return e.errno\nprint(t(lambda: os.stat('/h/big').st_size), t(lambda: os.stat('/h/ok').st_size))\nprint(t(lambda: os.close(os.open('/h/big', os.O_RDONLY))))\nfd = os.open('/h/late', os.O_RDONLY)\nprint(t(lambda: os.fstat(fd).st_size))\nos.close(fd)\n",
+      "expect": {
+        "stdout": "29 9223372036854775807\n29\n29\n",
+        "faults_count": 3
+      }
+    },
+    {
+      "id": "a_file_on_a_handle_mount_has_one_inode_by_stat_by_handle_and_by_listing",
+      "files": {},
+      "handle_files": {
+        "/d/x": "dx",
+        "/e/x": "ex"
+      },
+      "code": "import os\nfor p in ('/h/d/x', '/h/e/x', '/h/d'):\n    fd = os.open(p, os.O_RDONLY)\n    parent, name = p.rsplit('/', 1)\n    listed = [e.inode() for e in os.scandir(parent) if e.name == name]\n    print(os.stat(p).st_ino == os.fstat(fd).st_ino == listed[0])\n    os.close(fd)\nprint(os.stat('/h/d/x').st_ino != os.stat('/h/e/x').st_ino)\n",
+      "expect": {
+        "stdout": "True\nTrue\nTrue\nTrue\n",
         "faults": []
       }
     }
