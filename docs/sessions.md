@@ -223,7 +223,7 @@ A file the program leaves open on a mount you serve holds its writes in your pro
 | The program exits, as `os._exit` does | Handed over, and the file is closed | The thread that runs the turn |
 | The program quits, as `exit()` in Python or `process.exit()` in JavaScript does | Handed over as the turn ends, before the shutdown runs. What the shutdown writes is handed over when it returns or exits, as at a close. | The thread that runs the turn |
 | A stop, at a limit, a trap, a cancel, or a close while the program runs | Thrown away | The thread that runs the turn |
-| A close after the turn, or once the program has finished it | Handed over as the turn ends. What the shutdown writes is handed over when it returns or exits, and thrown away when it traps, runs past `shutdown_timeout`, is given no time, or the program has none. | The thread that closes the session, or the one that runs the turn |
+| A close after the turn, or once the program has finished it | Handed over as the turn ends. What the shutdown writes is handed over when it returns or exits, and thrown away when it traps, runs past `shutdown_timeout`, is given no time, or the program has none or refuses it. | The thread that closes the session, or the one that runs the turn |
 | The idle limit, or the lifetime between turns | Handed over at the end of the turn that made them, unless that turn's record names them | Not called |
 | The lifetime while a turn runs | Thrown away, as at any stop | The thread that runs the turn |
 | A snapshot that fails | None is held, since a snapshot is refused while a file is open | Not called |
