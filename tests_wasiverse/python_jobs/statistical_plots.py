@@ -41,7 +41,7 @@ print(
     "versions",
     *(f"{name}={version(name)}" for name in ("numpy", "pandas", "matplotlib", "seaborn")),
 )
-matplotlib.rcParams["svg.hashsalt"] = "wasi_python"
+matplotlib.rcParams["svg.hashsalt"] = "wasiverse"
 matplotlib.rcParams["figure.dpi"] = 80
 SIZE = (4, 3)
 

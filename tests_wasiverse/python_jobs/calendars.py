@@ -40,7 +40,7 @@ def stamped(component, uid):
 
 
 cal = Calendar()
-cal.add("prodid", "-//wasi-python//calendars job//EN")
+cal.add("prodid", "-//wasiverse//calendars job//EN")
 cal.add("version", "2.0")
 
 meeting = stamped(Event(), "meeting@example.org")
@@ -103,7 +103,7 @@ print("occurrences", [d.isoformat() for d in rule])
 
 WINDOWS = b"""BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//wasi-python//windows tzid//EN
+PRODID:-//wasiverse//windows tzid//EN
 BEGIN:VEVENT
 UID:windows@example.org
 DTSTAMP:20261201T090000Z

@@ -121,7 +121,7 @@ def test_scipys_edges_need_nothing_writable(artifacts_ready: Path, tmp_path: Pat
 
 # The PNG file a line plot saves, pinned: the same bytes on every host. Native Pillow compresses
 # with another zlib, so only its pixels are native's; the file itself is the program's own.
-PNG_SHA256 = "b8759b7ba05818b6bc3eb95b85387cc592691571ed92e6bf5d9c0e596b68d9a3"
+PNG_SHA256 = "d5721c87a6b1862ee9e53b934ee73ad87db2b44fbf02825d816e0f78d602bfc9"
 
 
 def test_a_saved_line_plot_holds_native_pixels(artifacts_ready: Path, tmp_path: Path) -> None:

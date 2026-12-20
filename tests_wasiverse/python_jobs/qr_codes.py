@@ -46,7 +46,7 @@ def written(qr, kind, **options):
 
 
 for error in "lmqh":
-    qr = segno.make_qr("https://example.org/wasi-python", error=error, boost_error=False)
+    qr = segno.make_qr("https://example.org/wasiverse", error=error, boost_error=False)
     show(f"qr-{error}", qr)
     print("matrix", digest("\n".join("".join(str(m) for m in row) for row in qr.matrix)))
 qr = segno.make_qr("HELLO WORLD", error="q")
@@ -84,7 +84,7 @@ print("mecard", helpers.make_mecard_data("Doe,Jane", email="jane@example.org", p
 show("geo", helpers.make_geo(52.5163, 13.3777))
 print("email", helpers.make_make_email_data("jane@example.org", subject="Hi", body="Ça va?"))
 epc = helpers.make_epc_qr(
-    name="Wasi Python e.V.", iban="DE89370400440532013000", amount=12.3, text="Donation"
+    name="Wasiverse e.V.", iban="DE89370400440532013000", amount=12.3, text="Donation"
 )
 show("epc", epc)
 

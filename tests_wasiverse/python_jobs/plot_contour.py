@@ -87,7 +87,7 @@ right.tricontourf(tri, pz, levels=7)
 right.triplot(tri, "k-", linewidth=0.3)
 print("levels", *[num(v) for v in filled.levels])
 
-plt.rcParams["svg.hashsalt"] = "wasi-python"
+plt.rcParams["svg.hashsalt"] = "wasiverse"
 buf = io.BytesIO()
 fig.savefig(buf, format="svg", metadata=SVG_META)
 svg = buf.getvalue()

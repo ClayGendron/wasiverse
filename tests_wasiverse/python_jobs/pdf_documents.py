@@ -67,7 +67,7 @@ def letter(compress=True):
     pdf.set_creation_date(WHEN)
     pdf.set_compression(compress)
     pdf.set_title("A letter")
-    pdf.set_author("wasi-python")
+    pdf.set_author("wasiverse")
     pdf.add_page()
     for family in ("helvetica", "times", "courier"):
         for style in ("", "B", "I", "BI"):
