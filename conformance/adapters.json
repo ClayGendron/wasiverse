@@ -57,6 +57,28 @@
       "code": "import os\na = os.open('/w/closed', os.O_WRONLY)\nos.write(a, b'c')\nos.close(a)\ns = os.open('/w/synced', os.O_WRONLY)\nos.write(s, b's')\nos.fsync(s)\nos.write(s, b'!')\nx = os.open('/w/exit', os.O_WRONLY)\nos.write(x, b'x')\nos._exit(0)\n"
     },
     {
+      "id": "a_staged_file_keeps_what_the_provider_was_given_and_reads_zeros_where_it_grew",
+      "files": {
+        "/f": "abcdef"
+      },
+      "code": "import os\na = os.open('/w/f', os.O_RDWR)\nos.pwrite(a, b'XY', 1)\nprint(open('/w/f', 'rb').read())\nos.fsync(a)\nos.pwrite(a, b'Z', 0)\nprint(open('/w/f', 'rb').read())\nos.ftruncate(a, 4)\nos.ftruncate(a, 6)\nprint(os.pread(a, 10, 0))\nos.ftruncate(a, 1)\nos.pwrite(a, b'!', 3)\nprint(os.pread(a, 10, 0))\nos.close(a)\nprint(open('/w/f', 'rb').read())\n",
+      "expect": {
+        "stdout": "b'abcdef'\nb'aXYdef'\nb'ZXYd\\x00\\x00'\nb'Z\\x00\\x00!'\nb'Z\\x00\\x00!'\n",
+        "changes": [
+          [
+            "write",
+            "/f",
+            "aXYdef"
+          ],
+          [
+            "write",
+            "/f",
+            "Z\u0000\u0000!"
+          ]
+        ]
+      }
+    },
+    {
       "id": "a_stop_throws_away_the_writes_of_an_open_file",
       "files": {
         "/kept": "old"
@@ -944,9 +966,9 @@
       "files": {
         "/ok.txt": "one"
       },
-      "code": "import os\nfor what, call in [('read', lambda: open('/w/CON')), ('create', lambda: open('/w/nul.txt', 'w')), ('stat', lambda: os.stat('/w/Com1.log')), ('mkdir', lambda: os.mkdir('/w/trail.')), ('rename', lambda: os.rename('/w/ok.txt', '/w/space '))]:\n    try:\n        call()\n    except OSError as e:\n        print(what, e.errno)\nprint(sorted(os.listdir('/w')))\n",
+      "code": "import os\nfor what, call in [('read', lambda: open('/w/CON')), ('create', lambda: open('/w/nul.txt', 'w')), ('stat', lambda: os.stat('/w/Com1.log')), ('mkdir', lambda: os.mkdir('/w/trail.')), ('rename', lambda: os.rename('/w/ok.txt', '/w/space ')), ('read zero', lambda: open('/w/COM0')), ('create zero', lambda: open('/w/lpt0.txt', 'w')), ('stat superscript', lambda: os.stat('/w/Com\u00b2'))]:\n    try:\n        call()\n    except OSError as e:\n        print(what, e.errno)\nprint(sorted(os.listdir('/w')))\n",
       "expect": {
-        "stdout": "read 28\ncreate 28\nstat 28\nmkdir 28\nrename 28\n['ok.txt']\n",
+        "stdout": "read 28\ncreate 28\nstat 28\nmkdir 28\nrename 28\nread zero 28\ncreate zero 28\nstat superscript 28\n['ok.txt']\n",
         "faults": [],
         "asked": [
           [
@@ -964,9 +986,9 @@
       "id": "a_handle_provider_is_given_no_name_windows_reads_as_a_device",
       "files": {},
       "handle_mount": true,
-      "code": "import errno, os\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('stat device', lambda: os.stat('/h/CON'))\nattempt('create device', lambda: open('/h/lpt1.txt', 'w'))\nattempt('mkdir trailing dot', lambda: os.mkdir('/h/d.'))\nattempt('rename onto device', lambda: os.rename('/h/ok', '/h/Aux'))\nattempt('stat look-alike', lambda: os.stat('/h/CONFIG'))\n",
+      "code": "import errno, os\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('stat device', lambda: os.stat('/h/CON'))\nattempt('create device', lambda: open('/h/lpt1.txt', 'w'))\nattempt('mkdir trailing dot', lambda: os.mkdir('/h/d.'))\nattempt('rename onto device', lambda: os.rename('/h/ok', '/h/Aux'))\nattempt('stat look-alike', lambda: os.stat('/h/CONFIG'))\nattempt('stat zero', lambda: os.stat('/h/COM0'))\nattempt('create zero', lambda: open('/h/Lpt0.log', 'w'))\n",
       "expect": {
-        "stdout": "stat device EINVAL\ncreate device EINVAL\nmkdir trailing dot EINVAL\nrename onto device EINVAL\nstat look-alike ENOENT\n"
+        "stdout": "stat device EINVAL\ncreate device EINVAL\nmkdir trailing dot EINVAL\nrename onto device EINVAL\nstat look-alike ENOENT\nstat zero EINVAL\ncreate zero EINVAL\n"
       }
     },
     {

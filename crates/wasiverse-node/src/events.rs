@@ -114,8 +114,34 @@ pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
     json!({
         "kind": "file",
         "mount": mount,
-        "request": request,
+        "request": same_number_everywhere(serde_json::to_value(request).unwrap_or(Value::Null)),
     })
+}
+
+/// `v` with each count past 2^32 - 1 and up to 2^53 - 1 held as a float. A step hands JavaScript
+/// a count up to 2^53 - 1 as a number and a larger one as a BigInt. A close hands it over through
+/// the bridge's serializer instead, which makes a BigInt of any count past 2^32 - 1, so a provider
+/// would find a handle under one type in a turn and another at the close. A float is a number in
+/// both, so each count reaches a provider the same way in every call.
+fn same_number_everywhere(v: Value) -> Value {
+    match v {
+        Value::Number(n)
+            if n.as_u64()
+                .is_some_and(|u| u > u64::from(u32::MAX) && u <= MAX_JS_SAFE_INTEGER) =>
+        {
+            serde_json::Number::from_f64(n.as_f64().unwrap_or_default())
+                .map_or(Value::Number(n), Value::Number)
+        }
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(same_number_everywhere).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, same_number_everywhere(v)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// What a step came to, for JavaScript.
@@ -191,6 +217,21 @@ fn whole_numbers(v: Value) -> Value {
     }
 }
 
+/// An open's reply whose handle a JavaScript number holds exactly, up to 2^53 - 1. Every later
+/// request names the file by that handle, as a number, so a larger one is the mount's fault.
+fn handle_a_number_holds(reply: FsReply) -> Result<FsReply, FsError> {
+    match &reply {
+        FsReply::Opened(opened) if opened.handle > MAX_JS_SAFE_INTEGER => Err(FsError::fault(
+            Errno::Io,
+            format!(
+                "bad answer: the handle {} is past 2^53 - 1, which a number cannot hold",
+                opened.handle
+            ),
+        )),
+        _ => Ok(reply),
+    }
+}
+
 /// JavaScript's answer to the event that waits.
 pub fn answer_of(a: &Value) -> napi::Result<Answer> {
     match text(a, "kind") {
@@ -209,7 +250,8 @@ pub fn answer_of(a: &Value) -> napi::Result<Answer> {
             let reply = serde_json::from_value::<FsReply>(whole_numbers(
                 a.get("reply").cloned().unwrap_or(Value::Null),
             ))
-            .map_err(|e| FsError::fault(Errno::Io, format!("bad answer: {e}")));
+            .map_err(|e| FsError::fault(Errno::Io, format!("bad answer: {e}")))
+            .and_then(handle_a_number_holds);
             Ok(Answer::File(reply))
         }
         Some("gate") => Ok(Answer::Gate(
@@ -297,4 +339,58 @@ pub fn completed_json(c: Completed) -> Value {
         "displaysTruncated": c.displays_truncated,
         "peakMemoryBytes": js_count(c.peak_memory_bytes as u64),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close_of(handle: u64) -> FsRequest {
+        serde_json::from_value(json!({"Close": {"mount_id": 0, "handle": handle, "commit": true}}))
+            .unwrap()
+    }
+
+    /// A count from 2^32 to 2^53 - 1 is a float in a file event, so the bridge's serializer, which
+    /// a close uses, makes it a number as a step does. A smaller one is an integer, which is a
+    /// number either way, and a larger one stays an integer, which is a BigInt either way.
+    #[test]
+    fn a_count_past_32_bits_that_a_number_holds_is_a_float_in_a_file_event() {
+        let cases = [
+            (7, false),
+            (u64::from(u32::MAX), false),
+            (1 << 32, true),
+            (MAX_JS_SAFE_INTEGER, true),
+            (MAX_JS_SAFE_INTEGER + 1, false),
+            (u64::MAX, false),
+        ];
+        for (handle, float) in cases {
+            let event = file_event_json("/m", &close_of(handle));
+            let n = &event["request"]["Close"]["handle"];
+            assert_eq!(n.is_f64(), float, "{handle}");
+            assert_eq!(n.as_u64().or(n.as_f64().map(|f| f as u64)), Some(handle));
+        }
+    }
+
+    /// An open's handle past 2^53 - 1 is the mount's fault, since later requests carry it as a
+    /// number. One up to 2^53 - 1 is taken.
+    #[test]
+    fn an_open_whose_handle_a_number_cannot_hold_is_the_mount_s_fault() {
+        let stat = json!({"dev": 1, "ino": 2, "file_type": "RegularFile", "nlink": 1, "size": 0,
+            "atim_ns": 0, "mtim_ns": 0, "ctim_ns": 0});
+        let opened = |handle: Value| {
+            let answer =
+                json!({"kind": "file", "reply": {"Opened": {"handle": handle, "stat": stat}}});
+            match answer_of(&answer).unwrap() {
+                Answer::File(reply) => reply,
+                _ => panic!("not a file's answer"),
+            }
+        };
+        let taken = opened(json!(MAX_JS_SAFE_INTEGER)).unwrap();
+        assert!(matches!(taken, FsReply::Opened(o) if o.handle == MAX_JS_SAFE_INTEGER));
+        for digits in ["9007199254740992", "18446744073709551615"] {
+            let err = opened(json!({"$bigint": digits})).unwrap_err();
+            assert_eq!(err.errno, Errno::Io, "{digits}");
+            assert!(err.is_fault, "{digits}");
+        }
+    }
 }

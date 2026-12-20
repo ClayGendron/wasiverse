@@ -21,6 +21,7 @@ os-fs = ["dep:cap-std", "dep:cap-primitives", "dep:libc"]
 wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "async"] }
 thiserror = { workspace = true }
 serde = { workspace = true }
+wasiverse-catalog = { workspace = true }
 chacha20 = { workspace = true }
 getrandom = { workspace = true }
 zip = { workspace = true }

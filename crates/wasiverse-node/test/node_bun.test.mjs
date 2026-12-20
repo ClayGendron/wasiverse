@@ -190,6 +190,51 @@ testCase("twelve_concurrent_suspended_calls_complete_without_libuv_deadlock", as
   }
 });
 
+// A promise's run starts a worker of its own while fewer than the pool's limit are busy. Runs
+// that spin are started together beside one sleeping worker, and a short run started after them
+// ends at once, not when a spinning one is stopped. A fresh process has a pool of its own.
+testCase("a_short_run_beside_spinning_ones_starts_while_a_worker_is_free", async () => {
+  const spinPath = path.join(tmpWasmDir, "spin_infinite.wasm");
+  const emptyPath = path.join(tmpWasmDir, "exit_code.wasm");
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
+  // The pool holds as many workers as the machine has threads, from 2 to 16. One is left for
+  // the short run.
+  const limit = Math.min(16, Math.max(2, os.availableParallelism()));
+  const spinners = Math.min(3, limit - 1);
+  const script = `
+    import { Wasiverse } from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const wv = new Wasiverse({ store: ${JSON.stringify(storeDir)}, disableCache: true });
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const spin = ${JSON.stringify(spinPath)};
+    const empty = ${JSON.stringify(emptyPath)};
+    // One run first, so one worker is asleep when the spinning runs start.
+    await wv.runWasmAsync(empty, ["prog"]);
+    await sleep(300);
+    const spinning = Array.from({ length: ${spinners} }, () => wv.runWasmAsync(spin, ["prog"], { timeoutMs: 15000 }));
+    await sleep(300);
+    const started = Date.now();
+    const quick = await wv.runWasmAsync(empty, ["prog"]);
+    const took = Date.now() - started;
+    const stopped = (await Promise.all(spinning)).map((r) => r.stopped);
+    console.log(JSON.stringify({ took, exitCode: quick.exitCode, stopped }));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 90000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    assert.equal(seen.exitCode, 42);
+    assert.deepEqual(seen.stopped, Array(spinners).fill("timeout"));
+    // The spinning runs stop at 15 s. A short run that waited for one took longer than 10 s.
+    assert.ok(seen.took < 10000, `the short run took ${seen.took} ms beside ${spinners} spinning runs`);
+  } finally {
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
 testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   const fuelWasmPath = path.join(tmpWasmDir, "fuel_loop.wasm");
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
@@ -1106,6 +1151,83 @@ testCase("a_signal_aborted_before_the_turn_runs_nothing_and_ends_the_session", a
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// A handle is a number in every request a `{ handle }` mount is given, in a turn and at a
+// session's close alike, so the provider finds it in its own table and closes the file. An open
+// that answers a handle past 2^53 - 1, which a number cannot hold, is the mount's fault.
+testCase("a_handle_is_the_same_number_in_every_request_and_one_past_2_53_is_a_fault", async () => {
+  const callsWasm = loadWasm("handle_calls");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  const provider = (id) => {
+    const open = new Map();
+    const seen = [];
+    const stat = () => ({ dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 2, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+    return {
+      open,
+      seen,
+      handle(req) {
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (p.mount_id !== undefined && typeof p.mount_id !== "number") seen.push(`${kind} mount_id ${typeof p.mount_id}`);
+        if (kind === "StatPath") return { Stat: { ...stat(), size: 0, file_type: "Directory" } };
+        if (kind === "Open") {
+          open.set(id, true);
+          return { Opened: { handle: id, stat: stat() } };
+        }
+        seen.push(`${kind} ${typeof p.handle} ${open.has(p.handle)}`);
+        if (kind === "ReadAt") return { Bytes: p.offset === 0 ? [104, 105] : [] };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "StatHandle") return { Stat: stat() };
+        if (kind === "Close") open.delete(p.handle);
+        return "Unit";
+      },
+    };
+  };
+  for (const id of [2 ** 32, 2 ** 53 - 1]) {
+    const label = String(id);
+    // A run: the program's calls, and the close at the run's end, are each made in a turn.
+    const inRun = provider(id);
+    const done = runWasm(callsWasm, ["prog"], { mounts: [new Mount(inRun, "/", { writable: true })] });
+    assert.equal(done.exitCode, 0, label);
+    assert.deepEqual([...Array(5).keys()].map((i) => done.stdout.readUInt32LE(4 * i)), [0, 0, 0, 0, 0], label);
+    assert.deepEqual(done.files.faults, [], label);
+    assert.deepEqual(inRun.seen, [
+      "ReadAt number true",
+      "Write number true",
+      "StatHandle number true",
+      "Sync number true",
+      "Close number true",
+    ], label);
+    assert.equal(inRun.open.size, 0, label);
+    // A session: a turn leaves the file open, and the session's close syncs and closes it.
+    const inSession = provider(id);
+    const sess = wv.openSession("scribe", { mounts: [new Mount(inSession, "/work", { writable: true })] });
+    assert.equal(sess.run("n").exitCode, 0, label);
+    sess.close();
+    assert.deepEqual(inSession.seen.filter((s) => !s.startsWith("Write") && !s.startsWith("StatHandle")), [
+      "Sync number true",
+      "Close number true",
+    ], label);
+    assert.ok(inSession.seen.includes("Write number true"), `${label}: ${inSession.seen}`);
+    assert.equal(inSession.open.size, 0, label);
+  }
+  for (const id of [2n ** 53n, 2n ** 64n - 1n]) {
+    const label = String(id);
+    const past = provider(id);
+    const done = runWasm(callsWasm, ["prog"], { mounts: [new Mount(past, "/", { writable: true })] });
+    assert.equal(done.exitCode, 0, label);
+    assert.equal(done.stdout.readUInt32LE(0), 29, `${label}: the open fails with EIO`);
+    assert.equal(done.files.faults.length, 1, label);
+    assert.deepEqual(past.seen, [], label);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // A mount's answer that cannot be read fails the call it answered, and the session goes on to
 // serve the next turn's calls.
 testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async () => {
@@ -1318,6 +1440,77 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
     22,
     "second 40 KiB handle must fail with WASI EFBIG (22) when aggregate exceeds 64 KiB budget"
   );
+});
+
+// A file a program writes in small pieces is held in one buffer that grows by doubling, so the
+// bytes the adapter allocates for it, and its time, grow in step with the file, not with its
+// square. The provider gets the file whole at the close.
+testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size", async () => {
+  const appendWasm = loadWasm("append_chunks");
+  const CHUNK = 64 * 1024;
+  const measure = (writes) => {
+    const kept = new Map();
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          if (!kept.has(p)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          return { kind: "file", size: kept.get(p).length };
+        },
+        list: () => [],
+        read: (p) => {
+          if (!kept.has(p)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          return kept.get(p);
+        },
+        write: (p, data) => {
+          kept.set(p, data);
+        },
+        ...refusingChanges,
+      },
+      "/",
+      { writable: true }
+    );
+    // Every Buffer the library makes while the program runs is counted by its length.
+    const real = { alloc: Buffer.alloc, allocUnsafe: Buffer.allocUnsafe, from: Buffer.from };
+    let made = 0;
+    Buffer.alloc = (size, ...rest) => {
+      made += size;
+      return real.alloc.call(Buffer, size, ...rest);
+    };
+    Buffer.allocUnsafe = (size) => {
+      made += size;
+      return real.allocUnsafe.call(Buffer, size);
+    };
+    Buffer.from = (value, ...rest) => {
+      const out = real.from.call(Buffer, value, ...rest);
+      made += out.length;
+      return out;
+    };
+    const started = process.hrtime.bigint();
+    let done;
+    try {
+      done = runWasm(appendWasm, ["prog", String(writes)], { mounts: [mount], timeoutMs: 120000 });
+    } finally {
+      Object.assign(Buffer, real);
+    }
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    assert.deepEqual([done.stdout.readUInt32LE(0), done.stdout.readUInt32LE(4)], [writes, 0]);
+    const file = kept.get("/grow.bin");
+    assert.equal(file.length, writes * CHUNK);
+    assert.ok(file.every((b) => b === 120));
+    return { ms, made, size: writes * CHUNK };
+  };
+  measure(16);
+  const small = measure(64);
+  const big = measure(512);
+  // The library's own bytes are each piece as it arrives, the doubling buffer, and the file's
+  // bytes at the close: a few times the file. Copying the file on every write made 256 times it.
+  for (const m of [small, big]) {
+    assert.ok(m.made <= 6 * m.size, `${m.made} bytes made for a file of ${m.size}`);
+  }
+  // Eight times the file takes about eight times as long. Its square would take sixty-four.
+  assert.ok(big.ms < 24 * small.ms + 2000, `${small.ms} ms for 4 MiB, ${big.ms} ms for 32 MiB`);
 });
 
 testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {

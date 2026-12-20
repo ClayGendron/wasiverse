@@ -10,7 +10,8 @@ by cancelling its task, which gives no result, so a case that cancels runs block
 
 A case names the adapter's rule it holds: the handle table, an open with truncate, a created
 file, a rename or a removal of an open file, the bound on staged bytes, when a write reaches the
-provider, what a stop leaves behind, a failed lookup at a create, setting times and reading a
+provider, a staged file that keeps what the provider was given and reads zeros where it grew,
+what a stop leaves behind, a failed lookup at a create, setting times and reading a
 link, which errors are answers and which are faults, the cut on a fault's reason, the caps on
 the record, a cancel set inside a provider call, a path whose last part is `.`, a name with a
 colon, every errno a provider may raise, what a `write` returns, a root that `stat` calls a
@@ -404,7 +405,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 44
+    assert len(ids) == len(set(ids)) == 45
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 
