@@ -115,7 +115,7 @@ def test_the_shutdown_export_raw(guest_turns, which) -> None:
         assert (after.value, after.stdout, after.stderr) == (-1, b"", b""), after.describe()
     assert t.run().value == 70
     fresh = guest_turns(which)
-    assert fresh.shutdown().value == -1
+    assert fresh.shutdown().value == 0
     ran = guest_turns(which, argv=["-c", "pass"])
     assert ran.run().value == 0
     assert ran.shutdown().value == -1

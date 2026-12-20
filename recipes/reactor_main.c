@@ -65,9 +65,8 @@ static const struct _frozen recipe_modules[] = {
 };
 
 /* What the snapshot pre-imports: the stdlib's bootstrap, no package, for every package now and
- * later. This #define is the list's one source: MANIFEST's x-preimport
- * line is read from it (scripts/assemble_artifacts.py), and the check of what a run holds at
- * its start keeps the same list. The #ifndef is for stand-ins built by hand; no build step
+ * later. This #define is the list's one source: MANIFEST's x-preimport line is read from it
+ * (scripts/assemble_artifacts.py). The #ifndef is for stand-ins built by hand; no build step
  * overrides it. */
 #ifndef PREIMPORT
 #define PREIMPORT "import encodings, io, os, sys, json, csv, re, _colorize"
@@ -613,6 +612,7 @@ static void drop_stdin(void);
 static void freeze_for_image(void);
 static int end_prepared(void);
 static int resume_if_restored(void);
+static PyObject *session_environ(void);
 
 static void
 init_interpreter(int fixed_hash_seed)
@@ -1001,22 +1001,7 @@ reactor_turn(int32_t ptr, int32_t len)
         input = Py_NewRef(stdin_given ? Py_False : Py_None);
     }
     drop_stdin(); /* copy, then free, before any Python runs */
-    PyObject *environ = NULL;
-    if (!session_set_up) {
-        session_set_up = 1;
-        PyObject *argv = read_argv();
-        PyObject *env = read_environ();
-        environ = (argv != NULL && env != NULL) ? PyTuple_Pack(2, argv, env) : NULL;
-        Py_XDECREF(argv);
-        Py_XDECREF(env);
-        if (environ == NULL) {
-            PyErr_Clear();
-            environ = PyTuple_Pack(2, Py_None, Py_None);
-        }
-    }
-    else {
-        environ = Py_NewRef(Py_None);
-    }
+    PyObject *environ = session_environ();
     int rc = 1;
     PyObject *result = NULL;
     if (environ != NULL && turn_function != NULL) {
@@ -1036,6 +1021,28 @@ reactor_turn(int32_t ptr, int32_t len)
     fflush(stderr);
     in_turn = 0;
     return rc;
+}
+
+/* The session's (argv, env) the first time it is asked for in this instance, or None after: the
+ * first turn reads them, or the shutdown of a session that ends with no turn. Only NULL when
+ * there is no memory even for a pair of Nones. */
+static PyObject *
+session_environ(void)
+{
+    if (session_set_up) {
+        return Py_NewRef(Py_None);
+    }
+    session_set_up = 1;
+    PyObject *argv = read_argv();
+    PyObject *env = read_environ();
+    PyObject *environ = (argv != NULL && env != NULL) ? PyTuple_Pack(2, argv, env) : NULL;
+    Py_XDECREF(argv);
+    Py_XDECREF(env);
+    if (environ == NULL) {
+        PyErr_Clear();
+        environ = PyTuple_Pack(2, Py_None, Py_None);
+    }
+    return environ;
 }
 
 /* The held stdin freed, and none given. */
@@ -1070,11 +1077,13 @@ reactor_turn_input(int32_t ptr, int32_t len)
 
 /* A session's end: Python's normal shutdown, once, whether a turn ran or not, so a session from a
  * snapshot or a checkpoint that is closed before its first turn still runs the exit handlers its
- * code registered. An instance a checkpoint's image was copied into is resumed first, as its
- * first turn would be. gc.unfreeze() first, so a snapshot's frozen heap is finalized as
- * CPython's own. Returns 0, or 120 when finalization or the resume reported an error, as run
- * does; 0 with no interpreter yet, which has nothing to end; -1 for a refusal, which runs no
- * Python: during a turn or a prepare, after run or a failed prepare, and a second time. */
+ * code registered. Such a session first starts as its first turn would: a checkpoint's copy is
+ * resumed, and the session's own environment, arguments, seeds and working directory are set by
+ * the bootstrap's _start, so the handlers see this session's and not the snapshot maker's.
+ * gc.unfreeze() first, so a snapshot's frozen heap is finalized as CPython's own. Returns 0, or
+ * 120 when the handlers ran and finalization reported an error, as run does; 0 with no
+ * interpreter yet, which has nothing to end; -1 when no handler ran: during a turn or a prepare,
+ * after run or a failed prepare, a second time, and when the resume or the start failed. */
 __attribute__((export_name("shutdown")))
 int
 reactor_shutdown(void)
@@ -1085,11 +1094,28 @@ reactor_shutdown(void)
     }
     shut = 1;
     if (resume_if_restored() < 0) {
-        return 120;
+        return -1;
     }
     pinned = 0;
     if (!initialized) {
         return 0;
+    }
+    if (!session_set_up) {
+        PyObject *environ = session_environ();
+        PyObject *reactor = environ != NULL ? PyImport_ImportModule("_reactor") : NULL;
+        PyObject *failed = reactor != NULL ? PyObject_CallMethod(reactor, "_start", "(O)", environ)
+                                           : NULL;
+        if (failed == NULL) {
+            show_and_drop();
+        }
+        int started = failed == Py_None;
+        Py_XDECREF(failed);
+        Py_XDECREF(reactor);
+        Py_XDECREF(environ);
+        if (!started) {
+            fflush(NULL);
+            return -1;
+        }
     }
     if (prepared) {
         int rc = end_prepared() < 0 ? 120 : 0;

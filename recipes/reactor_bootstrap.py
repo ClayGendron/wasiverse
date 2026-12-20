@@ -596,6 +596,18 @@ def _turn_reader(data, old):
     )
 
 
+def _start(environ):
+    """A session's start, before its first turn's code, or before its shutdown when it ends with
+    no turn: the setup, its working directory entered, and its folder. Returns None, or the status
+    a working directory that cannot be entered ends the session with."""
+    local = _setup(environ)
+    failed = _enter_start_dir()
+    if failed is not None:
+        return failed
+    _session_folder(local)
+    return None
+
+
 def turn(source, environ, stdin=None):
     """One turn: (status, quit). `source` is the code's bytes, or None when the host had no
     memory for them; `environ` is (argv, env) on the first turn, None after. `stdin` is the
@@ -608,11 +620,9 @@ def turn(source, environ, stdin=None):
     _depth += 1
     try:
         if environ is not None:
-            local = _setup(environ)
-            failed = _enter_start_dir()
+            failed = _start(environ)
             if failed is not None:  # the session ends before its first turn's code runs
                 return (failed, True)
-            _session_folder(local)
         _turns += 1
         if source is None:
             raise MemoryError("no memory for this turn's code")

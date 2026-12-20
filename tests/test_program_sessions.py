@@ -146,6 +146,40 @@ def test_js_exit_handlers_run_when_the_session_closes(js: str, tmp_path: Path) -
     assert (tmp_path / "bye").read_text() == "bye 0"
 
 
+def _folders(tmp_path: Path) -> dict[str, list[Grant]]:
+    """A writable /work for the maker, its copy, and a copy on a missing folder, each its own."""
+    grants = {}
+    for name in ("maker", "copy", "lost"):
+        (tmp_path / name / "w").mkdir(parents=True)
+        grants[name] = [Grant(str(tmp_path / name), "/work", writable=True)]
+    return grants
+
+
+def test_js_a_copy_closed_before_any_turn_runs_its_exit_handlers_in_its_own_state(
+    js: str, tmp_path: Path
+) -> None:
+    """A snapshot's copy closed before any turn runs the 'exit' handlers its maker registered,
+    in the copy's own environment and working directory; on a folder that cannot be entered it
+    runs none, and its shutdown is skipped."""
+    grants = _folders(tmp_path)
+    with wasiverse.open_session(js, grants=grants["maker"], env={"K": "maker"}, cwd="/work/w") as s:
+        s.run(
+            "const fs = require('fs');\n"
+            "process.on('exit', (c) => fs.writeFileSync('seen', `${process.env.K} ${c}`))"
+        )
+        image = s.snapshot()
+    options = {"snapshot": image, "env": {"K": "copy"}}
+    with wasiverse.open_session(js, grants=grants["copy"], cwd="/work", **options) as c:
+        pass
+    with wasiverse.open_session(js, grants=grants["lost"], cwd="/work/nowhere", **options) as lost:
+        pass
+    assert (c.shutdown_outcome, (tmp_path / "copy" / "seen").read_text()) == ("finished", "copy 0")
+    assert (lost.shutdown_outcome, sorted(p.name for p in (tmp_path / "lost").rglob("seen"))) == (
+        "skipped",
+        [],
+    )
+
+
 def test_js_a_session_opened_as_bun_takes_typescript(js: str) -> None:
     with wasiverse.open_session("bun") as s:
         assert out(s.run("const n: number = 2; interface P { x: number }")) == ""
@@ -282,6 +316,32 @@ def test_perl_snapshot_starts_sessions_that_keep_state_and_draw_apart(perl: str)
         rb = out(b.run("print rand(), qq( ), rand(), qq(\\n)"))
         assert ra != rb
         assert out(a.run("print time() - $^T < 60 ? qq(fresh\\n) : qq(stale\\n)")) == "fresh\n"
+
+
+def test_perl_a_copy_closed_before_any_turn_runs_its_end_blocks_in_its_own_state(
+    perl: str, tmp_path: Path
+) -> None:
+    """A snapshot's copy closed before any turn runs the END blocks its maker's turns compiled,
+    in the copy's own environment and working directory; on a folder that cannot be entered it
+    runs none, and its shutdown is skipped."""
+    grants = _folders(tmp_path)
+    with wasiverse.open_session(
+        perl, grants=grants["maker"], env={"K": "maker"}, cwd="/work/w"
+    ) as s:
+        s.run("END { open my $f, '>', 'seen' or die; print $f qq($ENV{K}); close $f }")
+        image = s.snapshot()
+    options = {"snapshot": image, "env": {"K": "copy"}}
+    with wasiverse.open_session(perl, grants=grants["copy"], cwd="/work", **options) as c:
+        pass
+    with wasiverse.open_session(
+        perl, grants=grants["lost"], cwd="/work/nowhere", **options
+    ) as lost:
+        pass
+    assert (c.shutdown_outcome, (tmp_path / "copy" / "seen").read_text()) == ("finished", "copy")
+    assert (lost.shutdown_outcome, sorted(p.name for p in (tmp_path / "lost").rglob("seen"))) == (
+        "skipped",
+        [],
+    )
 
 
 def test_perl_calls_the_callers_tools_by_name(perl: str) -> None:
