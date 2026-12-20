@@ -129,9 +129,7 @@ def test_a_file_over_a_compile_limit_is_refused_before_it_is_compiled() -> None:
 
     small = _blocks_and_locals(10, 1000)
     raises_both(ValueError, r"over max_wasm_bytes \(100\)", small, max_wasm_bytes=100)
-    raises_both(
-        ValueError, r"over max_wasm_function_cost \(1\)", small, max_wasm_function_cost=1
-    )
+    raises_both(ValueError, r"over max_wasm_function_cost \(1\)", small, max_wasm_function_cost=1)
     for name in ("max_wasm_bytes", "max_wasm_function_cost"):
         raises_both(ValueError, name, small, **{name: -1})
         raises_both(ValueError, f"{name} must be positive", small, **{name: 0})
