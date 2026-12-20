@@ -146,7 +146,7 @@ wasiverse packages python --json
 
 ## Compile and Verify
 
-`wasiverse compile --program <name>` compiles a downloaded program into the cache. With `--target <triple>` and `--out <path>`, it compiles a WebAssembly file for another platform.
+`wasiverse compile --program <name>` compiles a downloaded program into the cache. With `--target <triple>` and `--out <path>`, it compiles a WebAssembly file for another platform. The `--out` path may not be inside a cache folder: the platform's, the one `WASIVERSE_CACHE` names, or the one `--cache-dir` names.
 
 `wasiverse verify --all` checks every program in the catalog against its SHA-256 digests, and `--programs jq,python` checks the ones named. A program that is not downloaded counts as missing. It prints one line per program and exits non-zero on any missing or changed byte. With neither option, it exits 2.
 

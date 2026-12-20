@@ -175,7 +175,50 @@ fn compile_catalog_program(opts: &CompileOpts) -> u8 {
     written.err().unwrap_or(0)
 }
 
+/// The compile cache that `out_path` would be written inside, if any. A compiled program is native
+/// code that a run loads without a check of what it does, so a file of the caller's never enters
+/// a cache folder this command knows: the platform's, `WASIVERSE_CACHE`, or `--cache-dir`. The
+/// folders are compared by identity, so a link or another spelling of the way is no help.
+fn cache_holding(opts: &CompileOpts, out_path: &Path) -> Result<Option<PathBuf>, String> {
+    use wasiverse_core::platform::{all_computable_cache_dirs, path_identity, walk_host_path};
+    let parent = match out_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let walked = walk_host_path(parent, false, true)
+        .map_err(|e| format!("cannot check the folder of '{}': {e}", out_path.display()))?;
+    for cache in all_computable_cache_dirs(opts.cache_dir.as_deref()) {
+        match path_identity(&cache) {
+            Ok(id) if walked.chain.contains(&id) => return Ok(Some(cache)),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot check the compile cache '{}': {e}",
+                    cache.display()
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn compile_to_out(opts: &CompileOpts, wasm_path: &Path, out_path: &Path) -> u8 {
+    match cache_holding(opts, out_path) {
+        Ok(None) => {}
+        Ok(Some(cache)) => {
+            errln!(
+                "error: --out '{}' is inside the compile cache '{}'; only wasiverse writes there, from a program it has checked",
+                out_path.display(),
+                cache.display()
+            );
+            return 2;
+        }
+        Err(e) => {
+            errln!("error: {e}");
+            return 2;
+        }
+    }
     let target = match opts.target.as_deref() {
         Some(t) => t.to_string(),
         None => match host_target_triple() {

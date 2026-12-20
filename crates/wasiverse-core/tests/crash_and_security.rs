@@ -599,6 +599,52 @@ fn grant_judge_refuses_cache_and_missing_ancestor_overlap() {
     assert!(judge_host_grants(&[ok_grant], &ctx).is_ok());
 }
 
+/// A compiled module is native code that a run loads, so no writable grant may reach the engine's
+/// own cache folder: not the folder, a folder inside it, one above it, or any of them by a link.
+/// The engine judges every grant against its cache, though the caller names no cache to the judge.
+#[test]
+#[cfg(all(feature = "os-fs", unix))]
+fn no_writable_grant_reaches_the_engines_own_cache() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = tmp.path().join("own").join("cache");
+    std::fs::create_dir_all(cache_dir.join("inside")).unwrap();
+    std::os::unix::fs::symlink(&cache_dir, tmp.path().join("link")).unwrap();
+    let sandbox = SandboxEngine::with_ticker(
+        PoolConfig::single_slot(),
+        CacheConfig {
+            dir: Some(cache_dir.clone()),
+            ..CacheConfig::default()
+        },
+        EpochTicker::manual(),
+    )
+    .unwrap();
+    let grant = |host_path: std::path::PathBuf, writable: bool| HostGrant {
+        host_path,
+        guest_path: "/work".to_string(),
+        writable,
+    };
+    let ctx = GrantJudgeContext::default();
+    // A way through a link that others' folders hold is refused for the link alone, before the
+    // cache is looked at; either refusal keeps the grant out.
+    for (path, why) in [
+        (cache_dir.clone(), "compile cache"),
+        (cache_dir.join("inside"), "compile cache"),
+        (tmp.path().join("own"), "compile cache"),
+        (tmp.path().join("link"), ""),
+        (tmp.path().join("link").join("inside"), ""),
+    ] {
+        match sandbox.prepare_host_grants(&[grant(path.clone(), true)], &ctx) {
+            Err(CoreError::InvalidGrant(m)) => assert!(m.contains(why), "{m}"),
+            other => panic!("{}: {:?}", path.display(), other.map(|_| ())),
+        }
+    }
+    assert!(
+        sandbox
+            .prepare_host_grants(&[grant(tmp.path().join("own"), false)], &ctx)
+            .is_ok()
+    );
+}
+
 #[test]
 fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
     let tmp = TempDir::new().unwrap();

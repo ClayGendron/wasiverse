@@ -502,6 +502,81 @@ fn a_module_compiled_from_another_program_under_this_ones_name_is_not_run() {
     run(1);
 }
 
+/// A compiled module is native code, so no file of the caller's enters a cache folder the command
+/// knows: `--out` is refused there, by any spelling of the way, a link or `..` included, and
+/// wherever the folder was named, by `--cache-dir` or by `WASIVERSE_CACHE`.
+#[test]
+fn compile_out_is_refused_in_a_cache_folder_by_any_spelling() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let wasm = tmp.path().join("other.wasm");
+    std::fs::write(&wasm, guest_wasm(7)).unwrap();
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(cache.join("deeper")).unwrap();
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&cache, tmp.path().join("link")).unwrap();
+    let mut spellings = vec![
+        cache.join("x.cwasm"),
+        cache.join("deeper").join("x.cwasm"),
+        elsewhere.join("..").join("cache").join("x.cwasm"),
+        cache.join(".").join("x.cwasm"),
+    ];
+    if cfg!(unix) {
+        spellings.push(tmp.path().join("link").join("x.cwasm"));
+    }
+    let compile = |out: &Path, named: &[&str], env: Option<&Path>| {
+        let mut c = cmd();
+        c.args(["compile", "--wasm", wasm.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .args(named);
+        if let Some(dir) = env {
+            c.env("WASIVERSE_CACHE", dir);
+        }
+        c.output().unwrap()
+    };
+    let by_option = ["--cache-dir", cache.to_str().unwrap()];
+    for out in &spellings {
+        for (named, env) in [(&by_option[..], None), (&[][..], Some(cache.as_path()))] {
+            let got = compile(out, named, env);
+            assert_eq!(
+                got.status.code(),
+                Some(2),
+                "{}: {}",
+                out.display(),
+                text(&got.stderr)
+            );
+            assert!(
+                text(&got.stderr).contains("is inside the compile cache"),
+                "{}",
+                text(&got.stderr)
+            );
+        }
+    }
+    let mut left: Vec<_> = walk_files(&cache);
+    left.sort();
+    assert!(left.is_empty(), "{left:?}");
+    // Beside the cache, and in a folder that holds it, the file is written.
+    for out in [elsewhere.join("x.cwasm"), tmp.path().join("x.cwasm")] {
+        let got = compile(&out, &by_option, None);
+        assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+        assert!(out.is_file());
+    }
+}
+
+fn walk_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            found.extend(walk_files(&p));
+        } else {
+            found.push(p);
+        }
+    }
+    found
+}
+
 /// An entry written before records named their program, or with no record at all, is compiled
 /// again without a word: the run says nothing, and the entry it writes in its place has a record.
 #[test]
