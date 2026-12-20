@@ -4512,6 +4512,113 @@ fn a_climb_out_of_a_link_climbs_from_where_it_leads_on_a_host_folder() {
     assert_eq!(std::fs::read(tmp.path().join("f")).unwrap(), b"outside");
 }
 
+/// Climbs through links in `/w` where a memory mount sits at `/w/n`, over the tree of
+/// `nested_mount_tree`. Each path's text stays out of `n`, but where its links lead passes
+/// through it, so each is refused as not permitted: a mount is never reached through the
+/// folder of the mount that holds it.
+const AROUND_A_NESTED_MOUNT_ROWS: &[DotRow] = &[
+    ("stat", &["lns/.."], Errno::Perm),
+    ("open", &["lns/../shadow.txt"], Errno::Perm),
+    ("stat", &["lns/../sub"], Errno::Perm),
+    ("stat", &["lup/.."], Errno::Perm),
+    ("mkdir", &["lns/../made"], Errno::Perm),
+    ("stat", &["n"], Errno::Perm),
+    ("stat", &["d/.."], Errno::Success),
+    ("stat", &["ld/../d"], Errno::Success),
+];
+
+/// A memory tree with the folder `n`, which holds `shadow.txt` and the folder `sub`, the folder
+/// `d`, and the links `lns` to `n/sub`, `lup` to `d/../n/sub`, and `ld` to `d`.
+fn nested_mount_tree() -> Arc<dyn HandleFs> {
+    let fs = MemFs::new(true, 1024 * 1024);
+    fs.add_file_bytes("n/shadow.txt", b"shadow".to_vec());
+    fs.add_dir("n/sub");
+    fs.add_dir("d");
+    let fs = fs.into_arc();
+    for (target, link) in NESTED_MOUNT_LINKS {
+        fs.symlink(target, link).unwrap();
+    }
+    fs
+}
+
+const NESTED_MOUNT_LINKS: &[(&str, &str)] = &[("n/sub", "lns"), ("d/../n/sub", "lup"), ("d", "ld")];
+
+/// The mounts of a climb around a nested mount: `outer` at `/w`, the program's descriptor 3,
+/// and an empty memory mount at `/w/n`.
+fn around_a_nested_mount(outer: MountBackend) -> WasiConfig {
+    WasiConfig {
+        mounts: vec![
+            MountSpec {
+                guest_path: "/w".into(),
+                writable: true,
+                backend: outer,
+                count_calls: true,
+            },
+            MountSpec {
+                guest_path: "/w/n".into(),
+                writable: true,
+                backend: MountBackend::Inline(MemFs::new(true, 1024).into_arc()),
+                count_calls: true,
+            },
+        ],
+        ..WasiConfig::default()
+    }
+}
+
+/// Check the rows around a nested mount, with `outer` serving `/w` from `fs`, and that no
+/// row made anything in `fs`.
+fn assert_climbs_around_a_nested_mount(fs: &Arc<dyn HandleFs>, served: bool) {
+    let rows = AROUND_A_NESTED_MOUNT_ROWS;
+    let wat = rows_wat(&calls_of(rows));
+    let (res, _, mem) = if served {
+        let mut asked = Vec::new();
+        run_wat_with_host(
+            &wat,
+            around_a_nested_mount(MountBackend::Host { mount_id: 7 }),
+            |req| serve_from(fs.as_ref(), &mut asked, req),
+        )
+    } else {
+        run_wat(
+            &wat,
+            around_a_nested_mount(MountBackend::Inline(Arc::clone(fs))),
+        )
+    };
+    res.unwrap();
+    let got = (0..rows.len())
+        .map(|row| read_u32_le(&mem, row * 4))
+        .collect();
+    assert_rows(rows, got);
+    for gone in ["made", "n/made"] {
+        let errno = fs.stat_path(gone, false).map(|_| ()).map_err(|e| e.errno);
+        assert_eq!(errno, Err(Errno::NoEnt), "{gone}");
+    }
+}
+
+#[test]
+fn a_climb_through_a_link_never_reaches_into_a_nested_mount_on_memfs() {
+    assert_climbs_around_a_nested_mount(&nested_mount_tree(), false);
+}
+
+#[test]
+fn a_climb_through_a_link_never_reaches_into_a_nested_mount_on_a_served_mount() {
+    assert_climbs_around_a_nested_mount(&nested_mount_tree(), true);
+}
+
+#[cfg(all(feature = "os-fs", unix))]
+#[test]
+fn a_climb_through_a_link_never_reaches_into_a_nested_mount_on_a_host_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("n/sub")).unwrap();
+    std::fs::write(root.join("n/shadow.txt"), b"shadow").unwrap();
+    std::fs::create_dir(root.join("d")).unwrap();
+    for (target, link) in NESTED_MOUNT_LINKS {
+        std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+    }
+    let fs = HostDirFs::open_ambient(root, true).unwrap().into_arc();
+    assert_climbs_around_a_nested_mount(&fs, false);
+}
+
 /// A writable mount the caller serves at `/remote`.
 fn served_mount_config() -> WasiConfig {
     WasiConfig {
