@@ -20,10 +20,11 @@ colon, every errno a provider may raise, what a method that changes files return
 beside another open file, a read-only mount, the creates, mkdirs, removes, and renames Linux
 refuses, which reach no method that changes anything, an open that asks for a folder, what a
 stat gives and what the adapter makes, an errno a lookup returns, and an emptying open whose
-lookup is refused, a promise or a coroutine in a run that blocks, and the inode a renamed open
-file keeps on a path mount and on a mount served by handle, at `/h`, over the same files. The
-program's output, the calls each provider was asked in their order, the providers' trees after
-the run, and the run's file record must be the same in both, and the same each way it runs.
+lookup is refused, a promise or a coroutine in a run that blocks, the inode a renamed open file
+keeps on a path mount and on a mount served by handle, at `/h`, over the same files, and a
+handle provider's answer of the wrong kind. The program's output, the calls each provider was
+asked in their order, the providers' trees after the run, and the run's file record must be the
+same in both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -366,7 +367,10 @@ class Handles:
 class HandleTree:
     """A provider that serves by handle, at `/h`, over files in memory, as Node's driver does.
     It returns each errno it gives, as a handle provider may. A file's size is the one the case
-    sets for it, where it sets one, but at its open for a file whose size the case sets late."""
+    sets for it, where it sets one, but at its open for a file whose size the case sets late.
+    Once a call has done its work, it returns the value the case sets for its method and path,
+    where it sets one, in place of its own answer: Node's driver gives the same value as its
+    reply, or as a write's count."""
 
     def __init__(self, case: dict[str, Any]) -> None:
         self.files = {p: text.encode("latin-1") for p, text in case["handle_files"].items()}
@@ -381,6 +385,10 @@ class HandleTree:
         # The path each open handle names, moved by a rename as the file it names moves.
         self.opened: dict[int, str] = {}
         self.next_handle = 1
+        self.returns: dict[str, Any] = case.get("handle_returns", {})
+
+    def _answer(self, method: str, path: str, own: Any) -> Any:
+        return self.returns.get(f"{method} {path}", own)
 
     def _stat(self, path: str, *, at_open: bool = False) -> Stat | Errno:
         if path in self.dirs:
@@ -420,21 +428,23 @@ class HandleTree:
         self.opened[handle] = path
         return handle, self._stat(path, at_open=True)
 
-    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
-        return self.files.get(self.opened[handle], b"")[offset : offset + max_bytes]
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
+        path = self.opened[handle]
+        return self._answer("read_at", path, self.files.get(path, b"")[offset : offset + max_bytes])
 
-    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> int:
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> Any:
         path = self.opened[handle]
         held = bytearray(self.files.get(path, b""))
         at = len(held) if append or offset is None else offset
         held[len(held) : at] = b"\x00" * max(0, at - len(held))
         held[at : at + len(data)] = data
         self.files[path] = bytes(held)
-        return len(data)
+        return self._answer("write", path, len(data))
 
-    def set_size(self, handle: int, size: int) -> None:
+    def set_size(self, handle: int, size: int) -> Any:
         path = self.opened[handle]
         self.files[path] = self.files.get(path, b"")[:size].ljust(size, b"\x00")
+        return self._answer("set_size", path, None)
 
     def set_flags(self, handle: int, *, append: bool, nonblock: bool) -> None:
         return None
@@ -442,11 +452,11 @@ class HandleTree:
     def stat_handle(self, handle: int) -> Stat | Errno:
         return self._stat(self.opened[handle])
 
-    def sync(self, handle: int, *, data_only: bool) -> None:
-        return None
+    def sync(self, handle: int, *, data_only: bool) -> Any:
+        return self._answer("sync", self.opened[handle], None)
 
-    def close(self, handle: int, *, commit: bool) -> None:
-        self.opened.pop(handle, None)
+    def close(self, handle: int, *, commit: bool) -> Any:
+        return self._answer("close", self.opened.pop(handle, ""), None)
 
     def readdir_page(
         self, handle: int, cursor: str | None, max_entries: int
@@ -463,22 +473,22 @@ class HandleTree:
     def stat_path(self, path: str, *, follow_symlinks: bool) -> Stat | Errno:
         return self._stat(path)
 
-    def mkdir(self, path: str) -> Errno | None:
+    def mkdir(self, path: str) -> Any:
         if path in self.dirs or path in self.files:
             return Errno.EEXIST
         if _parent(path) not in self.dirs:
             return Errno.ENOENT
         self.dirs.add(path)
-        return None
+        return self._answer("mkdir", path, None)
 
-    def remove(self, path: str) -> Errno | None:
+    def remove(self, path: str) -> Any:
         if path in self.dirs:
             return Errno.EISDIR
         if self.files.pop(path, None) is None:
             return Errno.ENOENT
-        return None
+        return self._answer("remove", path, None)
 
-    def rmdir(self, path: str) -> Errno | None:
+    def rmdir(self, path: str) -> Any:
         if path in self.files:
             return Errno.ENOTDIR
         if path not in self.dirs:
@@ -486,9 +496,9 @@ class HandleTree:
         if any(p.startswith(f"{path}/") for p in (*self.files, *self.dirs)):
             return Errno.ENOTEMPTY
         self.dirs.discard(path)
-        return None
+        return self._answer("rmdir", path, None)
 
-    def rename(self, old_path: str, new_path: str) -> Errno | None:
+    def rename(self, old_path: str, new_path: str) -> Any:
         if old_path not in self.files and old_path not in self.dirs:
             return Errno.ENOENT
 
@@ -499,7 +509,7 @@ class HandleTree:
         self.files = {moved(p): data for p, data in self.files.items()}
         self.dirs = {moved(d) for d in self.dirs}
         self.opened = {h: moved(p) for h, p in self.opened.items()}
-        return None
+        return self._answer("rename", old_path, None)
 
 
 # A run that blocks, an async run whose provider is async, and an async run whose provider is not.
@@ -600,7 +610,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 52
+    assert len(ids) == len(set(ids)) == 53
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

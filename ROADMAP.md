@@ -212,13 +212,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._requireHandle`, `crates/wasiverse-node/lib/mounts.cjs:checkedList`.
 - **Breaking.** A program sees a different errno, and narrowing Python's rule refuses providers that work today.
 
-### A Python handle provider's other return values are faults
-
-- **Today.** The Python handle adapter coerces what a method returns. A `read_at` that returns an `int` becomes that many NUL bytes. A `readlink` that returns `None` becomes the target `"None"`. `mkdir`, `remove`, `rmdir`, `rename`, `set_size`, `sync`, and `close` are a success whatever they return, `False` included.
-- **Wanted.** A method that changes files returns nothing or an `Errno`, and any other value is a fault that names it. A read returns bytes or an `Errno`.
-- **Where.** `python/wasiverse/_mounts.py:_HandleMountAdapter._encode_result`.
-- **Breaking.** A provider that returns other values today starts to fault.
-
 ### A Python handle open at a rename's destination keeps its own inode
 
 - **Today.** The handle adapter moves the path of each handle open at a rename's source. A handle open at the destination keeps that path, so its `fstat` reports the inode of the file moved over it.

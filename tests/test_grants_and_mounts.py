@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import typing
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -634,6 +636,219 @@ def test_a_renamed_open_file_on_a_handle_mount_takes_its_new_paths_inode(
     assert provider.files["/log"].decode().splitlines() == ["after 0", "after 1", "after 2"]
     assert provider.files["/log.1"].decode().count("before") == 5
     assert b"after" not in provider.files["/log.1"]
+
+
+def test_a_method_that_changes_files_is_typed_to_return_none_or_an_errno() -> None:
+    """A type checker refuses a provider whose change returns what its last call gave, such as
+    the count `Path.write_bytes` returns, as the adapter refuses it when it runs. A write by
+    handle returns its count."""
+    nothing = wasiverse.Errno | None
+    changes = {
+        wasiverse.WritableFileProvider: ("write", "mkdir", "remove", "rmdir", "rename"),
+        wasiverse.HandleFileProvider: (
+            "set_size",
+            "set_flags",
+            "sync",
+            "close",
+            "mkdir",
+            "remove",
+            "rmdir",
+            "rename",
+        ),
+    }
+    for protocol, names in changes.items():
+        for name in names:
+            hints = typing.get_type_hints(getattr(protocol, name))
+            assert hints["return"] == nothing | Awaitable[nothing], (protocol, name)
+    count = int | wasiverse.Errno
+    hints = typing.get_type_hints(wasiverse.HandleFileProvider.write)
+    assert hints["return"] == count | Awaitable[count]
+
+
+class _AnswersWrongly(_RenamingHandles):
+    """A provider by handle that does each call's work, then returns the value `answers` sets
+    for its method in place of its own answer, as `return self.files.pop(path)` would."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        super().__init__()
+        self.answers = answers
+        self.files.update({"/a": b"a", "/b": b"b", "/r": b"r"})
+        self.dirs.add("/e")
+
+    def _answer(self, method: str, own: Any) -> Any:
+        return self.answers.get(method, own)
+
+    def mkdir(self, path: str) -> Any:  # type: ignore[override]
+        self.dirs.add(path)
+        return self._answer("mkdir", None)
+
+    def remove(self, path: str) -> Any:
+        super().remove(path)
+        return self._answer("remove", None)
+
+    def rmdir(self, path: str) -> Any:  # type: ignore[override]
+        self.dirs.discard(path)
+        return self._answer("rmdir", None)
+
+    def rename(self, old_path: str, new_path: str) -> Any:
+        super().rename(old_path, new_path)
+        return self._answer("rename", None)
+
+    def set_size(self, handle: int, size: int) -> Any:
+        super().set_size(handle, size)
+        return self._answer("set_size", None)
+
+    def sync(self, handle: int, **_: Any) -> Any:
+        return self._answer("sync", None)
+
+    def close(self, handle: int, **_: Any) -> Any:
+        super().close(handle)
+        return self._answer("close", None)
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
+        return self._answer("read_at", super().read_at(handle, offset, max_bytes))
+
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> Any:
+        return self._answer("write", super().write(handle, data, offset=offset, append=append))
+
+    def readlink(self, req: dict[str, Any]) -> Any:
+        return self._answer("readlink", "target")
+
+
+EACH_HANDLE_CALL = (
+    "import os\n"
+    "def t(name, f):\n"
+    "    try:\n"
+    "        f()\n"
+    "        print(name, 'ok')\n"
+    "    except OSError as e:\n"
+    "        print(name, e.errno)\n"
+    "t('mkdir', lambda: os.mkdir('/m/n'))\n"
+    "t('remove', lambda: os.remove('/m/a'))\n"
+    "t('rmdir', lambda: os.rmdir('/m/e'))\n"
+    "t('rename', lambda: os.rename('/m/b', '/m/c'))\n"
+    "t('readlink', lambda: os.readlink('/m/r'))\n"
+    "fd = os.open('/m/r', os.O_RDWR)\n"
+    "t('read', lambda: os.read(fd, 10))\n"
+    "t('write', lambda: os.write(fd, b'xy'))\n"
+    "t('truncate', lambda: os.ftruncate(fd, 1))\n"
+    "t('sync', lambda: os.fsync(fd))\n"
+    "t('close', lambda: os.close(fd))\n"
+)
+CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand."
+
+
+def _change_fault(method: str, kind: str) -> str:
+    return (
+        f"{method}: returned {kind}, {CHANGE_MAY_STAND} A method that changes files returns None "
+        "or an Errno, not the value its last call gave."
+    )
+
+
+def _write_fault(what: str) -> str:
+    return (
+        f"write: returned {what}, {CHANGE_MAY_STAND} A write returns the count of bytes it wrote, "
+        "an int from 0 to the 2 it was given, or an Errno."
+    )
+
+
+@pytest.mark.parametrize(
+    ("answers", "reasons"),
+    [
+        (
+            {
+                "mkdir": False,
+                "remove": True,
+                "rmdir": 0,
+                "rename": "done",
+                "set_size": False,
+                "sync": 1,
+                "close": False,
+                "read_at": 3,
+                "readlink": None,
+                "write": True,
+            },
+            [
+                _change_fault("mkdir", "bool"),
+                _change_fault("remove", "bool"),
+                _change_fault("rmdir", "int"),
+                _change_fault("rename", "str"),
+                "readlink: returned NoneType, where it returns a str or an Errno",
+                "read_at: returned int, where it returns bytes or an Errno",
+                _write_fault("bool"),
+                _change_fault("set_size", "bool"),
+                _change_fault("sync", "int"),
+                _change_fault("close", "bool"),
+            ],
+        ),
+        (
+            {"read_at": "abc", "readlink": b"t", "write": 3},
+            [
+                "readlink: returned bytes, where it returns a str or an Errno",
+                "read_at: returned str, where it returns bytes or an Errno",
+                _write_fault("the count 3"),
+            ],
+        ),
+        ({"write": -1}, [_write_fault("the count -1")]),
+    ],
+    ids=["each_method", "more", "a_negative_count"],
+)
+def test_a_handle_providers_answer_of_the_wrong_kind_is_a_fault_that_names_it(
+    artifacts_ready: Path, answers: dict[str, Any], reasons: list[str]
+) -> None:
+    """A method that changes files returns None or an Errno, a read bytes or an Errno, `readlink`
+    a str, and `write` the count it wrote, from 0 to the bytes it was given. Any other value is
+    the provider's fault, whose reason names the method and what it returned, and the program
+    gets EIO, never a success, NUL bytes, or the target "None". The change was made."""
+    provider = _AnswersWrongly(answers)
+    done = wasiverse.run(
+        "python", ["-c", EACH_HANDLE_CALL], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    wrong = {
+        "mkdir": "mkdir",
+        "remove": "remove",
+        "rmdir": "rmdir",
+        "rename": "rename",
+        "readlink": "readlink",
+        "read_at": "read",
+        "write": "write",
+        "set_size": "truncate",
+        "sync": "sync",
+        "close": "close",
+    }
+    failing = {wrong[method] for method in answers}
+    told = [line.split(" ") for line in done.stdout.decode().splitlines()]
+    assert told == [[n, "29" if n in failing else "ok"] for n in EACH_HANDLE_WORDS], told
+    assert [f.error for f in done.files.faults] == reasons
+    if "mkdir" in answers:
+        assert "/n" in provider.dirs and "/a" not in provider.files and "/c" in provider.files
+
+
+def test_a_handle_provider_that_answers_rightly_is_answered(artifacts_ready: Path) -> None:
+    """The same calls, each answered as its method says, all pass."""
+    provider = _AnswersWrongly({})
+    done = wasiverse.run(
+        "python", ["-c", EACH_HANDLE_CALL], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    assert done.stdout.decode().split() == [w for n in EACH_HANDLE_WORDS for w in (n, "ok")]
+    assert done.files.faults == ()
+    assert provider.files["/r"] == b"r"
+
+
+EACH_HANDLE_WORDS = (
+    "mkdir",
+    "remove",
+    "rmdir",
+    "rename",
+    "readlink",
+    "read",
+    "write",
+    "truncate",
+    "sync",
+    "close",
+)
 
 
 def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(

@@ -556,18 +556,22 @@ def test_a_provider_that_raises_to_stop_stops_the_caller(error: type[BaseExcepti
 # for a file still open when the program exits. A coroutine in a run that blocks never ran, so
 # the change was not made. A value that is neither None nor an `Errno` is no answer either,
 # whatever the method did, so the program is never told of a change that may not have been made.
-NOT_NOTHING = "where it returns None or an Errno"
+# Its reason says the change may stand all the same, and what to return.
+NOT_NOTHING = (
+    "so the program was told EIO, though your change may stand. A method that changes files "
+    "returns None or an Errno, not the value its last call gave."
+)
 WRONG_WRITE_ANSWERS: dict[str, tuple[Callable[[], Any], str]] = {
     "a coroutine": (lambda: _coroutine(), "bad answer: coroutine"),
     "a nameless exception": (lambda: _raising(_Nameless("x"))(), "_Nameless: x"),
-    "a fake Errno 0": (lambda: _FakeErrno(0), f"bad answer: _FakeErrno, {NOT_NOTHING}"),
+    "a fake Errno 0": (lambda: _FakeErrno(0), f"returned _FakeErrno, {NOT_NOTHING}"),
     "a fake Errno past i32": (
         lambda: _FakeErrno(2**32 + 8),
-        f"bad answer: _FakeErrno, {NOT_NOTHING}",
+        f"returned _FakeErrno, {NOT_NOTHING}",
     ),
-    "0": (lambda: 0, f"bad answer: int, {NOT_NOTHING}"),
-    "a str": (lambda: "ok", f"bad answer: str, {NOT_NOTHING}"),
-    "True": (lambda: True, f"bad answer: bool, {NOT_NOTHING}"),
+    "0": (lambda: 0, f"returned int, {NOT_NOTHING}"),
+    "a str": (lambda: "ok", f"returned str, {NOT_NOTHING}"),
+    "True": (lambda: True, f"returned bool, {NOT_NOTHING}"),
 }
 
 WRITE_EACH = r"""

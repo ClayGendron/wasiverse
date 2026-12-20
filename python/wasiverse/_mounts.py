@@ -248,6 +248,20 @@ class _Staging:
             self.staged_bytes = max(0, self.staged_bytes - held)
 
 
+# What a fault for a change that returned a value tells its provider: the change was made before
+# the value was read, and the program was told it failed. Most such values are what the last
+# call of the method gave, such as the count `Path.write_bytes` returns.
+_CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand."
+
+
+def _change_returned(what: str) -> str:
+    """The reason a method that changes files returned `what`, which is no answer."""
+    return (
+        f"returned {what}, {_CHANGE_MAY_STAND} A method that changes files returns None or an "
+        "Errno, not the value its last call gave."
+    )
+
+
 def _err_reply(
     seq: int, errno: Errno, *, is_fault: bool = False, message: str = ""
 ) -> dict[str, Any]:
@@ -412,8 +426,7 @@ class _PathMountAdapter:
         if type(res) is Errno:
             return res
         if res is not None:
-            reason = f"bad answer: {type(res).__name__}, where it returns None or an Errno"
-            self._fault(method, reason)
+            self._fault(method, _change_returned(type(res).__name__))
             return Errno.EIO
         return None
 
@@ -1149,6 +1162,48 @@ _HANDLE_READ_METHODS = (
 _HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "remove", "rmdir", "rename")
 
 
+# The operations whose answer carries a value. Every other one changes files, or a file's state,
+# and answers with nothing.
+_HANDLE_VALUE_OPS = (
+    "open",
+    "read_at",
+    "write",
+    "stat_handle",
+    "stat_path",
+    "readdir_page",
+    "readlink",
+)
+
+
+def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
+    """Why `res`, an answer of a handle provider's method `op` that is not an `Errno`, is the
+    provider's fault, or `None` when it is an answer. Each method's value is taken as it is and
+    never made into another: a count is not read as that many bytes, nor `None` as a link's
+    target, nor `False` as a change made."""
+    kind = type(res).__name__
+    if op == "read_at":
+        if isinstance(res, (bytes, bytearray, memoryview)):
+            return None
+        return f"returned {kind}, where it returns bytes or an Errno"
+    if op == "readlink":
+        return (
+            None if isinstance(res, str) else f"returned {kind}, where it returns a str or an Errno"
+        )
+    if op == "write":
+        given = len(req["data"])
+        if isinstance(res, int) and not isinstance(res, bool):
+            if 0 <= res <= given:
+                return None
+            kind = f"the count {int(res)}"
+        return (
+            f"returned {kind}, {_CHANGE_MAY_STAND} A write returns the count of bytes it wrote, an "
+            f"int from 0 to the {given} it was given, or an Errno."
+        )
+    if op in _HANDLE_VALUE_OPS or res is None:
+        return None
+    return _change_returned(kind)
+
+
 class _HandleMountAdapter:
     """Direct 18-operation dispatcher for a mount whose provider answers by handle."""
 
@@ -1292,6 +1347,9 @@ class _HandleMountAdapter:
     ) -> dict[str, Any]:
         if isinstance(res, Errno):
             return _err_reply(seq, res)
+        wrong = _wrong_handle_answer(op, res, req)
+        if wrong is not None:
+            return _err_reply(seq, Errno.EIO, is_fault=True, message=f"{op}: {wrong}")
         if op == "rename":
             self._moved(path, _normalize_mount_path(req["new_path"]))
         if op == "open":

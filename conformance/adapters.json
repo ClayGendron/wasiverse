@@ -1297,6 +1297,34 @@
         "faults": [],
         "refused": []
       }
+    },
+    {
+      "id": "a_handle_provider_s_answer_of_the_wrong_kind_is_a_fault_and_its_change_stands",
+      "files": {},
+      "handle_files": {
+        "/a": "a",
+        "/b": "b",
+        "/r": "r",
+        "/v": "v"
+      },
+      "faults_by_place": true,
+      "handle_returns": {
+        "mkdir /m": 5,
+        "remove /a": false,
+        "rmdir /e": "done",
+        "rename /b": true,
+        "read_at /r": 3,
+        "write /r": true,
+        "set_size /r": false,
+        "sync /r": 1,
+        "close /r": false,
+        "write /v": 9
+      },
+      "code": "import os\ndef t(name, f):\n    try:\n        f()\n        print(name, 'ok')\n    except OSError as e:\n        print(name, e.errno)\nos.mkdir('/h/e')\nt('mkdir', lambda: os.mkdir('/h/m'))\nt('remove', lambda: os.remove('/h/a'))\nt('rmdir', lambda: os.rmdir('/h/e'))\nt('rename', lambda: os.rename('/h/b', '/h/c'))\nfd = os.open('/h/r', os.O_RDWR)\nt('read', lambda: os.read(fd, 10))\nt('write', lambda: os.write(fd, b'x'))\nt('truncate', lambda: os.ftruncate(fd, 1))\nt('sync', lambda: os.fsync(fd))\nt('close', lambda: os.close(fd))\nfd = os.open('/h/v', os.O_WRONLY)\nt('write past', lambda: os.write(fd, b'x'))\nos.close(fd)\nprint(sorted(os.listdir('/h')))\n",
+      "expect": {
+        "stdout": "mkdir 29\nremove 29\nrmdir 29\nrename 29\nread 29\nwrite 29\ntruncate 29\nsync 29\nclose 29\nwrite past 29\n['c', 'm', 'r', 'v']\n",
+        "faults_count": 10
+      }
     }
   ]
 }

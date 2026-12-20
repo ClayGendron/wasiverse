@@ -245,7 +245,9 @@ function handleProvider(log, file) {
 // A provider that serves by handle, at `/h`, over files in memory, as Python's test does. It
 // returns each errno it gives, as a handle provider may. A file's size is the one the case sets
 // for it, where it sets one, but at its open for a file whose size the case sets late. Each file
-// and folder has an inode number of its own, which it keeps across a rename, as on a disk.
+// and folder has an inode number of its own, which it keeps across a rename, as on a disk. Once a
+// call has done its work, it answers with the value the case sets for its method and path, as
+// Python's test names them, where it sets one: as its whole reply, or as a write's count.
 function handleTree(c) {
   const at = (q) => `/${String(q).replace(/^\/+|\/+$/g, "")}`;
   let files = new Map(Object.entries(c.handle_files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
@@ -270,6 +272,12 @@ function handleTree(c) {
     return { dev: 1, ino: ino(p), file_type, nlink: 1, size, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
   };
   const moved = (from, to) => (q) => (q === from || q.startsWith(`${from}/`) ? to + q.slice(from.length) : q);
+  const returns = c.handle_returns || {};
+  const answer = (method, q, own) => {
+    const key = `${method} ${q}`;
+    if (!Object.hasOwn(returns, key)) return own;
+    return method === "write" ? { Written: returns[key] } : returns[key];
+  };
   return {
     handle(req) {
       const kind = Object.keys(req)[0];
@@ -300,7 +308,7 @@ function handleTree(c) {
         case "ReadAt": {
           const data = files.get(opened.get(p.handle)) || Buffer.alloc(0);
           const start = Number(p.offset);
-          return { Bytes: [...data.subarray(start, start + Number(p.max_bytes))] };
+          return answer("read_at", opened.get(p.handle), { Bytes: [...data.subarray(start, start + Number(p.max_bytes))] });
         }
         case "Write": {
           const q = opened.get(p.handle);
@@ -310,14 +318,14 @@ function handleTree(c) {
           held.copy(next);
           Buffer.from(p.data).copy(next, offset);
           files.set(q, next);
-          return { Written: p.data.length };
+          return answer("write", q, { Written: p.data.length });
         }
         case "SetSize": {
           const q = opened.get(p.handle);
           const next = Buffer.alloc(Number(p.size));
           (files.get(q) || Buffer.alloc(0)).copy(next, 0, 0, next.length);
           files.set(q, next);
-          return "Unit";
+          return answer("set_size", q, "Unit");
         }
         case "StatHandle": {
           const st = stat(opened.get(p.handle));
@@ -338,23 +346,27 @@ function handleTree(c) {
           }));
           return { DirPage: { entries, next_cursor: null } };
         }
-        case "Close":
+        case "Sync":
+          return answer("sync", opened.get(p.handle), "Unit");
+        case "Close": {
+          const q = opened.get(p.handle);
           opened.delete(p.handle);
-          return "Unit";
+          return answer("close", q, "Unit");
+        }
         case "Mkdir": {
           const q = at(p.path);
           if (dirs.has(q) || files.has(q)) return Errno.EEXIST;
           if (!dirs.has(parentOf(q))) return Errno.ENOENT;
           dirs.add(q);
           inos.set(q, nextIno++);
-          return "Unit";
+          return answer("mkdir", q, "Unit");
         }
         case "Remove": {
           const q = at(p.path);
           if (dirs.has(q)) return Errno.EISDIR;
           if (!files.delete(q)) return Errno.ENOENT;
           inos.delete(q);
-          return "Unit";
+          return answer("remove", q, "Unit");
         }
         case "Rmdir": {
           const q = at(p.path);
@@ -363,7 +375,7 @@ function handleTree(c) {
           if ([...files.keys(), ...dirs].some((r) => r.startsWith(`${q}/`))) return Errno.ENOTEMPTY;
           dirs.delete(q);
           inos.delete(q);
-          return "Unit";
+          return answer("rmdir", q, "Unit");
         }
         case "Rename": {
           const from = at(p.old_path);
@@ -373,7 +385,7 @@ function handleTree(c) {
           dirs = new Set([...dirs].map(move));
           opened = new Map([...opened].map(([h, q]) => [h, move(q)]));
           inos = new Map([...inos].map(([q, n]) => [move(q), n]));
-          return "Unit";
+          return answer("rename", from, "Unit");
         }
         default:
           return "Unit";
