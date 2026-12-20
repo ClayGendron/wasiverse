@@ -9,6 +9,7 @@ const {
   sendable,
   refuseUnknown,
   checkSwitch,
+  fromBase64,
 } = require("./errors.cjs");
 
 // A tool's failure the program reads as the tool's own error, with this message.
@@ -109,7 +110,7 @@ function fromWire(text) {
     if (key === "__proto__") throw new ToolError("the arguments hold a key named __proto__, which is not taken");
     switch (tagShaped(value)) {
       case "$bytes":
-        return Buffer.from(value.$bytes, "base64");
+        return fromBase64(value.$bytes);
       case "$bigint":
         return BigInt(value.$bigint);
       case "$object":

@@ -1556,6 +1556,153 @@ testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size
   assert.ok(big.ms < 24 * small.ms + 2000, `${small.ms} ms for 4 MiB, ${big.ms} ms for 32 MiB`);
 });
 
+// A mount served by path, driven by the requests the engine sends, with no program and no addon,
+// so a test sees what a provider holds after each one.
+function drivenMount(provider, limit = 64 << 20) {
+  const { prepareMounts } = createRequire(import.meta.url)("../lib/mounts.cjs");
+  const { served, budget } = prepareMounts([new Mount(provider, "/m", { writable: true })]);
+  budget.limitBytes = limit;
+  const adapter = served.get("/m");
+  const call = (req) => adapter.dispatchSync(req);
+  return {
+    adapter,
+    budget,
+    call,
+    open(p, flags = {}) {
+      const access = "ReadWrite";
+      const r = call({ Open: { mount_id: 1, path: p, folder_only: false, follow_symlinks: true, open_flags: flags, access, fd_flags: {} } });
+      assert.ok(r.Opened, JSON.stringify(r));
+      return r.Opened.handle;
+    },
+    write: (h, data, at) =>
+      call({ Write: { mount_id: 1, handle: h, target: at === undefined ? "Append" : { At: at }, data: Array.from(Buffer.from(data)) } }),
+    read: (h, offset = 0, n = 1 << 20) =>
+      Buffer.from(call({ ReadAt: { mount_id: 1, handle: h, offset, max_bytes: n } }).Bytes),
+    size: (h, size) => call({ SetSize: { mount_id: 1, handle: h, size } }),
+    sync: (h) => call({ Sync: { mount_id: 1, handle: h, data_only: false } }),
+    close: (h, commit = true) => call({ Close: { mount_id: 1, handle: h, commit } }),
+  };
+}
+
+// A writable path provider over a Map, which keeps each Buffer `write` gives it, as it is.
+function keepingProvider(files = new Map(), onWrite = () => {}) {
+  const missing = () => Object.assign(new Error("missing"), { code: "ENOENT" });
+  return {
+    files,
+    stat: (p) => {
+      if (p === "/") return { kind: "dir" };
+      if (!files.has(p)) throw missing();
+      return { kind: "file", size: files.get(p).length };
+    },
+    list: () => [...files.keys()].map((p) => ({ name: p.slice(1), kind: "file" })),
+    read: (p) => {
+      if (!files.has(p)) throw missing();
+      return files.get(p);
+    },
+    write: (p, data) => {
+      onWrite(p, data);
+      files.set(p, data);
+    },
+    ...refusingChanges,
+  };
+}
+
+// Every Buffer the library hands the caller's code holds those bytes alone: its memory is its own
+// and exactly as long, so code that reads `.buffer`, as a hash or `fs.write` without the offset
+// does, reads nothing else. Node makes small Buffers as slices of one pool the whole process
+// shares, so the pool is filled with a marker before each call, and no Buffer may show it.
+testCase("a_buffer_the_library_hands_over_holds_those_bytes_alone", async () => {
+  const MARK = "another tenant's marker";
+  const sprinkle = () => {
+    for (let i = 0; i < 64; i += 1) Buffer.from(MARK);
+  };
+  const seen = new Map();
+  // What each Buffer showed beyond its bytes, kept rather than thrown, since a throw in a
+  // provider would only fail the program's call.
+  const showed = [];
+  const check = (what, b) => {
+    seen.set(what, (seen.get(what) ?? 0) + 1);
+    if (!Buffer.isBuffer(b)) showed.push(`${what}: not a Buffer`);
+    else if (b.byteOffset !== 0 || b.buffer.byteLength !== b.length) {
+      const marked = Buffer.from(b.buffer).includes(MARK) ? ", the marker among them" : "";
+      showed.push(`${what}: ${b.length} bytes in memory of ${b.buffer.byteLength}${marked}`);
+    }
+    sprinkle();
+  };
+  const checking = (files) =>
+    keepingProvider(files, (p, data) => check(`write ${p} ${data.length}`, data));
+
+  // A file read as text, written past its end, synced, and closed at the run's end; a file
+  // created, written, and closed; each in a blocking and an async run.
+  for (const sync of [true, false]) {
+    const go = (wasm, provider, args) => {
+      sprinkle();
+      const options = { mounts: [new Mount(provider, "/", { writable: true })] };
+      return sync ? runWasm(wasm, args, options) : runWasmAsync(wasm, args, options);
+    };
+    const read = checking(new Map([["/f", "abc"]]));
+    read.read = (p) => {
+      sprinkle();
+      return Buffer.from(read.files.get(p));
+    };
+    const handled = await go(loadWasm("handle_calls"), read, ["prog"]);
+    assert.deepEqual([...handled.stdout], [...Buffer.alloc(20)], "every call succeeds");
+    assert.equal(read.files.get("/f").toString(), "abchi");
+    const made = checking(new Map());
+    const written = await go(loadWasm("write_and_trap"), made, ["prog"]);
+    assert.equal(written.exitCode, 0);
+    assert.equal(made.files.get("/out.txt").toString(), "AAABBB");
+  }
+  assert.deepEqual([...seen.keys()].sort(), ["write /f 5", "write /out.txt 0", "write /out.txt 6"]);
+  assert.equal(seen.get("write /f 5"), 2, "a sync in each run");
+
+  // A file whose buffer is the provider's own, from `read`, synced and closed unchanged after a
+  // cut to its own length: the provider's slice of the pool is never handed back.
+  const echo = checking(new Map([["/e", Buffer.from("echoed")]]));
+  const m = drivenMount(echo);
+  const h = m.open("/e");
+  m.size(h, 6);
+  sprinkle();
+  m.sync(h);
+  m.size(h, 6);
+  sprinkle();
+  m.close(h);
+  assert.equal(seen.get("write /e 6"), 2);
+
+  // A host call's request, each piece of output, a result's output, a tool's bytes, and a seed.
+  const out = (done) => {
+    check("stdout", done.stdout);
+    check("stderr", done.stderr);
+  };
+  sprinkle();
+  out(
+    runWasm(loadWasm("host_door"), ["door"], {
+      onHostCall: (frame) => {
+        check("host call", frame);
+        return Buffer.from("pong");
+      },
+      onOutput: (chunk) => check("output", chunk.data),
+    })
+  );
+  const blob = tool({
+    name: "blob",
+    description: "Keep the bytes.",
+    inputSchema: BLOB,
+    fn: ({ data }) => {
+      check("tool bytes", data);
+      return null;
+    },
+  });
+  sprinkle();
+  const stdin = frames({ v: 1, id: 1, op: "call", tool: "blob", args: { data: { $bytes: "AAEC/w==" } } });
+  out(runWasm(loadWasm("tool_frames"), ["calls"], { stdin, tools: [blob] }));
+  out(await runWasmAsync(loadWasm("tool_frames"), ["calls"], { stdin, tools: [blob] }));
+  sprinkle();
+  check("seed", deterministic(Buffer.alloc(32, 7)).seed);
+  assert.deepEqual(showed, []);
+  for (const what of ["host call", "output", "tool bytes"]) assert.ok(seen.has(what), what);
+});
+
 testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {
   if (process.versions.bun) {
     console.log("NOTE: worker_threads N-API teardown test verified on Node 22 (skipped on Bun)");

@@ -6,6 +6,7 @@ const {
   invalid,
   checkPlain,
   toBuffer,
+  isWhole,
   mapJsErrno,
   fsErr,
   describeError,
@@ -882,18 +883,29 @@ class PathMountAdapter {
     h.shared = 0;
   }
 
-  // The file's bytes for a sync's `write`: a view of the buffer, which is not changed in place
-  // after, so a provider may keep it.
+  // The file's bytes for a sync's `write`, which the provider may keep, in memory that holds
+  // them alone. A buffer that is the file's bytes and nothing more is given as it is, and is not
+  // changed in place after. Any other is copied: a buffer with room would show the provider the
+  // file's later writes, and one a provider's `read` gave may be a slice of memory that holds
+  // other bytes of the process.
   _syncedBytes(h) {
+    if (h.len !== h.buf.length || !isWhole(h.buf)) return this._copied(h);
     h.shared = h.len;
-    return h.buf.subarray(0, h.len);
+    return h.buf;
   }
 
-  // The file's bytes for a close's `write`. The adapter lets go of the buffer, so it is given
-  // whole, or copied once where it holds room past the file, so a provider that keeps it does not
-  // keep that room.
+  // The file's bytes for a close's `write`. The adapter lets go of the buffer, so one that holds
+  // the file's bytes alone is given as it is, and any other is copied once, for the same reasons.
   _closedBytes(h) {
-    return h.len === h.buf.length ? h.buf : Buffer.from(h.buf.subarray(0, h.len));
+    return h.len === h.buf.length && isWhole(h.buf) ? h.buf : this._copied(h);
+  }
+
+  // A copy of the file's bytes in a buffer of their own, exactly as long. `Buffer.alloc` never
+  // takes its memory from the pool that small Buffers share.
+  _copied(h) {
+    const out = Buffer.alloc(h.len);
+    h.buf.copy(out, 0, 0, h.len);
+    return out;
   }
 
   _dispatchLocal(kind, p) {

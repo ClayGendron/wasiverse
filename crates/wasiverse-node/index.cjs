@@ -10,6 +10,8 @@ const {
   normalizeError,
   errorMessageOf,
   toBuffer,
+  wholeBuffer,
+  fromBase64,
   normalizeU64Opt,
   checkMillis,
   millisOpt,
@@ -151,7 +153,7 @@ function deterministic(seed) {
   const big = (v) => (v === null ? null : BigInt(v));
   return {
     ...raw,
-    seed: Buffer.from(raw.seed, "hex"),
+    seed: wholeBuffer(Buffer.from(raw.seed, "hex")),
     realtimeStartNs: big(raw.realtimeStartNs),
     monotonicStartNs: big(raw.monotonicStartNs),
     tickPerCallNs: BigInt(raw.tickPerCallNs),
@@ -411,7 +413,7 @@ class Display {
   constructor(raw) {
     this.data = Object.freeze(
       Object.fromEntries(
-        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "b64") ? Buffer.from(c.b64, "base64") : c.text])
+        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "b64") ? fromBase64(c.b64) : c.text])
       )
     );
     this.truncated = Object.freeze(raw.truncated);
@@ -425,8 +427,8 @@ class Completed {
   constructor(raw) {
     this.exitCode = raw.exitCode;
     this.stopped = raw.stopped;
-    this.stdout = Buffer.from(raw.stdoutB64, "base64");
-    this.stderr = Buffer.from(raw.stderrB64, "base64");
+    this.stdout = fromBase64(raw.stdoutB64);
+    this.stderr = fromBase64(raw.stderrB64);
     this.fuelUsed = raw.fuelUsed;
     this.truncated = raw.truncated;
     this.snapshotMemorySha256 = raw.snapshotMemorySha256;
@@ -489,7 +491,7 @@ function outputCallback(ev, handlers) {
   if (!cb) return null;
   const chunk = Object.freeze({
     stream: ev.stream,
-    data: Buffer.from(ev.bytesB64, "base64"),
+    data: fromBase64(ev.bytesB64),
     truncated: Boolean(ev.truncated),
   });
   return () => cb(chunk);
@@ -540,7 +542,7 @@ function serveSync(ev, handlers) {
     }
     case "raw":
       try {
-        const out = handlers.onHostCall(Buffer.from(ev.requestB64, "base64"));
+        const out = handlers.onHostCall(fromBase64(ev.requestB64));
         return dropped(out) ? rawAnswer(null) : rawAnswer(out);
       } catch {
         return rawAnswer(null);
@@ -643,7 +645,7 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
     }
     case "raw":
       try {
-        const out = await race(() => handlers.onHostCall(Buffer.from(ev.requestB64, "base64")), signal, limitMs);
+        const out = await race(() => handlers.onHostCall(fromBase64(ev.requestB64)), signal, limitMs);
         return rawAnswer(out.stopped ? null : out.value);
       } catch {
         return rawAnswer(null);

@@ -39,8 +39,8 @@ function addDetail(err, detail) {
     ? Object.freeze({
         exitCode: detail.completed.exitCode ?? null,
         stopped: detail.completed.stopped ?? null,
-        stdout: Buffer.from(detail.completed.stdoutB64, "base64"),
-        stderr: Buffer.from(detail.completed.stderrB64, "base64"),
+        stdout: fromBase64(detail.completed.stdoutB64),
+        stderr: fromBase64(detail.completed.stderrB64),
         fuelUsed: null,
       })
     : null;
@@ -85,6 +85,27 @@ function errorMessageOf(err) {
   } catch {
     return describeError(err);
   }
+}
+
+// Whether `b` is the whole of the memory it views, so code given it reads nothing else through
+// its `.buffer`.
+function isWhole(b) {
+  return b.byteOffset === 0 && b.buffer.byteLength === b.length;
+}
+
+// The bytes of `b` in memory of their own, exactly as long: `b` itself when it is so already.
+// Node makes a small Buffer as a slice of one pool that every part of the process shares, so a
+// Buffer handed to a caller's code as it is could show that code another caller's bytes.
+function wholeBuffer(b) {
+  if (isWhole(b)) return b;
+  const out = Buffer.alloc(b.length);
+  b.copy(out);
+  return out;
+}
+
+// Base64 text's bytes, in memory of their own.
+function fromBase64(text) {
+  return wholeBuffer(Buffer.from(text, "base64"));
 }
 
 function toBuffer(input) {
@@ -432,6 +453,9 @@ module.exports = {
   fsError,
   FAULT,
   toBuffer,
+  isWhole,
+  wholeBuffer,
+  fromBase64,
   normalizeU64Opt,
   checkMillis,
   millisOpt,
