@@ -15,6 +15,7 @@ use crate::snapshot::Snapshot;
 use crate::tools::ToolHost;
 use crate::tools::{Gate, Tool};
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
@@ -23,7 +24,8 @@ use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_store::ArtifactStore;
 use wasiverse_wasi_p1::{
-    MAX_NAME_BYTES, MAX_PATH_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
+    Errno, FsError, FsReply, FsRequest, MAX_NAME_BYTES, MAX_PATH_BYTES, MemFs, MountBackend,
+    MountSpec, StagedByteBudget, ZipFs,
 };
 
 /// The program's argument that turns on Python's local imports.
@@ -37,6 +39,11 @@ pub(crate) const PYTHON_ARGV0: &str = "/usr/local/bin/python.wasm";
 #[derive(Default, Clone)]
 pub(crate) struct ProviderTable {
     pub(crate) by_id: BTreeMap<u32, (String, Arc<dyn HandleFileProvider>)>,
+    /// The providers whose call panicked, by address, shared by every copy of the table: the
+    /// session's turns, its shutdown, and the events handed out. Nothing reaches one of them
+    /// again, at any path it is mounted at, since a provider that panicked may hold its state
+    /// half changed, and a second panic while the first unwinds would end the process.
+    panicked: Arc<std::sync::Mutex<BTreeSet<usize>>>,
 }
 
 impl ProviderTable {
@@ -44,11 +51,71 @@ impl ProviderTable {
         self.by_id.get(&id).map(|(path, _)| path.as_str())
     }
 
-    pub(crate) fn provider_at(&self, path: &str) -> Option<&Arc<dyn HandleFileProvider>> {
+    fn provider_at(&self, path: &str) -> Option<&Arc<dyn HandleFileProvider>> {
         self.by_id
             .values()
             .find(|(p, _)| p == path)
             .map(|(_, provider)| provider)
+    }
+
+    fn panicked(&self) -> std::sync::MutexGuard<'_, BTreeSet<usize>> {
+        self.panicked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The address that names the provider mounted at `path`.
+    fn address_at(&self, path: &str) -> Option<usize> {
+        self.provider_at(path)
+            .map(|provider| Arc::as_ptr(provider).cast::<()>() as usize)
+    }
+
+    /// Whether the provider mounted at `path` panicked, and is called no more.
+    pub(crate) fn called_no_more(&self, path: &str) -> bool {
+        self.address_at(path)
+            .is_some_and(|at| self.panicked().contains(&at))
+    }
+
+    /// Call the provider mounted at `path` no more, at any path.
+    pub(crate) fn mark_panicked(&self, path: &str) {
+        if let Some(at) = self.address_at(path) {
+            self.panicked().insert(at);
+        }
+    }
+
+    /// The failure of a call to the mount at `path`, whose provider panicked, made without
+    /// calling it.
+    pub(crate) fn refusal(path: &str) -> FsError {
+        FsError::fault(
+            Errno::Io,
+            format!("the provider of the mount at {path} panicked, and is called no more"),
+        )
+    }
+
+    /// Serve `request` with the mount at `path`, or `None` when no mount the caller serves is
+    /// there. A mount that panicked is not called. A panic in this call marks the mount and
+    /// goes on to the caller.
+    pub(crate) fn serve(&self, path: &str, request: FsRequest) -> Option<Result<FsReply, FsError>> {
+        let provider = self.provider_at(path)?;
+        if self.called_no_more(path) {
+            return Some(Err(Self::refusal(path)));
+        }
+        let served = std::panic::catch_unwind(AssertUnwindSafe(|| provider.serve(request)));
+        Some(served.unwrap_or_else(|panic| {
+            self.mark_panicked(path);
+            std::panic::resume_unwind(panic)
+        }))
+    }
+
+    /// [`Self::serve`], where a panic in the call is caught there: the mount is marked, and the
+    /// call fails with EIO.
+    pub(crate) fn serve_caught(
+        &self,
+        path: &str,
+        request: FsRequest,
+    ) -> Option<Result<FsReply, FsError>> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| self.serve(path, request)))
+            .unwrap_or_else(|_| Some(Err(FsError::errno(Errno::Io))))
     }
 }
 
@@ -1011,6 +1078,60 @@ mod memory_mount_tests;
 
 #[cfg(test)]
 mod tests {
+    /// A mount that counts its calls, and panics at each if `panics`.
+    struct Counting {
+        calls: std::sync::atomic::AtomicUsize,
+        panics: bool,
+    }
+
+    impl HandleFileProvider for Counting {
+        fn serve(&self, _request: FsRequest) -> Result<FsReply, FsError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(!self.panics, "this mount panics");
+            Ok(FsReply::Unit)
+        }
+    }
+
+    #[test]
+    fn a_mount_that_panicked_is_called_no_more_and_the_others_are_untouched() {
+        let mount = |panics| {
+            Arc::new(Counting {
+                calls: 0.into(),
+                panics,
+            })
+        };
+        let (bad, good) = (mount(true), mount(false));
+        let mut table = ProviderTable::default();
+        table.by_id.insert(1, ("/bad".into(), bad.clone()));
+        table.by_id.insert(2, ("/good".into(), good.clone()));
+        let copy = table.clone();
+        let sync = |id| FsRequest::sync(id, 1, false);
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(|| table.serve("/bad", sync(1))));
+        assert!(caught.is_err(), "the panic goes on to the caller");
+        assert!(
+            copy.called_no_more("/bad"),
+            "every copy of the table sees the mark"
+        );
+        let refused = copy.serve("/bad", sync(1)).unwrap().unwrap_err();
+        assert!(refused.message.contains("/bad panicked"), "{refused:?}");
+        // The same provider mounted at a second path is called no more there either.
+        table.by_id.insert(3, ("/again".into(), bad.clone()));
+        assert!(table.called_no_more("/again"));
+        assert!(
+            table
+                .serve_caught("/bad", FsRequest::close(1, 1, false))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(bad.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!copy.called_no_more("/good"));
+        assert!(matches!(
+            copy.serve("/good", sync(2)),
+            Some(Ok(FsReply::Unit))
+        ));
+        assert_eq!(good.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn the_folder_each_import_path_entry_reads_from_is_kept_from_writable_grants() {
         let grants = [

@@ -11,7 +11,6 @@ use crate::options::{SessionOptions, TurnOptions, invalid_state};
 use crate::private_root::Scratch;
 use crate::program;
 use crate::snapshot::Snapshot;
-use std::panic::AssertUnwindSafe;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -692,27 +691,17 @@ impl Session {
     /// Nothing else of the caller's is called: a tool or a gate is answered cancelled, and a
     /// host call fails.
     fn finish_closed(&self, turn: &mut Turn, mut event: Option<Event>) -> Stepped {
-        // The mounts that panicked here. Each call to one fails from then on without reaching
-        // it, so a mount that panics at one file's close leaves the rest to be let go of
-        // unwritten, and the panic ends neither the close nor the process.
-        let mut panicked: Vec<String> = Vec::new();
+        // A mount that panics here is marked, and each call to it fails from then on without
+        // reaching it, so a mount that panics at one file's close leaves the rest to be let go
+        // of unwritten, and the panic ends neither the close nor the process.
         loop {
             let answer = match event.take().or_else(|| turn.host.take_event()) {
                 Some(Event::Output(_)) => None,
-                Some(Event::File { mount, request }) => Some(Answer::File(
-                    match self.callbacks.providers.provider_at(&mount) {
-                        Some(_) if panicked.contains(&mount) => Err(FsError::errno(Errno::Io)),
-                        Some(provider) => {
-                            let served = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                provider.serve(request)
-                            }));
-                            served.unwrap_or_else(|_| {
-                                panicked.push(mount);
-                                Err(FsError::errno(Errno::Io))
-                            })
-                        }
-                        None => Err(FsError::errno(Errno::NoSys)),
-                    },
+                Some(Event::File { mount, request, .. }) => Some(Answer::File(
+                    self.callbacks
+                        .providers
+                        .serve_caught(&mount, request)
+                        .unwrap_or_else(|| Err(FsError::errno(Errno::NoSys))),
                 )),
                 Some(_) | None => turn.host.closed_answer(),
             };

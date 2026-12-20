@@ -241,7 +241,7 @@ wasiverse::Event
     #[non_exhaustive] HostCall { request: Vec<u8> }
     #[non_exhaustive] Gate { call: ToolCall }
     #[non_exhaustive] Tool { call: ToolCall }
-    #[non_exhaustive] File { mount: String, request: FsRequest }
+    #[non_exhaustive] File { mount: String, request: FsRequest, #[doc(hidden)] held: HeldCall }
     Output(OutputChunk)
 wasiverse::FdFlags = wasiverse_wasi_p1::FdFlags
   #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

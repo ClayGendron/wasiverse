@@ -900,6 +900,71 @@ fn a_session_dropped_while_its_caller_panics_calls_no_mount() {
 }
 
 #[test]
+fn a_mount_that_panics_in_the_callers_own_loop_is_called_no_more() {
+    // A caller that steps by hand serves its mount itself, and the mount panics at the sync of
+    // `a`. The caller catches the panic outside its loop, so the panic left the event it held,
+    // and keeps the session. The mount is called no more: the turn's later calls to it, a later
+    // turn's, and the drop's closes each fail without reaching it, and the turn's record names
+    // the first such call as a fault.
+    let ledger = Arc::new(Ledger {
+        panic_at: Some("sync a"),
+        ..Ledger::default()
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(ledger.clone()),
+                "/work",
+            )];
+            opts
+        })
+        .unwrap();
+    session.start("n", TurnOptions::default()).unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loop {
+            match session.step().unwrap() {
+                Next::Event(Event::File { request, .. }) => {
+                    session.answer(Answer::File(ledger.serve(request))).unwrap();
+                }
+                Next::Event(_) => {}
+                Next::Done(_) => break,
+            }
+        }
+    }));
+    assert!(caught.is_err(), "the panic reached the caller");
+    let seen = ["write a", "write b", "sync a"];
+    assert_eq!(ledger.entries(), seen);
+    // The caller answers the call it left, and steps the turn to its end.
+    session
+        .answer(Answer::File(Err(FsError::errno(Errno::Io))))
+        .unwrap();
+    let done = loop {
+        match session.step().unwrap() {
+            Next::Event(Event::File { request, .. }) => {
+                session.answer(Answer::File(ledger.serve(request))).unwrap();
+            }
+            Next::Event(_) => {}
+            Next::Done(done) => break done,
+        }
+    };
+    assert_eq!(ledger.entries(), seen);
+    let faults: Vec<_> = done.files.faults.iter().map(|f| &f.method).collect();
+    assert_eq!(faults, ["sync"], "{:?}", done.files.faults);
+    assert!(
+        done.files.faults[0].error.contains("panicked"),
+        "{:?}",
+        done.files.faults
+    );
+    session.run("n", TurnOptions::default()).unwrap();
+    assert_eq!(ledger.entries(), seen);
+    drop(session);
+    assert_eq!(ledger.entries(), seen);
+}
+
+#[test]
 fn an_abandon_whose_close_panics_calls_that_mount_no_more_and_returns() {
     // The caller gives up `a`'s write while the program runs. The stop closes `a` with no
     // commit, and the mount panics there. The panic is caught at that call, the mount is called
