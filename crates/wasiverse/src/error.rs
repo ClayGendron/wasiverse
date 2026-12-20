@@ -73,11 +73,12 @@ pub enum Error {
 }
 
 impl Error {
-    /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
+    /// The error's stable code: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
     /// `DOWNLOAD_FAILED`, `NOT_SUPPORTED`, `SESSION_ENDED`, `SESSION_BUSY`, `SNAPSHOT_MISMATCH`,
     /// `SNAPSHOT_FAILED`, `TOOL_ERROR`, `TOOL_DENIED`, `INVALID`, `INVALID_STATE`,
     /// `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` for the
-    /// rest. The variant's fields carry its details.
+    /// rest. The variant's fields carry its details. Node's error codes are these with
+    /// `ERR_WASIVERSE_` before them. Python has no codes, and its exception classes name errors.
     pub fn code(&self) -> &'static str {
         match self {
             Error::UnknownProgram { .. } => "UNKNOWN_PROGRAM",

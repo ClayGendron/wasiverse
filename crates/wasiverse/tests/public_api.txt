@@ -741,7 +741,7 @@ wasiverse::Wasiverse
     pub fn start(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Run, Error>
     pub fn start_wasm(&self, wasm: &[u8], args: &[&str], opts: RunOptions) -> Result<Run, Error>
     pub fn stats(&self) -> Stats
-    pub fn store_dir(&self) -> &std::path::Path
+    pub fn store_folder(&self) -> &std::path::Path
     pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error>
 wasiverse::WasiverseOptions
   #[derive(Debug, Clone, Default)]

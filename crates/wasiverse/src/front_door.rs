@@ -312,7 +312,7 @@ impl Wasiverse {
     }
 
     /// The folder of the store.
-    pub fn store_dir(&self) -> &std::path::Path {
+    pub fn store_folder(&self) -> &std::path::Path {
         self.store.root()
     }
 

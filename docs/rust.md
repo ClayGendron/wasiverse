@@ -428,7 +428,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
 `Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns, with the codes `TOOL_ERROR` and `TOOL_DENIED`. The program receives them, and the call does not fail.
 
-`e.code()` gives each error its code, the same in every library. A file that is missing from the store or does not match its pin is `NOT_DOWNLOADED`, whether `Error::NotDownloaded`, `Error::Prepare`, or `Error::Store` carries it.
+`e.code()` gives each error its code. Node's code is the same with `ERR_WASIVERSE_` before it, and Python has no codes. Its exception classes name the errors. A file that is missing from the store or does not match its pin is `NOT_DOWNLOADED`, whether `Error::NotDownloaded`, `Error::Prepare`, or `Error::Store` carries it.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
@@ -467,7 +467,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `Wasiverse::default_store_folder()` | The store's folder when none is named, `$WASIVERSE_STORE` or your platform's folder |
 | `Wasiverse::default_cache_folder()` | The compile cache's folder when none is named, or `None` where the platform has none |
 | `Wasiverse::on_cache_warning(f)` | Calls `f` with each warning about the compile cache, such as a folder others can open, which is then not used |
-| `store_dir()` | The store's folder |
+| `store_folder()` | The store's folder |
 | `download(&[..])` | Downloads programs and checks each file |
 | `download_from(&[..], folder)` | Installs programs from a folder of the release's files, with no socket |
 | `download_with(&[..], DownloadFrom, progress)` | Downloads from the release, a mirror, or a folder, and reports the bytes fetched |
