@@ -53,6 +53,33 @@ WASI_PYTHON_FILES = frozenset(
 )
 WASIVERSE_SITE_FOLDER = "docs/wasiverse/"
 
+# Wasiverse's own paths. Its tests test wasiverse: no file here imports wasi-python's package,
+# reads its code or tests, or names the adapter that once ran those tests on wasiverse.
+WASIVERSE_PATHS = (
+    "crates/",
+    "python/",
+    "tests_wasiverse/",
+    "release/",
+    "guests/",
+    "conformance/",
+    "docs/wasiverse/",
+    ".github/workflows/release.yml",
+    ".github/workflows/wasiverse-ci.yml",
+)
+# Files under those paths that may name wasi-python's paths, each for its reason.
+APART_EXCUSED = {
+    "release/ci_plan.py": "wasi-python's release plan, until it is broken off",
+    "release/precheck.py": "wasi-python's release precheck, until it is broken off",
+    "release/version.py": "wasi-python's version check, until it is broken off",
+    "release/licences.py": "wasi-python's licence check, until it is broken off",
+    "tests_wasiverse/test_python_set_key.py": "it plants a tests folder to show the key skips it",
+    "tests_wasiverse/test_front_pages.py": "it names what it refuses",
+}
+# A suite's plan and expected lists name files in an upstream project's own tree.
+APART_EXCUSED_FOLDERS = ("tests_wasiverse/suites/plans/", "tests_wasiverse/suites/expected/")
+WASI_PYTHON_IMPORT = re.compile(r"\b(?:import|from)\s+wasi_python\b|import_module\(\s*.wasi_python")
+ADAPTER_NAME = re.compile(r"run_legacy_parity|parity_map|test_legacy_parity")
+
 # The README's sections, in order.
 HEADINGS = [
     "Install",
@@ -249,6 +276,44 @@ def old_address_hits(root: Path, files: list[str]) -> list[str]:
     return hits
 
 
+def wasi_pythons_paths(root: Path) -> re.Pattern[str] | None:
+    """A path from the repository's root into wasi-python's code or tests: `tests/` or `src/`,
+    then a name git tracks there. `None` once neither folder holds a file."""
+    names = {p.split("/")[1] for p in tracked(root) if p.startswith(("tests/", "src/"))}
+    if not names:
+        return None
+    alternatives = "|".join(re.escape(n) for n in sorted(names))
+    return re.compile(rf"(?<![\w./-])(?:tests|src)/(?:{alternatives})(?![\w.-])")
+
+
+def separation_hits(root: Path, files: list[str]) -> list[str]:
+    """`path:line: what` for every line of `files` that imports wasi-python's package, reads a
+    path into its code or tests, or names the adapter that once ran its tests on wasiverse."""
+    paths = wasi_pythons_paths(root)
+    hits = []
+    for rel in files:
+        for n, line in enumerate(_text(root / rel).splitlines(), 1):
+            if WASI_PYTHON_IMPORT.search(line):
+                hits.append(f"{rel}:{n}: imports wasi_python")
+            if paths is not None and paths.search(line):
+                hits.append(f"{rel}:{n}: reads wasi-python's code or tests")
+            if ADAPTER_NAME.search(line):
+                hits.append(f"{rel}:{n}: names the adapter")
+    return hits
+
+
+def kept_apart(root: Path) -> list[str]:
+    """The tracked files under wasiverse's own paths, but the ones excused."""
+    return [
+        p
+        for p in tracked(root)
+        if p.startswith(WASIVERSE_PATHS)
+        and p not in APART_EXCUSED
+        and not p.startswith(APART_EXCUSED_FOLDERS)
+        and (root / p).is_file()
+    ]
+
+
 def page_of(root: Path, link: str) -> Path:
     """The Markdown file under `docs/wasiverse/` a path on the site is built from; a full stop
     that ends the sentence the link closes is not part of the path."""
@@ -389,6 +454,37 @@ def test_no_wasiverse_file_names_the_old_addresses() -> None:
     hits = old_address_hits(ROOT, wasiverse_files(ROOT))
     files = sorted({h.split(":", 1)[0] for h in hits})
     assert hits == [], f"{len(files)} files:\n" + "\n".join(hits)
+
+
+def test_no_wasiverse_file_uses_wasi_pythons_code_or_tests() -> None:
+    hits = separation_hits(ROOT, kept_apart(ROOT))
+    assert hits == [], "\n".join(hits)
+
+
+def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
+    planted = {
+        "tests/checks/test_a.py": "",
+        "src/wasi_python/__init__.py": "",
+        "tests_wasiverse/test_b.py": "import wasi_python\n",
+        "release/c.py": 'ROOT = "tests/checks/test_a.py"\n',
+        "crates/d/README.md": "see run_legacy_parity.py\n",
+        "python/e.py": "# from src/wasi_python/tools.py\n",
+        "guests/f.py": 'Path(work) / "src/main.c"\nopen("tests/data.bin")\n',
+        "tests_wasiverse/suites/plans/g.toml": 'paths = ["tests/checks"]\n',
+        "release/version.py": "import wasi_python\n",
+        "docs/h.md": "import wasi_python\n",
+    }
+    for rel, text in planted.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert separation_hits(tmp_path, kept_apart(tmp_path)) == [
+        "crates/d/README.md:1: names the adapter",
+        "python/e.py:1: reads wasi-python's code or tests",
+        "release/c.py:1: reads wasi-python's code or tests",
+        "tests_wasiverse/test_b.py:1: imports wasi_python",
+    ]
 
 
 def test_the_published_fields_name_the_new_addresses() -> None:
