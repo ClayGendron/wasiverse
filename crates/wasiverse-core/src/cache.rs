@@ -893,6 +893,10 @@ fn read_entry(
 /// ends in `.cwasm`, and a record's in `.cwasm.blake3`.
 const LOCK_FILE: &str = "wasiverse-cache.lock";
 
+/// How long a holder of the cache's lock is waited for. A writer holds it for two writes, so a
+/// holder that keeps it this long is stopped or stuck.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How the cache folder's lock is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hold {
@@ -909,22 +913,43 @@ enum Hold {
 /// Only a writer makes the lock file, so a reader writes nothing. A writer makes it before the
 /// first entry, so a reader that finds an entry but no lock file has no writer to wait for.
 ///
-/// `None` when the lock cannot be had, as in a folder that may not be written or on a filesystem
-/// that keeps no locks. The cache then works as it would with no lock, and nothing is said.
+/// `None` when the lock cannot be had, as in a folder that may not be written, on a filesystem
+/// that keeps no locks, or from a holder that keeps it past `LOCK_WAIT`. The cache then works as
+/// it would with no lock, and nothing is said.
 ///
 /// A thread must not take the lock while it holds it: a second open of the file is a second
 /// holder, and on Unix one waits for the other.
 fn hold_cache_lock(resolved_dir: &Path, allow_system: bool, hold: Hold) -> Option<File> {
+    hold_cache_lock_within(resolved_dir, allow_system, hold, LOCK_WAIT)
+}
+
+/// [`hold_cache_lock`], waiting no longer than `wait` for whoever holds the lock.
+fn hold_cache_lock_within(
+    resolved_dir: &Path,
+    allow_system: bool,
+    hold: Hold,
+    wait: std::time::Duration,
+) -> Option<File> {
     if hold == Hold::Exclusive {
         let _ = create_cache_file_if_absent(resolved_dir, LOCK_FILE, allow_system);
     }
     let file = open_verified_cache_file(resolved_dir, LOCK_FILE, allow_system).ok()?;
-    match hold {
-        Hold::Shared => file.lock_shared(),
-        Hold::Exclusive => file.lock(),
+    // The lock is asked for again and again, not waited on, so a holder that never lets go
+    // cannot hold up a start for ever.
+    let give_up = std::time::Instant::now() + wait;
+    loop {
+        let tried = match hold {
+            Hold::Shared => file.try_lock_shared(),
+            Hold::Exclusive => file.try_lock(),
+        };
+        match tried {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
     }
-    .ok()?;
-    Some(file)
 }
 
 /// Read a cache entry's `.blake3` record through the verified-file open, so links, extra hard
@@ -1286,6 +1311,33 @@ mod tests {
         assert!(loaded, "the start did not load the new entry: {warned:?}");
         assert_eq!(read, 0, "the start read the entry");
         assert!(warned.is_empty(), "the start said {warned:?}");
+    }
+
+    /// A holder that does not let go, such as a stopped process, is waited for only so long.
+    /// The cache then goes on as it does where no lock can be had.
+    #[test]
+    fn a_holder_that_does_not_let_go_is_waited_for_only_so_long() {
+        use std::time::Duration;
+        let filled = Filled::new();
+        let resolved = verify_existing_cache_dir(&filled.first(), false).unwrap();
+        let held = hold_cache_lock(&resolved, false, Hold::Exclusive).expect("the cache's lock");
+        for hold in [Hold::Shared, Hold::Exclusive] {
+            let (done, result) = std::sync::mpsc::channel();
+            let at = resolved.clone();
+            std::thread::spawn(move || {
+                let wait = Duration::from_millis(200);
+                let got = hold_cache_lock_within(&at, false, hold, wait).is_some();
+                let _ = done.send(got);
+            });
+            assert_eq!(
+                result.recv_timeout(Duration::from_secs(5)),
+                Ok(false),
+                "{hold:?}: the wait did not end without the lock"
+            );
+        }
+        drop(held);
+        let wait = Duration::from_millis(200);
+        assert!(hold_cache_lock_within(&resolved, false, Hold::Exclusive, wait).is_some());
     }
 
     /// Writers that install one program into one folder at once leave an entry and the record
