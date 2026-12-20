@@ -600,10 +600,10 @@ struct RefusesAtClose(Errno);
 impl HandleFileProvider for RefusesAtClose {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
         match request {
-            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle {
-                handle: 1,
-                stat: wasiverse::FileStat::regular(1, 0, 0),
-            })),
+            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle::new(
+                1,
+                wasiverse::FileStat::regular(1, 0, 0),
+            ))),
             FsRequest::StatHandle { .. } => {
                 Ok(FsReply::Stat(wasiverse::FileStat::regular(1, 0, 0)))
             }

@@ -3,7 +3,8 @@
 //! deterministic boundary controls, and host-yield step-machine support.
 //!
 //! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
-//! and it may change in any release. Depend on `wasiverse` instead.
+//! and it may change in any release. Depend on `wasiverse` instead. The file types `wasiverse`
+//! re-exports from here are its API, and change only as it does.
 
 pub mod determinism;
 pub mod fs;

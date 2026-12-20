@@ -139,23 +139,16 @@ impl StagedMount {
     }
 
     fn stat_for(path: &str, size: u64, is_dir: bool) -> FileStat {
-        FileStat {
-            dev: 1,
-            ino: (path
-                .bytes()
-                .fold(1u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)))
-                | 1,
-            file_type: if is_dir {
-                FileType::Directory
-            } else {
-                FileType::RegularFile
-            },
-            nlink: 1,
-            size,
-            atim_ns: 0,
-            mtim_ns: 0,
-            ctim_ns: 0,
-        }
+        let ino = (path
+            .bytes()
+            .fold(1u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)))
+            | 1;
+        let kind = if is_dir {
+            FileType::Directory
+        } else {
+            FileType::RegularFile
+        };
+        FileStat::new(kind, ino, size, 0)
     }
 
     fn dispatch(&mut self, req: FsRequest) -> Result<FsReply, FsError> {
@@ -190,10 +183,10 @@ impl StagedMount {
                             dirty: false,
                         },
                     );
-                    return Ok(FsReply::Opened(wasiverse_wasi_p1::OpenedHandle {
-                        handle: id,
-                        stat: Self::stat_for("", 0, true),
-                    }));
+                    return Ok(FsReply::Opened(wasiverse_wasi_p1::OpenedHandle::new(
+                        id,
+                        Self::stat_for("", 0, true),
+                    )));
                 }
                 let want_write = access != wasiverse_wasi_p1::AccessMode::ReadOnly
                     || open_flags.create
@@ -224,10 +217,10 @@ impl StagedMount {
                         dirty,
                     },
                 );
-                Ok(FsReply::Opened(wasiverse_wasi_p1::OpenedHandle {
-                    handle: id,
-                    stat: Self::stat_for(&norm, size, false),
-                }))
+                Ok(FsReply::Opened(wasiverse_wasi_p1::OpenedHandle::new(
+                    id,
+                    Self::stat_for(&norm, size, false),
+                )))
             }
             FsRequest::ReadAt {
                 handle,
@@ -256,6 +249,7 @@ impl StagedMount {
                 let off = match target {
                     WriteTarget::Append => h.buf.len(),
                     WriteTarget::At(o) => o as usize,
+                    _ => return Err(FsError::errno(Errno::NotSup)),
                 };
                 let need = off.saturating_add(data.len());
                 if need > h.buf.len() {

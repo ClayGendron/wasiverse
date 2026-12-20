@@ -10,6 +10,11 @@
 //! back the run instead, to step by hand: each [`Event`] it returns is answered with an
 //! [`Answer`], on any thread.
 //!
+//! The types of a file request and of its reply, such as [`FsRequest`], [`FileStat`], and
+//! [`DirPage`], come from the crate's file layer and are this crate's API: they change only as
+//! the rest of it does. A provider builds its answers with their constructors, and a `match` on
+//! a request or its parts ends with an arm for the rest.
+//!
 //! ```toml
 //! [dependencies]
 //! wasiverse = { version = "0.1", default-features = false, features = ["cranelift", "download"] }
@@ -60,6 +65,7 @@ pub use wasiverse_wasi_p1::{
     RefusedWrite,
 };
 // The parts of a file request and of its reply, which a `HandleFileProvider` reads and writes.
+// Each is this crate's promise as much as a type defined here.
 pub use wasiverse_wasi_p1::{
     AccessMode, DirEntry, DirPage, FdFlags, FileStat, FileType, OpenFlags, OpenedHandle, TimeSpec,
     WriteTarget,
@@ -269,3 +275,130 @@ struct TheEngineCacheIsTheCratesOwn;
 /// ```
 #[cfg(doctest)]
 struct OptionsCanGrow;
+
+/// The file layer's types are this crate's: a provider builds its answers with their
+/// constructors, and a `match` on a request's parts ends with an arm for the rest, so a later
+/// minor release can add a field or a case.
+///
+/// ```
+/// use wasiverse::{DirEntry, DirPage, FileStat, FileType, FsReply, OpenFlags, OpenedHandle};
+///
+/// let stat = FileStat::new(FileType::CharacterDevice, 9, 0, 0);
+/// assert_eq!((stat.file_type, stat.ino, stat.nlink), (FileType::CharacterDevice, 9, 1));
+/// let opened = FsReply::Opened(OpenedHandle::new(3, FileStat::regular(7, 12, 0)));
+/// let entry = DirEntry::new("a.txt", FileType::RegularFile, 7);
+/// let page = FsReply::DirPage(DirPage::new(vec![entry], None));
+/// let mut flags = OpenFlags::default();
+/// flags.create = true;
+/// # let _ = (opened, page, flags);
+/// ```
+///
+/// ```compile_fail,E0639
+/// let stat = wasiverse::FileStat {
+///     dev: 1,
+///     ino: 7,
+///     file_type: wasiverse::FileType::RegularFile,
+///     nlink: 1,
+///     size: 0,
+///     atim_ns: 0,
+///     mtim_ns: 0,
+///     ctim_ns: 0,
+/// };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let entry = wasiverse::DirEntry {
+///     name: "a.txt".into(),
+///     file_type: wasiverse::FileType::RegularFile,
+///     ino: 7,
+/// };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let page = wasiverse::DirPage { entries: vec![], next_cursor: None };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let opened = wasiverse::OpenedHandle { handle: 3, stat: wasiverse::FileStat::regular(7, 0, 0) };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let flags = wasiverse::OpenFlags { create: true, ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let flags = wasiverse::FdFlags { append: true, ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let fault = wasiverse::FileFault {
+///     method: "open".into(),
+///     path: "/data/a.txt".into(),
+///     error: "gone".into(),
+/// };
+/// ```
+///
+/// ```compile_fail,E0639
+/// fn refused(w: wasiverse::RefusedWrite) -> wasiverse::RefusedWrite {
+///     wasiverse::RefusedWrite { ..w }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(errno: wasiverse::Errno) -> &'static str {
+///     use wasiverse::Errno::*;
+///     match errno {
+///         Success | TooBig | Acces | AddrInUse | AddrNotAvail | AfNoSupport | Again | Already
+///         | Badf | BadMsg | Busy | Canceled | Child | ConnAborted | ConnRefused | ConnReset
+///         | Deadlk | DestAddrReq | Dom | Dquot | Exist | Fault | Fbig | HostUnreach | Idrm
+///         | Ilseq | InProgress | Intr | Inval | Io | IsConn | IsDir | Loop | Mfile | Mlink
+///         | MsgSize | MultiHop | NameTooLong | NetDown | NetReset | NetUnreach | Nfile
+///         | NoBufs | NoDev | NoEnt | NoExec | NoLck | NoLink | NoMem | NoMsg | NoProtoOpt
+///         | NoSpc | NoSys | NotConn | NotDir | NotEmpty | NotRecoverable | NotSock | NotSup
+///         | NotTy | Nxio | Overflow | OwnerDead | Perm | Pipe | Proto | ProtoNoSupport
+///         | Prototype | Range | Rofs | SPipe | Srch | Stale | TimedOut | TxtBsy | Xdev
+///         | NotCapable => "errno",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(kind: wasiverse::FileType) -> &'static str {
+///     use wasiverse::FileType::*;
+///     match kind {
+///         Unknown | BlockDevice | CharacterDevice | Directory | RegularFile | SocketDgram
+///         | SocketStream | SymbolicLink => "kind",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(access: wasiverse::AccessMode) -> &'static str {
+///     match access {
+///         wasiverse::AccessMode::ReadOnly => "read",
+///         wasiverse::AccessMode::WriteOnly => "write",
+///         wasiverse::AccessMode::ReadWrite => "both",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(target: wasiverse::WriteTarget) -> &'static str {
+///     match target {
+///         wasiverse::WriteTarget::At(_) => "at",
+///         wasiverse::WriteTarget::Append => "append",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// fn name(time: wasiverse::TimeSpec) -> &'static str {
+///     match time {
+///         wasiverse::TimeSpec::Omit => "omit",
+///         wasiverse::TimeSpec::Now => "now",
+///         wasiverse::TimeSpec::TimestampNs(_) => "at",
+///     }
+/// }
+/// ```
+#[cfg(doctest)]
+struct FileTypesCanGrow;

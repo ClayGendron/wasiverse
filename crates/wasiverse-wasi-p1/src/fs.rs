@@ -17,6 +17,7 @@ pub type FsHandle = u64;
 
 /// Whether an open asks to read, to write, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AccessMode {
     ReadOnly,
     WriteOnly,
@@ -37,6 +38,7 @@ impl AccessMode {
 
 /// What an open asks for beyond reading and writing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenFlags {
     /// Make the file when it is not there.
     pub create: bool,
@@ -49,6 +51,7 @@ pub struct OpenFlags {
 /// How the program asked an open file to be written: at its end, without waiting, and whether a
 /// write is synced before it returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FdFlags {
     pub append: bool,
     pub dsync: bool,
@@ -59,6 +62,7 @@ pub struct FdFlags {
 
 /// Where a write puts its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum WriteTarget {
     /// Write at an explicit byte offset.
     At(u64),
@@ -68,6 +72,7 @@ pub enum WriteTarget {
 
 /// What a request to set a file's times asks for each time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum TimeSpec {
     /// Leave this time as it is.
     Omit,
@@ -80,10 +85,18 @@ pub enum TimeSpec {
 /// A provider's answer to an open: the number the later requests name the open file by, and
 /// the file's details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenedHandle {
     /// The provider's own number for the open file.
     pub handle: FsHandle,
     pub stat: FileStat,
+}
+
+impl OpenedHandle {
+    /// The open file the provider numbers `handle`, with its details.
+    pub fn new(handle: FsHandle, stat: FileStat) -> Self {
+        Self { handle, stat }
+    }
 }
 
 /// A file request's failure: the errno the program is answered with, and the reason. A fault is

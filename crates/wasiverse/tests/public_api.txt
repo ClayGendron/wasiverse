@@ -1,0 +1,886 @@
+wasiverse::AccessMode = wasiverse_wasi_p1::AccessMode
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub enum AccessMode
+    ReadOnly
+    WriteOnly
+    ReadWrite
+    pub const fn allows_read(self) -> bool
+    pub const fn allows_write(self) -> bool
+wasiverse::Answer
+  #[derive(Debug)]
+  #[non_exhaustive]
+  pub enum Answer
+    HostCall(Option<Vec<u8>>)
+    File(Result<FsReply, FsError>)
+    Gate(Result<bool, Error>)
+    Tool(Result<Value, Error>)
+    Timeout
+    Cancelled
+    Ended { kind: String, message: String, fault: Option<String>, abandoned: bool }
+wasiverse::Cache
+  #[derive(Debug, Clone, Default, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum Cache
+    #[default] Default
+    Folder(PathBuf)
+    Off
+wasiverse::CancelHandle
+  #[derive(Clone, Default)]
+  pub struct CancelHandle(_)
+    pub fn cancel(&self)
+    pub fn is_cancelled(&self) -> bool
+    pub fn new() -> Self
+    impl fmt::Debug for CancelHandle
+wasiverse::Catalog
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  pub struct Catalog(_)
+    pub fn built_in() -> Result<Self, Error>
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Error>
+    pub fn from_toml_str(text: &str) -> Result<Self, Error>
+    pub fn release_tag(&self) -> &str
+wasiverse::Completed
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct Completed
+    pub exit_code: Option<u8>
+    pub stopped: Option<String>
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+    pub fuel_used: Option<u64>
+    pub truncated: Vec<OutputStream>
+    pub snapshot_memory_sha256: Option<String>
+    pub files: FileRecord
+    pub tools: Option<crate::tools::ToolRecord>
+    pub value: Option<crate::results::Display>
+    pub displays: Vec<crate::results::Display>
+    pub displays_truncated: bool
+    #[doc(hidden)] pub peak_memory_bytes: usize
+wasiverse::Determinism
+  #[derive(Debug, Clone, Default, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct Determinism
+    pub seed: Option<[u8; 32]>
+    pub realtime_start_ns: Option<u64>
+    pub monotonic_start_ns: Option<u64>
+    pub tick_per_call_ns: u64
+    pub advance_on_poll_sleep: bool
+    pub sort_readdir: bool
+    pub normalize_filestat: bool
+    pub canonicalize_nans: bool
+    pub fn deterministic(seed: [u8; 32]) -> Self
+wasiverse::DirEntry = wasiverse_wasi_p1::DirEntry
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct DirEntry
+    pub name: String
+    pub file_type: FileType
+    pub ino: u64
+    pub fn new(name: impl Into<String>, file_type: FileType, ino: u64) -> Self
+wasiverse::DirPage = wasiverse_wasi_p1::DirPage
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct DirPage
+    pub entries: Vec<DirEntry>
+    pub next_cursor: Option<String>
+    pub fn new(entries: Vec<DirEntry>, next_cursor: Option<String>) -> Self
+wasiverse::DownloadFrom
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum DownloadFrom<'a>
+    Release
+    Mirror(&'a str)
+    Folder(&'a std::path::Path)
+wasiverse::DownloadedFile
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct DownloadedFile
+    pub program: String
+    pub role: String
+    pub path: PathBuf
+    pub sha256: String
+    pub size_bytes: u64
+wasiverse::EngineError
+  pub struct EngineError(_)
+    pub fn kind(&self) -> EngineErrorKind
+    impl fmt::Debug for EngineError
+    impl fmt::Display for EngineError
+    impl std::error::Error for EngineError
+wasiverse::EngineErrorKind
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum EngineErrorKind
+    DisallowedImport
+    PoolExhausted
+    Protocol
+    Io
+    Config
+    Other
+wasiverse::Entrypoint
+  #[derive(Debug, Clone, Default, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum Entrypoint
+    #[default] Command
+    Reactor
+    Export(String)
+wasiverse::Errno = wasiverse_wasi_p1::Errno
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+  #[repr(u16)]
+  #[non_exhaustive]
+  pub enum Errno
+    Success = 0
+    TooBig = 1
+    Acces = 2
+    AddrInUse = 3
+    AddrNotAvail = 4
+    AfNoSupport = 5
+    Again = 6
+    Already = 7
+    Badf = 8
+    BadMsg = 9
+    Busy = 10
+    Canceled = 11
+    Child = 12
+    ConnAborted = 13
+    ConnRefused = 14
+    ConnReset = 15
+    Deadlk = 16
+    DestAddrReq = 17
+    Dom = 18
+    Dquot = 19
+    Exist = 20
+    Fault = 21
+    Fbig = 22
+    HostUnreach = 23
+    Idrm = 24
+    Ilseq = 25
+    InProgress = 26
+    Intr = 27
+    Inval = 28
+    Io = 29
+    IsConn = 30
+    IsDir = 31
+    Loop = 32
+    Mfile = 33
+    Mlink = 34
+    MsgSize = 35
+    MultiHop = 36
+    NameTooLong = 37
+    NetDown = 38
+    NetReset = 39
+    NetUnreach = 40
+    Nfile = 41
+    NoBufs = 42
+    NoDev = 43
+    NoEnt = 44
+    NoExec = 45
+    NoLck = 46
+    NoLink = 47
+    NoMem = 48
+    NoMsg = 49
+    NoProtoOpt = 50
+    NoSpc = 51
+    NoSys = 52
+    NotConn = 53
+    NotDir = 54
+    NotEmpty = 55
+    NotRecoverable = 56
+    NotSock = 57
+    NotSup = 58
+    NotTy = 59
+    Nxio = 60
+    Overflow = 61
+    OwnerDead = 62
+    Perm = 63
+    Pipe = 64
+    Proto = 65
+    ProtoNoSupport = 66
+    Prototype = 67
+    Range = 68
+    Rofs = 69
+    SPipe = 70
+    Srch = 71
+    Stale = 72
+    TimedOut = 73
+    TxtBsy = 74
+    Xdev = 75
+    NotCapable = 76
+    pub const fn as_i32(self) -> i32
+    pub const fn as_u16(self) -> u16
+    pub const fn from_u16(raw: u16) -> Option<Self>
+    pub fn from_io_error(err: &std::io::Error) -> Self
+wasiverse::Error
+  #[non_exhaustive]
+  pub enum Error
+    UnknownProgram { name: String, known: Vec<String>, listed: KnownNames }
+    NotDownloaded { program: String }
+    DownloadFailed { program: String, reason: String }
+    NotSupported { program: String, feature: Feature }
+    SessionEnded { reason: String }
+    SessionBusy { message: String }
+    SnapshotMismatch { reason: String }
+    SnapshotFailed { reason: String, message: String, completed: Option<Box<SnapshotOutput>> }
+    ToolError { message: String }
+    ToolDenied { message: String }
+    Invalid { message: String }
+    InvalidState { message: String }
+    Prepare { program: String, step: PrepareStep, reason: String }
+    InvalidGrant { message: String }
+    Store(StoreError)
+    Engine(EngineError)
+    Io(std::io::Error)
+    pub fn code(&self) -> &'static str
+    impl From<CoreError> for Error
+    impl From<std::io::Error> for Error
+    impl From<wasiverse_store::Error> for Error
+    impl fmt::Debug for Error
+    impl fmt::Display for Error
+    impl std::error::Error for Error
+wasiverse::Event
+  #[derive(Debug)]
+  #[non_exhaustive]
+  pub enum Event
+    HostCall { request: Vec<u8> }
+    Gate { call: ToolCall }
+    Tool { call: ToolCall }
+    File { mount: String, request: FsRequest }
+    Output(OutputChunk)
+wasiverse::FdFlags = wasiverse_wasi_p1::FdFlags
+  #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct FdFlags
+    pub append: bool
+    pub dsync: bool
+    pub nonblock: bool
+    pub rsync: bool
+    pub sync: bool
+wasiverse::Feature
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum Feature
+    Sessions { with: Vec<String> }
+    Snapshots { use_: SnapshotUse, with: Vec<String> }
+    Packages
+wasiverse::FileFault = wasiverse_wasi_p1::FileFault
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct FileFault
+    pub method: String
+    pub path: String
+    pub error: String
+wasiverse::FileRecord = wasiverse_wasi_p1::FileRecord
+  #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct FileRecord
+    pub calls: BTreeMap<String, u64>
+    pub faults: Vec<FileFault>
+    pub refused: Vec<RefusedWrite>
+    pub refused_total: u64
+wasiverse::FileStat = wasiverse_wasi_p1::FileStat
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct FileStat
+    pub dev: u64
+    pub ino: u64
+    pub file_type: FileType
+    pub nlink: u64
+    pub size: u64
+    pub atim_ns: u64
+    pub mtim_ns: u64
+    pub ctim_ns: u64
+    pub fn directory(ino: u64, mtim_ns: u64) -> Self
+    pub fn new(file_type: FileType, ino: u64, size: u64, mtim_ns: u64) -> Self
+    pub fn normalized(&self, time_ns: u64) -> Self
+    pub fn regular(ino: u64, size: u64, mtim_ns: u64) -> Self
+    pub fn symlink(ino: u64, size: u64, mtim_ns: u64) -> Self
+wasiverse::FileType = wasiverse_wasi_p1::FileType
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+  #[repr(u8)]
+  #[non_exhaustive]
+  pub enum FileType
+    Unknown = 0
+    BlockDevice = 1
+    CharacterDevice = 2
+    Directory = 3
+    RegularFile = 4
+    SocketDgram = 5
+    SocketStream = 6
+    SymbolicLink = 7
+    pub const fn as_u8(self) -> u8
+wasiverse::FsError = wasiverse_wasi_p1::FsError
+  #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct FsError
+    pub errno: Errno
+    pub message: String
+    pub is_fault: bool
+    pub fn errno(errno: Errno) -> Self
+    pub fn fault(errno: Errno, message: impl Into<String>) -> Self
+    impl From<Errno> for FsError
+wasiverse::FsReply = wasiverse_wasi_p1::FsReply
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub enum FsReply
+    Opened(OpenedHandle)
+    Bytes(Vec<u8>)
+    Written(u64)
+    Stat(FileStat)
+    DirPage(DirPage)
+    LinkTarget(String)
+    Unit
+wasiverse::FsRequest = wasiverse_wasi_p1::FsRequest
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub enum FsRequest
+    Open { mount_id: MountId, path: String, folder_only: bool, follow_symlinks: bool, open_flags: OpenFlags, access: AccessMode, fd_flags: FdFlags }
+    ReadAt { mount_id: MountId, handle: FsHandle, offset: u64, max_bytes: usize }
+    Write { mount_id: MountId, handle: FsHandle, target: WriteTarget, data: Vec<u8> }
+    SetSize { mount_id: MountId, handle: FsHandle, size: u64 }
+    SetFlags { mount_id: MountId, handle: FsHandle, fd_flags: FdFlags }
+    StatHandle { mount_id: MountId, handle: FsHandle }
+    Sync { mount_id: MountId, handle: FsHandle, data_only: bool }
+    Close { mount_id: MountId, handle: FsHandle, commit: bool, at_exit: bool }
+    ReaddirPage { mount_id: MountId, handle: FsHandle, cursor: Option<String>, max_entries: usize }
+    StatPath { mount_id: MountId, path: String, follow_symlinks: bool }
+    Mkdir { mount_id: MountId, path: String }
+    Remove { mount_id: MountId, path: String }
+    Rmdir { mount_id: MountId, path: String }
+    Rename { mount_id: MountId, old_path: String, new_path: String }
+    SetTimes { mount_id: MountId, path: Option<String>, handle: Option<FsHandle>, follow_symlinks: bool, atim: TimeSpec, mtim: TimeSpec }
+    Readlink { mount_id: MountId, path: String }
+    Symlink { mount_id: MountId, target: String, link_path: String }
+    Link { mount_id: MountId, old_path: String, new_path: String, follow_symlinks: bool }
+    pub fn method_name(&self) -> &'static str
+    pub fn mount_id(&self) -> u32
+wasiverse::Gate
+  #[derive(Clone)]
+  pub struct Gate(pub Arc<GateFn>)
+    pub fn new(f: impl Fn(&ToolCall) -> Result<bool, Error> + Send + Sync + 'static) -> Self
+    impl fmt::Debug for Gate
+wasiverse::Grant
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct Grant
+    pub host_path: PathBuf
+    pub sandbox_path: String
+    pub writable: bool
+    pub fn read_only(host_path: impl Into<PathBuf>, sandbox_path: impl Into<String>) -> Self
+    pub fn writable(host_path: impl Into<PathBuf>, sandbox_path: impl Into<String>) -> Self
+wasiverse::HandleFileProvider
+  pub trait HandleFileProvider: Send + Sync
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>
+wasiverse::KnownNames
+  #[doc(hidden)] pub use
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum KnownNames
+    Programs
+    NamesAndAliases
+wasiverse::Mount
+  #[derive(Clone)]
+  #[non_exhaustive]
+  pub struct Mount
+    pub sandbox_path: String
+    pub writable: bool
+    pub source: MountSource
+    pub fn read_only(source: MountSource, sandbox_path: impl Into<String>) -> Self
+    pub fn writable(source: MountSource, sandbox_path: impl Into<String>) -> Self
+    impl fmt::Debug for Mount
+wasiverse::MountSource
+  #[derive(Clone)]
+  #[non_exhaustive]
+  pub enum MountSource
+    Memory(BTreeMap<String, Vec<u8>>)
+    Zip(PathBuf)
+    Provider(Arc<dyn HandleFileProvider>)
+    impl fmt::Debug for MountSource
+wasiverse::Next
+  #[derive(Debug)]
+  pub enum Next
+    Event(Event)
+    Done(Completed)
+wasiverse::OnHostCall
+  #[derive(Clone)]
+  pub struct OnHostCall(pub Arc<OnHostCallFn>)
+    pub fn new(f: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self
+    impl fmt::Debug for OnHostCall
+wasiverse::OnOutput
+  #[derive(Clone)]
+  pub struct OnOutput(pub Arc<dyn Fn(&OutputChunk) + Send + Sync>)
+    pub fn new(f: impl Fn(&OutputChunk) + Send + Sync + 'static) -> Self
+    impl fmt::Debug for OnOutput
+wasiverse::OpenFlags = wasiverse_wasi_p1::OpenFlags
+  #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct OpenFlags
+    pub create: bool
+    pub directory: bool
+    pub exclusive: bool
+    pub truncate: bool
+wasiverse::OpenedHandle = wasiverse_wasi_p1::OpenedHandle
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct OpenedHandle
+    pub handle: FsHandle
+    pub stat: FileStat
+    pub fn new(handle: FsHandle, stat: FileStat) -> Self
+wasiverse::OutputChunk
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct OutputChunk
+    pub stream: OutputStream
+    pub data: Vec<u8>
+    pub truncated: bool
+wasiverse::OutputKeep = wasiverse_wasi_p1::OutputKeep
+  #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub enum OutputKeep
+    #[default] Head
+    Tail
+wasiverse::OutputStream = wasiverse_wasi_p1::OutputStream
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+  pub enum OutputStream
+    Stdout
+    Stderr
+wasiverse::Package
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct Package
+    pub name: String
+    pub version: String
+    pub imports: Vec<String>
+    impl std::fmt::Display for Package
+wasiverse::PrepareStep
+  #[doc(hidden)] pub use
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum PrepareStep
+    Verify
+    Guest
+    Load(PathBuf)
+    Module
+    Library
+    Reserved
+wasiverse::Program
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct Program
+    pub name: String
+    pub aliases: Vec<String>
+    pub version: String
+    pub license: String
+    pub description: String
+    pub downloaded: bool
+    pub sessions: bool
+    pub snapshots: bool
+    pub tools: bool
+    pub packages: bool
+wasiverse::RefusedWrite = wasiverse_wasi_p1::RefusedWrite
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub struct RefusedWrite
+    pub mount: String
+    pub method: String
+    pub paths: Vec<String>
+    pub errno: Errno
+    pub at: String
+    pub cause: String
+wasiverse::Root
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum Root
+    Private
+    Folder(PathBuf)
+wasiverse::Run
+  pub struct Run
+    (private fields)
+    pub fn answer(&mut self, answer: Answer) -> Result<(), Error>
+    pub fn cancel_handle(&self) -> CancelHandle
+    pub fn finish(mut self) -> Result<Completed, Error>
+    pub fn running_calls(&self) -> RunningCalls
+    pub fn step(&mut self) -> Result<Next, Error>
+    pub fn wait_limit(&self) -> Option<Duration>
+wasiverse::RunOptions
+  #[derive(Debug, Clone)]
+  #[non_exhaustive]
+  pub struct RunOptions
+    pub entrypoint: Entrypoint
+    pub env: BTreeMap<String, String>
+    pub stdin: Vec<u8>
+    pub grants: Vec<Grant>
+    pub mounts: Vec<Mount>
+    pub root: Option<Root>
+    pub cwd: Option<String>
+    pub import_path: Vec<String>
+    pub local_imports: bool
+    pub results: crate::results::Results
+    pub max_memory_bytes: Option<usize>
+    pub timeout: Option<Duration>
+    pub max_fuel: Option<u64>
+    pub max_output_bytes: Option<usize>
+    pub output_keep: OutputKeep
+    pub max_file_calls: Option<u64>
+    pub max_open_files: Option<usize>
+    pub max_host_call_bytes: Option<usize>
+    pub max_staged_bytes: Option<usize>
+    pub on_host_call: Option<OnHostCall>
+    pub allow_host_call: bool
+    pub tools: Vec<Tool>
+    pub gate: Option<Gate>
+    pub max_tool_requests: Option<u64>
+    pub max_tool_request_bytes: Option<usize>
+    pub on_output: Option<OnOutput>
+    pub cancel: Option<CancelHandle>
+    pub determinism: Determinism
+    pub snapshot: Option<Snapshot>
+    pub fn staged_bytes_limit(&self) -> usize
+    impl Default for RunOptions
+wasiverse::Session
+  pub struct Session
+    (private fields)
+    pub fn answer(&self, answer: Answer) -> Result<(), Error>
+    pub fn close(&self)
+    pub fn ended_reason(&self) -> Option<String>
+    pub fn private_root(&self) -> Option<&std::path::Path>
+    pub fn program(&self) -> &str
+    pub fn request_close(&self)
+    pub fn run(&self, code: &str, opts: TurnOptions) -> Result<Completed, Error>
+    pub fn running_calls(&self) -> crate::tools::RunningCalls
+    pub fn shutdown_outcome(&self) -> Option<&'static str>
+    pub fn snapshot(&self) -> Result<Snapshot, Error>
+    pub fn start(&self, code: &str, opts: TurnOptions) -> Result<(), Error>
+    pub fn step(&self) -> Result<Next, Error>
+    pub fn wait_limit(&self) -> Option<Duration>
+    impl Drop for Session
+wasiverse::SessionOptions
+  #[derive(Debug, Clone)]
+  #[non_exhaustive]
+  pub struct SessionOptions
+    pub env: BTreeMap<String, String>
+    pub grants: Vec<Grant>
+    pub mounts: Vec<Mount>
+    pub root: Option<Root>
+    pub cwd: Option<String>
+    pub import_path: Vec<String>
+    pub local_imports: bool
+    pub results: crate::results::Results
+    pub max_memory_bytes: Option<usize>
+    pub timeout: Option<Option<Duration>>
+    pub max_fuel: Option<u64>
+    pub max_output_bytes: Option<usize>
+    pub max_file_calls: Option<u64>
+    pub max_open_files: Option<usize>
+    pub max_host_call_bytes: Option<usize>
+    pub max_staged_bytes: Option<usize>
+    pub on_host_call: Option<OnHostCall>
+    pub tools: Vec<Tool>
+    pub gate: Option<Gate>
+    pub max_tool_requests: Option<u64>
+    pub max_tool_request_bytes: Option<usize>
+    pub determinism: Determinism
+    pub idle_timeout: Option<Duration>
+    pub lifetime: Option<Duration>
+    pub shutdown_timeout: Duration
+    pub snapshot: Option<Snapshot>
+    pub fn snapshot_timeout(&self) -> Option<Duration>
+    pub fn staged_bytes_limit(&self) -> usize
+    pub fn turn_timeout(&self) -> Option<Duration>
+    impl Default for SessionOptions
+wasiverse::Snapshot
+  #[derive(Debug, Clone)]
+  pub struct Snapshot
+    (private fields)
+    pub fn load(path: &Path) -> Result<Self, Error>
+    pub fn load_with_max_bytes(path: &Path, max_bytes: Option<usize>) -> Result<Self, Error>
+    pub fn memory(&self) -> &[u8]
+    pub fn origin(&self) -> &SnapshotOrigin
+    pub fn save(&self, path: &Path) -> Result<(), Error>
+wasiverse::SnapshotFrom
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum SnapshotFrom
+    Code(String)
+    Packages(Vec<String>)
+    AllPackages
+    impl From<&str> for SnapshotFrom
+    impl From<String> for SnapshotFrom
+wasiverse::SnapshotOrigin
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct SnapshotOrigin
+    pub program: String
+    pub code: String
+    pub code_sha256: String
+    pub code_fuel_used: Option<u64>
+    pub memory_bytes: usize
+    pub memory_sha256: String
+    pub home: String
+    pub sandbox_paths: Vec<String>
+    pub env_names: Vec<String>
+    pub wasm_sha256: String
+    pub library_sha256: String
+    pub wasiverse_version: String
+    pub made_at: String
+    pub made_from: String
+    pub parent_memory_sha256: Option<String>
+wasiverse::SnapshotOutput
+  #[derive(Debug, Clone, Default, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct SnapshotOutput
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+    pub exit_code: Option<u8>
+    pub stopped: Option<String>
+wasiverse::SnapshotUse
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum SnapshotUse
+    StartSession
+    StartRun
+    Snapshot
+wasiverse::Stats
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct Stats
+    pub compiled: u64
+    pub loaded_from_cache: u64
+    pub written_to_cache: u64
+    pub snapshots_made: u64
+    pub snapshot_starts: u64
+    pub sessions_open: u64
+    pub tool_threads_running: u64
+    pub tool_calls_left_running: u64
+wasiverse::StoreError
+  #[derive(Debug)]
+  pub struct StoreError(_)
+    impl fmt::Display for StoreError
+    impl std::error::Error for StoreError
+wasiverse::TimeSpec = wasiverse_wasi_p1::TimeSpec
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub enum TimeSpec
+    Omit
+    Now
+    TimestampNs(u64)
+wasiverse::Tool
+  #[derive(Clone)]
+  pub struct Tool(_)
+    pub fn builder(name: impl Into<String>, description: impl Into<String>, input_schema: impl Into<Value>, f: impl Fn(Value) -> Result<Value, Error> + Send + Sync + 'static) -> ToolBuilder
+    pub fn call(&self, arguments: Value) -> Result<Value, Error>
+    pub fn description(&self) -> &str
+    pub fn descriptor(&self) -> Value
+    pub fn input_schema(&self) -> &Value
+    pub fn name(&self) -> &str
+    pub fn new(name: impl Into<String>, description: impl Into<String>, input_schema: impl Into<Value>, f: impl Fn(Value) -> Result<Value, Error> + Send + Sync + 'static) -> Result<Tool, Error>
+    pub fn output_schema(&self) -> Option<&Value>
+    pub fn timeout(&self) -> Option<Duration>
+    impl fmt::Debug for Tool
+wasiverse::ToolCall
+  #[derive(Debug, Clone)]
+  #[non_exhaustive]
+  pub struct ToolCall
+    pub seq: u64
+    pub tool: Tool
+    pub arguments: Value
+    pub request_bytes: usize
+    pub fn run(&self) -> Result<Value, Error>
+wasiverse::ToolOutcome
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct ToolOutcome
+    pub seq: u64
+    pub op: Option<String>
+    pub tool: Option<String>
+    pub outcome: String
+    pub message: Option<String>
+    pub request_bytes: usize
+    pub response_bytes: usize
+    pub fault: Option<String>
+    pub abandoned: bool
+wasiverse::ToolRecord
+  #[derive(Debug, Clone, Default, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct ToolRecord
+    pub requests: u64
+    pub outcomes: Vec<ToolOutcome>
+    pub unlisted: u64
+    pub abandoned: u64
+wasiverse::TurnOptions
+  #[derive(Debug, Clone, Default)]
+  #[non_exhaustive]
+  pub struct TurnOptions
+    pub stdin: Vec<u8>
+    pub timeout: Option<Option<Duration>>
+    pub max_fuel: Option<Option<u64>>
+    pub max_output_bytes: Option<Option<usize>>
+    pub output_keep: OutputKeep
+    pub on_output: Option<OnOutput>
+    pub cancel: Option<CancelHandle>
+    pub fn max_fuel(mut self, limit: u64) -> Self
+    pub fn max_output_bytes(mut self, limit: usize) -> Self
+    pub fn no_max_fuel(mut self) -> Self
+    pub fn no_max_output_bytes(mut self) -> Self
+    pub fn no_timeout(mut self) -> Self
+    pub fn timeout(mut self, limit: Duration) -> Self
+wasiverse::Wasiverse
+  pub struct Wasiverse
+    (private fields)
+    #[cfg(feature = "download")] pub fn download(&self, names: &[&str]) -> Result<Vec<DownloadedFile>, Error>
+    #[cfg(feature = "download")] pub fn download_from(&self, names: &[&str], folder: &std::path::Path) -> Result<Vec<DownloadedFile>, Error>
+    #[cfg(feature = "download")] pub fn download_with(&self, names: &[&str], from: DownloadFrom<'_>, progress: &mut dyn FnMut(&str, u64, u64)) -> Result<Vec<DownloadedFile>, Error>
+    pub fn catalog(&self) -> Vec<Program>
+    pub fn check_snapshot(&self, image: &Snapshot) -> Result<(), Error>
+    pub fn default_cache_folder() -> Option<PathBuf>
+    pub fn default_store_folder() -> Result<PathBuf, Error>
+    pub fn make_snapshot(&self, program: &str, from: impl Into<SnapshotFrom>, opts: SessionOptions) -> Result<Snapshot, Error>
+    pub fn manual(&self, name: &str) -> Option<&'static str>
+    pub fn new() -> Result<Self, Error>
+    pub fn on_cache_warning(f: impl Fn(&str) + Send + Sync + 'static)
+    pub fn open_session(&self, program: &str, opts: SessionOptions) -> Result<Session, Error>
+    pub fn packages(&self, program: &str) -> Result<Vec<Package>, Error>
+    pub fn run(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Completed, Error>
+    pub fn run_wasm(&self, wasm: &[u8], args: &[&str], opts: RunOptions) -> Result<Completed, Error>
+    pub fn start(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Run, Error>
+    pub fn start_wasm(&self, wasm: &[u8], args: &[&str], opts: RunOptions) -> Result<Run, Error>
+    pub fn stats(&self) -> Stats
+    pub fn store_dir(&self) -> &std::path::Path
+    pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error>
+wasiverse::WasiverseOptions
+  #[derive(Debug, Clone, Default)]
+  #[non_exhaustive]
+  pub struct WasiverseOptions
+    pub store: Option<PathBuf>
+    pub catalog: Option<Catalog>
+    pub cache: Cache
+    pub pooling: bool
+    pub protected: Vec<PathBuf>
+wasiverse::WriteTarget = wasiverse_wasi_p1::WriteTarget
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+  #[non_exhaustive]
+  pub enum WriteTarget
+    At(u64)
+    Append
+wasiverse::internal
+  #[doc(hidden)] pub mod, which promises nothing
+wasiverse::results
+  pub mod
+wasiverse::results::Display
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct Display
+    pub data: Vec<(String, DisplayData)>
+    pub truncated: Vec<String>
+    pub stdout_at: u64
+    pub stderr_at: u64
+    pub fn get(&self, mime: &str) -> Option<&DisplayData>
+wasiverse::results::DisplayData
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum DisplayData
+    Text(String)
+    Bytes(Vec<u8>)
+wasiverse::results::Results
+  #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub enum Results
+    #[default] Off
+    Values
+    Figures
+wasiverse::tools
+  pub mod
+wasiverse::tools::Gate
+  #[derive(Clone)]
+  pub struct Gate(pub Arc<GateFn>)
+    pub fn new(f: impl Fn(&ToolCall) -> Result<bool, Error> + Send + Sync + 'static) -> Self
+    impl fmt::Debug for Gate
+wasiverse::tools::GateFn
+  pub type GateFn = dyn Fn(&ToolCall) -> Result<bool, Error> + Send + Sync
+wasiverse::tools::PROTOCOL_VERSION
+  pub const PROTOCOL_VERSION: u32 = 1
+wasiverse::tools::RunningCalls
+  #[derive(Clone, Debug, Default)]
+  pub struct RunningCalls(_)
+    pub fn count(&self) -> usize
+    pub fn ended(&self)
+wasiverse::tools::Tool
+  #[derive(Clone)]
+  pub struct Tool(_)
+    pub fn builder(name: impl Into<String>, description: impl Into<String>, input_schema: impl Into<Value>, f: impl Fn(Value) -> Result<Value, Error> + Send + Sync + 'static) -> ToolBuilder
+    pub fn call(&self, arguments: Value) -> Result<Value, Error>
+    pub fn description(&self) -> &str
+    pub fn descriptor(&self) -> Value
+    pub fn input_schema(&self) -> &Value
+    pub fn name(&self) -> &str
+    pub fn new(name: impl Into<String>, description: impl Into<String>, input_schema: impl Into<Value>, f: impl Fn(Value) -> Result<Value, Error> + Send + Sync + 'static) -> Result<Tool, Error>
+    pub fn output_schema(&self) -> Option<&Value>
+    pub fn timeout(&self) -> Option<Duration>
+    impl fmt::Debug for Tool
+wasiverse::tools::ToolBuilder
+  pub struct ToolBuilder(_)
+    pub fn build(self) -> Result<Tool, Error>
+    pub fn destructive(mut self, yes: bool) -> Self
+    pub fn idempotent(mut self, yes: bool) -> Self
+    pub fn open_world(mut self, yes: bool) -> Self
+    pub fn output_schema(mut self, schema: impl Into<Value>) -> Self
+    pub fn read_only(mut self, yes: bool) -> Self
+    pub fn timeout(mut self, limit: Duration) -> Self
+    pub fn validates_input(mut self, yes: bool) -> Self
+wasiverse::tools::ToolCall
+  #[derive(Debug, Clone)]
+  #[non_exhaustive]
+  pub struct ToolCall
+    pub seq: u64
+    pub tool: Tool
+    pub arguments: Value
+    pub request_bytes: usize
+    pub fn run(&self) -> Result<Value, Error>
+wasiverse::tools::ToolFn
+  pub type ToolFn = dyn Fn(Value) -> Result<Value, Error> + Send + Sync
+wasiverse::tools::ToolOutcome
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct ToolOutcome
+    pub seq: u64
+    pub op: Option<String>
+    pub tool: Option<String>
+    pub outcome: String
+    pub message: Option<String>
+    pub request_bytes: usize
+    pub response_bytes: usize
+    pub fault: Option<String>
+    pub abandoned: bool
+wasiverse::tools::ToolRecord
+  #[derive(Debug, Clone, Default, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct ToolRecord
+    pub requests: u64
+    pub outcomes: Vec<ToolOutcome>
+    pub unlisted: u64
+    pub abandoned: u64
+wasiverse::tools::Value
+  #[derive(Debug, Clone, PartialEq)]
+  pub enum Value
+    Null
+    Bool(bool)
+    Int(i64)
+    BigInt(String)
+    Float(f64)
+    String(String)
+    Bytes(Vec<u8>)
+    Array(Vec<Value>)
+    Object(Vec<(String, Value)>)
+    pub fn as_bool(&self) -> Option<bool>
+    pub fn as_bytes(&self) -> Option<&[u8]>
+    pub fn as_f64(&self) -> Option<f64>
+    pub fn as_i64(&self) -> Option<i64>
+    pub fn as_str(&self) -> Option<&str>
+    pub fn big_int(text: impl Into<String>) -> Result<Value, Error>
+    pub fn get(&self, key: &str) -> Option<&Value>
+    pub fn parse(text: &str) -> Result<Value, Error>
+    pub fn to_json(&self) -> String
+    impl From<&str> for Value
+    impl From<Value> for serde_json::Value
+    impl From<i32> for Value
+    impl From<serde_json::Value> for Value
+    impl std::ops::Index<&str> for Value
+    impl std::ops::Index<usize> for Value

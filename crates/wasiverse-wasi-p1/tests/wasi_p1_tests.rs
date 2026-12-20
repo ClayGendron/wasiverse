@@ -1682,15 +1682,17 @@ fn host_dir_fs_mutations_symlinks_and_readdir() {
             "dir_a/alpha.txt",
             false,
             true,
-            wasiverse_wasi_p1::OpenFlags {
-                create: true,
-                exclusive: true,
-                ..Default::default()
+            {
+                let mut f = wasiverse_wasi_p1::OpenFlags::default();
+                f.create = true;
+                f.exclusive = true;
+                f
             },
             wasiverse_wasi_p1::AccessMode::ReadWrite,
-            wasiverse_wasi_p1::FdFlags {
-                append: true,
-                ..Default::default()
+            {
+                let mut f = wasiverse_wasi_p1::FdFlags::default();
+                f.append = true;
+                f
             },
         )
         .unwrap();
@@ -2429,9 +2431,10 @@ fn stdio_fds_report_unknown_filetype_not_tty() {
 fn mem_fs_grow_then_truncate_reclaims_capacity_within_staged_budget() {
     let budget = StagedByteBudget::new(64 * 1024);
     let mem_fs = MemFs::with_budget(true, budget.clone());
-    let create_rw = OpenFlags {
-        create: true,
-        ..OpenFlags::default()
+    let create_rw = {
+        let mut f = OpenFlags::default();
+        f.create = true;
+        f
     };
 
     // Grow 24 files via incremental writes (so Vec::capacity() doubles past logical len), then
@@ -2571,10 +2574,7 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
             _fd_flags: FdFlags,
         ) -> Result<OpenedHandle, FsError> {
             if path.is_empty() {
-                Ok(OpenedHandle {
-                    handle: 1,
-                    stat: FileStat::directory(1, 0),
-                })
+                Ok(OpenedHandle::new(1, FileStat::directory(1, 0)))
             } else {
                 Err(FsError::errno(Errno::NoEnt))
             }
@@ -2612,10 +2612,8 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
             let entries = self.names[start..end]
                 .iter()
                 .enumerate()
-                .map(|(i, n)| DirEntry {
-                    name: n.clone(),
-                    file_type: FileType::RegularFile,
-                    ino: (start + i + 10) as u64,
+                .map(|(i, n)| {
+                    DirEntry::new(n.clone(), FileType::RegularFile, (start + i + 10) as u64)
                 })
                 .collect();
             let next_cursor = if end < self.names.len() {
@@ -2623,10 +2621,7 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
             } else {
                 None
             };
-            Ok(DirPage {
-                entries,
-                next_cursor,
-            })
+            Ok(DirPage::new(entries, next_cursor))
         }
         fn stat_path(&self, _: &str, _: bool) -> Result<FileStat, FsError> {
             Ok(FileStat::directory(1, 0))
@@ -2921,9 +2916,10 @@ fn host_dir_fs_supports_dir_set_times_link_follow_and_colon_on_unix() {
                 "2026-12-14T10:00.log",
                 false,
                 true,
-                OpenFlags {
-                    create: true,
-                    ..OpenFlags::default()
+                {
+                    let mut f = OpenFlags::default();
+                    f.create = true;
+                    f
                 },
                 AccessMode::ReadWrite,
                 FdFlags::default(),

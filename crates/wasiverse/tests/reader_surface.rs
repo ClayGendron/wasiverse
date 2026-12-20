@@ -124,16 +124,7 @@ struct OneFile;
 const HELLO: &[u8] = b"hello\n";
 
 fn stat(file_type: FileType, ino: u64, size: u64) -> FileStat {
-    FileStat {
-        dev: 1,
-        ino,
-        file_type,
-        nlink: 1,
-        size,
-        atim_ns: 0,
-        mtim_ns: 0,
-        ctim_ns: 0,
-    }
+    FileStat::new(file_type, ino, size, 0)
 }
 
 impl HandleFileProvider for OneFile {
@@ -158,24 +149,20 @@ impl HandleFileProvider for OneFile {
                 access: AccessMode::ReadOnly,
                 fd_flags: FdFlags { append: false, .. },
                 ..
-            } if path == "hello.txt" => Ok(FsReply::Opened(OpenedHandle {
-                handle: 7,
-                stat: stat(FileType::RegularFile, 2, HELLO.len() as u64),
-            })),
+            } if path == "hello.txt" => Ok(FsReply::Opened(OpenedHandle::new(
+                7,
+                stat(FileType::RegularFile, 2, HELLO.len() as u64),
+            ))),
             FsRequest::Open { .. } => Err(FsError::errno(Errno::Rofs)),
             FsRequest::ReadAt {
                 handle: 7, offset, ..
             } => Ok(FsReply::Bytes(
                 HELLO.get(offset as usize..).unwrap_or_default().to_vec(),
             )),
-            FsRequest::ReaddirPage { cursor: None, .. } => Ok(FsReply::DirPage(DirPage {
-                entries: vec![DirEntry {
-                    name: "hello.txt".to_string(),
-                    file_type: FileType::RegularFile,
-                    ino: 2,
-                }],
-                next_cursor: None,
-            })),
+            FsRequest::ReaddirPage { cursor: None, .. } => Ok(FsReply::DirPage(DirPage::new(
+                vec![DirEntry::new("hello.txt", FileType::RegularFile, 2)],
+                None,
+            ))),
             FsRequest::Write {
                 target: WriteTarget::At(_) | WriteTarget::Append,
                 ..
@@ -225,7 +212,7 @@ fn a_mount_of_the_readers_own_is_written_from_the_crates_names_alone() {
         access: AccessMode::ReadOnly,
         fd_flags: FdFlags::default(),
     });
-    let Ok(FsReply::Opened(OpenedHandle { handle, stat })) = opened else {
+    let Ok(FsReply::Opened(OpenedHandle { handle, stat, .. })) = opened else {
         panic!("not opened: {opened:?}");
     };
     assert_eq!((handle, stat.size), (7, 6));

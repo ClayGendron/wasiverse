@@ -36,10 +36,10 @@ impl HandleFileProvider for Kept {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
         let mut log = self.0.lock().unwrap();
         match request {
-            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle {
-                handle: 1,
-                stat: wasiverse::FileStat::regular(1, 0, 0),
-            })),
+            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle::new(
+                1,
+                wasiverse::FileStat::regular(1, 0, 0),
+            ))),
             FsRequest::StatHandle { .. } => {
                 Ok(FsReply::Stat(wasiverse::FileStat::regular(1, 0, 0)))
             }

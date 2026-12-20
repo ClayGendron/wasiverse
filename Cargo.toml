@@ -28,7 +28,8 @@ rust-version = "1.97.0"
 
 [workspace.dependencies]
 # The crates the workspace publishes. The four under `wasiverse` are its parts and may change in any
-# release, so each crate names another at exactly the workspace's version, never a range.
+# release, so each crate names another at exactly the workspace's version, never a range. The file
+# types `wasiverse` re-exports from its WASI layer are its own API and change only as it does.
 wasiverse = { version = "=0.1.0", path = "crates/wasiverse", default-features = false }
 wasiverse-catalog = { version = "=0.1.0", path = "crates/wasiverse-catalog" }
 wasiverse-store = { version = "=0.1.0", path = "crates/wasiverse-store", default-features = false }

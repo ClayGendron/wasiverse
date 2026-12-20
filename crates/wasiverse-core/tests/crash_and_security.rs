@@ -1020,19 +1020,11 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
                         fuel_used > 0,
                         "NeedsHost must report exact non-zero fuel_used"
                     );
-                    let stat = FileStat {
-                        dev: 0,
-                        ino: 99,
-                        file_type: FileType::RegularFile,
-                        nlink: 1,
-                        size: 0,
-                        atim_ns: 0,
-                        mtim_ns: 0,
-                        ctim_ns: 0,
-                    };
+                    let mut stat = FileStat::new(FileType::RegularFile, 99, 0, 0);
+                    stat.dev = 0;
                     reply = Some(HostReply::Fs {
                         seq,
-                        result: Ok(FsReply::Opened(OpenedHandle { handle: 42, stat })),
+                        result: Ok(FsReply::Opened(OpenedHandle::new(42, stat))),
                     });
                 }
                 FsRequest::Close { handle, commit, .. } => {
@@ -1148,22 +1140,11 @@ impl ServedFolder {
             FsRequest::Open { .. } => {
                 let handle = 100 + self.opened.len() as u64;
                 self.opened.push(handle);
-                let stat = FileStat {
-                    dev: 0,
-                    ino: 1,
-                    file_type: FileType::Directory,
-                    nlink: 1,
-                    size: 0,
-                    atim_ns: 0,
-                    mtim_ns: 0,
-                    ctim_ns: 0,
-                };
-                Ok(FsReply::Opened(OpenedHandle { handle, stat }))
+                let mut stat = FileStat::new(FileType::Directory, 1, 0, 0);
+                stat.dev = 0;
+                Ok(FsReply::Opened(OpenedHandle::new(handle, stat)))
             }
-            FsRequest::ReaddirPage { .. } => Ok(FsReply::DirPage(DirPage {
-                entries: Vec::new(),
-                next_cursor: None,
-            })),
+            FsRequest::ReaddirPage { .. } => Ok(FsReply::DirPage(DirPage::new(Vec::new(), None))),
             FsRequest::Close { handle, commit, .. } => {
                 self.closed.push((handle, commit));
                 Ok(FsReply::Unit)
