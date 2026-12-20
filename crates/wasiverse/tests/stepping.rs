@@ -284,6 +284,57 @@ fn a_provider_is_given_no_path_with_a_colon_a_backslash_or_a_nul() {
     }
 }
 
+/// A mount that logs the target of each link it is asked to make, and makes none.
+#[derive(Default)]
+struct LinkLog(Mutex<Vec<String>>);
+
+impl HandleFileProvider for LinkLog {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        if let FsRequest::Symlink { target, .. } = request {
+            self.0.lock().unwrap().push(target);
+        }
+        Err(FsError::errno(Errno::NoSys))
+    }
+}
+
+#[test]
+fn a_provider_is_given_no_link_target_with_a_colon_a_backslash_or_a_nul() {
+    let wv = front_door();
+    // The program links `l` to `ok` on the mount, then `m` to the target, and exits with the
+    // second link's errno. A provider that makes real links may join a target onto a folder.
+    for (name, spelled) in [("C:x", "C:x"), ("a\\b", "a\\5cb"), ("a\0b", "a\\00b")] {
+        let program = wat::parse_str(format!(
+            r#"(module
+              (import "wasi_snapshot_preview1" "path_symlink"
+                (func $symlink (param i32 i32 i32 i32 i32) (result i32)))
+              (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 16) "{spelled}")
+              (data (i32.const 32) "ok")
+              (data (i32.const 48) "l")
+              (data (i32.const 56) "m")
+              (func (export "_start")
+                (drop (call $symlink (i32.const 32) (i32.const 2) (i32.const 3) (i32.const 48) (i32.const 1)))
+                (call $exit
+                  (call $symlink (i32.const 16) (i32.const 3) (i32.const 3) (i32.const 56) (i32.const 1)))))"#
+        ))
+        .unwrap();
+        let log = Arc::new(LinkLog::default());
+        let opts = RunOptions {
+            mounts: vec![Mount {
+                sandbox_path: "/work".to_string(),
+                writable: true,
+                source: MountSource::Provider(log.clone()),
+            }],
+            ..RunOptions::default()
+        };
+        let done = wv.run_wasm(&program, &["link"], opts).unwrap();
+        // EINVAL is 28, where the provider's ENOSYS would be 52.
+        assert_eq!((name, done.exit_code), (name, Some(28)), "{done:?}");
+        assert_eq!(*log.0.lock().unwrap(), ["ok"], "{name}");
+    }
+}
+
 #[test]
 fn a_cancelled_handle_stops_a_run_that_starts_after() {
     let wv = front_door();

@@ -759,7 +759,11 @@ fn names_a_path_no_provider_takes(request: &FsRequest) -> bool {
         | FsRequest::Link {
             old_path, new_path, ..
         } => unsafe_name(old_path) || unsafe_name(new_path),
-        FsRequest::Symlink { link_path, .. } => unsafe_name(link_path),
+        // A link's target is text the provider keeps, and one that makes real links may join it
+        // onto a folder of its own, so the target is held to the same rule as a path.
+        FsRequest::Symlink {
+            target, link_path, ..
+        } => unsafe_name(target) || unsafe_name(link_path),
         // The rest name an open handle, and no path.
         _ => false,
     }
