@@ -16,6 +16,8 @@ const {
   errnoName,
   Errno,
   ownOptions,
+  own,
+  ownValue,
   refuseUnknown,
   checkSwitch,
 } = require("./errors.cjs");
@@ -403,12 +405,12 @@ function pathIno(pathKey) {
 
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", as Python's
 // `Stat` and its listing's pairs must name it. Any other value, or none, is the mount's mistake,
-// and the call it answered fails as a fault.
+// and the call it answered fails as a fault. Only a key the object holds as its own is read.
 function isDirKind(info) {
-  const kind = info ? info.kind : undefined;
+  const kind = ownValue(info, "kind");
   if (kind === "file") return false;
   if (kind === "dir") return true;
-  if (kind === undefined && info && info.fileType !== undefined) {
+  if (kind === undefined && ownValue(info, "fileType") !== undefined) {
     throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
   }
   if (kind === undefined) throw new TypeError("a stat names its kind, \"file\" or \"dir\"");
@@ -422,14 +424,13 @@ function isDirKind(info) {
 // read as some other number.
 function makeStat(info, ino) {
   const isDir = isDirKind(info);
-  const given = info || {};
-  const time = given.mtimeNs ?? 0;
+  const time = ownValue(info, "mtimeNs") ?? 0;
   return {
     dev: 1,
     ino,
     file_type: isDir ? "Directory" : "RegularFile",
     nlink: 1,
-    size: given.size ?? 0,
+    size: ownValue(info, "size") ?? 0,
     atim_ns: time,
     mtim_ns: time,
     ctim_ns: time,
@@ -508,22 +509,27 @@ function refuseOtherKeys(value, known, what) {
 
 // A stat, as Python's `Stat` takes one: an object of a kind, a size, and a time and no other key.
 // A size or a time left out is 0, and one given as null is the mount's mistake. A size past
-// 2^63 - 1 is too, since a program reads a file's size as a signed number.
+// 2^63 - 1 is too, since a program reads a file's size as a signed number. It is read as JSON
+// would carry it: a plain object, by the keys it holds as its own, enumerable and named by text.
+// A key its prototype or a change to `Object.prototype` gives is never read, and a symbol key or
+// one that is not enumerable is ignored, as every other object the library reads. The copy it
+// returns, with no prototype, is what the adapter reads after.
 function checkedStat(st) {
   if (st === null || typeof st !== "object" || Array.isArray(st)) {
     throw new TypeError('a stat names its kind, "file" or "dir"');
   }
+  const copy = own(st, "a stat");
   // A stat that names its kind by the old key is told so, by the kind's own check below.
-  if (st.kind !== undefined || st.fileType === undefined) refuseOtherKeys(st, STAT_KEYS, "a stat");
-  isDirKind(st);
+  if (copy.kind !== undefined || copy.fileType === undefined) refuseOtherKeys(copy, STAT_KEYS, "a stat");
+  isDirKind(copy);
   for (const key of ["size", "mtimeNs"]) {
-    if (st[key] === null) throw new TypeError(`a stat's ${key} is a count, not null`);
+    if (copy[key] === null) throw new TypeError(`a stat's ${key} is a count, not null`);
   }
-  const size = st.size ?? 0;
+  const size = copy.size ?? 0;
   if (typeof size === "bigint" ? size >= 2n ** 63n : size >= 2 ** 63) {
     throw new TypeError(`a stat's size is less than 2^63, not ${size}`);
   }
-  return st;
+  return copy;
 }
 
 // The check of a stat of `pathKey`. A mount's root is a folder, and a stat that calls it a file
@@ -531,10 +537,11 @@ function checkedStat(st) {
 function checkedStatAt(pathKey) {
   if (pathKey !== "/") return checkedStat;
   return (st) => {
-    if (!isDirKind(checkedStat(st))) {
+    const copy = checkedStat(st);
+    if (!isDirKind(copy)) {
       throw Object.assign(fsErr("stat: bad answer: the root is a file", "EIO"), { [FAULT]: true });
     }
-    return st;
+    return copy;
   };
 }
 
@@ -619,12 +626,20 @@ function parentOf(pathKey) {
 
 // A listing, as Python takes one: an array of entries, each a name and a kind and no other key.
 // A name is the program's own name for the file. It is not empty, `.`, or `..`, holds no `/` and
-// no NUL, is whole UTF-16, is at most 255 bytes as UTF-8, and is in the listing once.
+// no NUL, is whole UTF-16, is at most 255 bytes as UTF-8, and is in the listing once. Each entry
+// is read as a stat is, by its own keys alone, and the listing it returns holds those copies. A
+// hole in the array is no entry, and never one a change to `Object.prototype` lends.
 function checkedList(items) {
-  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${items}`);
+  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${kindOf(items)}`);
   const seen = new Set();
-  for (const entry of items) {
-    if (entry === null || typeof entry !== "object") throw new TypeError("a listing's entry is { name, kind }");
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    if (!Object.hasOwn(items, i)) throw new TypeError("a listing with a hole has no entry there");
+    const raw = items[i];
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new TypeError("a listing's entry is { name, kind }");
+    }
+    const entry = own(raw, "a listing's entry");
     refuseOtherKeys(entry, ENTRY_KEYS, "a listing's entry");
     isDirKind(entry);
     const name = entry.name;
@@ -642,8 +657,9 @@ function checkedList(items) {
       throw new TypeError(`a listing's entry has the name ${JSON.stringify(name)}`);
     }
     seen.add(name);
+    out.push(entry);
   }
-  return items;
+  return out;
 }
 
 class PathMountAdapter {

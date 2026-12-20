@@ -2510,6 +2510,92 @@ const CHANGE_REQUESTS = {
   rename: { Rename: { old_path: "/a", new_path: "/b" } },
 };
 
+// The path adapter reads a provider's stat and listing by the keys each holds as its own,
+// enumerable and named by text, as JSON would carry it. A key a change to `Object.prototype`
+// lends every object, or one a prototype gives, is never read; a stat or an entry that is not a
+// plain object is the mount's fault; a symbol key or one that is not enumerable is ignored. A
+// child process changes `Object.prototype`, so no other check sees the change.
+testCase("a_path_provider_s_answers_are_read_by_their_own_keys_alone", async () => {
+  const url = (p) => JSON.stringify(pathToFileURL(p).href);
+  const script = `
+    import { createRequire } from "node:module";
+    import { Mount } from ${url(path.resolve(__dirname, "../index.mjs"))};
+    const require = createRequire(${url(CJS_PATH)});
+    const { prepareMounts } = require("./lib/mounts.cjs");
+    const { fsError } = require("./lib/errors.cjs");
+    const missing = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+    function served(stat, list, request) {
+      const provider = {
+        stat: (q) => (q === "/" || q === "/d" ? { kind: "dir" } : q === "/a" ? stat() : missing()),
+        list: () => list(),
+        read: () => Buffer.from("a"),
+      };
+      const adapter = prepareMounts([new Mount(provider, "/m")]).served.get("/m");
+      try {
+        return adapter.dispatchSync(request);
+      } catch (err) {
+        return fsError(err);
+      }
+    }
+    const statOf = (stat) => {
+      const got = served(stat, () => [], { StatPath: { path: "/a", follow_symlinks: true } });
+      return got.Stat ? { size: got.Stat.size, mtim: got.Stat.mtim_ns, dir: got.Stat.file_type } : got;
+    };
+    const listOf = (list) => {
+      const opened = { Open: { path: "/d", folder_only: true, follow_symlinks: true, open_flags: {}, access: "ReadOnly", fd_flags: {} } };
+      const provider = { stat: (q) => (q === "/" || q === "/d" ? { kind: "dir" } : missing()), list, read: () => Buffer.alloc(0) };
+      const adapter = prepareMounts([new Mount(provider, "/m")]).served.get("/m");
+      try {
+        const handle = adapter.dispatchSync(opened).Opened.handle;
+        return adapter.dispatchSync({ ReaddirPage: { handle, cursor: null, max_entries: 10 } }).DirPage.entries.map((e) => [e.name, e.file_type]);
+      } catch (err) {
+        return fsError(err);
+      }
+    };
+    class Getters {
+      get kind() { return "file"; }
+      get size() { return 7; }
+    }
+    const seen = {};
+    Object.prototype.size = 5;
+    Object.prototype.mtimeNs = 7;
+    seen.polluted = statOf(() => ({ kind: "file" }));
+    Object.prototype.kind = "file";
+    seen.noKind = statOf(() => ({ size: 1 }));
+    seen.inherited = statOf(() => Object.create({ kind: "file", size: 9 }));
+    seen.getters = statOf(() => new Getters());
+    delete Object.prototype.kind;
+    seen.hidden = statOf(() => Object.defineProperty({ kind: "file" }, "size", { value: 3, enumerable: false }));
+    seen.symbol = statOf(() => ({ kind: "file", size: 2, [Symbol("size")]: 4 }));
+    Object.prototype.name = "lent";
+    seen.entryNoName = listOf(() => [{ kind: "file" }]);
+    seen.entryInherited = listOf(() => [Object.create({ name: "x", kind: "file" })]);
+    Object.prototype[0] = { name: "x", kind: "file" };
+    seen.hole = listOf(() => new Array(1));
+    delete Object.prototype[0];
+    seen.entry = listOf(() => [{ name: "y", kind: "dir" }]);
+    console.log(JSON.stringify(seen));
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: REPO_ROOT,
+    timeout: 60000,
+    encoding: "utf8",
+  });
+  assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+  const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+  const fault = (said) => (got) => got.errno === "Io" && got.is_fault && got.message.includes(said);
+  assert.deepEqual(seen.polluted, { size: 0, mtim: 0, dir: "RegularFile" });
+  assert.ok(fault("names its kind")(seen.noKind), JSON.stringify(seen.noKind));
+  assert.ok(fault("plain object")(seen.inherited), JSON.stringify(seen.inherited));
+  assert.ok(fault("plain object")(seen.getters), JSON.stringify(seen.getters));
+  assert.deepEqual(seen.hidden, { size: 0, mtim: 0, dir: "RegularFile" });
+  assert.deepEqual(seen.symbol, { size: 2, mtim: 0, dir: "RegularFile" });
+  assert.ok(fault("has the name")(seen.entryNoName), JSON.stringify(seen.entryNoName));
+  assert.ok(fault("plain object")(seen.entryInherited), JSON.stringify(seen.entryInherited));
+  assert.ok(fault("hole")(seen.hole), JSON.stringify(seen.hole));
+  assert.deepEqual(seen.entry, [["y", "Directory"]]);
+});
+
 // A blocking run, a session's blocking turn, and a session's close cannot wait for a promise. A
 // provider function that returns one fails its call as the mount's fault, whichever function it
 // is, with a reason that says so, and its rejection never fires as an unhandled one, which would
