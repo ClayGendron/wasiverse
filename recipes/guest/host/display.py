@@ -1,4 +1,4 @@
-"""Rich views of objects for the host (spec 163): `from host.display import display`.
+"""Rich views of objects for the host: `from host.display import display`.
 
 In results mode the bootstrap binds `display` into builtins, as IPython does, and each object
 passed to it goes to the host as one record: its `repr` as text/plain and, where the object

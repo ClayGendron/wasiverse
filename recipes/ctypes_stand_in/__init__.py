@@ -1,4 +1,4 @@
-# A stand-in for the stdlib `ctypes` on wasm32-wasip1, packed as `ctypes/` (spec 033, Decision 5).
+# A stand-in for the stdlib `ctypes` on wasm32-wasip1, packed as `ctypes/`.
 #
 # The guest has no `_ctypes`: wasi-sdk has no libffi. numpy and pandas import `ctypes` anyway
 # (numpy/_core/_internal.py, pandas/errors/__init__.py), and other importers name C types at import.
@@ -31,7 +31,7 @@ _BUILT = (
     "create_string_buffer", "create_unicode_buffer", "resize", "get_errno", "set_errno",
 )  # fmt: skip
 __all__ = ["DEFAULT_MODE", "RTLD_GLOBAL", "RTLD_LOCAL", "WinError", *_BUILT]
-# Private names C code reads (spec 037): scipy's QUADPACK checks every integrand against
+# Private names C code reads: scipy's QUADPACK checks every integrand against
 # ctypes._CFuncPtr, the base of the function types, before it calls back into Python.
 _PRIVATE = ("_CFuncPtr",)
 

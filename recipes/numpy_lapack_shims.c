@@ -1,16 +1,16 @@
-/* numpy's side of the LAPACK ABI (spec 100, Decision 4): one shim for each of the 35 LAPACK and
+/* numpy's side of the LAPACK ABI: one shim for each of the 35 LAPACK and
  * BLAS routines numpy's linear algebra calls, and no other.
  *
  *   numpy declares each of them as returning an int (numpy/linalg/umath_linalg.cpp,
  *   lapack_litemodule.c); the set's OpenBLAS defines them void, as LAPACK's subroutines are and as
- *   scipy declares them (spec 037). WebAssembly traps on a call whose type differs from its
+ *   scipy declares them. WebAssembly traps on a call whose type differs from its
  *   target's. recipes/numpy_lapack_abi.h sends numpy's calls to wasi_numpy_<name>_; each shim here
  *   passes numpy's parameters, in numpy's order, unchanged, to OpenBLAS's routine and returns 0,
  *   what an f2c subroutine returns. numpy reads only `info`; lapack_lite returns the 0 as its
  *   '<name>_' entry, which is what native numpy reads on OpenBLAS.
  *
- * The parameter lists are numpy 2.5.4's own (2.5.2's, unchanged), copied by
- * context/research/2026-10-20-numpy-on-openblas/make_numpy_shims.py; every argument is a pointer.
+ * The parameter lists are numpy 2.5.4's own (2.5.2's, unchanged), copied from
+ * numpy's sources by a script; every argument is a pointer.
  * Step 40 compiles this file alone, with no numpy flag and no rename header, into
  * build/numpy-shims/libnumpy_lapack_shims.a; step 60 links it. Check 4
  * (test_one_lapack_is_linked) holds the set: the names defined here equal the wasi_numpy_* names

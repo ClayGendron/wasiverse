@@ -1,5 +1,5 @@
 /* For svm/src/libsvm/libsvm_template.cpp only (the libsvm-skl static library), through
- * recipes/sklearn_file_includes.txt (spec 044, Decision 6): svm.cpp, which it includes twice,
+ * recipes/sklearn_file_includes.txt: svm.cpp, which it includes twice,
  * defines the random generator of svm/src/newrand/newrand.h, as linear.cpp and the _newrand module
  * do. Only svm.cpp calls it (svm_train and svm_cross_validation seed it first), so this copy takes
  * the prefix sklearn_libsvm_ and keeps its own state. bounded_rand_int is `inline` inside

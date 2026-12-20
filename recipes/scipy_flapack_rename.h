@@ -1,4 +1,4 @@
-/* For _flapackmodule.c only, through recipes/scipy_file_includes.txt (spec 037, Decision 6):
+/* For _flapackmodule.c only, through recipes/scipy_file_includes.txt:
  * f2py's ?gees calls pass two hidden string lengths that OpenBLAS's ?gees_ does not take, so they
  * go to the shims in recipes/scipy_lapack_shims.c. cython_lapack calls the same names with
  * OpenBLAS's 15 arguments and keeps calling OpenBLAS. */

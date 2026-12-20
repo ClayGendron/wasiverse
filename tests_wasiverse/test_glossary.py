@@ -115,6 +115,9 @@ RUST_DOCS = "crates/wasiverse/src/"
 NODE_TYPES = "crates/wasiverse-node/index.d.ts"
 PAGES = "docs/wasiverse/"
 PYTHON_PACKAGE = "python/wasiverse/"
+# The package a Python program imports inside the sandbox to call tools and show results. Its
+# author reads its docstrings through `help()`, so they are a user's text too.
+PROGRAM_PACKAGE = "recipes/guest/host/"
 
 
 def _python_docstrings(source: str) -> str:
@@ -140,10 +143,21 @@ def _type_comments(source: str) -> str:
 
 
 def user_text() -> dict[str, str]:
-    """The text a user reads, by file: the Python package's docstrings, the doc comments of the
-    Rust crate, the comments of the Node types, and the pages."""
+    """The text a user reads, by file: the Python package's docstrings, the docstrings of the
+    package a program imports, the doc comments of the Rust crate, the comments of the Node types,
+    and the pages."""
     listed = subprocess.run(
-        ["git", "ls-files", "-z", "--", PYTHON_PACKAGE, RUST_DOCS, NODE_TYPES, PAGES],
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--",
+            PYTHON_PACKAGE,
+            PROGRAM_PACKAGE,
+            RUST_DOCS,
+            NODE_TYPES,
+            PAGES,
+        ],
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,

@@ -1,15 +1,15 @@
 /*
- * Refuse the iconv conversions whose wasi-libc decoder gives wrong characters without an error
- * (spec 046, Decision 9): GB18030. wasi-sdk 34's wasi-libc, as 33's did, decodes 1,617 of GB18030's
+ * Refuse the iconv conversions whose wasi-libc decoder gives wrong characters without an
+ * error: GB18030. wasi-sdk 34's wasi-libc, as 33's did, decodes 1,617 of GB18030's
  * 56,926 BMP characters as other characters (the four-byte forms of U+F900 to U+FFFD come back
- * shifted); musl fixed its decoder after 1.2.6, and wasi-sdk 34's iconv.c is musl 1.2.6's (spec 086)
- * (context/upstream/15-wasi-libc-gb18030-decoder/). Silently wrong text is worse than an error.
+ * shifted); musl fixed its decoder after 1.2.6, and wasi-sdk 34's iconv.c is musl 1.2.6's.
+ * Silently wrong text is worse than an error.
  *
  * Decoding from GB18030 opens, and its handle passes ASCII through (GB18030's own single-byte
  * range, so that is the right decoding) and fails on the first byte above it as an invalid byte
  * would (EILSEQ). An open that failed would not do: libxml2's HTML parser and its recover mode go
  * on in their fallback encoding (windows-1252) when an encoding is unsupported, and read every
- * non-ASCII character of a GB18030 page wrongly without raising (the build review's finding 1);
+ * non-ASCII character of a GB18030 page wrongly without raising;
  * and the HTML parser opens a declared encoding only if it passes ASCII through unchanged. A
  * failed conversion instead raises "Invalid bytes in character encoding" in strict XML, and in
  * the HTML parser and in recover mode ends the text there: nothing is decoded wrongly.

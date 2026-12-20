@@ -1,4 +1,4 @@
-/* scipy's side of the LAPACK ABI (spec 037, Decision 6): six functions of ours, each with the
+/* scipy's side of the LAPACK ABI: six functions of ours, each with the
  * signature scipy declares, each calling OpenBLAS's real one, whose C LAPACK follows f2c.
  *
  *   wasi_scipy_{s,d,c,z}gees_   f2py's _flapack passes two hidden string lengths (17 arguments);

@@ -1,4 +1,4 @@
-"""The zip's directory, read once: the frozen module `_zip_directory` (spec 035).
+"""The zip's directory, read once: the frozen module `_zip_directory`.
 
 recipes/reactor_main.c imports this module between the interpreter's two start phases, before
 anything is read from the stdlib zip, and calls `install()`. From then on zipimport reads every

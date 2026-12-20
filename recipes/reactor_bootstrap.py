@@ -1,13 +1,13 @@
-"""The reactor's argument handling: the module `_reactor` (spec 003, Decision 6).
+"""The reactor's argument handling: the module `_reactor`.
 
 recipes/reactor_main.c calls `run(argv, environ)` once per instance, or
-`turn(source, environ, stdin)` once per turn of a session (spec 055, Decision 3), and
+`turn(source, environ, stdin)` once per turn of a session, and
 `prepare(source, environ)` once in an instance whose memory the host makes a starting image of.
 Step 60 compiles this file with the pinned host Python (the guest's own version) and links the
 marshalled code into the reactor, so no start compiles it (scripts/freeze_bootstrap.py). Its
 frames are named `<reactor>`, which `_report` strips from tracebacks.
 
-Every program runs in a fresh `__main__` made at run time (spec 073): the snapshot's own was made
+Every program runs in a fresh `__main__` made at run time: the snapshot's own was made
 before `gc.freeze()`, and a file left open beside a function defined in it was never finalized.
 A script and `-m` run in that `__main__` itself, as CPython's own entry points run them, not in
 runpy's temporary module, which lost such a file on both binaries.
@@ -21,7 +21,7 @@ A start from a checkpoint, a live session's memory after its turns, is a startin
 too: its first run or turn calls `_resume`, which takes the session's `__main__` as the image's
 and puts the import path back, and its first turn sets up as a session's first turn does.
 
-Results (spec 163). A host that asks for a cell's value and displays puts `-Xhost-results`, or
+Results. A host that asks for a cell's value and displays puts `-Xhost-results`, or
 `-Xhost-results=figures`, first after the program's name. `run` and a session's setup read it
 and take it out before the program sees its arguments, and set the mode both ways, so a start
 from a checkpoint has its own: `display` bound into builtins or unbound, matplotlib's backend
@@ -51,8 +51,8 @@ VERSION = (
 )
 IGNORED = {"-I", "-E", "-s", "-B"}
 # The names the interpreter gave its own __main__ (Python/pylifecycle.c, add_main_module, and the
-# module type): captured once, before any program, so a nested run (spec 054's prelude) cannot
-# carry a program's names into the next __main__ (spec 073, Decision 1).
+# module type): captured once, before any program, so a nested run cannot
+# carry a program's names into the next __main__.
 _MAIN_NAMES = dict(sys.modules["__main__"].__dict__)
 _BASE_PATH = tuple(sys.path)  # the stdlib zip alone: a start from a checkpoint imports from it
 _prepared = False  # the host's code ran here through prepare: this instance is a starting image
@@ -96,7 +96,7 @@ def _enter_start_dir():
 
 def _fresh_main():
     # A __main__ made after the snapshot's freeze, so the collector frees it at finalization as
-    # it frees the plain binary's; the frozen one is dropped (spec 073, Decision 1).
+    # it frees the plain binary's; the frozen one is dropped.
     main = type(sys)("__main__")
     main.__dict__.update(_MAIN_NAMES)
     sys.modules["__main__"] = main
@@ -106,12 +106,11 @@ def _fresh_main():
 def _run_file(target, main):
     # A script file as CPython's _PyRun_SimpleFile runs it (Python/pythonrun.c): __file__ and a
     # file loader set in __main__ (SourcelessFileLoader for a .pyc, as set_main_loader), the code
-    # run there, and __file__ removed again on every path (spec 073, Decision 2). The code is read
+    # run there, and __file__ removed again on every path. The code is read
     # as runpy.run_path reads it, so an OSError still rises from runpy's frame (_only_runpy).
     # The loaders come from _frozen_importlib_external, where CPython's set_main_loader takes them
     # (_PyImport_GetImportlibExternalLoader): `from importlib.machinery import ...` would run that
-    # module's __getattr__, which imports warnings into every script run (spec 073's build
-    # review, B1).
+    # module's __getattr__, which imports warnings into every script run.
     import _frozen_importlib_external as external
     import runpy
 
@@ -225,7 +224,7 @@ def _only_runpy(tb):
     runpy = sys.modules.get("runpy")
     name = runpy.run_path.__code__.co_filename if runpy is not None else None
     while tb is not None and tb.tb_frame.f_code.co_filename == "<reactor>":
-        tb = tb.tb_next  # run's own helpers (spec 073: _run_file reads the script)
+        tb = tb.tb_next  # run's own helpers (_run_file reads the script)
     while tb is not None:
         if tb.tb_frame.f_code.co_filename != name:
             return False
@@ -454,7 +453,7 @@ def run(argv, environ):
                 import runpy
 
                 sys.argv = [target, *rest]
-                runpy._run_module_as_main(target)  # CPython's own -m (spec 073, Decision 3)
+                runpy._run_module_as_main(target)  # CPython's own -m
             elif mode == "script":
                 import pkgutil
 
@@ -498,7 +497,7 @@ def run(argv, environ):
         _depth -= 1
 
 
-# Sessions (spec 055, Decision 3): one interpreter across turns.
+# Sessions: one interpreter across turns.
 _turns = 0  # the turns run in this instance: each one's code is named <turn N>
 _quit = False  # set by the session's exit() and quit(), as ipykernel's exiter sets exit_now
 

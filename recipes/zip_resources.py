@@ -1,4 +1,4 @@
-"""Resources and metadata from the zip's directory: the frozen module `_zip_resources` (spec 035).
+"""Resources and metadata from the zip's directory: the frozen module `_zip_resources`.
 
 `_zip_directory.install()` makes `zipimporter.get_resource_reader` return a `ZipDirectoryReader`,
 and importlib.metadata's zip search use `zip_children` below. Both answer names from the dict

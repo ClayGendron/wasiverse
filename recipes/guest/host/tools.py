@@ -1,4 +1,4 @@
-"""The embedder's tools, one function each (spec 031).
+"""The caller's tools, one function each.
 
 Importing this module sends one `list` frame through the door; each tool then has a function
 here with its signature, its description as the docstring, and its descriptor as `.descriptor`.
@@ -65,7 +65,7 @@ def _integer(value, where):
 
 
 def _encode(value, where, depth=0):
-    """The protocol's JSON form of an argument (spec 031, Decision 6), within the frame rules'
+    """The protocol's JSON form of an argument, within the frame rules'
     bounds, so a value the host would refuse as `protocol` is refused here, with no frame."""
     if value is None or isinstance(value, (bool, str)):
         return value

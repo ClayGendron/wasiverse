@@ -1,10 +1,10 @@
-/* python.wasm's entry points as a WASI reactor (spec 003, Decision 6).
+/* python.wasm's entry points as a WASI reactor.
  *
  *   _initialize       the reactor runtime's constructor pass (registers the builtin modules)
  *   wizer.initialize  run once by Wizer at build time: a live interpreter with the stdlib's
- *                     bootstrap imported and no package (PREIMPORT; decision 34, spec 069)
+ *                     bootstrap imported and no package (PREIMPORT)
  *   run               one program per instance: argv and the environment from WASI, then finalize
- *                     (on the snapshot, after undoing the freeze, as shutdown does: spec 073)
+ *                     (on the snapshot, after undoing the freeze, as shutdown does)
  *   turn              one turn of a session: code from host_alloc'd memory, the interpreter kept
  *   turn_input        the next turn's stdin, from host_alloc'd memory, held until that turn
  *   shutdown         a session's end: Python's own shutdown (atexit, finalization), once
@@ -17,7 +17,7 @@
  *                     checkpoint(0) puts the live instance back as it was; an instance the image
  *                     is copied into resumes as a fresh start at its first run or turn
  *
- * run and turn exclude each other in one instance (spec 055, Decision 2). A turn never finalizes;
+ * run and turn exclude each other in one instance. A turn never finalizes;
  * only shutdown does, and after it every export refuses. In a prepared instance (an image's), run
  * and shutdown end the call without Python's teardown of every module the image holds.
  * After run or shutdown finalized, every export refuses, running no Python, and the host discards
@@ -28,7 +28,7 @@
  * reactor_bootstrap.h (scripts/freeze_bootstrap.py, step 60) and loaded as the module `_reactor`
  * when the interpreter starts, so no start compiles source and a snapshot carries it ready to call.
  *
- * The interpreter starts in two phases (spec 035, Decision 3). Between them, before anything is
+ * The interpreter starts in two phases. Between them, before anything is
  * read from the stdlib zip, the frozen module `_zip_directory` (recipes/zip_directory.py, compiled
  * the same way into zip_directory.h) puts its reader of the zip's directory in zipimport's place,
  * and its resource reader on zipimporter; `_zip_resources` (zip_resources.h) loads on first use.
@@ -51,7 +51,7 @@
 /* The one entry on the guest's import path: the stdlib zip, named for the interpreter this file is
  * compiled into (/usr/local/lib/python315.zip), so the two cannot disagree. The same path is
  * written once more, as the name the zip's code objects carry: scripts/steps/70_zip.sh's
- * --code-prefix (spec 051). */
+ * --code-prefix. */
 #define STR_(x) #x
 #define STR(x) STR_(x)
 #define STDLIB_ZIP L"/usr/local/lib/python" STR(PY_MAJOR_VERSION) STR(PY_MINOR_VERSION) ".zip"
@@ -65,7 +65,7 @@ static const struct _frozen recipe_modules[] = {
 };
 
 /* What the snapshot pre-imports: the stdlib's bootstrap, no package, for every package now and
- * later (decision 34, spec 069). This #define is the list's one source: MANIFEST's x-preimport
+ * later. This #define is the list's one source: MANIFEST's x-preimport
  * line is read from it (scripts/assemble_artifacts.py) and the judge holds it to
  * tests/harness/paths.py's PREIMPORT. The #ifndef is for stand-ins built by hand; no build step
  * overrides it. */
@@ -170,7 +170,8 @@ pin_filestat(__wasi_filestat_t *st)
     st->ino = 0;
     if (st->filetype == __WASI_FILETYPE_DIRECTORY) {
         /* The host's file system answers a directory's size and link count its own way (APFS 96,
-         * ext4 4096), and CPython's heap layout follows the answer (spec 012, Decision 4). */
+         * ext4 4096), and CPython's heap layout follows the answer, so a fixed size keeps
+         * the snapshot's bytes the same on every host. */
         st->size = 0;
         st->nlink = 1;
     }
@@ -200,7 +201,7 @@ __wrap___wasi_fd_filestat_get(__wasi_fd_t fd, __wasi_filestat_t *st)
 
 static int initialized = 0;
 static int run_called = 0;
-/* Spec 055, Decision 2: a turn was called; a turn is running, or did not return (a trap or
+/* A turn was called; a turn is running, or did not return (a trap or
  * proc_exit unwinds without running C, so the flag stays set and every later turn is refused);
  * shutdown was called. */
 static int turned = 0;
@@ -223,9 +224,9 @@ static int prepared = 0;
 static int imageable = 0;
 static int checkpointing = 0;
 /* Strong references the C side calls through, so replacing _reactor.turn or gc.unfreeze, or
- * deleting the module, changes nothing (spec 055, the review's F1 and the re-review's N1). On the
+ * deleting the module, changes nothing. On the
  * snapshot, wizer.initialize takes unfreeze_function before any guest code exists, and run or
- * shutdown (never both: they exclude each other per instance) calls it once (spec 073). */
+ * shutdown (never both: they exclude each other per instance) calls it once. */
 static PyObject *turn_function = NULL;
 static PyObject *unfreeze_function = NULL;
 /* _reactor._end, taken by prepare before the host's code runs: a prepared instance's run and
@@ -242,7 +243,7 @@ static int stdin_given = 0;
 extern unsigned char __stack_low;
 extern unsigned char __stack_high;
 
-/* CPython's C-stack guard (spec 071): it measures the C stack in linear memory, but wasmtime runs
+/* CPython's C-stack guard: it measures the C stack in linear memory, but wasmtime runs
  * every wasm call on a separate native stack of 512 KiB by default, which each C level spends 2 to
  * 25 times faster. So the guard watches only the top 128 KiB of the 16 MiB linear stack, and raises
  * RecursionError ("Stack overflow (used 112 kB)") while the native stack still has room. */
@@ -627,7 +628,7 @@ init_interpreter(int fixed_hash_seed)
     }
     /* Only the zip is on the import path, and site does not run: the directories getpath would
      * add (python3.X, lib-dynload, site-packages, a venv's) sit in the guest's writable root, so
-     * code one run planted there would run in the next (spec 006, Decision 4). stdlib_dir keeps
+     * code one run planted there would run in the next. stdlib_dir keeps
      * the frozen modules' __file__. */
     config.module_search_paths_set = 1;
     config.site_import = 0;
@@ -641,7 +642,7 @@ init_interpreter(int fixed_hash_seed)
     }
     /* The core phase only: the builtin and frozen importers work, and nothing has touched the
      * zip. CPython's private two-phase start, restored in 3.15 (gh-142417); a CPython without it
-     * fails this link, and spec 035's Decision 4 (an audit hook) takes its place. */
+     * fails this link, and an audit hook would have to take its place. */
     config._init_main = 0;
     PyImport_FrozenModules = recipe_modules;
     if (!PyStatus_Exception(status)) {
@@ -737,8 +738,8 @@ wizer_initialize(void)
     run_private(PREIMPORT);
     /* Then what the imports left behind is frozen out of the collector's way, so a program runs
      * without the collector walking it; run() undoes the freeze before it finalizes, so the
-     * snapshot finalizes as CPython does (the owner's answer to question 103, spec 073), at about
-     * 28 M fuel a call; spec 069's check (b) is coupled to it. The reference is taken here,
+     * snapshot finalizes as CPython does, at about
+     * 28 M fuel a call. The reference is taken here,
      * before the freeze and before any guest code, so a program cannot replace what run calls.
      * run() reseeds random and numpy.random from WASI entropy on every call, for whichever of
      * them a program has imported. */
@@ -881,7 +882,7 @@ run(void)
         fflush(NULL);
         return rc;
     }
-    /* The snapshot's freeze undone before finalizing, as shutdown does (spec 073, Decision 4):
+    /* The snapshot's freeze undone before finalizing, as shutdown does:
      * the atexit handlers and the teardown see the whole heap, so what a program hung on it is
      * finalized as in CPython. On the plain reactor nothing is frozen and nothing is taken. */
     if (unfreeze_function != NULL) {
@@ -902,7 +903,7 @@ run(void)
 }
 
 /* Show a failed call's exception and drop it, never through PyErr_Print, whose handling of a
- * pending SystemExit finalizes and exits (spec 055, the Confirmation's N1). */
+ * pending SystemExit finalizes and exits. */
 static void
 show_and_drop(void)
 {
@@ -915,7 +916,7 @@ show_and_drop(void)
 }
 
 /* An int's low byte, with no overflow path: a huge or negative guest-made int leaves no exception
- * pending (spec 055, the re-review's C1). The caller has checked PyLong_Check. */
+ * pending. The caller has checked PyLong_Check. */
 static int
 low_byte(PyObject *value)
 {
@@ -925,8 +926,7 @@ low_byte(PyObject *value)
 }
 
 /* The bootstrap's result read with no guest code run: an int is its low byte; an exact 2-tuple
- * (status, quit) is the status's low byte, plus 256 when quit is True itself; anything else is 1
- * (spec 055, Decision 2). */
+ * (status, quit) is the status's low byte, plus 256 when quit is True itself; anything else is 1. */
 static int
 turn_status(PyObject *result)
 {
@@ -941,7 +941,7 @@ turn_status(PyObject *result)
     return 1;
 }
 
-/* One turn of a session (spec 055, Decision 2): the code is `len` bytes of UTF-8 at `ptr`, a
+/* One turn of a session: the code is `len` bytes of UTF-8 at `ptr`, a
  * buffer from host_alloc that this function frees on every path. Returns the turn's exit status
  * (0 to 255), 256 plus it when the turn called exit() or quit(), or -1 for a refusal, which runs
  * no Python. A NULL pointer with a length above 0 is the host's out-of-memory: a MemoryError in
@@ -972,9 +972,9 @@ reactor_turn(int32_t ptr, int32_t len)
         reserve = malloc(RESERVE_BYTES); /* NULL on a full heap: the next turn tries again */
     }
     if (unfreeze_function == NULL) {
-        /* The first turn, before any Python runs (the re-review's N1): not in init_interpreter,
+        /* The first turn, before any Python runs, and not in init_interpreter,
          * which would put gc in every plain run's sys.modules. The snapshot took it already, in
-         * wizer.initialize (spec 073). */
+         * wizer.initialize. */
         PyObject *gc = PyImport_ImportModule("gc");
         unfreeze_function = gc != NULL ? PyObject_GetAttrString(gc, "unfreeze") : NULL;
         Py_XDECREF(gc);
@@ -1068,7 +1068,7 @@ reactor_turn_input(int32_t ptr, int32_t len)
     return 0;
 }
 
-/* A session's end (spec 055, Decisions 2 and 8): Python's normal shutdown, once, in an instance
+/* A session's end: Python's normal shutdown, once, in an instance
  * whose last turn returned. gc.unfreeze() first, so a snapshot's frozen heap is finalized as
  * CPython's own (the memo's section 8, P10b and P12). Returns 0, or 120 when finalization
  * reported an error, as run does; -1 for a refusal, which runs no Python. */

@@ -1,5 +1,5 @@
-"""A stand-in for setuptools_scm at configure time (matplotlib's, spec 023, Decision 2; statsmodels',
-spec 045, Decision 3).
+"""A stand-in for setuptools_scm at configure time, for matplotlib's and statsmodels'
+builds.
 
 matplotlib's meson.build asks `python3 -m setuptools_scm` for the project version (`__main__`);
 statsmodels' version script, `statsmodels/_build/git_version.py`, calls `get_version(root=...)`.

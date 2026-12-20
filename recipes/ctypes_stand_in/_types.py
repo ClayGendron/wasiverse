@@ -1,4 +1,4 @@
-"""The `ctypes` stand-in's types, factories, libraries and memory functions (spec 033, Decision 5).
+"""The `ctypes` stand-in's types, factories, libraries and memory functions.
 
 Imported by `ctypes.__getattr__` on the first lookup of a type name, never at `import ctypes`.
 
@@ -7,10 +7,10 @@ The rule: a name exists so that an import succeeds. Declaring a type works (a si
 `sizeof` answers where the answer is a true fact on wasm32. Anything that would load a library,
 touch memory or make an instance raises OSError with the message `import ctypes` raises today.
 Two exceptions:
-- (spec 037, Revised at build) `cast(address, F)`, an int (or None) to a function type F, gives an
+- `cast(address, F)`, an int (or None) to a function type F, gives an
   F that holds the integer and cannot be called. scipy's `_lib._ccallback_c` makes three at import,
   of its own test callbacks, so `import scipy` needs it; calling one raises OSError.
-- (spec 038, Decision 3) The numeric simple types and `c_void_p` hold values: an instance's
+- The numeric simple types and `c_void_p` hold values: an instance's
   `.value` is stored as wasm32 C stores it (an integer wraps to the type's width and signedness,
   `c_float` rounds to single precision, `c_bool` is a bool, `c_void_p` an unsigned 32-bit integer
   or None for NULL), and `cast(x, c_void_p)` of an int, None or a `c_void_p` is a new `c_void_p`.
@@ -79,7 +79,7 @@ class _CData(metaclass=_CType):
 
 
 class _SimpleCData(_CData):
-    """A simple type. Those of spec 038's Decision 3 set `_store_`, which turns a value into what
+    """A simple type. The numeric ones and `c_void_p` set `_store_`, which turns a value into what
     wasm32 C would store, and so hold values; for the others it is None and an instance refuses."""
 
     __numpy_dtype__ = _NumpyDtype()
@@ -116,8 +116,8 @@ class _SimpleCData(_CData):
         return bool(value)
 
     def __buffer__(self, flags):
-        """An instance has no memory to read (spec 033: touching memory raises), so `bytes()`,
-        `memoryview()` and `bytearray()` of it raise the OSError (038's build review, High 1)."""
+        """An instance has no memory to read (touching memory raises), so `bytes()`,
+        `memoryview()` and `bytearray()` of it raise the OSError too, as every other read does."""
         raise OSError(_MSG)
 
     __hash__ = None  # CPython's simple instances are unhashable
@@ -204,7 +204,7 @@ c_int64, c_uint64 = _widths[8]
 c_time_t = c_int64  # WASI's time_t is 8 bytes (SIZEOF_TIME_T in the build's _sysconfigdata)
 
 def _index(value):
-    """`operator.index` without importing `operator` (spec 038, Decision 6: the first lookup
+    """`operator.index` without importing `operator` (so the first lookup
     imports nothing a start has not): an object's `__index__`, or TypeError, as CPython says."""
     try:
         index = type(value).__index__
@@ -217,7 +217,7 @@ def _index(value):
 
 
 def _storer(code, bits):
-    """What wasm32 C stores for a value given to a numeric simple type (spec 038, Decision 3)."""
+    """What wasm32 C stores for a value given to a numeric simple type."""
     if code == "?":
         return bool
     if code == "f":
@@ -367,8 +367,8 @@ pydll = LibraryLoader(PyDLL)
 
 def cast(*args, **kwargs):
     """An address (an int, or None for NULL) cast to a function type: an instance holding it,
-    which cannot be called (spec 037). An int, None or a `c_void_p` cast to `c_void_p`: a new
-    `c_void_p` with that value (spec 038). Any other cast, or call, raises OSError."""
+    which cannot be called. An int, None or a `c_void_p` cast to `c_void_p`: a new
+    `c_void_p` with that value. Any other cast, or call, raises OSError."""
     obj, typ = args if len(args) == 2 and not kwargs else (None, None)
     if typ is c_void_p:
         if isinstance(obj, c_void_p):

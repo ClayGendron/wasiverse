@@ -1,4 +1,4 @@
-"""scipy.odr is not in this build (spec 037, Decision 9; decision 28).
+"""scipy.odr is not in this build.
 
 It needs ODRPACK, which is Fortran, and no Fortran compiler targets wasm32-wasip1; scipy deprecated
 the module for removal in 1.19, and with `_without-fortran` its build installs none of it. This

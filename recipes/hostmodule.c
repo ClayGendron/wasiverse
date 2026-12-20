@@ -1,7 +1,7 @@
-/* The host door: the builtin module `_host` (spec 003, Decision 5).
+/* The host door: the builtin module `_host`.
  *
- * The guest reaches its host through WASI preview1 and this one custom import, nothing else
- * (constitution section 4.4). A call passes a request frame; the host answers by asking the guest
+ * The guest reaches its host through WASI preview1 and this one custom import, nothing else,
+ * so the host decides everything the guest can reach. A call passes a request frame; the host answers by asking the guest
  * for memory through the exported `host_alloc`, writing the response there, and storing its
  * pointer and length at the two out-addresses. Frames are opaque bytes: their meaning is the
  * embedder's.

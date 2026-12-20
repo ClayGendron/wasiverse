@@ -1,4 +1,4 @@
-/* Rename header for the numpy cross build (spec 003), injected with -include into every numpy C file.
+/* Rename header for the numpy cross build, injected with -include into every numpy C file.
  *
  * numpy and pandas both define get_datetime_metadata_from_dtype: numpy's returns a pointer
  * (numpy/_core/src/multiarray/_datetime.h), pandas' vendored copy returns the struct by value

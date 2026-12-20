@@ -1,8 +1,8 @@
-"""matplotlib's figures, handed to the host as displays (spec 163): `module://host.figures`.
+"""matplotlib's figures, handed to the host as displays: `module://host.figures`.
 
 A matplotlib backend over Agg's canvas. Its `show()` sends each open figure as a display, its
 PNG and its repr, then closes them, as Jupyter's inline backend does. In figures mode the
-bootstrap selects it, unless the embedder's environment names a backend, and sends the figures a
+bootstrap selects it, unless the caller's environment names a backend, and sends the figures a
 cell leaves open at its end. Once the host keeps no more, the rest are closed unrendered.
 """
 

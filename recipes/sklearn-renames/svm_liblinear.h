@@ -1,5 +1,5 @@
 /* For sklearn.svm._liblinear's generated C and for svm/src/liblinear/linear.cpp, through
- * recipes/sklearn_file_includes.txt (spec 044, Decision 6). The module's C includes
+ * recipes/sklearn_file_includes.txt. The module's C includes
  * liblinear_helper.c, whose five global functions below share names with _libsvm's and
  * _libsvm_sparse's helpers; and liblinear_helper.c's set_parameter calls set_seed, which linear.cpp
  * defines from svm/src/newrand/newrand.h beside its own mt_rand and bounded_rand_int, as libsvm's

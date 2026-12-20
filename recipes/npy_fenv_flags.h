@@ -1,4 +1,4 @@
-/* numpy's own floating-point signals, kept in software (spec 099). Force-included into every numpy
+/* numpy's own floating-point signals, kept in software. Force-included into every numpy
  * C and C++ compile by recipes/wasi-numpy.cross, as npy_rename.h is.
  *
  * WebAssembly has no floating-point status flags, and wasi-libc's <fenv.h> defines no FE_INVALID,
@@ -17,8 +17,7 @@
  * so).
  *
  * Remove this file, and its two cross-file lines, when wasi-libc's <fenv.h> defines the flags (the
- * #error below stops the build that day) or when a numpy release keeps its own status without them
- * (context/upstream/30-numpy-fp-status-without-fenv-flags/facts.md). */
+ * #error below stops the build that day) or when a numpy release keeps its own status without them. */
 #ifndef WASI_PYTHON_NPY_FENV_FLAGS_H
 #define WASI_PYTHON_NPY_FENV_FLAGS_H
 
@@ -28,7 +27,7 @@
 #endif
 
 #if defined(FE_INVALID) || defined(FE_DIVBYZERO) || defined(FE_OVERFLOW) || defined(FE_UNDERFLOW)
-#error "the C library now defines floating-point exception flags: remove recipes/npy_fenv_flags.h (spec 099)"
+#error "the C library now defines floating-point exception flags: remove recipes/npy_fenv_flags.h"
 #endif
 
 #define FE_INVALID 0x01

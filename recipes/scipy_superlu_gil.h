@@ -1,5 +1,5 @@
 /* For scipy.sparse.linalg._dsolve's _superlu_utils.c only, through recipes/scipy_file_includes.txt
- * (spec 037, Decision 6; found at build: every spsolve aborted). SuperLU's calls release the GIL
+ * (found at build: every spsolve aborted). SuperLU's calls release the GIL
  * with CPython's PyEval_SaveThread (_superluobject.h's SLU_BEGIN_THREADS), and its memory hooks
  * take it back with numpy's NPY_ALLOW_C_API. numpy here is built without threads
  * (-Ddisable-threading: NPY_NO_SMP), so that macro is empty, the hook runs with no thread state,

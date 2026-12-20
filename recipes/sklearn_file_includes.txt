@@ -1,8 +1,8 @@
-# Per-file force-includes for scikit-learn's compile (spec 044, Decision 6), read by scripts/wasi-cc
+# Per-file force-includes for scikit-learn's compile, read by scripts/wasi-cc
 # when step 58 points WASI_CC_FILE_INCLUDES at the copy it renders into build/sklearn-build. Step 58
 # replaces @ROOT@ (the repository) and @SO@ (the extension modules' suffix,
 # .cpython-<tag>-wasm32-wasi.so). One entry per line: a suffix of the compiled source's path and the
-# header that compile gets as `-include` (spec 037's form; each matches one compile). A Cython
+# header that compile gets as `-include` (scipy's form; each matches one compile). A Cython
 # module's source is the C or C++ file meson generates in the module's private folder,
 # <module>@SO@.p/; two pairs of modules share a file name (_gradient_boosting.c, _utils.c), so those
 # entries name the folder. Step 58 checks the log: each entry matched exactly one compile.

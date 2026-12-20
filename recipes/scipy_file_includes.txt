@@ -1,4 +1,4 @@
-# Per-file force-includes for scipy's compile (spec 037, Decision 6), read by scripts/wasi-cc when
+# Per-file force-includes for scipy's compile, read by scripts/wasi-cc when
 # step 57 points WASI_CC_FILE_INCLUDES at the copy it renders into build/scipy-build (@ROOT@ is the
 # repository). One entry per line: a suffix of the compiled source's path, the header that compile
 # gets as `-include`, and, when it is not one, how many compiles it matches (xsf_wrappers.cpp is

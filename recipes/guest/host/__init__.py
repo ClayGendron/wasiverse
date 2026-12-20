@@ -1,6 +1,6 @@
-"""The guest's half of the tool protocol (spec 031): `from host import tools`.
+"""The program's half of the tool protocol: `from host import tools`.
 
-The embedder offers tools; `host.tools` asks for them when it is first imported and holds one
+The caller offers tools; `host.tools` asks for them when it is first imported and holds one
 function per tool. Importing `host` alone sends nothing. A failed call raises one of the classes
 below; each `ToolError` names its kind in `.kind`. A cancelled run is stopped by the runner at
 its next function entry, so `except ToolCancelled` is no place for clean-up.
@@ -16,7 +16,7 @@ class ToolError(Exception):
 
 
 class ToolDenied(ToolError, PermissionError):
-    """The embedder's gate or the tool refused the call (`denied`)."""
+    """The caller's gate or the tool refused the call (`denied`)."""
 
     kind = "denied"
 

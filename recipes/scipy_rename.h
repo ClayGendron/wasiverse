@@ -1,4 +1,4 @@
-/* Force-included in every scipy C and C++ compile (recipes/wasi-scipy.cross; spec 037, Decision 6):
+/* Force-included in every scipy C and C++ compile (recipes/wasi-scipy.cross):
  * the names that would clash in one static link with OpenBLAS, numpy, pandas or matplotlib, each
  * renamed to a name only scipy uses. Each entry is reviewed. */
 
@@ -10,7 +10,7 @@
 
 /* Init functions that share a name with another package's module (scripts/gen_inittab.py's
  * RENAMED table names the same three): Cython's shared utility module, which pandas also builds,
- * and spatial's _qhull, whose name matplotlib's _qhull shares (spec 043). */
+ * and spatial's _qhull, whose name matplotlib's _qhull shares. */
 #define PyInit__cyutility PyInit_scipy__cyutility
 #define __pyx_module_is_main__cyutility __pyx_module_is_main_scipy__cyutility
 #define PyInit__qhull PyInit_scipy_spatial__qhull

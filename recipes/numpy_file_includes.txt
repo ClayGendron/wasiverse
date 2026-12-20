@@ -1,4 +1,4 @@
-# Per-file force-includes for numpy's compile (spec 100, Decision 4), read by scripts/wasi-cc when
+# Per-file force-includes for numpy's compile, read by scripts/wasi-cc when
 # step 40 points WASI_CC_FILE_INCLUDES at the copy it renders into build/numpy-build (@ROOT@ is the
 # repository). One entry per line: a suffix of the compiled source's path, the header that compile
 # gets as `-include`, and, when it is not one, how many compiles it matches. Step 40 checks the log:

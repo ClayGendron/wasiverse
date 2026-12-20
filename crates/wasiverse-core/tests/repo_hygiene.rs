@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! Repository hygiene checks for the Rust workspace (`crates/`, `manifests/`, `examples/`):
+//! Repository hygiene checks for the Rust workspace (`crates/`, `manifests/`, `examples/`) and the
+//! build that makes the programs (`guests/`, `recipes/`, `scripts/`):
 //! enforces embedder neutrality (the names in `crates/embedders.list`) and keeps internal
 //! archive citations out of production code and comments, the program manuals and their
 //! example files.
@@ -128,7 +129,9 @@ fn sanitize_line_for_embedder_scan(rel: &Path, line: &str) -> String {
     cleaned
 }
 
-const SCANNED_DIRS: [&str; 8] = [
+// The build's recipes and scripts are read too: the in-sandbox package and the programs' start
+// code come from them, and their comments follow the same rule.
+const SCANNED_DIRS: [&str; 10] = [
     "crates",
     "manifests",
     "examples",
@@ -137,6 +140,8 @@ const SCANNED_DIRS: [&str; 8] = [
     "tests_wasiverse",
     "conformance",
     "guests",
+    "recipes",
+    "scripts",
 ];
 
 fn collect_scanned_files(root: &Path) -> Vec<PathBuf> {
