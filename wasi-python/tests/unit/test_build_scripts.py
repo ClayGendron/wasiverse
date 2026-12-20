@@ -1485,3 +1485,26 @@ def test_the_folder_table_stops_on_a_split_folder_or_its_size(tmp_path) -> None:
         None,
         None,
     ]
+
+
+ORACLE_SCRIPTS = ("sklearn_native_tests.sh", "cairo_native.sh")
+
+
+@pytest.mark.parametrize("name", ORACLE_SCRIPTS)
+def test_an_oracle_script_finds_the_repository_and_the_project(name) -> None:
+    """An oracle build reads the build's pins, steps and recipes from the repository, and its
+    own project from wasi-python's folder inside it. The script's lines that name those roots,
+    run as the script would run them, name both."""
+    script = paths.PROJECT / "tests" / "jobs" / "oracle" / name
+    roots = [line for line in script.read_text().splitlines() if re.match(r"(PROJECT|HERE)=", line)]
+    shown = subprocess.run(
+        ["sh", "-c", "\n".join([*roots, 'echo "${PROJECT:-}"', 'echo "$HERE"']), script],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert Path(shown[1]) == paths.REPO.resolve(), roots
+    for need in ("downloads", "scripts/steps/remove.sh", "scripts/steps/apply_patches.sh"):
+        assert (Path(shown[1]) / need).exists(), need
+    if "$PROJECT" in script.read_text():
+        assert Path(shown[0]) == paths.PROJECT.resolve(), roots

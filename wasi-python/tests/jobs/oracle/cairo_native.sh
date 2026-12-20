@@ -16,7 +16,9 @@
 # build/cairo-native/site/, which tests/harness/jobs.py puts first on the oracle's PYTHONPATH for
 # this job. It prints the host compiler's version first.
 set -eu
-HERE=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P)
+PROJECT=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P)
+# The build (downloads/, build/, scripts/, and recipes/) is the repository's, above the project.
+HERE=$(dirname "$PROJECT")
 D="$HERE/downloads"
 B="$HERE/build"
 T="$B/tools"
