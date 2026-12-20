@@ -11,14 +11,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
-use thiserror::Error;
 
 /// Raw TOML text of the built-in catalog manifest embedded at compile time.
 pub const EMBEDDED_MANIFEST_TOML: &str = include_str!("../artifacts.toml");
 
 /// Errors returned while parsing or querying a catalog manifest.
-#[derive(Debug, Error)]
-pub enum ManifestError {
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
     #[error("failed to parse the catalog's TOML: {0}")]
     Parse(#[from] toml::de::Error),
     #[error("unsupported catalog schema version {0}")]
@@ -205,15 +204,15 @@ pub struct CatalogManifest {
 
 impl CatalogManifest {
     /// Parse the compiled-in catalog manifest.
-    pub fn embedded() -> Result<Self, ManifestError> {
+    pub fn embedded() -> Result<Self, Error> {
         Self::from_toml_str(EMBEDDED_MANIFEST_TOML)
     }
 
     /// Parse and validate a manifest from TOML text.
-    pub fn from_toml_str(input: &str) -> Result<Self, ManifestError> {
+    pub fn from_toml_str(input: &str) -> Result<Self, Error> {
         let manifest: Self = toml::from_str(input)?;
         if manifest.schema_version != 1 {
-            return Err(ManifestError::UnsupportedSchema(manifest.schema_version));
+            return Err(Error::UnsupportedSchema(manifest.schema_version));
         }
         for program in &manifest.programs {
             for file in &program.files {
@@ -339,7 +338,7 @@ pub fn manual_text(file: &str) -> Option<&'static str> {
 }
 
 /// Validate that a string is a 64-character lowercase hexadecimal SHA-256 digest.
-pub fn validate_hex_sha256(digest: &str, asset: &str) -> Result<(), ManifestError> {
+pub fn validate_hex_sha256(digest: &str, asset: &str) -> Result<(), Error> {
     if digest.len() == 64
         && digest
             .bytes()
@@ -347,10 +346,7 @@ pub fn validate_hex_sha256(digest: &str, asset: &str) -> Result<(), ManifestErro
     {
         Ok(())
     } else {
-        Err(ManifestError::InvalidDigest(
-            digest.to_string(),
-            asset.to_string(),
-        ))
+        Err(Error::InvalidDigest(digest.to_string(), asset.to_string()))
     }
 }
 
@@ -361,11 +357,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Compute lowercase hex SHA-256 by streaming from a reader.
-pub fn sha256_reader<R: Read>(mut reader: R, asset: &str) -> Result<String, ManifestError> {
+pub fn sha256_reader<R: Read>(mut reader: R, asset: &str) -> Result<String, Error> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = reader.read(&mut buf).map_err(|source| ManifestError::Io {
+        let n = reader.read(&mut buf).map_err(|source| Error::Io {
             asset: asset.to_string(),
             source,
         })?;
@@ -378,13 +374,13 @@ pub fn sha256_reader<R: Read>(mut reader: R, asset: &str) -> Result<String, Mani
 }
 
 /// Verify an in-memory buffer matches its expected lowercase hex SHA-256.
-pub fn verify_bytes_sha256(bytes: &[u8], expected: &str, asset: &str) -> Result<(), ManifestError> {
+pub fn verify_bytes_sha256(bytes: &[u8], expected: &str, asset: &str) -> Result<(), Error> {
     validate_hex_sha256(expected, asset)?;
     let actual = sha256_hex(bytes);
     if actual == expected {
         Ok(())
     } else {
-        Err(ManifestError::DigestMismatch {
+        Err(Error::DigestMismatch {
             asset: asset.to_string(),
             expected: expected.to_string(),
             actual,
@@ -473,7 +469,7 @@ mod tests {
         let digest = sha256_hex(b"hello wasiverse");
         verify_bytes_sha256(b"hello wasiverse", &digest, "test.wasm").unwrap();
         let err = verify_bytes_sha256(b"tampered", &digest, "test.wasm").unwrap_err();
-        assert!(matches!(err, ManifestError::DigestMismatch { .. }));
+        assert!(matches!(err, Error::DigestMismatch { .. }));
     }
 
     #[test]
@@ -486,11 +482,11 @@ base_url = "https://example.invalid"
 "#;
         assert!(matches!(
             CatalogManifest::from_toml_str(bad_schema),
-            Err(ManifestError::UnsupportedSchema(99))
+            Err(Error::UnsupportedSchema(99))
         ));
         assert!(matches!(
             validate_hex_sha256("not-a-digest", "a.wasm"),
-            Err(ManifestError::InvalidDigest(_, _))
+            Err(Error::InvalidDigest(_, _))
         ));
     }
 

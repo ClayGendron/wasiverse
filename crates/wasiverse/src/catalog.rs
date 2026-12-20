@@ -18,14 +18,14 @@ impl Catalog {
     pub fn from_toml_str(text: &str) -> Result<Self, Error> {
         CatalogManifest::from_toml_str(text)
             .map(Self)
-            .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Manifest(e))))
+            .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Catalog(e))))
     }
 
     /// The catalog built into the crate, which a `Wasiverse` reads when it is given none.
     pub fn built_in() -> Result<Self, Error> {
         CatalogManifest::embedded()
             .map(Self)
-            .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Manifest(e))))
+            .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Catalog(e))))
     }
 
     /// The release the catalog's programs come from, such as `wasiverse-v0.1.0`.
@@ -44,5 +44,28 @@ impl Catalog {
 
     pub(crate) fn into_manifest(self) -> CatalogManifest {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_catalog_that_does_not_parse_names_the_catalogs_own_error() {
+        let err = Catalog::from_toml_str("schema_version = [").unwrap_err();
+        let Error::Store(store) = &err else {
+            panic!("{err:?}");
+        };
+        let source = std::error::Error::source(store).expect("the catalog's error");
+        assert!(source.is::<wasiverse_catalog::Error>(), "{source:?}");
+        let shown = format!("{store:?}");
+        assert!(shown.contains("StoreError(Catalog(Parse("), "{shown}");
+        assert!(!shown.contains("Manifest"), "{shown}");
+        assert!(
+            err.to_string()
+                .contains("catalog error: failed to parse the catalog's TOML"),
+            "{err}"
+        );
     }
 }

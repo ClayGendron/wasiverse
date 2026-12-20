@@ -32,7 +32,7 @@ pub enum Error {
     Precompiled(String),
     /// The catalog could not be read, or a file could not be hashed.
     #[error("catalog error: {0}")]
-    Manifest(#[from] ManifestError),
+    Catalog(#[from] wasiverse_catalog::Error),
     /// Reading or writing the store's folder failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

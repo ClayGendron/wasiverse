@@ -2,7 +2,6 @@
 //! Core error taxonomy and guest termination classifications for wasiverse.
 
 use thiserror::Error;
-use wasiverse_catalog::ManifestError;
 use wasiverse_wasi_p1::Errno;
 
 /// How a guest execution terminated.
@@ -103,7 +102,7 @@ pub enum CoreError {
     #[error("unverified compiled program refused: {0}")]
     UnverifiedModule(String),
     #[error("catalog error: {0}")]
-    Manifest(#[from] ManifestError),
+    Catalog(#[from] wasiverse_catalog::Error),
     #[error("WASI setup error: {0:?}")]
     WasiSetup(Errno),
     #[error("download or verification failed: {0}")]
