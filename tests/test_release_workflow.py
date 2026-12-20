@@ -2418,3 +2418,44 @@ def test_the_uv_check_finds_each_other_uv(wf: dict[str, Any]) -> None:
         "the key's version": changed(env={"UV_VERSION": "0.9.22"}),
     }.items():
         assert uv_faults(other), what
+
+
+NOT_BY_HAND = "github.event_name != 'workflow_dispatch'"
+
+
+def test_the_site_deploys_a_release_tag_only_from_main(tmp_path: Path) -> None:
+    """A tag the release refuses, being off main, deploys no site: its install lines would name
+    a release that never comes. A hand run deploys the ref it is given, as before."""
+    import yaml
+
+    docs = yaml.safe_load(WORKFLOW.with_name("docs.yml").read_text(encoding="utf-8"))
+    deploy = docs["jobs"]["deploy"]
+    assert deploy["needs"] == "build"
+    assert deploy["if"] == (
+        "github.repository == 'ClayGendron/wasiverse' && (startsWith(github.ref, "
+        "'refs/tags/wasiverse-v') || github.event_name == 'workflow_dispatch')"
+    )
+    assert deploy["permissions"] == {"contents": "read", "pages": "write", "id-token": "write"}
+    steps = deploy["steps"]
+    uses = [str(s.get("uses", "")).split("@")[0] for s in steps]
+    checkout = steps[uses.index("actions/checkout")]
+    gate = next(s for s in steps if "merge-base" in str(s.get("run", "")))
+    # Every run but a hand run is checked, so a run of any other kind fails closed.
+    assert checkout["if"] == gate["if"] == NOT_BY_HAND
+    assert checkout["with"] == {"fetch-depth": 0, "persist-credentials": False}
+    assert (
+        uses.index("actions/checkout")
+        < steps.index(gate)
+        < uses.index("actions/configure-pages")
+        < uses.index("actions/deploy-pages")
+    )
+    repo = PlanRepo(tmp_path / "repo", workspace_version())
+    for sha, passes in ((repo.on_main, True), (repo.off_main, False), (repo.rehearsal, False)):
+        done = run_bash(gate["run"], repo.at(sha), {"GITHUB_SHA": sha, "TAG": "wasiverse-v0"})
+        assert (done.returncode == 0) is passes, (sha, done.stderr)
+        if not passes:
+            assert "must be an ancestor of origin/main" in done.stderr
+    # With no main to read, as after a shallow fetch, the tag is refused.
+    repo.git("update-ref", "-d", "refs/remotes/origin/main")
+    done = run_bash(gate["run"], repo.at(repo.on_main), {"GITHUB_SHA": repo.on_main, "TAG": "x"})
+    assert done.returncode != 0
