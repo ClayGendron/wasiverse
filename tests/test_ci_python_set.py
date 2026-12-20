@@ -235,7 +235,8 @@ def set_job_problems(jobs: dict[str, list[str]]) -> list[str]:
     ):
         problems.append("no step id: key that prints release/set_key.py's key")
     uv = _index(steps, lambda s: s.get("uses", "").startswith("astral-sh/setup-uv@"))
-    if uv is None or steps[uv].get("with", {}).get("version") != "${{ env.UV_VERSION }}":
+    named = _mapping(_block(lines, "env", 4)).get("UV_VERSION")
+    if uv is None or not named or steps[uv].get("with", {}).get("version") != named:
         problems.append("its uv is not the one UV_VERSION names")
     restore = _index(steps, lambda s: s.get("uses", "").startswith("actions/cache/restore@"))
     if restore is None or steps[restore].get("id") != "restore":

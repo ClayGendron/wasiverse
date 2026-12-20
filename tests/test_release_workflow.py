@@ -2285,3 +2285,136 @@ def test_no_build_that_ships_can_be_given_the_test_feature(wf: dict[str, Any]) -
                 assert not named, (path, feature, named)
         tables = {k: v for k, v in cargo.items() if k != "features"}
         assert TEST_FEATURE not in _named_features(tables), path
+
+
+SETUP_UV = "astral-sh/setup-uv@"
+# A script that installs uv by a means no checksum holds.
+OTHER_UV = re.compile(
+    r"astral\.sh/uv|\bpipx?3?\s+install\b[^\n]*\buv\b|\bbrew\s+install\b[^\n]*\buv\b"
+    r"|\bcargo\s+install\b[^\n]*\buv\b"
+)
+
+
+def uv_faults(docs: dict[str, dict[str, Any]]) -> list[str]:
+    """Each place a workflow or local action installs a uv other than the release's, or by other
+    means: the same action at the same commit, the same version, the checksum of the runner's
+    build from the platform table, and the action's own cache off."""
+    table = _release_module("platforms").PLATFORMS
+    by_runner = {p.runner: p.uv_sha256 for p in table}
+    release = docs["release.yml"]
+    setups = [
+        s
+        for j in release["jobs"].values()
+        for s in j.get("steps", [])
+        if str(s.get("uses", "")).startswith(SETUP_UV)
+    ]
+    if not setups:
+        return ["release.yml installs no uv"]
+    uses, version = setups[0]["uses"], str(setups[0]["with"]["version"])
+    faults = []
+
+    def held(where: str, step: dict[str, Any], runner: str, row_list: list[Any]) -> None:
+        given = step.get("with") or {}
+        if step["uses"] != uses:
+            faults.append(f"{where}: {step['uses']}, not release.yml's {uses}")
+        if set(given) != {"version", "checksum", "enable-cache"}:
+            faults.append(f"{where}: inputs {sorted(given)}, not version, checksum, enable-cache")
+        if str(given.get("version")) != version:
+            faults.append(f"{where}: uv {given.get('version')!r}, not {version!r}")
+        if str(given.get("enable-cache")).lower() != "false":
+            faults.append(f"{where}: the action's own cache is on")
+        checksum = str(given.get("checksum"))
+        if checksum == "${{ matrix.uv_checksum }}" and runner == "${{ matrix.runner }}":
+            # Each row's checksum is its runner's, row by row.
+            for row in row_list or [{}]:
+                if by_runner.get(row.get("runner")) != row.get("uv_checksum"):
+                    faults.append(f"{where}: row {row} takes another runner's uv")
+        elif by_runner.get(runner) != checksum:
+            faults.append(f"{where}: checksum {checksum!r} is not the table's for {runner!r}")
+
+    for file, doc in docs.items():
+        envs = [doc.get("env") or {}]
+        for name, j in (doc.get("jobs") or {}).items():
+            envs.append(j.get("env") or {})
+            include = ((j.get("strategy") or {}).get("matrix") or {}).get("include") or []
+            for i, step in enumerate(j.get("steps", [])):
+                where = f"{file} {name} step {i}"
+                envs.append(step.get("env") or {})
+                if OTHER_UV.search(str(step.get("run", ""))):
+                    faults.append(f"{where}: installs uv by a script")
+                if not str(step.get("uses", "")).startswith(SETUP_UV):
+                    continue
+                runner = str(j.get("runs-on", ""))
+                # A step of a matrix job that runs on one runner names it in its condition.
+                only = re.fullmatch(r"matrix\.os == '([^']+)'", str(step.get("if", "")))
+                if only:
+                    runner = only[1]
+                held(where, step, runner, include)
+        for step in (doc.get("runs") or {}).get("steps", []):
+            if str(step.get("uses", "")).startswith(SETUP_UV):
+                faults.append(f"{file}: installs uv in an action, apart from its job's runner")
+            if OTHER_UV.search(str(step.get("run", ""))):
+                faults.append(f"{file}: installs uv by a script")
+        # The Python set's key hashes UV_VERSION, so it names the uv that is installed.
+        for env in envs:
+            if "UV_VERSION" in env and str(env["UV_VERSION"]) != version:
+                faults.append(f"{file}: UV_VERSION {env['UV_VERSION']!r}, not {version!r}")
+    return faults
+
+
+def workflow_docs() -> dict[str, dict[str, Any]]:
+    import yaml
+
+    folder = REPO_ROOT / ".github"
+    files = sorted((folder / "workflows").glob("*.y*ml"))
+    files += sorted((folder / "actions").glob("*/action.y*ml"))
+    return {
+        f.relative_to(folder / "workflows").as_posix()
+        if f.parent.name == "workflows"
+        else f.relative_to(folder).as_posix(): yaml.safe_load(f.read_text(encoding="utf-8"))
+        for f in files
+    }
+
+
+def test_every_workflow_installs_the_release_s_uv_by_version_and_checksum(
+    wf: dict[str, Any],
+) -> None:
+    """The root lock is written by one uv. A workflow on another may read it otherwise, and one
+    installed without its checksum is whatever the download gave."""
+    docs = workflow_docs()
+    assert {"release.yml", "docs.yml", "set-cache.yml", "wasiverse-ci.yml"} <= set(docs)
+    assert uv_faults(docs) == []
+
+
+def test_the_uv_check_finds_each_other_uv(wf: dict[str, Any]) -> None:
+    docs = workflow_docs()
+    ci = docs["wasiverse-ci.yml"]
+    name, j = next(
+        (n, j)
+        for n, j in ci["jobs"].items()
+        if any(str(s.get("uses", "")).startswith(SETUP_UV) for s in j.get("steps", []))
+    )
+    at = next(i for i, s in enumerate(j["steps"]) if str(s.get("uses", "")).startswith(SETUP_UV))
+    step = j["steps"][at]
+
+    def changed(new_step: dict[str, Any] | None = None, env: Any = None) -> dict[str, Any]:
+        steps = list(j["steps"])
+        if new_step is not None:
+            steps[at] = new_step
+        new_job = {**j, "steps": steps, **({"env": env} if env is not None else {})}
+        return {**docs, "wasiverse-ci.yml": {**ci, "jobs": {**ci["jobs"], name: new_job}}}
+
+    w = step["with"]
+    for what, other in {
+        "another version": changed({**step, "with": {**w, "version": "0.9.22"}}),
+        "no checksum": changed({**step, "with": {k: v for k, v in w.items() if k != "checksum"}}),
+        "another runner's checksum": changed({**step, "with": {**w, "checksum": "0" * 64}}),
+        "the action's cache": changed({**step, "with": {**w, "enable-cache": True}}),
+        "another commit": changed({**step, "uses": SETUP_UV + "0" * 40}),
+        "the newest": changed({**step, "with": {**w, "version": "latest"}}),
+        "an extra input": changed({**step, "with": {**w, "python-version": "3.14"}}),
+        "an installer script": changed({"run": "curl -LsSf https://astral.sh/uv/install.sh | sh"}),
+        "pip": changed({"run": "pip install uv==0.9.22"}),
+        "the key's version": changed(env={"UV_VERSION": "0.9.22"}),
+    }.items():
+        assert uv_faults(other), what

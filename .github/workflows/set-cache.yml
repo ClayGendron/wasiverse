@@ -25,7 +25,7 @@ concurrency:
 
 env:
   SOURCE_DATE_EPOCH: "1767225600"
-  UV_VERSION: "0.9.22"
+  UV_VERSION: "0.13.5"
   UV_LOCKED: "1"
   UV_PYTHON: "3.14.2"
   UV_BUILD_CONSTRAINT: release/build-constraints.txt
@@ -46,7 +46,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: ${{ env.UV_VERSION }}
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
       - name: The set's key (release/set_key.py prints what it hashes)
         id: key
@@ -73,7 +74,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: ${{ env.UV_VERSION }}
+          version: "0.13.5"
+          checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
           enable-cache: false
       - name: Download the pinned inputs
         run: scripts/00_download.sh

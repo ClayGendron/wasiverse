@@ -16,7 +16,6 @@ on:
 permissions: {}
 
 env:
-  UV_VERSION: "0.9.22"
   UV_LOCKED: "1"
   UV_PYTHON: "3.14.2"
 
@@ -33,7 +32,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: ${{ env.UV_VERSION }}
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
       - name: Build wasiverse's site (a warning is an error)
         run: uv run --group docs mkdocs build --strict
