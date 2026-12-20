@@ -139,7 +139,7 @@ function determinismToNative(determinism) {
 // stable listings and file details, and one bit pattern for every NaN.
 function deterministic(seed) {
   const { seed: hex } = determinismToNative({ seed }) ?? {};
-  if (hex === undefined) throw invalid("determinism.seed must be 32 bytes");
+  if (typeof hex !== "string") throw invalid("determinism.seed must be 32 bytes");
   const raw = rethrow(() => loadNative().deterministic(hex));
   const big = (v) => (v === null ? null : BigInt(v));
   return {
@@ -161,7 +161,7 @@ const COMMON_KEYS = [
   "maxHostCallBytes", "maxStagedBytes", "maxToolRequests", "maxToolRequestBytes", "onHostCall",
   "tools", "gate", "determinism", "results", "figures",
 ];
-const RUN_KEYS = ["stdin", "outputKeep", "onOutput", "signal", "entrypoint", "allowHostCall"];
+const RUN_KEYS = ["stdin", "outputKeep", "onOutput", "signal"];
 const GRANT_KEYS = new Set(["hostPath", "sandboxPath", "writable"]);
 const SNAPSHOT_FROM_KEYS = new Set(["code", "packages"]);
 const KEYS = {
@@ -170,6 +170,8 @@ const KEYS = {
   wasm: new Set([
     ...COMMON_KEYS.filter((k) => k !== "importPath" && k !== "localImports"),
     ...RUN_KEYS,
+    // A catalog program starts where its entry says, and has no host call of its own.
+    "entrypoint", "allowHostCall",
     "maxWasmBytes", "maxWasmBlocks", "maxWasmBlockLocals",
   ]),
   session: new Set([...COMMON_KEYS, "snapshot", "idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]),
@@ -285,7 +287,8 @@ function prepareOptions(options, kind) {
     for (const key of ["idleTimeoutMs", "lifetimeMs"]) {
       if (o[key] !== undefined) native[key] = millisOpt(o[key], key);
     }
-    if (o.shutdownTimeoutMs !== undefined) {
+    // `null` gives the default, as it means "left out" for every other option.
+    if (o.shutdownTimeoutMs !== undefined && o.shutdownTimeoutMs !== null) {
       const wrong = "shutdownTimeoutMs must be finite and not negative";
       native.shutdownTimeoutMs = checkMillis(o.shutdownTimeoutMs, "shutdownTimeoutMs", wrong, true);
     }
@@ -865,7 +868,7 @@ class Session {
   // async.
   close() {
     const handlers = this._handlers;
-    this._native.close((ev) => wire(serveSync(ev, handlers)));
+    rethrow(() => this._native.close((ev) => wire(serveSync(ev, handlers))));
     this._closing.abort();
     this._ended();
   }
@@ -1068,11 +1071,11 @@ class Wasiverse {
   // The manual of any name the catalog answers to, or null.
   manual(name) {
     checkName(name, "manual");
-    return this._native.manual(name) ?? null;
+    return rethrow(() => this._native.manual(name)) ?? null;
   }
 
   stats() {
-    return this._native.stats();
+    return rethrow(() => this._native.stats());
   }
 }
 

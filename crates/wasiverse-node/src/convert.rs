@@ -38,7 +38,37 @@ pub fn lib_err(err: Error) -> napi::Error {
         let detail = b64_encode(detail.to_string().as_bytes());
         return napi::Error::new(Status::GenericFailure, format!("[{code} {detail}] {err}"));
     }
+    if let Error::Invalid { message } = &err
+        && let Some(message) = in_node_words(message)
+    {
+        return coded_error(code, message);
+    }
     coded_error(code, err)
+}
+
+/// The core names a limit it refuses as Python spells it. Node names the option in camel case, a
+/// time in milliseconds, and `null` for no limit, so the caller reads the name it wrote.
+fn in_node_words(message: &str) -> Option<String> {
+    let name = message.strip_suffix(" must be positive, or None for no limit")?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        return None;
+    }
+    let mut camel = String::new();
+    let mut upper = false;
+    for c in name.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            camel.push(c.to_ascii_uppercase());
+            upper = false;
+        } else {
+            camel.push(c);
+        }
+    }
+    if matches!(name, "timeout" | "idle_timeout" | "lifetime") {
+        camel.push_str("Ms");
+    }
+    Some(format!("{camel} must be positive, or null for no limit"))
 }
 
 /// An argument JavaScript passed wrongly, with the code the library gives a wrong argument.
@@ -223,6 +253,29 @@ mod tests {
         }
         let five = millis(&json!({ "timeoutMs": 5.0 }), "timeoutMs", None).unwrap();
         assert_eq!(five, Some(Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn a_limit_the_core_refuses_is_named_as_node_spells_it() {
+        let said = |m: &str| in_node_words(&format!("{m} must be positive, or None for no limit"));
+        assert_eq!(
+            said("max_open_files").unwrap(),
+            "maxOpenFiles must be positive, or null for no limit"
+        );
+        assert_eq!(
+            said("idle_timeout").unwrap(),
+            "idleTimeoutMs must be positive, or null for no limit"
+        );
+        assert_eq!(
+            said("lifetime").unwrap(),
+            "lifetimeMs must be positive, or null for no limit"
+        );
+        assert_eq!(
+            said("max_wasm_blocks").unwrap(),
+            "maxWasmBlocks must be positive, or null for no limit"
+        );
+        assert_eq!(said("Max wasm"), None);
+        assert_eq!(in_node_words("max_memory_bytes cannot exceed 4 GiB"), None);
     }
 
     #[test]

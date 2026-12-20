@@ -1943,6 +1943,39 @@ testCase("every_option_is_checked_for_its_type_before_it_is_sent", () => {
   }
 });
 
+// Every error the library throws carries one of its codes, a `null` shutdown time is the default
+// as `null` is for every other option, and a catalog run refuses what only a module of the
+// caller's own takes.
+testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const detached = () => {
+    const view = new Uint8Array(8);
+    structuredClone(view.buffer, { transfer: [view.buffer] });
+    return view;
+  };
+  const coded = (message) => (err) => err.code === ERROR_CODES.INVALID && (message === undefined || err.message === message);
+  try {
+    assert.throws(() => deterministic(null), coded("determinism.seed must be 32 bytes"));
+    // eslint-disable-next-line no-sparse-arrays
+    await assert.rejects(wv.download([, "toy"]), coded("download takes an array of program names"));
+    const gone = "a Uint8Array whose memory was detached has no bytes to read";
+    assert.throws(() => wv.runWasm(detached(), ["0"]), coded(gone));
+    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { stdin: detached() }), coded(gone));
+    assert.throws(() => deterministic(detached()), coded(gone));
+    assert.throws(() => wv.run("toy", [], { entrypoint: "command" }), coded("unknown option 'entrypoint'"));
+    assert.throws(() => wv.run("toy", [], { allowHostCall: true }), coded("unknown option 'allowHostCall'"));
+    const limit = (name) => coded(`${name} must be positive, or null for no limit`);
+    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxOpenFiles: 0 }), limit("maxOpenFiles"));
+    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxWasmBlocks: 0 }), limit("maxWasmBlocks"));
+    const sess = wv.openSession("toy", { shutdownTimeoutMs: null });
+    assert.equal(sess.run("one;").exitCode, 0);
+    sess.close();
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
@@ -3219,7 +3252,7 @@ testCase("a_sessions_bounds_are_checked_and_default_to_idle_alone", () => {
     for (const [opts, message] of [
       [{ idleTimeoutMs: 0 }, "idleTimeoutMs must be finite and positive, or null for no limit"],
       [{ lifetimeMs: -1 }, "lifetimeMs must be finite and positive, or null for no limit"],
-      [{ shutdownTimeoutMs: null }, "shutdownTimeoutMs must be finite and not negative"],
+      [{ shutdownTimeoutMs: -1 }, "shutdownTimeoutMs must be finite and not negative"],
     ]) {
       throwsWith(() => wv.openSession("toy", opts), ERROR_CODES.INVALID, message);
     }

@@ -357,8 +357,8 @@ export interface SessionOptions extends CommonOptions {
   idleTimeoutMs?: number | null;
   /** How long the session may live from its opening. Default `null`, no limit. */
   lifetimeMs?: number | null;
-  /** How long the program's own shutdown may take at a close. Default 5000; not `null`. */
-  shutdownTimeoutMs?: number;
+  /** How long the program's own shutdown may take at a close. Default 5000, which `null` also means. */
+  shutdownTimeoutMs?: number | null;
 }
 
 /** One turn's input and limits. A limit left out is the session's; `null` lifts it for this turn. */

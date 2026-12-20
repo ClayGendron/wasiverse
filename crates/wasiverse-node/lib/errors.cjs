@@ -90,7 +90,12 @@ function errorMessageOf(err) {
 function toBuffer(input) {
   if (Buffer.isBuffer(input)) return input;
   if (input instanceof Uint8Array) {
-    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+    // A view whose memory was moved away, by a transfer, has no bytes to read.
+    try {
+      return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+    } catch {
+      throw invalid("a Uint8Array whose memory was detached has no bytes to read");
+    }
   }
   if (typeof input === "string") return Buffer.from(input, "utf8");
   throw invalid("expected Buffer, Uint8Array, or string");
