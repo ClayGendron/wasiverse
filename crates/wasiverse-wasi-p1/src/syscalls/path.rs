@@ -309,18 +309,53 @@ async fn is_folder<T: WasiHostAccess>(
     if resolved.rel == ctx.dir_rel {
         return Ok(Ok(()));
     }
+    Ok(match stat_of(caller, ctx, resolved, follow).await? {
+        Ok(FileType::Directory) => Ok(()),
+        Ok(_) => Err(Errno::NotDir),
+        Err(e) => Err(e),
+    })
+}
+
+/// The type of the path's last name, looked at through a last link when `follow` is set, or
+/// the lookup's own error.
+async fn stat_of<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    resolved: &ResolvedPath,
+    follow: bool,
+) -> WasmtimeResult<Result<FileType, Errno>> {
     let req = FsRequest::StatPath {
         mount_id: ctx.mount_id,
         path: resolved.rel.clone(),
         follow_symlinks: follow,
     };
     let paths = vec![resolved.guest_abs.clone()];
-    let reply = dispatch_fs(caller, ctx.mount_idx, req, paths, false).await?;
-    Ok(match reply {
-        Ok(FsReply::Stat(st)) if st.file_type == FileType::Directory => Ok(()),
-        Ok(FsReply::Stat(_)) => Err(Errno::NotDir),
-        Ok(_) => Err(Errno::Io),
-        Err(e) => Err(e),
+    Ok(
+        match dispatch_fs(caller, ctx.mount_idx, req, paths, false).await? {
+            Ok(FsReply::Stat(st)) => Ok(st.file_type),
+            Ok(_) => Err(Errno::Io),
+            Err(e) => Err(e),
+        },
+    )
+}
+
+/// The errno for a new name whose path names a folder, by a last `/` or `.`: a new name is
+/// never made there. A name that is there is EEXIST. A last `.` looks through the name to the
+/// folder it names, so a file there is ENOTDIR. A last `/` alone looks at the name itself, so
+/// any name there, a link that points nowhere too, is EEXIST. A missing name is ENOENT.
+async fn new_name_naming_a_folder<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    resolved: &ResolvedPath,
+) -> WasmtimeResult<Errno> {
+    let found = if resolved.last_is_dot {
+        named_folder(caller, ctx, resolved).await?
+    } else {
+        stat_of(caller, ctx, resolved, false).await?.map(|_| ())
+    };
+    Ok(match found {
+        Ok(()) => Errno::Exist,
+        Err(e) => e,
     })
 }
 
@@ -1172,7 +1207,12 @@ async fn handle_path_symlink<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_SYMLINK) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if resolved.rel.is_empty() || resolved.trailing_slash {
+    if resolved.trailing_slash {
+        return Ok(new_name_naming_a_folder(caller, &ctx, &resolved)
+            .await?
+            .as_i32());
+    }
+    if resolved.rel.is_empty() {
         return Ok(Errno::Exist.as_i32());
     }
     let req = FsRequest::Symlink {
@@ -1230,8 +1270,20 @@ async fn handle_path_link<T: WasiHostAccess>(
     {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if old_res.trailing_slash || new_res.trailing_slash {
-        return Ok(Errno::NoEnt.as_i32());
+    // The old name is looked up first, through a link when its path names a folder. A folder
+    // is never linked, but a new name that cannot be made says so first.
+    let old_is_folder = old_res.trailing_slash
+        && match named_folder(caller, &old_ctx, &old_res).await? {
+            Ok(()) => true,
+            Err(e) => return Ok(e.as_i32()),
+        };
+    if new_res.trailing_slash {
+        return Ok(new_name_naming_a_folder(caller, &new_ctx, &new_res)
+            .await?
+            .as_i32());
+    }
+    if old_is_folder {
+        return Ok(Errno::Perm.as_i32());
     }
     let req = FsRequest::Link {
         mount_id: old_ctx.mount_id,

@@ -3787,8 +3787,8 @@ const DOT_ROWS: &[DotRow] = &[
     ("rename", &["d/.", "e"], Errno::Busy),
     ("rename", &["d", "e/."], Errno::NoEnt),
     ("rename", &["d", "f/."], Errno::NotDir),
-    ("link", &["f/.", "h"], Errno::NoEnt),
-    ("symlink", &["f", "s/."], Errno::Exist),
+    ("link", &["f/.", "h"], Errno::NotDir),
+    ("symlink", &["f", "s/."], Errno::NoEnt),
 ];
 
 /// The same over links in `/w`: `ld` to the folder `d` and `lf` to the file `f`. The link is
@@ -4073,6 +4073,39 @@ const LAST_PART_ROWS: &[DotRow] = &[
     ("unlink", &["new/."], Errno::NoEnt),
     ("unlink", &["d/."], Errno::IsDir),
     ("unlink", &["."], Errno::IsDir),
+    // A new name for link or symlink is never made where the path names a folder. A last `/`
+    // alone looks at the name itself: anything there is EEXIST, and a missing name ENOENT. A
+    // last `.` looks through the name to a folder: a folder is EEXIST, a file ENOTDIR, and a
+    // missing name ENOENT.
+    ("link", &["f", "f/"], Errno::Exist),
+    ("link", &["f", "d/"], Errno::Exist),
+    ("link", &["f", "new/"], Errno::NoEnt),
+    ("link", &["f", "f/."], Errno::NotDir),
+    ("link", &["f", "d/."], Errno::Exist),
+    ("link", &["f", "new/."], Errno::NoEnt),
+    ("link", &["f", "."], Errno::Exist),
+    ("symlink", &["t", "f/"], Errno::Exist),
+    ("symlink", &["t", "f//"], Errno::Exist),
+    ("symlink", &["t", "d/"], Errno::Exist),
+    ("symlink", &["t", "new/"], Errno::NoEnt),
+    ("symlink", &["t", "f/x/"], Errno::NotDir),
+    ("symlink", &["t", "f/."], Errno::NotDir),
+    ("symlink", &["t", "d/."], Errno::Exist),
+    ("symlink", &["t", "new/."], Errno::NoEnt),
+    ("symlink", &["t", "."], Errno::Exist),
+    // The old name of a link is looked up through a link when its path names a folder. A
+    // folder is never linked, so it is EPERM; a file there is ENOTDIR, and a missing name
+    // ENOENT.
+    ("link", &["f/", "h"], Errno::NotDir),
+    ("link", &["f/.", "h"], Errno::NotDir),
+    ("link", &["d/", "h"], Errno::Perm),
+    ("link", &["d/.", "h"], Errno::Perm),
+    ("link", &[".", "h"], Errno::Perm),
+    ("link", &["new/", "h"], Errno::NoEnt),
+    // Where both names fail, the new name's answer comes first unless the old one is missing
+    // or no folder.
+    ("link", &["d/", "f/"], Errno::Exist),
+    ("link", &["new/", "f/"], Errno::NoEnt),
 ];
 
 /// The same over the links `ld` to `d`, `lf` to `f`, and `dang` to a name that is not there.
@@ -4085,6 +4118,20 @@ const LINK_LAST_PART_ROWS: &[DotRow] = &[
     ("unlink", &["ld/."], Errno::IsDir),
     ("unlink", &["lf/."], Errno::NotDir),
     ("unlink", &["dang/."], Errno::NoEnt),
+    ("link", &["f", "ld/"], Errno::Exist),
+    ("link", &["f", "lf/"], Errno::Exist),
+    ("link", &["f", "dang/"], Errno::Exist),
+    ("link", &["f", "ld/."], Errno::Exist),
+    ("link", &["f", "lf/."], Errno::NotDir),
+    ("link", &["f", "dang/."], Errno::NoEnt),
+    ("symlink", &["t", "ld/"], Errno::Exist),
+    ("symlink", &["t", "dang/"], Errno::Exist),
+    ("symlink", &["t", "ld/."], Errno::Exist),
+    ("symlink", &["t", "lf/."], Errno::NotDir),
+    ("symlink", &["t", "dang/."], Errno::NoEnt),
+    ("link", &["ld/", "h"], Errno::Perm),
+    ("link", &["lf/", "h"], Errno::NotDir),
+    ("link", &["dang/", "h"], Errno::NoEnt),
 ];
 
 /// Check that the rows left the links and what they point to as they were.

@@ -345,3 +345,31 @@ def test_unlink_of_a_path_that_names_a_folder_answers_as_on_linux(
     EISDIR, a file ENOTDIR, and a missing name ENOENT."""
     rows = ["unlink,/w/f/", "unlink,/w/f/.", "unlink,/w/d/", "unlink,/w/new/"]
     assert _answers(where, tmp_path, rows) == ["ENOTDIR", "ENOTDIR", "EISDIR", "ENOENT"]
+
+
+def test_a_new_name_that_names_a_folder_is_never_made_by_link_or_symlink(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A new name whose path ends in `/` is EEXIST when the name is there and ENOENT when it is
+    not. One that ends in `.` names a folder, so a file there is ENOTDIR. An old name that
+    names a folder looks the name up: a file is ENOTDIR and a folder is never linked."""
+    rows = [
+        "link,/w/f,/w/f/",
+        "link,/w/f,/w/new/",
+        "link,/w/f,/w/f/.",
+        "symlink,t,/w/d/",
+        "symlink,t,/w/new/",
+        "symlink,t,/w/f/.",
+        "link,/w/f/,/w/h",
+        "link,/w/d/,/w/h",
+    ]
+    assert _answers("grant", tmp_path, rows) == [
+        "EEXIST",
+        "ENOENT",
+        "ENOTDIR",
+        "EEXIST",
+        "ENOENT",
+        "ENOTDIR",
+        "ENOTDIR",
+        "EPERM",
+    ]
