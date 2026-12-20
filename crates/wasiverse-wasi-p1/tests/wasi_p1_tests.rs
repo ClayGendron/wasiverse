@@ -4336,3 +4336,231 @@ fn a_close_at_the_file_call_limit_leaves_the_file_to_the_ending() {
     assert_eq!(asked, vec!["open"]);
     assert_eq!(state.open_handles_in_fd_order().len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// A poll answers for what a number names now: after a renumber, a close, or on a mount
+// ---------------------------------------------------------------------------
+
+/// One poll of one subscription after `setup`, on a writable mount at `/work` (descriptor 3)
+/// that holds `f.txt`, `g.txt`, and the folder `d`, with eight bytes on stdin. `setup` may set
+/// `$f` and `$g` with `$open_ro`, `$open_rw`, or `$open_dir` and must leave the number to poll in
+/// `$p`. Returns the poll's own errno, the count of events, and the event's errno and byte count.
+fn poll_after(setup: &str, event: u8) -> (u32, u32, u16, u64) {
+    let mem_fs = MemFs::new(true, 4096);
+    mem_fs.add_file_bytes("f.txt", b"f-bytes".to_vec());
+    mem_fs.add_file_bytes("g.txt", b"g-bytes".to_vec());
+    mem_fs.add_dir("d");
+    let cfg = WasiConfig {
+        stdin: b"in-bytes".to_vec(),
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(mem_fs.into_arc()),
+            count_calls: true,
+        }],
+        ..WasiConfig::default()
+    };
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_renumber" (func $renumber (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "f.txt")
+      (data (i32.const 1032) "g.txt")
+      (data (i32.const 1040) "d")
+      (func $check (param i32) (if (local.get 0) (then unreachable)))
+      (func $open (param $path i32) (param $len i32) (param $oflags i32) (param $rights i64) (result i32)
+        (call $check (call $path_open (i32.const 3) (i32.const 0) (local.get $path) (local.get $len)
+          (local.get $oflags) (local.get $rights) (i64.const 0) (i32.const 0) (i32.const 96)))
+        (i32.load (i32.const 96)))
+      (func $open_ro (param $path i32) (result i32)
+        (call $open (local.get $path) (i32.const 5) (i32.const 0) (i64.const {r_ro})))
+      (func $open_rw (param $path i32) (result i32)
+        (call $open (local.get $path) (i32.const 5) (i32.const 0) (i64.const {r_rw})))
+      (func $open_dir (result i32)
+        (call $open (i32.const 1040) (i32.const 1) (i32.const {o_dir}) (i64.const {r_ro})))
+      (func (export "_start")
+        (local $f i32)
+        (local $g i32)
+        (local $p i32)
+        {setup}
+        (i64.store (i32.const 128) (i64.const 7))
+        (i32.store8 (i32.const 136) (i32.const {event}))
+        (i32.store (i32.const 144) (local.get $p))
+        (i32.store (i32.const 0)
+          (call $poll_oneoff (i32.const 128) (i32.const 256) (i32.const 1) (i32.const 320)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+        r_rw = rights::FILE_RW,
+        o_dir = oflags::DIRECTORY,
+    );
+    let (res, _state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    let errno = u16::from_le_bytes(mem[264..266].try_into().unwrap());
+    (
+        read_u32_le(&mem, 0),
+        read_u32_le(&mem, 320),
+        errno,
+        read_u64_le(&mem, 272),
+    )
+}
+
+const READ: u8 = eventtype::FD_READ;
+const WRITE: u8 = eventtype::FD_WRITE;
+const OPEN_F: &str = "(local.set $f (call $open_ro (i32.const 1024)))";
+const OPEN_G: &str = "(local.set $g (call $open_ro (i32.const 1032)))";
+
+#[test]
+fn a_poll_answers_for_what_each_number_names_after_a_renumber_or_a_close() {
+    let ok = Errno::Success.as_u16();
+    let badf = Errno::Badf.as_u16();
+    let cases: Vec<(&str, String, u8, (u16, u64))> = vec![
+        // A file the program opened on a mount is ready to read; stdin reports its bytes left.
+        (
+            "a mount's file",
+            format!("{OPEN_F} (local.set $p (local.get $f))"),
+            READ,
+            (ok, 1),
+        ),
+        (
+            "stdin",
+            "(local.set $p (i32.const 0))".into(),
+            READ,
+            (ok, 8),
+        ),
+        (
+            "a mount's file opened for writing",
+            "(local.set $f (call $open_rw (i32.const 1024))) (local.set $p (local.get $f))".into(),
+            WRITE,
+            (ok, 65536),
+        ),
+        (
+            "a mount's file opened for reading only, polled for writing",
+            format!("{OPEN_F} (local.set $p (local.get $f))"),
+            WRITE,
+            (badf, 0),
+        ),
+        // A number the program never held, or closed, is not ready: it answers EBADF.
+        (
+            "a number never given",
+            "(local.set $p (i32.const 99))".into(),
+            READ,
+            (badf, 0),
+        ),
+        (
+            "a closed file",
+            format!(
+                "{OPEN_F} (call $check (call $close (local.get $f))) (local.set $p (local.get $f))"
+            ),
+            READ,
+            (badf, 0),
+        ),
+        // A folder is no stream to read: the mount's preopen and a folder it opened.
+        (
+            "the mount's preopen",
+            "(local.set $p (i32.const 3))".into(),
+            READ,
+            (badf, 0),
+        ),
+        (
+            "a mount's folder",
+            "(local.set $f (call $open_dir)) (local.set $p (local.get $f))".into(),
+            READ,
+            (badf, 0),
+        ),
+        // After a renumber, the old number is gone and the new one names the moved file.
+        (
+            "a file renumbered away, at its old number",
+            format!(
+                "{OPEN_F} {OPEN_G} (call $check (call $renumber (local.get $f) (local.get $g))) \
+                 (local.set $p (local.get $f))"
+            ),
+            READ,
+            (badf, 0),
+        ),
+        (
+            "a file renumbered away, at its new number",
+            format!(
+                "{OPEN_F} {OPEN_G} (call $check (call $renumber (local.get $f) (local.get $g))) \
+                 (local.set $p (local.get $g))"
+            ),
+            READ,
+            (ok, 1),
+        ),
+        (
+            "a file renumbered onto the mount's preopen",
+            format!(
+                "{OPEN_F} (call $check (call $renumber (local.get $f) (i32.const 3))) (local.set $p (i32.const 3))"
+            ),
+            READ,
+            (ok, 1),
+        ),
+        // A file renumbered onto stdin answers as the file, not with stdin's bytes left.
+        (
+            "a file renumbered onto stdin",
+            format!(
+                "{OPEN_F} (call $check (call $renumber (local.get $f) (i32.const 0))) (local.set $p (i32.const 0))"
+            ),
+            READ,
+            (ok, 1),
+        ),
+        // A read-only file renumbered onto stdout is readable there and no longer writable.
+        (
+            "a read-only file renumbered onto stdout, for reading",
+            format!(
+                "{OPEN_F} (call $check (call $renumber (local.get $f) (i32.const 1))) (local.set $p (i32.const 1))"
+            ),
+            READ,
+            (ok, 1),
+        ),
+        (
+            "a read-only file renumbered onto stdout, for writing",
+            format!(
+                "{OPEN_F} (call $check (call $renumber (local.get $f) (i32.const 1))) (local.set $p (i32.const 1))"
+            ),
+            WRITE,
+            (badf, 0),
+        ),
+        // stdout renumbered onto a file's number is stdout there: writable, and not readable.
+        (
+            "stdout renumbered onto a file's number, for writing",
+            format!(
+                "{OPEN_F} (call $check (call $renumber (i32.const 1) (local.get $f))) (local.set $p (local.get $f))"
+            ),
+            WRITE,
+            (ok, 65536),
+        ),
+        (
+            "stdout renumbered onto a file's number, for reading",
+            format!(
+                "{OPEN_F} (call $check (call $renumber (i32.const 1) (local.get $f))) (local.set $p (local.get $f))"
+            ),
+            READ,
+            (badf, 0),
+        ),
+        (
+            "stdout after it was renumbered away",
+            format!(
+                "{OPEN_F} (call $check (call $renumber (i32.const 1) (local.get $f))) (local.set $p (i32.const 1))"
+            ),
+            WRITE,
+            (badf, 0),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, setup, event, want) in &cases {
+        let (poll, nevents, errno, nbytes) = poll_after(setup, *event);
+        // An event's errno is the answer for its descriptor; the poll itself succeeds.
+        if (poll, nevents, (errno, nbytes)) != (0, 1, *want) {
+            wrong.push(format!(
+                "{name}: poll {poll}, {nevents} events, errno {errno}, {nbytes} bytes; want {want:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
