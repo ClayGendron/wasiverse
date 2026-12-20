@@ -338,6 +338,12 @@ fn info_identity(info: &BY_HANDLE_FILE_INFORMATION) -> FileIdentity {
     }
 }
 
+/// The identity of the file `file` is open on: its volume's serial number and its index there.
+pub fn handle_identity(file: &File) -> io::Result<FileIdentity> {
+    let info = query_handle_info(file.as_raw_handle() as HANDLE)?;
+    Ok(info_identity(&info))
+}
+
 #[allow(unsafe_code)]
 pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     let wide = wide_null(path);

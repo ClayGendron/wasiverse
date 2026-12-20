@@ -274,8 +274,11 @@ pub fn open_verified_cache_file(
 }
 
 /// A stamp of the file `file` is open on, which changes when the file is replaced or written
-/// again: its size and the time of its last write, and on POSIX its inode. A copy of the file
-/// elsewhere, or another file renamed into its place, has another stamp.
+/// again: the file's own identity, its size, and the time of its last write. On POSIX the
+/// identity is its inode. On Windows it is its volume's serial number, its index on that volume,
+/// and the time it was made, since a copy there keeps the size and the time of the last write. A
+/// copy of the file elsewhere, or another file renamed into its place, has another stamp, and a
+/// record written with an older shape of stamp matches no file.
 pub fn file_stamp(file: &File) -> io::Result<String> {
     let meta = file.metadata()?;
     let written = meta
@@ -287,7 +290,19 @@ pub fn file_stamp(file: &File) -> io::Result<String> {
         use std::os::unix::fs::MetadataExt;
         Ok(format!("{}:{}:{written}", meta.ino(), meta.len()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let id = windows::handle_identity(file)?;
+        let made = meta.creation_time();
+        Ok(format!(
+            "{:x}-{:x}-{made}:{}:{written}",
+            id.device,
+            id.inode,
+            meta.len()
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok(format!("{}:{written}", meta.len()))
     }

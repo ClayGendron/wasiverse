@@ -1142,4 +1142,51 @@ mod tests {
         assert_eq!(record(&copied), before, "a question wrote the record");
         assert!(cache(&filled.engine, &filled.first(), false).has_cached_for(&filled.sha));
     }
+
+    /// A copy that keeps its size and its time, as Windows' own copy does, is still not the
+    /// file the record names: the stamp holds the file's own identity on every platform.
+    #[test]
+    fn a_copy_that_keeps_its_size_and_time_is_not_the_file_its_record_names() {
+        let filled = Filled::new();
+        let copied = filled.copy("copied");
+        let written = entry(&filled.first())
+            .metadata()
+            .unwrap()
+            .modified()
+            .unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(entry(&copied))
+            .unwrap();
+        file.set_modified(written).unwrap();
+        drop(file);
+        assert_eq!(
+            entry(&copied).metadata().unwrap().modified().unwrap(),
+            written
+        );
+        assert!(
+            !filled.loads(&copied, false),
+            "the copy was taken for the file"
+        );
+    }
+
+    /// A record written with the stamp Windows used before, the file's size and time alone, is
+    /// stale: anyone who makes a copy can match those two, so the entry is compiled again.
+    #[cfg(windows)]
+    #[test]
+    fn a_record_with_the_old_windows_stamp_is_stale() {
+        let filled = Filled::new();
+        let first = filled.first();
+        let meta = entry(&first).metadata().unwrap();
+        let written = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let old = format!("{}:{written}", meta.len());
+        let text = record(&first);
+        write_record(&first, &text.replace(stamp_of(&text), &old));
+        assert!(!filled.loads(&first, false), "the old stamp was trusted");
+    }
 }
