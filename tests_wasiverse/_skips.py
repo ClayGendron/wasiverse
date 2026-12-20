@@ -55,6 +55,7 @@ HOST_REASONS = tuple(
         r"no named pipes on this system",
         r"this host has no FIFO to make",
         r"this host has no descriptor limit to (lower|raise)",
+        r"this host stops a copy of a system program",
         # A tool of the host's own system.
         r"needs bash, as the action's steps do",
         r"bash is not on (PATH|the path)",

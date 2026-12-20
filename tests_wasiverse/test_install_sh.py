@@ -659,6 +659,9 @@ def test_it_lands_by_rename_while_the_old_one_runs(release: Release) -> None:
     release.dest.mkdir()
     old = release.dest / "wasiverse"
     shutil.copy(sleep, old)
+    if subprocess.run([str(old), "0"]).returncode != 0:
+        # Newer macOS kills a system program that runs from a copy.
+        pytest.skip("this host stops a copy of a system program")
     running = subprocess.Popen([str(old), "30"])
     try:
         before = old.stat().st_ino
@@ -862,9 +865,11 @@ def test_a_version_outside_the_pattern_is_refused(release: Release, version: str
 
 
 def test_a_failing_mktemp_says_so(release: Release) -> None:
-    done, server = release.install(
-        "--to", str(release.dest), TMPDIR=str(release.tmp / "no" / "such")
-    )
+    # A stand-in that fails, since macOS's mktemp falls back to another folder when TMPDIR
+    # names none.
+    tools = make_tools(release.tmp / "failing", {"mktemp": "exit 1\n"})
+    path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+    done, server = release.install("--to", str(release.dest), path=path)
     assert done.returncode == 1
     assert done.stderr.strip() == (
         "error: could not make a temporary folder; nothing was installed."
