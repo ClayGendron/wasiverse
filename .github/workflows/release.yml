@@ -48,6 +48,7 @@ jobs:
       lane: ${{ steps.plan.outputs.lane }}
       target_guest: ${{ steps.plan.outputs.target_guest }}
       is_tag: ${{ steps.plan.outputs.is_tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
       build_guests: ${{ steps.plan.outputs.build_guests }}
       build_python_guest: ${{ steps.plan.outputs.build_python_guest }}
       build_runners: ${{ steps.plan.outputs.build_runners }}
@@ -73,6 +74,7 @@ jobs:
           set -euo pipefail
           PKG_VERSION="$(python3 -I -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')"
           IS_TAG="false"
+          PRERELEASE="false"
           LANE="full"
           TARGET_GUEST=""
           VERSION="$PKG_VERSION"
@@ -98,13 +100,23 @@ jobs:
                 exit 1
               fi
               VERSION="$TAG_VER"
+              # A hyphen after the version marks a rehearsal of the release.
+              if [[ "$TAG_VER" == *-* ]]; then PRERELEASE="true"; fi
             else
               echo "ERROR: unrecognized release tag '$TAG'" >&2
               exit 1
             fi
-            if [ "${PUBLISH_ENABLED:-false}" = "true" ]; then
+            # A tag signs and attests whether or not it publishes, so a release's tag is on main
+            # whatever the variable says. A rehearsal's tag may stand anywhere, and never
+            # publishes: with publishing on it is refused.
+            if [ "$PRERELEASE" = "true" ]; then
+              if [ "${PUBLISH_ENABLED:-false}" = "true" ]; then
+                echo "ERROR: '$TAG' is a rehearsal tag, which never publishes; turn ENABLE_WASIVERSE_PUBLISH off to rehearse" >&2
+                exit 1
+              fi
+            else
               git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
-                echo "ERROR: publishing tag '$TAG' must be an ancestor of origin/main" >&2
+                echo "ERROR: release tag '$TAG' must be an ancestor of origin/main" >&2
                 exit 1
               }
             fi
@@ -192,6 +204,7 @@ jobs:
             echo "lane=$LANE"
             echo "target_guest=$TARGET_GUEST"
             echo "is_tag=$IS_TAG"
+            echo "prerelease=$PRERELEASE"
             echo "build_guests=$BUILD_GUESTS"
             echo "build_python_guest=$BUILD_PYTHON"
             echo "build_runners=$BUILD_RUNNERS"
@@ -2211,7 +2224,7 @@ jobs:
   publish-github-release:
     name: Publish the GitHub release, a draft until every file is on it
     needs: [plan-lane, stage2-attest-and-verify]
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.result == 'success' && needs.stage2-attest-and-verify.result == 'success'
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.result == 'success' && needs.stage2-attest-and-verify.result == 'success'
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -2275,7 +2288,7 @@ jobs:
     name: Publish the wheels to PyPI with PEP 740 attestations
     needs: [plan-lane, stage2-attest-and-verify, publish-github-release]
     # A runner lane skips the guest jobs; without always() this job would be skipped with them.
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: pypi
     runs-on: ubuntu-24.04
     permissions:
@@ -2323,7 +2336,7 @@ jobs:
     name: Read back every wheel's PyPI digest and PEP 740 provenance
     needs: [plan-lane, stage2-attest-and-verify, publish-pypi]
     # A runner lane skips the guest jobs; without always() this job would be skipped with them.
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-pypi.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-pypi.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -2402,7 +2415,7 @@ jobs:
     name: Publish the npm packages, the root last, and read back each with its provenance
     needs: [plan-lane, stage2-attest-and-verify, publish-github-release]
     # A runner lane skips the guest jobs; without always() this job would be skipped with them.
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: npm
     runs-on: ubuntu-24.04
     permissions:
@@ -2458,7 +2471,7 @@ jobs:
   publish-crates:
     name: Publish the crates in order and read back each checksum
     needs: [plan-lane, stage1-manifest-and-attest, stage2-attest-and-verify, publish-github-release]
-    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: crates
     runs-on: ubuntu-24.04
     permissions:
@@ -2511,7 +2524,7 @@ jobs:
   post-publish-assets:
     name: Download every published file and check it against SHA256SUMS
     needs: [plan-lane, publish-github-release]
-    if: always() && startsWith(github.ref, 'refs/tags/') && needs.publish-github-release.result == 'success'
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && needs.publish-github-release.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -2535,7 +2548,7 @@ jobs:
   post-publish-confirm:
     name: Post-publish confirmation from the archives (${{ matrix.platform }})
     needs: [plan-lane, publish-github-release, publish-pypi, verify-pypi, publish-npm, publish-crates, post-publish-assets]
-    if: always() && startsWith(github.ref, 'refs/tags/') && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.prerelease == 'false' && needs.publish-github-release.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read

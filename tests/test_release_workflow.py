@@ -306,6 +306,120 @@ def run_bash(script: str, cwd: Path, env: dict[str, str]) -> subprocess.Complete
     )
 
 
+def workspace_version() -> str:
+    cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    return str(cargo["workspace"]["package"]["version"])
+
+
+class PlanRepo:
+    """A made-up repository holding what the plan step reads: a commit on main, one beside it,
+    and a rehearsal commit beside it whose workspace version has a hyphen."""
+
+    # The plan reads the workspace's version and, for a lane that builds Python and the host
+    # files, the suites' shard list.
+    READS = ("tests/suites/shards.py", "tests/suites/shards.toml")
+
+    def __init__(self, path: Path, version: str) -> None:
+        self.path = path
+        path.mkdir(parents=True)
+        for rel in self.READS:
+            (path / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO_ROOT / rel, path / rel)
+        self.git("init", "-q", "-b", "main")
+        self.on_main = self.commit(version, "on main")
+        self.git("update-ref", "refs/remotes/origin/main", self.on_main)
+        self.git("switch", "-q", "-c", "beside")
+        self.off_main = self.commit(version, "beside main")
+        self.rehearsal = self.commit(f"{version}-rc.1", "a rehearsal")
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+            + list(args),
+            cwd=self.path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    def commit(self, version: str, what: str) -> str:
+        (self.path / "Cargo.toml").write_text(
+            f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8"
+        )
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", what)
+        return self.git("rev-parse", "HEAD")
+
+    def at(self, sha: str) -> Path:
+        self.git("switch", "-q", "--detach", sha)
+        return self.path
+
+
+# The jobs that publish or read back what was published. Each needs the plan to say the run is
+# not a rehearsal, so a prerelease tag cannot reach one even if the plan let it through.
+PUBLISH_ONLY_JOBS = (
+    "publish-github-release",
+    "publish-pypi",
+    "verify-pypi",
+    "publish-npm",
+    "publish-crates",
+    "post-publish-assets",
+    "post-publish-confirm",
+)
+
+
+def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    plan = job(wf, "plan-lane")
+    assert plan["outputs"]["prerelease"] == "${{ steps.plan.outputs.prerelease }}"
+    for name in PUBLISH_ONLY_JOBS:
+        condition = job(wf, name)["if"]
+        assert "needs.plan-lane.outputs.prerelease == 'false'" in condition, name
+        assert "||" not in condition and "plan-lane" in needs(wf, name), name
+    step = next(s for s in plan["steps"] if s.get("id") == "plan")
+    version = workspace_version()
+    repo = PlanRepo(tmp_path / "repo", version)
+    real = f"refs/tags/wasiverse-v{version}"
+    rehearsal = f"refs/tags/wasiverse-v{version}-rc.1"
+    guest = "refs/tags/sec-guest-awk-1"
+    on, off, rc = repo.on_main, repo.off_main, repo.rehearsal
+    # (ref, commit, publishing on) -> the plan's `prerelease`, or the refusal's words.
+    cases = {
+        (real, on, False): "false",
+        (real, on, True): "false",
+        (real, off, False): "must be an ancestor of origin/main",
+        (real, off, True): "must be an ancestor of origin/main",
+        (rehearsal, rc, False): "true",
+        (rehearsal, rc, True): "never publishes",
+        (guest, on, False): "false",
+        (guest, off, False): "must be an ancestor of origin/main",
+        (guest, off, True): "must be an ancestor of origin/main",
+        ("refs/heads/dev", off, True): "false",
+    }
+    for i, ((ref, sha, publishing), want) in enumerate(cases.items()):
+        output = tmp_path / f"output-{i}"
+        env = {
+            "EVENT_REF": ref,
+            "GITHUB_SHA": sha,
+            "INPUT_LANE": "full",
+            "INPUT_GUEST": "",
+            "PUBLISH_ENABLED": "true" if publishing else "",
+            "WINDOWS_SERVICE": "none",
+            "GITHUB_OUTPUT": str(output),
+        }
+        done = run_bash(step["run"], repo.at(sha), env)
+        case = (ref, sha == on, publishing)
+        if want in ("true", "false"):
+            assert done.returncode == 0, (case, done.stderr)
+            lines = output.read_text(encoding="utf-8").splitlines()
+            assert f"prerelease={want}" in lines, case
+        else:
+            assert done.returncode != 0 and want in done.stderr, (case, done.stderr)
+            assert not output.exists() or "prerelease=" not in output.read_text("utf-8"), case
+
+
 def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_path: Path) -> None:
     variable = "vars.WASIVERSE_WINDOWS_SIGNING_SERVICE"
     readers = {name for name, j in wf["jobs"].items() if variable in str(j)}
@@ -315,24 +429,25 @@ def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_pat
     assert plan["outputs"]["sign_windows"] == "${{ steps.plan.outputs.sign_windows }}"
     step = next(s for s in plan["steps"] if s.get("id") == "plan")
     assert step["env"]["WINDOWS_SERVICE"] == f"${{{{ {variable} }}}}"
-    cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    version = cargo["workspace"]["package"]["version"]
+    version = workspace_version()
+    repo = PlanRepo(tmp_path / "repo", version)
     refs = ("refs/heads/dev", f"refs/tags/wasiverse-v{version}")
     values = ("none", "", "trusted-signing", "None", " none", "nonesuch")
     # A tag is the only run that ships; with publishing off it asks no registry here. The lane is
     # the full one, since a runner lane is refused while the committed catalogs pin no
-    # precompiled module.
+    # precompiled module. The tag's commit is on main, as every release tag's must be.
     for i, (ref, value) in enumerate(itertools.product(refs, values)):
         output = tmp_path / f"output-{i}"
         env = {
             "EVENT_REF": ref,
+            "GITHUB_SHA": repo.on_main,
             "INPUT_LANE": "full",
             "INPUT_GUEST": "",
             "PUBLISH_ENABLED": "",
             "WINDOWS_SERVICE": value,
             "GITHUB_OUTPUT": str(output),
         }
-        done = run_bash(step["run"], REPO_ROOT, env)
+        done = run_bash(step["run"], repo.at(repo.on_main), env)
         assert done.returncode == 0, done.stderr
         want = "false" if value == "none" else "true"
         lines = output.read_text(encoding="utf-8").splitlines()
