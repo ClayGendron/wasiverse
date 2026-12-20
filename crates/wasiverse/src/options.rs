@@ -199,11 +199,12 @@ pub struct OutputChunk {
     pub truncated: bool,
 }
 
-/// The callback that receives output as it is written.
+/// The callback that receives output as it is written. [`OnOutput::new`] makes one.
 #[derive(Clone)]
-pub struct OnOutput(pub Arc<dyn Fn(&OutputChunk) + Send + Sync>);
+pub struct OnOutput(pub(crate) Arc<dyn Fn(&OutputChunk) + Send + Sync>);
 
 impl OnOutput {
+    /// The callback `f`.
     pub fn new(f: impl Fn(&OutputChunk) + Send + Sync + 'static) -> Self {
         Self(Arc::new(f))
     }
@@ -216,14 +217,15 @@ impl fmt::Debug for OnOutput {
 }
 
 /// The callback that answers the program's raw requests: the bytes it sent in, the bytes it
-/// reads back. `None` tells the program the host failed.
+/// reads back. `None` tells the program the host failed. [`OnHostCall::new`] makes one.
 #[derive(Clone)]
-pub struct OnHostCall(pub Arc<OnHostCallFn>);
+pub struct OnHostCall(pub(crate) Arc<OnHostCallFn>);
 
 /// The function a [`OnHostCall`] holds.
-pub type OnHostCallFn = dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync;
+pub(crate) type OnHostCallFn = dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync;
 
 impl OnHostCall {
+    /// The callback `f`.
     pub fn new(f: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
         Self(Arc::new(f))
     }

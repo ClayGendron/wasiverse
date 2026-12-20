@@ -354,7 +354,7 @@ wasiverse::FsRequest = wasiverse_wasi_p1::FsRequest
     pub fn mount_id(&self) -> u32
 wasiverse::Gate
   #[derive(Clone)]
-  pub struct Gate(pub Arc<GateFn>)
+  pub struct Gate(_)
     pub fn new(f: impl Fn(&ToolCall) -> Result<bool, Error> + Send + Sync + 'static) -> Self
     impl fmt::Debug for Gate
 wasiverse::Grant
@@ -370,7 +370,6 @@ wasiverse::HandleFileProvider
   pub trait HandleFileProvider: Send + Sync
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>
 wasiverse::KnownNames
-  #[doc(hidden)] pub use
   #[derive(Debug, Clone, Copy, PartialEq, Eq)]
   #[non_exhaustive]
   pub enum KnownNames
@@ -401,12 +400,12 @@ wasiverse::Next
     Done(Completed)
 wasiverse::OnHostCall
   #[derive(Clone)]
-  pub struct OnHostCall(pub Arc<OnHostCallFn>)
+  pub struct OnHostCall(_)
     pub fn new(f: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self
     impl fmt::Debug for OnHostCall
 wasiverse::OnOutput
   #[derive(Clone)]
-  pub struct OnOutput(pub Arc<dyn Fn(&OutputChunk) + Send + Sync>)
+  pub struct OnOutput(_)
     pub fn new(f: impl Fn(&OutputChunk) + Send + Sync + 'static) -> Self
     impl fmt::Debug for OnOutput
 wasiverse::OpenFlags = wasiverse_wasi_p1::OpenFlags
@@ -451,7 +450,6 @@ wasiverse::Package
     pub imports: Vec<String>
     impl std::fmt::Display for Package
 wasiverse::PrepareStep
-  #[doc(hidden)] pub use
   #[derive(Debug, Clone, PartialEq, Eq)]
   #[non_exhaustive]
   pub enum PrepareStep
@@ -790,11 +788,9 @@ wasiverse::tools
   pub mod
 wasiverse::tools::Gate
   #[derive(Clone)]
-  pub struct Gate(pub Arc<GateFn>)
+  pub struct Gate(_)
     pub fn new(f: impl Fn(&ToolCall) -> Result<bool, Error> + Send + Sync + 'static) -> Self
     impl fmt::Debug for Gate
-wasiverse::tools::GateFn
-  pub type GateFn = dyn Fn(&ToolCall) -> Result<bool, Error> + Send + Sync
 wasiverse::tools::PROTOCOL_VERSION
   pub const PROTOCOL_VERSION: u32 = 1
 wasiverse::tools::RunningCalls
@@ -834,8 +830,6 @@ wasiverse::tools::ToolCall
     pub arguments: Value
     pub request_bytes: usize
     pub fn run(&self) -> Result<Value, Error>
-wasiverse::tools::ToolFn
-  pub type ToolFn = dyn Fn(Value) -> Result<Value, Error> + Send + Sync
 wasiverse::tools::ToolOutcome
   #[derive(Debug, Clone, PartialEq, Eq)]
   #[non_exhaustive]

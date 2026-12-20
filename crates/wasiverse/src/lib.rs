@@ -42,11 +42,9 @@ pub use catalog::Catalog;
 pub use drive::{Answer, Event, Next, Run};
 pub use endings::{SessionEnd, ShutdownOutcome, StopReason};
 pub use error::{
-    EngineError, EngineErrorKind, Error, Feature, SnapshotOutput, SnapshotUse, StoreError,
+    EngineError, EngineErrorKind, Error, Feature, KnownNames, PrepareStep, SnapshotOutput,
+    SnapshotUse, StoreError,
 };
-// The fields of two errors, which the command and the bindings read; not a promise.
-#[doc(hidden)]
-pub use error::{KnownNames, PrepareStep};
 pub use front_door::{
     Cache, Completed, DownloadFrom, SnapshotFrom, Stats, Wasiverse, WasiverseOptions,
 };
@@ -402,3 +400,38 @@ struct OptionsCanGrow;
 /// ```
 #[cfg(doctest)]
 struct FileTypesCanGrow;
+
+/// A callback keeps its function to itself: a caller makes one with `new` and hands it over,
+/// so the crate may change how it holds the function.
+///
+/// ```
+/// let output = wasiverse::OnOutput::new(|_| {});
+/// let host = wasiverse::OnHostCall::new(|_| None);
+/// let gate = wasiverse::Gate::new(|_| Ok(true));
+/// # let _ = (output, host, gate);
+/// ```
+///
+/// ```compile_fail,E0616
+/// let output = wasiverse::OnOutput::new(|_| {});
+/// let _ = output.0;
+/// ```
+///
+/// ```compile_fail,E0616
+/// let host = wasiverse::OnHostCall::new(|_| None);
+/// let _ = host.0;
+/// ```
+///
+/// ```compile_fail,E0616
+/// let gate = wasiverse::Gate::new(|_| Ok(true));
+/// let _ = gate.0;
+/// ```
+///
+/// ```compile_fail,E0603
+/// fn held(f: Box<wasiverse::tools::GateFn>) {}
+/// ```
+///
+/// ```compile_fail,E0603
+/// fn held(f: Box<wasiverse::tools::ToolFn>) {}
+/// ```
+#[cfg(doctest)]
+struct CallbacksKeepTheirFunction;
