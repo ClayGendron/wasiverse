@@ -33,11 +33,9 @@ fn main() -> Result<(), wasiverse::Error> {
         Ok(true)
     });
     let wv = Wasiverse::with_options(page_options())?;
-    let opts = RunOptions {
-        tools: vec![send],
-        gate: Some(gate),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![send];
+    opts.gate = Some(gate);
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())

@@ -19,7 +19,9 @@ use wasiverse_core::error::{CoreError, Termination};
 use wasiverse_core::grants::{
     GrantJudgeContext, check_snapshot_dir_against_writable_grants, judge_host_grants,
 };
-use wasiverse_core::session::{Closing, Expired, ShutdownOutcome, TurnConfig, TurnStep};
+use wasiverse_core::session::{
+    Closing, Expired, SessionEnd, ShutdownOutcome, TurnConfig, TurnStep,
+};
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest, Step, StepPhase};
 use wasiverse_core::wasi_p1::{
@@ -1018,19 +1020,11 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
                         fuel_used > 0,
                         "NeedsHost must report exact non-zero fuel_used"
                     );
-                    let stat = FileStat {
-                        dev: 0,
-                        ino: 99,
-                        file_type: FileType::RegularFile,
-                        nlink: 1,
-                        size: 0,
-                        atim_ns: 0,
-                        mtim_ns: 0,
-                        ctim_ns: 0,
-                    };
+                    let mut stat = FileStat::new(FileType::RegularFile, 99, 0, 0);
+                    stat.dev = 0;
                     reply = Some(HostReply::Fs {
                         seq,
-                        result: Ok(FsReply::Opened(OpenedHandle { handle: 42, stat })),
+                        result: Ok(FsReply::Opened(OpenedHandle::new(42, stat))),
                     });
                 }
                 FsRequest::Close { handle, commit, .. } => {
@@ -1146,22 +1140,11 @@ impl ServedFolder {
             FsRequest::Open { .. } => {
                 let handle = 100 + self.opened.len() as u64;
                 self.opened.push(handle);
-                let stat = FileStat {
-                    dev: 0,
-                    ino: 1,
-                    file_type: FileType::Directory,
-                    nlink: 1,
-                    size: 0,
-                    atim_ns: 0,
-                    mtim_ns: 0,
-                    ctim_ns: 0,
-                };
-                Ok(FsReply::Opened(OpenedHandle { handle, stat }))
+                let mut stat = FileStat::new(FileType::Directory, 1, 0, 0);
+                stat.dev = 0;
+                Ok(FsReply::Opened(OpenedHandle::new(handle, stat)))
             }
-            FsRequest::ReaddirPage { .. } => Ok(FsReply::DirPage(DirPage {
-                entries: Vec::new(),
-                next_cursor: None,
-            })),
+            FsRequest::ReaddirPage { .. } => Ok(FsReply::DirPage(DirPage::new(Vec::new(), None))),
             FsRequest::Close { handle, commit, .. } => {
                 self.closed.push((handle, commit));
                 Ok(FsReply::Unit)
@@ -1262,7 +1245,7 @@ fn a_session_its_timer_ends_or_that_is_dropped_sends_no_close_to_a_served_mount(
                 panic!("the session was not due");
             };
             drop(released);
-            assert_eq!(sess.ended(), Some("idle"));
+            assert_eq!(sess.ended(), Some(&SessionEnd::Idle));
         }
         drop(sess);
         let served = served.into_inner();
@@ -1307,7 +1290,11 @@ fn a_close_that_lands_as_a_turn_finishes_closes_a_served_preopens_handle() {
             let done = work.run(&mut |seq, req| served.borrow_mut().answer(seq, req));
             sess.end_shutdown(done);
         }
-        assert_eq!(sess.ended(), Some(ended), "{turn_ending:?}");
+        assert_eq!(
+            sess.ended().map(SessionEnd::as_str),
+            Some(ended),
+            "{turn_ending:?}"
+        );
         assert_eq!(
             sess.shutdown_outcome(),
             Some(&ShutdownOutcome::Clean),
@@ -1472,7 +1459,7 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
         .expect("run quit turn");
     assert_eq!(out.termination, Termination::Exited(7));
     assert!(out.ended_session);
-    assert_eq!(sess.ended(), Some("quit"));
+    assert_eq!(sess.ended(), Some(&SessionEnd::Quit));
     assert!(matches!(
         sess.shutdown_outcome(),
         Some(ShutdownOutcome::Trapped(_))
@@ -1864,7 +1851,7 @@ fn dropping_sandbox_engine_keeps_epoch_ticker_alive_for_live_step_machine() {
         )
         .unwrap();
         let pre = sandbox
-            .prepare_arbitrary_wasm(&wat::parse_str(spin_wat).unwrap(), false)
+            .prepare_arbitrary_wasm(&wat::parse_str(spin_wat).unwrap(), false, None)
             .unwrap();
         sandbox
             .start_step_machine(
@@ -1976,7 +1963,7 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
       )
     )"#;
     let pre = sandbox
-        .prepare_arbitrary_wasm(&wat::parse_str(sleep_wat).unwrap(), false)
+        .prepare_arbitrary_wasm(&wat::parse_str(sleep_wat).unwrap(), false, None)
         .unwrap();
     let deadline = Duration::from_millis(80);
     let mut machine = sandbox

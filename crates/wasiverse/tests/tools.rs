@@ -28,10 +28,11 @@ fn frames_program() -> Vec<u8> {
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -94,22 +95,20 @@ fn outcomes(record: &ToolRecord) -> Vec<(u64, &str, Option<&str>, bool)> {
 #[test]
 fn a_stepped_run_hands_out_the_gate_then_the_tool_and_records_each_frame() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        gate: Some(Gate::new(|_| Ok(true))),
-        stdin: frames(&[&call(1, "echo", r#"{"text":"hi"}"#), &call(2, "echo", "{}")]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.gate = Some(Gate::new(|_| Ok(true)));
+    opts.stdin = frames(&[&call(1, "echo", r#"{"text":"hi"}"#), &call(2, "echo", "{}")]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let mut seen = Vec::new();
     let done = loop {
         match run.step().unwrap() {
             Next::Done(done) => break done,
-            Next::Event(Event::Gate { call }) => {
+            Next::Event(Event::Gate { call, .. }) => {
                 seen.push(format!("gate {} {}", call.seq, call.tool.name()));
                 run.answer(Answer::Gate(Ok(true))).unwrap();
             }
-            Next::Event(Event::Tool { call }) => {
+            Next::Event(Event::Tool { call, .. }) => {
                 seen.push(format!(
                     "tool {} {:?}",
                     call.seq,
@@ -147,14 +146,12 @@ fn a_stepped_run_hands_out_the_gate_then_the_tool_and_records_each_frame() {
 #[test]
 fn a_call_answered_by_hand_with_timeout_or_cancelled_is_recorded_as_left_running() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        stdin: frames(&[
-            &call(1, "echo", r#"{"text":"a"}"#),
-            &call(2, "echo", r#"{"text":"b"}"#),
-        ]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.stdin = frames(&[
+        &call(1, "echo", r#"{"text":"a"}"#),
+        &call(2, "echo", r#"{"text":"b"}"#),
+    ]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let mut answers_given = vec![Answer::Timeout, Answer::Cancelled].into_iter();
     let done = loop {
@@ -185,14 +182,12 @@ fn a_call_answered_by_hand_with_timeout_or_cancelled_is_recorded_as_left_running
 #[test]
 fn a_call_ended_by_hand_keeps_the_callers_kind_message_and_fault() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        stdin: frames(&[
-            &call(1, "echo", r#"{"text":"a"}"#),
-            &call(2, "echo", r#"{"text":"b"}"#),
-        ]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.stdin = frames(&[
+        &call(1, "echo", r#"{"text":"a"}"#),
+        &call(2, "echo", r#"{"text":"b"}"#),
+    ]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let mut answers_given = vec![
         Answer::Ended {
@@ -238,11 +233,9 @@ fn a_call_ended_by_hand_keeps_the_callers_kind_message_and_fault() {
 #[test]
 fn an_answer_of_the_wrong_kind_is_refused_and_the_call_still_waits() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.stdin = frames(&[&call(1, "echo", r#"{"text":"a"}"#)]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let done = loop {
         match run.step().unwrap() {
@@ -265,14 +258,12 @@ fn an_answer_of_the_wrong_kind_is_refused_and_the_call_still_waits() {
 fn a_blocking_run_answers_a_call_past_its_tools_time_limit_and_leaves_it_running() {
     let wv = front_door();
     let (slow, release) = stuck(Some(Duration::from_millis(20)));
-    let opts = RunOptions {
-        tools: vec![slow, echo()],
-        stdin: frames(&[
-            &call(1, "stuck", "{}"),
-            &call(2, "echo", r#"{"text":"on"}"#),
-        ]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![slow, echo()];
+    opts.stdin = frames(&[
+        &call(1, "stuck", "{}"),
+        &call(2, "echo", r#"{"text":"on"}"#),
+    ]);
     let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
     drop(release);
     assert_eq!(
@@ -291,11 +282,9 @@ fn a_run_with_four_calls_left_running_refuses_the_next_without_starting_it() {
     let (slow, release) = stuck(Some(Duration::from_millis(10)));
     let lines: Vec<String> = (1..=5).map(|i| call(i, "stuck", "{}")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let opts = RunOptions {
-        tools: vec![slow],
-        stdin: frames(&lines),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![slow];
+    opts.stdin = frames(&lines);
     let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
     drop(release);
     let record = done.tools.unwrap();
@@ -315,12 +304,10 @@ fn a_run_with_four_calls_left_running_refuses_the_next_without_starting_it() {
 fn a_slow_call_is_answered_at_the_runs_deadline() {
     let wv = front_door();
     let (slow, release) = stuck(None);
-    let opts = RunOptions {
-        tools: vec![slow],
-        timeout: Some(Duration::from_millis(300)),
-        stdin: frames(&[&call(1, "stuck", "{}")]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![slow];
+    opts.timeout = Some(Duration::from_millis(300));
+    opts.stdin = frames(&[&call(1, "stuck", "{}")]);
     let done = wv.run_wasm(&frames_program(), &["frames"], opts);
     drop(release);
     let done = done.unwrap();
@@ -340,12 +327,10 @@ fn a_slow_call_is_answered_at_the_runs_deadline() {
 fn a_stepped_run_cancelled_while_its_call_waits_records_the_call_cancelled() {
     let wv = front_door();
     let cancel = CancelHandle::new();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        cancel: Some(cancel.clone()),
-        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.cancel = Some(cancel.clone());
+    opts.stdin = frames(&[&call(1, "echo", r#"{"text":"a"}"#)]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let done = loop {
         match run.step().unwrap() {
@@ -389,15 +374,13 @@ fn a_blocking_runs_cancel_reaches_a_tool_that_waits() {
     .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
-    let opts = RunOptions {
-        tools: vec![waits],
-        cancel: Some(cancel),
-        stdin: frames(&[&call(1, "waits", "{}")]),
-        on_output: Some(OnOutput::new(move |chunk| {
-            sink.lock().unwrap().extend_from_slice(&chunk.data)
-        })),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![waits];
+    opts.cancel = Some(cancel);
+    opts.stdin = frames(&[&call(1, "waits", "{}")]);
+    opts.on_output = Some(OnOutput::new(move |chunk| {
+        sink.lock().unwrap().extend_from_slice(&chunk.data)
+    }));
     let done = wv.run_wasm(&frames_program(), &["frames"], opts);
     drop(release);
     let done = done.expect("a cancelled run ends with what it wrote");
@@ -422,24 +405,18 @@ fn tools_options_are_checked_before_anything_starts() {
         Err(Error::Invalid { message }) => message,
         other => panic!("expected a refusal, got {other:?}"),
     };
-    let with_host = RunOptions {
-        tools: vec![echo()],
-        on_host_call: Some(OnHostCall::new(|_| None)),
-        ..RunOptions::default()
-    };
+    let mut with_host = RunOptions::default();
+    with_host.tools = vec![echo()];
+    with_host.on_host_call = Some(OnHostCall::new(|_| None));
     assert_eq!(
         refused(with_host),
         "tools and on_host_call cannot be passed together"
     );
-    let gate_alone = RunOptions {
-        gate: Some(Gate::new(|_| Ok(true))),
-        ..RunOptions::default()
-    };
+    let mut gate_alone = RunOptions::default();
+    gate_alone.gate = Some(Gate::new(|_| Ok(true)));
     assert_eq!(refused(gate_alone), "gate requires tools");
-    let twice = RunOptions {
-        tools: vec![echo(), echo()],
-        ..RunOptions::default()
-    };
+    let mut twice = RunOptions::default();
+    twice.tools = vec![echo(), echo()];
     assert_eq!(refused(twice), "tools[1]: duplicate tool name 'echo'");
 }
 
@@ -485,12 +462,10 @@ fn an_output_callback_that_panics_gets_no_more_output_and_the_run_goes_on() {
     ]);
     let chunks = Arc::new(Mutex::new(0));
     let counted = Arc::clone(&chunks);
-    let quiet = RunOptions {
-        tools: vec![echo()],
-        stdin: two_frames.clone(),
-        on_output: Some(OnOutput::new(move |_| *counted.lock().unwrap() += 1)),
-        ..RunOptions::default()
-    };
+    let mut quiet = RunOptions::default();
+    quiet.tools = vec![echo()];
+    quiet.stdin = two_frames.clone();
+    quiet.on_output = Some(OnOutput::new(move |_| *counted.lock().unwrap() += 1));
     wv.run_wasm(&frames_program(), &["frames"], quiet).unwrap();
     assert!(
         *chunks.lock().unwrap() > 1,
@@ -498,18 +473,16 @@ fn an_output_callback_that_panics_gets_no_more_output_and_the_run_goes_on() {
     );
     let calls = Arc::new(Mutex::new(0));
     let counted = Arc::clone(&calls);
-    let opts = RunOptions {
-        tools: vec![echo()],
-        stdin: frames(&[
-            &call(1, "echo", r#"{"text":"a"}"#),
-            &call(2, "echo", r#"{"text":"b"}"#),
-        ]),
-        on_output: Some(OnOutput::new(move |_| {
-            *counted.lock().unwrap() += 1;
-            panic!("the callback fails");
-        })),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.stdin = frames(&[
+        &call(1, "echo", r#"{"text":"a"}"#),
+        &call(2, "echo", r#"{"text":"b"}"#),
+    ]);
+    opts.on_output = Some(OnOutput::new(move |_| {
+        *counted.lock().unwrap() += 1;
+        panic!("the callback fails");
+    }));
     let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
     assert_eq!(*calls.lock().unwrap(), 1);
     assert_eq!(answers(&done.stdout).len(), 2);
@@ -518,11 +491,9 @@ fn an_output_callback_that_panics_gets_no_more_output_and_the_run_goes_on() {
 #[test]
 fn no_tools_means_no_tool_protocol() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: Vec::new(),
-        stdin: frames(&[r#"{"v":1,"id":1,"op":"list"}"#]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = Vec::new();
+    opts.stdin = frames(&[r#"{"v":1,"id":1,"op":"list"}"#]);
     // An empty list is no list: the module that asks for the tool door is refused before it
     // starts, as it is with no tools given at all.
     let refused = wv
@@ -557,11 +528,9 @@ fn a_tools_listing_keeps_its_schemas_properties_in_written_order() {
     .timeout(Duration::from_secs(5))
     .build()
     .unwrap();
-    let opts = RunOptions {
-        tools: vec![made, built],
-        stdin: frames(&[r#"{"v":1,"id":1,"op":"list"}"#]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![made, built];
+    opts.stdin = frames(&[r#"{"v":1,"id":1,"op":"list"}"#]);
     let done = front_door()
         .run_wasm(&frames_program(), &["frames"], opts)
         .unwrap();
@@ -593,11 +562,9 @@ fn a_tool_that_panics_is_answered_as_an_internal_error_at_once_and_holds_no_slot
     let wv = front_door();
     let lines: Vec<String> = (1..=6).map(|i| call(i, "boom", "{}")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let opts = RunOptions {
-        tools: vec![panicking()],
-        stdin: frames(&lines),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![panicking()];
+    opts.stdin = frames(&lines);
     let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
     let said = answers(&done.stdout);
     assert_eq!(said.len(), 6);
@@ -619,12 +586,10 @@ fn a_tool_that_panics_is_answered_as_an_internal_error_at_once_and_holds_no_slot
 #[test]
 fn a_gate_that_panics_refuses_the_call() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        gate: Some(Gate::new(|_| panic!("gate bug"))),
-        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.gate = Some(Gate::new(|_| panic!("gate bug")));
+    opts.stdin = frames(&[&call(1, "echo", r#"{"text":"a"}"#)]);
     let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
     assert_eq!(
         answers(&done.stdout),
@@ -637,16 +602,14 @@ fn a_blocking_runs_gate_is_answered_at_the_runs_deadline() {
     let wv = front_door();
     let (release, wait) = mpsc::channel::<()>();
     let wait = Mutex::new(wait);
-    let opts = RunOptions {
-        tools: vec![echo()],
-        gate: Some(Gate::new(move |_| {
-            let _ = wait.lock().unwrap().recv();
-            Ok(true)
-        })),
-        timeout: Some(Duration::from_millis(300)),
-        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.gate = Some(Gate::new(move |_| {
+        let _ = wait.lock().unwrap().recv();
+        Ok(true)
+    }));
+    opts.timeout = Some(Duration::from_millis(300));
+    opts.stdin = frames(&[&call(1, "echo", r#"{"text":"a"}"#)]);
     let done = wv.run_wasm(&frames_program(), &["frames"], opts);
     drop(release);
     let record = done.unwrap().tools.unwrap();
@@ -670,19 +633,17 @@ fn a_stepped_run_with_four_calls_left_running_refuses_the_next_until_one_ends() 
         .map(|i| call(i, "echo", r#"{"text":"a"}"#))
         .collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        on_output: Some(OnOutput::new(|_| {})),
-        stdin: frames(&lines),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.on_output = Some(OnOutput::new(|_| {}));
+    opts.stdin = frames(&lines);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let running = run.running_calls();
     let (mut tools_seen, mut lines_out) = (Vec::new(), 0);
     let done = loop {
         match run.step().unwrap() {
             Next::Done(done) => break done,
-            Next::Event(Event::Tool { call }) => {
+            Next::Event(Event::Tool { call, .. }) => {
                 tools_seen.push(call.seq);
                 let answer = if call.seq <= 4 {
                     Answer::Timeout
@@ -735,18 +696,15 @@ fn a_blocking_runs_gate_is_answered_at_its_tools_time_limit_and_runs_no_tool() {
     let (allowed, allowed_seen) = mpsc::channel::<()>();
     let wait = Mutex::new(wait);
     let allowed = Mutex::new(allowed);
-    let opts = RunOptions {
-        tools: vec![tool],
-        gate: Some(Gate::new(move |_| {
-            let _ = wait.lock().unwrap().recv();
-            let _ = allowed.lock().unwrap().send(());
-            Ok(true)
-        })),
-        // A backstop only: the gate's wait ends at the tool's limit long before it.
-        timeout: Some(Duration::from_secs(30)),
-        stdin: frames(&[&call(1, "move", "{}")]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![tool];
+    opts.gate = Some(Gate::new(move |_| {
+        let _ = wait.lock().unwrap().recv();
+        let _ = allowed.lock().unwrap().send(());
+        Ok(true)
+    }));
+    opts.timeout = Some(Duration::from_secs(30));
+    opts.stdin = frames(&[&call(1, "move", "{}")]);
     let done = wv.run_wasm(&frames_program(), &["frames"], opts);
     drop(release);
     let record = done.unwrap().tools.unwrap();
@@ -766,12 +724,10 @@ fn a_blocking_runs_gate_is_answered_at_its_tools_time_limit_and_runs_no_tool() {
 fn a_stepped_runs_gate_that_allows_after_its_tools_time_runs_no_tool() {
     let wv = front_door();
     let (tool, ran) = counted(Duration::from_millis(1));
-    let opts = RunOptions {
-        tools: vec![tool],
-        gate: Some(Gate::new(|_| Ok(true))),
-        stdin: frames(&[&call(1, "move", "{}")]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![tool];
+    opts.gate = Some(Gate::new(|_| Ok(true)));
+    opts.stdin = frames(&[&call(1, "move", "{}")]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let mut events = Vec::new();
     let done = loop {
@@ -808,13 +764,11 @@ fn a_stepped_runs_gate_that_allows_after_its_tools_time_runs_no_tool() {
 fn a_stepped_run_says_how_long_its_caller_may_wait_on_a_call() {
     let wv = front_door();
     let (slow, _release) = stuck(Some(Duration::from_secs(5)));
-    let opts = RunOptions {
-        tools: vec![slow],
-        gate: Some(Gate::new(|_| Ok(true))),
-        timeout: Some(Duration::from_secs(60)),
-        stdin: frames(&[&call(1, "stuck", "{}")]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![slow];
+    opts.gate = Some(Gate::new(|_| Ok(true)));
+    opts.timeout = Some(Duration::from_secs(60));
+    opts.stdin = frames(&[&call(1, "stuck", "{}")]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let mut limits = Vec::new();
     loop {
@@ -842,11 +796,9 @@ fn a_stepped_run_says_how_long_its_caller_may_wait_on_a_call() {
 #[test]
 fn a_call_ended_by_hand_takes_only_the_protocols_kinds() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.stdin = frames(&[&call(1, "echo", r#"{"text":"a"}"#)]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     loop {
         match run.step().unwrap() {
@@ -871,12 +823,10 @@ fn a_call_ended_by_hand_takes_only_the_protocols_kinds() {
 #[test]
 fn an_answer_before_the_allowed_tool_is_handed_out_is_refused() {
     let wv = front_door();
-    let opts = RunOptions {
-        tools: vec![echo()],
-        gate: Some(Gate::new(|_| Ok(true))),
-        stdin: frames(&[&call(1, "echo", r#"{"text":"hi"}"#)]),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![echo()];
+    opts.gate = Some(Gate::new(|_| Ok(true)));
+    opts.stdin = frames(&[&call(1, "echo", r#"{"text":"hi"}"#)]);
     let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
     let mut tools_seen = 0;
     let done = loop {

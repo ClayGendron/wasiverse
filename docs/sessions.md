@@ -32,7 +32,7 @@ with wasiverse.open_session("python") as session:
 
 A turn returns the same result as a run, with its output, its exit code, and the fuel it used. In Python, a turn that ends in a bare expression prints its value, as the interactive interpreter does. A turn whose code raises an error exits with code 1, and the session carries on with its memory intact.
 
-A turn can take its own time, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn that is stopped, at a limit, by a cancel, or by a trap, ends the session, as [Handle an Ended Session](#handle-an-ended-session) explains.
+A turn can take its own time, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn that is stopped, at a limit, by a cancel, or by a trap, ends the session, as [Handle an Ended Session](#handle-an-ended-session) explains. That holds for a cancel set before the turn began, which stops the turn before any of its code runs.
 
 [Node and Bun](node.md#sessions-and-snapshots) and [Rust](rust.md#sessions-and-snapshots) open a session and run a turn the same way.
 

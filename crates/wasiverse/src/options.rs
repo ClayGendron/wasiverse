@@ -18,6 +18,7 @@ pub use wasiverse_wasi_p1::{OutputKeep, OutputStream};
 
 /// A folder of the host the program may see at `sandbox_path`, read-only unless `writable`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Grant {
     pub host_path: PathBuf,
     pub sandbox_path: String,
@@ -45,6 +46,7 @@ impl Grant {
 
 /// A folder the program sees at `sandbox_path` that no host folder backs.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Mount {
     pub sandbox_path: String,
     /// Whether the program may write. A write lasts as long as the run or the session; a run that
@@ -53,8 +55,29 @@ pub struct Mount {
     pub source: MountSource,
 }
 
+impl Mount {
+    /// A read-only mount of `source` at `sandbox_path`.
+    pub fn read_only(source: MountSource, sandbox_path: impl Into<String>) -> Self {
+        Self {
+            sandbox_path: sandbox_path.into(),
+            writable: false,
+            source,
+        }
+    }
+
+    /// A mount of `source` at `sandbox_path` that the program may write. A zip archive is
+    /// read-only, and a run refuses it here.
+    pub fn writable(source: MountSource, sandbox_path: impl Into<String>) -> Self {
+        Self {
+            writable: true,
+            ..Self::read_only(source, sandbox_path)
+        }
+    }
+}
+
 /// Where a mount's files come from.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum MountSource {
     /// These files, by path within the mount, held in memory. A path that ends in `/` names an
     /// empty folder.
@@ -94,6 +117,7 @@ pub trait HandleFileProvider: Send + Sync {
 
 /// The folder the program sees as `/`: a new private folder, or a folder of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Root {
     /// A new private folder, readable only by the current user, removed when the run or the
     /// session ends. It holds an empty `tmp` and `usr/local/lib`.
@@ -105,6 +129,7 @@ pub enum Root {
 /// Fixed clocks, a seeded random source, and stable file listings, so a run can repeat exactly.
 /// The default changes nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Determinism {
     /// The key of the random source; `None` draws from the host.
     pub seed: Option<[u8; 32]>,
@@ -174,11 +199,12 @@ pub struct OutputChunk {
     pub truncated: bool,
 }
 
-/// The callback that receives output as it is written.
+/// The callback that receives output as it is written. [`OnOutput::new`] makes one.
 #[derive(Clone)]
-pub struct OnOutput(pub Arc<dyn Fn(&OutputChunk) + Send + Sync>);
+pub struct OnOutput(pub(crate) Arc<dyn Fn(&OutputChunk) + Send + Sync>);
 
 impl OnOutput {
+    /// The callback `f`.
     pub fn new(f: impl Fn(&OutputChunk) + Send + Sync + 'static) -> Self {
         Self(Arc::new(f))
     }
@@ -191,14 +217,15 @@ impl fmt::Debug for OnOutput {
 }
 
 /// The callback that answers the program's raw requests: the bytes it sent in, the bytes it
-/// reads back. `None` tells the program the host failed.
+/// reads back. `None` tells the program the host failed. [`OnHostCall::new`] makes one.
 #[derive(Clone)]
-pub struct OnHostCall(pub Arc<OnHostCallFn>);
+pub struct OnHostCall(pub(crate) Arc<OnHostCallFn>);
 
 /// The function a [`OnHostCall`] holds.
-pub type OnHostCallFn = dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync;
+pub(crate) type OnHostCallFn = dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync;
 
 impl OnHostCall {
+    /// The callback `f`.
     pub fn new(f: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
         Self(Arc::new(f))
     }
@@ -271,6 +298,7 @@ impl fmt::Debug for CancelHandle {
 
 /// Where a module of the caller's own starts. A catalog program's entry is its catalog's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Entrypoint {
     /// A command: its `_start` export.
     #[default]
@@ -284,6 +312,7 @@ pub enum Entrypoint {
 /// What a run may use and how far it may go. The default is the command's: the engine's limits,
 /// no folder of the host, no standard input, and the program starting at `/`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RunOptions {
     /// Where a module of the caller's own starts: [`Entrypoint::Command`] by default. A
     /// catalog program refuses any other.
@@ -352,6 +381,15 @@ pub struct RunOptions {
     /// A snapshot to start from. The program's catalog entry must have snapshots, and the
     /// engine refuses one another program made.
     pub snapshot: Option<Snapshot>,
+    /// The largest WebAssembly file of the caller's own that `run_wasm` compiles, in bytes;
+    /// `None` for no limit. Nothing stops a compile once it starts, so these three refuse a file
+    /// before it does. A catalog program is not measured.
+    pub max_wasm_bytes: Option<usize>,
+    /// The most blocks, loops, and ifs one function of such a file may hold; `None` for no limit.
+    pub max_wasm_blocks: Option<u64>,
+    /// The most of one function's blocks times its locals, its parameters among them; `None`
+    /// for no limit. The compiler's work on a function grows with this product.
+    pub max_wasm_block_locals: Option<u64>,
 }
 
 impl Default for RunOptions {
@@ -387,6 +425,9 @@ impl Default for RunOptions {
             cancel: None,
             determinism: Determinism::default(),
             snapshot: None,
+            max_wasm_bytes: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BYTES),
+            max_wasm_blocks: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BLOCKS),
+            max_wasm_block_locals: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BLOCK_LOCALS),
         }
     }
 }
@@ -394,6 +435,7 @@ impl Default for RunOptions {
 /// What a session may use and how far each turn may go. The default is a run's, with a session's
 /// own bounds: it ends after 15 minutes with no turn, and has no age limit.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SessionOptions {
     /// The program's environment.
     pub env: BTreeMap<String, String>,
@@ -533,6 +575,7 @@ impl Default for SessionOptions {
 /// One turn's own input and limits. A limit left `None` is the session's; `Some(None)` lifts it
 /// for this turn.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct TurnOptions {
     /// The bytes the turn reads on standard input.
     pub stdin: Vec<u8>,
@@ -543,8 +586,8 @@ pub struct TurnOptions {
     pub output_keep: OutputKeep,
     /// Receives the turn's output as it is written.
     pub on_output: Option<OnOutput>,
-    /// Stops the turn from another thread. A cancelled turn ends the session, as any stopped
-    /// turn does.
+    /// Stops the turn from another thread, or before its code runs if it is cancelled already.
+    /// A turn a cancel stopped ends the session, as any stopped turn does.
     pub cancel: Option<CancelHandle>,
 }
 

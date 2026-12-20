@@ -15,13 +15,11 @@ fn main() -> Result<(), wasiverse::Error> {
     std::fs::create_dir_all("out")?;
 
     let wv = Wasiverse::with_options(page_options())?;
-    let opts = RunOptions {
-        grants: vec![
-            Grant::read_only("data", "/data"),
-            Grant::writable("out", "/out"),
-        ],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.grants = vec![
+        Grant::read_only("data", "/data"),
+        Grant::writable("out", "/out"),
+    ];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     println!(

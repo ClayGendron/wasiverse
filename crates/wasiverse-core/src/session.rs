@@ -31,6 +31,8 @@
 
 use crate::config::{OutputConfig, SessionConfig};
 use crate::door::DoorState;
+pub use crate::ending::SessionEnd;
+use crate::ending::{AfterClose, Ending};
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::expiry::Expiry;
@@ -41,7 +43,7 @@ use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
     AwaitStepReply, CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET,
     SharedStepSlot, StepPhase, StoreState, arm_guest_fuel, arm_store_epoch, classify_error,
-    finish_open_handles, flush_dirty_host_handles, is_pool_exhausted_error, restore_memory_image,
+    end_open_files, is_pool_exhausted_error, leave_open_files, restore_memory_image,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -142,7 +144,7 @@ struct LiveInstance {
 /// `(Store, Instance)` between turns so an idle session holds **zero** fiber stacks.
 pub struct SessionMachine {
     phase: SessionPhase,
-    ended_reason: Option<String>,
+    ended_reason: Option<SessionEnd>,
     shutdown_outcome: Option<ShutdownOutcome>,
     engine: Arc<Engine>,
     ticker_reg: Arc<TickerRegistration>,
@@ -164,7 +166,7 @@ pub struct SessionMachine {
     /// A close asked for during a turn or a snapshot, done when it returns.
     close_requested: bool,
     /// The reason the session ends with once the shutdown under way returns.
-    stopping_reason: Option<String>,
+    stopping_reason: Option<SessionEnd>,
     /// The session has an entry in its timer's queue, or the timer holds it to look at.
     queued: bool,
     grant_guard: Option<ActiveGrantGuard>,
@@ -325,8 +327,8 @@ impl SessionMachine {
         self.phase == SessionPhase::Open
     }
 
-    pub fn ended(&self) -> Option<&str> {
-        self.ended_reason.as_deref()
+    pub fn ended(&self) -> Option<&SessionEnd> {
+        self.ended_reason.as_ref()
     }
 
     pub fn shutdown_outcome(&self) -> Option<&ShutdownOutcome> {
@@ -335,9 +337,9 @@ impl SessionMachine {
 
     /// The reason the session ends with once the shutdown under way returns; `None` unless the
     /// session is stopping.
-    pub fn stopping_reason(&self) -> Option<&str> {
+    pub fn stopping_reason(&self) -> Option<&SessionEnd> {
         match self.phase {
-            SessionPhase::Stopping => self.stopping_reason.as_deref(),
+            SessionPhase::Stopping => self.stopping_reason.as_ref(),
             _ => None,
         }
     }
@@ -391,7 +393,11 @@ impl SessionMachine {
             return Expired::NotYet(due);
         }
         let lifetime_over = self.lifetime_ends_at().is_some_and(|end| now >= end);
-        let reason = if lifetime_over { "lifetime" } else { "idle" };
+        let reason = if lifetime_over {
+            SessionEnd::Lifetime
+        } else {
+            SessionEnd::Idle
+        };
         Expired::Ended(self.mark_ended(reason, ShutdownOutcome::Skipped))
     }
 
@@ -401,7 +407,7 @@ impl SessionMachine {
     pub fn check_bounds(&mut self) -> Result<(), CoreError> {
         if let Some(ref reason) = self.ended_reason {
             return Err(CoreError::SessionEnded {
-                reason: reason.clone(),
+                reason: reason.to_string(),
             });
         }
         if self.phase != SessionPhase::Open {
@@ -411,17 +417,17 @@ impl SessionMachine {
         if let Some(life) = self.lifetime
             && now.duration_since(self.opened_at) >= life
         {
-            self.mark_ended_and_drop("lifetime", ShutdownOutcome::Skipped);
+            self.mark_ended_and_drop(SessionEnd::Lifetime, ShutdownOutcome::Skipped);
             return Err(CoreError::SessionEnded {
-                reason: "lifetime".to_string(),
+                reason: SessionEnd::Lifetime.to_string(),
             });
         }
         if let Some(idle) = self.idle_timeout
             && now.duration_since(self.last_activity) >= idle
         {
-            self.mark_ended_and_drop("idle", ShutdownOutcome::Skipped);
+            self.mark_ended_and_drop(SessionEnd::Idle, ShutdownOutcome::Skipped);
             return Err(CoreError::SessionEnded {
-                reason: "idle".to_string(),
+                reason: SessionEnd::Idle.to_string(),
             });
         }
         Ok(())
@@ -448,7 +454,7 @@ impl SessionMachine {
                 Ok(TurnStep::Done(fin)) => break fin,
                 Err(e) => {
                     drop(step_machine);
-                    self.abort_in_flight_turn("error");
+                    self.abort_in_flight_turn(SessionEnd::Error);
                     return Err(e);
                 }
             }
@@ -483,12 +489,12 @@ impl SessionMachine {
             return Err(CoreError::SessionEnded {
                 reason: self
                     .ended_reason
-                    .clone()
-                    .unwrap_or_else(|| "session is not open".to_string()),
+                    .as_ref()
+                    .map_or_else(|| "session is not open".to_string(), ToString::to_string),
             });
         }
         let live = self.live.as_mut().ok_or_else(|| CoreError::SessionEnded {
-            reason: "closed".to_string(),
+            reason: SessionEnd::Closed.to_string(),
         })?;
         let open_fds = live.store.data().wasi.open_guest_fds();
         if open_fds > 0 {
@@ -531,7 +537,7 @@ impl SessionMachine {
         let (live, captured) = match ran.0 {
             Ok(pair) => pair,
             Err(e) => {
-                self.mark_ended_and_drop("snapshot error", ShutdownOutcome::Skipped);
+                self.mark_ended_and_drop(SessionEnd::SnapshotError, ShutdownOutcome::Skipped);
                 return (Err(e), None);
             }
         };
@@ -542,7 +548,9 @@ impl SessionMachine {
             let origin = provenance.checkpoint_origin(&image);
             Snapshot::made(image, origin)
         });
-        let shutdown = self.close_requested.then(|| self.begin_shutdown("closed"));
+        let shutdown = self
+            .close_requested
+            .then(|| self.begin_shutdown(SessionEnd::Closed));
         (made, shutdown)
     }
 
@@ -579,7 +587,7 @@ impl SessionMachine {
         match self.phase {
             SessionPhase::Ended => Closing::Ended,
             _ if process().check_not_forked().is_err() => {
-                self.mark_ended_and_drop("forked", ShutdownOutcome::Skipped);
+                self.mark_ended_and_drop(SessionEnd::Forked, ShutdownOutcome::Skipped);
                 Closing::Ended
             }
             SessionPhase::InTurn => {
@@ -592,19 +600,19 @@ impl SessionMachine {
                 Closing::Recorded
             }
             SessionPhase::Stopping => Closing::Recorded,
-            SessionPhase::Open => Closing::Shutdown(self.begin_shutdown("closed")),
+            SessionPhase::Open => Closing::Shutdown(self.begin_shutdown(SessionEnd::Closed)),
         }
     }
 
     /// Move the session to [`SessionPhase::Stopping`], to end as `reason`, and hand back its
     /// shutdown with the store.
-    fn begin_shutdown(&mut self, reason: &str) -> ShutdownWork {
+    fn begin_shutdown(&mut self, reason: SessionEnd) -> ShutdownWork {
         self.phase = SessionPhase::Stopping;
-        self.stopping_reason = Some(reason.to_string());
+        self.stopping_reason = Some(reason.clone());
         self.cancel.clear();
         ShutdownWork {
             live: self.live.take(),
-            reason: reason.to_string(),
+            reason,
             slot: Arc::clone(&self.slot),
             timeout: self.shutdown_timeout,
             fuel: self.default_fuel_limit,
@@ -618,21 +626,23 @@ impl SessionMachine {
         if self.phase == SessionPhase::Ended {
             return;
         }
-        self.mark_ended_and_drop(&done.reason, done.outcome);
+        self.mark_ended_and_drop(done.reason, done.outcome);
     }
 
-    fn mark_ended_and_drop(&mut self, reason: &str, outcome: ShutdownOutcome) {
+    fn mark_ended_and_drop(&mut self, reason: SessionEnd, outcome: ShutdownOutcome) {
         drop(self.mark_ended(reason, outcome));
     }
 
     /// End the session and hand back the memory and the grants it held, to drop.
-    fn mark_ended(&mut self, reason: &str, outcome: ShutdownOutcome) -> Released {
+    fn mark_ended(&mut self, reason: SessionEnd, outcome: ShutdownOutcome) -> Released {
         let mut live = self.live.take();
         if let Some(live) = live.as_mut() {
-            live.store.data_mut().wasi.close_all_inline_handles(false);
+            // Whatever is still open here no other ending dealt with: the session ended with
+            // none of its program running.
+            leave_open_files(&mut live.store, Ending::Abandoned);
         }
         let grant_guard = self.grant_guard.take();
-        self.ended_reason = Some(reason.to_string());
+        self.ended_reason = Some(reason);
         self.shutdown_outcome = Some(outcome);
         self.phase = SessionPhase::Ended;
         if self.counted_open {
@@ -668,8 +678,8 @@ impl SessionMachine {
             return Err(CoreError::SessionEnded {
                 reason: self
                     .ended_reason
-                    .clone()
-                    .unwrap_or_else(|| "busy".to_string()),
+                    .as_ref()
+                    .map_or_else(|| "busy".to_string(), ToString::to_string),
             });
         }
         if turn.code.len() > i32::MAX as usize || turn.stdin.len() > i32::MAX as usize {
@@ -682,7 +692,7 @@ impl SessionMachine {
         self.cancel.clear();
         self.phase = SessionPhase::InTurn;
         let mut live = self.live.take().ok_or_else(|| CoreError::SessionEnded {
-            reason: "closed".to_string(),
+            reason: SessionEnd::Closed.to_string(),
         })?;
 
         let max_fuel = if turn.override_fuel {
@@ -734,6 +744,9 @@ impl SessionMachine {
 
         let fut = Box::pin(async move {
             if max_fuel == Some(0) {
+                // A turn with no fuel is stopped at its limit before its code runs, and the
+                // files an earlier turn left open go as at any stop.
+                end_open_files(&mut live.store, Ending::Stopped).await;
                 let out = TurnOutput {
                     termination: Termination::OutOfFuel,
                     stdout: Vec::new(),
@@ -751,7 +764,8 @@ impl SessionMachine {
                 return Ok(TurnStepFinished {
                     live,
                     output: out,
-                    fatal_reason: Some("out of fuel".to_string()),
+                    fatal_reason: Some(SessionEnd::Stopped(Termination::OutOfFuel)),
+                    ending: Ending::Stopped,
                 });
             }
 
@@ -799,42 +813,43 @@ impl SessionMachine {
             let rem = live.store.get_fuel().unwrap_or(0);
             let used = budget.saturating_sub(rem);
 
-            let (term, fuel_opt, ended_reason) = match raw_res {
+            let (term, fuel_opt, ended_reason, ending) = match raw_res {
                 Ok(status) => {
                     if QUIT_STATUSES.contains(&status) {
                         let code = (status - QUIT_STATUSES.start()) as u8;
                         (
                             Termination::Exited(code),
                             Some(used),
-                            Some("quit".to_string()),
+                            Some(SessionEnd::Quit),
+                            Ending::Quit,
                         )
                     } else {
                         let code = (status & 0xff) as u8;
-                        (Termination::Exited(code), Some(used), None)
+                        (
+                            Termination::Exited(code),
+                            Some(used),
+                            None,
+                            Ending::Returned,
+                        )
                     }
                 }
                 Err(TurnGuestError::Core(err)) => return Err(err),
                 Err(TurnGuestError::Wasm(e)) => {
                     let mem_hit = live.store.data().limiter.memory_limit_hit();
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
-                    let reason = match &term {
-                        Termination::Exited(_) => "exit".to_string(),
-                        other => other
-                            .trapped_string()
-                            .unwrap_or_else(|| "error".to_string()),
+                    let ending = match term {
+                        Termination::Exited(_) => Ending::Exited,
+                        _ => Ending::Stopped,
                     };
-                    (term, fuel_opt, Some(reason))
+                    let reason = SessionEnd::of_turn(&term);
+                    (term, fuel_opt, Some(reason), ending)
                 }
             };
 
-            // A program that ends itself hands its open files' writes over, as a run's exit
-            // does. Only a stop throws them away. A turn that returns, or quits, hands them over
-            // here and leaves the files open, so the turn's own writes never wait on a shutdown
-            // that may not reach the mount, and its record names any that fail.
-            match ended_reason.as_deref() {
-                None | Some("quit") => flush_dirty_host_handles(&mut live.store).await,
-                Some(reason) => finish_open_handles(&mut live.store, reason == "exit").await,
-            }
+            // A turn that returns, or quits, hands its open files' writes over here and leaves
+            // the files open, so the turn's own writes never wait on a shutdown that may not
+            // reach the mount, and its record names any that fail.
+            end_open_files(&mut live.store, ending).await;
 
             let output = TurnOutput {
                 termination: term,
@@ -854,6 +869,7 @@ impl SessionMachine {
                 live,
                 output,
                 fatal_reason: ended_reason,
+                ending,
             })
         });
 
@@ -897,7 +913,8 @@ impl SessionMachine {
     /// lock held and give to [`Self::end_shutdown`]. A close asked for once the program had
     /// already run its turn to its end is answered as a close of the open session that follows
     /// it: the program's shutdown is handed back to run. One asked for once the program had
-    /// quit leaves the quit's own shutdown to run.
+    /// quit or exited leaves the session to end as that ending ends it. The turn's ending
+    /// decides which, by the same rule that sent its open files.
     pub fn return_turn(
         &mut self,
         finished: TurnStepFinished,
@@ -910,22 +927,23 @@ impl SessionMachine {
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
         if self.close_requested {
-            // The program met no stop if it ran its turn to its end, quit, or exited, so the
-            // close is answered as one that came just after: its writes are handed over, and an
-            // exit or a quit ends the session as it would have. A turn the close or anything else
-            // stopped closed its handles as it ended.
-            match finished.fatal_reason.as_deref() {
-                None => return (finished.output, Some(self.begin_shutdown("closed"))),
-                Some("quit" | "exit") => {}
-                Some(_) => {
-                    self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
+            match finished.ending.after_close() {
+                AfterClose::Shutdown => {
+                    return (
+                        finished.output,
+                        Some(self.begin_shutdown(SessionEnd::Closed)),
+                    );
+                }
+                AfterClose::AsTheTurnEnded => {}
+                AfterClose::EndNow => {
+                    self.mark_ended_and_drop(SessionEnd::Closed, ShutdownOutcome::Skipped);
                     return (finished.output, None);
                 }
             }
         }
         let mut output = finished.output;
         match finished.fatal_reason {
-            Some(reason) if reason == "quit" => {
+            Some(SessionEnd::Quit) => {
                 output.cwd_not_entered = entering_cwd.as_deref().is_some_and(|dir| {
                     crate::cwd::is_cannot_enter(
                         dir,
@@ -935,23 +953,23 @@ impl SessionMachine {
                     )
                 });
                 let reason = if output.cwd_not_entered {
-                    String::from_utf8_lossy(&output.stderr)
-                        .trim_end()
-                        .to_string()
+                    let line = String::from_utf8_lossy(&output.stderr);
+                    SessionEnd::CwdNotEntered(line.trim_end().to_string())
                 } else {
-                    reason
+                    SessionEnd::Quit
                 };
-                let shutdown = self.begin_shutdown(&reason);
+                let shutdown = self.begin_shutdown(reason);
                 (output, Some(shutdown))
             }
             Some(reason) => {
                 // A turn's time is cut to the session's lifetime. A turn stopped at that cut
                 // ended the session at its lifetime, the bound its caller set, and the
                 // session says so. The turn's own result still says `timeout`.
-                let reason = if reason == "timeout" && self.turn_ends_at_lifetime {
-                    "lifetime"
-                } else {
-                    reason.as_str()
+                let reason = match reason {
+                    SessionEnd::Stopped(Termination::Deadline) if self.turn_ends_at_lifetime => {
+                        SessionEnd::Lifetime
+                    }
+                    reason => reason,
                 };
                 self.mark_ended_and_drop(reason, ShutdownOutcome::Skipped);
                 (output, None)
@@ -964,7 +982,7 @@ impl SessionMachine {
     }
 
     /// Mark the session ended after an aborted/dropped `TurnStepMachine` that did not return its store.
-    pub fn abort_in_flight_turn(&mut self, reason: &str) {
+    pub fn abort_in_flight_turn(&mut self, reason: SessionEnd) {
         self.mark_ended_and_drop(reason, ShutdownOutcome::Skipped);
     }
 }
@@ -1002,7 +1020,7 @@ pub enum Closing {
 /// session's shutdown timeout once no lock is held.
 pub struct ShutdownWork {
     live: Option<LiveInstance>,
-    reason: String,
+    reason: SessionEnd,
     slot: SharedStepSlot,
     timeout: Duration,
     fuel: Option<u64>,
@@ -1013,13 +1031,13 @@ pub struct ShutdownWork {
 /// How a shutdown went, for [`SessionMachine::end_shutdown`].
 pub struct ShutdownDone {
     /// The reason the session ends with.
-    pub reason: String,
+    pub reason: SessionEnd,
     pub outcome: ShutdownOutcome,
 }
 
 impl ShutdownWork {
     /// The reason the session ends with once this shutdown returns.
-    pub fn reason(&self) -> &str {
+    pub fn reason(&self) -> &SessionEnd {
         &self.reason
     }
 
@@ -1074,7 +1092,7 @@ where
     let _ = poll_sync_future(
         slot,
         Box::pin(async move {
-            finish_open_handles(&mut live.store, false).await;
+            end_open_files(&mut live.store, Ending::ClosedUnrun).await;
             Ok(())
         }),
         host_handler,
@@ -1105,7 +1123,7 @@ where
         slot,
         Box::pin(async move {
             if fuel == Some(0) {
-                finish_open_handles(&mut live.store, false).await;
+                end_open_files(&mut live.store, Ending::Stopped).await;
                 return Ok(ShutdownOutcome::Trapped("out of fuel".to_string()));
             }
             let _ = arm_guest_fuel(&mut live.store, fuel, slice)?;
@@ -1140,8 +1158,12 @@ where
             } else {
                 ShutdownOutcome::Skipped
             };
-            let keeps = matches!(outcome, ShutdownOutcome::Clean);
-            finish_open_handles(&mut live.store, keeps).await;
+            let ending = match outcome {
+                ShutdownOutcome::Clean => Ending::Exited,
+                ShutdownOutcome::Trapped(_) => Ending::Stopped,
+                ShutdownOutcome::Skipped => Ending::ClosedUnrun,
+            };
+            end_open_files(&mut live.store, ending).await;
             Ok(outcome)
         }),
         host_handler,
@@ -1395,12 +1417,12 @@ impl SharedMachine {
     /// Wait until the session has ended, and what an end by the timer held is freed, and
     /// return why it ended, or `None` once `backstop` has passed. It applies no bound itself:
     /// the timer or a call ends the session.
-    pub fn wait_ended(&self, backstop: Duration) -> Option<String> {
+    pub fn wait_ended(&self, backstop: Duration) -> Option<SessionEnd> {
         let until = Instant::now().checked_add(backstop);
         let inner = &self.inner;
         let mut reason = None;
         let ended = wait_for(&inner.machine, &inner.changed, until, |m| {
-            reason = m.ended().map(str::to_string);
+            reason = m.ended().cloned();
             reason.is_some()
         });
         let freed = ended && wait_for(&inner.releasing, &inner.freed, until, |n| *n == 0);
@@ -1417,7 +1439,9 @@ enum TurnGuestError {
 pub struct TurnStepFinished {
     live: LiveInstance,
     pub output: TurnOutput,
-    fatal_reason: Option<String>,
+    fatal_reason: Option<SessionEnd>,
+    /// How the turn ended, as the rule for its open files saw it.
+    ending: Ending,
 }
 
 /// One step outcome from a suspendable session turn.
@@ -1543,7 +1567,7 @@ impl TurnStepMachine {
 impl Drop for SessionMachine {
     fn drop(&mut self) {
         if self.phase != SessionPhase::Ended {
-            self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
+            self.mark_ended_and_drop(SessionEnd::Closed, ShutdownOutcome::Skipped);
         }
     }
 }

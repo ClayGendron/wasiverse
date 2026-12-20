@@ -180,24 +180,33 @@ fn compile_catalog_program(opts: &CompileOpts) -> u8 {
 /// a cache folder this command knows: the platform's, `WASIVERSE_CACHE`, or `--cache-dir`. The
 /// folders are compared by identity, so a link or another spelling of the way is no help.
 fn cache_holding(opts: &CompileOpts, out_path: &Path) -> Result<Option<PathBuf>, String> {
-    use wasiverse_core::platform::{all_computable_cache_dirs, path_identity, walk_host_path};
+    use wasiverse_core::platform::{all_computable_cache_dirs, walk_host_path};
     let parent = match out_path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
     let walked = walk_host_path(parent, false, true)
         .map_err(|e| format!("cannot check the folder of '{}': {e}", out_path.display()))?;
+    // Names are compared without case, as a case-blind filesystem would.
+    let lower =
+        |parts: &[String]| -> Vec<String> { parts.iter().map(|s| s.to_lowercase()).collect() };
     for cache in all_computable_cache_dirs(opts.cache_dir.as_deref()) {
-        match path_identity(&cache) {
-            Ok(id) if walked.chain.contains(&id) => return Ok(Some(cache)),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(format!(
-                    "cannot check the compile cache '{}': {e}",
-                    cache.display()
-                ));
-            }
+        let folder = walk_host_path(&cache, false, true)
+            .map_err(|e| format!("cannot check the compile cache '{}': {e}", cache.display()))?;
+        let Some(&nearest) = folder.chain.first() else {
+            continue;
+        };
+        // A cache that exists holds the file when the way to it passes the cache. One not made
+        // yet holds it when both ways leave the same existing folder and the file's way goes on
+        // through every name of the cache's, since writing the file would make the cache.
+        let inside = if folder.missing.is_empty() {
+            walked.chain.contains(&nearest)
+        } else {
+            walked.chain.first() == Some(&nearest)
+                && lower(&walked.missing).starts_with(&lower(&folder.missing))
+        };
+        if inside {
+            return Ok(Some(cache));
         }
     }
     Ok(None)

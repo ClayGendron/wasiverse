@@ -1,6 +1,6 @@
 module wasiverse
 exports:
-  dataclass Completed (frozen): exit_code, stdout, stderr, stopped, fuel_used, truncated, files, tools, snapshot_memory_sha256, value, displays, displays_truncated
+  dataclass Completed (frozen): exit_code, stdout, stderr, stopped, fuel_used, truncated, files, tools, snapshot_memory_sha256, value, displays, displays_truncated, peak_memory_bytes
   dataclass Determinism (frozen): seed, realtime_start_ns, monotonic_start_ns, tick_per_call_ns, advance_on_poll_sleep, sort_readdir, normalize_filestat, canonicalize_nans
   dataclass Display (frozen): data, truncated, stdout_at, stderr_at
   exception DownloadFailed(RuntimeError)
@@ -16,7 +16,7 @@ exports:
   class HandleFileProvider
     def close(handle, kw:commit=True)
     def mkdir(path)
-    def open(path, kw:folder_only, kw:follow_symlinks, kw:create, kw:directory, kw:exclusive, kw:truncate, kw:access, kw:append)
+    def open(path, kw:folder_only, kw:follow_symlinks, kw:create, kw:exclusive, kw:truncate, kw:access, kw:append)
     def read_at(handle, offset, max_bytes)
     def readdir_page(handle, cursor=None, max_entries=256)
     def remove(path)
@@ -28,6 +28,8 @@ exports:
     def stat_path(path, kw:follow_symlinks=True)
     def sync(handle, kw:data_only=False)
     def write(handle, data, kw:offset=None, kw:append=False)
+  class MemorySource
+    __init__(files, dirs=())
   dataclass Mount (frozen): source, sandbox_path, writable
   exception NotDownloaded(RuntimeError)
   exception NotSupported(ValueError)
@@ -40,7 +42,7 @@ exports:
   dataclass Program (frozen): name, aliases, version, license, description, downloaded, sessions, snapshots, tools, packages
   dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
   class Session
-    __init__(program, kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:on_host_call=None, kw:snapshot=None, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_requests=<unset>, kw:max_host_call_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:idle_timeout_s=<unset>, kw:lifetime_s=<unset>, kw:shutdown_timeout_s=<unset>, kw:results=False, kw:figures=False, kw:determinism=None)
+    __init__(*args, **kwargs)
     def close()
     def run(code, kw:max_fuel=<unset>, kw:timeout_s=<unset>, kw:max_output_bytes=<unset>, kw:cancel=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
     def run_async(code, kw:max_fuel=<unset>, kw:timeout_s=<unset>, kw:max_output_bytes=<unset>, kw:executor=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
@@ -48,7 +50,7 @@ exports:
   exception SessionBusy(RuntimeError)
   exception SessionEnded(RuntimeError)
   class Snapshot
-    __init__(native_snapshot)
+    __init__(*args, **kwargs)
     def check()
     def load(path)
     def save(path)
@@ -86,8 +88,8 @@ exports:
   def packages(program)
   def run(program, args=(), kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:stdin=None, kw:on_host_call=None, kw:snapshot=None, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:cancel=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_requests=<unset>, kw:max_host_call_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
   async def run_async(program, args=(), kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:stdin=None, kw:on_host_call=None, kw:snapshot=None, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:executor=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_requests=<unset>, kw:max_host_call_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
-  def run_wasm(wasm, args=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:cwd=None, kw:stdin=None, kw:on_host_call=None, kw:allow_host_call=False, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:cancel=None, kw:max_file_calls=<unset>, kw:max_host_call_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:on_output=None, kw:output_keep='head', kw:determinism=None)
-  async def run_wasm_async(wasm, args=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:cwd=None, kw:stdin=None, kw:on_host_call=None, kw:allow_host_call=False, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:executor=None, kw:max_file_calls=<unset>, kw:max_host_call_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:on_output=None, kw:output_keep='head', kw:determinism=None)
+  def run_wasm(wasm, args=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:cwd=None, kw:stdin=None, kw:on_host_call=None, kw:allow_host_call=False, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:cancel=None, kw:max_file_calls=<unset>, kw:max_host_call_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:on_output=None, kw:output_keep='head', kw:determinism=None, kw:max_wasm_bytes=<unset>, kw:max_wasm_blocks=<unset>, kw:max_wasm_block_locals=<unset>)
+  async def run_wasm_async(wasm, args=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:cwd=None, kw:stdin=None, kw:on_host_call=None, kw:allow_host_call=False, kw:max_fuel=None, kw:timeout_s=<unset>, kw:max_memory_bytes=<unset>, kw:max_output_bytes=<unset>, kw:executor=None, kw:max_file_calls=<unset>, kw:max_host_call_bytes=<unset>, kw:max_open_files=<unset>, kw:max_staged_bytes=None, kw:on_output=None, kw:output_keep='head', kw:determinism=None, kw:max_wasm_bytes=<unset>, kw:max_wasm_blocks=<unset>, kw:max_wasm_block_locals=<unset>)
   def stats()
 stats_keys:
   compiled

@@ -24,6 +24,14 @@ pub enum Error {
     UnsupportedSchema(u32),
     #[error("unknown program '{0}'")]
     UnknownProgram(String),
+    #[error("catalog {field} '{value}' must be {rule}")]
+    UnsafeName {
+        field: &'static str,
+        value: String,
+        rule: &'static str,
+    },
+    #[error("catalog file '{0}' is packed, so it must name compressed_sha256")]
+    PackedWithoutDigest(String),
     #[error("invalid SHA-256 digest '{0}' for asset '{1}'")]
     InvalidDigest(String, String),
     #[error("SHA-256 mismatch for '{asset}': expected {expected}, got {actual}")]
@@ -214,9 +222,22 @@ impl CatalogManifest {
         if manifest.schema_version != 1 {
             return Err(Error::UnsupportedSchema(manifest.schema_version));
         }
+        // These names are joined onto the store's folder, or onto a folder of release files.
+        // Each must stay inside the folder it is joined onto.
+        plain_name("release_tag", &manifest.release_tag)?;
         for program in &manifest.programs {
+            if let Some(tag) = &program.release_tag {
+                plain_name("release_tag", tag)?;
+            }
             for file in &program.files {
                 validate_hex_sha256(&file.sha256, &file.asset_name)?;
+                plain_name("asset_name", &file.asset_name)?;
+                relative_path("local_path", &file.local_path)?;
+                // A packed file is unpacked before its bytes can be checked. Its packed bytes are
+                // checked first, so nothing unchecked is ever unpacked.
+                if file.asset_name.ends_with(".zst") && file.compressed_sha256.is_none() {
+                    return Err(Error::PackedWithoutDigest(file.asset_name.clone()));
+                }
                 if let Some(ref csha) = file.compressed_sha256 {
                     validate_hex_sha256(csha, &file.asset_name)?;
                 }
@@ -335,6 +356,33 @@ pub fn manual_text(file: &str) -> Option<&'static str> {
         .iter()
         .find(|(name, _)| *name == file)
         .map(|(_, text)| *text)
+}
+
+/// One name a folder holds, with no separator and no name a file system reads otherwise.
+fn is_plain(part: &str) -> bool {
+    !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', ':', '\0'])
+}
+
+fn plain_name(field: &'static str, value: &str) -> Result<(), Error> {
+    if is_plain(value) {
+        return Ok(());
+    }
+    Err(Error::UnsafeName {
+        field,
+        value: value.to_string(),
+        rule: "one plain name",
+    })
+}
+
+fn relative_path(field: &'static str, value: &str) -> Result<(), Error> {
+    if value.split('/').all(is_plain) {
+        return Ok(());
+    }
+    Err(Error::UnsafeName {
+        field,
+        value: value.to_string(),
+        rule: "a relative path of plain names joined by /",
+    })
 }
 
 /// Validate that a string is a 64-character lowercase hexadecimal SHA-256 digest.
@@ -488,6 +536,97 @@ base_url = "https://example.invalid"
             validate_hex_sha256("not-a-digest", "a.wasm"),
             Err(Error::InvalidDigest(_, _))
         ));
+    }
+
+    fn one_file(
+        tag: &str,
+        program_tag: &str,
+        asset: &str,
+        local: &str,
+        compressed: &str,
+    ) -> String {
+        format!(
+            r#"
+schema_version = 1
+release_tag = "{tag}"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "p"
+version = "1.0"
+tier = 1
+exec_model = "command"
+description = "one file"
+license = "MIT"
+{program_tag}
+
+[[programs.files]]
+role = "plain"
+asset_name = "{asset}"
+local_path = "{local}"
+size_bytes = 10
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+{compressed}
+"#
+        )
+    }
+
+    #[test]
+    fn a_name_the_store_joins_onto_a_folder_stays_inside_it() {
+        let parse = |tag, program_tag, asset, local| {
+            CatalogManifest::from_toml_str(&one_file(tag, program_tag, asset, local, ""))
+        };
+        assert!(parse("v1", "", "p.wasm", "p/p.wasm").is_ok());
+        assert!(parse("v1", "release_tag = \"v2\"", "p.wasm", "p/sub/p.wasm").is_ok());
+        let refused = [
+            ("v1", "", "p.wasm", "/etc/p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "../p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "p/../../p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "p//p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "p/./p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "p\\\\p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "C:p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "", "local_path"),
+            ("v1", "", "../p.wasm", "p.wasm", "asset_name"),
+            ("v1", "", "sub/p.wasm", "p.wasm", "asset_name"),
+            ("..", "", "p.wasm", "p.wasm", "release_tag"),
+            ("a/b", "", "p.wasm", "p.wasm", "release_tag"),
+            (
+                "v1",
+                "release_tag = \"..\"",
+                "p.wasm",
+                "p.wasm",
+                "release_tag",
+            ),
+            (
+                "v1",
+                "release_tag = \"/tmp\"",
+                "p.wasm",
+                "p.wasm",
+                "release_tag",
+            ),
+        ];
+        for (tag, program_tag, asset, local, field) in refused {
+            let err = parse(tag, program_tag, asset, local)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(field),
+                "{tag} {program_tag} {asset} {local}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_packed_file_names_the_digest_of_its_packed_bytes() {
+        let packed = |compressed: &str| {
+            CatalogManifest::from_toml_str(&one_file("v1", "", "p.wasm.zst", "p.wasm", compressed))
+        };
+        let digest = format!("compressed_sha256 = \"{}\"", "b".repeat(64));
+        assert!(packed(&digest).is_ok());
+        let err = packed("").unwrap_err().to_string();
+        assert!(err.contains("compressed_sha256"), "{err}");
     }
 
     #[test]

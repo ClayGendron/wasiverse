@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import wasiverse
 
+from tests._embedding_cases import MemoryProvider
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
 from tests._python_session_cases import LOOP, handler_writing
 
@@ -161,16 +162,28 @@ def test_os_exit_and_each_stopped_turn_end_the_session(artifacts_ready: Path) ->
     assert wasiverse.stats()["sessions_open"] == before
 
 
-def test_a_cancel_set_before_the_turn_runs_nothing_and_keeps_the_session(
+def test_a_cancel_set_before_the_turn_runs_nothing_and_ends_the_session(
     artifacts_ready: Path,
 ) -> None:
-    with wasiverse.open_session("python") as s:
-        s.run("y = 5")
+    """A turn a cancel stopped ends its session, whenever the cancel was set, so `stopped` alone
+    says the session ended. The file an earlier turn left open is closed as at any stop: what
+    that turn wrote reached the mount as it ended, and nothing of this turn's runs."""
+    provider = MemoryProvider({})
+    mount = wasiverse.Mount(provider, "/work", writable=True)
+    with wasiverse.open_session("python", mounts=[mount]) as s:
+        s.run(
+            "import os\nfd = os.open('/work/f.txt', os.O_WRONLY | os.O_CREAT)\nos.write(fd, b'a')\n"
+        )
         early = threading.Event()
         early.set()
-        r = s.run("print('ran')", cancel=early)
-        assert (r.stopped, r.fuel_used, r.stdout, s.ended_reason) == ("cancelled", None, b"", None)
-        assert s.run("print(y)").stdout == b"5\n"
+        r = s.run("os.write(fd, b'b')\nprint('ran')", cancel=early)
+        assert (r.stopped, r.exit_code, r.fuel_used, r.stdout) == ("cancelled", None, None, b"")
+        assert r.files is not None and r.files.refused == ()
+        assert (s.ended_reason, s.shutdown_outcome) == ("cancelled", "skipped")
+        with pytest.raises(wasiverse.SessionEnded) as ended:
+            s.run("print(1)")
+        assert ended.value.reason == "cancelled"
+    assert provider.tree["/f.txt"] == b"a"
 
 
 def test_a_cancel_set_in_a_provider_call_ends_the_turn_and_the_session_after_that_call(

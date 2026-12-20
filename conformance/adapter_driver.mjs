@@ -29,6 +29,11 @@ function parentOf(p) {
 class Tree {
   constructor(c, files, controller) {
     this.fileBytes = new Map(Object.entries(files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
+    // A folder of many empty files, `[folder, count]`, named by number, too many to list.
+    if (c.many) {
+      const [folder, count] = c.many;
+      for (let i = 0; i < count; i++) this.fileBytes.set(`${folder}/f${String(i).padStart(4, "0")}`, Buffer.alloc(0));
+    }
     this.denied = new Set(c.denied || []);
     this.refusesChanges = new Set(c.refuses_changes || []);
     this.raises = c.raises || {};
@@ -41,6 +46,10 @@ class Tree {
     this.controller = controller;
     this.writeReturns = c.write_returns;
     this.rootIsFile = Boolean(c.root_is_file);
+    // The time each `stat` gives, in nanoseconds, a BigInt since it is past 2^53.
+    this.time = c.mtime_ns === undefined ? {} : { mtimeNs: BigInt(c.mtime_ns) };
+    // The errno each lookup returns, rather than throws, by method and path.
+    this.returns = new Map((c.returns || []).map(([m, p, name]) => [`${m} ${p}`, Errno[name]]));
   }
 
   // Log the call, and throw the trouble the case sets for its path: EACCES for a denied path,
@@ -73,14 +82,16 @@ class Tree {
 
   stat(p) {
     this.asked(["stat", p]);
-    if (p === "/" && this.rootIsFile) return { kind: "file" };
-    if (this.folders.has(p)) return { kind: "dir" };
-    if (this.fileBytes.has(p)) return { kind: "file", size: this.fileBytes.get(p).length };
+    if (this.returns.has(`stat ${p}`)) return this.returns.get(`stat ${p}`);
+    if (p === "/" && this.rootIsFile) return { kind: "file", ...this.time };
+    if (this.folders.has(p)) return { kind: "dir", ...this.time };
+    if (this.fileBytes.has(p)) return { kind: "file", size: this.fileBytes.get(p).length, ...this.time };
     throw fail("ENOENT");
   }
 
   list(p) {
     this.asked(["list", p]);
+    if (this.returns.has(`list ${p}`)) return this.returns.get(`list ${p}`);
     if (this.fileBytes.has(p)) throw fail("ENOTDIR");
     if (!this.folders.has(p)) throw fail("ENOENT");
     return this.children(p).map(([name, kind]) => ({ name, kind }));
@@ -88,6 +99,7 @@ class Tree {
 
   read(p) {
     this.asked(["read", p]);
+    if (this.returns.has(`read ${p}`)) return this.returns.get(`read ${p}`);
     if (this.folders.has(p)) throw fail("EISDIR");
     if (!this.fileBytes.has(p)) throw fail("ENOENT");
     return this.fileBytes.get(p);

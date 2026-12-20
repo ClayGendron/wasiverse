@@ -109,10 +109,7 @@ async fn open_preopen_dir_handle<T: WasiHostAccess>(
         path: String::new(),
         folder_only: true,
         follow_symlinks: true,
-        open_flags: OpenFlags {
-            directory: true,
-            ..OpenFlags::default()
-        },
+        open_flags: OpenFlags::default(),
         access: AccessMode::ReadOnly,
         fd_flags: FdFlags::default(),
     };

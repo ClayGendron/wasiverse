@@ -17,8 +17,11 @@ import pytest
 from tests._fixtures import REPO_ROOT
 
 SCRIPT = REPO_ROOT / "release" / "no_test_feature.py"
-CLEAN = b"\x7fELF built for users: --cache-dir, download, run"
-MARKED = b"\x7fELF unknown option --allow-test-catalog-modules for download"
+# The core's refusal of a compiled program the built-in catalog does not pin, which only a build
+# without the feature holds.
+GATE = b"; only its own are installed"
+CLEAN = b"\x7fELF built for users: --cache-dir, download, run" + GATE
+MARKED = b"\x7fELF unknown option --allow-test-catalog-modules for download" + GATE
 
 
 def script() -> ModuleType:
@@ -93,6 +96,72 @@ def test_the_names_read_for_are_those_the_switches_are_spelled_with() -> None:
         assert any(n in name for n in names), name
     node = (REPO_ROOT / "crates/wasiverse-node/src/lib.rs").read_text(encoding="utf-8")
     assert "pub const TEST_SWITCHES" in node and "TEST_SWITCHES" in names
+
+
+@pytest.mark.parametrize("kind", ["command", "wheel", "npm package"])
+def test_a_binary_without_the_core_s_gate_fails(
+    kind: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build with the feature compiles the core's refusal out, so a binary that lacks it was
+    built so, though it holds none of the switches' names."""
+    ungated = CLEAN.replace(GATE, b"")
+    if kind == "command":
+        path = tmp_path / "wasiverse"
+        path.write_bytes(ungated)
+        label = "wasiverse"
+    elif kind == "wheel":
+        path = wheel(tmp_path / "w.whl", {"wasiverse/_native.abi3.so": ungated})
+        label = "w.whl!wasiverse/_native.abi3.so"
+    else:
+        path = package(tmp_path / "n.tgz", {"package/wasiverse.node": ungated})
+        label = "n.tgz!package/wasiverse.node"
+    code, _, err = run(capsys, path)
+    assert code == 1
+    assert f"ERROR: {label} lacks the core's refusal of a compiled program" in err
+
+
+def test_the_gate_read_for_is_the_core_s_refusal_and_only_a_default_build_has_it() -> None:
+    """The text the check requires is the one the core compiles in only without the feature: a
+    refusal reworded, or moved out from under the gate, would fail every build or none."""
+    assert script().GATE == GATE
+    cache = (REPO_ROOT / "crates/wasiverse-core/src/cache.rs").read_text(encoding="utf-8")
+    gated = cache.split('#[cfg(not(feature = "test-switches"))]\nfn built_in_catalog_pins(', 1)
+    assert len(gated) == 2, "the core's refusal is no longer under the gate"
+    body = gated[1].split("\n}\n", 1)[0]
+    assert GATE.decode().lstrip("; ") in " ".join(body.replace("\\\n", " ").split())
+    assert cache.count(GATE.decode().lstrip("; ")) == 1
+
+
+# Each use of the feature in the code that ships, by file, with the names a build with it holds
+# for those uses. A use with no name a binary keeps, such as the core's own check, names none.
+# A new switch changes a count here, and the test below fails until the switch's name is in the
+# check's list and its count is recorded.
+GATED = {
+    "crates/wasiverse-core/src/cache.rs": (2, ()),
+    "crates/wasiverse-core/src/grants.rs": (1, ()),
+    "crates/wasiverse/src/cli/args.rs": (1, ()),
+    "crates/wasiverse/src/cli/download.rs": (7, ("test-catalog-modules",)),
+    "crates/wasiverse/src/front_door.rs": (5, ()),
+    "crates/wasiverse/src/internal.rs": (1, ()),
+    "crates/wasiverse-py/src/lib.rs": (5, ("test_catalog_modules",)),
+    "crates/wasiverse-node/src/lib.rs": (3, ("testCatalogPath", "TEST_SWITCHES")),
+}
+
+
+def test_every_use_of_the_feature_is_known_and_its_names_are_read_for() -> None:
+    """A switch added under the feature is seen here: the uses are counted in every source file
+    that ships, and each name a known use keeps is in the check's list."""
+    found: dict[str, int] = {}
+    for path in sorted((REPO_ROOT / "crates").glob("*/src/**/*.rs")):
+        count = path.read_text(encoding="utf-8").count('feature = "test-switches"')
+        if count:
+            found[path.relative_to(REPO_ROOT).as_posix()] = count
+    assert found == {path: count for path, (count, _) in GATED.items()}
+    names = {n.decode() for n in script().NAMES}
+    for path, (_, kept) in GATED.items():
+        for name in kept:
+            assert name in names, (path, name)
+            assert name in (REPO_ROOT / path).read_text(encoding="utf-8"), (path, name)
 
 
 @pytest.mark.parametrize("kind", ["command", "wheel", "npm package"])

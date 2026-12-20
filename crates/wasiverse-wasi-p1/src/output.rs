@@ -9,6 +9,7 @@ pub const DEFAULT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Retention policy when a stream exceeds its byte limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum OutputKeep {
     #[default]
     Head,

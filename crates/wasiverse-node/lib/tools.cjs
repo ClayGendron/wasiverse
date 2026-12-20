@@ -1,6 +1,14 @@
 "use strict";
 
-const { ERROR_CODES, invalid } = require("./errors.cjs");
+const {
+  ERROR_CODES,
+  invalid,
+  checkMillis,
+  describeError,
+  own,
+  refuseUnknown,
+  checkSwitch,
+} = require("./errors.cjs");
 
 // A tool's failure the program reads as the tool's own error, with this message.
 class ToolError extends Error {
@@ -22,12 +30,16 @@ class ToolDenied extends ToolError {
 }
 
 const HINTS = ["readOnly", "destructive", "idempotent", "openWorld"];
+const TOOL_KEYS = new Set([
+  "name", "description", "inputSchema", "outputSchema", "fn", "timeoutMs", "validatesInput", ...HINTS,
+]);
 
 // A tool a program may call: its name, its description, the schema its arguments must fit, and
 // the function that answers. `timeoutMs` bounds how long an async run waits for the function.
 class Tool {
-  constructor(spec) {
-    if (!spec || typeof spec !== "object") throw invalid("tool() takes an object");
+  constructor(given) {
+    if (!given || typeof given !== "object") throw invalid("tool() takes an object");
+    const spec = own(given);
     const { name, description, inputSchema, fn } = spec;
     if (typeof name !== "string") throw invalid("a tool's name must be a string");
     if (typeof description !== "string") throw invalid(`${name}: description must be a string`);
@@ -35,10 +47,9 @@ class Tool {
       throw invalid(`${name}: inputSchema must be an object`);
     }
     if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
+    refuseUnknown(spec, TOOL_KEYS, `${name}: `);
     if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
-      if (typeof spec.timeoutMs !== "number" || !(spec.timeoutMs > 0) || !Number.isFinite(spec.timeoutMs)) {
-        throw invalid(`${name}: timeoutMs must be a positive number`, RangeError);
-      }
+      checkMillis(spec.timeoutMs, `${name}: timeoutMs`, `${name}: timeoutMs must be a positive number`);
     }
     this.name = name;
     this.description = description;
@@ -46,8 +57,8 @@ class Tool {
     this.outputSchema = spec.outputSchema ?? null;
     this.fn = fn;
     this.timeoutMs = spec.timeoutMs ?? null;
-    this.validatesInput = Boolean(spec.validatesInput);
-    for (const hint of HINTS) this[hint] = Boolean(spec[hint]);
+    this.validatesInput = checkSwitch(spec.validatesInput, `${name}: validatesInput`);
+    for (const hint of HINTS) this[hint] = checkSwitch(spec[hint], `${name}: ${hint}`);
     Object.freeze(this);
   }
 
@@ -97,24 +108,43 @@ function fromWire(text) {
   });
 }
 
-// A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`.
+// A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`. A
+// value JSON has no form for, a number that is not finite, a function or a symbol where JSON
+// would write `null`, or a value that holds itself, throws, and the call fails as the tool's
+// fault, so no answer is changed on its way to the program.
 function toWire(value) {
+  const holding = new Set();
   const walk = (v) => {
     if (typeof v === "bigint") return { $bigint: v.toString() };
+    if (typeof v === "number" && !Number.isFinite(v)) {
+      throw new TypeError(`${v} has no JSON form`);
+    }
+    if (typeof v === "function" || typeof v === "symbol") {
+      throw new TypeError(`a ${typeof v} has no JSON form`);
+    }
+    if (v && typeof v === "object") {
+      if (holding.has(v)) throw new TypeError("a value that holds itself has no JSON form");
+      holding.add(v);
+      try {
+        return walkObject(v);
+      } finally {
+        holding.delete(v);
+      }
+    }
+    return v === undefined ? null : v;
+  };
+  const walkObject = (v) => {
     if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
       return { $bytes: Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64") };
     }
     if (Array.isArray(v)) return v.map(walk);
-    if (v && typeof v === "object") {
-      if (typeof v.toJSON === "function") return walk(v.toJSON());
-      // JSON drops `undefined` and functions; the tag shape is read from what remains.
-      const kept = Object.entries(v).filter(([, item]) => item !== undefined && typeof item !== "function");
-      if (kept.length === 1 && TAGS.includes(kept[0][0])) {
-        return { $object: [[kept[0][0], walk(kept[0][1])]] };
-      }
-      return Object.fromEntries(kept.map(([k, item]) => [k, walk(item)]));
+    if (typeof v.toJSON === "function") return walk(v.toJSON());
+    // JSON drops `undefined` and functions; the tag shape is read from what remains.
+    const kept = Object.entries(v).filter(([, item]) => item !== undefined && typeof item !== "function");
+    if (kept.length === 1 && TAGS.includes(kept[0][0])) {
+      return { $object: [[kept[0][0], walk(kept[0][1])]] };
     }
-    return v === undefined ? null : v;
+    return Object.fromEntries(kept.map(([k, item]) => [k, walk(item)]));
   };
   return JSON.stringify(walk(value));
 }
@@ -122,11 +152,19 @@ function toWire(value) {
 // A failure as the native answer carries it: a tool's error and a refusal keep their kind and
 // message; anything else is a fault the program reads as an internal error.
 function refusal(err) {
-  // A denial is a `ToolError` too, so it is asked first.
-  if (err instanceof ToolDenied) return { kind: "denied", message: err.message };
-  if (err instanceof ToolError) return { kind: "tool_error", message: err.message };
-  const message = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
-  return { kind: "fault", message };
+  // Reading what was thrown never throws, whatever it is: a proxy, or a getter that throws, is
+  // a fault.
+  try {
+    // A denial is a `ToolError` too, so it is asked first.
+    if (err instanceof ToolDenied) return { kind: "denied", message: String(err.message) };
+    if (err instanceof ToolError) return { kind: "tool_error", message: String(err.message) };
+    return {
+      kind: "fault",
+      message: err && typeof err === "object" && "message" in err ? String(err.message) : String(err),
+    };
+  } catch {
+    return { kind: "fault", message: describeError(err) };
+  }
 }
 
 // The tools of an options object, checked, as the native options carry them.

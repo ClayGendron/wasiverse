@@ -77,10 +77,14 @@ function normalizeError(err) {
 }
 
 function errorMessageOf(err) {
-  if (err && typeof err === "object" && "message" in err && err.message !== undefined) {
-    return String(err.message);
+  try {
+    if (err && typeof err === "object" && "message" in err && err.message !== undefined) {
+      return String(err.message);
+    }
+    return String(err);
+  } catch {
+    return describeError(err);
   }
-  return String(err);
 }
 
 function toBuffer(input) {
@@ -104,7 +108,74 @@ function normalizeU64Opt(val, name) {
   if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
     throw invalid(`${name} must be a non-negative integer, bigint, or null`, RangeError);
   }
+  // A number at or past 2^64 is no count a limit holds, and would reach the engine as its top.
+  if (val >= 2 ** 64) {
+    throw invalid(`${name} must be at most 18446744073709551615; got ${val}`, RangeError);
+  }
   return val;
+}
+
+// One past the most milliseconds a duration holds, 2^64 seconds.
+const MILLIS_END = 2 ** 64 * 1000;
+
+// A time in milliseconds that is a finite number, above 0 or, with `zero`, not below it, and no
+// more than a duration holds, so no value can end the process as the engine converts it. `wrong`
+// is the message for a value of the wrong type or sign.
+function checkMillis(val, name, wrong, zero = false) {
+  if (typeof val !== "number") throw invalid(wrong);
+  if (!Number.isFinite(val) || val < 0 || (val === 0 && !zero)) throw invalid(wrong, RangeError);
+  if (val >= MILLIS_END) throw invalid(`${name} is too large: ${val} milliseconds`, RangeError);
+  return val;
+}
+
+// A limit in milliseconds an option may leave out (`undefined`), lift (`null`), or give.
+function millisOpt(val, name) {
+  if (val === undefined || val === null) return val;
+  return checkMillis(val, name, `${name} must be finite and positive, or null for no limit`);
+}
+
+// The caller's object as its own enumerable keys alone, on an object with no prototype, so no
+// key an object inherits is ever read: not one its prototype gives it, and not one a change to
+// `Object.prototype` adds to every object. Each value is read once.
+function own(value) {
+  const out = Object.create(null);
+  for (const key of Object.keys(value)) out[key] = value[key];
+  return out;
+}
+
+// An options object: `undefined` or `null` for none, or an object that is not an array, as its
+// own keys alone.
+function ownOptions(value, what = "options") {
+  if (value === undefined || value === null) return Object.create(null);
+  if (typeof value !== "object" || Array.isArray(value)) throw invalid(`${what} must be an object`);
+  return own(value);
+}
+
+// Each key of an object the caller gave that is not one of `known` is refused by name, so a
+// misspelt option never passes as one left out.
+function refuseUnknown(o, known, prefix = "") {
+  for (const key of Object.keys(o)) {
+    if (!known.has(key)) throw invalid(`${prefix}unknown option '${key}'`);
+  }
+}
+
+// A switch: true or false, or `undefined` or `null` for its default. Any other value is refused,
+// never read as true or false by how it looks.
+function checkSwitch(value, name, fallback = false) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "boolean") throw invalid(`${name} must be true or false`);
+  return value;
+}
+
+// The value of `key` that `value` holds as its own, or undefined.
+function ownValue(value, key) {
+  return value !== null && typeof value === "object" && Object.hasOwn(value, key) ? value[key] : undefined;
+}
+
+// Whether an addon was built with the test switches: its exports hold the mark `true` as their
+// own, so a mark a change to `Object.prototype` lends every object is never read as one.
+function hasTestSwitches(native) {
+  return ownValue(native, "TEST_SWITCHES") === true;
 }
 
 function assertNoBigInt(value, fieldPath) {
@@ -159,8 +230,18 @@ const Errno = Object.freeze(Object.fromEntries(Object.keys(ERRNO_NAMES).map((k) 
 // The library's name for the errno an error names in `code`, or undefined when it names none
 // of them. An error that names one is an answer the program gets, and any other is a fault.
 function namedErrno(err) {
-  const raw = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  const raw = codeOf(err);
   return ERRNO_NAMES[raw === "EOPNOTSUPP" ? "ENOTSUP" : raw];
+}
+
+// The code a thrown value names, upper-cased, or "" when it names none. A value whose code
+// cannot be read, a proxy or a getter that throws, names none, so it is a fault.
+function codeOf(err) {
+  try {
+    return err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  } catch {
+    return "";
+  }
 }
 
 // What a fault's reason says of the error, as Python says it of an exception: the error's type
@@ -190,8 +271,13 @@ const FAULT = Symbol("wasiverse.fault");
 
 // The answer the engine gets for an error from a mount's code: the errno it names, or a fault.
 function fsError(err) {
-  if (err && typeof err === "object" && err[FAULT] === true) {
-    return { errno: "Io", message: String(err.message), is_fault: true };
+  // Reading what was thrown never throws: a value that cannot be read is a fault.
+  try {
+    if (err && typeof err === "object" && err[FAULT] === true) {
+      return { errno: "Io", message: String(err.message), is_fault: true };
+    }
+  } catch {
+    return { errno: "Io", message: describeError(err), is_fault: true };
   }
   const errno = namedErrno(err);
   if (errno) return { errno, message: errorMessageOf(err), is_fault: false };
@@ -199,13 +285,23 @@ function fsError(err) {
 }
 
 function mapJsErrno(err) {
-  const raw = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  const raw = codeOf(err);
   const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
   return ERRNO_NAMES[code] || "Io";
 }
 
+// The errors the library makes itself, so an error a provider's value raised is told from them.
+const MADE = new WeakSet();
+
 function fsErr(message, code) {
-  return Object.assign(new Error(message), { code });
+  const err = Object.assign(new Error(message), { code });
+  MADE.add(err);
+  return err;
+}
+
+// Whether the library made this error. Asking never reads the value, so it never throws.
+function madeHere(err) {
+  return (err !== null && typeof err === "object") || typeof err === "function" ? MADE.has(err) : false;
 }
 
 const ERRNO_CODES = Object.fromEntries(Object.entries(ERRNO_NAMES).map(([code, name]) => [name, code]));
@@ -228,8 +324,18 @@ module.exports = {
   FAULT,
   toBuffer,
   normalizeU64Opt,
+  checkMillis,
+  millisOpt,
+  own,
+  ownOptions,
+  ownValue,
+  hasTestSwitches,
+  refuseUnknown,
+  checkSwitch,
   assertNoBigInt,
   mapJsErrno,
   errnoCode,
   fsErr,
+  madeHere,
+  codeOf,
 };

@@ -4,7 +4,7 @@
 //! Each file under `rust_page/` is an example as the page shows it, but for one call. The page
 //! opens its front door with `Wasiverse::new()`, and the file writes
 //! `Wasiverse::with_options(page_options())`. Where the page fills its own options from
-//! `..WasiverseOptions::default()`, the file writes `..page_options()`. Either is the same
+//! `WasiverseOptions::default()`, the file starts from `page_options()`. Either is the same
 //! front door, with the catalog named by `$WASIVERSE_PAGE_CATALOG` in place of the
 //! built-in one when it is set. A machine whose own build of a program differs from the
 //! catalog's pins runs the examples against a catalog pinned to its build. The page's check
@@ -34,10 +34,9 @@ fn page_options() -> WasiverseOptions {
         let text = std::fs::read_to_string(&path).expect("the page's catalog file");
         Catalog::from_toml_str(&text).expect("the page's catalog")
     });
-    WasiverseOptions {
-        catalog,
-        ..WasiverseOptions::default()
-    }
+    let mut options = WasiverseOptions::default();
+    options.catalog = catalog;
+    options
 }
 
 mod download_then_run {
@@ -128,6 +127,8 @@ mod figures {
     }
 }
 
+// The page names `WasiverseOptions` for its default, which the file takes from `page_options`.
+#[allow(unused_imports)]
 mod own_store {
     use super::page_options;
     include!("rust_page/own_store.rs");

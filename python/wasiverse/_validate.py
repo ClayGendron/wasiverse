@@ -83,7 +83,9 @@ def _check_mounts(mounts: Any) -> tuple[Mount, ...]:
         _check_guest_path(f"mounts[{i}]", m.sandbox_path)
         if type(m.writable) is not bool:
             raise TypeError(f"mounts[{i}]: writable must be bool")
-        if not m._serves_handles:
+        if m._held_in_memory:
+            pass
+        elif not m._serves_handles:
             for req in _MOUNT_READ_METHODS:
                 if not callable(getattr(m.source, req, None)):
                     raise TypeError(f"mounts[{i}].source is missing method {req!r}")
@@ -102,6 +104,8 @@ def _check_sync_providers(mounts: tuple[Mount, ...], *, async_entry: str) -> Non
     entry that awaits it. A method that is optional, or one the mount cannot reach, is not read.
     """
     for i, m in enumerate(mounts):
+        if m._held_in_memory:
+            continue
         if m._serves_handles:
             names = _HANDLE_READ_METHODS + (_HANDLE_WRITE_METHODS if m.writable else ())
         else:
@@ -271,6 +275,9 @@ _COUNTED_LIMITS = (
     "max_host_call_bytes",
     "max_tool_request_bytes",
     "max_open_files",
+    "max_wasm_bytes",
+    "max_wasm_blocks",
+    "max_wasm_block_locals",
 )
 
 

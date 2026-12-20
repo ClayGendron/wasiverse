@@ -14,6 +14,7 @@ use wasiverse::{
     Next, Session, SessionOptions, TurnOptions, Wasiverse,
 };
 use wasiverse::{Cache, WasiverseOptions};
+use wasiverse::{CancelHandle, SessionEnd, ShutdownOutcome, StopReason};
 use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of the Node library share. Its turn opens `/work/out.txt`,
@@ -35,10 +36,10 @@ impl HandleFileProvider for Kept {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
         let mut log = self.0.lock().unwrap();
         match request {
-            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle {
-                handle: 1,
-                stat: wasiverse::FileStat::regular(1, 0, 0),
-            })),
+            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle::new(
+                1,
+                wasiverse::FileStat::regular(1, 0, 0),
+            ))),
             FsRequest::StatHandle { .. } => {
                 Ok(FsReply::Stat(wasiverse::FileStat::regular(1, 0, 0)))
             }
@@ -90,11 +91,12 @@ sha256 = "{sha}"
     let dir = store.join("v0.1.0").join("scribe");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("scribe.wasm"), &scribe).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -107,17 +109,14 @@ fn turn(code: &str, opts: TurnOptions) -> (Option<u8>, bool, Vec<String>, Vec<St
     let wv = front_door(store.path());
     let kept = Arc::new(Kept::default());
     let session = wv
-        .open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(kept.clone()),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        .open_session("scribe", {
+            let mut o = SessionOptions::default();
+            o.mounts = vec![Mount::writable(
+                MountSource::Provider(kept.clone()),
+                "/work",
+            )];
+            o
+        })
         .unwrap();
     let done = session.run(code, opts).unwrap();
     session.close();
@@ -157,14 +156,12 @@ fn a_turn_that_returns_syncs_its_open_files_and_the_close_keeps_them() {
 
 #[test]
 fn a_stopped_turn_throws_its_open_files_writes_away_and_names_them() {
-    let fuel = TurnOptions {
-        max_fuel: Some(Some(2_000_000)),
-        ..TurnOptions::default()
-    };
+    let mut fuel = TurnOptions::default();
+    fuel.max_fuel = Some(Some(2_000_000));
     for (code, opts) in [("f", fuel), ("t", TurnOptions::default())] {
         let (exit, stopped, causes, log) = turn(code, opts);
         assert_eq!((exit, stopped), (None, true), "{code}");
-        assert_eq!(causes, ["close Canceled exit stopped"], "{code}");
+        assert_eq!(causes, ["close Canceled end stopped"], "{code}");
         assert_eq!(log, ["close keeps=false"], "{code}");
     }
 }
@@ -193,20 +190,17 @@ fn a_close_during_a_turn_stops_it_and_throws_its_open_files_writes_away() {
     let kept = Arc::new(Kept::default());
     let (wrote, written) = std::sync::mpsc::channel();
     let session = Arc::new(
-        wv.open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(Arc::new(Watched {
-                        kept: kept.clone(),
-                        wrote: Mutex::new(Some(wrote)),
-                    })),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        wv.open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(Arc::new(Watched {
+                    kept: kept.clone(),
+                    wrote: Mutex::new(Some(wrote)),
+                })),
+                "/work",
+            )];
+            opts
+        })
         .unwrap(),
     );
     let running = Arc::clone(&session);
@@ -214,9 +208,64 @@ fn a_close_during_a_turn_stops_it_and_throws_its_open_files_writes_away() {
     written.recv().unwrap();
     session.close();
     let _ = turn.join().unwrap();
-    assert_eq!(session.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(session.shutdown_outcome(), Some("skipped"));
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     assert_eq!(*kept.0.lock().unwrap(), ["close keeps=false"]);
+}
+
+#[test]
+fn a_turn_stopped_before_it_starts_ends_the_session_and_closes_the_files_left_open() {
+    // A cancel set before the turn, or no fuel at all, stops the turn before its code runs.
+    // Like any stopped turn it ends the session, its shutdown skipped, and the file an earlier
+    // turn left open is closed without the writes the mount was not yet given. The earlier
+    // turn's own writes reached the mount by a sync as that turn ended.
+    let cancel = CancelHandle::new();
+    cancel.cancel();
+    let mut cancelled = TurnOptions::default();
+    cancelled.cancel = Some(cancel);
+    let mut no_fuel = TurnOptions::default();
+    no_fuel.max_fuel = Some(Some(0));
+    for (opts, stop, fuel) in [
+        (cancelled, StopReason::Cancelled, None),
+        (no_fuel, StopReason::OutOfFuel, Some(0)),
+    ] {
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let kept = Arc::new(Kept::default());
+        let session = wv
+            .open_session("scribe", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(
+                    MountSource::Provider(kept.clone()),
+                    "/work",
+                )];
+                opts
+            })
+            .unwrap();
+        let first = session.run("n", TurnOptions::default()).unwrap();
+        assert_eq!((first.exit_code, first.stopped), (Some(0), None));
+        let done = session.run("n", opts).unwrap();
+        assert_eq!(
+            (done.exit_code, done.stopped, done.fuel_used),
+            (None, Some(stop.clone()), fuel)
+        );
+        assert!(done.files.refused.is_empty(), "{:?}", done.files.refused);
+        assert_eq!(
+            session.ended_reason(),
+            Some(SessionEnd::Stopped(stop.clone()))
+        );
+        assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+        let next = session.run("n", TurnOptions::default());
+        assert!(
+            matches!(&next, Err(wasiverse::Error::SessionEnded { reason, .. }) if *reason == stop.to_string()),
+            "{next:?}"
+        );
+        assert_eq!(
+            *kept.0.lock().unwrap(),
+            ["sync", "close keeps=false"],
+            "{stop}"
+        );
+    }
 }
 
 #[test]
@@ -225,17 +274,14 @@ fn a_dropped_session_is_closed_and_hands_its_open_files_writes_over() {
     let wv = front_door(store.path());
     let kept = Arc::new(Kept::default());
     let session = wv
-        .open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(kept.clone()),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        .open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(kept.clone()),
+                "/work",
+            )];
+            opts
+        })
         .unwrap();
     session.run("n", TurnOptions::default()).unwrap();
     drop(session);
@@ -276,17 +322,11 @@ fn probe_session(probe: Arc<Probe>) -> (TempDir, Wasiverse, Arc<Session>) {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let session = Arc::new(
-        wv.open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(probe),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        wv.open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(MountSource::Provider(probe), "/work")];
+            opts
+        })
         .unwrap(),
     );
     (store, wv, session)
@@ -366,8 +406,19 @@ fn a_close_of_a_turn_parked_on_its_caller_ends_it_at_the_callers_answer() {
         session.answer(Answer::File(probe.serve(parked))).unwrap();
         step_to_end(&session, &probe);
         assert_eq!(*probe.kept.0.lock().unwrap(), log, "{code}");
-        assert_eq!(session.ended_reason().as_deref(), Some(reason), "{code}");
-        assert_eq!(session.shutdown_outcome(), Some(outcome), "{code}");
+        assert_eq!(
+            session.ended_reason().as_ref().map(SessionEnd::as_str),
+            Some(reason),
+            "{code}"
+        );
+        assert_eq!(
+            session
+                .shutdown_outcome()
+                .as_ref()
+                .map(ShutdownOutcome::as_str),
+            Some(outcome),
+            "{code}"
+        );
         let me = std::thread::current().id();
         assert!(
             probe.threads.lock().unwrap().iter().all(|t| *t == me),
@@ -405,7 +456,7 @@ fn a_close_while_the_caller_serves_a_parked_write_leaves_the_mount_to_the_caller
     let me = std::thread::current().id();
     assert!(probe.threads.lock().unwrap().iter().all(|t| *t == me));
     assert_eq!(*probe.kept.0.lock().unwrap(), ["close keeps=false"]);
-    assert_eq!(session.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
 }
 
 #[test]
@@ -427,4 +478,78 @@ fn a_session_dropped_with_its_turn_parked_on_a_file_event_closes_the_turns_files
             "{close_first}: {log:?}"
         );
     }
+}
+
+/// A session of the scribe program over `probe`, that may live `lifetime`.
+fn probe_session_living(probe: Arc<Probe>, lifetime: Duration) -> (TempDir, Wasiverse, Session) {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(MountSource::Provider(probe), "/work")];
+            opts.lifetime = Some(lifetime);
+            opts
+        })
+        .unwrap();
+    (store, wv, session)
+}
+
+#[test]
+fn a_turn_whose_caller_abandons_its_file_event_ends_with_the_session_at_once() {
+    // The caller gives up the event it holds, whether or not a close was asked for first. The
+    // turn ends here, on this thread, and the session with it. The abandoned call is answered
+    // cancelled without reaching the mount. A program still running is stopped, so its writes
+    // are thrown away. What a program that had finished still hands over is served here, as at
+    // a close after the turn, and an exit ends the session as the exit does.
+    let rows: [(&str, &str, &[&str], &str); 4] = [
+        ("z", "write", &["close keeps=false"], "closed"),
+        ("n", "sync", &["close keeps=true"], "closed"),
+        ("q", "sync", &["close keeps=true"], "quit"),
+        ("x", "close", &[], "exit"),
+    ];
+    for close_first in [false, true] {
+        for (code, park, log, reason) in rows {
+            let probe = Arc::new(Probe::default());
+            let (_store, _wv, session) = probe_session(probe.clone());
+            let _parked = step_until_parked(&session, &probe, code, park);
+            let calls = probe.threads.lock().unwrap().len();
+            if close_first {
+                session.close();
+                assert_eq!(session.ended_reason(), None, "{code}");
+            }
+            session.abandon();
+            assert_eq!(
+                session.ended_reason().as_ref().map(SessionEnd::as_str),
+                Some(reason),
+                "{code}"
+            );
+            assert_eq!(*probe.kept.0.lock().unwrap(), log, "{code} {close_first}");
+            let me = std::thread::current().id();
+            assert!(
+                probe.threads.lock().unwrap()[calls..]
+                    .iter()
+                    .all(|t| *t == me)
+            );
+            session.close();
+            assert!(
+                session.start("n", TurnOptions::default()).is_err(),
+                "{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lifetime_that_passes_while_the_caller_serves_the_hand_over_keeps_what_was_handed_over() {
+    // The program had finished its turn and met no stop, so the lifetime ends the session at
+    // the caller's next step, and what the caller served of the hand-over is kept.
+    let probe = Arc::new(Probe::default());
+    let (_store, _wv, session) = probe_session_living(probe.clone(), Duration::from_millis(1500));
+    let parked = step_until_parked(&session, &probe, "n", "sync");
+    std::thread::sleep(Duration::from_millis(1800));
+    session.answer(Answer::File(probe.serve(parked))).unwrap();
+    step_to_end(&session, &probe);
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Lifetime));
+    assert_eq!(*probe.kept.0.lock().unwrap(), ["sync"]);
 }

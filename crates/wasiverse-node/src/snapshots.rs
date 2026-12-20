@@ -28,7 +28,7 @@ impl NativeSnapshot {
 #[napi]
 impl NativeSnapshot {
     /// Where the image came from: Python's and Rust's fields, named in camelCase.
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn origin(&self) -> Value {
         let o = self.inner.origin();
         json!({
@@ -51,19 +51,19 @@ impl NativeSnapshot {
     }
 
     /// The program's linear memory when the snapshot was taken.
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn memory(&self) -> Buffer {
         Buffer::from(self.inner.memory().to_vec())
     }
 
     /// Save to `path` with owner-only permissions, replacing any file there in one step.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn save(&self, path: String) -> Result<()> {
         self.inner.save(Path::new(&path)).map_err(lib_err)
     }
 
     /// Load a saved image, checking its header and its digest.
-    #[napi(factory)]
+    #[napi(factory, catch_unwind)]
     pub fn load(path: String) -> Result<Self> {
         Snapshot::load(Path::new(&path))
             .map(Self::new)

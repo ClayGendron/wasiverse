@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Wasiverse, Mount, deterministic } from "../crates/wasiverse-node/index.mjs";
+import { Wasiverse, MemorySource, Mount, deterministic } from "../crates/wasiverse-node/index.mjs";
 import { namedGate, namedTools } from "./node_tools.mjs";
 
 const args = process.argv.slice(2);
@@ -158,7 +158,7 @@ for (const c of suite.cases) {
         for (const [rel, b64] of Object.entries(m.files || {})) {
           files[rel] = Buffer.from(b64, "base64");
         }
-        opts.mounts.push(new Mount({ files }, m.guest_path));
+        opts.mounts.push(new Mount(new MemorySource(files), m.guest_path));
       }
     }
   }

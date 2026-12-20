@@ -1640,6 +1640,7 @@ dependencies = [
  "toml",
  "wasiverse-catalog",
  "wasiverse-wasi-p1",
+ "wasmparser 0.263.0",
  "wasmtime",
  "wat",
  "windows-sys 0.59.0",

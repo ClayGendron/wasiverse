@@ -19,7 +19,7 @@ fn refused(err: Error) -> PyErr {
         return PyValueError::new_err(reason.to_string());
     }
     match err {
-        Error::SnapshotMismatch { reason } => NativeSnapshotMismatch::new_err(reason),
+        Error::SnapshotMismatch { reason, .. } => NativeSnapshotMismatch::new_err(reason),
         other => error_to_py(other),
     }
 }

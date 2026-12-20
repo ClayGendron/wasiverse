@@ -258,10 +258,17 @@ impl PythonOptions<'_> {
 /// Refuse local imports for a Python in the store whose start step cannot take them: the store's
 /// files, not the caller's argument, are what fall short.
 fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<(), Error> {
-    let named = entry
-        .file_by_role("manifest")
-        .map(|f| store.local_path_for(entry, f))
-        .and_then(|p| std::fs::read_to_string(p).ok())
+    // The MANIFEST is a file of the store like any other: its bytes are read once and checked
+    // against its pin before a word of them is trusted.
+    // A set with no MANIFEST names no feature.
+    let text = match entry.file_by_role("manifest") {
+        Some(file) if store.local_path_for(entry, file).exists() => {
+            Some(store.read_verified(entry, file)?)
+        }
+        _ => None,
+    };
+    let named = text
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .is_some_and(|text| {
             text.lines().any(|line| {
                 let mut words = line.split_whitespace();
@@ -708,6 +715,40 @@ pub(crate) fn pre_copy_cap(
     }
 }
 
+/// The compile limits of `opts`, checked to be positive, for the engine to hold a file to before
+/// it compiles it. The size of `wasm` is checked here, on every call, since it costs nothing.
+/// The rest are checked only when the file is about to be compiled: one compiled before
+/// compiles nothing.
+pub(crate) fn compile_limits(
+    wasm: &[u8],
+    opts: &RunOptions,
+) -> Result<wasiverse_core::wasm_limits::WasmLimits, Error> {
+    let positive = |name: &str| {
+        crate::options::invalid(format!("{name} must be positive, or None for no limit"))
+    };
+    if opts.max_wasm_bytes == Some(0) {
+        return Err(positive("max_wasm_bytes"));
+    }
+    if opts.max_wasm_blocks == Some(0) {
+        return Err(positive("max_wasm_blocks"));
+    }
+    if opts.max_wasm_block_locals == Some(0) {
+        return Err(positive("max_wasm_block_locals"));
+    }
+    let limits = wasiverse_core::wasm_limits::WasmLimits {
+        max_bytes: opts.max_wasm_bytes,
+        max_blocks: opts.max_wasm_blocks,
+        max_block_locals: opts.max_wasm_block_locals,
+    };
+    let size = wasiverse_core::wasm_limits::WasmLimits {
+        max_blocks: None,
+        max_block_locals: None,
+        ..limits
+    };
+    wasiverse_core::wasm_limits::check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;
+    Ok(limits)
+}
+
 /// A run's options, lowered for the engine, until the module is prepared.
 pub(crate) struct Started {
     pub(crate) cfg: RunConfig,
@@ -717,9 +758,26 @@ pub(crate) struct Started {
     pub(crate) setup: HostSetup,
     pub(crate) callbacks: Callbacks,
     pub(crate) scratch: Option<Scratch>,
+    /// The compile took the whole time limit, so the run reports a timeout.
+    pub(crate) out_of_time: bool,
 }
 
 impl Started {
+    /// Take `spent` from the time limit. When none is left, the program gets no fuel, so none
+    /// of it runs, and the run reports the time limit as its stop.
+    pub(crate) fn spend(&mut self, spent: std::time::Duration) {
+        let Some(limit) = self.cfg.deadline else {
+            return;
+        };
+        match limit.checked_sub(spent).filter(|left| !left.is_zero()) {
+            Some(left) => self.cfg.deadline = Some(left),
+            None => {
+                self.cfg.max_fuel = Some(0);
+                self.out_of_time = true;
+            }
+        }
+    }
+
     pub(crate) fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
         let results = opts
             .results
@@ -794,6 +852,7 @@ impl Started {
             setup,
             callbacks,
             scratch,
+            out_of_time: false,
         })
     }
 }
@@ -868,5 +927,42 @@ mod tests {
             Some(6 * 10 + 1024)
         );
         assert_eq!(pre_copy_cap(None, None, own), own);
+    }
+
+    #[test]
+    fn local_imports_read_the_pythons_manifest_only_as_its_pin_says() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pinned: &[u8] = b"x-host-features run\n";
+        let on_disk: &[u8] = b"x-host-features run local-imports\n";
+        let toml = format!(
+            "schema_version = 1\nrelease_tag = \"t\"\nwasmtime_version = \"51.0.2\"\n\
+             base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"python\"\n\
+             tier = 1\nversion = \"3.15.0\"\nlicense = \"x\"\nexec_model = \"command\"\n\
+             description = \"x\"\n\n[[programs.files]]\nrole = \"manifest\"\n\
+             local_path = \"python/MANIFEST\"\nasset_name = \"python-MANIFEST\"\n\
+             sha256 = \"{}\"\nsize_bytes = {}\n",
+            wasiverse_catalog::sha256_hex(pinned),
+            pinned.len()
+        );
+        let store = ArtifactStore::new(
+            dir.path().to_path_buf(),
+            CatalogManifest::from_toml_str(&toml).unwrap(),
+        );
+        let entry = store.manifest().resolve_program("python").unwrap().clone();
+        let at = dir.path().join("t/python/MANIFEST");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+
+        // A changed MANIFEST that names the feature is refused: the store's files are checked
+        // against their pins before a byte of them is used.
+        std::fs::write(&at, on_disk).unwrap();
+        let refused = require_local_imports(&store, &entry).unwrap_err();
+        assert!(
+            refused.to_string().contains("SHA-256 mismatch"),
+            "{refused}"
+        );
+        // The pinned MANIFEST is read, and it does not name the feature.
+        std::fs::write(&at, pinned).unwrap();
+        let refused = require_local_imports(&store, &entry).unwrap_err();
+        assert!(refused.to_string().contains("x-host-features"), "{refused}");
     }
 }

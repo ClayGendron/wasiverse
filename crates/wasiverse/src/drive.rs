@@ -23,11 +23,13 @@ use crate::tools::{
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use wasiverse_core::error::Termination;
 use wasiverse_core::grants::ActiveGrantGuard;
 use wasiverse_core::step::{
     CancelHandle as EngineCancel, HostReply, HostRequest, RunOutput, Step, StepMachine,
     sleep_bounded,
 };
+use wasiverse_wasi_p1::path::check_host_name_parts;
 use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
 
 /// Something the program asked for that the caller's code answers. A `match` on it keeps a
@@ -36,15 +38,19 @@ use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
 #[non_exhaustive]
 pub enum Event {
     /// The program sent a raw request. Answer with [`Answer::HostCall`].
+    #[non_exhaustive]
     HostCall { request: Vec<u8> },
     /// A tool call that passed its checks waits for the gate. Answer with [`Answer::Gate`].
+    #[non_exhaustive]
     Gate { call: ToolCall },
     /// A tool call the gate allowed, or that has no gate, waits for its tool. Answer with
     /// [`Answer::Tool`], or with [`Answer::Timeout`] or [`Answer::Cancelled`] when the caller
     /// stopped waiting for it.
+    #[non_exhaustive]
     Tool { call: ToolCall },
     /// A file operation under a mount the caller serves, by the mount's `sandbox_path`. Answer
     /// with [`Answer::File`].
+    #[non_exhaustive]
     File { mount: String, request: FsRequest },
     /// Output as it was written, when the options ask for it with `on_output`. It needs no answer.
     Output(OutputChunk),
@@ -739,12 +745,13 @@ fn mount_of(request: &FsRequest) -> u32 {
     request.mount_id()
 }
 
-/// Whether a path in `request` holds a colon, a backslash, or a NUL. A provider may join the
-/// path onto a folder of its own, and on Windows a colon names a drive or a stream and a
-/// backslash parts a path, either of which takes the join out of that folder. So no provider
-/// the caller serves, by path or by handle, in any library, is given one, on any host.
+/// Whether a path in `request` holds a name a Windows folder reads as something other than a
+/// file of that name: a colon, a backslash, a NUL, a device such as `CON`, or a last dot or
+/// space, as [`check_host_name_parts`] lists them. A provider may join the path onto a folder
+/// of its own, and such a name takes the join out of that folder or onto another file. So no
+/// provider the caller serves, by path or by handle, in any library, is given one, on any host.
 fn names_a_path_no_provider_takes(request: &FsRequest) -> bool {
-    let unsafe_name = |p: &str| p.contains([':', '\\', '\0']);
+    let unsafe_name = |p: &str| check_host_name_parts(p).is_err();
     match request {
         FsRequest::Open { path, .. }
         | FsRequest::StatPath { path, .. }
@@ -759,7 +766,11 @@ fn names_a_path_no_provider_takes(request: &FsRequest) -> bool {
         | FsRequest::Link {
             old_path, new_path, ..
         } => unsafe_name(old_path) || unsafe_name(new_path),
-        FsRequest::Symlink { link_path, .. } => unsafe_name(link_path),
+        // A link's target is text the provider keeps, and one that makes real links may join it
+        // onto a folder of its own, so the target is held to the same rule as a path.
+        FsRequest::Symlink {
+            target, link_path, ..
+        } => unsafe_name(target) || unsafe_name(link_path),
         // The rest name an open handle, and no path.
         _ => false,
     }
@@ -772,6 +783,7 @@ pub struct Run {
     host: HostSide,
     callbacks: Callbacks,
     done: bool,
+    out_of_time: bool,
     _scratch: Option<Scratch>,
 }
 
@@ -793,8 +805,16 @@ impl Run {
             host,
             callbacks,
             done: false,
+            out_of_time: false,
             _scratch: scratch,
         }
+    }
+
+    /// The compile of a file of the caller's own took the whole time limit. The program is
+    /// given no fuel, so none of it runs, and the stop it reports is the time limit's.
+    pub(crate) fn out_of_time(mut self, out_of_time: bool) -> Self {
+        self.out_of_time = out_of_time;
+        self
     }
 
     /// Run the program until it asks for something the caller answers, or until it ends.
@@ -829,8 +849,11 @@ impl Run {
                     }
                 }
                 Step::Yielded { .. } => {}
-                Step::Done(out) => {
+                Step::Done(mut out) => {
                     self.done = true;
+                    if self.out_of_time && out.termination == Termination::OutOfFuel {
+                        out.termination = Termination::Deadline;
+                    }
                     return Ok(Next::Done(completed(
                         out,
                         self.host.snapshot_memory_sha256(),
@@ -898,7 +921,7 @@ pub(crate) fn completed(
     }
     Completed {
         exit_code: out.termination.exit_code(),
-        stopped: out.termination.trapped_string(),
+        stopped: crate::StopReason::of(&out.termination),
         stdout: out.stdout,
         stderr: out.stderr,
         fuel_used: out.fuel_used,

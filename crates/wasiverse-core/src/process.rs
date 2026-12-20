@@ -100,19 +100,15 @@ impl AtomicStats {
             }
         }
     }
-
-    /// Zero the counters that only observe. The open sessions, the tool threads running and the
-    /// calls left running are live state: each is taken off as its session, thread or call ends,
-    /// and the bound on calls left running reads its count. Zeroing one under a live session or
-    /// call would let that count wrap below zero when it ends, so all three are left as they are.
-    pub fn reset(&self) {
-        self.compiled.store(0, Ordering::Relaxed);
-        self.loaded.store(0, Ordering::Relaxed);
-        self.written.store(0, Ordering::Relaxed);
-        self.snapshots_made.store(0, Ordering::Relaxed);
-        self.snapshot_starts.store(0, Ordering::Relaxed);
-    }
 }
+
+/// The process's counters only grow while it lives: no call sets them back, in any build.
+///
+/// ```compile_fail,E0599
+/// wasiverse_core::process::process().stats.reset();
+/// ```
+#[cfg(doctest)]
+struct NoCallSetsTheCountersBack;
 
 /// Tracks active writable host directories and active snapshot directories (with full ancestor
 /// identity chains) by OS file identity.

@@ -148,7 +148,6 @@ class _SimpleHandleProvider:
         folder_only: bool,
         follow_symlinks: bool,
         create: bool,
-        directory: bool,
         exclusive: bool,
         truncate: bool,
         access: str,
@@ -389,6 +388,95 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
     assert hdone.stdout.strip() == b"handle-hello"
     assert bytes(hprov.files["/written.bin"]) == b"handle-hello!"
     assert "/written.bin" in hprov.commits
+
+
+class _OpensKept(_SimpleHandleProvider):
+    """The same provider, which keeps the names of the keywords each open is given."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opened: list[tuple[str, dict[str, Any]]] = []
+
+    def open(self, path: str, **kw: Any) -> tuple[int, wasiverse.Stat] | wasiverse.Errno:  # type: ignore[override]
+        self.opened.append((path, kw))
+        return super().open(path, **kw)
+
+
+def test_a_handle_providers_open_names_a_folder_by_one_keyword(artifacts_ready: Path) -> None:
+    """`folder_only` is the one keyword that asks for a folder, set by `O_DIRECTORY` and by a
+    path that ends in `/` alike."""
+    prov = _OpensKept()
+    code = (
+        "import os\n"
+        "os.close(os.open('/hm', os.O_RDONLY | os.O_DIRECTORY))\n"
+        "print(sorted(os.listdir('/hm/')))\n"
+        "print(open('/hm/data.bin', 'rb').read())\n"
+    )
+    done = wasiverse.run("python", ["-c", code], mounts=[wasiverse.Mount(prov, "/hm")])
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert prov.opened, done
+    for path, kw in prov.opened:
+        assert sorted(kw) == [
+            "access",
+            "append",
+            "create",
+            "exclusive",
+            "folder_only",
+            "follow_symlinks",
+            "truncate",
+        ], (path, kw)
+    folders = [kw["folder_only"] for path, kw in prov.opened if path == "/"]
+    assert len(folders) >= 2 and all(folders), prov.opened
+    assert [kw["folder_only"] for path, kw in prov.opened if path == "/data.bin"] == [False]
+
+
+def test_a_memory_source_serves_its_files_and_empty_folders(artifacts_ready: Path) -> None:
+    """Files held in memory, by path within the mount, as bytes or text, and empty folders, as
+    Node's `MemorySource` and Rust's `MountSource::Memory` serve them. A writable one keeps the
+    program's writes for the run alone, and the caller's mapping is never changed."""
+    from wasiverse import MemorySource
+
+    files = {"/a.txt": b"bytes", "sub/b.txt": "text \u00e9"}
+    source = MemorySource(files, dirs=["/empty"])
+    mount = wasiverse.Mount(source, "/m", writable=True)
+    assert mount.kind == "memory"
+    code = (
+        "import os\n"
+        "print(sorted(os.listdir('/m')), os.listdir('/m/empty'))\n"
+        "print(open('/m/a.txt', 'rb').read(), open('/m/sub/b.txt').read())\n"
+        "open('/m/new.txt', 'w').write('kept')\n"
+        "print(open('/m/new.txt').read())\n"
+    )
+    done = wasiverse.run("python", ["-c", code], mounts=[mount])
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.decode().splitlines() == [
+        "['a.txt', 'empty', 'sub'] []",
+        "b'bytes' text \u00e9",
+        "kept",
+    ]
+    assert files == {"/a.txt": b"bytes", "sub/b.txt": "text \u00e9"}
+    again = wasiverse.run(
+        "python", ["-c", "import os; print(os.path.exists('/m/new.txt'))"], mounts=[mount]
+    )
+    assert again.stdout == b"False\n"
+    read_only = wasiverse.run(
+        "python", ["-c", "open('/m/a.txt', 'w')"], mounts=[wasiverse.Mount(source, "/m")]
+    )
+    assert b"PermissionError" in read_only.stderr or b"OSError" in read_only.stderr
+
+
+def test_a_memory_source_takes_paths_to_bytes_or_text_alone() -> None:
+    from wasiverse import MemorySource
+
+    for files, dirs in [
+        ([("/a", b"x")], ()),
+        ({1: b"x"}, ()),
+        ({"/a": 1}, ()),
+        ({"/a": b"x"}, "/d"),
+        ({"/a": b"x"}, [1]),
+    ]:
+        with pytest.raises(TypeError):
+            MemorySource(files, dirs=dirs)  # type: ignore[arg-type]
 
 
 def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(

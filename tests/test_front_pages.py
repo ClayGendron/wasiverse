@@ -65,6 +65,9 @@ APART_EXCUSED_LINES = {
     "tests/test_ci_python_set.py": (
         '@pytest.mark.parametrize("name", ["wasi-python", "wasiverse"])'
     ),
+    "tests/test_release_workflow.py": (
+        'NOT_WASIVERSE = {".git", "target", "node_modules", "build", "wasi-python", ".venv"}'
+    ),
 }
 WASI_PYTHON_IMPORT = re.compile(
     r"\b(?:import|from)\s+wasi_python\b|(?:import_module|__import__)\(\s*.wasi_python"
@@ -760,3 +763,23 @@ def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
 )
 def test_which_files_keep_wasi_pythons_address(path: str, kept: bool) -> None:
     assert is_wasi_pythons(path) is kept
+
+
+def _pages_whose_first_line_is_not_a_title(docs: Path) -> list[str]:
+    return sorted(
+        page.name
+        for page in docs.glob("*.md")
+        if not page.read_text(encoding="utf-8").startswith("# ")
+    )
+
+
+def test_every_page_begins_with_its_title() -> None:
+    # A line above the title is a fact left outside its section, which the site shows above
+    # the page's heading.
+    assert _pages_whose_first_line_is_not_a_title(ROOT / "docs") == []
+
+
+def test_a_line_above_the_title_is_found(tmp_path: Path) -> None:
+    (tmp_path / "good.md").write_text("# Good\n\nText.\n", encoding="utf-8")
+    (tmp_path / "bad.md").write_text("| `--x` | A row | none |\n# Bad\n", encoding="utf-8")
+    assert _pages_whose_first_line_is_not_a_title(tmp_path) == ["bad.md"]

@@ -19,6 +19,43 @@ export type ErrorCode =
   | "ERR_WASIVERSE_UNSUPPORTED_PLATFORM"
   | "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
 
+/**
+ * Why the program was stopped: one of these words, or a trap's text, such as
+ * `"stack overflow"`. Any other string is a trap's text.
+ */
+export type StopReason =
+  | "timeout"
+  | "out of fuel"
+  | "out of file calls"
+  | "cancelled"
+  | "memory limit exceeded"
+  | "uncaught exception"
+  | (string & {});
+
+/**
+ * Why a session ended: one of these words, the `StopReason` of the turn that ended it, or the
+ * line of a first turn that could not enter the working directory.
+ */
+export type SessionEnd =
+  | "closed"
+  | "idle"
+  | "lifetime"
+  | "quit"
+  | "exit"
+  | "error"
+  | "forked"
+  | "snapshot error"
+  | StopReason;
+
+/** How the program's own shutdown went once its session ended. */
+export type ShutdownOutcome = "finished" | "stopped" | "skipped";
+
+/** Where a write was refused. */
+export type RefusedAt = "call" | "close" | "sync" | "end";
+
+/** Why a write was refused. */
+export type RefusedCause = "read-only" | "denied" | "fault" | "limit" | "stopped";
+
 export interface WasiverseError extends Error {
   code: ErrorCode;
   /**
@@ -29,7 +66,7 @@ export interface WasiverseError extends Error {
   /** With `ERR_WASIVERSE_SNAPSHOT_FAILED`: the output of the code that ran, or `null` if none ran. */
   completed?: Readonly<{
     exitCode: number | null;
-    stopped: string | null;
+    stopped: StopReason | null;
     stdout: Buffer;
     stderr: Buffer;
     fuelUsed: null;
@@ -115,22 +152,22 @@ export interface Determinism {
   canonicalizeNans?: boolean;
 }
 
-/** What a path provider's `stat` returns, as Python's `Stat`. */
+/**
+ * What a path provider's `stat` returns, as Python's `Stat` does. It names a kind, a size, 0
+ * when left out, and a time in nanoseconds since 1970, 0 when left out. The adapter makes the
+ * inode number and the link count, and gives the time as the access and change times too.
+ */
 export interface Stat {
-  /** `"file"` or `"dir"`, as Python names them; a file when left out. */
-  kind?: "file" | "dir";
-  size?: number;
-  atimeNs?: number;
-  mtimeNs?: number;
-  ctimeNs?: number;
-  inode?: number;
-  nlink?: number;
+  /** `"file"` or `"dir"`, as Python names them. */
+  kind: "file" | "dir";
+  size?: number | bigint;
+  mtimeNs?: number | bigint;
 }
 
 export interface PathListEntry {
   name: string;
-  /** `"file"` or `"dir"`, as Python names them; a file when left out. */
-  kind?: "file" | "dir";
+  /** `"file"` or `"dir"`, as Python names them. */
+  kind: "file" | "dir";
 }
 
 /** Files a mount holds in memory, by path, with empty folders. */
@@ -298,6 +335,14 @@ export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPat
   /** Let a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`; its
    * requests are then told there is no host. */
   allowHostCall?: boolean;
+  /** The largest file compiled, in bytes. Default 128 MiB. Nothing stops a compile once it
+   * starts, so these three refuse a file before it does. */
+  maxWasmBytes?: number | null;
+  /** The most blocks, loops, and ifs one function may hold. Default 10,000. */
+  maxWasmBlocks?: number | null;
+  /** The most of one function's blocks times its locals, its parameters among them. Default
+   * 1,000,000. */
+  maxWasmBlockLocals?: number | null;
 }
 
 export interface SessionOptions extends CommonOptions {
@@ -338,8 +383,8 @@ export interface FileFault {
 }
 
 /**
- * One write that did not reach its folder. `at` is `"call"`, `"close"`, `"sync"`, or `"exit"`, at
- * the end of the run or the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"`
+ * One write that did not reach its folder. `at` is the `"call"`, a `"close"`, a `"sync"`, or the
+ * `"end"` of the run or the turn. `cause` is `"read-only"`, `"denied"` by the folder, a `"fault"`
  * of your code, a `"limit"`, or `"stopped"`, a write a stop threw away.
  */
 export interface RefusedWrite {
@@ -347,8 +392,8 @@ export interface RefusedWrite {
   method: string;
   paths: string[];
   errno: string;
-  at: string;
-  cause: string;
+  at: RefusedAt;
+  cause: RefusedCause;
 }
 
 /**
@@ -391,7 +436,7 @@ export interface ToolRecord {
 export declare class Completed {
   private constructor();
   readonly exitCode: number | null;
-  readonly stopped: string | null;
+  readonly stopped: StopReason | null;
   readonly stdout: Buffer;
   readonly stderr: Buffer;
   readonly fuelUsed: number | null;
@@ -408,6 +453,12 @@ export declare class Completed {
   readonly displays: readonly Display[];
   /** Whether a display was cut, refused, or not kept. */
   readonly displaysTruncated: boolean;
+  /**
+   * The most memory the program held, in bytes: its WebAssembly memories and tables at their
+   * largest, the same on every platform, or 0 when it did not start. A turn counts from the
+   * session's start.
+   */
+  readonly peakMemoryBytes: number;
 }
 
 /** One display Python sent. */
@@ -503,9 +554,9 @@ export declare class Session {
   private constructor();
   readonly program: string;
   /** Why the session ended, or will once its shutdown returns; `null` while it lives. A session past its idle time or its lifetime ends when this is read. */
-  readonly endedReason: string | null;
+  readonly endedReason: SessionEnd | null;
   /** How the program's own shutdown went once the session ended, or `null` before. */
-  readonly shutdownOutcome: "finished" | "stopped" | "skipped" | null;
+  readonly shutdownOutcome: ShutdownOutcome | null;
   /**
    * Run `code` as one turn. A first turn whose working folder cannot be entered runs no code:
    * it ends the session and throws `ERR_WASIVERSE_SESSION_ENDED` with the program's line.

@@ -34,18 +34,23 @@ impl Termination {
         }
     }
 
-    /// Promised string description when stopped by a limit or trap, or `None` on normal exit.
-    pub fn trapped_string(&self) -> Option<String> {
+    /// The word for why the guest was stopped, or a trap's text, or `None` on a normal exit.
+    pub fn stop_word(&self) -> Option<&str> {
         match self {
             Self::Exited(_) => None,
-            Self::OutOfFuel => Some("out of fuel".to_string()),
-            Self::Deadline => Some("timeout".to_string()),
-            Self::Cancelled => Some("cancelled".to_string()),
-            Self::OutOfFileCalls => Some("out of file calls".to_string()),
-            Self::MemoryLimitExceeded => Some("memory limit exceeded".to_string()),
-            Self::UncaughtException => Some("uncaught exception".to_string()),
-            Self::Trap(msg) => Some(msg.clone()),
+            Self::OutOfFuel => Some("out of fuel"),
+            Self::Deadline => Some("timeout"),
+            Self::Cancelled => Some("cancelled"),
+            Self::OutOfFileCalls => Some("out of file calls"),
+            Self::MemoryLimitExceeded => Some("memory limit exceeded"),
+            Self::UncaughtException => Some("uncaught exception"),
+            Self::Trap(msg) => Some(msg),
         }
+    }
+
+    /// [`Self::stop_word`], owned.
+    pub fn trapped_string(&self) -> Option<String> {
+        self.stop_word().map(str::to_string)
     }
 }
 
@@ -88,6 +93,10 @@ pub enum CoreError {
     InvalidCwd(String),
     #[error("snapshot mismatch: {0}")]
     SnapshotMismatch(String),
+    /// A WebAssembly file of the caller's own over a compile limit, refused before it was
+    /// compiled. Its message names the limit.
+    #[error("{0}")]
+    OverCompileLimit(String),
     /// A snapshot, or a part of its file, over a size limit: the memory limit a start was given,
     /// the most a load reads, or the most a header may hold. It is a limit, not a sign that the
     /// snapshot is another program's, so its message stands alone.

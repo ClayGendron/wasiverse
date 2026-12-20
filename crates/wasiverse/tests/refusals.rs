@@ -77,21 +77,23 @@ fn door(store: &Path) -> Wasiverse {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
     }
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
 
 /// A front door with the built-in catalog over an empty store: no program is installed.
 fn empty_door(store: &Path) -> Wasiverse {
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -118,19 +120,14 @@ fn invalid_grant(words: &str) -> (&'static str, String) {
 
 /// A mount of a zip the host does not hold: lowering it would fail on reading the file.
 fn missing_zip(at: &str) -> Mount {
-    Mount {
-        sandbox_path: at.to_string(),
-        writable: false,
-        source: MountSource::Zip(PathBuf::from("/no/such/folder/files.zip")),
-    }
+    Mount::read_only(
+        MountSource::Zip(PathBuf::from("/no/such/folder/files.zip")),
+        at,
+    )
 }
 
 fn memory_mount(at: &str) -> Mount {
-    Mount {
-        sandbox_path: at.to_string(),
-        writable: false,
-        source: MountSource::Memory(BTreeMap::new()),
-    }
+    Mount::read_only(MountSource::Memory(BTreeMap::new()), at)
 }
 
 /// The run of `plain` and of a module that is not WebAssembly with `opts`: a catalog program
@@ -143,12 +140,13 @@ fn run_both(wv: &Wasiverse, opts: RunOptions) -> [(&'static str, String); 2] {
 }
 
 fn grants(list: &[(&Path, &str)]) -> RunOptions {
-    RunOptions {
-        grants: list
+    {
+        let mut o = RunOptions::default();
+        o.grants = list
             .iter()
             .map(|(host, at)| Grant::read_only(*host, *at))
-            .collect(),
-        ..RunOptions::default()
+            .collect();
+        o
     }
 }
 
@@ -191,11 +189,12 @@ fn a_mount_is_refused_by_its_sandbox_path_and_the_root_by_its_path() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
     let host = TempDir::new().unwrap();
-    let mounts = |list: Vec<Mount>, root: Option<Root>| RunOptions {
-        grants: vec![Grant::read_only(host.path(), "/data")],
-        mounts: list,
-        root,
-        ..RunOptions::default()
+    let mounts = |list: Vec<Mount>, root: Option<Root>| {
+        let mut o = RunOptions::default();
+        o.grants = vec![Grant::read_only(host.path(), "/data")];
+        o.mounts = list;
+        o.root = root;
+        o
     };
     for (opts, words) in [
         (
@@ -230,21 +229,17 @@ fn nested_grants_a_mount_beside_a_grant_and_a_whole_mount_are_still_accepted() {
     let wv = door(store.path());
     let host = TempDir::new().unwrap();
     let inner = TempDir::new().unwrap();
-    let opts = RunOptions {
-        grants: vec![
-            Grant::read_only(host.path(), "/data"),
-            Grant::read_only(inner.path(), "/data/inner"),
-            Grant::read_only(store.path(), "/store"),
-        ],
-        mounts: vec![memory_mount("/reports")],
-        cwd: Some("/data/inner".to_string()),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.grants = vec![
+        Grant::read_only(host.path(), "/data"),
+        Grant::read_only(inner.path(), "/data/inner"),
+        Grant::read_only(store.path(), "/store"),
+    ];
+    opts.mounts = vec![memory_mount("/reports")];
+    opts.cwd = Some("/data/inner".to_string());
     assert_eq!(wv.run("plain", &[], opts).unwrap().exit_code, Some(0));
-    let whole = RunOptions {
-        mounts: vec![memory_mount("/")],
-        ..RunOptions::default()
-    };
+    let mut whole = RunOptions::default();
+    whole.mounts = vec![memory_mount("/")];
     assert_eq!(wv.run("plain", &[], whole).unwrap().exit_code, Some(0));
 }
 
@@ -252,9 +247,10 @@ fn nested_grants_a_mount_beside_a_grant_and_a_whole_mount_are_still_accepted() {
 fn an_env_key_or_value_or_an_argument_the_guest_cannot_read_is_refused() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
-    let env = |key: &str, value: &str| RunOptions {
-        env: BTreeMap::from([(key.to_string(), value.to_string())]),
-        ..RunOptions::default()
+    let env = |key: &str, value: &str| {
+        let mut o = RunOptions::default();
+        o.env = BTreeMap::from([(key.to_string(), value.to_string())]);
+        o
     };
     for (opts, words) in [
         (env("A=B", "1"), "invalid env key 'A=B'"),
@@ -293,30 +289,34 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
     let past = invalid("max_memory_bytes cannot exceed 4 GiB (4294967296)");
     for (opts, expected) in [
         (
-            RunOptions {
-                max_memory_bytes: Some(0),
-                ..RunOptions::default()
+            {
+                let mut o = RunOptions::default();
+                o.max_memory_bytes = Some(0);
+                o
             },
             positive("max_memory_bytes"),
         ),
         (
-            RunOptions {
-                max_memory_bytes: Some((4 << 30) + 1),
-                ..RunOptions::default()
+            {
+                let mut o = RunOptions::default();
+                o.max_memory_bytes = Some((4 << 30) + 1);
+                o
             },
             past.clone(),
         ),
         (
-            RunOptions {
-                max_open_files: Some(0),
-                ..RunOptions::default()
+            {
+                let mut o = RunOptions::default();
+                o.max_open_files = Some(0);
+                o
             },
             positive("max_open_files"),
         ),
         (
-            RunOptions {
-                timeout: Some(Duration::ZERO),
-                ..RunOptions::default()
+            {
+                let mut o = RunOptions::default();
+                o.timeout = Some(Duration::ZERO);
+                o
             },
             positive("timeout"),
         ),
@@ -325,37 +325,42 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
     }
     for (opts, expected) in [
         (
-            SessionOptions {
-                max_memory_bytes: Some(0),
-                ..SessionOptions::default()
+            {
+                let mut o = SessionOptions::default();
+                o.max_memory_bytes = Some(0);
+                o
             },
             positive("max_memory_bytes"),
         ),
         (
-            SessionOptions {
-                max_memory_bytes: Some((4 << 30) + 1),
-                ..SessionOptions::default()
+            {
+                let mut o = SessionOptions::default();
+                o.max_memory_bytes = Some((4 << 30) + 1);
+                o
             },
             past,
         ),
         (
-            SessionOptions {
-                max_open_files: Some(0),
-                ..SessionOptions::default()
+            {
+                let mut o = SessionOptions::default();
+                o.max_open_files = Some(0);
+                o
             },
             positive("max_open_files"),
         ),
         (
-            SessionOptions {
-                timeout: Some(Some(Duration::ZERO)),
-                ..SessionOptions::default()
+            {
+                let mut o = SessionOptions::default();
+                o.timeout = Some(Some(Duration::ZERO));
+                o
             },
             positive("timeout"),
         ),
         (
-            SessionOptions {
-                lifetime: Some(Duration::ZERO),
-                ..SessionOptions::default()
+            {
+                let mut o = SessionOptions::default();
+                o.lifetime = Some(Duration::ZERO);
+                o
             },
             positive("lifetime"),
         ),
@@ -364,14 +369,12 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
         // read would be "not installed".
         assert_eq!(refused(wv.open_session("quiet", opts)), expected);
     }
-    let lifted = SessionOptions {
-        max_memory_bytes: Some(4 << 30),
-        timeout: Some(None),
-        lifetime: None,
-        max_open_files: None,
-        shutdown_timeout: Duration::ZERO,
-        ..SessionOptions::default()
-    };
+    let mut lifted = SessionOptions::default();
+    lifted.max_memory_bytes = Some(4 << 30);
+    lifted.timeout = Some(None);
+    lifted.lifetime = None;
+    lifted.max_open_files = None;
+    lifted.shutdown_timeout = Duration::ZERO;
     let s = wv.open_session("toy", lifted).unwrap();
     assert_eq!(
         refused(s.run("one;", TurnOptions::default().timeout(Duration::ZERO))),
@@ -408,17 +411,19 @@ fn a_working_directory_and_pythons_library_folder_are_refused_before_the_store_i
     let unserved = r#"cwd "/elsewhere": no root, grant or mount of this call serves it"#;
     let pwd = "env must not set PWD; name the working directory with cwd";
     let run = |opts: RunOptions| refused(wv.run("python", &[], opts));
-    let cwd = |dir: &str| RunOptions {
-        grants: data(),
-        cwd: Some(dir.to_string()),
-        ..RunOptions::default()
+    let cwd = |dir: &str| {
+        let mut o = RunOptions::default();
+        o.grants = data();
+        o.cwd = Some(dir.to_string());
+        o
     };
     assert_eq!(run(cwd("/elsewhere")), invalid_grant(unserved));
     // An import path entry that only the call's root serves is served by a writable place.
-    let import = |root: Option<Root>| RunOptions {
-        import_path: vec!["/lib".to_string()],
-        root,
-        ..RunOptions::default()
+    let import = |root: Option<Root>| {
+        let mut o = RunOptions::default();
+        o.import_path = vec!["/lib".to_string()];
+        o.root = root;
+        o
     };
     assert_eq!(
         run(import(Some(Root::Private))),
@@ -435,24 +440,18 @@ fn a_working_directory_and_pythons_library_folder_are_refused_before_the_store_i
         run(cwd("work")),
         invalid_grant(r#"cwd must be an absolute sandbox path; got "work""#)
     );
-    let with_pwd = RunOptions {
-        env: BTreeMap::from([("PWD".to_string(), "/data".to_string())]),
-        ..RunOptions::default()
-    };
+    let mut with_pwd = RunOptions::default();
+    with_pwd.env = BTreeMap::from([("PWD".to_string(), "/data".to_string())]);
     assert_eq!(run(with_pwd), invalid_grant(pwd));
-    let session = SessionOptions {
-        grants: data(),
-        cwd: Some("/elsewhere".to_string()),
-        ..SessionOptions::default()
-    };
+    let mut session = SessionOptions::default();
+    session.grants = data();
+    session.cwd = Some("/elsewhere".to_string());
     assert_eq!(
         refused(wv.open_session("python", session)),
         invalid_grant(unserved)
     );
-    let snapshot = SessionOptions {
-        env: BTreeMap::from([("PWD".to_string(), "/data".to_string())]),
-        ..SessionOptions::default()
-    };
+    let mut snapshot = SessionOptions::default();
+    snapshot.env = BTreeMap::from([("PWD".to_string(), "/data".to_string())]);
     assert_eq!(
         refused(wv.make_snapshot("python", "pass", snapshot)),
         invalid_grant(pwd)
@@ -464,26 +463,21 @@ fn a_working_directory_and_pythons_library_folder_are_refused_before_the_store_i
              Python's library (/usr/local/lib)"
         ))
     };
-    let at = |path: &str| RunOptions {
-        grants: vec![Grant::read_only(host.path(), path)],
-        ..RunOptions::default()
+    let at = |path: &str| {
+        let mut o = RunOptions::default();
+        o.grants = vec![Grant::read_only(host.path(), path)];
+        o
     };
     assert_eq!(run(at("/usr/local/lib/x")), reserved("/usr/local/lib/x"));
-    let mounted = RunOptions {
-        mounts: vec![memory_mount("/usr/local/lib")],
-        ..RunOptions::default()
-    };
+    let mut mounted = RunOptions::default();
+    mounted.mounts = vec![memory_mount("/usr/local/lib")];
     assert_eq!(run(mounted), reserved("/usr/local/lib"));
-    let rooted = RunOptions {
-        root: Some(Root::Private),
-        cwd: Some("/usr/local/lib".to_string()),
-        ..RunOptions::default()
-    };
+    let mut rooted = RunOptions::default();
+    rooted.root = Some(Root::Private);
+    rooted.cwd = Some("/usr/local/lib".to_string());
     assert_eq!(run(rooted), reserved("/usr/local/lib"));
-    let session = SessionOptions {
-        grants: vec![Grant::read_only(host.path(), "/usr/local/lib")],
-        ..SessionOptions::default()
-    };
+    let mut session = SessionOptions::default();
+    session.grants = vec![Grant::read_only(host.path(), "/usr/local/lib")];
     assert_eq!(
         refused(wv.open_session("python3", session)),
         reserved("/usr/local/lib")
@@ -500,11 +494,9 @@ fn pythons_library_folder_is_pythons_alone() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
     let host = TempDir::new().unwrap();
-    let opts = RunOptions {
-        grants: vec![Grant::read_only(host.path(), "/usr/local/lib")],
-        cwd: Some("/usr/local/lib".to_string()),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.grants = vec![Grant::read_only(host.path(), "/usr/local/lib")];
+    opts.cwd = Some("/usr/local/lib".to_string());
     assert_eq!(
         wv.run("plain", &[], opts.clone()).unwrap().exit_code,
         Some(0)
@@ -529,10 +521,8 @@ fn what_the_program_lacks_is_refused_before_its_mounts_are_read() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
     let image = toy_image(&wv);
-    let session = SessionOptions {
-        mounts: vec![missing_zip("/files")],
-        ..SessionOptions::default()
-    };
+    let mut session = SessionOptions::default();
+    session.mounts = vec![missing_zip("/files")];
     assert_eq!(
         refused(wv.open_session("bare", session.clone())),
         (
@@ -540,10 +530,8 @@ fn what_the_program_lacks_is_refused_before_its_mounts_are_read() {
             "'bare' has no sessions; programs with sessions: quiet, toy".to_string()
         )
     );
-    let from_image = SessionOptions {
-        snapshot: Some(image.clone()),
-        ..session
-    };
+    let mut from_image = session;
+    from_image.snapshot = Some(image.clone());
     assert_eq!(
         refused(wv.open_session("quiet", from_image)),
         (
@@ -553,11 +541,9 @@ fn what_the_program_lacks_is_refused_before_its_mounts_are_read() {
                 .to_string()
         )
     );
-    let run = RunOptions {
-        mounts: vec![missing_zip("/files")],
-        snapshot: Some(image),
-        ..RunOptions::default()
-    };
+    let mut run = RunOptions::default();
+    run.mounts = vec![missing_zip("/files")];
+    run.snapshot = Some(image);
     assert_eq!(
         refused(wv.run("bare", &[], run)),
         (
@@ -575,32 +561,30 @@ fn what_the_program_lacks_is_refused_before_its_mounts_are_read() {
 fn the_name_and_what_the_program_lacks_come_before_the_options() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
-    let bad_run = RunOptions {
-        max_memory_bytes: Some(0),
-        grants: vec![Grant::read_only("", "lib")],
-        ..RunOptions::default()
-    };
+    let mut bad_run = RunOptions::default();
+    bad_run.max_memory_bytes = Some(0);
+    bad_run.grants = vec![Grant::read_only("", "lib")];
     assert_eq!(refused(wv.run("nope", &[], bad_run)).0, "UNKNOWN_PROGRAM");
     // An option that is a module's alone is refused for a catalog program, after its name.
     for of_a_module in [
-        RunOptions {
-            entrypoint: Entrypoint::Reactor,
-            ..RunOptions::default()
+        {
+            let mut o = RunOptions::default();
+            o.entrypoint = Entrypoint::Reactor;
+            o
         },
-        RunOptions {
-            allow_host_call: true,
-            ..RunOptions::default()
+        {
+            let mut o = RunOptions::default();
+            o.allow_host_call = true;
+            o
         },
     ] {
         let unknown = refused(wv.run("nope", &[], of_a_module.clone()));
         assert_eq!(unknown.0, "UNKNOWN_PROGRAM");
         assert_eq!(refused(wv.run("plain", &[], of_a_module)).0, "INVALID");
     }
-    let bad_session = SessionOptions {
-        idle_timeout: Some(Duration::ZERO),
-        max_memory_bytes: Some(0),
-        ..SessionOptions::default()
-    };
+    let mut bad_session = SessionOptions::default();
+    bad_session.idle_timeout = Some(Duration::ZERO);
+    bad_session.max_memory_bytes = Some(0);
     assert_eq!(
         refused(wv.open_session("plain", bad_session.clone())),
         (

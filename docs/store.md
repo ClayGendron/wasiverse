@@ -4,7 +4,7 @@ wasiverse keeps two folders on your machine. The store holds the programs as the
 
 ## The Store
 
-A program's files are not part of any package. `download` fetches them, checks each one against the SHA-256 its release pins, and keeps them in the store. A run only reads the store, so a store the process cannot write still works. A run never downloads. The command does, the first time it runs a program, unless downloads are turned off.
+A program's files are not part of any package. `download` fetches them, checks each one against the SHA-256 its release pins, and keeps them in the store. A download waits at most 30 seconds to connect, and 60 seconds for the server's answer. Then a file's bytes have 76 seconds to arrive, and one second more for each 64 KiB the file holds, or the download fails. Each file is written beside its place under another name, and moved into place only once its pin matches, so a download that fails leaves no partial file in the store. A run only reads the store, so a store the process cannot write still works. A run never downloads. The command does, the first time it runs a program, unless downloads are turned off.
 
 The command and every library share one store. A program one of them downloaded is found by the others with no request.
 
@@ -18,7 +18,7 @@ On Linux, `XDG_DATA_HOME` moves the store as it moves other programs' folders. `
 |---|---|
 | Python | `Wasiverse(store=...)` |
 | Node and Bun | `new Wasiverse({ store })` |
-| Rust | `WasiverseOptions { store, .. }`, and `Wasiverse::default_store_folder()` returns the folder used when none is named |
+| Rust | The `store` field of `WasiverseOptions`, and `Wasiverse::default_store_folder()` returns the folder used when none is named |
 | The command | `--store <path>` |
 
 No writable grant may reach the store. One that does is refused before the program starts.
@@ -37,7 +37,7 @@ On Linux, `XDG_CACHE_HOME` moves the cache. `WASIVERSE_CACHE` names another cach
 |---|---|---|
 | Python | `Wasiverse(cache_dir=...)` | `Wasiverse(disable_cache=True)` |
 | Node and Bun | `new Wasiverse({ cacheDir })` | `new Wasiverse({ disableCache: true })` |
-| Rust | `WasiverseOptions { cache: Cache::Folder(path), .. }`, and `Wasiverse::default_cache_folder()` returns the folder used when none is named | `Cache::Off` |
+| Rust | The `cache` field of `WasiverseOptions`, set to `Cache::Folder(path)`, and `Wasiverse::default_cache_folder()` returns the folder used when none is named | `Cache::Off` |
 | The command | `--cache-dir <path>`, or `--system-cache` for the shared one | |
 
 With no cache, each process compiles each program at its first use.

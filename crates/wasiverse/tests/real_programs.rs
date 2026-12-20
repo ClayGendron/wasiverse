@@ -14,6 +14,7 @@ use wasiverse::{
     Cache, Completed, Error, Grant, RunOptions, SessionOptions, TurnOptions, Wasiverse,
     WasiverseOptions,
 };
+use wasiverse::{SessionEnd, StopReason};
 use wasiverse_catalog::{CatalogManifest, sha256_hex};
 use wasiverse_store::ArtifactStore;
 use wasiverse_store::download::DownloadSource;
@@ -111,11 +112,12 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
             )
             .unwrap();
     }
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(tmp.path().to_path_buf()),
-        catalog: Some(wasiverse::internal::catalog(catalog)),
-        cache: Cache::Folder(repo_root().join("build").join("wasiverse-test-cache")),
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(tmp.path().to_path_buf());
+        o.catalog = Some(wasiverse::internal::catalog(catalog));
+        o.cache = Cache::Folder(repo_root().join("build").join("wasiverse-test-cache"));
+        o
     })
     .unwrap();
     Some((tmp, wv))
@@ -134,9 +136,10 @@ fn out(done: &Completed) -> (Option<u8>, &str, &str) {
 }
 
 fn from(image: &wasiverse::Snapshot) -> SessionOptions {
-    SessionOptions {
-        snapshot: Some(image.clone()),
-        ..SessionOptions::default()
+    {
+        let mut o = SessionOptions::default();
+        o.snapshot = Some(image.clone());
+        o
     }
 }
 
@@ -151,10 +154,11 @@ fn each_program_runs_by_name() {
     };
     let work = TempDir::new().unwrap();
     std::fs::write(work.path().join("lines.txt"), "one\ntwo\n").unwrap();
-    let with_stdin = |stdin: &[u8]| RunOptions {
-        stdin: stdin.to_vec(),
-        grants: vec![Grant::read_only(work.path(), "/work")],
-        ..RunOptions::default()
+    let with_stdin = |stdin: &[u8]| {
+        let mut o = RunOptions::default();
+        o.stdin = stdin.to_vec();
+        o.grants = vec![Grant::read_only(work.path(), "/work")];
+        o
     };
     // sqlite3 says on standard error that a sandbox has no home folder, on every surface.
     let no_home = "-- warning: cannot find home directory; cannot read ~/.sqliterc\n";
@@ -219,8 +223,8 @@ fn a_javascript_session_keeps_its_declarations_echoes_and_refuses_a_static_impor
         )
     );
     assert_eq!(out(&turn(&mut s, "process.exit(2)")), (Some(2), "", ""));
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
-    let Err(Error::SessionEnded { reason }) = s.run("1", TurnOptions::default()) else {
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
+    let Err(Error::SessionEnded { reason, .. }) = s.run("1", TurnOptions::default()) else {
         panic!("a turn after process.exit must be refused");
     };
     assert_eq!(reason, "quit");
@@ -267,7 +271,7 @@ fn a_perl_session_keeps_our_and_loses_my() {
         (Some(255), "", "nope\n")
     );
     assert_eq!(out(&turn(&mut s, "exit 4")), (Some(4), "", ""));
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
 }
 
 /// Two sessions from one snapshot: each starts with the state at the snapshot, neither sees the
@@ -325,11 +329,9 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         return;
     };
     let work = TempDir::new().unwrap();
-    let opts = SessionOptions {
-        grants: vec![Grant::read_only(work.path(), "/work")],
-        cwd: Some("/work/nowhere".to_string()),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.grants = vec![Grant::read_only(work.path(), "/work")];
+    opts.cwd = Some("/work/nowhere".to_string());
     let line = "wasiverse: cannot enter working directory /work/nowhere: No such file or directory";
     let s = wv.open_session(program, opts).unwrap();
     let refused = if stepped {
@@ -344,10 +346,19 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         s.run("1", TurnOptions::default()).unwrap_err()
     };
     assert!(
-        matches!(&refused, Error::SessionEnded { reason } if reason == line),
+        matches!(&refused, Error::SessionEnded { reason, .. } if reason == line),
         "{program}: {refused:?}"
     );
-    assert_eq!(s.ended_reason().as_deref(), Some(line), "{program}");
+    let ended = s.ended_reason();
+    assert_eq!(
+        ended.as_ref().map(SessionEnd::as_str),
+        Some(line),
+        "{program}"
+    );
+    assert!(
+        matches!(ended, Some(SessionEnd::CwdNotEntered(_))),
+        "{program}"
+    );
 }
 
 #[test]
@@ -357,9 +368,10 @@ fn a_session_on_a_missing_folder_ends_at_its_first_turn() {
 }
 
 fn with_stdin(stdin: &[u8]) -> TurnOptions {
-    TurnOptions {
-        stdin: stdin.to_vec(),
-        ..TurnOptions::default()
+    {
+        let mut o = TurnOptions::default();
+        o.stdin = stdin.to_vec();
+        o
     }
 }
 
@@ -409,7 +421,7 @@ fn a_javascript_top_level_await_that_never_settles_ends_the_session() {
             "wasiverse: the turn's top-level await never settled\n"
         )
     );
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
 }
 
 #[test]
@@ -423,7 +435,7 @@ fn javascript_process_exit_after_an_await_stops_the_turn_at_once() {
         "setTimeout(() => console.log('after'), 0); await null; process.exit(3)",
     );
     assert_eq!(out(&done), (Some(3), "", ""));
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
 }
 
 #[test]
@@ -527,12 +539,10 @@ fn a_copy_sees_its_own_world(program: &str, read: &str) {
         let dir = TempDir::new().unwrap();
         std::fs::create_dir(dir.path().join("here")).unwrap();
         std::fs::write(dir.path().join("here").join("name.txt"), who).unwrap();
-        let opts = SessionOptions {
-            env: [("WHO".to_string(), who.to_string())].into(),
-            grants: vec![Grant::read_only(dir.path(), "/work")],
-            cwd: Some("/work/here".to_string()),
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.env = [("WHO".to_string(), who.to_string())].into();
+        opts.grants = vec![Grant::read_only(dir.path(), "/work")];
+        opts.cwd = Some("/work/here".to_string());
         (dir, opts)
     };
     let (_first, opts) = world("first");
@@ -582,10 +592,8 @@ fn a_perl_snapshot_is_refused_while_a_file_is_open() {
     };
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("x.txt"), "x\n").unwrap();
-    let opts = SessionOptions {
-        grants: vec![Grant::read_only(dir.path(), "/work")],
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.grants = vec![Grant::read_only(dir.path(), "/work")];
     let mut s = wv.open_session("perl", opts).unwrap();
     turn(&mut s, "open our $fh, '<', '/work/x.txt' or die $!;");
     let refused = s.snapshot().unwrap_err().to_string();
@@ -636,13 +644,11 @@ fn a_turns_fuel_limit_stops_it_in_a_session_opened_with_none() {
         return;
     };
     let s = wv.open_session("js", SessionOptions::default()).unwrap();
-    let limited = TurnOptions {
-        max_fuel: Some(Some(1_000_000)),
-        timeout: Some(Some(std::time::Duration::from_secs(20))),
-        ..TurnOptions::default()
-    };
+    let mut limited = TurnOptions::default();
+    limited.max_fuel = Some(Some(1_000_000));
+    limited.timeout = Some(Some(std::time::Duration::from_secs(20)));
     let done = s.run("for (;;) {}", limited).unwrap();
-    assert_eq!(done.stopped.as_deref(), Some("out of fuel"), "{done:?}");
+    assert_eq!(done.stopped, Some(StopReason::OutOfFuel), "{done:?}");
 }
 
 #[test]
@@ -651,23 +657,17 @@ fn a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before() {
         return;
     };
     let s = wv
-        .open_session(
-            "python",
-            SessionOptions {
-                results: wasiverse::results::Results::Values,
-                ..SessionOptions::default()
-            },
-        )
+        .open_session("python", {
+            let mut o = SessionOptions::default();
+            o.results = wasiverse::results::Results::Values;
+            o
+        })
         .unwrap();
-    let small = TurnOptions {
-        max_output_bytes: Some(Some(10)),
-        ..TurnOptions::default()
-    };
+    let mut small = TurnOptions::default();
+    small.max_output_bytes = Some(Some(10));
     s.run("1", small).unwrap();
-    let unbounded = TurnOptions {
-        max_output_bytes: Some(None),
-        ..TurnOptions::default()
-    };
+    let mut unbounded = TurnOptions::default();
+    unbounded.max_output_bytes = Some(None);
     let done = s.run("display('a' * 5000)", unbounded).unwrap();
     assert_eq!(done.exit_code, Some(0), "{}", text(&done.stderr));
     assert_eq!(done.displays.len(), 1, "{}", text(&done.stdout));
@@ -689,11 +689,9 @@ fn a_large_value_and_display_are_kept_with_no_output_limit() {
     let Some((_store, wv)) = front_door(&["python"]) else {
         return;
     };
-    let unbounded = RunOptions {
-        results: wasiverse::results::Results::Values,
-        max_output_bytes: None,
-        ..RunOptions::default()
-    };
+    let mut unbounded = RunOptions::default();
+    unbounded.results = wasiverse::results::Results::Values;
+    unbounded.max_output_bytes = None;
     let code = "display('y' * (3 << 20))\nprint('after')\n'x' * (3 << 20)";
     let done = wv.run("python", &["-c", code], unbounded).unwrap();
     // Measured, not shown: a display lost to standard output is megabytes long.
@@ -706,14 +704,12 @@ fn a_large_value_and_display_are_kept_with_no_output_limit() {
     assert!(!done.displays_truncated);
 
     let s = wv
-        .open_session(
-            "python",
-            SessionOptions {
-                results: wasiverse::results::Results::Values,
-                max_output_bytes: None,
-                ..SessionOptions::default()
-            },
-        )
+        .open_session("python", {
+            let mut o = SessionOptions::default();
+            o.results = wasiverse::results::Results::Values;
+            o.max_output_bytes = None;
+            o
+        })
         .unwrap();
     let done = s.run(code, TurnOptions::default()).unwrap();
     assert_eq!(said(&done), (Some(0), 6, 0), "{}", done.displays_truncated);

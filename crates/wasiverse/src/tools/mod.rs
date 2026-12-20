@@ -20,7 +20,8 @@
 //!     Ok(Value::from(if code == "FR" { "EMEA" } else { "other" }))
 //! })?;
 //! let wv = Wasiverse::new()?;
-//! let opts = RunOptions { tools: vec![region], ..RunOptions::default() };
+//! let mut opts = RunOptions::default();
+//! opts.tools = vec![region];
 //! let code = "from host import tools\nprint(tools.lookup_region(code='FR'))";
 //! let done = wv.run("python", &["-c", code], opts)?;
 //! assert_eq!(done.stdout, b"EMEA\n");
@@ -48,7 +49,7 @@ use std::time::Duration;
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The function a [`Tool`] calls with the checked arguments.
-pub type ToolFn = dyn Fn(Value) -> Result<Value, Error> + Send + Sync;
+pub(crate) type ToolFn = dyn Fn(Value) -> Result<Value, Error> + Send + Sync;
 
 /// A function of the caller's own the program may call, with the schema its arguments must fit.
 ///
@@ -243,6 +244,7 @@ impl ToolBuilder {
 
 /// One tool call, as the gate sees it and as a run stepped by hand hands it out.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ToolCall {
     /// The frame's number in this run or turn, from 1.
     pub seq: u64,
@@ -265,12 +267,13 @@ impl ToolCall {
 /// `Ok(false)` refuses it, and [`Error::ToolDenied`] or [`Error::ToolError`] refuses it with
 /// that message. Any other error refuses it too, its text kept in the record as the `fault`.
 #[derive(Clone)]
-pub struct Gate(pub Arc<GateFn>);
+pub struct Gate(pub(crate) Arc<GateFn>);
 
 /// The function a [`Gate`] holds.
-pub type GateFn = dyn Fn(&ToolCall) -> Result<bool, Error> + Send + Sync;
+pub(crate) type GateFn = dyn Fn(&ToolCall) -> Result<bool, Error> + Send + Sync;
 
 impl Gate {
+    /// The gate `f`.
     pub fn new(f: impl Fn(&ToolCall) -> Result<bool, Error> + Send + Sync + 'static) -> Self {
         Self(Arc::new(f))
     }

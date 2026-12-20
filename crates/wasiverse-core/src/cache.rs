@@ -716,8 +716,9 @@ fn verify_sidecar_for_file(
     Ok((true, has_start_section))
 }
 
-/// Process-private byte-bounded in-memory LRU cache for arbitrary untrusted `.wasm` modules.
-/// Never writes untrusted modules to the persistent disk `.cwasm` cache.
+/// Process-private byte-bounded in-memory LRU cache for WebAssembly files of the caller's own.
+/// Such a file is trusted to compile: no limit stops the compile. It is never written to the
+/// disk `.cwasm` cache.
 pub struct ArbitraryWasmCache {
     #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     max_bytes: usize,
@@ -739,10 +740,15 @@ impl ArbitraryWasmCache {
         }
     }
 
+    /// The module compiled from `wasm_bytes`, from the cache when these bytes were compiled
+    /// before. A miss is checked against `limits` first, when they are given, and a file over one
+    /// is refused uncompiled. A hit is not checked: it compiles nothing, and the limits bound
+    /// compiling, not running.
     pub fn compile_or_get(
         &self,
         engine: &Engine,
         wasm_bytes: &[u8],
+        limits: Option<&crate::wasm_limits::WasmLimits>,
     ) -> Result<(Module, String), CoreError> {
         let key = sha256_hex(wasm_bytes);
         {
@@ -754,6 +760,11 @@ impl ArbitraryWasmCache {
                 guard.order.push_back(key.clone());
                 return Ok((module, key));
             }
+        }
+
+        if let Some(limits) = limits {
+            crate::wasm_limits::check_wasm_limits(wasm_bytes, limits)
+                .map_err(CoreError::OverCompileLimit)?;
         }
 
         #[cfg(feature = "cranelift")]

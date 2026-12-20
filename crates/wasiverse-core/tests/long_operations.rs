@@ -10,7 +10,7 @@ use wasiverse_core::config::{PoolConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::CoreError;
 use wasiverse_core::session::{
-    Closing, Expired, SessionMachine, SessionPhase, ShutdownOutcome, TurnConfig,
+    Closing, Expired, SessionEnd, SessionMachine, SessionPhase, ShutdownOutcome, TurnConfig,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest};
@@ -116,9 +116,9 @@ fn a_close_recorded_during_a_snapshot_is_done_at_its_end_with_its_shutdown() {
     assert!(made.is_ok());
     let shutdown = shutdown.expect("the snapshot's end hands over the close's shutdown");
     assert_eq!(m.phase(), SessionPhase::Stopping);
-    assert_eq!(m.stopping_reason(), Some("closed"));
+    assert_eq!(m.stopping_reason(), Some(&SessionEnd::Closed));
     m.end_shutdown(shutdown.run(&mut noop));
-    assert_eq!(m.ended(), Some("closed"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Closed));
     assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Clean));
 }
 
@@ -132,12 +132,12 @@ fn a_closes_shutdown_runs_in_stopping_with_the_reason_to_come() {
     };
     assert_eq!(m.phase(), SessionPhase::Stopping);
     assert_eq!(m.ended(), None);
-    assert_eq!(m.stopping_reason(), Some("closed"));
+    assert_eq!(m.stopping_reason(), Some(&SessionEnd::Closed));
     assert!(matches!(m.expire_if_due(late), Expired::Off));
     assert!(matches!(m.begin_close(), Closing::Recorded));
     m.end_shutdown(work.run(&mut noop));
     assert_eq!(m.phase(), SessionPhase::Ended);
-    assert_eq!(m.ended(), Some("closed"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Closed));
     assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Clean));
     assert!(matches!(m.begin_close(), Closing::Ended));
 }
@@ -158,9 +158,9 @@ fn a_quits_shutdown_is_handed_back_by_the_turns_end() {
     assert!(out.ended_session);
     let shutdown = shutdown.expect("a quit's shutdown is handed back");
     assert_eq!(m.phase(), SessionPhase::Stopping);
-    assert_eq!(m.stopping_reason(), Some("quit"));
+    assert_eq!(m.stopping_reason(), Some(&SessionEnd::Quit));
     m.end_shutdown(shutdown.run(&mut noop));
-    assert_eq!(m.ended(), Some("quit"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Quit));
 }
 
 #[test]
@@ -189,18 +189,22 @@ fn a_close_recorded_around_a_turns_end_ends_it_closed_whichever_side_wins() {
         let closing = match finished {
             Some(fin) => m.return_turn(fin).1,
             None => {
-                m.abort_in_flight_turn("closed");
+                m.abort_in_flight_turn(SessionEnd::Closed);
                 None
             }
         };
         assert_eq!(closing.is_some(), !close_first, "close first {close_first}");
         if let Some(work) = closing {
             assert_eq!(m.phase(), SessionPhase::Stopping);
-            assert_eq!(m.stopping_reason(), Some("closed"));
+            assert_eq!(m.stopping_reason(), Some(&SessionEnd::Closed));
             let done = work.run(&mut |_, req| panic!("the shutdown asked for {req:?}"));
             m.end_shutdown(done);
         }
-        assert_eq!(m.ended(), Some("closed"), "close first {close_first}");
+        assert_eq!(
+            m.ended(),
+            Some(&SessionEnd::Closed),
+            "close first {close_first}"
+        );
         let outcome = if close_first {
             ShutdownOutcome::Skipped
         } else {
@@ -233,6 +237,6 @@ fn a_shutdown_the_program_refuses_ends_skipped() {
         panic!("an open session's close hands over its shutdown");
     };
     m.end_shutdown(work.run(&mut noop));
-    assert_eq!(m.ended(), Some("closed"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Closed));
     assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Skipped));
 }

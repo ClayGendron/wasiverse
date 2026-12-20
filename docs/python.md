@@ -104,7 +104,7 @@ done = run("python", ["-c", "print(sum(range(10)))"], **limits)
 
 A mount is a folder whose files come from your code. Write a provider, an object with three methods, and pass it in a `Mount` with the path where the program sees it.
 
-- `stat(path)` returns a `Stat`, with the kind, `"file"` or `"dir"`, and the size.
+- `stat(path)` returns a `Stat`, with the kind, `"file"` or `"dir"`, the size, and `mtime_ns`, the time it was changed. The size and the time are 0 when left out.
 - `list(path)` returns the folder's entries as `(name, kind)` pairs.
 - `read(path)` returns the file's bytes.
 
@@ -148,6 +148,8 @@ q2.txt revenue 3606
 ```
 
 A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where a folder must be empty. An open that creates or empties a file writes the empty file at once. Other writes reach `write` when the program closes the file. Writes to a file still open reach it when the program exits, whatever its status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
+
+A mount needs no provider when its files are held in memory. `MemorySource(files, dirs)` takes a mapping of each path within the mount to its bytes or its text, kept as UTF-8, and the paths of empty folders. Pass it as a mount's source, as in `Mount(MemorySource({"/q1.txt": b"revenue 3632\n"}), "/reports")`. A writable one keeps the program's writes for the run or the session. Your mapping never changes. Node's `MemorySource` and Rust's `MountSource::Memory` serve the same files.
 
 ## Tools
 
@@ -320,8 +322,13 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 | `entrypoint` | Where a WebAssembly file of your own starts, in `run_wasm`. `"command"` calls `_start`, `"reactor"` calls `_initialize`, if it has one, and then its `run` export, and any other name calls the export of that name | `"command"` |
 | `allow_host_call` | Let a WebAssembly file of your own that imports the host call start with no `on_host_call`, in `run_wasm` | `False` |
+| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
+| `max_wasm_blocks` | The most blocks, loops, and ifs one function of that file may hold | 10,000 |
+| `max_wasm_block_locals` | The most one function's blocks times its locals may come to | 1,000,000 |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. It calls them as a blocking run does, so a method that is `async def` cannot be awaited there, and its mount gets none of the shutdown's writes. A turn that quits hands its own writes over before the shutdown runs. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
+A file over one of the three `max_wasm_` limits is refused with `ValueError` before it is compiled, and `None` lifts the limit. The file is trusted to compile, since no other limit stops the compile, as [Limits](sandbox.md#limits) explains.
+
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. A close that comes while your code serves the turn's file call leaves the turn to your code, so the shutdown then runs on the thread that runs the turn, in `run_async` one of the executor's. It calls them as a blocking run does, so a method that is `async def` cannot be awaited there, and its mount gets none of the shutdown's writes. A turn that quits hands its own writes over before the shutdown runs. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
 `local_imports` reads the program's own folders from source alone, as [Imports From Your Folders](security.md#imports-from-your-folders) explains. These are its rules in full.
 
@@ -336,11 +343,12 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, and `displays_truncated`, true when a display was cut or refused for want of room. `tools` is `None` when the run served no tools |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, `displays_truncated`, true when a display was cut or refused for want of room, and `peak_memory_bytes`, the most memory the program held. `tools` is `None` when the run served no tools |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
-| `Mount` | `source`, the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"paths"` or `"handles"` by how the provider answers |
-| `Session` | `run`, `run_async`, `snapshot`, `close`, `ended_reason`, and `shutdown_outcome`. `ended_reason` says why the session ended, or is `None` while it is open. `shutdown_outcome` says how the program's shutdown went, `"finished"`, `"stopped"`, or `"skipped"`, or is `None` before the end |
-| `Snapshot` | `save(path)`, `Snapshot.load(path)`, `check()`, which raises `SnapshotMismatch` unless the program that made it is in the store with the same files, and `origin`, a `SnapshotOrigin` |
+| `Mount` | `source`, a `MemorySource` or the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"memory"`, `"paths"`, or `"handles"` by where the files come from |
+| `MemorySource` | `files`, each path within the mount and its bytes, and `dirs`, the empty folders, a mount held in memory |
+| `Session` | `run`, `run_async`, `snapshot`, `close`, `ended_reason`, and `shutdown_outcome`. `ended_reason` says why the session ended, or is `None` while it is open. `shutdown_outcome` says how the program's shutdown went, `"finished"`, `"stopped"`, or `"skipped"`, or is `None` before the end. `open_session` makes one, and a direct call of `Session()` raises `TypeError`, which says so |
+| `Snapshot` | `save(path)`, `Snapshot.load(path)`, `check()`, which raises `SnapshotMismatch` unless the program that made it is in the store with the same files, and `origin`, a `SnapshotOrigin`. `make_snapshot`, `session.snapshot()`, and `Snapshot.load` make one, and a direct call of `Snapshot()` raises `TypeError`, which says so |
 | `SnapshotOrigin` | Where a snapshot came from. `program` names the program that made it, and `wasiverse_version` the version that made it. `code`, `code_sha256`, and `code_fuel_used` are the code it ran and the fuel that code used. `made_from` is `"session"` for a session's memory taken between turns, or `"code"` for code run once by `make_snapshot`. `parent_memory_sha256` names the snapshot the session started from, or is `None`. `memory_bytes` and `memory_sha256` measure its memory. `wasm_sha256` and `library_sha256` are the digests of the program's files. `home`, `sandbox_paths`, and `env_names` are the folder, the paths, and the variable names it was made with, and `made_at` is when |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports` |

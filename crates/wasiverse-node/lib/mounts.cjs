@@ -7,9 +7,14 @@ const {
   mapJsErrno,
   fsErr,
   describeError,
-  namedErrno,
+  errorMessageOf,
+  madeHere,
+  codeOf,
   FAULT,
   Errno,
+  ownOptions,
+  refuseUnknown,
+  checkSwitch,
 } = require("./errors.cjs");
 
 // Files held in memory, by path, with empty folders. A caller makes one to mount files from
@@ -28,6 +33,9 @@ class MemorySource {
   }
 }
 
+// The options a `Mount` takes.
+const MOUNT_KEYS = new Set(["writable"]);
+
 // A folder the program sees at `sandboxPath`, served by `source`: a `MemorySource`, handlers
 // by path (`stat`, `list`, `read`, and for a writable mount `write`, `mkdir`, `remove`,
 // `rmdir`, `rename`), or one handler by open handle (`handle`), which answers each file request
@@ -42,9 +50,13 @@ class Mount {
     if (typeof sandboxPath !== "string") {
       throw invalid("a Mount's sandboxPath must be a string");
     }
+    // The options are read as their own keys alone, as every options object of the library is,
+    // so a key the caller misspelt, or one a change to `Object.prototype` lends, is never read.
+    const o = ownOptions(options, "a Mount's options");
+    refuseUnknown(o, MOUNT_KEYS, "a Mount's ");
     this.source = source;
     this.sandboxPath = sandboxPath;
-    this.writable = Boolean(options && options.writable);
+    this.writable = checkSwitch(o.writable, "a Mount's writable");
     if (source instanceof MemorySource) {
       this.kind = "memory";
     } else if (typeof source.handle === "function") {
@@ -68,14 +80,23 @@ class HandleAdapter {
 
   // A promise is left for the run to refuse, since a blocking run cannot wait for it.
   dispatchSync(req) {
-    const reply = this.handle(req);
-    return reply !== null && typeof reply === "object" && typeof reply.then === "function"
-      ? reply
-      : toWire(reply);
+    let reply;
+    try {
+      reply = this.handle(req);
+    } catch (err) {
+      throw thrownBy(err);
+    }
+    return thenOf(reply) ? reply : toWire(reply);
   }
 
   async dispatchAsync(req) {
-    return toWire(await this.handle(req));
+    let reply;
+    try {
+      reply = await settled(this.handle(req));
+    } catch (err) {
+      throw thrownBy(err);
+    }
+    return toWire(reply);
   }
 
   // The caller's function keeps what it holds itself.
@@ -88,12 +109,56 @@ function badAnswer(what) {
   return Object.assign(fsErr(`bad answer: ${what}`, "EIO"), { [FAULT]: true });
 }
 
+// A fault for an exception the library's own reading of a provider's value raised: a getter, a
+// proxy's trap, a `toJSON`, or an iterator that throws. Whatever it is, the program gets EIO.
+function readingFault(err, prefix = "") {
+  if (madeHere(err)) return err;
+  return Object.assign(fsErr(`${prefix}${describeError(err)}`, "EIO"), { [FAULT]: true });
+}
+
+// What a provider threw, as the library's own error: one that names an errno is that answer, and
+// any other, or one whose code cannot be read, is a fault. The copy is read once, here.
+function thrownBy(err, prefix = "") {
+  if (madeHere(err)) return err;
+  const raw = codeOf(err);
+  const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
+  if (Object.hasOwn(Errno, code)) return fsErr(errorMessageOf(err), code);
+  return Object.assign(fsErr(`${prefix}${describeError(err)}`, "EIO"), { [FAULT]: true });
+}
+
+// A reply's `then` when it is a function, or null. A `then` that cannot be read is a fault.
+function thenOf(reply) {
+  if (reply === null || (typeof reply !== "object" && typeof reply !== "function")) return null;
+  try {
+    const then = reply.then;
+    return typeof then === "function" ? then : null;
+  } catch (err) {
+    throw badAnswer(`its then cannot be read: ${describeError(err)}`);
+  }
+}
+
+// The value a reply settles to. Its `then` is read once, so a getter cannot answer twice.
+function settled(reply) {
+  const then = thenOf(reply);
+  if (!then) return reply;
+  return new Promise((resolve, reject) => Reflect.apply(then, reply, [resolve, reject]));
+}
+
+// A reply as the addon reads it. Any exception the copy raises is the mount's fault.
+function toWire(value) {
+  try {
+    return copyReply(value, 0);
+  } catch (err) {
+    throw readingFault(err, "bad answer: it cannot be read: ");
+  }
+}
+
 // A reply as the addon reads it: a copy of its plain values. A number must be finite, and a
 // BigInt from 0 to 2^64 - 1 goes as `{"$bigint": "<digits>"}`, since the bridge cannot carry
 // one. The addon then reads each number as its field takes it. A function, a symbol, a BigInt
 // out of range, or a reply nested past any reply's depth is the mount's fault, and so is any
 // value the addon cannot read, so no answer of a mount can end the run or the process.
-function toWire(value, depth = 0) {
+function copyReply(value, depth) {
   if (depth > 16) throw badAnswer("nested too deep");
   switch (typeof value) {
     case "number":
@@ -107,10 +172,18 @@ function toWire(value, depth = 0) {
       return value;
     case "object": {
       if (value === null) return null;
-      if (Array.isArray(value)) return value.map((item) => toWire(item, depth + 1));
+      if (Array.isArray(value)) {
+        // A hole is no value, not a zero: an array of bytes with one is the mount's fault.
+        const out = new Array(value.length);
+        for (let i = 0; i < value.length; i++) {
+          if (!Object.hasOwn(value, i)) throw badAnswer("an array with a hole");
+          out[i] = copyReply(value[i], depth + 1);
+        }
+        return out;
+      }
       const out = {};
       for (const [key, item] of Object.entries(value)) {
-        if (item !== undefined) out[key] = toWire(item, depth + 1);
+        if (item !== undefined) out[key] = copyReply(item, depth + 1);
       }
       return out;
     }
@@ -126,39 +199,47 @@ function pathIno(pathKey) {
   return (digest[6] & 0x1f) * 2 ** 48 + digest.readUIntLE(0, 6) || 1;
 }
 
-// Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", and a file when
-// left out; any other value is the mount's mistake, and the call it answered fails as a fault.
+// Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", as Python's
+// `Stat` and its listing's pairs must name it. Any other value, or none, is the mount's mistake,
+// and the call it answered fails as a fault.
 function isDirKind(info) {
   const kind = info ? info.kind : undefined;
-  if (kind === undefined || kind === "file") {
-    if (info && info.fileType !== undefined) {
-      throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
-    }
-    return false;
-  }
+  if (kind === "file") return false;
   if (kind === "dir") return true;
+  if (kind === undefined && info && info.fileType !== undefined) {
+    throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
+  }
+  if (kind === undefined) throw new TypeError("a stat names its kind, \"file\" or \"dir\"");
   throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
 }
 
-// A stat's counts go to the addon as the provider gave them, so a value no count can be, such
-// as NaN, a fraction, or a string, is the provider's fault and not read as some other number.
+// A stat names a kind, a size, and a time, as Python's `Stat` does. The adapter makes the rest:
+// the inode number, which it keeps across a rename, one link, since a provider serves no links,
+// and the time as each of the three. Its counts go to the addon as the provider gave them, so a
+// value no count can be, such as NaN, a fraction, or a string, is the provider's fault and not
+// read as some other number.
 function makeStat(info, ino) {
   const isDir = isDirKind(info);
   const given = info || {};
+  const time = given.mtimeNs ?? 0;
   return {
     dev: 1,
-    ino: given.inode || ino,
+    ino,
     file_type: isDir ? "Directory" : "RegularFile",
-    nlink: given.nlink ?? 1,
+    nlink: 1,
     size: given.size ?? 0,
-    atim_ns: given.atimeNs ?? 0,
-    mtim_ns: given.mtimeNs ?? 0,
-    ctim_ns: given.ctimeNs ?? 0,
+    atim_ns: time,
+    mtim_ns: time,
+    ctim_ns: time,
   };
 }
 
+// One page of a folder's listing. Only the page's own names are given their inode numbers, each
+// hashed from its path, so a listing of n names costs n hashes however many pages it takes.
 function buildDirPage(dirPath, items, cursor, maxEntries, inoOf) {
-  const entries = (items || []).map((entry) => {
+  const all = items || [];
+  const start = cursor ? Number(cursor) || 0 : 0;
+  const page = all.slice(start, start + maxEntries).map((entry) => {
     const childPath = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
     return {
       name: entry.name,
@@ -166,9 +247,7 @@ function buildDirPage(dirPath, items, cursor, maxEntries, inoOf) {
       ino: inoOf(childPath),
     };
   });
-  const start = cursor ? Number(cursor) || 0 : 0;
-  const page = entries.slice(start, start + maxEntries);
-  const next = start + page.length < entries.length ? String(start + page.length) : null;
+  const next = start + page.length < all.length ? String(start + page.length) : null;
   return { DirPage: { entries: page, next_cursor: next } };
 }
 
@@ -209,12 +288,17 @@ class StagingBudget {
 // the program's answer, and any other is a fault whose reason names the method, as the record
 // keeps it.
 function namedFault(name, err) {
-  if (namedErrno(err)) return err;
-  return Object.assign(fsErr(`${name}: ${describeError(err)}`, "EIO"), { [FAULT]: true });
+  return thrownBy(err, `${name}: `);
 }
 
+// A size past 2^63 - 1 is the provider's mistake, as in Python, since a program reads a file's
+// size as a signed number.
 function checkedStat(st) {
   isDirKind(st);
+  const size = st.size ?? 0;
+  if (typeof size === "bigint" ? size >= 2n ** 63n : size >= 2 ** 63) {
+    throw new TypeError(`a stat's size is less than 2^63, not ${size}`);
+  }
   return st;
 }
 
@@ -230,12 +314,21 @@ function checkedStatAt(pathKey) {
   };
 }
 
-// The functions that change what a provider holds. Each returns nothing, and a returned `Errno`
-// is that error, as in Python. Any other value they return is ignored.
-const CHANGING = new Set(["write", "mkdir", "remove", "rmdir", "rename"]);
+// A provider's answer, read and checked. An exception the reading raises is the mount's fault.
+function readAnswer(name, value, check) {
+  const out = answered(name, value);
+  try {
+    return check(out);
+  } catch (err) {
+    throw readingFault(err, `${name}: `);
+  }
+}
 
+// A returned `Errno` is that error, from every function, as in Python. So a `read` whose file
+// holds the bare text of an `Errno` name gives it as bytes. The functions that change what a
+// provider holds return nothing, and any other value they return is ignored.
 function answered(name, value) {
-  if (CHANGING.has(name) && typeof value === "string" && Object.hasOwn(Errno, value)) {
+  if (typeof value === "string" && Object.hasOwn(Errno, value)) {
     throw fsErr(`${name} returned ${value}`, value);
   }
   return value;
@@ -351,19 +444,23 @@ class PathMountAdapter {
 
   // Call the provider's method `name`, and check its answer, in a sync run.
   _ask(name, args, check = (v) => v) {
+    let value;
     try {
-      return check(answered(name, this.h[name](...args)));
+      value = this.h[name](...args);
     } catch (err) {
       throw namedFault(name, err);
     }
+    return readAnswer(name, value, check);
   }
 
   async _askAsync(name, args, check = (v) => v) {
+    let value;
     try {
-      return check(answered(name, await this.h[name](...args)));
+      value = await settled(this.h[name](...args));
     } catch (err) {
       throw namedFault(name, err);
     }
+    return readAnswer(name, value, check);
   }
 
   // A removed file's open handles keep their bytes for the program but are not written back,
@@ -488,12 +585,26 @@ class PathMountAdapter {
     this.handles.clear();
   }
 
+  // Any exception that is not the library's own was raised by reading a provider's answer, and
+  // is the mount's fault.
   dispatchSync(req) {
-    return toWire(this._dispatchSync(req));
+    let reply;
+    try {
+      reply = this._dispatchSync(req);
+    } catch (err) {
+      throw readingFault(err);
+    }
+    return toWire(reply);
   }
 
   async dispatchAsync(req) {
-    return toWire(await this._dispatchAsync(req));
+    let reply;
+    try {
+      reply = await this._dispatchAsync(req);
+    } catch (err) {
+      throw readingFault(err);
+    }
+    return toWire(reply);
   }
 
   _dispatchSync(req) {
@@ -664,7 +775,7 @@ class PathMountAdapter {
     const create = Boolean(flags.create);
     const exclusive = create && Boolean(flags.exclusive);
     const truncate = Boolean(flags.truncate);
-    const wantDir = Boolean(p.folder_only || flags.directory);
+    const wantDir = Boolean(p.folder_only);
     const wantWrite = p.access === "WriteOnly" || p.access === "ReadWrite" || create || truncate;
     if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
     if (wantDir || exclusive || truncate) {

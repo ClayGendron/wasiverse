@@ -41,13 +41,17 @@ Options:
     --env <KEY=VALUE>          Give the program this variable; repeat for more. The program
                                sees only the variables named here, none of the command's own
     --entrypoint <name>        With --wasm, start at this export, or 'command' or 'reactor'
-    --max-memory-mib <N>       Memory limit, MiB
+    --max-memory-bytes <N>     Memory limit, bytes
     --timeout-s <F>            Time limit, seconds
     --max-fuel <N>             Fuel limit, in WebAssembly instructions
     --max-output-bytes <N>     Output limit, bytes
     --max-stdin-bytes <N>      Standard input limit, bytes
     --max-file-calls <N>       File-call limit
     --max-open-files <N>       Open-file limit
+    --max-wasm-bytes <N|none>  With --wasm, the largest file compiled, bytes
+    --max-wasm-blocks <N|none> With --wasm, the most blocks one function may hold
+    --max-wasm-block-locals <N|none>  With --wasm, the most of one function's blocks times
+                               its locals
     --seed <hex64>             Seed the program's random numbers
     --virtual-clock            Give the program a clock that only it moves
     --store <path>             The program store ($WASIVERSE_STORE)
@@ -72,6 +76,9 @@ struct RunOpts {
     max_stdin_bytes: usize,
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
+    max_wasm_bytes: Option<usize>,
+    max_wasm_blocks: Option<u64>,
+    max_wasm_block_locals: Option<u64>,
     grants: Vec<HostGrant>,
     root: Option<PathBuf>,
     cwd: Option<String>,
@@ -102,6 +109,9 @@ fn default_run_opts() -> RunOpts {
         max_stdin_bytes: DEFAULT_MAX_STDIN_BYTES,
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
+        max_wasm_bytes: RunOptions::default().max_wasm_bytes,
+        max_wasm_blocks: RunOptions::default().max_wasm_blocks,
+        max_wasm_block_locals: RunOptions::default().max_wasm_block_locals,
         grants: Vec::new(),
         root: None,
         cwd: None,
@@ -157,6 +167,18 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
     }
 }
 
+/// A compile limit's value: a positive integer, or `none` for no limit.
+fn compile_limit(args: &[String], idx: &mut usize, name: &str) -> Result<Option<u64>, String> {
+    let value = next_val(args, idx, name)?;
+    if value == "none" {
+        return Ok(None);
+    }
+    match value.parse::<u64>() {
+        Ok(n) if n > 0 => Ok(Some(n)),
+        _ => Err(format!("{name} must be a positive integer or none")),
+    }
+}
+
 fn apply_limit_flag(
     flag: &str,
     args: &[String],
@@ -164,17 +186,19 @@ fn apply_limit_flag(
     opts: &mut RunOpts,
 ) -> Result<bool, String> {
     match flag {
-        "--max-memory-mib" => {
-            let mib: usize = next_val(args, idx, "--max-memory-mib")?
+        "--max-memory-bytes" => {
+            let bytes: u64 = next_val(args, idx, "--max-memory-bytes")?
                 .parse()
-                .map_err(|_| "--max-memory-mib must be a positive integer")?;
-            let bytes = mib
-                .checked_mul(1024 * 1024)
-                .ok_or_else(|| "--max-memory-mib overflow".to_string())?;
-            if bytes == 0 || bytes > 4usize << 30 {
-                return Err("--max-memory-mib must be between 1 and 4096".to_string());
+                .map_err(|_| "--max-memory-bytes must be a positive integer")?;
+            if bytes == 0 || bytes > 4 << 30 {
+                return Err(
+                    "--max-memory-bytes must be between 1 and 4294967296 (4 GiB)".to_string(),
+                );
             }
-            opts.max_memory_bytes = Some(bytes);
+            opts.max_memory_bytes = Some(
+                usize::try_from(bytes)
+                    .map_err(|_| "--max-memory-bytes is past what this machine can address")?,
+            );
         }
         "--timeout-s" => {
             let secs: f64 = next_val(args, idx, "--timeout-s")?
@@ -217,6 +241,18 @@ fn apply_limit_flag(
                 return Err("--max-open-files must be positive".to_string());
             }
             opts.max_open_files = Some(n);
+        }
+        "--max-wasm-bytes" => {
+            opts.max_wasm_bytes = compile_limit(args, idx, "--max-wasm-bytes")?
+                .map(usize::try_from)
+                .transpose()
+                .map_err(|_| "--max-wasm-bytes is too large")?;
+        }
+        "--max-wasm-blocks" => {
+            opts.max_wasm_blocks = compile_limit(args, idx, "--max-wasm-blocks")?;
+        }
+        "--max-wasm-block-locals" => {
+            opts.max_wasm_block_locals = compile_limit(args, idx, "--max-wasm-block-locals")?;
         }
         _ => return Ok(false),
     }
@@ -363,9 +399,10 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
     let mut determinism = Determinism::default();
     if opts.seed.is_some() || opts.virtual_clock {
         let preset = Determinism::deterministic([0; 32]);
-        determinism = Determinism {
-            seed: opts.seed,
-            ..preset.clone()
+        determinism = {
+            let mut o = preset.clone();
+            o.seed = opts.seed;
+            o
         };
         if !opts.virtual_clock {
             let d = Determinism::default();
@@ -375,33 +412,37 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
             determinism.advance_on_poll_sleep = d.advance_on_poll_sleep;
         }
     }
-    RunOptions {
-        stdin,
-        grants: opts
+    {
+        let mut o = RunOptions::default();
+        o.stdin = stdin;
+        o.grants = opts
             .grants
             .iter()
-            .map(|g| Grant {
-                host_path: g.host_path.clone(),
-                sandbox_path: g.guest_path.clone(),
-                writable: g.writable,
+            .map(|g| {
+                let mut grant = Grant::read_only(g.host_path.clone(), g.guest_path.clone());
+                grant.writable = g.writable;
+                grant
             })
-            .collect(),
-        root: opts.root.clone().map(Root::Folder),
-        cwd: opts.cwd.clone(),
-        env: opts.env.clone(),
-        entrypoint: match opts.entrypoint.as_deref() {
+            .collect();
+        o.root = opts.root.clone().map(Root::Folder);
+        o.cwd = opts.cwd.clone();
+        o.env = opts.env.clone();
+        o.entrypoint = match opts.entrypoint.as_deref() {
             None | Some("command") => Entrypoint::Command,
             Some("reactor") => Entrypoint::Reactor,
             Some(name) => Entrypoint::Export(name.to_string()),
-        },
-        max_memory_bytes: opts.max_memory_bytes,
-        timeout: opts.deadline,
-        max_fuel: opts.max_fuel,
-        max_output_bytes: opts.max_output_bytes,
-        max_file_calls: opts.max_file_calls,
-        max_open_files: opts.max_open_files,
-        determinism,
-        ..RunOptions::default()
+        };
+        o.max_memory_bytes = opts.max_memory_bytes;
+        o.timeout = opts.deadline;
+        o.max_fuel = opts.max_fuel;
+        o.max_output_bytes = opts.max_output_bytes;
+        o.max_file_calls = opts.max_file_calls;
+        o.max_open_files = opts.max_open_files;
+        o.max_wasm_bytes = opts.max_wasm_bytes;
+        o.max_wasm_blocks = opts.max_wasm_blocks;
+        o.max_wasm_block_locals = opts.max_wasm_block_locals;
+        o.determinism = determinism;
+        o
     }
 }
 
@@ -514,7 +555,7 @@ fn first_run_download(
 
 fn emit_run_output(opts: &RunOpts, label: &str, out: Completed) -> u8 {
     let exit_code = out.exit_code;
-    let stopped = out.stopped.as_deref();
+    let stopped = out.stopped.as_ref().map(wasiverse::StopReason::as_str);
     let cli_exit = exit_code.unwrap_or(125);
     if opts.json {
         let st = process().stats.snapshot();

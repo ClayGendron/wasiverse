@@ -14,6 +14,7 @@ use wasiverse::{
     Answer, Cache, Error, Event, Next, OnHostCall, OnOutput, Session, SessionOptions, TurnOptions,
     Wasiverse, WasiverseOptions,
 };
+use wasiverse::{SessionEnd, ShutdownOutcome};
 use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of a session's life share, in Rust and Node: its turn `d`
@@ -67,11 +68,12 @@ sha256 = "{sha}"
     let dir = store.join("v0.1.0").join("life");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("life.wasm"), &wasm).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -116,11 +118,10 @@ fn served(
     + Sync
     + 'static,
 ) -> Vec<wasiverse::Mount> {
-    vec![wasiverse::Mount {
-        sandbox_path: "/m".to_string(),
-        writable: true,
-        source: wasiverse::MountSource::Provider(Arc::new(Served(serve))),
-    }]
+    vec![wasiverse::Mount::writable(
+        wasiverse::MountSource::Provider(Arc::new(Served(serve))),
+        "/m",
+    )]
 }
 
 /// A mount the test holds, as [`held_host`] holds a host function: each file call is told with
@@ -163,7 +164,7 @@ fn at_once<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static
 fn busy(err: Error, words: &str) {
     assert_eq!(err.code(), "SESSION_BUSY", "{err:?}");
     assert!(
-        matches!(&err, Error::SessionBusy { message } if message == words),
+        matches!(&err, Error::SessionBusy { message, .. } if message == words),
         "{err:?}"
     );
     assert_eq!(err.to_string(), words);
@@ -179,7 +180,7 @@ fn wrong_moment(err: Error, words: &str) {
 
 fn ended(err: Error, reason: &str) {
     assert!(
-        matches!(&err, Error::SessionEnded { reason: r } if r == reason),
+        matches!(&err, Error::SessionEnded { reason: r, .. } if r == reason),
         "{err:?}"
     );
 }
@@ -190,9 +191,10 @@ fn turn() -> TurnOptions {
 
 /// A session whose turns may ask the host, so a turn stepped by hand parks on the ask.
 fn asking() -> SessionOptions {
-    SessionOptions {
-        on_host_call: Some(OnHostCall::new(|_| None)),
-        ..SessionOptions::default()
+    {
+        let mut o = SessionOptions::default();
+        o.on_host_call = Some(OnHostCall::new(|_| None));
+        o
     }
 }
 
@@ -220,7 +222,7 @@ fn an_open_session_refuses_a_step_an_answer_and_a_snapshot_before_its_first_turn
     let err = s.snapshot().unwrap_err();
     assert_eq!(err.code(), "SNAPSHOT_FAILED");
     assert!(
-        matches!(&err, Error::SnapshotFailed { reason, message, completed: None }
+        matches!(&err, Error::SnapshotFailed { reason, message, completed: None, .. }
             if reason == "no turn"
             && message == "a snapshot needs a turn that returned: run a turn first"),
         "{err:?}"
@@ -248,10 +250,8 @@ fn a_session_started_from_a_snapshot_needs_its_own_first_turn_too() {
     let s = wv.open_session("life", SessionOptions::default()).unwrap();
     s.run("x", turn()).unwrap();
     let image = s.snapshot().unwrap();
-    let fork = SessionOptions {
-        snapshot: Some(image),
-        ..SessionOptions::default()
-    };
+    let mut fork = SessionOptions::default();
+    fork.snapshot = Some(image);
     let forked = wv.open_session("life", fork).unwrap();
     let err = forked.snapshot().unwrap_err();
     assert_eq!(
@@ -274,7 +274,7 @@ fn a_parked_turn_refuses_a_second_turn_and_a_snapshot_as_busy() {
     s.start("dhello", turn()).unwrap();
     assert!(matches!(
         s.step().unwrap(),
-        Next::Event(Event::HostCall { ref request }) if request == b"hello"
+        Next::Event(Event::HostCall { ref request, .. }) if request == b"hello"
     ));
     busy(s.start("x", turn()).unwrap_err(), TURN_RUNNING);
     busy(s.snapshot().unwrap_err(), TURN_RUNNING);
@@ -297,8 +297,8 @@ fn an_ended_session_answers_every_call_with_its_reason_and_a_close_does_nothing(
     ended(s.snapshot().unwrap_err(), "quit");
     s.close();
     s.request_close();
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
-    assert_eq!(s.shutdown_outcome(), Some("finished"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Finished));
     assert_eq!(s.wait_limit(), None);
 }
 
@@ -328,8 +328,8 @@ fn a_step_in_flight_refuses_every_call_at_once_and_a_close_waits_for_it() {
     assert_eq!((answers.3, answers.4, answers.5), (None, None, None));
     let closer = Arc::clone(&s);
     at_once("a close during a step", move || closer.close());
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let _ = stepping.join().unwrap();
 }
 
@@ -345,7 +345,7 @@ fn a_close_requested_during_a_step_returns_at_once_and_the_step_ends_the_session
     s.request_close();
     let reason = wasiverse::internal::wait_ended(&s, BACKSTOP);
     assert_eq!(reason.as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let _ = stepping.join().unwrap();
 }
 
@@ -354,10 +354,8 @@ fn a_serve_in_flight_refuses_every_call_at_once() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let (host, held) = held_host();
-    let opts = SessionOptions {
-        on_host_call: Some(host),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.on_host_call = Some(host);
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     let runner = Arc::clone(&s);
     let running = std::thread::spawn(move || runner.run("dwait", turn()));
@@ -385,7 +383,7 @@ fn a_serve_in_flight_refuses_every_call_at_once() {
     drop(release);
     // An open session's shutdown runs in this call, and it calls no host function.
     s.request_close();
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
     assert!(entered.try_recv().is_err(), "the shutdown called the host");
 }
 
@@ -394,10 +392,8 @@ fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code(
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let (mounts, held) = held_mount();
-    let opts = SessionOptions {
-        mounts,
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.mounts = mounts;
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     s.run("x", turn()).unwrap();
     let closer = Arc::clone(&s);
@@ -419,7 +415,7 @@ fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code(
             probe.wait_limit(),
         )
     });
-    assert_eq!(answers.0.as_deref(), Some("closed"), "the reason to come");
+    assert_eq!(answers.0, Some(SessionEnd::Closed), "the reason to come");
     assert_eq!(answers.1, None);
     ended(answers.2, "closed");
     ended(answers.3, "closed");
@@ -432,8 +428,8 @@ fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code(
     });
     held.release.send(()).unwrap();
     closing.join().unwrap();
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("finished"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Finished));
 }
 
 #[test]
@@ -445,8 +441,8 @@ fn a_close_from_another_thread_ends_a_parked_turn_at_once() {
     assert!(matches!(s.step().unwrap(), Next::Event(_)));
     let closer = Arc::clone(&s);
     at_once("a close of a parked turn", move || closer.close());
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     ended(s.step().unwrap_err(), "closed");
 }
 
@@ -458,15 +454,13 @@ fn a_close_from_on_output_inside_run_returns_at_once() {
     let me: Arc<OnceLock<Arc<Session>>> = Arc::new(OnceLock::new());
     me.set(Arc::clone(&s)).ok().unwrap();
     let mine = Arc::clone(&me);
-    let streamed = TurnOptions {
-        on_output: Some(OnOutput::new(move |_| mine.get().unwrap().close())),
-        ..TurnOptions::default()
-    };
+    let mut streamed = TurnOptions::default();
+    streamed.on_output = Some(OnOutput::new(move |_| mine.get().unwrap().close()));
     let runner = Arc::clone(&s);
     let ran = at_once("a close from on_output", move || runner.run("x", streamed));
     ended(ran.unwrap_err(), "closed");
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
 }
 
 #[test]
@@ -477,14 +471,12 @@ fn a_close_from_the_callers_code_during_the_sessions_own_close_returns() {
     let mine = Arc::clone(&me);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
-    let opts = SessionOptions {
-        mounts: served(move |_| {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            mine.get().unwrap().close();
-            Err(wasiverse::FsError::errno(wasiverse::Errno::Acces))
-        }),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.mounts = served(move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        mine.get().unwrap().close();
+        Err(wasiverse::FsError::errno(wasiverse::Errno::Acces))
+    });
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     me.set(Arc::clone(&s)).ok().unwrap();
     let closer = Arc::clone(&s);
@@ -492,8 +484,8 @@ fn a_close_from_the_callers_code_during_the_sessions_own_close_returns() {
         closer.close()
     });
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("finished"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Finished));
 }
 
 #[test]
@@ -510,10 +502,8 @@ fn a_close_during_runs_serve_of_a_tool_with_no_limit_returns() {
         Ok(wasiverse::tools::Value::Null)
     })
     .unwrap();
-    let opts = SessionOptions {
-        tools: vec![stuck],
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.tools = vec![stuck];
     let s = Arc::new(wv.open_session("life", opts).unwrap());
     let runner = Arc::clone(&s);
     let running = std::thread::spawn(move || {
@@ -529,8 +519,8 @@ fn a_close_during_runs_serve_of_a_tool_with_no_limit_returns() {
     at_once("a close during a tool with no limit", move || {
         closer.close()
     });
-    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let _ = running.join().unwrap();
     drop(release);
 }
@@ -585,11 +575,7 @@ fn calls(count: &std::sync::atomic::AtomicUsize) -> usize {
 /// A writable folder the program sees as its only one, descriptor 3: the shutdown writes `seen`
 /// there.
 fn seen_folder(dir: &Path) -> Vec<wasiverse::Grant> {
-    vec![wasiverse::Grant {
-        host_path: dir.to_path_buf(),
-        sandbox_path: "/w".to_string(),
-        writable: true,
-    }]
+    vec![wasiverse::Grant::writable(dir.to_path_buf(), "/w")]
 }
 
 fn seen(dir: &Path) -> String {
@@ -623,14 +609,12 @@ fn a_close_calls_no_host_function_and_the_programs_call_fails() {
         let folder = TempDir::new().unwrap();
         let wv = front_door(store.path());
         let (count, bump) = counter();
-        let opts = SessionOptions {
-            on_host_call: Some(OnHostCall::new(move |_| {
-                bump();
-                Some(b"answered".to_vec())
-            })),
-            grants: seen_folder(folder.path()),
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.on_host_call = Some(OnHostCall::new(move |_| {
+            bump();
+            Some(b"answered".to_vec())
+        }));
+        opts.grants = seen_folder(folder.path());
         let s = wv.open_session("life", opts).unwrap();
         s.run("x", turn()).unwrap();
         ending.end(s);
@@ -653,15 +637,13 @@ fn a_close_calls_no_tool_and_no_gate_and_the_program_is_told_its_call_was_denied
             Ok(wasiverse::tools::Value::Null)
         })
         .unwrap();
-        let opts = SessionOptions {
-            tools: vec![ping],
-            gate: Some(wasiverse::tools::Gate::new(move |_| {
-                bump_gate();
-                Ok(true)
-            })),
-            grants: seen_folder(folder.path()),
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.tools = vec![ping];
+        opts.gate = Some(wasiverse::tools::Gate::new(move |_| {
+            bump_gate();
+            Ok(true)
+        }));
+        opts.grants = seen_folder(folder.path());
         let s = wv.open_session("life", opts).unwrap();
         s.run(KEEP_PING, turn()).unwrap();
         ending.end(s);
@@ -695,15 +677,13 @@ fn a_quits_shutdown_calls_no_tool_and_says_so_as_a_close_does() {
         Ok(wasiverse::tools::Value::Null)
     })
     .unwrap();
-    let opts = SessionOptions {
-        tools: vec![ping],
-        grants: seen_folder(folder.path()),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.tools = vec![ping];
+    opts.grants = seen_folder(folder.path());
     let s = wv.open_session("life", opts).unwrap();
     s.run(KEEP_PING, turn()).unwrap();
     s.run("q", turn()).unwrap();
-    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
     assert_eq!(calls(&tool_calls), 0);
     assert_eq!(
         seen(folder.path()),
@@ -726,10 +706,8 @@ fn a_shutdowns_file_calls_reach_the_callers_mount_at_a_close_and_at_a_quit() {
         let store = TempDir::new().unwrap();
         let wv = front_door(store.path());
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let opts = SessionOptions {
-            mounts: refusing_mount(&count),
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.mounts = refusing_mount(&count);
         let s = wv.open_session("life", opts).unwrap();
         s.run("x", turn()).unwrap();
         let before = calls(&count);
@@ -753,21 +731,19 @@ fn an_idle_or_lifetime_end_runs_no_shutdown_and_calls_nothing_of_the_callers() {
         let wv = front_door(store.path());
         let (count, bump) = counter();
         let bound = Some(Duration::from_millis(1));
-        let opts = SessionOptions {
-            on_host_call: Some(OnHostCall::new(move |_| {
-                bump();
-                None
-            })),
-            grants: seen_folder(folder.path()),
-            idle_timeout: if idle { bound } else { None },
-            lifetime: if idle { None } else { bound },
-            ..SessionOptions::default()
-        };
+        let mut opts = SessionOptions::default();
+        opts.on_host_call = Some(OnHostCall::new(move |_| {
+            bump();
+            None
+        }));
+        opts.grants = seen_folder(folder.path());
+        opts.idle_timeout = if idle { bound } else { None };
+        opts.lifetime = if idle { None } else { bound };
         let s = wv.open_session("life", opts).unwrap();
         let reason = wasiverse::internal::wait_ended(&s, BACKSTOP);
         let want = if idle { "idle" } else { "lifetime" };
         assert_eq!(reason.as_deref(), Some(want));
-        assert_eq!(s.shutdown_outcome(), Some("skipped"));
+        assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
         assert_eq!(calls(&count), 0);
         assert!(!folder.path().join("seen").exists());
     }

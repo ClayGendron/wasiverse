@@ -44,11 +44,27 @@ def _origin_from_dict(d: dict[str, Any]) -> SnapshotOrigin:
 
 
 class Snapshot:
-    """A program's captured memory, immutable, paired with its validated `SnapshotOrigin`."""
+    """A program's captured memory, immutable, paired with its validated `SnapshotOrigin`.
 
-    def __init__(self, native_snapshot: Any) -> None:
-        self._native = native_snapshot
-        self._origin = _origin_from_dict(native_snapshot.origin())
+    `make_snapshot()` and `Session.snapshot()` make one, and `Snapshot.load()` reads one from a
+    file. It cannot be made directly."""
+
+    _native: Any
+    _origin: SnapshotOrigin
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        raise TypeError(
+            "Snapshot cannot be made directly: make one with make_snapshot() or "
+            "Session.snapshot(), or read one with Snapshot.load()"
+        )
+
+    @classmethod
+    def _of(cls, native_snapshot: Any) -> Snapshot:
+        """The snapshot wasiverse made, as the library hands it to a caller."""
+        snapshot = cls.__new__(cls)
+        snapshot._native = native_snapshot
+        snapshot._origin = _origin_from_dict(native_snapshot.origin())
+        return snapshot
 
     @property
     def origin(self) -> SnapshotOrigin:
@@ -68,7 +84,7 @@ class Snapshot:
         target = _check_file(path)
         native = process().load_native()
         try:
-            return cls(native.NativeSnapshot.load(target))
+            return cls._of(native.NativeSnapshot.load(target))
         except BaseException as exc:
             raise translate_native_error(exc) from None
 
@@ -208,7 +224,7 @@ def _make_snapshot(p: Mapping[str, Any]) -> Snapshot:
     source = (checked_code, wanted, packages is True)
     door = _run.front_door(p)
     native = _run.make_snapshot(door, program, source, opts, serve, _raw_host(checked.host))
-    return Snapshot(native)
+    return Snapshot._of(native)
 
 
 __all__ = [

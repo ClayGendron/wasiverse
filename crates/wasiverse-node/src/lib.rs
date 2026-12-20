@@ -8,12 +8,14 @@
 mod convert;
 mod events;
 mod options;
+mod planted;
 mod process;
 mod snapshots;
 mod worker;
 
-use crate::convert::{coded_error, invalid, lib_err, text};
-use crate::events::{answer_of, next_json};
+use crate::convert::{MAX_JS_SAFE_INTEGER, coded_error, invalid, lib_err, options_of, text};
+use crate::events::{answer_of, file_event_json, next_json};
+use crate::planted::planted;
 use crate::process::{acquire_worker_pool, begin_env_task};
 use crate::snapshots::NativeSnapshot;
 use crate::worker::WorkerPool;
@@ -27,26 +29,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::RunningCalls;
 use wasiverse::{
-    Answer, Cache, CancelHandle, Catalog, Errno, Event, FsError, FsReply, FsRequest, Next, Run,
-    Session, SnapshotFrom, Wasiverse, WasiverseOptions,
+    Answer, Cache, CancelHandle, Catalog, Errno, FsError, FsReply, FsRequest, Next, Run, Session,
+    SnapshotFrom, Wasiverse, WasiverseOptions,
 };
 
 /// The bytes the writable mounts of a run or a session with these options may hold together;
 /// the mounts JavaScript serves count against the same bound.
-#[napi]
-pub fn staged_bytes_limit(options: Value) -> Result<f64> {
-    options::staged_bytes_limit(&options).map(|n| n as f64)
+#[napi(catch_unwind)]
+pub fn staged_bytes_limit(options: String) -> Result<f64> {
+    options::staged_bytes_limit(&options_of(&options)?).map(|n| n as f64)
 }
 
 /// The time making a snapshot with these session options may take, in milliseconds, read back
 /// from the options this binding builds; `null` for no bound.
-#[napi]
-pub fn snapshot_deadline_ms(options: Value) -> Result<Option<f64>> {
-    options::snapshot_deadline_ms(&options)
+#[napi(catch_unwind)]
+pub fn snapshot_deadline_ms(options: String) -> Result<Option<f64>> {
+    options::snapshot_deadline_ms(&options_of(&options)?)
 }
 
 /// The library's deterministic preset for a seed given as 64 hexadecimal characters.
-#[napi]
+#[napi(catch_unwind)]
 pub fn deterministic(seed_hex: String) -> Result<Value> {
     options::deterministic(&seed_hex)
 }
@@ -56,7 +58,7 @@ pub fn deterministic(seed_hex: String) -> Result<Value> {
 pub const PROTOCOL_VERSION: u32 = wasiverse::tools::PROTOCOL_VERSION;
 
 /// The first warning about the compiled-module cache that JavaScript has not yet taken.
-#[napi]
+#[napi(catch_unwind)]
 pub fn take_cache_warning() -> Option<String> {
     crate::process::take_cache_warning()
 }
@@ -98,19 +100,42 @@ fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
     } else {
         text(o, "cacheDir").map_or(Cache::Default, |d| Cache::Folder(PathBuf::from(d)))
     };
-    Ok(WasiverseOptions {
-        store: text(o, "store").map(PathBuf::from),
-        catalog,
-        cache,
-        pooling: o.get("pooling").and_then(Value::as_bool).unwrap_or(false),
-        protected: match o.get("protected") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
-                .map_err(|_| invalid("protected must be an array of folder paths"))?
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
-        },
+    let mut options = WasiverseOptions::default();
+    options.store = text(o, "store").map(PathBuf::from);
+    options.catalog = catalog;
+    options.cache = cache;
+    options.pooling = o.get("pooling").and_then(Value::as_bool).unwrap_or(false);
+    options.protected = match o.get("protected") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
+            .map_err(|_| invalid("protected must be an array of folder paths"))?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+    };
+    Ok(options)
+}
+
+/// What a panic said, from its payload.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    match (
+        payload.downcast_ref::<String>(),
+        payload.downcast_ref::<&str>(),
+    ) {
+        (Some(text), _) => text.clone(),
+        (_, Some(text)) => (*text).to_string(),
+        _ => "a panic".to_string(),
+    }
+}
+
+/// Run `f`, a panic in it an error with the library's code for any other failure. A task off
+/// JavaScript's thread has no barrier of Node-API's own, and a panic there would end the process.
+fn barrier<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        Err(coded_error(
+            "ERR_WASIVERSE_RUNTIME",
+            format!("an internal error: {}", panic_text(&*payload)),
+        ))
     })
 }
 
@@ -120,9 +145,12 @@ fn arg_refs(args: &[String]) -> Vec<&str> {
 
 #[napi]
 impl NativeWasiverse {
-    #[napi(constructor)]
-    pub fn new(options: Option<Value>) -> Result<Self> {
-        let o = options.unwrap_or(Value::Null);
+    #[napi(constructor, catch_unwind)]
+    pub fn new(options: Option<String>) -> Result<Self> {
+        let o = match options {
+            Some(text) => options_of(&text)?,
+            None => Value::Null,
+        };
         crate::process::listen_for_cache_warnings();
         let door = Wasiverse::with_options(front_door_options(&o)?).map_err(lib_err)?;
         Ok(Self {
@@ -130,7 +158,7 @@ impl NativeWasiverse {
         })
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn download(
         &self,
         names: Vec<String>,
@@ -143,15 +171,15 @@ impl NativeWasiverse {
         })
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn start(
         &self,
         program: String,
         args: Vec<String>,
-        options: Value,
+        options: String,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeRun> {
-        let mut opts = options::run_options(&options)?;
+        let mut opts = options::run_options(&options_of(&options)?)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         let run = self
             .inner
@@ -160,9 +188,15 @@ impl NativeWasiverse {
         Ok(NativeRun::new(run))
     }
 
-    #[napi]
-    pub fn start_wasm(&self, wasm: Buffer, args: Vec<String>, options: Value) -> Result<NativeRun> {
-        let opts = options::run_options(&options)?;
+    #[napi(catch_unwind)]
+    pub fn start_wasm(
+        &self,
+        wasm: Buffer,
+        args: Vec<String>,
+        options: String,
+    ) -> Result<NativeRun> {
+        planted("start");
+        let opts = options::run_options(&options_of(&options)?)?;
         let run = self
             .inner
             .start_wasm(&wasm, &arg_refs(&args), opts)
@@ -170,15 +204,15 @@ impl NativeWasiverse {
         Ok(NativeRun::new(run))
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn open_session(
         &self,
         program: String,
-        options: Value,
+        options: String,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSession> {
         let owner = options::new_owner();
-        let mut opts = options::session_options(&options, owner)?;
+        let mut opts = options::session_options(&options_of(&options)?, owner)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         let session = self.inner.open_session(&program, opts).map_err(lib_err)?;
         Ok(NativeSession::new(session, owner))
@@ -186,14 +220,15 @@ impl NativeWasiverse {
 
     /// A snapshot of `program` made from `{code}`, `{packages}`, or `{packages: null}` for every
     /// package the program lists.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn make_snapshot(
         &self,
         program: String,
-        from: Value,
-        options: Value,
+        from: String,
+        options: String,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSnapshot> {
+        let from = options_of(&from)?;
         let from = match (from.get("code"), from.get("packages")) {
             (Some(Value::String(code)), None) => SnapshotFrom::Code(code.clone()),
             (None, Some(Value::Null)) => SnapshotFrom::AllPackages,
@@ -207,7 +242,7 @@ impl NativeWasiverse {
                 ));
             }
         };
-        let mut opts = options::session_options(&options, 0)?;
+        let mut opts = options::session_options(&options_of(&options)?, 0)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         self.inner
             .make_snapshot(&program, from, opts)
@@ -215,12 +250,12 @@ impl NativeWasiverse {
             .map_err(lib_err)
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn check_snapshot(&self, snapshot: &NativeSnapshot) -> Result<()> {
         self.inner.check_snapshot(&snapshot.inner).map_err(lib_err)
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn packages(&self, program: String) -> Result<Value> {
         let list = self.inner.packages(&program).map_err(lib_err)?;
         Ok(Value::Array(
@@ -233,7 +268,7 @@ impl NativeWasiverse {
         ))
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn catalog(&self) -> Value {
         Value::Array(
             self.inner
@@ -257,12 +292,12 @@ impl NativeWasiverse {
         )
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn manual(&self, name: String) -> Option<String> {
         self.inner.manual(&name).map(str::to_string)
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn stats(&self) -> Value {
         let s = self.inner.stats();
         json!({
@@ -300,12 +335,14 @@ impl Task for DownloadTask {
     type JsValue = Vec<DownloadedFile>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let names = arg_refs(&self.names);
-        match &self.from_dir {
-            Some(folder) => self.door.download_from(&names, folder),
-            None => self.door.download(&names),
-        }
-        .map_err(lib_err)
+        barrier(|| {
+            let names = arg_refs(&self.names);
+            match &self.from_dir {
+                Some(folder) => self.door.download_from(&names, folder),
+                None => self.door.download(&names),
+            }
+            .map_err(lib_err)
+        })
     }
 
     fn resolve(&mut self, _env: Env, files: Self::Output) -> Result<Self::JsValue> {
@@ -333,6 +370,7 @@ trait Stepper: Send + 'static {
 
 impl Stepper for Run {
     fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
+        planted("step");
         self.step()
     }
 
@@ -416,7 +454,9 @@ impl<T: Stepper> Stepped<T> {
 
     fn step_sync(&self, done_ends: bool) -> Result<Value> {
         self.claim()?;
-        let out = step_locked(&self.inner, done_ends, &self.close_requested);
+        let out = run_or_end(&self.inner, || {
+            step_locked(&self.inner, done_ends, &self.close_requested)
+        });
         step_ended(&self.inner, &self.in_flight, &self.close_requested);
         out
     }
@@ -437,12 +477,50 @@ impl<T: Stepper> Stepped<T> {
         let in_flight = Arc::clone(&self.in_flight);
         let close = Arc::clone(&self.close_requested);
         let step = move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| step_locked(&inner, done_ends, &close)));
+            let outcome = run_or_end(&inner, || step_locked(&inner, done_ends, &close));
             step_ended(&inner, &in_flight, &close);
-            outcome
+            Ok(outcome)
         };
         step_on_worker(env, pool, cancel, step).map_err(release)
     }
+}
+
+/// The error of a panic that ended a run or a session, `what`.
+fn ended_by_panic(what: &str, payload: &(dyn std::any::Any + Send)) -> napi::Error {
+    coded_error(
+        "ERR_WASIVERSE_RUNTIME",
+        format!(
+            "an internal error ended the {what}: {}",
+            panic_text(payload)
+        ),
+    )
+}
+
+/// Run `f` on the run in `inner`. A panic in it ends the run: the run is dropped, so a later
+/// use says it has ended, and the panic is an error. A run left as the panic left it could
+/// hold its lock poisoned and its step under way forever.
+fn run_or_end<T, R>(inner: &Mutex<Option<T>>, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let spent = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        inner.clear_poison();
+        // A run the panic left half done may panic again as it is dropped.
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(spent)));
+        Err(ended_by_panic("run", &*payload))
+    })
+}
+
+/// Run `f` on `session`. A panic in it ends the session, which then says it has ended, and the
+/// panic is an error. A session left as the panic left it could hold a turn no one will answer,
+/// so the event the turn waits on is given up, as the caller that holds it will answer it no
+/// more.
+fn session_or_end<R>(session: &Session, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let _ = catch_unwind(AssertUnwindSafe(|| session.abandon()));
+        Err(ended_by_panic("session", &*payload))
+    })
 }
 
 /// Run `step` on one of `pool`'s workers, off JavaScript's thread, and settle the promise
@@ -548,12 +626,12 @@ pub struct NativeRunningCalls {
 
 #[napi]
 impl NativeRunningCalls {
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn ended(&self) {
         self.inner.ended();
     }
 
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn count(&self) -> u32 {
         u32::try_from(self.inner.count()).unwrap_or(u32::MAX)
     }
@@ -561,43 +639,45 @@ impl NativeRunningCalls {
 
 #[napi]
 impl NativeRun {
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn step_sync(&self) -> Result<Value> {
         self.stepped.step_sync(true)
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn step_async(&self, mut env: Env) -> Result<JsObject> {
         let pool = acquire_worker_pool(&mut env)?;
         self.stepped
             .step_async(&mut env, &pool, self.cancel.clone(), true)
     }
 
-    #[napi]
-    pub fn answer(&self, answer: Value) -> Result<()> {
-        let answer = answer_of(&answer)?;
-        self.stepped.with(|run| run.answer(answer).map_err(lib_err))
+    #[napi(catch_unwind)]
+    pub fn answer(&self, answer: String) -> Result<()> {
+        let answer = answer_of(&answer_json(&answer)?)?;
+        run_or_end(&self.stepped.inner, || {
+            self.stepped.with(|run| run.answer(answer).map_err(lib_err))
+        })
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn cancel(&self) {
         self.cancel.cancel();
     }
 
     /// How long JavaScript may wait on the gate or the tool the last step handed out.
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn wait_ms(&self) -> Option<f64> {
         self.stepped.wait_ms()
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn running_calls(&self) -> NativeRunningCalls {
         NativeRunningCalls {
             inner: self.running.clone(),
         }
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn close(&self) {
         self.cancel.cancel();
         self.stepped.close();
@@ -630,7 +710,7 @@ impl Task for WaitEnded {
     type JsValue = Option<String>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        Ok(self.end.wait(self.backstop))
+        barrier(|| Ok(self.end.wait(self.backstop)))
     }
 
     fn resolve(&mut self, _env: Env, reason: Self::Output) -> Result<Self::JsValue> {
@@ -660,21 +740,23 @@ impl NativeSession {
 
 #[napi]
 impl NativeSession {
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn program(&self) -> String {
         self.program.clone()
     }
 
     /// Why the session ended, or will once the shutdown under way returns; `null` while it
     /// lives. A session past its idle time or its lifetime ends here.
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn ended_reason(&self) -> Option<String> {
-        self.session.ended_reason()
+        self.session
+            .ended_reason()
+            .map(|end| end.as_str().to_string())
     }
 
     /// Resolves with why the session ended once it has, or `null` once `backstop_ms` has
     /// passed. It applies no bound itself; a test waits here for the session's timer.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn wait_ended(&self, backstop_ms: f64) -> AsyncTask<WaitEnded> {
         let backstop = std::time::Duration::try_from_secs_f64(backstop_ms.max(0.0) / 1000.0)
             .unwrap_or(std::time::Duration::MAX);
@@ -685,17 +767,21 @@ impl NativeSession {
     }
 
     /// How the program's own shutdown went once the session ended, or `null` before.
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn shutdown_outcome(&self) -> Option<String> {
-        self.session.shutdown_outcome().map(str::to_string)
+        self.session
+            .shutdown_outcome()
+            .map(|outcome| outcome.to_string())
     }
 
-    #[napi]
-    pub fn start_turn(&self, code: String, options: Value) -> Result<()> {
-        let mut opts = options::turn_options(&options)?;
+    #[napi(catch_unwind)]
+    pub fn start_turn(&self, code: String, options: String) -> Result<()> {
+        let mut opts = options::turn_options(&options_of(&options)?)?;
         let cancel = CancelHandle::new();
         opts.cancel = Some(cancel.clone());
-        self.session.start(&code, opts).map_err(lib_err)?;
+        session_or_end(&self.session, || {
+            self.session.start(&code, opts).map_err(lib_err)
+        })?;
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = cancel;
         }
@@ -703,12 +789,12 @@ impl NativeSession {
     }
 
     /// How long JavaScript may wait on the gate or the tool the last step handed out.
-    #[napi(getter)]
+    #[napi(getter, catch_unwind)]
     pub fn wait_ms(&self) -> Option<f64> {
         self.session.wait_limit().map(|d| d.as_secs_f64() * 1000.0)
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn running_calls(&self) -> NativeRunningCalls {
         NativeRunningCalls {
             inner: self.running.clone(),
@@ -718,54 +804,115 @@ impl NativeSession {
     /// Take the turn's next step. A quit ends the turn with the program's shutdown, run in this
     /// step, and `serve` answers each file call it makes to a mount JavaScript serves, as at a
     /// close.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn step_sync(&self, env: Env, serve: JsFunction) -> Result<Value> {
         let server: options::Server =
             std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
-        options::serving(self.owner, server, || self.session.step())
+        session_or_end(&self.session, || {
+            options::serving(self.owner, server, || {
+                planted("step");
+                self.session.step()
+            })
             .map(next_json)
             .map_err(lib_err)
+        })
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn step_async(&self, mut env: Env) -> Result<JsObject> {
         let pool = acquire_worker_pool(&mut env)?;
         let session = Arc::clone(&self.session);
         let step = move || {
-            catch_unwind(AssertUnwindSafe(|| {
+            Ok(session_or_end(&session, || {
+                planted("step");
                 session.step().map(next_json).map_err(lib_err)
             }))
         };
         step_on_worker(&mut env, &pool, self.cancel_handle(), step)
     }
 
-    #[napi]
-    pub fn answer(&self, answer: Value) -> Result<()> {
-        let answer = answer_of(&answer)?;
-        self.session.answer(answer).map_err(lib_err)
+    #[napi(catch_unwind)]
+    pub fn answer(&self, answer: String) -> Result<()> {
+        let answer = answer_of(&answer_json(&answer)?)?;
+        session_or_end(&self.session, || {
+            planted("answer");
+            self.session.answer(answer).map_err(lib_err)
+        })
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn cancel_turn(&self) {
         self.cancel_handle().cancel();
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn snapshot(&self) -> Result<NativeSnapshot> {
-        self.session
-            .snapshot()
-            .map(NativeSnapshot::new)
-            .map_err(lib_err)
+        session_or_end(&self.session, || {
+            self.session
+                .snapshot()
+                .map(NativeSnapshot::new)
+                .map_err(lib_err)
+        })
     }
 
     /// End the session, never waiting on a step or a shutdown in flight: the one in flight ends
     /// the session when it is done. An open session's shutdown runs here, and `serve` answers
     /// each file call it makes to a mount JavaScript serves, as a turn's file event is answered.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn close(&self, env: Env, serve: JsFunction) {
         let server: options::Server =
             std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
         options::serving(self.owner, server, || self.session.request_close());
+    }
+
+    /// Give up the event the last step handed JavaScript, which it will never answer: the turn
+    /// ends here, and the session with it. `serve` answers each file call the turn's end makes
+    /// to a mount JavaScript serves.
+    #[napi(catch_unwind)]
+    pub fn abandon(&self, env: Env, serve: JsFunction) {
+        let server: options::Server =
+            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
+        options::serving(self.owner, server, || self.session.abandon());
+    }
+}
+
+/// JavaScript's answer, sent as JSON text so that nothing but what the answer holds as its own
+/// reaches the addon, and no value JSON cannot carry reaches the conversion of a JavaScript value.
+fn answer_json(text: &str) -> Result<Value> {
+    serde_json::from_str(text)
+        .map(as_javascript_numbers)
+        .map_err(|e| {
+            coded_error(
+                "ERR_WASIVERSE_PROTOCOL",
+                format!("an answer that is not JSON: {e}"),
+            )
+        })
+}
+
+/// Every integer past 2^53 - 1 as the float it was in JavaScript. JSON text writes such a number
+/// as digits, but a JavaScript number never holds it exactly, so the answer reads it as the
+/// number JavaScript had, and a count past what a number holds stays a fault. A larger count
+/// comes tagged as a BigInt's digits.
+fn as_javascript_numbers(v: Value) -> Value {
+    match v {
+        Value::Number(n) if n.as_u64().is_some_and(|u| u > MAX_JS_SAFE_INTEGER) => {
+            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MAX))
+                .map_or(Value::Number(n), Value::Number)
+        }
+        Value::Number(n)
+            if n.as_i64()
+                .is_some_and(|i| i.unsigned_abs() > MAX_JS_SAFE_INTEGER) =>
+        {
+            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MIN))
+                .map_or(Value::Number(n), Value::Number)
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(as_javascript_numbers).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, as_javascript_numbers(v)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -779,14 +926,11 @@ fn serve_by_call(
     request: FsRequest,
 ) -> std::result::Result<FsReply, FsError> {
     let fault = |e: napi::Error| FsError::fault(Errno::Io, e.reason);
-    let event = next_json(Next::Event(Event::File {
-        mount: mount.to_string(),
-        request,
-    }));
+    let event = file_event_json(mount, &request);
     let arg = env.to_js_value(&event).map_err(fault)?;
     let out = serve.call(None, &[arg]).map_err(fault)?;
-    let answer: Value = env.from_js_value(out).map_err(fault)?;
-    match answer_of(&answer).map_err(fault)? {
+    let answer: String = env.from_js_value(out).map_err(fault)?;
+    match answer_of(&answer_json(&answer).map_err(fault)?).map_err(fault)? {
         Answer::File(result) => result,
         _ => Err(FsError::fault(
             Errno::Io,
@@ -804,8 +948,8 @@ mod tests {
 
     impl Stepper for Toy {
         fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
-            Err(wasiverse::Error::SessionEnded {
-                reason: "toy".into(),
+            Err(wasiverse::Error::Invalid {
+                message: "toy".into(),
             })
         }
         fn wait_limit(&self) -> Option<std::time::Duration> {
@@ -815,6 +959,15 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             true
         }
+    }
+
+    #[test]
+    fn an_answer_reads_a_number_past_2_53_as_the_float_javascript_held() {
+        let v = answer_json(r#"{"n": 1152921504606846976, "m": -1152921504606846976, "k": 7}"#)
+            .unwrap();
+        assert!(v["n"].is_f64() && v["m"].is_f64(), "{v}");
+        assert_eq!(v["k"].as_u64(), Some(7));
+        assert!(answer_json("{").is_err());
     }
 
     #[test]

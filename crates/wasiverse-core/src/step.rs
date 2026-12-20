@@ -4,6 +4,7 @@
 
 use crate::config::{Entrypoint, RunConfig};
 use crate::door::{DoorHostAccess, DoorState};
+use crate::ending::{Ending, FileAction};
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::grants::ActiveGrantGuard;
@@ -553,9 +554,27 @@ pub(crate) fn restore_memory_image(
     Ok(())
 }
 
+/// Do with the files the program left open what `ending` does with them, by the one rule in
+/// [`Ending::files`].
+pub(crate) async fn end_open_files(store: &mut Store<StoreState>, ending: Ending) {
+    match ending.files() {
+        FileAction::Commit => finish_open_handles(store, true).await,
+        FileAction::Discard => finish_open_handles(store, false).await,
+        FileAction::Sync => flush_dirty_host_handles(store).await,
+        FileAction::Leave => leave_open_files(store, ending),
+    }
+}
+
+/// Let go of the files of an ending that calls no mount: the engine's own handles are closed,
+/// and no mount the caller serves is asked for anything.
+pub(crate) fn leave_open_files(store: &mut Store<StoreState>, ending: Ending) {
+    debug_assert_eq!(ending.files(), FileAction::Leave, "{ending:?}");
+    store.data_mut().wasi.close_all_inline_handles(false);
+}
+
 /// Flush or discard all open descriptors in ascending descriptor order, then close each folder
 /// handle a preopen on a served mount opened for the program.
-pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
+async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
     let handles = store.data().wasi.open_handles_in_fd_order();
     for info in handles {
         if info.is_inline {
@@ -567,12 +586,7 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
             if !commit {
                 store.data_mut().wasi.record_stopped_writes(info.fd);
             }
-            let req = HostRequest::Fs(FsRequest::Close {
-                mount_id: info.mount_id,
-                handle: info.handle,
-                commit,
-                at_exit: true,
-            });
+            let req = HostRequest::Fs(FsRequest::close(info.mount_id, info.handle, commit));
             let fut = store.data().yield_raw(req);
             if let HostReply::Fs {
                 result: Err(err), ..
@@ -588,12 +602,7 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
     // own close of the preopen does. It has left the table, so no ending closes it again.
     let preopens = store.data_mut().wasi.take_host_preopen_dir_handles();
     for (mount_id, handle) in preopens {
-        let req = HostRequest::Fs(FsRequest::Close {
-            mount_id,
-            handle,
-            commit: false,
-            at_exit: true,
-        });
+        let req = HostRequest::Fs(FsRequest::close(mount_id, handle, false));
         let fut = store.data().yield_raw(req);
         let _ = fut.await;
     }
@@ -602,18 +611,14 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
 /// Flush dirty open writable host-mount handles at the end of a clean session turn while keeping
 /// descriptors open across turns. Respects `max_file_calls`, recording a `limit` refusal and
 /// leaving the descriptor dirty for the next turn when the per-turn file-call budget is exhausted.
-pub(crate) async fn flush_dirty_host_handles(store: &mut Store<StoreState>) {
+async fn flush_dirty_host_handles(store: &mut Store<StoreState>) {
     let dirty = store.data().wasi.dirty_host_handles();
     for (fd, mount_id, handle, _, _) in dirty {
         if !store.data_mut().wasi.try_charge_file_call("sync") {
             store.data_mut().wasi.record_turn_end_limit(fd);
             continue;
         }
-        let req = HostRequest::Fs(FsRequest::Sync {
-            mount_id,
-            handle,
-            data_only: false,
-        });
+        let req = HostRequest::Fs(FsRequest::sync(mount_id, handle, false));
         let fut = store.data().yield_raw(req);
         match fut.await {
             HostReply::Fs { result: Ok(_), .. } => store.data_mut().wasi.mark_fd_clean(fd),
@@ -793,7 +798,7 @@ impl StepMachine {
         let fut = Box::pin(async move {
             // Immediate max_fuel == Some(0) exits with OutOfFuel before running guest code.
             if max_fuel == Some(0) {
-                finish_open_handles(&mut store, false).await;
+                end_open_files(&mut store, Ending::Stopped).await;
                 return Ok(RunOutput {
                     termination: Termination::OutOfFuel,
                     stdout: store.data().wasi.stdout_bytes(),
@@ -837,7 +842,7 @@ impl StepMachine {
                     };
                     let mem_hit = store.data().limiter.memory_limit_hit();
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
-                    finish_open_handles(&mut store, false).await;
+                    end_open_files(&mut store, Ending::Stopped).await;
                     return Ok(RunOutput {
                         termination: term,
                         stdout: store.data().wasi.stdout_bytes(),
@@ -922,21 +927,22 @@ impl StepMachine {
             store.data().fuel_remaining.store(rem, Ordering::Release);
             let used = budget.saturating_sub(rem);
 
-            let (termination, reported_fuel, commit_handles) = match exec_res {
-                Ok(code) => (Termination::Exited(code), Some(used), true),
+            let (termination, reported_fuel) = match exec_res {
+                Ok(code) => (Termination::Exited(code), Some(used)),
                 Err(err) => {
                     if err.downcast_ref::<CoreError>().is_some() {
-                        finish_open_handles(&mut store, false).await;
+                        end_open_files(&mut store, Ending::Stopped).await;
                         return Err(err.downcast::<CoreError>().unwrap());
                     }
                     let mem_hit = store.data().limiter.memory_limit_hit();
-                    let (term, fuel_opt) = classify_error(&err, mem_hit, used);
-                    let commit = matches!(term, Termination::Exited(_));
-                    (term, fuel_opt, commit)
+                    classify_error(&err, mem_hit, used)
                 }
             };
-
-            finish_open_handles(&mut store, commit_handles).await;
+            let ending = match termination {
+                Termination::Exited(_) => Ending::Exited,
+                _ => Ending::Stopped,
+            };
+            end_open_files(&mut store, ending).await;
 
             Ok(RunOutput {
                 termination,

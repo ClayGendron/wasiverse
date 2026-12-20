@@ -19,10 +19,9 @@ fn page_options() -> WasiverseOptions {
         let text = std::fs::read_to_string(&path).expect("the page's catalog file");
         Catalog::from_toml_str(&text).expect("the page's catalog")
     });
-    WasiverseOptions {
-        catalog,
-        ..WasiverseOptions::default()
-    }
+    let mut options = WasiverseOptions::default();
+    options.catalog = catalog;
+    options
 }
 
 /// Each step of the first-run tutorial is a whole program of its own.

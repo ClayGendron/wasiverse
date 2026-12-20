@@ -27,10 +27,10 @@ PAGE = DOCS_DIR / "rust.md"
 SOURCES = REPO_ROOT / "crates" / "wasiverse" / "examples" / "rust_page"
 AS_SHOWN = "Wasiverse::new()"
 AS_TESTED = "Wasiverse::with_options(page_options())"
-# An example that fills its own options takes the rest from the page's options in place of the
-# default ones.
-REST_SHOWN = "..WasiverseOptions::default()"
-REST_TESTED = "..page_options()"
+# An example that fills its own options starts from the page's options in place of the default
+# ones.
+REST_SHOWN = "= WasiverseOptions::default();"
+REST_TESTED = "= page_options();"
 
 # Each example by its file's name, in the page's order, with the programs it runs.
 EXAMPLES = {

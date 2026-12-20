@@ -618,9 +618,7 @@ class _PathMountAdapter:
         if op == "sync":
             return self._flush_sync(seq, req["handle"], at="sync")
         if op == "close":
-            return self._close_sync(
-                seq, req["handle"], req["commit"], at_exit=bool(req.get("at_exit", False))
-            )
+            return self._close_sync(seq, req["handle"], req["commit"])
         if op == "set_times":
             return self._set_times_sync(seq, req)
         if op == "readlink":
@@ -657,9 +655,7 @@ class _PathMountAdapter:
         if op == "sync":
             return await self._flush_async(seq, req["handle"], at="sync")
         if op == "close":
-            return await self._close_async(
-                seq, req["handle"], req["commit"], at_exit=bool(req.get("at_exit", False))
-            )
+            return await self._close_async(seq, req["handle"], req["commit"])
         if op == "set_times":
             return await self._set_times_async(seq, req)
         if op == "readlink":
@@ -725,7 +721,7 @@ class _PathMountAdapter:
         if path is None:
             return _err_reply(seq, Errno.EINVAL)
         create, excl, trunc = bool(req["create"]), bool(req["exclusive"]), bool(req["truncate"])
-        want_dir = bool(req["folder_only"] or req["directory"])
+        want_dir = bool(req["folder_only"])
         append = bool(req["append"])
         want_write = req["access"] in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
@@ -794,7 +790,7 @@ class _PathMountAdapter:
         if path is None:
             return _err_reply(seq, Errno.EINVAL)
         create, excl, trunc = bool(req["create"]), bool(req["exclusive"]), bool(req["truncate"])
-        want_dir = bool(req["folder_only"] or req["directory"])
+        want_dir = bool(req["folder_only"])
         append = bool(req["append"])
         want_write = req["access"] in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
@@ -1028,18 +1024,15 @@ class _PathMountAdapter:
             self.rec.release(st.held)
             st.held = 0
 
-    def _close_sync(
-        self, seq: int, handle: int, commit: bool, *, at_exit: bool = False
-    ) -> dict[str, Any]:
+    def _close_sync(self, seq: int, handle: int, commit: bool) -> dict[str, Any]:
         st = self._handles.pop(handle, None)
         if st is None:
             return {"seq": seq, "kind": "fs", "reply": "unit"}
-        at = "exit" if at_exit else "close"
         try:
             if commit and st.dirty and not st.unlinked and self.writable:
                 w_fn = self.provider.write
                 ok, res = self._call_sync("write", st.path, w_fn, st.path, bytes(st.buf))
-                err = self._parse_write_result("write", (st.path,), at, ok, res)
+                err = self._parse_write_result("write", (st.path,), "close", ok, res)
                 if err is not None:
                     return _err_reply(seq, err)
             return {"seq": seq, "kind": "fs", "reply": "unit"}
@@ -1047,18 +1040,15 @@ class _PathMountAdapter:
             self.rec.release(st.held)
             st.held = 0
 
-    async def _close_async(
-        self, seq: int, handle: int, commit: bool, *, at_exit: bool = False
-    ) -> dict[str, Any]:
+    async def _close_async(self, seq: int, handle: int, commit: bool) -> dict[str, Any]:
         st = self._handles.pop(handle, None)
         if st is None:
             return {"seq": seq, "kind": "fs", "reply": "unit"}
-        at = "exit" if at_exit else "close"
         try:
             if commit and st.dirty and not st.unlinked and self.writable:
                 w_fn = self.provider.write
                 ok, res = await self._call_async("write", st.path, w_fn, st.path, bytes(st.buf))
-                err = self._parse_write_result("write", (st.path,), at, ok, res)
+                err = self._parse_write_result("write", (st.path,), "close", ok, res)
                 if err is not None:
                     return _err_reply(seq, err)
             return {"seq": seq, "kind": "fs", "reply": "unit"}
@@ -1178,7 +1168,6 @@ class _HandleMountAdapter:
                     folder_only=bool(req["folder_only"]),
                     follow_symlinks=bool(req["follow_symlinks"]),
                     create=bool(req["create"]),
-                    directory=bool(req["directory"]),
                     exclusive=bool(req["exclusive"]),
                     truncate=bool(req["truncate"]),
                     access=str(req["access"]),
@@ -1324,6 +1313,10 @@ class _MountDispatcher:
         self._adapters: dict[int, _PathMountAdapter | _HandleMountAdapter] = {}
         self.native_specs: list[dict[str, Any]] = []
         for idx, m in enumerate(mounts, start=1):
+            # The engine serves a mount held in memory itself. Its place still counts, since
+            # the engine numbers the mounts in the order the caller gave them.
+            if m._held_in_memory:
+                continue
             if m._serves_handles:
                 self._adapters[idx] = _HandleMountAdapter(m)
             else:

@@ -1,6 +1,6 @@
 # The documentation site, wasiverse's, from docs/, built strictly on every pull request, so a
-# broken link fails before it ships. It is deployed to GitHub Pages from a wasiverse release tag,
-# or by hand, and only from the repository named ClayGendron/wasiverse. It builds a web site and
+# broken link fails before it ships. It is deployed to GitHub Pages from a wasiverse release tag
+# whose commit is on main, or by hand, and only from the repository named ClayGendron/wasiverse. It builds a web site and
 # nothing else: it neither builds nor publishes a release. wasi-python's site, under wasi-python/,
 # is built by wasi-python's own project and never from here.
 name: docs
@@ -16,7 +16,6 @@ on:
 permissions: {}
 
 env:
-  UV_VERSION: "0.9.22"
   UV_LOCKED: "1"
   UV_PYTHON: "3.14.2"
 
@@ -33,7 +32,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: ${{ env.UV_VERSION }}
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
       - name: Build wasiverse's site (a warning is an error)
         run: uv run --group docs mkdocs build --strict
@@ -55,12 +55,32 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # The release publishes a tag only from a commit on main. A tag off main would deploy
+      # install lines for a release that never comes, so it deploys nothing. Main's whole history
+      # is fetched to judge it; without it the check fails. A hand run deploys the ref it is given.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: A release tag's commit is on main
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "ERROR: '$TAG' must be an ancestor of origin/main to deploy the site" >&2
+            exit 1
+          }
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

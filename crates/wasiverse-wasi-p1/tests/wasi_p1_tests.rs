@@ -13,9 +13,9 @@ use wasiverse_wasi_p1::{
     ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, Determinism, DirEntry, DirPage, Errno,
     FIXED_REALTIME_START_NS, FdFlags, FileStat, FileType, FsError, FsHandle, FsReply, FsRequest,
     HandleFs, MAX_IOVECS, MemFs, MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep,
-    OutputStream, PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget,
-    WasiConfig, WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget,
-    ZipFs, register_wasi_p1,
+    OutputStream, PREAD_CHUNK_BYTES, RandomMode, StagedByteBudget, WasiConfig, WasiExit,
+    WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget, ZipFs,
+    register_wasi_p1,
 };
 use wasmtime::{Config, Engine, Linker, Module, Store};
 use zip::CompressionMethod;
@@ -699,77 +699,14 @@ fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. PathFsAdapter over a SimplePathFs
+// 6. An inline mount keeps a write at its close
 // ---------------------------------------------------------------------------
 
-struct MapSimpleFs {
-    files: Mutex<BTreeMap<String, Vec<u8>>>,
-}
-
-impl SimplePathFs for MapSimpleFs {
-    fn stat(&self, path: &str) -> Result<wasiverse_wasi_p1::FileStat, FsError> {
-        if path.is_empty() {
-            return Ok(wasiverse_wasi_p1::FileStat::directory(1, 0));
-        }
-        let guard = self.files.lock().unwrap();
-        let data = guard.get(path).ok_or(Errno::NoEnt)?;
-        Ok(wasiverse_wasi_p1::FileStat::regular(
-            2,
-            data.len() as u64,
-            0,
-        ))
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<(String, wasiverse_wasi_p1::FileType)>, FsError> {
-        if !path.is_empty() {
-            return Err(FsError::errno(Errno::NotDir));
-        }
-        let guard = self.files.lock().unwrap();
-        Ok(guard
-            .keys()
-            .map(|k| (k.clone(), wasiverse_wasi_p1::FileType::RegularFile))
-            .collect())
-    }
-
-    fn read(&self, path: &str) -> Result<Vec<u8>, FsError> {
-        let guard = self.files.lock().unwrap();
-        guard
-            .get(path)
-            .cloned()
-            .ok_or_else(|| FsError::errno(Errno::NoEnt))
-    }
-
-    fn write(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
-        self.files
-            .lock()
-            .unwrap()
-            .insert(path.to_string(), data.to_vec());
-        Ok(())
-    }
-}
-
 #[test]
-fn path_fs_adapter_commits_on_close() {
-    let provider = Arc::new(MapSimpleFs {
-        files: Mutex::new(BTreeMap::from([("hello.txt".to_string(), b"hi".to_vec())])),
-    });
-    struct ArcSimple(Arc<MapSimpleFs>);
-    impl SimplePathFs for ArcSimple {
-        fn stat(&self, path: &str) -> Result<wasiverse_wasi_p1::FileStat, FsError> {
-            self.0.stat(path)
-        }
-        fn list(&self, path: &str) -> Result<Vec<(String, wasiverse_wasi_p1::FileType)>, FsError> {
-            self.0.list(path)
-        }
-        fn read(&self, path: &str) -> Result<Vec<u8>, FsError> {
-            self.0.read(path)
-        }
-        fn write(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
-            self.0.write(path, data)
-        }
-    }
-
-    let adapter = PathFsAdapter::new(ArcSimple(Arc::clone(&provider)), true, 1024).into_arc();
+fn an_inline_mount_keeps_a_write_at_close() {
+    let mem = Arc::new(MemFs::new(true, 1024));
+    mem.add_file_bytes("hello.txt", b"hi".to_vec());
+    let adapter: Arc<dyn HandleFs> = mem.clone();
     let cfg = WasiConfig {
         mounts: vec![MountSpec {
             guest_path: "/data".into(),
@@ -807,10 +744,17 @@ fn path_fs_adapter_commits_on_close() {
 
     let (res, _, _) = run_wat(&wat, cfg);
     res.unwrap();
-    assert_eq!(
-        provider.files.lock().unwrap().get("out.txt").unwrap(),
-        b"committed!"
-    );
+    let opened = mem
+        .open(
+            "out.txt",
+            false,
+            false,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap();
+    assert_eq!(mem.read_at(opened.handle, 0, 64).unwrap(), b"committed!");
 }
 
 // ---------------------------------------------------------------------------
@@ -979,6 +923,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
                     open_flags,
                     access,
                     fd_flags,
+                    ..
                 } => {
                     assert_eq!(mount_id, 7);
                     backend
@@ -997,6 +942,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
                     handle,
                     target,
                     data,
+                    ..
                 } => {
                     assert_eq!(mount_id, 7);
                     backend.write(handle, target, &data).map(FsReply::Written)
@@ -1006,6 +952,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
                     handle,
                     offset,
                     max_bytes,
+                    ..
                 } => {
                     assert_eq!(mount_id, 7);
                     backend
@@ -1738,15 +1685,17 @@ fn host_dir_fs_mutations_symlinks_and_readdir() {
             "dir_a/alpha.txt",
             false,
             true,
-            wasiverse_wasi_p1::OpenFlags {
-                create: true,
-                exclusive: true,
-                ..Default::default()
+            {
+                let mut f = wasiverse_wasi_p1::OpenFlags::default();
+                f.create = true;
+                f.exclusive = true;
+                f
             },
             wasiverse_wasi_p1::AccessMode::ReadWrite,
-            wasiverse_wasi_p1::FdFlags {
-                append: true,
-                ..Default::default()
+            {
+                let mut f = wasiverse_wasi_p1::FdFlags::default();
+                f.append = true;
+                f
             },
         )
         .unwrap();
@@ -1778,10 +1727,7 @@ fn host_dir_fs_mutations_symlinks_and_readdir() {
             "dir_a",
             true,
             true,
-            wasiverse_wasi_p1::OpenFlags {
-                directory: true,
-                ..Default::default()
-            },
+            wasiverse_wasi_p1::OpenFlags::default(),
             wasiverse_wasi_p1::AccessMode::ReadOnly,
             Default::default(),
         )
@@ -2488,9 +2434,10 @@ fn stdio_fds_report_unknown_filetype_not_tty() {
 fn mem_fs_grow_then_truncate_reclaims_capacity_within_staged_budget() {
     let budget = StagedByteBudget::new(64 * 1024);
     let mem_fs = MemFs::with_budget(true, budget.clone());
-    let create_rw = OpenFlags {
-        create: true,
-        ..OpenFlags::default()
+    let create_rw = {
+        let mut f = OpenFlags::default();
+        f.create = true;
+        f
     };
 
     // Grow 24 files via incremental writes (so Vec::capacity() doubles past logical len), then
@@ -2630,10 +2577,7 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
             _fd_flags: FdFlags,
         ) -> Result<OpenedHandle, FsError> {
             if path.is_empty() {
-                Ok(OpenedHandle {
-                    handle: 1,
-                    stat: FileStat::directory(1, 0),
-                })
+                Ok(OpenedHandle::new(1, FileStat::directory(1, 0)))
             } else {
                 Err(FsError::errno(Errno::NoEnt))
             }
@@ -2671,10 +2615,8 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
             let entries = self.names[start..end]
                 .iter()
                 .enumerate()
-                .map(|(i, n)| DirEntry {
-                    name: n.clone(),
-                    file_type: FileType::RegularFile,
-                    ino: (start + i + 10) as u64,
+                .map(|(i, n)| {
+                    DirEntry::new(n.clone(), FileType::RegularFile, (start + i + 10) as u64)
                 })
                 .collect();
             let next_cursor = if end < self.names.len() {
@@ -2682,10 +2624,7 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
             } else {
                 None
             };
-            Ok(DirPage {
-                entries,
-                next_cursor,
-            })
+            Ok(DirPage::new(entries, next_cursor))
         }
         fn stat_path(&self, _: &str, _: bool) -> Result<FileStat, FsError> {
             Ok(FileStat::directory(1, 0))
@@ -2939,10 +2878,7 @@ fn host_dir_fs_supports_dir_set_times_link_follow_and_colon_on_unix() {
             "subdir",
             true,
             true,
-            OpenFlags {
-                directory: true,
-                ..OpenFlags::default()
-            },
+            OpenFlags::default(),
             AccessMode::ReadOnly,
             FdFlags::default(),
         )
@@ -2983,9 +2919,10 @@ fn host_dir_fs_supports_dir_set_times_link_follow_and_colon_on_unix() {
                 "2026-12-14T10:00.log",
                 false,
                 true,
-                OpenFlags {
-                    create: true,
-                    ..OpenFlags::default()
+                {
+                    let mut f = OpenFlags::default();
+                    f.create = true;
+                    f
                 },
                 AccessMode::ReadWrite,
                 FdFlags::default(),
@@ -5500,6 +5437,22 @@ fn a_programs_own_path_of_4096_bytes_with_a_climb_is_looked_up_and_4097_is_too_l
     for (len, want) in [(4096usize, Errno::NoEnt), (4097, Errno::NameTooLong)] {
         let names = names_of_len(len - 3, "a");
         let raw = format!("{names}/..");
+        assert_eq!(raw.len(), len);
+        let fs = bound_memfs();
+        let (e, _, _) = atk_inline(atk_mount(&fs, true), "stat", &[raw.as_bytes()], None);
+        assert_eq!(e, want as u32, "own {len}");
+    }
+}
+
+#[test]
+fn a_programs_own_path_is_held_to_4096_bytes_as_it_gives_them() {
+    // Dots and slashes that resolve to a short name: only the bound on the bytes the program
+    // gave can refuse the path, since what it resolves to is well within every later bound.
+    for (len, tail, want) in [
+        (4096usize, "dd", Errno::Success),
+        (4097, "ddd", Errno::NameTooLong),
+    ] {
+        let raw = format!("{}{tail}", "./".repeat(2047));
         assert_eq!(raw.len(), len);
         let fs = bound_memfs();
         let (e, _, _) = atk_inline(atk_mount(&fs, true), "stat", &[raw.as_bytes()], None);

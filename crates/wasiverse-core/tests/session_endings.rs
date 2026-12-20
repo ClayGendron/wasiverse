@@ -10,7 +10,8 @@ use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{PoolConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::session::{
-    Closing, Expired, SessionMachine, ShutdownOutcome, TurnConfig, TurnStep, TurnStepFinished,
+    Closing, Expired, SessionEnd, SessionMachine, ShutdownOutcome, TurnConfig, TurnStep,
+    TurnStepFinished,
 };
 use wasiverse_core::step::{HostReply, HostRequest};
 use wasiverse_core::wasi_p1::{
@@ -48,15 +49,9 @@ impl Kept {
         };
         let result = match fs_req {
             FsRequest::Open { folder_only, .. } => Ok(FsReply::Opened(if folder_only {
-                OpenedHandle {
-                    handle: FOLDER,
-                    stat: FileStat::directory(2, 0),
-                }
+                OpenedHandle::new(FOLDER, FileStat::directory(2, 0))
             } else {
-                OpenedHandle {
-                    handle: FILE,
-                    stat: FileStat::regular(1, 0, 0),
-                }
+                OpenedHandle::new(FILE, FileStat::regular(1, 0, 0))
             })),
             FsRequest::StatHandle { handle, .. } if handle == FOLDER => {
                 Ok(FsReply::Stat(FileStat::directory(2, 0)))
@@ -195,7 +190,7 @@ fn close_landing(code: &str, when: CloseLands) -> (Vec<String>, String, Shutdown
             let shutdown = m.return_turn(finished).1;
             run_shutdown(&mut m, shutdown, &kept);
         }
-        None => m.abort_in_flight_turn("closed"),
+        None => m.abort_in_flight_turn(SessionEnd::Closed),
     }
     if matches!(when, CloseLands::AfterTheTurn) {
         match m.begin_close() {
@@ -226,6 +221,17 @@ fn a_close_that_lands_as_a_turn_finishes_ends_it_as_a_close_after_the_turn_does(
             "{code}"
         );
     }
+}
+
+#[test]
+fn a_close_that_lands_as_the_program_exits_ends_the_session_as_the_exit_does() {
+    // The program exited before the close was seen, so it met no stop. Its exit ends the
+    // session, and the writes its exit handed over are kept, as when the close comes after.
+    let after = close_landing("x", CloseLands::AfterTheTurn);
+    let finishing = close_landing("x", CloseLands::AsTheTurnFinishes);
+    assert_eq!(after, finishing);
+    assert_eq!(after.1, "exit");
+    assert_eq!(after.0, ["close keeps=true"]);
 }
 
 #[test]
@@ -277,7 +283,7 @@ fn a_close_whose_shutdown_does_not_finish_throws_an_open_files_writes_away() {
         m.run_turn(turn("n"), |seq, req| kept.borrow_mut().answer(seq, req))
             .unwrap();
         m.close_with_handler(&mut |seq, req| kept.borrow_mut().answer(seq, req));
-        assert_eq!(m.ended(), Some("closed"), "{case}");
+        assert_eq!(m.ended(), Some(&SessionEnd::Closed), "{case}");
         assert_ne!(
             m.shutdown_outcome(),
             Some(&ShutdownOutcome::Clean),
@@ -322,7 +328,7 @@ fn a_quit_hands_the_turns_writes_over_before_its_shutdown_runs() {
             .unwrap();
         assert_eq!(done.termination.exit_code(), Some(7), "{code}");
         assert!(done.file_record.refused.is_empty(), "{code}");
-        assert_eq!(m.ended(), Some("quit"), "{code}");
+        assert_eq!(m.ended(), Some(&SessionEnd::Quit), "{code}");
         let outcome = m.shutdown_outcome().unwrap();
         assert_eq!(
             *outcome == ShutdownOutcome::Clean,
@@ -342,7 +348,7 @@ fn a_close_of_an_open_session_runs_its_shutdown_and_hands_the_writes_over() {
     m.run_turn(turn("n"), |seq, req| kept.borrow_mut().answer(seq, req))
         .unwrap();
     m.close_with_handler(&mut |seq, req| kept.borrow_mut().answer(seq, req));
-    assert_eq!(m.ended(), Some("closed"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Closed));
     assert_eq!(m.shutdown_outcome(), Some(&ShutdownOutcome::Clean));
     drop(m);
     assert_eq!(kept.into_inner().log, ["sync", "close keeps=true"]);
@@ -372,7 +378,7 @@ fn an_ending_with_no_turn_running_calls_the_mount_no_more() {
                 panic!("the session was not due");
             };
             drop(released);
-            assert_eq!(m.ended(), Some(ending));
+            assert_eq!(m.ended().map(SessionEnd::as_str), Some(ending));
         }
         drop(m);
         assert_eq!(kept.into_inner().log, ["sync"], "{ending}");
@@ -394,7 +400,7 @@ fn a_lifetime_that_stops_a_running_turn_throws_its_open_files_writes_away() {
         },
     );
     let _ = m.run_turn(turn("z"), |seq, req| kept.borrow_mut().answer(seq, req));
-    assert_eq!(m.ended(), Some("lifetime"));
+    assert_eq!(m.ended(), Some(&SessionEnd::Lifetime));
     drop(m);
     assert_eq!(kept.into_inner().log, ["close keeps=false"]);
 }

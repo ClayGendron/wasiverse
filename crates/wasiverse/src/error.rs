@@ -13,6 +13,7 @@ use wasiverse_core::error::CoreError;
 pub enum Error {
     /// No program or alias of the catalog has this name, or no name was given (`name` is
     /// empty); `known` lists the names `listed` says.
+    #[non_exhaustive]
     UnknownProgram {
         name: String,
         known: Vec<String>,
@@ -20,25 +21,32 @@ pub enum Error {
     },
     /// The program is in the catalog and not in the store. A library call never downloads:
     /// `wasiverse download <program>`, or [`crate::Wasiverse::download`], fetches it.
+    #[non_exhaustive]
     NotDownloaded { program: String },
     /// A download of the program failed for a reason other than a file that did not match its
     /// pin: its source could not be reached or read, its address was refused, or a fetched file
     /// could not be written where it goes. `reason` names the file and why, and no credential or
     /// query of the address.
+    #[non_exhaustive]
     DownloadFailed { program: String, reason: String },
     /// The program has no sessions, no snapshots, or no package listing.
+    #[non_exhaustive]
     NotSupported { program: String, feature: Feature },
     /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
+    #[non_exhaustive]
     SessionEnded { reason: String },
     /// The session is doing something else: a turn is running in it, a step of that turn is in
     /// flight, or a snapshot of it is being made. The message says which.
+    #[non_exhaustive]
     SessionBusy { message: String },
     /// A snapshot was given to another program than the one that made it, or to a program whose
     /// files changed since.
+    #[non_exhaustive]
     SnapshotMismatch { reason: String },
     /// A snapshot could not be made: a file was left open, or the code that was to make it
     /// failed. `reason` names which; `completed` is what the code wrote, and `None` when the
     /// snapshot was refused with no code run for it.
+    #[non_exhaustive]
     SnapshotFailed {
         reason: String,
         message: String,
@@ -55,12 +63,14 @@ pub enum Error {
     /// when nothing waits for one, or a step of a run that has ended.
     InvalidState { message: String },
     /// A step of preparing a program that is in the store failed.
+    #[non_exhaustive]
     Prepare {
         program: String,
         step: PrepareStep,
         reason: String,
     },
     /// A grant the engine judged unsafe, or a working folder no grant or mount serves.
+    #[non_exhaustive]
     InvalidGrant { message: String },
     /// The store could not find, fetch or check a program's files.
     Store(StoreError),
@@ -73,11 +83,12 @@ pub enum Error {
 }
 
 impl Error {
-    /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
+    /// The error's stable code: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
     /// `DOWNLOAD_FAILED`, `NOT_SUPPORTED`, `SESSION_ENDED`, `SESSION_BUSY`, `SNAPSHOT_MISMATCH`,
     /// `SNAPSHOT_FAILED`, `TOOL_ERROR`, `TOOL_DENIED`, `INVALID`, `INVALID_STATE`,
     /// `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` for the
-    /// rest. The variant's fields carry its details.
+    /// rest. The variant's fields carry its details. Node's error codes are these with
+    /// `ERR_WASIVERSE_` before them. Python has no codes, and its exception classes name errors.
     pub fn code(&self) -> &'static str {
         match self {
             Error::UnknownProgram { .. } => "UNKNOWN_PROGRAM",
@@ -194,8 +205,10 @@ pub enum KnownNames {
 #[non_exhaustive]
 pub enum Feature {
     /// Sessions; `with` lists the programs that have them.
+    #[non_exhaustive]
     Sessions { with: Vec<String> },
     /// Snapshots, wanted for `use_`; `with` lists the programs that have them.
+    #[non_exhaustive]
     Snapshots {
         use_: SnapshotUse,
         with: Vec<String>,
@@ -379,8 +392,8 @@ pub struct SnapshotOutput {
     pub stderr: Vec<u8>,
     /// The code's exit status, when it exited.
     pub exit_code: Option<u8>,
-    /// How the code was stopped, when it was: "out of fuel", "timeout", or a trap's message.
-    pub stopped: Option<String>,
+    /// How the code was stopped, when it was.
+    pub stopped: Option<crate::StopReason>,
 }
 
 impl From<CoreError> for Error {
@@ -390,6 +403,8 @@ impl From<CoreError> for Error {
             CoreError::SnapshotMismatch(reason) => Self::SnapshotMismatch { reason },
             // A snapshot over a limit is refused as any other size past its limit is.
             CoreError::SnapshotTooLarge(message) => Self::Invalid { message },
+            // A file over a compile limit is refused as any other size past its limit is.
+            CoreError::OverCompileLimit(message) => Self::Invalid { message },
             CoreError::SnapshotFailed {
                 reason,
                 message,
@@ -400,7 +415,7 @@ impl From<CoreError> for Error {
                 completed: output.map(|o| {
                     Box::new(SnapshotOutput {
                         exit_code: o.termination.exit_code(),
-                        stopped: o.termination.trapped_string(),
+                        stopped: crate::StopReason::of(&o.termination),
                         stdout: o.stdout,
                         stderr: o.stderr,
                     })
@@ -538,6 +553,14 @@ mod code_tests {
             step,
             reason: "why".to_string(),
         }
+    }
+
+    #[test]
+    fn an_ended_session_has_its_own_code() {
+        let ended = Error::SessionEnded {
+            reason: "idle".into(),
+        };
+        assert_eq!(ended.code(), "SESSION_ENDED");
     }
 
     #[test]

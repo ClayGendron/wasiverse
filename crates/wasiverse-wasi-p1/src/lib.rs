@@ -3,7 +3,8 @@
 //! deterministic boundary controls, and host-yield step-machine support.
 //!
 //! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
-//! and it may change in any release. Depend on `wasiverse` instead.
+//! and it may change in any release. Depend on `wasiverse` instead. The file types `wasiverse`
+//! re-exports from here are its API, and change only as it does.
 
 pub mod determinism;
 pub mod fs;
@@ -15,6 +16,7 @@ pub mod path;
 pub mod state;
 pub mod syscalls;
 pub mod types;
+mod words;
 pub mod zip_fs;
 
 pub use determinism::{
@@ -22,8 +24,8 @@ pub use determinism::{
 };
 pub use fs::{
     AccessMode, FdFlags, FsError, FsHandle, FsReply, FsRequest, HandleFs, MountId, OpenFlags,
-    OpenedHandle, OutputStream, PathFsAdapter, SimplePathFs, StagedByteBudget, TimeSpec,
-    WasiHostAccess, WasiHostReply, WasiHostRequest, WriteTarget,
+    OpenedHandle, OutputStream, StagedByteBudget, TimeSpec, WasiHostAccess, WasiHostReply,
+    WasiHostRequest, WriteTarget,
 };
 pub use mem_fs::MemFs;
 #[cfg(feature = "os-fs")]
@@ -43,4 +45,5 @@ pub use types::{
     MAX_PATH_BYTES, MAX_RECORDED_FAULTS, MAX_RECORDED_REFUSALS, MAX_SUBSCRIPTIONS,
     PREAD_CHUNK_BYTES, RefusedWrite, WasiExit,
 };
+pub use words::{RefusedAt, RefusedCause};
 pub use zip_fs::ZipFs;

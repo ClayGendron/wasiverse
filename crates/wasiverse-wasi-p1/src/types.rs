@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! WASI preview1 constants, ABI types, error codes, and filesystem call records.
 
+use crate::words::{RefusedAt, RefusedCause};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -9,6 +10,7 @@ use thiserror::Error;
 /// "no such file" or `Rofs` for a read-only folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum Errno {
     Success = 0,
     TooBig = 1,
@@ -173,6 +175,7 @@ impl Errno {
 /// What kind of file a file's details or a folder's entry describe, by its WASI number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum FileType {
     Unknown = 0,
     BlockDevice = 1,
@@ -325,6 +328,7 @@ pub const DEFAULT_MAX_FILE_CALLS: u64 = 10_000;
 /// A file's details, as a provider answers an open or a `stat`. Times are nanoseconds since
 /// 1970.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FileStat {
     /// The device the file is on.
     pub dev: u64,
@@ -344,6 +348,21 @@ pub struct FileStat {
 }
 
 impl FileStat {
+    /// A file of the kind `file_type`, of `size` bytes, numbered `ino` on device 1, with one
+    /// path, and whose times are all `mtim_ns`. Its fields may be set after.
+    pub fn new(file_type: FileType, ino: u64, size: u64, mtim_ns: u64) -> Self {
+        Self {
+            dev: 1,
+            ino,
+            file_type,
+            nlink: 1,
+            size,
+            atim_ns: mtim_ns,
+            mtim_ns,
+            ctim_ns: mtim_ns,
+        }
+    }
+
     /// A regular file of `size` bytes, numbered `ino`, whose times are all `mtim_ns`.
     pub fn regular(ino: u64, size: u64, mtim_ns: u64) -> Self {
         Self {
@@ -405,6 +424,7 @@ impl FileStat {
 
 /// One entry of a folder, as a provider lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DirEntry {
     /// The entry's name, with no `/` in it.
     pub name: String,
@@ -413,8 +433,20 @@ pub struct DirEntry {
     pub ino: u64,
 }
 
+impl DirEntry {
+    /// The entry `name`, of the kind `file_type`, numbered `ino`.
+    pub fn new(name: impl Into<String>, file_type: FileType, ino: u64) -> Self {
+        Self {
+            name: name.into(),
+            file_type,
+            ino,
+        }
+    }
+}
+
 /// One page of a folder's entries, as a provider answers a request to list a folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DirPage {
     pub entries: Vec<DirEntry>,
     /// Where the next page starts, which the provider is asked for with the next request, or
@@ -422,8 +454,19 @@ pub struct DirPage {
     pub next_cursor: Option<String>,
 }
 
+impl DirPage {
+    /// A page of `entries`, and where the next one starts, or `None` after the last.
+    pub fn new(entries: Vec<DirEntry>, next_cursor: Option<String>) -> Self {
+        Self {
+            entries,
+            next_cursor,
+        }
+    }
+}
+
 /// A file call the caller's code answered wrongly, as a run's file record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FileFault {
     /// The call, such as `open` or `read_at`.
     pub method: String,
@@ -435,6 +478,7 @@ pub struct FileFault {
 
 /// A write that did not reach its folder, as a run's file record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RefusedWrite {
     /// The path in the sandbox of the mount or grant it was for.
     pub mount: String,
@@ -443,12 +487,10 @@ pub struct RefusedWrite {
     /// The paths in the sandbox it was for.
     pub paths: Vec<String>,
     pub errno: Errno,
-    /// Where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the
-    /// run or the end of the turn.
-    pub at: String,
-    /// Why: `"read-only"`, `"refused"` by the folder, a `"fault"` of the caller's code, a
-    /// `"limit"`, or `"stopped"` for a write a stop threw away.
-    pub cause: String,
+    /// Where it was refused.
+    pub at: RefusedAt,
+    /// Why it was refused.
+    pub cause: RefusedCause,
 }
 
 /// What a run's file calls did: how many of each call, the calls the caller's code answered
@@ -494,8 +536,8 @@ impl FileRecord {
         method: &str,
         paths: Vec<String>,
         errno: Errno,
-        at: &str,
-        cause: &str,
+        at: RefusedAt,
+        cause: RefusedCause,
     ) {
         self.refused_total += 1;
         if self.refused.len() < MAX_RECORDED_REFUSALS {
@@ -504,8 +546,8 @@ impl FileRecord {
                 method: method.to_string(),
                 paths,
                 errno,
-                at: at.to_string(),
-                cause: cause.to_string(),
+                at,
+                cause,
             });
         }
     }
@@ -539,8 +581,8 @@ mod record_tests {
                 "close",
                 vec![format!("/m/{i}")],
                 Errno::Io,
-                "close",
-                "refused",
+                RefusedAt::Close,
+                RefusedCause::Denied,
             );
         }
         assert_eq!(MAX_RECORDED_FAULTS, 1000);

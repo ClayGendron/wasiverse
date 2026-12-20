@@ -203,3 +203,18 @@ def test_every_public_annotation_resolves(module: ModuleType) -> None:
 
 def test_the_installed_package_says_it_is_typed() -> None:
     assert (Path(wasiverse.__file__).parent / "py.typed").is_file()
+
+
+@pytest.mark.parametrize(
+    ("cls", "how"),
+    [(wasiverse.Snapshot, "make_snapshot"), (wasiverse.Session, "open_session")],
+    ids=lambda v: v if isinstance(v, str) else v.__name__,
+)
+def test_a_class_only_the_library_makes_refuses_a_direct_call(cls: type, how: str) -> None:
+    """A snapshot and a session come from the library, which makes each through a private path;
+    a direct call says where to get one, whatever it is given."""
+    for args in [(), ("python",), (object(),)]:
+        with pytest.raises(TypeError, match=how):
+            cls(*args)
+    with pytest.raises(TypeError, match=how):
+        cls("python", timeout_s=1)

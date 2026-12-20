@@ -50,15 +50,11 @@ fn turn_row(done: &Completed) -> Value {
 fn load(wv: &Wasiverse, file: &str, run_code: &str, turn_code: &str) -> Result<Value, Error> {
     let snapshot = Snapshot::load(Path::new(file))?;
     wv.check_snapshot(&snapshot)?;
-    let run_opts = RunOptions {
-        snapshot: Some(snapshot.clone()),
-        ..RunOptions::default()
-    };
+    let mut run_opts = RunOptions::default();
+    run_opts.snapshot = Some(snapshot.clone());
     let done = wv.run("python", &["-c", run_code], run_opts)?;
-    let session_opts = SessionOptions {
-        snapshot: Some(snapshot.clone()),
-        ..SessionOptions::default()
-    };
+    let mut session_opts = SessionOptions::default();
+    session_opts.snapshot = Some(snapshot.clone());
     let session = wv.open_session("python", session_opts)?;
     let turn = session.run(turn_code, TurnOptions::default());
     session.close();

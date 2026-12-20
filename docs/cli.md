@@ -54,11 +54,14 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--root <folder>` | Gives the program a folder from your machine as its `/`, writable | none |
 | `--cwd <path>` | Starts the program in this sandbox folder, which a grant or the root must serve | `/` |
 | `--env <KEY>=<VALUE>` | Gives the program one environment variable; repeat it for more. The program sees only the variables named here | none |
-| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program | none |
+| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program. The file is trusted to compile, as [Limits](sandbox.md#limits) explains | none |
 | `--entrypoint <name>` | With `--wasm`, starts the WebAssembly file at this export, or `command` or `reactor` | `command` |
+| `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
+| `--max-wasm-blocks <n>` | With `--wasm`, the most blocks, loops, and ifs one function may hold, or `none` | 10,000 |
+| `--max-wasm-block-locals <n>` | With `--wasm`, the most one function's blocks times its locals may come to, or `none` | 1,000,000 |
 | `--timeout-s <seconds>` | Time limit, in seconds | 60 |
 | `--max-fuel <n>` | Compute limit, in instructions | none |
-| `--max-memory-mib <n>` | Memory limit, from 1 to 4096 MiB | 1024 |
+| `--max-memory-bytes <n>` | Memory limit, from 1 byte to 4 GiB | 1 GiB |
 | `--max-output-bytes <n>` | Bytes kept of standard output and of standard error | 16 MiB |
 | `--max-stdin-bytes <n>` | Bytes read from standard input | 64 MiB |
 | `--max-file-calls <n>` | File-call limit | 10,000 |

@@ -11,9 +11,18 @@ const {
   errorMessageOf,
   toBuffer,
   normalizeU64Opt,
+  checkMillis,
+  millisOpt,
+  own,
+  ownOptions,
+  ownValue,
+  hasTestSwitches,
+  refuseUnknown,
+  checkSwitch,
   assertNoBigInt,
   errnoCode,
   fsError,
+  describeError,
 } = require("./lib/errors.cjs");
 const { MemorySource, Mount, prepareMounts } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -34,7 +43,7 @@ let testCatalogPath = null;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
 function testCatalog(path) {
   if (path === null || path === undefined) return null;
-  if (loadNative().TEST_SWITCHES !== true) {
+  if (!hasTestSwitches(loadNative())) {
     throw invalid("this build of wasiverse has no test switches, so it takes no test catalog");
   }
   return path;
@@ -93,11 +102,16 @@ function checkFunction(value, name) {
 function checkGrants(grants) {
   if (grants === undefined || grants === null) return [];
   if (!Array.isArray(grants)) throw invalid("grants must be an array of { hostPath, sandboxPath }");
-  return grants.map((g, i) => {
-    if (!g || typeof g.hostPath !== "string" || typeof g.sandboxPath !== "string") {
+  return grants.map((given, i) => {
+    const g = given !== null && typeof given === "object" ? own(given) : {};
+    if (typeof g.hostPath !== "string" || typeof g.sandboxPath !== "string") {
       throw invalid(`grants[${i}] needs hostPath and sandboxPath strings`);
     }
-    return { hostPath: g.hostPath, sandboxPath: g.sandboxPath, writable: Boolean(g.writable) };
+    for (const key of Object.keys(g)) {
+      if (!GRANT_KEYS.has(key)) throw invalid(`unknown option 'grants[${i}].${key}'`);
+    }
+    const writable = checkSwitch(g.writable, `grants[${i}].writable`);
+    return { hostPath: g.hostPath, sandboxPath: g.sandboxPath, writable };
   });
 }
 
@@ -107,14 +121,14 @@ function determinismToNative(determinism) {
   if (typeof determinism !== "object" || Array.isArray(determinism)) {
     throw invalid("determinism must be an object");
   }
-  checkKeys(determinism, "determinism", "determinism.");
-  const out = { ...determinism };
+  const out = own(determinism);
+  checkKeys(out, "determinism", "determinism.");
   if (out.seed !== undefined && out.seed !== null) {
     if (!(out.seed instanceof Uint8Array)) throw invalid("determinism.seed must be 32 bytes");
     out.seed = Buffer.from(out.seed.buffer, out.seed.byteOffset, out.seed.byteLength).toString("hex");
   }
   for (const k of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
-    if (typeof out[k] === "bigint") out[k] = out[k].toString();
+    out[k] = normalizeU64Opt(out[k], `determinism.${k}`);
   }
   return out;
 }
@@ -146,12 +160,15 @@ const COMMON_KEYS = [
   "tools", "gate", "determinism", "results", "figures",
 ];
 const RUN_KEYS = ["stdin", "outputKeep", "onOutput", "signal", "entrypoint", "allowHostCall"];
+const GRANT_KEYS = new Set(["hostPath", "sandboxPath", "writable"]);
+const SNAPSHOT_FROM_KEYS = new Set(["code", "packages"]);
 const KEYS = {
   run: new Set([...COMMON_KEYS, ...RUN_KEYS, "snapshot"]),
   // A module of the caller's own starts from no snapshot and has no Python import path.
   wasm: new Set([
     ...COMMON_KEYS.filter((k) => k !== "importPath" && k !== "localImports"),
     ...RUN_KEYS,
+    "maxWasmBytes", "maxWasmBlocks", "maxWasmBlockLocals",
   ]),
   session: new Set([...COMMON_KEYS, "snapshot", "idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]),
   turn: new Set(["stdin", "timeoutMs", "maxFuel", "maxOutputBytes", "outputKeep", "onOutput", "signal"]),
@@ -163,16 +180,35 @@ const KEYS = {
   ]),
 };
 
+// The calls whose output streams come to `onOutput`, where a stream's own callback is pointed
+// there by name.
+const OUTPUT_KINDS = new Set(["run", "wasm", "session", "turn"]);
+
 function checkKeys(o, kind, prefix = "") {
-  if (o.onStdout !== undefined || o.onStderr !== undefined) return;
   for (const key of Object.keys(o)) {
-    if (!KEYS[kind].has(key)) throw invalid(`unknown option '${prefix}${key}'`);
+    if (KEYS[kind].has(key)) continue;
+    if (OUTPUT_KINDS.has(kind) && (key === "onStdout" || key === "onStderr")) {
+      throw invalid("output comes to onOutput(chunk), whose chunk.stream says which stream");
+    }
+    throw invalid(`unknown option '${prefix}${key}'`);
   }
 }
 
+// A text option, or `undefined` when left out.
+function checkText(value, name) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw invalid(`${name} must be a string`);
+  return value;
+}
+
+function checkOutputKeep(value) {
+  if (value === undefined || value === null) return undefined;
+  if (value !== "head" && value !== "tail") throw invalid('outputKeep must be "head" or "tail"');
+  return value;
+}
+
 function prepareOptions(options, kind) {
-  const o = options || {};
-  if (typeof o !== "object") throw invalid("options must be an object");
+  const o = ownOptions(options);
   checkKeys(o, kind);
   const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
@@ -184,15 +220,15 @@ function prepareOptions(options, kind) {
     served: mounts.served,
   };
   const native = {
-    env: o.env,
-    cwd: o.cwd,
+    env: checkEnv(o.env),
+    cwd: checkText(o.cwd, "cwd"),
     root: o.root,
     importPath: o.importPath,
-    localImports: o.localImports,
+    localImports: o.localImports === undefined ? undefined : checkSwitch(o.localImports, "localImports"),
     grants: checkGrants(o.grants),
     mounts: mounts.native,
     maxMemoryBytes: normalizeU64Opt(o.maxMemoryBytes, "maxMemoryBytes"),
-    timeoutMs: o.timeoutMs,
+    timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
     maxFileCalls: normalizeU64Opt(o.maxFileCalls, "maxFileCalls"),
@@ -209,49 +245,72 @@ function prepareOptions(options, kind) {
     figures: o.figures,
   };
   if (kind === "session") {
-    for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
-      if (o[key] !== undefined) native[key] = o[key];
+    for (const key of ["idleTimeoutMs", "lifetimeMs"]) {
+      if (o[key] !== undefined) native[key] = millisOpt(o[key], key);
+    }
+    if (o.shutdownTimeoutMs !== undefined) {
+      const wrong = "shutdownTimeoutMs must be finite and not negative";
+      native.shutdownTimeoutMs = checkMillis(o.shutdownTimeoutMs, "shutdownTimeoutMs", wrong, true);
     }
   } else {
     native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
-    native.outputKeep = o.outputKeep;
+    native.outputKeep = checkOutputKeep(o.outputKeep);
     native.streamOutput = handlers.onOutput !== null;
-    native.entrypoint = o.entrypoint;
+    native.entrypoint = checkText(o.entrypoint, "entrypoint");
     native.allowHostCall = o.allowHostCall;
+    for (const key of ["maxWasmBytes", "maxWasmBlocks", "maxWasmBlockLocals"]) {
+      if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
+    }
   }
   assertNoBigInt(native, "options");
-  mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(native));
-  return { native, handlers };
+  const text = jsonOf(native);
+  mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(text));
+  return { native: text, handlers };
+}
+
+// The environment as its own keys alone. A value that is not a string is refused by the addon.
+function checkEnv(env) {
+  if (env === undefined || env === null) return env;
+  if (typeof env !== "object" || Array.isArray(env)) throw invalid("env must be an object of strings");
+  return own(env);
+}
+
+// Options as the JSON text the addon reads. JSON carries only an object's own keys, so the addon
+// never reads a key the caller's objects inherit.
+function jsonOf(native) {
+  try {
+    return JSON.stringify(native);
+  } catch (err) {
+    throw invalid(`options cannot be sent: ${errorMessageOf(err)}`);
+  }
 }
 
 // The output callback, which receives each piece of output as `{ stream, data, truncated }`.
 function checkOutput(o) {
-  if (o.onStdout !== undefined || o.onStderr !== undefined) {
-    throw invalid("output comes to onOutput(chunk), whose chunk.stream says which stream");
-  }
   return checkFunction(o.onOutput, "onOutput");
 }
 
 function prepareTurn(options, session) {
-  const o = options || {};
-  if (typeof o !== "object") throw invalid("options must be an object");
+  const o = ownOptions(options);
   checkKeys(o, "turn");
   const onOutput = checkOutput(o);
   const native = {
     stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
-    timeoutMs: o.timeoutMs,
+    timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
-    outputKeep: o.outputKeep,
+    outputKeep: checkOutputKeep(o.outputKeep),
     streamOutput: onOutput !== null,
   };
   assertNoBigInt(native, "options");
   const handlers = { ...session, onOutput };
-  return { native, handlers };
+  return { native: jsonOf(native), handlers };
 }
 
 function takeSnapshot(options) {
-  const { snapshot, ...rest } = options || {};
+  const rest = ownOptions(options);
+  const snapshot = rest.snapshot;
+  delete rest.snapshot;
   if (snapshot === undefined || snapshot === null) return { image: null, rest };
   if (!(snapshot instanceof Snapshot)) {
     throw invalid("snapshot must be a Snapshot, from makeSnapshot(), a session, or Snapshot.load()");
@@ -261,10 +320,12 @@ function takeSnapshot(options) {
 
 function checkArgs(args) {
   const list = args === undefined || args === null ? [] : args;
-  if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) {
+  // An index the array lacks would be read from its prototype.
+  if (!Array.isArray(list) || !list.every((a, i) => Object.hasOwn(list, i) && typeof a === "string")) {
     throw invalid("args must be an array of strings");
   }
-  return list;
+  if (Object.keys(list).length !== list.length) throw invalid("args must be an array of strings");
+  return [...list];
 }
 
 function checkName(name, what) {
@@ -318,6 +379,7 @@ class Completed {
     this.value = raw.value ? new Display(raw.value) : null;
     this.displays = Object.freeze((raw.displays ?? []).map((d) => new Display(d)));
     this.displaysTruncated = Boolean(raw.displaysTruncated);
+    this.peakMemoryBytes = raw.peakMemoryBytes;
     Object.freeze(this);
   }
 }
@@ -353,8 +415,15 @@ function rawAnswer(out) {
   return { kind: "raw", responseB64: toBuffer(out).toString("base64") };
 }
 
+// A tool's value as its answer. Any exception reading it raises, a getter, a proxy's trap, or a
+// `toJSON` that throws, is the tool's fault, whatever it throws, and fails that call alone.
 function toolAnswer(value) {
-  return { kind: "tool", valueJson: toWire(value) };
+  try {
+    if (dropped(value)) return { kind: "tool", error: { kind: "fault", message: `the tool ${NEEDS_ASYNC}` } };
+    return { kind: "tool", valueJson: toWire(value) };
+  } catch (err) {
+    return { kind: "tool", error: { kind: "fault", message: `its answer cannot be read: ${describeError(err)}` } };
+  }
 }
 
 // Deliver one output chunk; a callback that fails stops the deliveries that follow.
@@ -368,6 +437,35 @@ function outputCallback(ev, handlers) {
     truncated: Boolean(ev.truncated),
   });
   return () => cb(chunk);
+}
+
+// The failure an answer of `kind` is sent as when it cannot be sent itself: the call it answers
+// fails as the caller's code failing would make it fail, and the run goes on.
+function faultOf(kind, message) {
+  switch (kind) {
+    case "file":
+      return { kind, error: { errno: "Io", message, is_fault: true } };
+    case "raw":
+      return { kind, responseB64: null };
+    default:
+      return { kind, error: { kind: "fault", message } };
+  }
+}
+
+// A string with each lone surrogate made U+FFFD, as a string reaches the addon in any other way.
+function wellFormed(_key, value) {
+  return typeof value === "string" && typeof value.toWellFormed === "function" ? value.toWellFormed() : value;
+}
+
+// An answer as the JSON text the addon reads. JSON carries only what the answer holds as its own,
+// never what a change to `Object.prototype` adds, and a value it cannot carry fails the call it
+// answers.
+function wire(answer) {
+  try {
+    return JSON.stringify(answer, wellFormed);
+  } catch (err) {
+    return JSON.stringify(faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`));
+  }
 }
 
 // The answer to an event on the JavaScript thread, or null for one that needs none.
@@ -414,11 +512,7 @@ function serveSync(ev, handlers) {
     case "tool":
       try {
         const call = callOf(ev, handlers);
-        const value = call.tool.fn(call.arguments);
-        if (dropped(value)) {
-          return { kind: "tool", error: { kind: "fault", message: `the tool ${NEEDS_ASYNC}` } };
-        }
-        return toolAnswer(value);
+        return toolAnswer(call.tool.fn(call.arguments));
       } catch (err) {
         return { kind: "tool", error: refusal(err) };
       }
@@ -429,6 +523,8 @@ function serveSync(ev, handlers) {
 
 // Wait for `work`, or for the signal or `limitMs`, whichever comes first. A result that stopped
 // carries the work still pending, which the run counts as left running until it settles.
+const TIMER_MAX_MS = 2 ** 31 - 1;
+
 function race(work, signal, limitMs) {
   const pending = Promise.resolve().then(work);
   const racers = [pending.then((value) => ({ value }))];
@@ -444,9 +540,19 @@ function race(work, signal, limitMs) {
     );
   }
   if (limitMs !== null && limitMs !== undefined) {
+    // A timer holds at most 2^31 - 1 milliseconds, and a longer one fires at once, so a longer
+    // limit is waited for in pieces, each up to the end of the limit.
+    const end = performance.now() + limitMs;
     racers.push(
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ stopped: "timeout", pending }), Math.ceil(limitMs));
+        const arm = (left) => {
+          if (left > TIMER_MAX_MS) {
+            timer = setTimeout(() => arm(Math.ceil(end - performance.now())), TIMER_MAX_MS);
+          } else {
+            timer = setTimeout(() => resolve({ stopped: "timeout", pending }), Math.max(left, 0));
+          }
+        };
+        arm(Math.ceil(limitMs));
       })
     );
   }
@@ -459,7 +565,7 @@ function race(work, signal, limitMs) {
 // The answer to an event off the JavaScript thread's step, awaiting the caller's functions within
 // the time the run gives the event. A gate or a tool stopped early is answered with how it
 // stopped and the work it left running.
-async function serveAsync(ev, handlers, signal, limitMs) {
+async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
   switch (ev.kind) {
     case "output": {
       const deliver = outputCallback(ev, handlers);
@@ -483,7 +589,7 @@ async function serveAsync(ev, handlers, signal, limitMs) {
     case "file": {
       const adapter = handlers.served.get(ev.mount);
       try {
-        const out = await race(() => adapter.dispatchAsync(ev.request), signal, limitMs);
+        const out = await race(() => adapter.dispatchAsync(ev.request), fileSignal, limitMs);
         if (out.stopped) {
           return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         }
@@ -519,11 +625,11 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
     const ev = rethrow(step);
     if (ev.kind === "done") return new Completed(ev.result);
     const answer = serveSync(ev, handlers);
-    if (answer !== null) rethrow(() => stepper.answer(answer));
+    if (answer !== null) rethrow(() => stepper.answer(wire(answer)));
   }
 }
 
-async function driveAsync(stepper, handlers, signal, cancel) {
+async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal) {
   const onAbort = () => cancel();
   const running = stepper.runningCalls();
   if (signal) {
@@ -539,10 +645,10 @@ async function driveAsync(stepper, handlers, signal, cancel) {
         throw normalizeError(err);
       }
       if (ev.kind === "done") return new Completed(ev.result);
-      const answer = await serveAsync(ev, handlers, signal, stepper.waitMs);
+      const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
-      const { pending, ...wire } = answer;
-      rethrow(() => stepper.answer(wire));
+      const { pending, ...rest } = answer;
+      rethrow(() => stepper.answer(wire(rest)));
       if (pending) pending.then(() => running.ended(), () => running.ended());
     }
   } finally {
@@ -659,24 +765,39 @@ class Session {
   // file calls there, as at a close.
   run(code, options) {
     const handlers = this._start(code, options);
-    const serve = (ev) => serveSync(ev, this._handlers);
+    const serve = (ev) => wire(serveSync(ev, this._handlers));
     try {
       return driveSync(this._native, handlers, () => this._native.stepSync(serve));
+    } catch (err) {
+      this._abandon(handlers);
+      throw err;
     } finally {
       this._ended();
     }
   }
 
   async runAsync(code, options) {
-    const signal = checkSignal(options && options.signal);
+    const signal = checkSignal(ownValue(options, "signal"));
     const handlers = this._start(code, options);
     const either = eitherSignal(signal, this._closing.signal);
     try {
-      return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn());
+      // A close takes effect between file calls: one in flight is awaited, so the mount is
+      // never asked twice at once.
+      return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn(), signal);
+    } catch (err) {
+      this._abandon(handlers);
+      throw err;
     } finally {
       either.release();
       this._ended();
     }
+  }
+
+  // A turn's event is always either answered or abandoned by the thread that holds it, and no
+  // path leaves it neither. A driver that throws answers its event no more, so it is given up:
+  // the turn ends here, and the session with it.
+  _abandon(handlers) {
+    this._native.abandon((ev) => wire(serveSync(ev, handlers)));
   }
 
   snapshot() {
@@ -693,7 +814,7 @@ class Session {
   // async.
   close() {
     const handlers = this._handlers;
-    this._native.close((ev) => serveSync(ev, handlers));
+    this._native.close((ev) => wire(serveSync(ev, handlers)));
     this._closing.abort();
     this._ended();
   }
@@ -708,9 +829,17 @@ if (typeof Symbol.dispose === "symbol") {
 // ---------------------------------------------------------------------------------------------
 // The front door
 
+// The catalog file a check names under the test key, read only from the options' own keys.
+function ownTestCatalog(options) {
+  const path = ownValue(options, TEST_CATALOG);
+  if (path !== undefined && path !== null && typeof path !== "string") {
+    throw invalid("a test catalog is a file's path");
+  }
+  return path;
+}
+
 function checkWasiverseOptions(options) {
-  const o = options || {};
-  if (typeof o !== "object") throw invalid("options must be an object");
+  const o = ownOptions(options);
   checkKeys(o, "wasiverse");
   for (const key of ["store", "cacheDir"]) {
     if (o[key] !== undefined && typeof o[key] !== "string") throw invalid(`${key} must be a string`);
@@ -719,7 +848,15 @@ function checkWasiverseOptions(options) {
 }
 
 function readWasm(wasm) {
-  if (typeof wasm === "string") return fs.readFileSync(wasm);
+  if (typeof wasm === "string") {
+    // A file that cannot be read is refused as a catalog file that cannot be read is, with the
+    // library's code, and the system's error kept as its cause.
+    try {
+      return fs.readFileSync(wasm);
+    } catch (err) {
+      throw Object.assign(invalid(`cannot read the WebAssembly file ${wasm}: ${errorMessageOf(err)}`, Error), { cause: err });
+    }
+  }
   if (Buffer.isBuffer(wasm) || wasm instanceof Uint8Array) return toBuffer(wasm);
   throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
 }
@@ -739,14 +876,16 @@ class Wasiverse {
     if (nativeDir && nativeDir !== __dirname) protectedDirs.push(nativeDir);
     this._native = rethrow(
       () =>
-        new native.NativeWasiverse({
-          store: o.store,
-          cacheDir: o.cacheDir,
-          disableCache: Boolean(o.disableCache),
-          pooling: Boolean(o.pooling),
-          testCatalogPath: testCatalog(o[TEST_CATALOG] ?? testCatalogPath),
-          protected: protectedDirs,
-        })
+        new native.NativeWasiverse(
+          jsonOf({
+            store: o.store,
+            cacheDir: o.cacheDir,
+            disableCache: checkSwitch(o.disableCache, "disableCache"),
+            pooling: checkSwitch(o.pooling, "pooling"),
+            testCatalogPath: testCatalog(ownTestCatalog(options) ?? testCatalogPath),
+            protected: protectedDirs,
+          })
+        )
     );
   }
 
@@ -755,8 +894,7 @@ class Wasiverse {
     if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
       throw invalid("download takes an array of program names");
     }
-    const o = options ?? {};
-    if (typeof o !== "object") throw invalid("options must be an object");
+    const o = ownOptions(options);
     checkKeys(o, "download");
     const fromDir = o.fromDir ?? null;
     if (fromDir !== null && (typeof fromDir !== "string" || fromDir === "")) {
@@ -795,7 +933,7 @@ class Wasiverse {
   }
 
   async runAsync(program, args, options) {
-    const signal = checkSignal(options && options.signal);
+    const signal = checkSignal(ownValue(options, "signal"));
     const { stepper, handlers } = this._start(program, args, options);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
@@ -815,7 +953,7 @@ class Wasiverse {
   }
 
   async runWasmAsync(wasm, args, options) {
-    const signal = checkSignal(options && options.signal);
+    const signal = checkSignal(ownValue(options, "signal"));
     const { stepper, handlers } = this._startWasm(wasm, args, options);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
@@ -840,13 +978,26 @@ class Wasiverse {
     if (!from || typeof from !== "object") {
       throw invalid("makeSnapshot takes { code } or { packages }");
     }
+    const given = own(from);
+    refuseUnknown(given, SNAPSHOT_FROM_KEYS);
     const what = {};
-    if (from.code !== undefined) what.code = from.code;
-    if (from.packages !== undefined) what.packages = from.packages;
+    if (given.code !== undefined) {
+      if (typeof given.code !== "string") throw invalid("makeSnapshot's code must be a string");
+      what.code = given.code;
+    }
+    if (given.packages !== undefined) {
+      const list = given.packages;
+      const strings =
+        list === null ||
+        (Array.isArray(list) && Object.keys(list).length === list.length && list.every((p) => typeof p === "string"));
+      if (!strings) throw invalid("packages must be an array of strings, or null");
+      what.packages = list === null ? null : [...list];
+    }
     const { image, rest } = takeSnapshot(options);
     const { native } = prepareOptions(rest, "session");
+    const whatText = jsonOf(what);
     return new Snapshot(
-      rethrow(() => this._native.makeSnapshot(program, what, native, image)),
+      rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),
       this
     );
   }

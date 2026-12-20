@@ -77,7 +77,7 @@ process.stdout.write(done.stdout);
 
 A mount is a folder whose files come from your code. `new Mount(source, sandboxPath)` serves one at the path where the program sees it. Its `source` is the mount's provider. A provider that serves by path is an object with three functions.
 
-- `stat(path)` returns a `Stat`, such as `{ kind, size }`, where `kind` is `"file"` or `"dir"`.
+- `stat(path)` returns a `Stat`, `{ kind, size, mtimeNs }`, where `kind` is `"file"` or `"dir"` and must be given. The size and the time are 0 when left out.
 - `list(path)` returns the folder's entries, each `{ name, kind }`.
 - `read(path)` returns the file's bytes, as a `Buffer` or a string.
 
@@ -123,7 +123,7 @@ Two other providers need no functions of this shape. `new MemorySource(files, di
 
 A handle provider gets each request in the form Rust's [`FsRequest`](https://docs.rs/wasiverse/latest/wasiverse/enum.FsRequest.html) takes in JSON. The request is an object with one key, the operation's name, such as `Open`, `ReadAt`, `Write`, `Close`, `StatPath`, or `ReaddirPage`. Its value holds the operation's fields by their Rust names, such as `{ ReadAt: { mount_id, handle, offset, max_bytes } }`. The function returns the matching [`FsReply`](https://docs.rs/wasiverse/latest/wasiverse/enum.FsReply.html) in the same form, such as `{ Opened: { handle, stat } }`. It may return a promise in `runAsync`. To fail a request, throw an `Error` whose `code` names an errno, such as `"ENOENT"`. Any other error reaches the program as `EIO`, and the file record counts it as a fault. The handle form is for code that keeps its own file table. A provider by path suits most code.
 
-Every number your provider answers with is a count from 0 to 2^64 - 1. These are a stat's `size`, `inode`, `nlink`, and times, an open's handle, a write's length, and a listing's inode numbers. Give a whole number up to 2^53 - 1, or a `BigInt` up to 2^64 - 1. A time in nanoseconds since 1970 is past 2^53, so give it as a `BigInt`, as a handle provider receives one. Any other value, such as a fraction, `NaN`, a string, or a whole number past 2^53 - 1 that a number cannot hold exactly, is your provider's fault. The call it answered fails with EIO and is recorded as a fault, and the run or the session goes on.
+Every number your provider answers with is a count from 0 to 2^64 - 1. These are a stat's `size` and `mtimeNs`, the numbers of a handle provider's `FileStat`, an open's handle, a write's length, and a listing's inode numbers. Give a whole number up to 2^53 - 1, or a `BigInt` up to 2^64 - 1. A time in nanoseconds since 1970 is past 2^53, so give it as a `BigInt`, as a handle provider receives one. Any other value, such as a fraction, `NaN`, a string, or a whole number past 2^53 - 1 that a number cannot hold exactly, is your provider's fault. So is an array of bytes with a hole, which is no byte, not a zero, and any answer or thrown error the library cannot read, such as a getter or a proxy that throws. The call it answered fails with EIO and is recorded as a fault, and the run or the session goes on.
 
 ## Tools
 
@@ -172,7 +172,7 @@ call list_invoices ok
 
 wasiverse checks every call's arguments against the schema before your function runs. The function may return a value or a promise. A sync run such as `run` cannot wait for a promise, and the program reads the call as failed. The result's `tools` records every call the program made, including the listing of the tools.
 
-An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
+An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A value JSON cannot carry, such as `NaN`, a function, or an object that holds itself, fails the call, as an error the tool throws does. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
 
 Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to deny the call. `timeoutMs` in a tool's spec limits one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Offer Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools. [Calling Tools From a Program](programs.md#calling-tools-from-a-program) shows the call in each program that has tools.
 
@@ -297,7 +297,7 @@ console.log(answers.length, "answers, the last", answers[19]);
 
 ## A WebAssembly File of Your Own
 
-`runWasm` and `runWasmAsync` run a WebAssembly file of your own, from its bytes or its path. It starts at `_start` unless `entrypoint` names another place. `"reactor"` calls its `run` export, and any other name calls the export of that name.
+`runWasm` and `runWasmAsync` run a WebAssembly file of your own, from its bytes or its path. The file is trusted to compile, as [The Sandbox](sandbox.md#limits) explains. It starts at `_start` unless `entrypoint` names another place. `"reactor"` calls its `run` export, and any other name calls the export of that name.
 
 ```js
 import { runWasm } from "wasiverse";
@@ -377,7 +377,7 @@ true
 | `ERR_WASIVERSE_UNSUPPORTED_PLATFORM` | Loading the package on a platform with no native package. The message lists the supported platforms |
 | `ERR_WASIVERSE_NATIVE_PACKAGE_MISSING` | A platform package that is not installed |
 
-A call also fails with `ERR_WASIVERSE_RUNTIME`, and runs no program code, when your process put its own handler on a signal such as `SIGSEGV` after the engine started. A fault in a program could reach that handler and end or hang the process. The engine starts at `new Wasiverse()`, or at the first call such as `catalog()` of the functions the package exports. Install your handler before that, and the engine passes it every fault that is not a program's.
+A fault inside the library throws `ERR_WASIVERSE_RUNTIME` and ends the run or the session it happened in. Your process goes on. A call also fails with `ERR_WASIVERSE_RUNTIME`, and runs no program code, when your process put its own handler on a signal such as `SIGSEGV` after the engine started. A fault in a program could reach that handler and end or hang the process. The engine starts at `new Wasiverse()`, or at the first call such as `catalog()` of the functions the package exports. Install your handler before that, and the engine passes it every fault that is not a program's.
 
 `ToolError` and `ToolDenied` carry the codes `ERR_WASIVERSE_TOOL_ERROR` and `ERR_WASIVERSE_TOOL_DENIED`. A `ToolDenied` is a `ToolError` that the program reads as a denial. Your tool or gate throws them. The program receives them, and the call does not fail.
 
@@ -438,18 +438,23 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `importPath` | Folders the Python program imports from | none | yes | no |
 | `localImports` | Let a Python script import the files beside it | `false` | yes | no |
 
-An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`.
+An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`. So is a key a grant, a tool, `determinism`, or `makeSnapshot`'s source does not take. A switch, such as `writable` or `disableCache`, takes `true` or `false` alone. Each options object, grant, and tool is read by the keys it holds as its own. A key it inherits, from its prototype or from `Object.prototype`, is ignored.
 
-`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
+`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A count above 2^64 - 1, a time above 2^64 seconds, and a time that is not a finite number are refused with `ERR_WASIVERSE_INVALID`. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
 
 ### Options of a WebAssembly File
 
-`runWasm` and `runWasmAsync` also take these two.
+`runWasm` and `runWasmAsync` also take these.
 
 | Option | What it does | Default |
 |---|---|---|
 | `entrypoint` | Where the file starts. `"command"` is its `_start`, `"reactor"` calls `_initialize` and then its `run` export, and any other name calls the export of that name | `"command"` |
 | `allowHostCall` | Lets a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`. Its requests are then told there is no host | `false` |
+| `maxWasmBytes` | The largest file compiled | 128 MiB |
+| `maxWasmBlocks` | The most blocks, loops, and ifs one function of the file may hold | 10,000 |
+| `maxWasmBlockLocals` | The most one function's blocks times its locals may come to | 1,000,000 |
+
+A file over one of the three `maxWasm` limits is refused before it is compiled, with `ERR_WASIVERSE_INVALID` and a message that names the limit as Python and Rust name it, such as `max_wasm_bytes`. `null` lifts the limit. The file is trusted to compile, since no other limit stops the compile, as [Limits](sandbox.md#limits) explains. A path that cannot be read is refused with `ERR_WASIVERSE_INVALID`, and the message "cannot read the WebAssembly file", the path, and the reason.
 
 ### Options of a Session
 
@@ -475,7 +480,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `maxOutputBytes` | Bytes kept of each output stream | the session's |
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `onOutput` | Receives each piece of output as it is written | none |
-| `signal` | An `AbortSignal` that stops the turn. A cancelled turn ends the session, as any stopped turn does | none |
+| `signal` | An `AbortSignal` that stops the turn. A cancelled turn ends the session, as any stopped turn does. A signal aborted before the turn starts stops it before any of its code runs | none |
 
 ### Options of a Store
 
@@ -492,7 +497,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, a `FileRecord`, `tools`, a `ToolRecord` or `null` when no tools were served, and with `results` the `value`, `displays`, and `displaysTruncated`. [The Result](results.md#the-result) gives the meaning of each field |
+| `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, a `FileRecord`, `tools`, a `ToolRecord` or `null` when no tools were served, with `results` the `value`, `displays`, and `displaysTruncated`, and `peakMemoryBytes`, the most memory the program held. [The Result](results.md#the-result) gives the meaning of each field |
 | `Display` | `data`, the content by MIME type, `truncated`, the types cut to fit, and `stdoutAt` and `stderrAt`, the bytes of each stream written before it |
 | `OutputChunk` | What `onOutput` receives. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit |
 | `FileRecord` | [The file record](sandbox.md#the-file-record) of a run or a turn. `calls` counts the program's file calls by name, `faults` lists each `FileFault`, `refused` lists each `RefusedWrite`, and `refusedTotal` counts every refused write |
@@ -506,13 +511,13 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | Type | What it holds |
 |---|---|
 | `Grant` | A folder of your machine. `hostPath` names it, `sandboxPath` is where the program sees it, and `writable` lets the program write there |
-| `Mount` | `new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. It keeps `source`, `sandboxPath`, `writable`, and `kind`, which is `"memory"` for a `MemorySource`, `"paths"` for a `FileProvider`, and `"handles"` for a `HandleFileProvider` |
+| `Mount` | `new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. `writable` is `true` or `false`, and `false` when left out. Any other value, or any other key, is refused. It keeps `source`, `sandboxPath`, `writable`, and `kind`, which is `"memory"` for a `MemorySource`, `"paths"` for a `FileProvider`, and `"handles"` for a `HandleFileProvider` |
 | `MemorySource` | `new MemorySource(files, dirs)` serves files from memory. `files` maps each path to its content, a `Buffer`, a `Uint8Array`, or a string, and `dirs` lists the empty folders |
 | `FileProvider` | A folder your code serves by path. `stat(path)` returns a `Stat`, `list(path)` returns the folder's entries, each a `PathListEntry`, and `read(path)` returns the file's bytes |
 | `WritableFileProvider` | A `FileProvider` that also keeps the program's writes, with `write(path, data)`, `mkdir(path)`, `remove(path)`, `rmdir(path)`, and `rename(oldPath, newPath)` |
 | `HandleFileProvider` | `handle(request)` answers every file call by open handle, for code that keeps its own file table. Each request and its answer take the JSON form of the Rust crate's, as [Mounts](#mounts) says |
-| `Stat` | What `stat` returns. `kind` is `"file"` or `"dir"`, a file when left out. `size` is the file's size, `atimeNs`, `mtimeNs`, and `ctimeNs` its times in nanoseconds, and `inode` and `nlink` its number and its count of links |
-| `PathListEntry` | One entry of a folder. `name` is its name, and `kind` is `"file"` or `"dir"`, a file when left out |
+| `Stat` | What `stat` returns. `kind` is `"file"` or `"dir"`, and a stat with none is a fault. `size` is the file's size, and `mtimeNs` the time it was changed, in nanoseconds since 1970. Each is 0 when left out |
+| `PathListEntry` | One entry of a folder. `name` is its name, and `kind` is `"file"` or `"dir"` |
 
 ### Types of a Tool
 

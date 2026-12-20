@@ -12,10 +12,11 @@ use wasiverse_catalog::CatalogManifest;
 use wasiverse_store::download::DownloadSource;
 
 fn front_door(store: &Path) -> Wasiverse {
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        cache: Cache::Folder(repo_root().join("build").join("wasiverse-test-cache")),
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.cache = Cache::Folder(repo_root().join("build").join("wasiverse-test-cache"));
+        o
     })
     .unwrap()
 }
@@ -114,10 +115,6 @@ fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalog() {
         .run_wasm(b"\0asm\x01\0\0\0", &[], RunOptions::default())
         .unwrap_err();
     assert_eq!(err.code(), "RUNTIME", "{err}");
-    let ended = Error::SessionEnded {
-        reason: "idle".into(),
-    };
-    assert_eq!(ended.code(), "SESSION_ENDED");
 }
 
 /// A download installs a compiled module only where it may keep one: the built-in catalog's
@@ -129,10 +126,11 @@ fn a_download_keeps_compiled_modules_only_in_a_cache_folder() {
     let store = TempDir::new().unwrap();
     let with_folder = front_door(store.path());
     assert!(wasiverse::internal::installs_precompiled(&with_folder));
-    let cache_off = Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    let cache_off = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap();
     assert!(!wasiverse::internal::installs_precompiled(&cache_off));
@@ -145,7 +143,7 @@ fn a_program_not_downloaded_is_not_run_and_says_how_to_get_it() {
     let err = wv
         .run("jaq", &["-n", "1"], RunOptions::default())
         .unwrap_err();
-    assert!(matches!(err, Error::NotDownloaded { ref program } if program == "jq"));
+    assert!(matches!(err, Error::NotDownloaded { ref program, .. } if program == "jq"));
     assert!(err.to_string().contains("wasiverse download jq"), "{err}");
     assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
     // What `fn main() -> Result<(), wasiverse::Error>` prints when it returns this error.
@@ -183,10 +181,8 @@ fn jq_installed_from_a_folder_runs_by_name_and_by_alias() {
         (done.exit_code, done.stdout.as_slice()),
         (Some(0), &b"3\n"[..])
     );
-    let opts = RunOptions {
-        stdin: b"{\"a\":1}".to_vec(),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.stdin = b"{\"a\":1}".to_vec();
     let done = wv.run("jaq", &[".a"], opts).unwrap();
     assert_eq!(
         (done.exit_code, done.stdout.as_slice()),
@@ -256,21 +252,16 @@ fn a_module_that_imports_the_door_starts_with_no_host_only_when_allowed() {
         refused.to_string().contains("wasiverse_host::call"),
         "{refused}"
     );
-    let allowed = RunOptions {
-        allow_host_call: true,
-        ..RunOptions::default()
-    };
+    let mut allowed = RunOptions::default();
+    allowed.allow_host_call = true;
     let done = wv.run_wasm(&wasm, &["door"], allowed).unwrap();
     assert_eq!(done.stdout, b"NO_HOST");
     let refused = wv
-        .run(
-            "jq",
-            &["."],
-            RunOptions {
-                allow_host_call: true,
-                ..RunOptions::default()
-            },
-        )
+        .run("jq", &["."], {
+            let mut o = RunOptions::default();
+            o.allow_host_call = true;
+            o
+        })
         .unwrap_err();
     assert!(refused.to_string().contains("allow_host_call"), "{refused}");
 }
@@ -323,11 +314,12 @@ sha256 = "{}"
 fn a_program_downloads_from_a_folder_of_the_releases_files() {
     let release = TempDir::new().unwrap();
     let store = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        catalog: Some(quiet_release(release.path())),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.catalog = Some(quiet_release(release.path()));
+        o.cache = Cache::Off;
+        o
     })
     .unwrap();
     let files = wv.download_from(&["quiet"], release.path()).unwrap();
@@ -336,11 +328,12 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
     assert_eq!(done.exit_code, Some(7));
     std::fs::write(release.path().join("quiet.wasm"), b"other bytes").unwrap();
     let other = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(other.path().to_path_buf()),
-        catalog: Some(quiet_release_pins_only(release.path())),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(other.path().to_path_buf());
+        o.catalog = Some(quiet_release_pins_only(release.path()));
+        o.cache = Cache::Off;
+        o
     })
     .unwrap();
     assert!(wv.download_from(&["quiet"], release.path()).is_err());
@@ -357,11 +350,12 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
 fn a_download_that_cannot_fetch_or_keep_its_file_fails_as_a_download() {
     let release = TempDir::new().unwrap();
     let store = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        catalog: Some(quiet_release(release.path())),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.catalog = Some(quiet_release(release.path()));
+        o.cache = Cache::Off;
+        o
     })
     .unwrap();
     let failed = |from: wasiverse::DownloadFrom<'_>| {
@@ -466,11 +460,12 @@ fn a_catalog_is_read_from_text_or_a_file_and_says_why_it_cannot_be() {
 fn a_download_from_any_source_reports_its_progress_by_program() {
     let release = TempDir::new().unwrap();
     let store = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        catalog: Some(quiet_release(release.path())),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.catalog = Some(quiet_release(release.path()));
+        o.cache = Cache::Off;
+        o
     })
     .unwrap();
     let mut seen = Vec::new();

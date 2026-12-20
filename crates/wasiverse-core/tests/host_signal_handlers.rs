@@ -147,7 +147,7 @@ const REACTOR: &str = r#"
 
 fn open(sandbox: &SandboxEngine) -> Result<SessionMachine, CoreError> {
     let wasm = wat::parse_str(REACTOR).unwrap();
-    let pre = sandbox.prepare_arbitrary_wasm(&wasm, true).unwrap();
+    let pre = sandbox.prepare_arbitrary_wasm(&wasm, true, None).unwrap();
     let config = SessionConfig {
         idle_timeout: Some(Duration::from_secs(60)),
         ..SessionConfig::default()

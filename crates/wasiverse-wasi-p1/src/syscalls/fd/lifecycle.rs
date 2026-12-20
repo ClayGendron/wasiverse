@@ -8,6 +8,7 @@ use super::super::{
 use crate::fs::{FsReply, FsRequest, WasiHostAccess};
 use crate::state::{FdEntry, WasiState};
 use crate::types::{Errno, rights};
+use crate::words::RefusedAt;
 use wasmtime::{Caller, Linker, Result as WasmtimeResult};
 
 pub(super) fn register<T: WasiHostAccess + 'static>(linker: &mut Linker<T>) -> WasmtimeResult<()> {
@@ -186,7 +187,6 @@ async fn handle_fd_close<T: WasiHostAccess>(
                     mount_id,
                     handle,
                     commit: false,
-                    at_exit: false,
                 };
                 let _ = close_removed_handle(caller, mount_idx, req, vec![], false).await?;
             }
@@ -205,7 +205,6 @@ async fn handle_fd_close<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: true,
-                at_exit: false,
             };
             let held_writes = !is_dir && rights_base & rights::FD_WRITE != 0;
             match close_removed_handle(caller, mount_idx, req, vec![rel_path], held_writes).await? {
@@ -255,7 +254,6 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: true,
-                at_exit: false,
             };
             let held_writes = !is_dir && rights_base & rights::FD_WRITE != 0;
             let _ =
@@ -271,7 +269,6 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: false,
-                at_exit: false,
             };
             let _ = close_removed_handle(caller, mount_idx, req, vec![], false).await?;
         }
@@ -327,7 +324,7 @@ async fn handle_sync<T: WasiHostAccess>(
         handle,
         data_only,
     };
-    let write_at = held_writes.then_some("sync");
+    let write_at = held_writes.then_some(RefusedAt::Sync);
     match dispatch_fs_at(caller, mount_idx, req, vec![rel_path], write_at).await? {
         Ok(_) => {
             if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd)

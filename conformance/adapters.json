@@ -82,7 +82,7 @@
               "/w/kept"
             ],
             "ECANCELED",
-            "exit",
+            "end",
             "stopped"
           ]
         ]
@@ -136,7 +136,7 @@
               "/w/old.txt"
             ],
             "ECANCELED",
-            "exit",
+            "end",
             "stopped"
           ],
           [
@@ -146,7 +146,7 @@
               "/w/new.txt"
             ],
             "ECANCELED",
-            "exit",
+            "end",
             "stopped"
           ]
         ]
@@ -862,6 +862,142 @@
       "code": "import errno, os\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('stat colon', lambda: os.stat('/h/a:b'))\nattempt('stat backslash', lambda: os.stat('/h/a\\\\b'))\nattempt('create colon', lambda: open('/h/x:y', 'w'))\nattempt('mkdir colon', lambda: os.mkdir('/h/c:d'))\nattempt('remove backslash', lambda: os.remove('/h/r\\\\s'))\nattempt('rename onto colon', lambda: os.rename('/h/ok', '/h/p:q'))\nattempt('stat plain', lambda: os.stat('/h/ok'))\n",
       "expect": {
         "stdout": "stat colon EINVAL\nstat backslash EINVAL\ncreate colon EINVAL\nmkdir colon EINVAL\nremove backslash EINVAL\nrename onto colon EINVAL\nstat plain ENOENT\n"
+      }
+    },
+    {
+      "id": "an_open_that_asks_for_a_folder_finds_a_folder_alone",
+      "files": {
+        "/a.txt": "a",
+        "/d/x.txt": "x"
+      },
+      "code": "import os, stat\nout = {}\nfor name, path in [('file', '/w/a.txt'), ('dir', '/w/d'), ('missing', '/w/n')]:\n    try:\n        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)\n        out[name] = stat.S_ISDIR(os.fstat(fd).st_mode)\n        os.close(fd)\n    except OSError as e:\n        out[name] = e.errno\nprint(out)\n",
+      "expect": {
+        "stdout": "{'file': 54, 'dir': True, 'missing': 44}\n"
+      }
+    },
+    {
+      "id": "a_stat_gives_a_kind_a_size_and_a_time_and_the_adapter_the_rest",
+      "files": {
+        "/a.txt": "abc",
+        "/d/x.txt": "x"
+      },
+      "mtime_ns": "1700000000123456789",
+      "code": "import os\nfor p in ('/w/a.txt', '/w/d'):\n    s = os.stat(p)\n    print(s.st_size, s.st_mtime_ns, s.st_atime_ns, s.st_ctime_ns, s.st_nlink)\n",
+      "expect": {
+        "stdout": "3 1700000000123456789 1700000000123456789 1700000000123456789 1\n0 1700000000123456789 1700000000123456789 1700000000123456789 1\n"
+      }
+    },
+    {
+      "id": "an_errno_a_lookup_returns_is_that_error",
+      "files": {
+        "/r": "data",
+        "/s": "s",
+        "/d/x": "x"
+      },
+      "returns": [
+        [
+          "stat",
+          "/s",
+          "EACCES"
+        ],
+        [
+          "read",
+          "/r",
+          "ENOENT"
+        ],
+        [
+          "list",
+          "/d",
+          "EACCES"
+        ]
+      ],
+      "code": "import os\nout = {}\nfor name, act in [('stat', lambda: os.stat('/w/s')), ('read', lambda: open('/w/r').read()), ('list', lambda: os.listdir('/w/d'))]:\n    try:\n        out[name] = act()\n    except OSError as e:\n        out[name] = e.errno\nprint(out)\n",
+      "expect": {
+        "stdout": "{'stat': 2, 'read': 44, 'list': 2}\n",
+        "faults": []
+      }
+    },
+    {
+      "id": "an_emptying_open_whose_lookup_is_refused_fails_with_it",
+      "files": {
+        "/locked": "kept"
+      },
+      "denied": [
+        "/locked"
+      ],
+      "code": "for mode in ('w', 'w+'):\n    try:\n        open('/w/locked', mode)\n    except OSError as e:\n        print(mode, e.errno)\n",
+      "expect": {
+        "stdout": "w 2\nw+ 2\n",
+        "changes": [],
+        "tree": {
+          "files": {
+            "/locked": "kept"
+          },
+          "dirs": [
+            "/"
+          ]
+        }
+      }
+    },
+    {
+      "id": "a_name_a_windows_folder_reads_as_a_device_is_refused_before_the_provider_is_asked",
+      "files": {
+        "/ok.txt": "one"
+      },
+      "code": "import os\nfor what, call in [('read', lambda: open('/w/CON')), ('create', lambda: open('/w/nul.txt', 'w')), ('stat', lambda: os.stat('/w/Com1.log')), ('mkdir', lambda: os.mkdir('/w/trail.')), ('rename', lambda: os.rename('/w/ok.txt', '/w/space '))]:\n    try:\n        call()\n    except OSError as e:\n        print(what, e.errno)\nprint(sorted(os.listdir('/w')))\n",
+      "expect": {
+        "stdout": "read 28\ncreate 28\nstat 28\nmkdir 28\nrename 28\n['ok.txt']\n",
+        "faults": [],
+        "asked": [
+          [
+            "stat",
+            "/"
+          ],
+          [
+            "list",
+            "/"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a_handle_provider_is_given_no_name_windows_reads_as_a_device",
+      "files": {},
+      "handle_mount": true,
+      "code": "import errno, os\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('stat device', lambda: os.stat('/h/CON'))\nattempt('create device', lambda: open('/h/lpt1.txt', 'w'))\nattempt('mkdir trailing dot', lambda: os.mkdir('/h/d.'))\nattempt('rename onto device', lambda: os.rename('/h/ok', '/h/Aux'))\nattempt('stat look-alike', lambda: os.stat('/h/CONFIG'))\n",
+      "expect": {
+        "stdout": "stat device EINVAL\ncreate device EINVAL\nmkdir trailing dot EINVAL\nrename onto device EINVAL\nstat look-alike ENOENT\n"
+      }
+    },
+    {
+      "id": "a_big_folder_is_listed_with_one_list_and_no_stat_of_its_names",
+      "files": {},
+      "many": [
+        "/big",
+        3000
+      ],
+      "code": "import os\nnames = os.listdir('/w/big')\nprint(len(names), len(set(names)), names[0], names[-1])\nagain = os.listdir('/w/big')\nprint(again == names)\n",
+      "expect": {
+        "stdout": "3000 3000 f0000 f2999\nTrue\n",
+        "faults": [],
+        "asked": [
+          [
+            "stat",
+            "/big"
+          ],
+          [
+            "list",
+            "/big"
+          ],
+          [
+            "stat",
+            "/big"
+          ],
+          [
+            "list",
+            "/big"
+          ]
+        ]
       }
     }
   ]

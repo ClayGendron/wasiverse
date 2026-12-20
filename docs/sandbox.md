@@ -97,6 +97,7 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - An open that creates a file or empties it writes the empty file at once, with `write` and no bytes. The program finds the file by its path, and sees it emptied, as on a disk.
 - A call that Linux refuses reaches no method that changes anything, `write`, `mkdir`, `remove`, `rmdir`, or `rename`, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where emptiness counts. A file's folder is asked about only when it is not the mount's root, and only when the file is not there.
   - An open that creates a file asks `stat` of its folder. A missing folder is ENOENT, and a file there is ENOTDIR. An open that empties a folder is EISDIR.
+  - A lookup that fails with any errno but ENOENT, such as EACCES, fails the call with that errno, and nothing is written. Linux fails a call on a path it may not look up the same way. So a provider whose `stat` refuses a path refuses a create or an emptying open there too, even where its `write` would take the path.
   - `mkdir` asks `stat` of the path, and of its folder where the path is missing. A path that is there is EEXIST.
   - `remove` asks `stat` of the path. A folder is EISDIR, and a missing path is ENOENT, or ENOTDIR where its folder is a file.
   - `rmdir` asks `stat` of the path and `list` of it. A file is ENOTDIR, and a folder that holds anything ENOTEMPTY.
@@ -104,14 +105,45 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - The program's other writes to a file are held in your process's memory. They reach `write` when the program closes the file or syncs it. Those to a file still open reach it when the program exits, with any status, or when a session's turn ends.
 - A file renamed while open takes its writes to its new name. A file removed while open is not written back. A folder removed while open lists as missing, with ENOENT, and your provider is not asked.
 - Each open of a file holds its own copy of the file's bytes, as they were at the open. A write through one open file is not seen through another, even after an open that empties the file, until the file is opened again. Each open file hands its writes over at its own close, so the last close decides what the file holds.
-- A file's inode number is a 53-bit hash of its path, the same in Python and Node. Two files share a number only by a chance of one in 2^53. A file keeps its number when it is renamed, open or not, and a new file at the old path gets a new one. A file inside a renamed folder keeps its number while it is open, and takes the number of its new path once closed. No two files the program can see are given one number by a rename. In Node, a `stat` that gives an `inode` sets the number itself, up to 2^53 - 1.
-- A name with a colon, a backslash, or a NUL is refused with EINVAL, and your code is not asked. This holds for every mount your code serves, by path or by handle, in Python, Node, and Rust. A provider may join a path onto a folder of its own, and on Windows a colon names a drive or a stream, which would take the path out of that folder. So a name your `list` gives with one of them is listed, and the program cannot open it. Windows device names, such as `CON`, `NUL`, and `COM1`, and names that end in a dot or a space, do reach your provider. A provider on Windows that joins a name onto a folder must refuse them itself. The root of a mount is a folder, and a `stat` that calls it a file is a fault.
+- A file's inode number is a 53-bit hash of its path, the same in Python and Node. Two files share a number only by a chance of one in 2^53. A file keeps its number when it is renamed, open or not, and a new file at the old path gets a new one. A file inside a renamed folder keeps its number while it is open, and takes the number of its new path once closed. No two files the program can see are given one number by a rename.
+- A `stat` answers three things, in Python's `Stat(kind, size, mtime_ns)` and Node's `{ kind, size, mtimeNs }`. The kind, `"file"` or `"dir"`, must be given, and a stat with none is a fault. The size and the time it was changed, in nanoseconds since 1970, are 0 when left out. The adapter makes the rest. It gives the inode number above, one link, since a provider serves no links, and the time as the access and change times too. A size past 2^63 - 1 is a fault, since a program reads a size as a signed number.
+- A name with a colon, a backslash, or a NUL is refused with EINVAL, and your code is not asked. So is a name Windows reads as a device, and a name that ends in a dot or a space. The devices are `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and `COM` or `LPT` with one digit, with or without an extension, so `aux.py`, `con.py`, and `nul.txt` are refused too. The match ignores case in ASCII letters only.
+  - This holds for every mount your code serves, by path or by handle, in Python, Node, and Rust, and on every host, Linux and macOS too. It holds for the target of a link the program makes as well.
+  - The reason is a provider that joins a path onto a folder of its own. On Windows a colon names a drive or a stream, a device name opens the device, and a last dot or space is dropped. Each would take the path out of that folder, or to another file. Windows' other reserved characters, such as `<`, `>`, `?`, and `*`, are not on the list. Windows fails a name that holds one with an error, so it cannot lead a path anywhere else.
+  - A folder you grant refuses the same names on Windows alone. Elsewhere they are ordinary names of your files.
+  - A name your `list` gives with one of them is listed, and the program cannot open it. The root of a mount is a folder, and a `stat` that calls it a file is a fault.
 - A stop at a limit, a cancel, or a trap throws away the writes not yet handed over. It leaves what your provider already has, such as an emptied file or a new empty one. The record names each file whose writes were thrown away.
 - Setting a file's times succeeds where `stat` finds the file, and changes nothing, since a provider keeps no times. Reading a link asks `stat`, and fails with EINVAL where the path exists, since a provider serves no links.
 - An error your code raises or throws that names an errno, EIO among them, is the program's answer. The errnos are the 23 that `Errno` names, EBADF and ELOOP among them, the same in Python and Node. Any other error is a fault, and the program gets EIO.
-- `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing. Returning an `Errno` is the same as raising or throwing it, in Python and in Node. Any other value they return is ignored.
+- Returning an `Errno` from any method, `stat`, `list`, and `read` among them, is the same as raising or throwing it, in Python and in Node. So in Node a `read` of a file whose whole text is an errno's name, such as `ENOENT`, returns it as a `Buffer`. `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing, and any other value they return is ignored.
+
+A provider that serves a mount by handle is asked to close an open file by the file's handle and `commit`. With `commit` it keeps the file's writes, and without it drops them. A close the end of a run or a session makes is asked the same way as the program's own, in Python, Node, and Rust, since a provider does the same for both.
 
 A provider's `stat` answers `"dir"` for every folder its paths imply. A provider over a flat store, such as an object store with a key `/d/x.txt` and no key `/d`, must still answer `/d` as a folder. Otherwise a program's `..` out of `/d` and a `chdir` into it fail.
+
+### Where the Libraries' Providers Differ
+
+Each row is a part of a provider's shape. The last column says the part is the same in each library, or says why it is not.
+
+| | Python | Node and Bun | Rust | The same, or why not |
+|---|---|---|---|---|
+| Where files come from | A `MemorySource`, a path provider, or a handle provider | A `MemorySource`, a path provider, or a handle provider | `MountSource::Memory`, `MountSource::Zip`, or `MountSource::Provider`, a handle provider | Rust has no path provider yet. One path adapter in Rust, under all three libraries, is planned after 0.1.0. Only Rust takes a zip archive, since the other libraries were not given it |
+| How the kind of source is told | A `MemorySource`, or code with `read_at` for a handle provider | A `MemorySource`, or code with `handle` for a handle provider | The variant of `MountSource` | Each library's own way to name a kind of object |
+| A path provider's methods | `stat`, `list`, and `read`, and for a writable mount `write`, `mkdir`, `remove`, `rmdir`, and `rename(old_path, new_path)` | The same, with `rename(oldPath, newPath)` | None | The same, up to each language's casing |
+| What `stat` returns | `Stat(kind, size, mtime_ns)` | `{ kind, size, mtimeNs }` | None | The same. The kind is required, and the size and the time are 0 when left out. The adapter makes the inode number, the link count, and the other two times |
+| What `list` returns | `(name, kind)` pairs | `{ name, kind }` objects | None | The same fields and rules, each in its language's plain record |
+| What `read` returns | `bytes`, `bytearray`, or `memoryview` | A `Buffer`, a `Uint8Array`, or a string, as UTF-8 | None | JavaScript code often holds a file's text as a string. Python keeps text and bytes apart, so it takes bytes alone |
+| An error a provider gives | An `OSError` whose errno `Errno` names, or a returned `Errno` | An error whose `code` is one of `Errno`'s names, or a returned name | `FsError::errno` or `FsError::fault` | Each language's way to carry an error. The errnos are the same, and any other error is a fault |
+| A returned `Errno` | The error, from any method | The error, from any method | None | The same |
+| What a method that changes files returns | Nothing. Any value but an `Errno` is ignored | Nothing. Any value but an `Errno` name is ignored | None | The same |
+| Waiting | A method may be `async def` in `run_async`. A blocking run refuses one before any work | A function may return a promise in `runAsync`. In `run`, a promise fails its call as a fault | `serve` never waits | Python can tell an `async def` before it calls it. JavaScript learns of a promise only from the call. Rust's engine asks synchronously, and a caller who must wait steps the run by hand |
+| The thread that calls a provider | The thread that called `run`, a turn, or `close`, or `run_async`'s event loop | JavaScript's own thread, always | The thread that steps the run, or that closes or drops the session | Each library calls code where its language runs it |
+| A handle provider | One method for each request, with keyword arguments. `set_times`, `readlink`, `symlink`, and `link` are optional, and each is given the request whole | One function, `handle(request)`, given the engine's request as `{ Kind: { fields } }` and answering `{ Reply: value }` | `serve(FsRequest)`, which returns an `FsReply` or an `FsError` | Node and Rust hand over the engine's own request. Python gives a method for each, as its path provider has |
+| A handle provider's open | `folder_only`, `follow_symlinks`, `create`, `exclusive`, `truncate`, `access` (`"ro"`, `"wo"`, or `"rw"`), and `append` | `folder_only`, `follow_symlinks`, `open_flags` (`create`, `exclusive`, and `truncate`), `access` (`"ReadOnly"`, `"WriteOnly"`, or `"ReadWrite"`), and `fd_flags` | The same as Node | One word, `folder_only`, asks for a folder in all three. Python gives the flags as keywords, and of the file's flags only `append`, which is the one that changes where a write goes |
+| A handle provider's close | The handle and `commit` | The handle and `commit` | The handle and `commit` | The same |
+| A handle provider's stat | `Stat(kind, size, mtime_ns)`, and the adapter makes the inode number from the path | The engine's `FileStat`: `dev`, `ino`, `file_type`, `nlink`, `size`, and three times | `FileStat` | Node and Rust answer in the engine's own type, whose kinds, `"RegularFile"` and `"Directory"`, are WASI's names. Python answers as its path provider does |
+| A number in an answer | An `int` | A whole number up to 2^53 - 1, or a `BigInt` up to 2^64 - 1 | A `u64` | A JavaScript number holds an integer exactly only up to 2^53 - 1 |
+| The bytes a path provider's open files may hold | `max_staged_bytes` | `maxStagedBytes` | None | The same, up to each language's casing |
 
 ## The File Record
 
@@ -119,7 +151,23 @@ Every result has `files`, the record of what the program's file calls did. It me
 
 - `calls` counts the program's file calls to its root, its grants, and its mounts, by the name of each call, such as `open`, `read_at`, `write`, and `stat_path`. These are the calls `max_file_calls` limits. Calls to the program's own files, such as Python's library, are not counted.
 - `faults` lists each call your code answered wrongly. A provider that raised an error that names no errno, or gave an answer of the wrong kind, made a fault. Each has the call, the path in the sandbox, and the reason. The reason names the error's type and the first line of its message, as in `TypeError: boom`. For a mount served by path, it begins with the name of the provider's method that failed, as in `read: TypeError: boom`.
-- `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` is where it was refused. It is `"call"`, `"close"`, `"sync"`, or `"exit"`, the last for the end of the run or of the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, a `"limit"`, or `"stopped"`. A write a stop threw away is refused at `"exit"`, with cause `"stopped"` and the errno ECANCELED.
+- `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` says where it was refused, and `cause` says why. A write a stop threw away is refused at `"end"`, with cause `"stopped"` and the errno ECANCELED.
+
+| `at` | Where the write was refused |
+|---|---|
+| `"call"` | At the program's own call, such as a write or a rename |
+| `"close"` | At a close of the file, which hands its writes over |
+| `"sync"` | At a sync of the file, which hands its writes over |
+| `"end"` | At the end of the run or the turn, which hands over the writes of each file still open, or throws them away at a stop |
+
+| `cause` | Why the write was refused |
+|---|---|
+| `"read-only"` | The grant or the mount is read-only |
+| `"denied"` | The folder or your provider said no, or had no room |
+| `"fault"` | Your code that serves the mount failed, or gave an answer of the wrong kind |
+| `"limit"` | A limit of the run's. It is either limit, the bytes a mount may hold for its open files or the file calls a run or a turn may make |
+| `"stopped"` | A stop threw the write away |
+
 
 At the program's own call, a write counts as refused when the folder is read-only, says no, or has no room, or when your code fails. An answer such as "exists" or "not found" is the program's to handle, and is not a refusal. Writes handed over at a close, a sync, or the end are refused whatever the error, because the program may never learn of it.
 
@@ -249,6 +297,8 @@ open files -> OSError: [Errno 33] No file descriptors available: '/notes/10.txt'
 file calls -> out of file calls
 ```
 
+A WebAssembly file of your own is compiled before it runs, and no limit stops the compile. Three more limits refuse such a file before it is compiled, with an error that names the limit. `max_wasm_bytes` is the largest file, 128 MiB by default. `max_wasm_blocks` is the most blocks, loops, and ifs one function may hold, 10,000 by default. `max_wasm_block_locals` is the most one function's blocks times its locals may come to, its parameters among them, 1,000,000 by default. The Python program wasiverse ships is well under all three. The time the compile takes counts against the time limit. A compile that uses all of it ends the call with `stopped` set to `timeout`, and none of the program runs. The size limit is checked on every call. The other two are checked only before a compile. So a file compiled once in a process runs from its cache under stricter limits. They bound compiling, not running. [The Security Model](security.md#what-the-sandbox-does-not-guard) says what these limits leave unbounded.
+
 [Set Limits](limits.md#a-starting-set) gives a starting set of limits, with the reason for each.
 
 ## What a Program Sees
@@ -274,7 +324,7 @@ The names differ, and so do some units. A time limit of ten seconds is `timeout_
 |---|---|---|---|---|---|
 | Time | `timeout_s`, seconds | `timeoutMs`, milliseconds | `timeout`, a `Duration` | `--timeout-s`, seconds | 60 seconds |
 | Compute | `max_fuel`, instructions | `maxFuel`, instructions | `max_fuel`, instructions | `--max-fuel`, instructions | none |
-| Memory | `max_memory_bytes`, bytes | `maxMemoryBytes`, bytes | `max_memory_bytes`, bytes | `--max-memory-mib`, MiB | 1 GiB |
+| Memory | `max_memory_bytes`, bytes | `maxMemoryBytes`, bytes | `max_memory_bytes`, bytes | `--max-memory-bytes`, bytes | 1 GiB |
 | Output | `max_output_bytes`, bytes | `maxOutputBytes`, bytes | `max_output_bytes`, bytes | `--max-output-bytes`, bytes | 16 MiB |
 | File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` | 10,000 |
 | Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |

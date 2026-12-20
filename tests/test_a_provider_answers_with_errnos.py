@@ -283,7 +283,7 @@ def test_a_write_halfs_raised_oserror_is_a_refusal(artifacts_ready: Path) -> Non
     """A writable mount's provider that raises `OSError` (the host's numbers) at a create, a
     close, a `mkdir`, a `rename`, a `remove` and the ending's write-back gives the program and
     the record exactly what a provider returning the same members gives, and no fault. The
-    record holds a `RefusedWrite` with cause "refused" for the create it refused, the close, and
+    record holds a `RefusedWrite` with cause "denied" for the create it refused, the close, and
     the ending; EEXIST, EXDEV and EISDIR are answers the program handles, not refusals."""
 
     def content_only(make: Callable[[], BaseException]) -> Callable[[str, bytes], None]:
@@ -338,7 +338,7 @@ def test_a_write_halfs_raised_oserror_is_a_refusal(artifacts_ready: Path) -> Non
     }
     assert refused["/o"] == refused["/r"], refused
     assert refused["/o"] == [
-        ("open", ("/created",), Errno.EACCES, "call", "refused"),
-        ("close", ("/closed",), Errno.ENOSPC, "close", "refused"),
-        ("close", ("/left",), Errno.EDQUOT, "exit", "refused"),
+        ("open", ("/created",), Errno.EACCES, "call", "denied"),
+        ("close", ("/closed",), Errno.ENOSPC, "close", "denied"),
+        ("close", ("/left",), Errno.EDQUOT, "end", "denied"),
     ], refused

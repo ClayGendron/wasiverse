@@ -1751,7 +1751,7 @@ jobs:
           WASIVERSE_REQUIRE_POWERSHELL: "1"
         run: |
           set -euo pipefail
-          uv sync --group dev
+          uv sync --locked --group dev
           uv pip install --no-deps --no-index incoming/packed/*.whl
           uv run --no-sync pytest tests/test_install_ps1.py -q
 
@@ -1881,7 +1881,7 @@ jobs:
           # The artifact actions keep no file modes.
           chmod 755 "$cmd"
           "$cmd" --version
-          uv sync --group dev
+          uv sync --locked --group dev
           uv pip install --force-reinstall --no-deps incoming/packed/wasiverse-*.whl
 
           # Where the gate's downloads come from. With Stage 1's files, a mirror on this machine

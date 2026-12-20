@@ -223,7 +223,7 @@ impl HandleFs for HostDirFs {
                             }
                         }
                         Err(e) if e.kind() == ErrorKind::NotFound => {
-                            if !open_flags.create || folder_only || open_flags.directory {
+                            if !open_flags.create || folder_only {
                                 return Err(FsError::errno(Errno::NoEnt));
                             }
                         }
@@ -236,14 +236,14 @@ impl HandleFs for HostDirFs {
                 }
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                if !open_flags.create || folder_only || open_flags.directory {
+                if !open_flags.create || folder_only {
                     return Err(FsError::errno(Errno::NoEnt));
                 }
             }
             Err(e) => return Err(io_error_to_fs_error(e)),
         }
 
-        if folder_only || open_flags.directory {
+        if folder_only {
             return Err(FsError::errno(Errno::NotDir));
         }
 
@@ -745,11 +745,12 @@ impl HandleFs for HostDirFs {
     }
 }
 
+/// On Windows, refuse a path the folder would read as a device, a drive, or a stream, or as a
+/// name with its last dots and spaces trimmed, as a mount the caller serves does. Elsewhere
+/// these are ordinary names of the host's files.
 fn check_host_path(path: &str) -> Result<(), FsError> {
     #[cfg(windows)]
-    if path.contains(':') {
-        return Err(FsError::errno(Errno::Inval));
-    }
+    crate::path::check_host_name_parts(path).map_err(FsError::errno)?;
     let _ = path;
     Ok(())
 }

@@ -6,7 +6,9 @@ use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, invalid, js_co
 use serde_json::{Value, json};
 use wasiverse::results::{Display, DisplayData};
 use wasiverse::tools::{ToolCall, ToolRecord, Value as ToolValue};
-use wasiverse::{Answer, Completed, Errno, Error, Event, FsError, FsReply, Next, OutputStream};
+use wasiverse::{
+    Answer, Completed, Errno, Error, Event, FsError, FsReply, FsRequest, Next, OutputStream,
+};
 
 fn stream_name(s: OutputStream) -> &'static str {
     match s {
@@ -108,6 +110,15 @@ fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
 }
 
 /// What a step came to, for JavaScript.
+/// A file event as JavaScript reads it: the mount's name and the request.
+pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
+    json!({
+        "kind": "file",
+        "mount": mount,
+        "request": request,
+    })
+}
+
 pub fn next_json(next: Next) -> Value {
     match next {
         Next::Done(done) => json!({ "kind": "done", "result": completed_json(done) }),
@@ -123,14 +134,12 @@ fn event_json(event: Event) -> Value {
             "bytesB64": b64_encode(&chunk.data),
             "truncated": chunk.truncated,
         }),
-        Event::HostCall { request } => json!({ "kind": "raw", "requestB64": b64_encode(&request) }),
-        Event::File { mount, request } => json!({
-            "kind": "file",
-            "mount": mount,
-            "request": request,
-        }),
-        Event::Gate { call } => json!({ "kind": "gate", "call": call_json(&call) }),
-        Event::Tool { call } => json!({ "kind": "tool", "call": call_json(&call) }),
+        Event::HostCall { request, .. } => {
+            json!({ "kind": "raw", "requestB64": b64_encode(&request) })
+        }
+        Event::File { mount, request, .. } => file_event_json(&mount, &request),
+        Event::Gate { call, .. } => json!({ "kind": "gate", "call": call_json(&call) }),
+        Event::Tool { call, .. } => json!({ "kind": "tool", "call": call_json(&call) }),
         _ => json!({ "kind": "unknown" }),
     }
 }
@@ -256,9 +265,11 @@ fn display_json(d: &Display) -> Value {
     let data: Vec<Value> = d
         .data
         .iter()
-        .map(|(mime, content)| match content {
-            DisplayData::Text(t) => json!([mime, { "text": t }]),
-            DisplayData::Bytes(b) => json!([mime, { "b64": b64_encode(b) }]),
+        // A kind of content this binding does not know yet is left out.
+        .filter_map(|(mime, content)| match content {
+            DisplayData::Text(t) => Some(json!([mime, { "text": t }])),
+            DisplayData::Bytes(b) => Some(json!([mime, { "b64": b64_encode(b) }])),
+            _ => None,
         })
         .collect();
     json!({
@@ -273,7 +284,7 @@ pub fn completed_json(c: Completed) -> Value {
     let truncated: Vec<&str> = c.truncated.iter().map(|s| stream_name(*s)).collect();
     json!({
         "exitCode": c.exit_code,
-        "stopped": c.stopped,
+        "stopped": c.stopped.as_ref().map(wasiverse::StopReason::as_str),
         "stdoutB64": b64_encode(&c.stdout),
         "stderrB64": b64_encode(&c.stderr),
         "fuelUsed": c.fuel_used.map(js_count),
@@ -284,5 +295,6 @@ pub fn completed_json(c: Completed) -> Value {
         "value": c.value.as_ref().map(display_json),
         "displays": c.displays.iter().map(display_json).collect::<Vec<_>>(),
         "displaysTruncated": c.displays_truncated,
+        "peakMemoryBytes": js_count(c.peak_memory_bytes as u64),
     })
 }

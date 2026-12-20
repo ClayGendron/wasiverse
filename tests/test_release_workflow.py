@@ -313,11 +313,13 @@ def workspace_version() -> str:
 
 class PlanRepo:
     """A made-up repository holding what the plan step reads: a commit on main, one beside it,
-    and a rehearsal commit beside it whose workspace version has a hyphen."""
+    and beside that a rehearsal commit for each suffix, whose workspace version has a hyphen."""
 
     # The plan reads the workspace's version and, for a lane that builds Python and the host
     # files, the suites' shard list.
     READS = ("tests/suites/shards.py", "tests/suites/shards.toml")
+    # The forms a rehearsal's version takes after its hyphen: each is a rehearsal.
+    REHEARSALS = ("rc.1", "alpha", "1", "x")
 
     def __init__(self, path: Path, version: str) -> None:
         self.path = path
@@ -325,12 +327,17 @@ class PlanRepo:
         for rel in self.READS:
             (path / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO_ROOT / rel, path / rel)
+        # A runner lane checks the committed catalogs. These commits stand for catalogs that pin
+        # a precompiled module for every platform, so the lane is decided by its tag alone.
+        (path / "release").mkdir()
+        (path / "release" / "committed_pins.py").write_text("", encoding="utf-8")
         self.git("init", "-q", "-b", "main")
         self.on_main = self.commit(version, "on main")
         self.git("update-ref", "refs/remotes/origin/main", self.on_main)
         self.git("switch", "-q", "-c", "beside")
         self.off_main = self.commit(version, "beside main")
-        self.rehearsal = self.commit(f"{version}-rc.1", "a rehearsal")
+        self.rehearsals = {s: self.commit(f"{version}-{s}", s) for s in self.REHEARSALS}
+        self.rehearsal = self.rehearsals["rc.1"]
 
     def git(self, *args: str) -> str:
         done = subprocess.run(
@@ -356,17 +363,125 @@ class PlanRepo:
         return self.path
 
 
-# The jobs that publish or read back what was published. Each needs the plan to say the run is
-# not a rehearsal, so a prerelease tag cannot reach one even if the plan let it through.
-PUBLISH_ONLY_JOBS = (
-    "publish-github-release",
-    "publish-pypi",
-    "verify-pypi",
-    "publish-npm",
-    "publish-crates",
-    "post-publish-assets",
-    "post-publish-confirm",
-)
+def stand_in_curl(folder: Path) -> tuple[str, Path]:
+    """A PATH whose `curl` asks no host: it writes down each address and answers 404, as a
+    registry does for a version it has never held."""
+    folder.mkdir()
+    asked = folder / "asked"
+    curl = folder / "curl"
+    curl.write_text(f'#!/bin/sh\necho "$*" >> "{asked}"\nprintf 404\n', encoding="utf-8")
+    curl.chmod(0o755)
+    path = os.pathsep.join((str(folder), str(Path(sys.executable).parent), os.environ["PATH"]))
+    return path, asked
+
+
+# The jobs that sign or attest a rehearsal on purpose, each with its reason. Any other job that
+# holds a write permission, names an environment, or reads a secret publishes, so it must check
+# that the run is not a rehearsal.
+SIGN_A_REHEARSAL: dict[str, str] = {
+    "stage1-manifest-and-attest": "attests the programs, so a rehearsal shows attesting works",
+    "stage2-attest-and-verify": "attests and verifies the host files, as the release will",
+    "sign-macos": "signs and notarizes the macOS command, so a rehearsal shows the keys work",
+    "sign-windows": "signs the Windows command, so a rehearsal shows the service works",
+}
+NOT_A_REHEARSAL = "needs.plan-lane.outputs.prerelease == 'false'"
+
+
+def holds_power(j: dict[str, Any]) -> list[str]:
+    """What a job holds that a run of a rehearsal must not use: a write permission, an
+    environment, or a secret other than the run's own token."""
+    held = []
+    permissions = j.get("permissions", {})
+    if isinstance(permissions, str):
+        if permissions != "read-all":
+            held.append(f"permissions {permissions}")
+    else:
+        held += [f"{k}: write" for k, v in permissions.items() if str(v) == "write"]
+    if j.get("environment"):
+        held.append("an environment")
+    secrets = set(re.findall(r"secrets\.(\w+)", str(j))) - {"GITHUB_TOKEN"}
+    held += [f"secrets.{s}" for s in sorted(secrets)]
+    return held
+
+
+def publishing_jobs(wf: dict[str, Any]) -> set[str]:
+    """The jobs that hold a power and are not named to sign a rehearsal, and every job after one
+    of them, which reads back what it published."""
+    found = {n for n, j in wf["jobs"].items() if holds_power(j) and n not in SIGN_A_REHEARSAL}
+    while True:
+        after = {n for n in wf["jobs"] if set(needs(wf, n)) & found} - found
+        if not after:
+            return found
+        found |= after
+
+
+def rehearsal_faults(wf: dict[str, Any]) -> list[str]:
+    faults = []
+    if wf.get("permissions") != {}:
+        faults.append(f"the workflow grants {wf.get('permissions')!r} to every job")
+    for name in sorted(publishing_jobs(wf)):
+        condition = str(job(wf, name).get("if", "")).strip()
+        if condition.startswith("${{") and condition.endswith("}}"):
+            condition = condition[3:-2].strip()
+        clauses = [c.strip() for c in condition.split("&&")]
+        # One clause of a condition joined by `&&` alone, so no other clause can let it through.
+        if NOT_A_REHEARSAL not in clauses or "||" in condition:
+            faults.append(f"{name} holds {holds_power(job(wf, name))} and runs on a rehearsal")
+        if "plan-lane" not in needs(wf, name):
+            faults.append(f"{name} does not need plan-lane")
+    for name in SIGN_A_REHEARSAL:
+        if name not in wf["jobs"] or not holds_power(job(wf, name)):
+            faults.append(f"{name} is named to sign a rehearsal and holds nothing")
+    return faults
+
+
+def test_every_job_that_could_publish_refuses_a_rehearsal(wf: dict[str, Any]) -> None:
+    assert rehearsal_faults(wf) == []
+    assert publishing_jobs(wf)
+
+
+def test_the_rehearsal_check_finds_a_new_job_that_could_publish(wf: dict[str, Any]) -> None:
+    plain = {"needs": ["plan-lane"], "if": "needs.plan-lane.outputs.is_tag == 'true'"}
+    powers = [{"permissions": {scope: "write"}} for scope in WRITE_SCOPES]
+    powers += [{"permissions": "write-all"}, {"environment": "somewhere"}]
+    powers += [{"steps": [{"env": {"T": "${{ secrets.A_TOKEN }}"}, "run": "true"}]}]
+    for power in powers:
+        changed = {**wf, "jobs": {**wf["jobs"], "publish-extra": {**plain, **power}}}
+        assert rehearsal_faults(changed), power
+        # The same job checking for a rehearsal passes, and loses it to an `||`.
+        checked = {**plain, **power, "if": f"{plain['if']} && {NOT_A_REHEARSAL}"}
+        changed["jobs"]["publish-extra"] = checked
+        assert rehearsal_faults(changed) == [], power
+        changed["jobs"]["publish-extra"] = {**checked, "if": f"{checked['if']} || always()"}
+        assert rehearsal_faults(changed), power
+    # A job after a publishing one reads back what it published, so it checks too.
+    reader = {"needs": ["plan-lane", "publish-github-release"], "if": "always()"}
+    assert rehearsal_faults({**wf, "jobs": {**wf["jobs"], "read-extra": reader}})
+    assert rehearsal_faults({**wf, "permissions": {"contents": "write"}})
+
+
+WRITE_SCOPES = ("contents", "id-token", "packages", "attestations", "pages")
+PUBLISH_VARIABLE = "vars.ENABLE_WASIVERSE_PUBLISH"
+
+
+def test_the_plan_reads_all_of_main_and_the_one_publish_switch(wf: dict[str, Any]) -> None:
+    """The ancestry check needs main's history: a shallow checkout holds no `origin/main`, and
+    would refuse every real tag, which only the real tag would show."""
+    plan = job(wf, "plan-lane")
+    checkout = [s for s in plan["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkout) == 1 and checkout[0]["with"]["fetch-depth"] == 0
+    step = next(s for s in plan["steps"] if s.get("id") == "plan")
+    assert step["env"]["PUBLISH_ENABLED"] == f"${{{{ {PUBLISH_VARIABLE} }}}}"
+    # Publishing is switched by that one variable: no other has PUBLISH in its name, and the
+    # only variable a job's condition reads is it, compared to 'true'.
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert {v for v in re.findall(r"vars\.(\w+)", text) if "PUBLISH" in v} == {
+        PUBLISH_VARIABLE.removeprefix("vars.")
+    }
+    for name, j in wf["jobs"].items():
+        condition = str(j.get("if", ""))
+        for read in re.findall(r"vars\.\w+[^&|)]*", condition):
+            assert read.strip() == f"{PUBLISH_VARIABLE} == 'true'", (name, read)
 
 
 def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
@@ -374,33 +489,50 @@ def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
 ) -> None:
     plan = job(wf, "plan-lane")
     assert plan["outputs"]["prerelease"] == "${{ steps.plan.outputs.prerelease }}"
-    for name in PUBLISH_ONLY_JOBS:
-        condition = job(wf, name)["if"]
-        assert "needs.plan-lane.outputs.prerelease == 'false'" in condition, name
-        assert "||" not in condition and "plan-lane" in needs(wf, name), name
     step = next(s for s in plan["steps"] if s.get("id") == "plan")
     version = workspace_version()
     repo = PlanRepo(tmp_path / "repo", version)
+    path, asked = stand_in_curl(tmp_path / "bin")
     real = f"refs/tags/wasiverse-v{version}"
-    rehearsal = f"refs/tags/wasiverse-v{version}-rc.1"
     guest = "refs/tags/sec-guest-awk-1"
-    on, off, rc = repo.on_main, repo.off_main, repo.rehearsal
+    runner = "refs/tags/sec-runner-1"
+    on, off = repo.on_main, repo.off_main
+    ancestor = "must be an ancestor of origin/main"
+    mismatch = "disagrees with workspace version"
     # (ref, commit, publishing on) -> the plan's `prerelease`, or the refusal's words.
-    cases = {
-        (real, on, False): "false",
-        (real, on, True): "false",
-        (real, off, False): "must be an ancestor of origin/main",
-        (real, off, True): "must be an ancestor of origin/main",
-        (rehearsal, rc, False): "true",
-        (rehearsal, rc, True): "never publishes",
-        (guest, on, False): "false",
-        (guest, off, False): "must be an ancestor of origin/main",
-        (guest, off, True): "must be an ancestor of origin/main",
-        ("refs/heads/dev", off, True): "false",
-    }
+    cases: dict[tuple[str, str, bool], str] = {}
+    for publishing in (False, True):
+        cases |= {
+            (real, on, publishing): "false",
+            (real, off, publishing): ancestor,
+            (guest, on, publishing): "false",
+            (guest, off, publishing): ancestor,
+            (runner, on, publishing): "false",
+            (runner, off, publishing): ancestor,
+            ("refs/heads/dev", off, publishing): "false",
+            ("refs/tags/release-v1", on, publishing): "unrecognized release tag",
+        }
+        for suffix, sha in repo.rehearsals.items():
+            want = "never publishes" if publishing else "true"
+            cases[(f"{real}-{suffix}", sha, publishing)] = want
+            # A rehearsal's tag on a commit of the release's version is not its version.
+            cases[(f"{real}-{suffix}", on, publishing)] = mismatch
+        # Tags that look like the release's but are not its version, each refused.
+        for tag in (
+            f"wasiverse-v{version}-",
+            f"wasiverse-v{version}+build",
+            f"wasiverse-v{version}.post1",
+            f"wasiverse-v{version}rc1",
+            f"wasiverse-v{version}_rc1",
+            f"wasiverse-v-{version}",
+            "wasiverse-vX",
+            "wasiverse-v",
+        ):
+            cases[(f"refs/tags/{tag}", on, publishing)] = mismatch
     for i, ((ref, sha, publishing), want) in enumerate(cases.items()):
         output = tmp_path / f"output-{i}"
         env = {
+            "PATH": path,
             "EVENT_REF": ref,
             "GITHUB_SHA": sha,
             "INPUT_LANE": "full",
@@ -409,6 +541,7 @@ def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
             "WINDOWS_SERVICE": "none",
             "GITHUB_OUTPUT": str(output),
         }
+        asked.unlink(missing_ok=True)
         done = run_bash(step["run"], repo.at(sha), env)
         case = (ref, sha == on, publishing)
         if want in ("true", "false"):
@@ -418,6 +551,9 @@ def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
         else:
             assert done.returncode != 0 and want in done.stderr, (case, done.stderr)
             assert not output.exists() or "prerelease=" not in output.read_text("utf-8"), case
+        # Only a runner tag on main with publishing on asks the registries, and only after its
+        # commit is found on main.
+        assert asked.exists() is (ref == runner and sha == on and publishing), case
 
 
 def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_path: Path) -> None:
@@ -512,6 +648,8 @@ def test_a_tag_packs_an_unsigned_command_for_windows_alone_and_only_when_told(
 def test_the_release_notes_say_when_the_windows_command_is_unsigned(
     wf: dict[str, Any], tmp_path: Path
 ) -> None:
+    from tests.test_install_page import verify_faults
+
     release = job(wf, "publish-github-release")
     step = next(s for s in release["steps"] if "build/release-notes.md" in s.get("run", ""))
     assert step["env"]["SIGN_WINDOWS"] == "${{ needs.plan-lane.outputs.sign_windows }}"
@@ -536,6 +674,8 @@ def test_the_release_notes_say_when_the_windows_command_is_unsigned(
             " --signer-workflow o/r/.github/workflows/release.yml"
             " --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners"
         ) in notes
+        # And so is every other verify line the notes hold, by the pages' own check.
+        assert verify_faults(notes, "o/r", "wasiverse-v0.1.0") == [], notes
         assert ("The Windows command is not signed." in notes) is said, (signs, runners)
         built = runners == "true"
         assert ("built for Linux with glibc, macOS, and Windows" in notes) is built, runners
@@ -1618,35 +1758,153 @@ def test_a_failed_guest_build_keeps_the_python_layers_it_made(wf: dict[str, Any]
 # signs, attests, or publishes. A cache that feeds nothing shipped is named here with its reason.
 CACHES_THAT_FEED_NOTHING_SHIPPED: dict[tuple[str, str], str] = {}
 OFF_ON_A_TAG = "needs.plan-lane.outputs.is_tag != 'true'"
+# The actions read for a cache of their own and found to keep none. Any other action is refused
+# until it is read and named here or given a rule below.
+KEEPS_NO_CACHE = ("actions/checkout", "actions/upload-artifact", "actions/attest")
+KEEPS_NO_CACHE += ("astral-sh/attest-action",)
+# Bytes from another run or from a cache, reached from a script: a cache tool, a wrapper that
+# serves the compiler's output from one, or a download of another run's files.
+CACHE_IN_A_SCRIPT = re.compile(
+    r"\bsccache\b|RUSTC_WRAPPER|SCCACHE_|rust-cache|actions/cache|ACTIONS_CACHE_URL"
+    r"|\bgh\s+cache\b|\bgh\s+run\s+download\b|\bgh\s+api\b[^\n]*actions/(?:caches|artifacts)"
+)
+CACHE_IN_AN_ENV = re.compile(r"^(?:RUSTC_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|SCCACHE_\w*)$")
+
+
+def walked_steps(
+    root: Path, steps: list[dict[str, Any]], where: str, seen: tuple[str, ...] = ()
+) -> list[tuple[str, dict[str, Any], bool]]:
+    """Each step, whether it is a local action whose own steps were read, and after such a step
+    the steps of its action file, walked the same way."""
+    import yaml
+
+    found = []
+    for step in steps:
+        uses = str(step.get("uses", ""))
+        folder = root / uses
+        files = [folder / n for n in ("action.yml", "action.yaml") if (folder / n).is_file()]
+        if not uses.startswith("./") or not files or uses in seen:
+            found.append((where, step, False))
+            continue
+        runs = (yaml.safe_load(files[0].read_text(encoding="utf-8")) or {}).get("runs", {})
+        read = runs.get("using") == "composite"
+        found.append((where, step, read))
+        if read:
+            found += walked_steps(root, runs.get("steps", []), f"{where} > {uses}", (*seen, uses))
+    return found
+
+
+def cache_faults(wf: dict[str, Any], root: Path = REPO_ROOT) -> tuple[list[str], list[str]]:
+    """Every way a step could feed a tag's run bytes another run made, and the restores found."""
+    faults: list[str] = []
+    restores: list[str] = []
+
+    def envs(where: str, env: Any) -> None:
+        for key, value in (env or {}).items():
+            if CACHE_IN_AN_ENV.match(str(key)) or "sccache" in str(value):
+                faults.append(f"{where}: env {key} serves the build from a cache")
+
+    envs("the workflow", wf.get("env"))
+    for name, j in wf["jobs"].items():
+        if "uses" in j:
+            faults.append(f"{name}: calls another workflow, whose steps are not read here")
+        envs(name, j.get("env"))
+        for where, step, read in walked_steps(root, list(j.get("steps", [])), name):
+            uses = str(step.get("uses", ""))
+            given = step.get("with") or {}
+            label = f"{where}: {step.get('name', uses or 'a run step')}"
+            envs(label, step.get("env"))
+            if CACHE_IN_A_SCRIPT.search(str(step.get("run", ""))):
+                faults.append(f"{label}: its script reaches a cache or another run's files")
+            action = uses.split("@", 1)[0]
+            condition = str(step.get("if", ""))
+            # One condition joined by `&&` alone, so no other clause can let a tag through.
+            off_on_a_tag = OFF_ON_A_TAG in condition and "||" not in condition
+            if not uses:
+                continue
+            if action in ("actions/cache", "actions/cache/restore"):
+                restores.append(label)
+                if (name, str(step.get("name", uses))) in CACHES_THAT_FEED_NOTHING_SHIPPED:
+                    continue
+                if not off_on_a_tag or "plan-lane" not in needs(wf, name):
+                    faults.append(f"{label}: restores a cache on a tag")
+            elif action == "actions/cache/save":
+                # A tag restores none, so a cache a tag saved would be read by no run.
+                if not off_on_a_tag:
+                    faults.append(f"{label}: saves a cache on a tag")
+            elif action == "astral-sh/setup-uv":
+                if str(given.get("enable-cache")).lower() != "false":
+                    faults.append(f"{label}: uv's own cache is on")
+            elif action == "actions/setup-node":
+                if str(given.get("package-manager-cache")).lower() != "false":
+                    faults.append(f"{label}: Node's own cache is on")
+            elif action == "actions/download-artifact":
+                # Without these the download reads this run's uploads alone.
+                taken = {"run-id", "github-token", "repository"} & set(given)
+                if taken:
+                    faults.append(f"{label}: downloads from another run ({sorted(taken)})")
+            elif uses.startswith("./"):
+                if not read:
+                    faults.append(f"{label}: a local action whose steps are not read here")
+            elif action not in KEEPS_NO_CACHE:
+                faults.append(f"{label}: {action} is an action not read for a cache")
+    return faults, restores
 
 
 def test_a_tag_restores_no_cache_that_feeds_a_shipped_file(wf: dict[str, Any]) -> None:
-    restores = []
-    for name, j in wf["jobs"].items():
-        for step in j.get("steps", []):
-            uses = str(step.get("uses", ""))
-            given = step.get("with") or {}
-            where = (name, str(step.get("name", uses)))
-            if uses.startswith(("actions/cache@", "actions/cache/restore@")):
-                restores.append(where)
-                if where in CACHES_THAT_FEED_NOTHING_SHIPPED:
-                    continue
-                # One condition joined by `&&` alone, so no other clause can let a tag through.
-                condition = str(step.get("if", ""))
-                assert OFF_ON_A_TAG in condition and "||" not in condition, where
-                assert "plan-lane" in needs(wf, name), where
-            elif uses.startswith("actions/cache/save@"):
-                # A tag restores none, so a cache a tag saved would be read by no run.
-                condition = str(step.get("if", ""))
-                assert OFF_ON_A_TAG in condition and "||" not in condition, where
-            elif uses.startswith("astral-sh/setup-uv@"):
-                assert str(given.get("enable-cache")).lower() == "false", where
-            elif uses.startswith("actions/setup-node@"):
-                assert str(given.get("package-manager-cache")).lower() == "false", where
-            else:
-                # A setup action that keeps a cache of its own would need a line above.
-                assert not re.match(r"[^/]+/(setup-|rust-cache|cache)", uses), where
-    assert restores == [("build-guests-linux", "Restore Python 28-step layer cache")]
+    faults, restores = cache_faults(wf)
+    assert faults == []
+    assert restores == ["build-guests-linux: Restore Python 28-step layer cache"]
+
+
+def test_the_cache_check_finds_each_way_around_it(wf: dict[str, Any], tmp_path: Path) -> None:
+    pin = "@" + "0" * 40
+
+    def planted(*steps: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
+        built = dict(job(wf, "build-guests-linux"))
+        built["steps"] = [*built["steps"], *steps]
+        if env:
+            built["env"] = {**built.get("env", {}), **env}
+        return {**wf, "jobs": {**wf["jobs"], "build-guests-linux": built}}
+
+    download = {"uses": f"actions/download-artifact{pin}", "with": {"name": "packed-x"}}
+    restore = {"uses": f"actions/cache/restore{pin}", "with": {"key": "k", "path": "p"}}
+    local = tmp_path / ".github" / "actions" / "layers"
+    local.mkdir(parents=True)
+    composite = {"runs": {"using": "composite", "steps": [restore]}}
+    import yaml
+
+    (local / "action.yml").write_text(yaml.safe_dump(composite), encoding="utf-8")
+    changes = {
+        "sccache's action": planted({"uses": f"mozilla-actions/sccache-action{pin}"}),
+        "rust-cache": planted({"uses": f"Swatinem/rust-cache{pin}"}),
+        "another setup action": planted({"uses": f"actions/setup-python{pin}"}),
+        "a wrapper in the job's env": planted({"run": "true"}, env={"RUSTC_WRAPPER": "sccache"}),
+        "sccache's settings": planted({"run": "true", "env": {"SCCACHE_GHA_ENABLED": "true"}}),
+        "sccache in a script": planted({"run": "sccache --start-server"}),
+        "gh cache": planted({"run": "gh cache list"}),
+        "gh run download": planted({"run": "gh run download 1 -n layers"}),
+        "the cache action's service": planted({"run": "npx actions/cache restore"}),
+        "another run's files": planted({**download, "with": {"name": "x", "run-id": "123"}}),
+        "a token for another run": planted(
+            {**download, "with": {"name": "x", "github-token": "${{ github.token }}"}}
+        ),
+        "a local action that restores": planted({"uses": "./.github/actions/layers"}),
+        "a local action not found": planted({"uses": "./.github/actions/absent"}),
+        "a restore on a tag": planted(restore),
+        "another workflow": {
+            **wf,
+            "jobs": {**wf["jobs"], "x": {"uses": "./.github/workflows/x.yml"}},
+        },
+    }
+    for change, changed in changes.items():
+        faults, _ = cache_faults(changed, tmp_path)
+        assert faults, change
+    # A local action whose steps keep no cache is read and passes.
+    composite["runs"]["steps"] = [{"run": "true", "shell": "bash"}]
+    (local / "action.yml").write_text(yaml.safe_dump(composite), encoding="utf-8")
+    faults, _ = cache_faults(planted({"uses": "./.github/actions/layers"}), tmp_path)
+    assert faults == []
 
 
 def test_the_release_reads_no_cache_the_other_workflows_write(wf: dict[str, Any]) -> None:
@@ -1693,16 +1951,18 @@ def test_the_release_takes_one_packed_upload_for_each_platform_and_no_other(
             assert "not one for each platform" in done.stderr, what
 
 
-def test_the_guest_jobs_install_the_dev_tools_from_the_lock_as_it_stands(
+def test_every_job_installs_the_dev_tools_from_the_lock_as_it_stands(
     wf: dict[str, Any],
 ) -> None:
     """`uv sync` without `--locked` would write a new lock when the tree's is stale, and the job
-    would run tools no one reviewed. With it, a stale lock fails the job."""
-    for name in ("build-guests-linux", "test-built-guests", "verify-upstream-python-shards"):
-        syncs = re.findall(r"uv sync[^\n]*", scripts(job(wf, name)))
-        assert syncs, name
-        for line in syncs:
+    would run tools no one reviewed. With it, a stale lock fails the job. A runner lane skips the
+    guest jobs, so each job that syncs holds the lock itself."""
+    found = 0
+    for name, j in wf["jobs"].items():
+        for line in re.findall(r"\buv\s+sync\b[^\n]*", scripts(j)):
+            found += 1
             assert "--locked" in line.split(), (name, line)
+    assert found >= 5
 
 
 def _npm_setup(j: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -2025,3 +2285,177 @@ def test_no_build_that_ships_can_be_given_the_test_feature(wf: dict[str, Any]) -
                 assert not named, (path, feature, named)
         tables = {k: v for k, v in cargo.items() if k != "features"}
         assert TEST_FEATURE not in _named_features(tables), path
+
+
+SETUP_UV = "astral-sh/setup-uv@"
+# A script that installs uv by a means no checksum holds.
+OTHER_UV = re.compile(
+    r"astral\.sh/uv|\bpipx?3?\s+install\b[^\n]*\buv\b|\bbrew\s+install\b[^\n]*\buv\b"
+    r"|\bcargo\s+install\b[^\n]*\buv\b"
+)
+
+
+def uv_faults(docs: dict[str, dict[str, Any]]) -> list[str]:
+    """Each place a workflow or local action installs a uv other than the release's, or by other
+    means: the same action at the same commit, the same version, the checksum of the runner's
+    build from the platform table, and the action's own cache off."""
+    table = _release_module("platforms").PLATFORMS
+    by_runner = {p.runner: p.uv_sha256 for p in table}
+    release = docs["release.yml"]
+    setups = [
+        s
+        for j in release["jobs"].values()
+        for s in j.get("steps", [])
+        if str(s.get("uses", "")).startswith(SETUP_UV)
+    ]
+    if not setups:
+        return ["release.yml installs no uv"]
+    uses, version = setups[0]["uses"], str(setups[0]["with"]["version"])
+    faults = []
+
+    def held(where: str, step: dict[str, Any], runner: str, row_list: list[Any]) -> None:
+        given = step.get("with") or {}
+        if step["uses"] != uses:
+            faults.append(f"{where}: {step['uses']}, not release.yml's {uses}")
+        if set(given) != {"version", "checksum", "enable-cache"}:
+            faults.append(f"{where}: inputs {sorted(given)}, not version, checksum, enable-cache")
+        if str(given.get("version")) != version:
+            faults.append(f"{where}: uv {given.get('version')!r}, not {version!r}")
+        if str(given.get("enable-cache")).lower() != "false":
+            faults.append(f"{where}: the action's own cache is on")
+        checksum = str(given.get("checksum"))
+        if checksum == "${{ matrix.uv_checksum }}" and runner == "${{ matrix.runner }}":
+            # Each row's checksum is its runner's, row by row.
+            for row in row_list or [{}]:
+                if by_runner.get(row.get("runner")) != row.get("uv_checksum"):
+                    faults.append(f"{where}: row {row} takes another runner's uv")
+        elif by_runner.get(runner) != checksum:
+            faults.append(f"{where}: checksum {checksum!r} is not the table's for {runner!r}")
+
+    for file, doc in docs.items():
+        envs = [doc.get("env") or {}]
+        for name, j in (doc.get("jobs") or {}).items():
+            envs.append(j.get("env") or {})
+            include = ((j.get("strategy") or {}).get("matrix") or {}).get("include") or []
+            for i, step in enumerate(j.get("steps", [])):
+                where = f"{file} {name} step {i}"
+                envs.append(step.get("env") or {})
+                if OTHER_UV.search(str(step.get("run", ""))):
+                    faults.append(f"{where}: installs uv by a script")
+                if not str(step.get("uses", "")).startswith(SETUP_UV):
+                    continue
+                runner = str(j.get("runs-on", ""))
+                # A step of a matrix job that runs on one runner names it in its condition.
+                only = re.fullmatch(r"matrix\.os == '([^']+)'", str(step.get("if", "")))
+                if only:
+                    runner = only[1]
+                held(where, step, runner, include)
+        for step in (doc.get("runs") or {}).get("steps", []):
+            if str(step.get("uses", "")).startswith(SETUP_UV):
+                faults.append(f"{file}: installs uv in an action, apart from its job's runner")
+            if OTHER_UV.search(str(step.get("run", ""))):
+                faults.append(f"{file}: installs uv by a script")
+        # The Python set's key hashes UV_VERSION, so it names the uv that is installed.
+        for env in envs:
+            if "UV_VERSION" in env and str(env["UV_VERSION"]) != version:
+                faults.append(f"{file}: UV_VERSION {env['UV_VERSION']!r}, not {version!r}")
+    return faults
+
+
+def workflow_docs() -> dict[str, dict[str, Any]]:
+    import yaml
+
+    folder = REPO_ROOT / ".github"
+    files = sorted((folder / "workflows").glob("*.y*ml"))
+    files += sorted((folder / "actions").glob("*/action.y*ml"))
+    return {
+        f.relative_to(folder / "workflows").as_posix()
+        if f.parent.name == "workflows"
+        else f.relative_to(folder).as_posix(): yaml.safe_load(f.read_text(encoding="utf-8"))
+        for f in files
+    }
+
+
+def test_every_workflow_installs_the_release_s_uv_by_version_and_checksum(
+    wf: dict[str, Any],
+) -> None:
+    """The root lock is written by one uv. A workflow on another may read it otherwise, and one
+    installed without its checksum is whatever the download gave."""
+    docs = workflow_docs()
+    assert {"release.yml", "docs.yml", "set-cache.yml", "wasiverse-ci.yml"} <= set(docs)
+    assert uv_faults(docs) == []
+
+
+def test_the_uv_check_finds_each_other_uv(wf: dict[str, Any]) -> None:
+    docs = workflow_docs()
+    ci = docs["wasiverse-ci.yml"]
+    name, j = next(
+        (n, j)
+        for n, j in ci["jobs"].items()
+        if any(str(s.get("uses", "")).startswith(SETUP_UV) for s in j.get("steps", []))
+    )
+    at = next(i for i, s in enumerate(j["steps"]) if str(s.get("uses", "")).startswith(SETUP_UV))
+    step = j["steps"][at]
+
+    def changed(new_step: dict[str, Any] | None = None, env: Any = None) -> dict[str, Any]:
+        steps = list(j["steps"])
+        if new_step is not None:
+            steps[at] = new_step
+        new_job = {**j, "steps": steps, **({"env": env} if env is not None else {})}
+        return {**docs, "wasiverse-ci.yml": {**ci, "jobs": {**ci["jobs"], name: new_job}}}
+
+    w = step["with"]
+    for what, other in {
+        "another version": changed({**step, "with": {**w, "version": "0.9.22"}}),
+        "no checksum": changed({**step, "with": {k: v for k, v in w.items() if k != "checksum"}}),
+        "another runner's checksum": changed({**step, "with": {**w, "checksum": "0" * 64}}),
+        "the action's cache": changed({**step, "with": {**w, "enable-cache": True}}),
+        "another commit": changed({**step, "uses": SETUP_UV + "0" * 40}),
+        "the newest": changed({**step, "with": {**w, "version": "latest"}}),
+        "an extra input": changed({**step, "with": {**w, "python-version": "3.14"}}),
+        "an installer script": changed({"run": "curl -LsSf https://astral.sh/uv/install.sh | sh"}),
+        "pip": changed({"run": "pip install uv==0.9.22"}),
+        "the key's version": changed(env={"UV_VERSION": "0.9.22"}),
+    }.items():
+        assert uv_faults(other), what
+
+
+NOT_BY_HAND = "github.event_name != 'workflow_dispatch'"
+
+
+def test_the_site_deploys_a_release_tag_only_from_main(tmp_path: Path) -> None:
+    """A tag the release refuses, being off main, deploys no site: its install lines would name
+    a release that never comes. A hand run deploys the ref it is given, as before."""
+    import yaml
+
+    docs = yaml.safe_load(WORKFLOW.with_name("docs.yml").read_text(encoding="utf-8"))
+    deploy = docs["jobs"]["deploy"]
+    assert deploy["needs"] == "build"
+    assert deploy["if"] == (
+        "github.repository == 'ClayGendron/wasiverse' && (startsWith(github.ref, "
+        "'refs/tags/wasiverse-v') || github.event_name == 'workflow_dispatch')"
+    )
+    assert deploy["permissions"] == {"contents": "read", "pages": "write", "id-token": "write"}
+    steps = deploy["steps"]
+    uses = [str(s.get("uses", "")).split("@")[0] for s in steps]
+    checkout = steps[uses.index("actions/checkout")]
+    gate = next(s for s in steps if "merge-base" in str(s.get("run", "")))
+    # Every run but a hand run is checked, so a run of any other kind fails closed.
+    assert checkout["if"] == gate["if"] == NOT_BY_HAND
+    assert checkout["with"] == {"fetch-depth": 0, "persist-credentials": False}
+    assert (
+        uses.index("actions/checkout")
+        < steps.index(gate)
+        < uses.index("actions/configure-pages")
+        < uses.index("actions/deploy-pages")
+    )
+    repo = PlanRepo(tmp_path / "repo", workspace_version())
+    for sha, passes in ((repo.on_main, True), (repo.off_main, False), (repo.rehearsal, False)):
+        done = run_bash(gate["run"], repo.at(sha), {"GITHUB_SHA": sha, "TAG": "wasiverse-v0"})
+        assert (done.returncode == 0) is passes, (sha, done.stderr)
+        if not passes:
+            assert "must be an ancestor of origin/main" in done.stderr
+    # With no main to read, as after a shallow fetch, the tag is refused.
+    repo.git("update-ref", "-d", "refs/remotes/origin/main")
+    done = run_bash(gate["run"], repo.at(repo.on_main), {"GITHUB_SHA": repo.on_main, "TAG": "x"})
+    assert done.returncode != 0

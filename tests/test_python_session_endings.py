@@ -828,7 +828,7 @@ def test_a_turn_hands_its_open_files_writes_over_unless_it_is_stopped(
             assert source.writes("/f.txt") == [b"", b"data"], source.log
         else:
             thrown = wasiverse.RefusedWrite(
-                "/w", "close", ("/w/f.txt",), wasiverse.Errno.ECANCELED, "exit", "stopped"
+                "/w", "close", ("/w/f.txt",), wasiverse.Errno.ECANCELED, "end", "stopped"
             )
             assert (done.files.refused, done.files.refused_total) == ((thrown,), 1)
             assert source.writes("/f.txt") == [b""], source.log
@@ -952,3 +952,83 @@ def test_a_close_during_the_turns_hand_over_leaves_the_mount_to_the_caller(
     assert source.writers == {"MainThread"}, source.writers
     assert source.files == {"/a.txt": b"turn wrote a", "/b.txt": b"turn wrote b"}, source.log
     assert s.ended_reason == "closed"
+
+
+class InterruptingSource(LoggingSource):
+    """A `LoggingSource` whose first write with bytes raises `KeyboardInterrupt`, as Ctrl-C
+    landing in the caller's code does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.armed = True
+
+    def write(self, path: str, data: bytes) -> None:
+        if data and self.armed:
+            self.armed = False
+            self.log.append(("interrupted", path, bytes(data)))
+            raise KeyboardInterrupt
+        super().write(path, data)
+
+
+class AsyncInterruptingSource(InterruptingSource):
+    """The same, with a `write` that is a coroutine."""
+
+    async def write(self, path: str, data: bytes) -> None:  # type: ignore[override]
+        InterruptingSource.write(self, path, data)
+
+
+@pytest.mark.parametrize("way", ["run", "run_async", "run_async with an async provider"])
+def test_a_turn_its_caller_leaves_by_an_interrupt_ends_with_the_session(
+    artifacts_ready: Path, way: str
+) -> None:
+    """Ctrl-C lands in the caller's code for the first of two files a finished turn hands over.
+    The caller answers that call no more, so the session ends `closed` as the interrupt is
+    raised, and a later turn finds it ended. The interrupted call fails. The rest of the
+    hand-over, each file's close included, is served as a close's is, as a blocking run does,
+    so a blocking mount keeps both files, and an `async def` one cannot be awaited for them."""
+    source = AsyncInterruptingSource() if "async provider" in way else InterruptingSource()
+    opened = wasiverse.stats()["sessions_open"]
+    s = wasiverse.open_session("python", mounts=[wasiverse.Mount(source, "/w", writable=True)])
+    s.run("x = 1")
+    with pytest.raises(KeyboardInterrupt):
+        if way.startswith("run_async"):
+            asyncio.run(s.run_async(TWO_FILES_LEFT_OPEN))
+        else:
+            s.run(TWO_FILES_LEFT_OPEN)
+    assert s.ended_reason == "closed"
+    assert wasiverse.stats()["sessions_open"] == opened
+    with pytest.raises(wasiverse.SessionEnded):
+        s.run("1")
+    if "async provider" in way:
+        assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
+    else:
+        assert source.files == {"/a.txt": b"turn wrote a", "/b.txt": b"turn wrote b"}, source.log
+
+
+def test_a_turn_a_timeout_cancels_while_the_program_runs_ends_with_the_session(
+    artifacts_ready: Path,
+) -> None:
+    """`asyncio.wait_for` gives up on a turn whose program spins with a mount file open. The
+    timeout stops the program, so its writes are thrown away, and the session ends `closed`
+    as the timeout is raised."""
+    source = AsyncLoggingSource()
+    opened = wasiverse.stats()["sessions_open"]
+    s = wasiverse.open_session("python", mounts=[wasiverse.Mount(source, "/w", writable=True)])
+    s.run("x = 1")
+    code = (
+        "import os\n"
+        "fd = os.open('/w/a.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "os.write(fd, b'held')\n"
+        "while True: pass\n"
+    )
+
+    async def turn() -> None:
+        await asyncio.wait_for(s.run_async(code), 2)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(turn())
+    assert s.ended_reason == "closed"
+    assert wasiverse.stats()["sessions_open"] == opened
+    with pytest.raises(wasiverse.SessionEnded):
+        s.run("1")
+    assert source.files == {"/a.txt": b""}, source.log

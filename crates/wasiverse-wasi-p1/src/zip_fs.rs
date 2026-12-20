@@ -9,7 +9,7 @@ use crate::state::DEFAULT_MAX_STAGED_BYTES;
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek};
 use std::ops::Bound;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -287,7 +287,18 @@ impl ZipFs {
     ) -> Result<Self, FsError> {
         let file =
             File::open(outer_zip_path).map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
-        let mut outer = ZipArchive::new(file).map_err(zip_error_to_fs)?;
+        Self::from_inner_member_of(file, member_name, budget)
+    }
+
+    /// Read a nested ZIP member from the outer archive `outer`, already open, with a shared
+    /// `StagedByteBudget`.
+    #[doc(hidden)]
+    pub fn from_inner_member_of<R: Read + Seek>(
+        outer: R,
+        member_name: &str,
+        budget: StagedByteBudget,
+    ) -> Result<Self, FsError> {
+        let mut outer = ZipArchive::new(outer).map_err(zip_error_to_fs)?;
         let mut inner_entry = outer.by_name(member_name).map_err(zip_error_to_fs)?;
         let mut inner_bytes = Vec::with_capacity(usize::try_from(inner_entry.size()).unwrap_or(0));
         inner_entry
@@ -361,7 +372,7 @@ impl HandleFs for ZipFs {
                 stored_range,
                 ..
             } => {
-                if folder_only || open_flags.directory {
+                if folder_only {
                     return Err(FsError::errno(Errno::NotDir));
                 }
                 if let Some((start, end)) = *stored_range {

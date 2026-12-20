@@ -20,9 +20,10 @@ fn front_door(manifest: Option<&str>) -> Result<Wasiverse, String> {
     };
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let catalog = Catalog::from_toml_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    Wasiverse::with_options(WasiverseOptions {
-        catalog: Some(catalog),
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.catalog = Some(catalog);
+        o
     })
     .map_err(|e| e.to_string())
 }
@@ -40,11 +41,9 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         };
-        options.grants.push(Grant {
-            host_path: PathBuf::from(host),
-            sandbox_path: guest.to_string(),
-            writable: false,
-        });
+        options
+            .grants
+            .push(Grant::read_only(PathBuf::from(host), guest));
         words.drain(..2);
     }
     let Some((program, args)) = words.split_first() else {

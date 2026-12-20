@@ -1,13 +1,12 @@
 #![forbid(unsafe_code)]
-//! 18-operation handle-based filesystem protocol, host yield bridge, and simple path adapter.
+//! 18-operation handle-based filesystem protocol, host yield bridge, and the staging budget.
 
-use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType};
+use crate::types::{DirPage, Errno, FileStat};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 /// Unique identifier for a mount attached to a guest call.
@@ -18,6 +17,7 @@ pub type FsHandle = u64;
 
 /// Whether an open asks to read, to write, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AccessMode {
     ReadOnly,
     WriteOnly,
@@ -38,11 +38,10 @@ impl AccessMode {
 
 /// What an open asks for beyond reading and writing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenFlags {
     /// Make the file when it is not there.
     pub create: bool,
-    /// The path must be a folder.
-    pub directory: bool,
     /// With `create`, fail when the file is already there.
     pub exclusive: bool,
     /// Empty the file as it opens.
@@ -52,6 +51,7 @@ pub struct OpenFlags {
 /// How the program asked an open file to be written: at its end, without waiting, and whether a
 /// write is synced before it returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FdFlags {
     pub append: bool,
     pub dsync: bool,
@@ -62,6 +62,7 @@ pub struct FdFlags {
 
 /// Where a write puts its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum WriteTarget {
     /// Write at an explicit byte offset.
     At(u64),
@@ -71,6 +72,7 @@ pub enum WriteTarget {
 
 /// What a request to set a file's times asks for each time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum TimeSpec {
     /// Leave this time as it is.
     Omit,
@@ -83,10 +85,18 @@ pub enum TimeSpec {
 /// A provider's answer to an open: the number the later requests name the open file by, and
 /// the file's details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenedHandle {
     /// The provider's own number for the open file.
     pub handle: FsHandle,
     pub stat: FileStat,
+}
+
+impl OpenedHandle {
+    /// The open file the provider numbers `handle`, with its details.
+    pub fn new(handle: FsHandle, stat: FileStat) -> Self {
+        Self { handle, stat }
+    }
 }
 
 /// A file request's failure: the errno the program is answered with, and the reason. A fault is
@@ -211,8 +221,9 @@ pub trait HandleFs: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FsRequest {
-    /// Open `path`. `folder_only` asks for a folder, and `follow_symlinks` whether a link at
-    /// its end is followed.
+    /// Open `path`. `folder_only` asks for a folder, as `O_DIRECTORY` or a last `/` does, and
+    /// `follow_symlinks` whether a link at its end is followed.
+    #[non_exhaustive]
     Open {
         mount_id: MountId,
         path: String,
@@ -223,6 +234,7 @@ pub enum FsRequest {
         fd_flags: FdFlags,
     },
     /// Read at most `max_bytes` of an open file, from `offset`.
+    #[non_exhaustive]
     ReadAt {
         mount_id: MountId,
         handle: FsHandle,
@@ -230,6 +242,7 @@ pub enum FsRequest {
         max_bytes: usize,
     },
     /// Write `data` to an open file, where `target` says.
+    #[non_exhaustive]
     Write {
         mount_id: MountId,
         handle: FsHandle,
@@ -237,34 +250,40 @@ pub enum FsRequest {
         data: Vec<u8>,
     },
     /// Make an open file `size` bytes long.
+    #[non_exhaustive]
     SetSize {
         mount_id: MountId,
         handle: FsHandle,
         size: u64,
     },
     /// Change how an open file is written.
+    #[non_exhaustive]
     SetFlags {
         mount_id: MountId,
         handle: FsHandle,
         fd_flags: FdFlags,
     },
     /// The details of an open file.
+    #[non_exhaustive]
     StatHandle { mount_id: MountId, handle: FsHandle },
     /// Make an open file's writes last; with `data_only`, its bytes alone.
+    #[non_exhaustive]
     Sync {
         mount_id: MountId,
         handle: FsHandle,
         data_only: bool,
     },
-    /// Close an open file. `commit` is whether its writes are kept, and `at_exit` whether the
-    /// run or the turn is ending.
+    /// Close an open file. `commit` is whether its writes are kept. A close the end of the run
+    /// or the session makes is the same request as the program's own, since a provider does the
+    /// same for both. It keeps the writes or drops them, as `commit` says.
+    #[non_exhaustive]
     Close {
         mount_id: MountId,
         handle: FsHandle,
         commit: bool,
-        at_exit: bool,
     },
     /// List an open folder: at most `max_entries`, from `cursor`, the last page's `next_cursor`.
+    #[non_exhaustive]
     ReaddirPage {
         mount_id: MountId,
         handle: FsHandle,
@@ -272,24 +291,30 @@ pub enum FsRequest {
         max_entries: usize,
     },
     /// The details of `path`.
+    #[non_exhaustive]
     StatPath {
         mount_id: MountId,
         path: String,
         follow_symlinks: bool,
     },
     /// Make the folder `path`.
+    #[non_exhaustive]
     Mkdir { mount_id: MountId, path: String },
     /// Remove the file `path`.
+    #[non_exhaustive]
     Remove { mount_id: MountId, path: String },
     /// Remove the empty folder `path`.
+    #[non_exhaustive]
     Rmdir { mount_id: MountId, path: String },
     /// Move `old_path` to `new_path`.
+    #[non_exhaustive]
     Rename {
         mount_id: MountId,
         old_path: String,
         new_path: String,
     },
     /// Set the times of `path`, or of an open file.
+    #[non_exhaustive]
     SetTimes {
         mount_id: MountId,
         path: Option<String>,
@@ -299,14 +324,17 @@ pub enum FsRequest {
         mtim: TimeSpec,
     },
     /// The target of the link `path`.
+    #[non_exhaustive]
     Readlink { mount_id: MountId, path: String },
     /// Make a link at `link_path` to `target`.
+    #[non_exhaustive]
     Symlink {
         mount_id: MountId,
         target: String,
         link_path: String,
     },
     /// Give the file `old_path` the name `new_path` as well.
+    #[non_exhaustive]
     Link {
         mount_id: MountId,
         old_path: String,
@@ -316,6 +344,28 @@ pub enum FsRequest {
 }
 
 impl FsRequest {
+    /// The close the engine sends for a handle left open at a run's end. A provider answers a
+    /// request and never builds one, so this is the engine's alone.
+    #[doc(hidden)]
+    pub fn close(mount_id: MountId, handle: FsHandle, commit: bool) -> Self {
+        Self::Close {
+            mount_id,
+            handle,
+            commit,
+        }
+    }
+
+    /// The sync the engine sends before it keeps a handle's writes. The engine's alone, as
+    /// [`FsRequest::close`] is.
+    #[doc(hidden)]
+    pub fn sync(mount_id: MountId, handle: FsHandle, data_only: bool) -> Self {
+        Self::Sync {
+            mount_id,
+            handle,
+            data_only,
+        }
+    }
+
     /// The mount the request is for.
     pub fn mount_id(&self) -> u32 {
         match self {
@@ -595,379 +645,4 @@ pub(crate) fn shrink_staged_vec(buf: &mut Vec<u8>, new_len: usize, budget: &Stag
     }
     let new_cap = buf.capacity();
     budget.release(old_cap.saturating_sub(new_cap));
-}
-
-/// Simple 3-method read-only path provider trait for standalone ergonomics.
-pub trait SimplePathFs: Send + Sync {
-    fn stat(&self, path: &str) -> Result<FileStat, FsError>;
-    fn list(&self, path: &str) -> Result<Vec<(String, FileType)>, FsError>;
-    fn read(&self, path: &str) -> Result<Vec<u8>, FsError>;
-
-    fn write(&self, _path: &str, _data: &[u8]) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Perm))
-    }
-    fn mkdir(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Perm))
-    }
-    fn remove(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Perm))
-    }
-    fn rmdir(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Perm))
-    }
-    fn rename(&self, _src: &str, _dst: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Perm))
-    }
-}
-
-#[derive(Debug)]
-struct AdaptedHandle {
-    path: String,
-    is_dir: bool,
-    writable: bool,
-    append: bool,
-    dirty: bool,
-    buffer: Vec<u8>,
-    stat: FileStat,
-}
-
-/// Adapts a simple 3-method RO / 8-method RW `SimplePathFs` onto the 18-op `HandleFs` protocol.
-pub struct PathFsAdapter<P: SimplePathFs> {
-    provider: P,
-    writable: bool,
-    budget: StagedByteBudget,
-    inner: Mutex<AdapterState>,
-}
-
-#[derive(Default)]
-struct AdapterState {
-    next_handle: FsHandle,
-    handles: BTreeMap<FsHandle, AdaptedHandle>,
-}
-
-impl<P: SimplePathFs> Drop for PathFsAdapter<P> {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            for (_, h) in std::mem::take(&mut guard.handles) {
-                self.budget.release(h.buffer.capacity());
-            }
-        }
-    }
-}
-
-impl<P: SimplePathFs> PathFsAdapter<P> {
-    pub fn new(provider: P, writable: bool, max_staged_bytes: usize) -> Self {
-        Self::with_budget(provider, writable, StagedByteBudget::new(max_staged_bytes))
-    }
-
-    pub fn with_budget(provider: P, writable: bool, budget: StagedByteBudget) -> Self {
-        Self {
-            provider,
-            writable,
-            budget,
-            inner: Mutex::new(AdapterState {
-                next_handle: 1,
-                handles: BTreeMap::new(),
-            }),
-        }
-    }
-
-    pub fn into_arc(self) -> Arc<dyn HandleFs>
-    where
-        P: 'static,
-    {
-        Arc::new(self)
-    }
-
-    fn path_ino(path: &str) -> u64 {
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in path.bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x100000001b3);
-        }
-        if h == 0 { 1 } else { h }
-    }
-}
-
-impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
-    fn open(
-        &self,
-        path: &str,
-        folder_only: bool,
-        _follow_symlinks: bool,
-        open_flags: OpenFlags,
-        access: AccessMode,
-        fd_flags: FdFlags,
-    ) -> Result<OpenedHandle, FsError> {
-        let needs_write =
-            access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append;
-        if needs_write && !self.writable {
-            return Err(FsError::errno(Errno::Perm));
-        }
-
-        let existing = match self.provider.stat(path) {
-            Ok(st) => Some(st),
-            Err(e) if e.errno == Errno::NoEnt => None,
-            Err(e) => return Err(e),
-        };
-
-        let (is_dir, stat, buffer, dirty) = match existing {
-            Some(st) => {
-                if open_flags.create && open_flags.exclusive {
-                    return Err(FsError::errno(Errno::Exist));
-                }
-                if st.file_type == FileType::Directory {
-                    if needs_write {
-                        return Err(FsError::errno(Errno::IsDir));
-                    }
-                    (true, st, Vec::new(), false)
-                } else {
-                    if folder_only || open_flags.directory {
-                        return Err(FsError::errno(Errno::NotDir));
-                    }
-                    if open_flags.truncate {
-                        let mut new_st = st;
-                        new_st.size = 0;
-                        (false, new_st, Vec::new(), true)
-                    } else if access.allows_read() || needs_write {
-                        if st.size > self.budget.remaining() as u64 {
-                            return Err(FsError::errno(Errno::Fbig));
-                        }
-                        let mut data = self.provider.read(path)?;
-                        data.shrink_to_fit();
-                        let mut new_st = st;
-                        new_st.size = data.len() as u64;
-                        (false, new_st, data, false)
-                    } else {
-                        (false, st, Vec::new(), false)
-                    }
-                }
-            }
-            None => {
-                if !open_flags.create || folder_only || open_flags.directory {
-                    return Err(FsError::errno(Errno::NoEnt));
-                }
-                let st = FileStat::regular(Self::path_ino(path), 0, 0);
-                // Persist empty file immediately on exclusive create so O_CREAT|O_EXCL is observable.
-                if open_flags.exclusive {
-                    self.provider.write(path, &[])?;
-                }
-                (false, st, Vec::new(), true)
-            }
-        };
-
-        let cap = buffer.capacity();
-        if !self.budget.try_reserve(cap) {
-            return Err(FsError::errno(Errno::Fbig));
-        }
-        let mut guard = self.inner.lock().unwrap();
-        let handle = guard.next_handle;
-        guard.next_handle += 1;
-        guard.handles.insert(
-            handle,
-            AdaptedHandle {
-                path: path.to_string(),
-                is_dir,
-                writable: needs_write,
-                append: fd_flags.append,
-                dirty,
-                buffer,
-                stat: stat.clone(),
-            },
-        );
-        Ok(OpenedHandle { handle, stat })
-    }
-
-    fn read_at(&self, handle: FsHandle, offset: u64, max_bytes: usize) -> Result<Vec<u8>, FsError> {
-        let guard = self.inner.lock().unwrap();
-        let entry = guard.handles.get(&handle).ok_or(Errno::Badf)?;
-        if entry.is_dir {
-            return Err(FsError::errno(Errno::IsDir));
-        }
-        let Ok(off) = usize::try_from(offset) else {
-            return Ok(Vec::new());
-        };
-        if off >= entry.buffer.len() {
-            return Ok(Vec::new());
-        }
-        let end = off.saturating_add(max_bytes).min(entry.buffer.len());
-        Ok(entry.buffer[off..end].to_vec())
-    }
-
-    fn write(&self, handle: FsHandle, target: WriteTarget, data: &[u8]) -> Result<u64, FsError> {
-        let mut guard = self.inner.lock().unwrap();
-        let entry = guard.handles.get_mut(&handle).ok_or(Errno::Badf)?;
-        if entry.is_dir {
-            return Err(FsError::errno(Errno::IsDir));
-        }
-        if !entry.writable {
-            return Err(FsError::errno(Errno::Badf));
-        }
-        let start = match target {
-            WriteTarget::Append => entry.buffer.len(),
-            WriteTarget::At(_) if entry.append => entry.buffer.len(),
-            WriteTarget::At(off) => usize::try_from(off).map_err(|_| Errno::Fbig)?,
-        };
-        let end = start.checked_add(data.len()).ok_or(Errno::Fbig)?;
-        let new_len = end.max(entry.buffer.len());
-        if new_len > entry.buffer.len() {
-            grow_staged_vec(&mut entry.buffer, new_len, &self.budget)?;
-        }
-        entry.buffer[start..start + data.len()].copy_from_slice(data);
-        entry.stat.size = entry.buffer.len() as u64;
-        entry.dirty = true;
-        Ok(data.len() as u64)
-    }
-
-    fn set_size(&self, handle: FsHandle, size: u64) -> Result<(), FsError> {
-        let new_len = usize::try_from(size).map_err(|_| Errno::Fbig)?;
-        let mut guard = self.inner.lock().unwrap();
-        let entry = guard.handles.get_mut(&handle).ok_or(Errno::Badf)?;
-        if entry.is_dir {
-            return Err(FsError::errno(Errno::IsDir));
-        }
-        if !entry.writable {
-            return Err(FsError::errno(Errno::Badf));
-        }
-        if new_len > entry.buffer.len() {
-            grow_staged_vec(&mut entry.buffer, new_len, &self.budget)?;
-        } else if new_len < entry.buffer.len() {
-            shrink_staged_vec(&mut entry.buffer, new_len, &self.budget);
-        }
-        entry.stat.size = size;
-        entry.dirty = true;
-        Ok(())
-    }
-
-    fn set_flags(&self, handle: FsHandle, fd_flags: FdFlags) -> Result<(), FsError> {
-        let mut guard = self.inner.lock().unwrap();
-        let entry = guard.handles.get_mut(&handle).ok_or(Errno::Badf)?;
-        entry.append = fd_flags.append;
-        Ok(())
-    }
-
-    fn stat_handle(&self, handle: FsHandle) -> Result<FileStat, FsError> {
-        let guard = self.inner.lock().unwrap();
-        let entry = guard.handles.get(&handle).ok_or(Errno::Badf)?;
-        Ok(entry.stat.clone())
-    }
-
-    fn sync(&self, handle: FsHandle, _data_only: bool) -> Result<(), FsError> {
-        let flush = {
-            let guard = self.inner.lock().unwrap();
-            let entry = guard.handles.get(&handle).ok_or(Errno::Badf)?;
-            if entry.dirty && entry.writable {
-                Some((entry.path.clone(), entry.buffer.clone()))
-            } else {
-                None
-            }
-        };
-        if let Some((path, bytes)) = flush {
-            self.provider.write(&path, &bytes)?;
-            let mut guard = self.inner.lock().unwrap();
-            if let Some(entry) = guard.handles.get_mut(&handle) {
-                entry.dirty = false;
-            }
-        }
-        Ok(())
-    }
-
-    fn close(&self, handle: FsHandle, commit: bool) -> Result<(), FsError> {
-        let removed = {
-            let mut guard = self.inner.lock().unwrap();
-            guard.handles.remove(&handle).ok_or(Errno::Badf)?
-        };
-        let cap = removed.buffer.capacity();
-        let res = if commit && removed.dirty && removed.writable {
-            self.provider.write(&removed.path, &removed.buffer)
-        } else {
-            Ok(())
-        };
-        drop(removed);
-        self.budget.release(cap);
-        res
-    }
-
-    fn readdir_page(
-        &self,
-        handle: FsHandle,
-        cursor: Option<&str>,
-        max_entries: usize,
-    ) -> Result<DirPage, FsError> {
-        let path = {
-            let guard = self.inner.lock().unwrap();
-            let entry = guard.handles.get(&handle).ok_or(Errno::Badf)?;
-            if !entry.is_dir {
-                return Err(FsError::errno(Errno::NotDir));
-            }
-            entry.path.clone()
-        };
-        let mut listed = self.provider.list(&path)?;
-        listed.sort_by(|a, b| a.0.cmp(&b.0));
-        let start_idx = match cursor {
-            None => 0,
-            Some(c) => listed
-                .iter()
-                .position(|(name, _)| name.as_str() > c)
-                .unwrap_or(listed.len()),
-        };
-        let take = max_entries.max(1);
-        let slice = &listed[start_idx..listed.len().min(start_idx + take)];
-        let next_cursor = if start_idx + slice.len() < listed.len() {
-            slice.last().map(|(n, _)| n.clone())
-        } else {
-            None
-        };
-        let entries = slice
-            .iter()
-            .map(|(name, file_type)| {
-                let full = if path.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{path}/{name}")
-                };
-                DirEntry {
-                    name: name.clone(),
-                    file_type: *file_type,
-                    ino: Self::path_ino(&full),
-                }
-            })
-            .collect();
-        Ok(DirPage {
-            entries,
-            next_cursor,
-        })
-    }
-
-    fn stat_path(&self, path: &str, _follow_symlinks: bool) -> Result<FileStat, FsError> {
-        self.provider.stat(path)
-    }
-
-    fn mkdir(&self, path: &str) -> Result<(), FsError> {
-        if !self.writable {
-            return Err(FsError::errno(Errno::Perm));
-        }
-        self.provider.mkdir(path)
-    }
-
-    fn unlink(&self, path: &str) -> Result<(), FsError> {
-        if !self.writable {
-            return Err(FsError::errno(Errno::Perm));
-        }
-        self.provider.remove(path)
-    }
-
-    fn rmdir(&self, path: &str) -> Result<(), FsError> {
-        if !self.writable {
-            return Err(FsError::errno(Errno::Perm));
-        }
-        self.provider.rmdir(path)
-    }
-
-    fn rename(&self, old_path: &str, new_path: &str) -> Result<(), FsError> {
-        if !self.writable {
-            return Err(FsError::errno(Errno::Perm));
-        }
-        self.provider.rename(old_path, new_path)
-    }
 }

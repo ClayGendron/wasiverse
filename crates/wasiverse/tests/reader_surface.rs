@@ -10,6 +10,8 @@
 use std::error::Error as _;
 use std::time::Duration;
 
+use serde_json::json;
+
 use wasiverse::tools::{self, Value};
 use wasiverse::{
     AccessMode, DirEntry, DirPage, Errno, FdFlags, FileStat, FileType, FsError, FsReply, FsRequest,
@@ -124,16 +126,7 @@ struct OneFile;
 const HELLO: &[u8] = b"hello\n";
 
 fn stat(file_type: FileType, ino: u64, size: u64) -> FileStat {
-    FileStat {
-        dev: 1,
-        ino,
-        file_type,
-        nlink: 1,
-        size,
-        atim_ns: 0,
-        mtim_ns: 0,
-        ctim_ns: 0,
-    }
+    FileStat::new(file_type, ino, size, 0)
 }
 
 impl HandleFileProvider for OneFile {
@@ -158,24 +151,20 @@ impl HandleFileProvider for OneFile {
                 access: AccessMode::ReadOnly,
                 fd_flags: FdFlags { append: false, .. },
                 ..
-            } if path == "hello.txt" => Ok(FsReply::Opened(OpenedHandle {
-                handle: 7,
-                stat: stat(FileType::RegularFile, 2, HELLO.len() as u64),
-            })),
+            } if path == "hello.txt" => Ok(FsReply::Opened(OpenedHandle::new(
+                7,
+                stat(FileType::RegularFile, 2, HELLO.len() as u64),
+            ))),
             FsRequest::Open { .. } => Err(FsError::errno(Errno::Rofs)),
             FsRequest::ReadAt {
                 handle: 7, offset, ..
             } => Ok(FsReply::Bytes(
                 HELLO.get(offset as usize..).unwrap_or_default().to_vec(),
             )),
-            FsRequest::ReaddirPage { cursor: None, .. } => Ok(FsReply::DirPage(DirPage {
-                entries: vec![DirEntry {
-                    name: "hello.txt".to_string(),
-                    file_type: FileType::RegularFile,
-                    ino: 2,
-                }],
-                next_cursor: None,
-            })),
+            FsRequest::ReaddirPage { cursor: None, .. } => Ok(FsReply::DirPage(DirPage::new(
+                vec![DirEntry::new("hello.txt", FileType::RegularFile, 2)],
+                None,
+            ))),
             FsRequest::Write {
                 target: WriteTarget::At(_) | WriteTarget::Append,
                 ..
@@ -195,62 +184,60 @@ impl HandleFileProvider for OneFile {
     }
 }
 
+/// A request as the engine sends it. A provider answers requests and never builds one, so the
+/// test reads each from the form it crosses to a binding in.
+fn request(wire: serde_json::Value) -> FsRequest {
+    serde_json::from_value(wire).expect("a request's wire form")
+}
+
 #[test]
 fn a_mount_of_the_readers_own_is_written_from_the_crates_names_alone() {
     let mount = OneFile;
-    let folder = mount.serve(FsRequest::StatPath {
-        mount_id: 0,
-        path: String::new(),
-        follow_symlinks: true,
-    });
+    let folder = mount.serve(request(
+        json!({"StatPath": {"mount_id": 0, "path": "", "follow_symlinks": true}}),
+    ));
     assert_eq!(folder, Ok(FsReply::Stat(stat(FileType::Directory, 1, 0))));
-    let page = mount.serve(FsRequest::ReaddirPage {
-        mount_id: 0,
-        handle: 1,
-        cursor: None,
-        max_entries: 16,
-    });
+    let page = mount.serve(request(
+        json!({"ReaddirPage": {"mount_id": 0, "handle": 1, "cursor": null, "max_entries": 16}}),
+    ));
     let Ok(FsReply::DirPage(page)) = page else {
         panic!("not a page of entries: {page:?}");
     };
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].name, "hello.txt");
     assert_eq!(page.next_cursor, None);
-    let opened = mount.serve(FsRequest::Open {
-        mount_id: 0,
-        path: "hello.txt".to_string(),
-        folder_only: false,
-        follow_symlinks: true,
-        open_flags: OpenFlags::default(),
-        access: AccessMode::ReadOnly,
-        fd_flags: FdFlags::default(),
-    });
-    let Ok(FsReply::Opened(OpenedHandle { handle, stat })) = opened else {
+    let opened = mount.serve(request(json!({"Open": {
+        "mount_id": 0,
+        "path": "hello.txt",
+        "folder_only": false,
+        "follow_symlinks": true,
+        "open_flags": OpenFlags::default(),
+        "access": AccessMode::ReadOnly,
+        "fd_flags": FdFlags::default(),
+    }})));
+    let Ok(FsReply::Opened(OpenedHandle { handle, stat, .. })) = opened else {
         panic!("not opened: {opened:?}");
     };
     assert_eq!((handle, stat.size), (7, 6));
-    let read = mount.serve(FsRequest::ReadAt {
-        mount_id: 0,
-        handle,
-        offset: 2,
-        max_bytes: 64,
-    });
+    let read = mount.serve(request(
+        json!({"ReadAt": {"mount_id": 0, "handle": handle, "offset": 2, "max_bytes": 64}}),
+    ));
     assert_eq!(read, Ok(FsReply::Bytes(b"llo\n".to_vec())));
-    let written = mount.serve(FsRequest::Write {
-        mount_id: 0,
-        handle,
-        target: WriteTarget::Append,
-        data: b"x".to_vec(),
-    });
+    let written = mount.serve(request(json!({"Write": {
+        "mount_id": 0,
+        "handle": handle,
+        "target": WriteTarget::Append,
+        "data": b"x".to_vec(),
+    }})));
     assert_eq!(written.unwrap_err().errno, Errno::Rofs);
-    let touched = mount.serve(FsRequest::SetTimes {
-        mount_id: 0,
-        path: Some("hello.txt".to_string()),
-        handle: None,
-        follow_symlinks: true,
-        atim: TimeSpec::Now,
-        mtim: TimeSpec::Omit,
-    });
+    let touched = mount.serve(request(json!({"SetTimes": {
+        "mount_id": 0,
+        "path": "hello.txt",
+        "handle": null,
+        "follow_symlinks": true,
+        "atim": TimeSpec::Now,
+        "mtim": TimeSpec::Omit,
+    }})));
     assert_eq!(touched.unwrap_err().errno, Errno::Rofs);
 }
 
@@ -293,11 +280,12 @@ sha256 = "{sha}"
     let dir = store.join("v0.1.0").join("toy");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("toy.wasm"), &module).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -329,7 +317,7 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     checked.unwrap();
     std::fs::write(&path, b"not a snapshot\n").unwrap();
     let damaged: Error = Snapshot::load(&path).unwrap_err();
-    let Error::SnapshotMismatch { reason } = &damaged else {
+    let Error::SnapshotMismatch { reason, .. } = &damaged else {
         panic!("not a mismatch: {damaged:?}");
     };
     assert_eq!(reason, "file is not a valid snapshot (bad magic header)");
@@ -338,13 +326,11 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
 
     let writable = tempfile::tempdir().unwrap();
     let grants = vec![Grant::writable(writable.path(), "/out")];
-    let writer = wv.open_session(
-        "toy",
-        SessionOptions {
-            grants,
-            ..SessionOptions::default()
-        },
-    );
+    let writer = wv.open_session("toy", {
+        let mut o = SessionOptions::default();
+        o.grants = grants;
+        o
+    });
     let _writer = writer.unwrap();
     let refused: Error = made.save(&writable.path().join("toy.snap")).unwrap_err();
     assert_eq!(refused.code(), "INVALID_GRANT");

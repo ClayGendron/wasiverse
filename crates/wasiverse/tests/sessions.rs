@@ -11,6 +11,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
+use wasiverse::{SessionEnd, ShutdownOutcome, StopReason};
 use wasiverse_catalog::sha256_hex;
 
 fn repo_root() -> PathBuf {
@@ -101,11 +102,12 @@ fn front_door(store: &Path) -> Wasiverse {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
     }
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -122,19 +124,21 @@ fn door_front_door(store: &Path) -> Wasiverse {
     let dir = store.join("v0.1.0").join("doorman");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
 
 fn fork_of(image: &Snapshot) -> SessionOptions {
-    SessionOptions {
-        snapshot: Some(image.clone()),
-        ..SessionOptions::default()
+    {
+        let mut o = SessionOptions::default();
+        o.snapshot = Some(image.clone());
+        o
     }
 }
 
@@ -148,24 +152,19 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
         s.run("one;", TurnOptions::default()).unwrap().stdout,
         b"one;"
     );
-    let with_stdin = TurnOptions {
-        stdin: b"<in>".to_vec(),
-        ..TurnOptions::default()
-    };
+    let mut with_stdin = TurnOptions::default();
+    with_stdin.stdin = b"<in>".to_vec();
     assert_eq!(s.run("two;", with_stdin).unwrap().stdout, b"<in>one;two;");
     let exited = s.run("x", TurnOptions::default()).unwrap();
-    assert_eq!(
-        (exited.exit_code, s.ended_reason().as_deref()),
-        (Some(3), None)
-    );
+    assert_eq!((exited.exit_code, s.ended_reason()), (Some(3), None));
     assert_eq!(s.shutdown_outcome(), None);
     let quit = s.run("q", TurnOptions::default()).unwrap();
     assert_eq!(
-        (quit.exit_code, s.ended_reason().as_deref()),
-        (Some(7), Some("quit"))
+        (quit.exit_code, s.ended_reason()),
+        (Some(7), Some(SessionEnd::Quit))
     );
     assert!(s.shutdown_outcome().is_some());
-    let Err(Error::SessionEnded { reason }) = s.run("three;", TurnOptions::default()) else {
+    let Err(Error::SessionEnded { reason, .. }) = s.run("three;", TurnOptions::default()) else {
         panic!("a turn after the session quit must be refused");
     };
     assert_eq!(reason, "quit");
@@ -175,10 +174,8 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
 fn a_session_gets_its_name_as_given_and_the_callers_environment() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let opts = SessionOptions {
-        env: BTreeMap::from([("K".to_string(), "v".to_string())]),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.env = BTreeMap::from([("K".to_string(), "v".to_string())]);
     let s = wv.open_session("toy-alias", opts).unwrap();
     assert_eq!(
         s.run("a", TurnOptions::default()).unwrap().stdout,
@@ -234,10 +231,8 @@ fn a_program_without_sessions_or_snapshots_is_refused_by_name() {
         "'quiet' has no snapshots, so a session of it cannot start from one; \
          programs with snapshots: toy, twin"
     );
-    let from_image = RunOptions {
-        snapshot: Some(image),
-        ..RunOptions::default()
-    };
+    let mut from_image = RunOptions::default();
+    from_image.snapshot = Some(image);
     assert_eq!(
         wv.run("quiet", &[], from_image).err().unwrap().to_string(),
         "'quiet' has no snapshots, so a run of it cannot start from one; \
@@ -281,10 +276,8 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
         c.run("four;", TurnOptions::default()).unwrap().stdout,
         b"one;four;"
     );
-    let from_image = RunOptions {
-        snapshot: Some(loaded),
-        ..RunOptions::default()
-    };
+    let mut from_image = RunOptions::default();
+    from_image.snapshot = Some(loaded);
     let out = wv.run("toy", &[], from_image).unwrap();
     assert_eq!((out.exit_code, out.stdout), (Some(0), b"one;".to_vec()));
 }
@@ -300,10 +293,8 @@ fn one_programs_image_is_refused_by_name_for_another() {
         "snapshot mismatch: this snapshot was made by 'toy', so 'twin' cannot start from it";
     let by_session = wv.open_session("twin", fork_of(&image)).err().unwrap();
     assert_eq!(by_session.to_string(), refused);
-    let from_image = RunOptions {
-        snapshot: Some(image),
-        ..RunOptions::default()
-    };
+    let mut from_image = RunOptions::default();
+    from_image.snapshot = Some(image);
     assert_eq!(
         wv.run("twin", &[], from_image).err().unwrap().to_string(),
         refused
@@ -336,9 +327,10 @@ fn an_image_is_refused_once_its_programs_file_changes() {
 #[test]
 fn the_package_listing_is_pythons_and_refuses_another_name() {
     let store = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        ..WasiverseOptions::default()
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o
     })
     .unwrap();
     assert_eq!(
@@ -356,7 +348,7 @@ fn the_package_listing_is_pythons_and_refuses_another_name() {
     );
     assert!(matches!(
         wv.packages("python3"),
-        Err(Error::NotDownloaded { ref program }) if program == "python"
+        Err(Error::NotDownloaded { ref program, .. }) if program == "python"
     ));
 }
 
@@ -365,10 +357,8 @@ fn a_turn_steps_by_hand_streams_its_output_and_records_where_the_session_started
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let s = wv.open_session("toy", SessionOptions::default()).unwrap();
-    let streamed = TurnOptions {
-        on_output: Some(wasiverse::OnOutput::new(|_| {})),
-        ..TurnOptions::default()
-    };
+    let mut streamed = TurnOptions::default();
+    streamed.on_output = Some(wasiverse::OnOutput::new(|_| {}));
     s.start("one;", streamed).unwrap();
     assert!(s.start("two;", TurnOptions::default()).is_err());
     let mut chunks = Vec::new();
@@ -416,9 +406,10 @@ fn a_snapshots_deadline_is_the_one_its_caller_named_or_ten_minutes() {
     // A caller who names the session's own minute gets a minute, not the ten a caller who names
     // nothing gets; one who lifts the deadline gets none.
     let minute = Duration::from_secs(60);
-    let named = |timeout| SessionOptions {
-        timeout,
-        ..SessionOptions::default()
+    let named = |timeout| {
+        let mut o = SessionOptions::default();
+        o.timeout = timeout;
+        o
     };
     let unnamed = SessionOptions::default();
     assert_eq!(unnamed.snapshot_timeout(), Some(Duration::from_secs(600)));
@@ -435,30 +426,24 @@ fn a_snapshots_deadline_is_the_one_its_caller_named_or_ten_minutes() {
 fn a_streamed_turn_keeps_the_sessions_output_limit() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let opts = SessionOptions {
-        max_output_bytes: Some(4),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.max_output_bytes = Some(4);
     let s = wv.open_session("toy", opts).unwrap();
     let plain = s.run("bcdefg;", TurnOptions::default()).unwrap();
     assert_eq!(plain.stdout, b"bcde");
     assert_eq!(plain.truncated, vec![wasiverse::OutputStream::Stdout]);
     let seen: std::sync::Arc<std::sync::Mutex<Vec<u8>>> = Default::default();
     let sink = std::sync::Arc::clone(&seen);
-    let streamed = TurnOptions {
-        on_output: Some(wasiverse::OnOutput::new(move |c| {
-            sink.lock().unwrap().extend_from_slice(&c.data)
-        })),
-        ..TurnOptions::default()
-    };
+    let mut streamed = TurnOptions::default();
+    streamed.on_output = Some(wasiverse::OnOutput::new(move |c| {
+        sink.lock().unwrap().extend_from_slice(&c.data)
+    }));
     let done = s.run("hi;", streamed).unwrap();
     assert_eq!(done.stdout, b"bcde");
     assert_eq!(done.truncated, vec![wasiverse::OutputStream::Stdout]);
     assert_eq!(*seen.lock().unwrap(), b"bcde");
-    let lifted = TurnOptions {
-        max_output_bytes: Some(None),
-        ..TurnOptions::default()
-    };
+    let mut lifted = TurnOptions::default();
+    lifted.max_output_bytes = Some(None);
     assert_eq!(s.run("j;", lifted).unwrap().stdout, b"bcdefg;hi;j;");
 }
 
@@ -467,10 +452,8 @@ fn a_turn_stepped_by_hand_keeps_its_own_limits() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let s = wv.open_session("toy", SessionOptions::default()).unwrap();
-    let limited = TurnOptions {
-        max_output_bytes: Some(Some(3)),
-        ..TurnOptions::default()
-    };
+    let mut limited = TurnOptions::default();
+    limited.max_output_bytes = Some(Some(3));
     s.start("bcdefg;", limited).unwrap();
     let wasiverse::Next::Done(done) = s.step().unwrap() else {
         panic!("the turn asks for nothing, so its first step ends it");
@@ -482,20 +465,27 @@ fn a_turn_stepped_by_hand_keeps_its_own_limits() {
 }
 
 #[test]
-fn a_cancelled_turn_stops_and_the_next_turn_runs() {
+fn a_turn_cancelled_before_it_starts_runs_nothing_and_ends_the_session() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let s = wv.open_session("toy", SessionOptions::default()).unwrap();
     s.run("one;", TurnOptions::default()).unwrap();
     let cancel = wasiverse::CancelHandle::new();
     cancel.cancel();
-    let stopped = TurnOptions {
-        cancel: Some(cancel),
-        ..TurnOptions::default()
-    };
+    let mut stopped = TurnOptions::default();
+    stopped.cancel = Some(cancel);
     let done = s.run("two;", stopped).unwrap();
-    assert_eq!(done.stopped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stopped, Some(StopReason::Cancelled));
     assert_eq!(done.stdout, b"");
+    assert_eq!(
+        s.ended_reason(),
+        Some(wasiverse::SessionEnd::Stopped(StopReason::Cancelled))
+    );
+    let next = s.run("three;", TurnOptions::default());
+    assert!(
+        matches!(&next, Err(wasiverse::Error::SessionEnded { reason, .. }) if reason == "cancelled"),
+        "{next:?}"
+    );
 }
 
 #[test]
@@ -507,11 +497,9 @@ fn each_turn_of_a_session_with_tools_has_its_own_frames_and_record() {
         Ok(wasiverse::tools::Value::Null)
     })
     .unwrap();
-    let opts = SessionOptions {
-        tools: vec![nothing],
-        max_tool_requests: Some(1),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.tools = vec![nothing];
+    opts.max_tool_requests = Some(1);
     let s = wv.open_session("doorman", opts).unwrap();
     let not_json = concat!(
         r#"{"v":1,"id":null,"ok":false,"error":{"kind":"protocol","#,
@@ -531,10 +519,8 @@ fn each_turn_of_a_session_with_tools_has_its_own_frames_and_record() {
 fn a_session_refuses_tools_with_a_host_and_a_gate_without_tools() {
     let store = TempDir::new().unwrap();
     let wv = door_front_door(store.path());
-    let opts = SessionOptions {
-        gate: Some(wasiverse::tools::Gate::new(|_| Ok(true))),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.gate = Some(wasiverse::tools::Gate::new(|_| Ok(true)));
     let Err(Error::Invalid { message }) = wv.open_session("doorman", opts) else {
         panic!("a gate without tools must be refused");
     };
@@ -590,8 +576,8 @@ fn a_closed_session_says_its_program_shut_down() {
     s.run("one;", TurnOptions::default()).unwrap();
     s.close();
     assert_eq!(
-        (s.ended_reason().as_deref(), s.shutdown_outcome()),
-        (Some("closed"), Some("finished"))
+        (s.ended_reason(), s.shutdown_outcome()),
+        (Some(SessionEnd::Closed), Some(ShutdownOutcome::Finished))
     );
 }
 
@@ -599,10 +585,8 @@ fn a_closed_session_says_its_program_shut_down() {
 fn a_private_root_lasts_as_long_as_its_session() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let opts = SessionOptions {
-        root: Some(wasiverse::Root::Private),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.root = Some(wasiverse::Root::Private);
     let s = wv.open_session("toy", opts).unwrap();
     let root = s.private_root().unwrap().to_path_buf();
     assert!(root.is_dir());
@@ -659,11 +643,12 @@ fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasivers
             std::fs::write(path, on_disk).unwrap();
         }
     }
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.to_path_buf()),
-        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
+    Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.to_path_buf());
+        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
+        o.cache = Cache::Off;
+        o
     })
     .unwrap()
 }
@@ -737,19 +722,15 @@ const BACKSTOP: Duration = Duration::from_secs(60);
 fn an_idle_session_ends_at_its_idle_time_with_no_call_and_skips_its_shutdown() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let zero = SessionOptions {
-        idle_timeout: Some(Duration::ZERO),
-        ..SessionOptions::default()
-    };
+    let mut zero = SessionOptions::default();
+    zero.idle_timeout = Some(Duration::ZERO);
     let err = wv
         .open_session("toy", zero)
         .err()
         .expect("a zero idle bound is refused");
     assert!(matches!(err, wasiverse::Error::Invalid { .. }), "{err}");
-    let opts = SessionOptions {
-        idle_timeout: Some(Duration::from_millis(1)),
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.idle_timeout = Some(Duration::from_millis(1));
     let s = wv.open_session("toy", opts).unwrap();
     let ended = wasiverse::internal::wait_ended(&s, BACKSTOP);
     assert_eq!(
@@ -757,10 +738,10 @@ fn an_idle_session_ends_at_its_idle_time_with_no_call_and_skips_its_shutdown() {
         Some("idle"),
         "the timer ends the idle session before the backstop"
     );
-    assert_eq!(s.ended_reason().as_deref(), Some("idle"));
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Idle));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let err = s.run("x", TurnOptions::default()).unwrap_err();
-    assert!(matches!(err, wasiverse::Error::SessionEnded { ref reason } if reason == "idle"));
+    assert!(matches!(err, wasiverse::Error::SessionEnded { ref reason, .. } if reason == "idle"));
 }
 
 /// A provider that counts the calls it is given and serves none.
@@ -789,20 +770,17 @@ fn the_timer_ends_a_session_without_calling_the_callers_code() {
         Ok(wasiverse::tools::Value::Null)
     })
     .unwrap();
-    let opts = SessionOptions {
-        idle_timeout: Some(Duration::from_millis(1)),
-        tools: vec![tool],
-        gate: Some(wasiverse::tools::Gate::new(move |_| {
-            by_gate.fetch_add(1, Ordering::SeqCst);
-            Ok(true)
-        })),
-        mounts: vec![wasiverse::Mount {
-            sandbox_path: "/work".to_string(),
-            writable: true,
-            source: wasiverse::MountSource::Provider(Arc::new(Counted(Arc::clone(&calls)))),
-        }],
-        ..SessionOptions::default()
-    };
+    let mut opts = SessionOptions::default();
+    opts.idle_timeout = Some(Duration::from_millis(1));
+    opts.tools = vec![tool];
+    opts.gate = Some(wasiverse::tools::Gate::new(move |_| {
+        by_gate.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }));
+    opts.mounts = vec![wasiverse::Mount::writable(
+        wasiverse::MountSource::Provider(Arc::new(Counted(Arc::clone(&calls)))),
+        "/work",
+    )];
     let s = wv.open_session("doorman", opts).unwrap();
     let at_open = calls.load(Ordering::SeqCst);
     let ended = wasiverse::internal::wait_ended(&s, BACKSTOP);
@@ -812,5 +790,5 @@ fn the_timer_ends_a_session_without_calling_the_callers_code() {
         at_open,
         "no call after the open"
     );
-    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
 }

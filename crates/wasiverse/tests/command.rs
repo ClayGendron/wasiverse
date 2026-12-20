@@ -564,6 +564,76 @@ fn compile_out_is_refused_in_a_cache_folder_by_any_spelling() {
     }
 }
 
+/// A cache folder that does not exist yet is refused by the same rule: `--out` may not make it.
+/// Its nearest existing folder is compared by identity, and the rest of the way by name.
+#[test]
+fn compile_out_is_refused_in_a_cache_folder_not_made_yet() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let wasm = tmp.path().join("other.wasm");
+    std::fs::write(&wasm, guest_wasm(7)).unwrap();
+    let cache = tmp.path().join("new").join("cache");
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tmp.path(), elsewhere.join("link")).unwrap();
+    let mut spellings = vec![
+        cache.join("x.cwasm"),
+        cache.join("deeper").join("x.cwasm"),
+        elsewhere
+            .join("..")
+            .join("new")
+            .join("cache")
+            .join("x.cwasm"),
+    ];
+    if cfg!(unix) {
+        spellings.push(
+            elsewhere
+                .join("link")
+                .join("new")
+                .join("cache")
+                .join("x.cwasm"),
+        );
+    }
+    if cfg!(any(target_os = "macos", windows)) {
+        spellings.push(tmp.path().join("NEW").join("Cache").join("x.cwasm"));
+    }
+    let compile = |out: &Path, named: &[&str], env: Option<&Path>| {
+        let mut c = cmd();
+        c.args(["compile", "--wasm", wasm.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .args(named);
+        if let Some(dir) = env {
+            c.env("WASIVERSE_CACHE", dir);
+        }
+        c.output().unwrap()
+    };
+    let by_option = ["--cache-dir", cache.to_str().unwrap()];
+    for out in &spellings {
+        for (named, env) in [(&by_option[..], None), (&[][..], Some(cache.as_path()))] {
+            let got = compile(out, named, env);
+            assert_eq!(
+                got.status.code(),
+                Some(2),
+                "{}: {}",
+                out.display(),
+                text(&got.stderr)
+            );
+            assert!(
+                text(&got.stderr).contains("is inside the compile cache"),
+                "{}",
+                text(&got.stderr)
+            );
+        }
+    }
+    assert!(!tmp.path().join("new").exists());
+    // A folder beside the cache, not made yet either, is written.
+    let beside = tmp.path().join("new").join("other").join("x.cwasm");
+    let got = compile(&beside, &by_option, None);
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    assert!(beside.is_file());
+    assert!(!cache.exists());
+}
+
 fn walk_files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for e in std::fs::read_dir(dir).unwrap() {
@@ -1049,4 +1119,45 @@ fn a_run_of_a_changed_program_says_it_does_not_match_its_pins_and_exits_3() {
         err.starts_with("error: demo is in the store but does not match its pins ("),
         "{err}"
     );
+}
+
+/// `--max-memory-bytes` bounds a run's memory in bytes, as every library's `max_memory_bytes`
+/// does, and `--json` reports the most the program held. A module that starts with two pages
+/// of memory, 128 KiB, cannot start under one page and runs under two.
+#[test]
+fn the_memory_limit_is_named_in_bytes_and_the_run_reports_its_peak() {
+    let tmp = TempDir::new().unwrap();
+    let two_pages = tmp.path().join("two_pages.wasm");
+    let src = r#"(module
+      (memory (export "memory") 2)
+      (func (export "_start")))"#;
+    std::fs::write(&two_pages, wat::parse_str(src).unwrap()).unwrap();
+    let run = |limit: &str| {
+        cmd()
+            .args(["run", "--json", "--max-memory-bytes", limit, "--wasm"])
+            .arg(&two_pages)
+            .output()
+            .unwrap()
+    };
+    let fits = run("131072");
+    assert_eq!(fits.status.code(), Some(0), "{}", text(&fits.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&fits.stdout).unwrap();
+    assert_eq!(report["peak_memory_bytes"], 131072, "{report}");
+    let short = run("65536");
+    assert_ne!(short.status.code(), Some(0), "{}", text(&short.stdout));
+    for refused in ["0", "4294967297"] {
+        let out = run(refused);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("--max-memory-bytes"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+    let old = cmd()
+        .args(["run", "--max-memory-mib", "1", "--wasm"])
+        .arg(&two_pages)
+        .output()
+        .unwrap();
+    assert_eq!(old.status.code(), Some(2), "{}", text(&old.stderr));
 }

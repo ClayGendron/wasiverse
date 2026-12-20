@@ -31,10 +31,8 @@ fn main() -> Result<(), wasiverse::Error> {
         Grant::writable("out", "/out"),
     ];
     let wv = Wasiverse::with_options(page_options())?;
-    let opts = RunOptions {
-        grants,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.grants = grants;
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())

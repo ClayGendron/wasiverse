@@ -13,10 +13,8 @@ fn main() -> Result<(), wasiverse::Error> {
             let next = requests.lock().unwrap().next();
             let Some(n) = next else { return Ok(()) };
             let code = format!("print({n} * {n})");
-            let opts = RunOptions {
-                max_memory_bytes: Some(256 << 20),
-                ..RunOptions::default()
-            };
+            let mut opts = RunOptions::default();
+            opts.max_memory_bytes = Some(256 << 20);
             let done = wv.run("python", &["-c", &code], opts)?;
             answers.lock().unwrap()[n] = String::from_utf8_lossy(&done.stdout).trim().to_string();
         }

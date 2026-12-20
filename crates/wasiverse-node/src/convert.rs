@@ -32,7 +32,7 @@ pub fn lib_err(err: Error) -> napi::Error {
                 "stdoutB64": b64_encode(&o.stdout),
                 "stderrB64": b64_encode(&o.stderr),
                 "exitCode": o.exit_code,
-                "stopped": o.stopped,
+                "stopped": o.stopped.as_ref().map(wasiverse::StopReason::as_str),
             })),
         });
         let detail = b64_encode(detail.to_string().as_bytes());
@@ -114,6 +114,9 @@ fn b64_val(b: u8) -> napi::Result<u8> {
     }
 }
 
+/// 2^64, the first float no `u64` holds.
+const U64_END: f64 = 18_446_744_073_709_551_616.0;
+
 /// A non-negative integer given as a number or a bigint's decimal string.
 pub fn u64_of(v: &Value, field: &str) -> napi::Result<u64> {
     match v {
@@ -122,6 +125,11 @@ pub fn u64_of(v: &Value, field: &str) -> napi::Result<u64> {
                 return Ok(u);
             }
             match n.as_f64() {
+                // A float at or past 2^64 would saturate to the top, so it is refused.
+                Some(f) if f >= U64_END => Err(invalid(format!(
+                    "{field} must be at most {}; got {f}",
+                    u64::MAX
+                ))),
                 Some(f) if f.is_finite() && f >= 0.0 && f.fract() == 0.0 => Ok(f as u64),
                 _ => Err(invalid(format!("{field} must be a non-negative integer"))),
             }
@@ -166,14 +174,25 @@ pub fn millis(
         None => Ok(default),
         Some(Value::Null) => Ok(None),
         Some(v) => match v.as_f64() {
-            Some(ms) if ms.is_finite() && ms > 0.0 => {
-                Ok(Some(Duration::from_secs_f64(ms / 1000.0)))
-            }
+            Some(ms) if ms.is_finite() && ms > 0.0 => duration_of_ms(field, ms).map(Some),
             _ => Err(invalid(format!(
                 "{field} must be finite and positive, or null for no limit"
             ))),
         },
     }
+}
+
+/// Milliseconds as a duration, finite and not negative, refused by name when no duration holds
+/// them, so no value a caller passes can end the process as it is converted.
+pub fn duration_of_ms(field: &str, ms: f64) -> napi::Result<Duration> {
+    Duration::try_from_secs_f64(ms / 1000.0)
+        .map_err(|_| invalid(format!("{field} is too large: {ms} milliseconds")))
+}
+
+/// Options JavaScript sent as JSON text. Text carries only the keys an object holds as its own,
+/// and no value JSON cannot carry, so nothing the caller's objects inherit is read here.
+pub fn options_of(text: &str) -> napi::Result<Value> {
+    serde_json::from_str(text).map_err(|e| invalid(format!("options that are not JSON: {e}")))
 }
 
 /// A string field, if present.
@@ -184,4 +203,42 @@ pub fn text<'a>(opts: &'a Value, field: &str) -> Option<&'a str> {
 /// A JavaScript number for a count that may pass `2^53 - 1`.
 pub fn js_count(n: u64) -> Value {
     Value::from(n.min(MAX_JS_SAFE_INTEGER))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_time_no_duration_holds_is_refused_by_name() {
+        for ms in [1e300, f64::MAX, 2f64.powi(64) * 1000.0] {
+            let err = millis(&json!({ "timeoutMs": ms }), "timeoutMs", None).unwrap_err();
+            assert!(
+                err.reason.contains("timeoutMs is too large"),
+                "{}",
+                err.reason
+            );
+            assert!(duration_of_ms("t: timeoutMs", ms).is_err());
+        }
+        let five = millis(&json!({ "timeoutMs": 5.0 }), "timeoutMs", None).unwrap();
+        assert_eq!(five, Some(Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn a_count_no_u64_holds_is_refused_and_never_saturates() {
+        for n in [1e300, 2f64.powi(64)] {
+            let err = u64_of(&json!(n), "maxFuel").unwrap_err();
+            assert!(
+                err.reason.contains("must be at most 18446744073709551615"),
+                "{}",
+                err.reason
+            );
+        }
+        let top_float = 2f64.powi(64) - 2048.0;
+        assert_eq!(
+            u64_of(&json!(top_float), "maxFuel").unwrap(),
+            top_float as u64
+        );
+    }
 }

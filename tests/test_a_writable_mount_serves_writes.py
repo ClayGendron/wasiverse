@@ -210,13 +210,13 @@ def test_refused_writes_are_recorded_and_the_program_exits_0(artifacts_ready: Pa
     }
     a = Errno.EACCES
     assert done.files.refused == (
-        RefusedWrite("/work", "close", ("/work/denied.txt",), a, "close", "refused"),
-        RefusedWrite("/work", "sync", ("/work/sync.txt",), a, "sync", "refused"),
-        RefusedWrite("/work", "close", ("/work/sync.txt",), a, "close", "refused"),
-        RefusedWrite("/work", "open", ("/work/create.txt",), a, "call", "refused"),
-        RefusedWrite("/work", "open", ("/work/stat.txt",), a, "call", "refused"),
-        RefusedWrite("/work", "mkdir", ("/work/nomk",), a, "call", "refused"),
-        RefusedWrite("/work", "rename", ("/work/a.txt", "/work/norename"), a, "call", "refused"),
+        RefusedWrite("/work", "close", ("/work/denied.txt",), a, "close", "denied"),
+        RefusedWrite("/work", "sync", ("/work/sync.txt",), a, "sync", "denied"),
+        RefusedWrite("/work", "close", ("/work/sync.txt",), a, "close", "denied"),
+        RefusedWrite("/work", "open", ("/work/create.txt",), a, "call", "denied"),
+        RefusedWrite("/work", "open", ("/work/stat.txt",), a, "call", "denied"),
+        RefusedWrite("/work", "mkdir", ("/work/nomk",), a, "call", "denied"),
+        RefusedWrite("/work", "rename", ("/work/a.txt", "/work/norename"), a, "call", "denied"),
     ), done.files.refused
     assert done.files.refused_total == len(done.files.refused)
     assert done.files.faults == ()
@@ -454,7 +454,7 @@ print(fds == sorted(fds))
 def test_a_failed_write_back_at_the_ending_is_recorded(artifacts_ready: Path) -> None:
     """Three files left open at the ending; the provider refuses the first (EIO), raises
     ValueError for the second and takes the third: `run` raises nothing; the record holds the
-    first ("refused") and the second ("fault", EIO, at "exit") and names the fault; the third is
+    first ("denied") and the second ("fault", EIO, at "end") and names the fault; the third is
     written; the write-back made exactly three writes, in the order the files were opened."""
     provider = MemoryProvider({})
 
@@ -477,8 +477,8 @@ def test_a_failed_write_back_at_the_ending_is_recorded(artifacts_ready: Path) ->
     ]
     assert (provider.tree["/3.txt"] or b"").startswith(b"bytes of ")
     assert done.files.refused == (
-        RefusedWrite("/work", "close", ("/work/1.txt",), Errno.EIO, "exit", "refused"),
-        RefusedWrite("/work", "close", ("/work/2.txt",), Errno.EIO, "exit", "fault"),
+        RefusedWrite("/work", "close", ("/work/1.txt",), Errno.EIO, "end", "denied"),
+        RefusedWrite("/work", "close", ("/work/2.txt",), Errno.EIO, "end", "fault"),
     )
     assert [(f.method, f.path, f.error) for f in done.files.faults] == [
         ("close", "/work/2.txt", "write: ValueError: the store broke")

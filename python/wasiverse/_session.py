@@ -29,7 +29,9 @@ from wasiverse._types import (
     Mount,
     OutputChunk,
     OutputFeed,
+    SessionEnd,
     SessionEnded,
+    ShutdownOutcome,
     _check_count,
     _check_seconds,
     _check_text,
@@ -43,7 +45,9 @@ def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any, dispatch
         if os.getpid() != owner_pid:
             native.forget()
         else:
-            native.close()
+            # No turn of the session can be under way, so one left waiting gives up its event.
+            # It ends here, before the bytes staged for the program's open files are let go of.
+            native.abandon()
             if tool_loop is not None:
                 tool_loop.close()
             dispatcher.end()
@@ -101,43 +105,20 @@ def _session_bounds(p: Mapping[str, Any]) -> dict[str, float | None]:
 class Session:
     """A sandboxed program kept alive across turns, with no stack held between them.
 
-    `program` names a catalog program whose manifest entry says it has sessions."""
+    `open_session()` and `Wasiverse.open_session()` open one. It cannot be made directly."""
 
-    def __init__(
-        self,
-        program: str,
-        *,
-        root: str | os.PathLike[str] | bool | None = False,
-        grants: Iterable[Grant] = (),
-        mounts: Iterable[Mount] = (),
-        import_path: Iterable[str] = (),
-        local_imports: bool = False,
-        env: Mapping[str, str] | None = None,
-        cwd: str | None = None,
-        on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-        snapshot: Snapshot | None = None,
-        max_fuel: int | None = None,
-        timeout_s: float | None = _UNSET,
-        max_memory_bytes: int | None = _UNSET,
-        max_output_bytes: int | None = _UNSET,
-        max_file_calls: int | None = _UNSET,
-        tools: Iterable[Tool | Callable[..., Any]] | None = None,
-        gate: Callable[[ToolCall], Any] | None = None,
-        max_tool_requests: int | None = _UNSET,
-        max_host_call_bytes: int | None = _UNSET,
-        max_tool_request_bytes: int | None = _UNSET,
-        max_open_files: int | None = _UNSET,
-        max_staged_bytes: int | None = None,
-        idle_timeout_s: float | None = _UNSET,
-        lifetime_s: float | None = _UNSET,
-        shutdown_timeout_s: float = _UNSET,
-        results: bool = False,
-        figures: bool = False,
-        determinism: Determinism | None = None,
-    ) -> None:
-        params = dict(locals())
-        params.pop("self")
-        self._init_from_params(_run.call_params(params))
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        raise TypeError(
+            "Session cannot be made directly: open one with open_session() or "
+            "Wasiverse.open_session()"
+        )
+
+    @classmethod
+    def _open(cls, params: Mapping[str, Any]) -> Session:
+        """Open a session from the checked arguments of `open_session`."""
+        session = cls.__new__(cls)
+        session._init_from_params(params)
+        return session
 
     def _init_fields(self) -> None:
         """The session's state before it opens."""
@@ -147,7 +128,7 @@ class Session:
         # The native session, until a close or a forked child lets go of it; then `_let_go_of`
         # keeps why it ended and how its shutdown went, the last answers it gave.
         self._native: Any = None
-        self._last_answers: tuple[str | None, str | None] = (None, None)
+        self._last_answers: tuple[SessionEnd | None, ShutdownOutcome | None] = (None, None)
         self._private_root: _DoorRoot | None = None
         self._root_finalizer: weakref.finalize[Any, Any] | None = None
         self._tool_loop: Any = None
@@ -233,7 +214,6 @@ class Session:
 
         self._dispatcher = dispatcher
         self._raw_host = host
-        self._parent_sha = snapshot.origin.memory_sha256 if isinstance(snapshot, Snapshot) else None
         try:
             self._native = _run.open_session(door, self._argv0, opts, serve)
         except BaseException:
@@ -264,11 +244,11 @@ class Session:
             raise SessionEnded(self._last_answers[0] or "closed")
         return native
 
-    def _ended(self, native: Any) -> str | None:
+    def _ended(self, native: Any) -> SessionEnd | None:
         """Why the session ended, or `None` while it lives. Each way of learning of an ending
         comes here, so whatever the ending, the tool loop and the bytes staged for the
         program's open files are let go of at once."""
-        reason: str | None = native.ended()
+        reason: SessionEnd | None = native.ended()
         if reason is not None:
             self._close_tool_loop()
             self._dispatcher.end()
@@ -293,7 +273,7 @@ class Session:
         process().unregister_session(self)
 
     @property
-    def ended_reason(self) -> str | None:
+    def ended_reason(self) -> SessionEnd | None:
         """Why the session ended, or `None` while it is open. Wasiverse ends a session past its
         idle time or its lifetime when it is read."""
         native = self._native
@@ -302,12 +282,13 @@ class Session:
         return self._ended(native)
 
     @property
-    def shutdown_outcome(self) -> str | None:
+    def shutdown_outcome(self) -> ShutdownOutcome | None:
+        """How the program's own shutdown went once the session ended, or `None` before."""
         native = self._native
         if native is None:
             return self._last_answers[1]
         self._ended(native)
-        outcome: str | None = native.shutdown_outcome()
+        outcome: ShutdownOutcome | None = native.shutdown_outcome()
         return outcome
 
     def __enter__(self) -> Session:
@@ -322,7 +303,7 @@ class Session:
 
         native = self._live()
         try:
-            return Snapshot(native.snapshot())
+            return Snapshot._of(native.snapshot())
         except BaseException as exc:
             raise translate_native_error(exc) from None
         finally:
@@ -468,10 +449,12 @@ class Session:
         exc: BaseException,
     ) -> None:
         """End a turn that raised `exc`, and the session with it; an error of wasiverse's, such
-        as the end of a session another thread closed, is raised as the library's own."""
+        as the end of a session another thread closed, is raised as the library's own. A turn's
+        event is always either answered or abandoned by the thread that holds it, and the driver
+        that raised answers it no more, so this thread gives it up."""
         self._turn_ended(turn)
         try:
-            turn[0].close()
+            turn[0].abandon()
             self._let_go_of(turn[0])
         except Exception:
             self._close_tool_loop()
@@ -495,32 +478,6 @@ class Session:
         """Execute one turn synchronously in this persistent session."""
         if cancel is not None and not isinstance(cancel, threading.Event):
             raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
-        if cancel is not None and cancel.is_set():
-            self._validate_turn_args(
-                code=code,
-                max_fuel=max_fuel,
-                timeout_s=timeout_s,
-                max_output_bytes=max_output_bytes,
-                stdin=stdin,
-                on_output=on_output,
-                output_keep=output_keep,
-                cancel=cancel,
-                asynchronous=False,
-            )
-            # Not started, so wasiverse is asked only whether the session has ended.
-            native = self._live()
-            reason = native.ended()
-            if reason is not None:
-                self._close_tool_loop()
-                raise SessionEnded(reason)
-            return Completed(
-                exit_code=None,
-                stdout=b"",
-                stderr=b"",
-                stopped="cancelled",
-                fuel_used=None,
-                snapshot_memory_sha256=self._parent_sha,
-            )
         turn = self._door_turn(
             code,
             max_fuel,
@@ -632,33 +589,5 @@ def open_session(
 ) -> Session:
     """Open a session of the catalog program `program`: one interpreter kept alive across
     turns. It works with `with`, which closes it."""
-    return Session(
-        program,
-        root=root,
-        grants=grants,
-        mounts=mounts,
-        import_path=import_path,
-        local_imports=local_imports,
-        env=env,
-        cwd=cwd,
-        on_host_call=on_host_call,
-        snapshot=snapshot,
-        max_fuel=max_fuel,
-        timeout_s=timeout_s,
-        max_memory_bytes=max_memory_bytes,
-        max_output_bytes=max_output_bytes,
-        max_file_calls=max_file_calls,
-        tools=tools,
-        gate=gate,
-        max_tool_requests=max_tool_requests,
-        max_host_call_bytes=max_host_call_bytes,
-        max_tool_request_bytes=max_tool_request_bytes,
-        max_open_files=max_open_files,
-        max_staged_bytes=max_staged_bytes,
-        idle_timeout_s=idle_timeout_s,
-        lifetime_s=lifetime_s,
-        shutdown_timeout_s=shutdown_timeout_s,
-        results=results,
-        figures=figures,
-        determinism=determinism,
-    )
+    params = dict(locals())
+    return Session._open(_run.call_params(params))

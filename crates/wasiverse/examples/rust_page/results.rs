@@ -11,10 +11,8 @@ sales.sum()
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::with_options(page_options())?;
     // keep the value of the last expression
-    let opts = RunOptions {
-        results: Results::Values,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.results = Results::Values;
     let done = wv.run("python", &["-c", CODE], opts)?;
     if let Some(value) = &done.value
         && let Some(DisplayData::Text(text)) = value.get("text/plain")

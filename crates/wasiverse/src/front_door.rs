@@ -78,9 +78,8 @@ pub struct Wasiverse {
 pub struct Completed {
     /// The program's exit status, or `None` when it was stopped.
     pub exit_code: Option<u8>,
-    /// Why the program was stopped (`"out of fuel"`, `"timeout"`, `"cancelled"`, a trap), or
-    /// `None`.
-    pub stopped: Option<String>,
+    /// Why the program was stopped, or `None` when it exited.
+    pub stopped: Option<crate::StopReason>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     /// Instructions the program used, or `None` when an interrupt stopped it mid-count.
@@ -99,13 +98,15 @@ pub struct Completed {
     pub displays: Vec<crate::results::Display>,
     /// Whether a display was refused for want of room, left unkept, or cut by the program.
     pub displays_truncated: bool,
-    /// The most memory the program held, for the crate's own command.
-    #[doc(hidden)]
+    /// The most memory the program held, in bytes: its WebAssembly memories and tables at
+    /// their largest, the same number on every platform, or 0 when it did not start. A turn
+    /// counts from the session's start, since a program's memory never shrinks.
     pub peak_memory_bytes: usize,
 }
 
 /// Where a `Wasiverse` keeps programs and compiled modules, and how it makes instances.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct WasiverseOptions {
     /// The store's folder; `None` is `$WASIVERSE_STORE`, else the platform's folder.
     pub store: Option<PathBuf>,
@@ -122,6 +123,7 @@ pub struct WasiverseOptions {
 
 /// Where a `Wasiverse` keeps the modules it compiles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cache {
     /// `$WASIVERSE_CACHE`, else the platform's cache folder.
     #[default]
@@ -134,6 +136,7 @@ pub enum Cache {
 
 /// What [`Wasiverse::make_snapshot`] makes a snapshot from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SnapshotFrom {
     /// Code the program runs once.
     Code(String),
@@ -310,7 +313,7 @@ impl Wasiverse {
     }
 
     /// The folder of the store.
-    pub fn store_dir(&self) -> &std::path::Path {
+    pub fn store_folder(&self) -> &std::path::Path {
         self.store.root()
     }
 
@@ -492,6 +495,8 @@ impl Wasiverse {
     /// Start a module of the caller's own as [`Wasiverse::run_wasm`] does, and hand back the run
     /// to step by hand.
     pub fn start_wasm(&self, wasm: &[u8], args: &[&str], opts: RunOptions) -> Result<Run, Error> {
+        // Nothing stops a compile once it starts, so the call's time limit runs from here.
+        let began = Instant::now();
         if !opts.import_path.is_empty() || opts.local_imports {
             return Err(crate::options::invalid(
                 "import_path= and local_imports= are for the Python program alone",
@@ -517,12 +522,14 @@ impl Wasiverse {
         };
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         crate::lower::refuse_module_call(&crate::lower::Call::of_run(&opts, &argv))?;
+        let limits = crate::lower::compile_limits(wasm, &opts)?;
         let engine = self.engine_for(&opts.determinism)?;
         let links_door = opts.allow_host_call;
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
-        let pre = engine.prepare_arbitrary_wasm(wasm, links_door)?;
+        let pre = engine.prepare_arbitrary_wasm(wasm, links_door, Some(&limits))?;
+        started.spend(began.elapsed());
         let judge = self.judge(GrantJudgeContext::default(), started.scratch.as_ref());
         let (mounts, guard) = engine.prepare_host_grants(&started.grants, &judge)?;
         started.cfg.mounts.extend(mounts);
@@ -640,13 +647,10 @@ impl Started {
             .deadline
             .and_then(|d| Instant::now().checked_add(d));
         let machine = engine.start_step_machine(pre, self.cfg)?;
-        Ok(Run::new(
-            machine,
-            guard,
-            self.setup,
-            self.callbacks,
-            self.scratch,
-        ))
+        Ok(
+            Run::new(machine, guard, self.setup, self.callbacks, self.scratch)
+                .out_of_time(self.out_of_time),
+        )
     }
 }
 

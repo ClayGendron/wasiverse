@@ -36,36 +36,42 @@ A program stopped at a limit has no exit code. A program that exits, with any st
 | `"out of file calls"` | The file-call limit was reached |
 | `"cancelled"` | You cancelled the run |
 | `"memory limit exceeded"` | The program could not go on after the memory limit refused it more |
+| `"uncaught exception"` | A WebAssembly exception that nothing caught |
+| A trap's text | A trap stopped the program. The table below gives the common ones |
+
+Any other value of `stopped` is a trap's text, in the engine's words. Rust gives it as `StopReason::Trap`, with the text.
+
+| A trap's text | Why the program stopped |
+|---|---|
 | `"stack overflow"` | The program used up its stack, as in runaway recursion |
 | `"out of bounds memory access"` | The program read or wrote outside its own memory |
 | `"integer divide by zero"` | The program divided an integer by zero |
 | ``"wasm `unreachable` instruction executed"`` | The program reached code its compiler marked as never reached, as `abort()` does |
-| `"uncaught exception"` | A WebAssembly exception that nothing caught |
 | `"wasm trap: "` and a description | Any other WebAssembly trap, in Wasmtime's words |
 | Other text | The engine stopped the run for another reason, such as a WebAssembly file that breaks WASI's rules. The text is the error's first line |
 
-A cancel is a set `cancel` event in Python's `run`, an `AbortSignal` in Node and Bun, and a `CancelHandle` in Rust. A cancelled `run_async` task in Python raises `asyncio.CancelledError` instead of returning. [When a Run Fails](when-a-run-fails.md) says what to do about each one.
+A cancel is a set `cancel` event in Python's `run`, an `AbortSignal` in Node and Bun, and a `CancelHandle` in Rust. A run whose cancel is already set when it starts returns `cancelled` and runs none of the program. A cancelled `run_async` task in Python raises `asyncio.CancelledError` instead of returning. [When a Run Fails](when-a-run-fails.md) says what to do about each one.
 
 ## Why a Session Ends
 
 A turn on a session that has ended fails with `SESSION_ENDED`. The error carries the reason, and the session's `ended_reason` holds the same reason, or none while the session is open. In Node and Bun it is `endedReason`.
 
-| Reason | Why the session ended |
+| `reason` | Why the session ended |
 |---|---|
 | `closed` | You closed it |
 | `idle` | No turn ran for the idle limit, 15 minutes by default |
 | `lifetime` | The session was open for its lifetime. A turn running then is stopped with `timeout`, and the session's reason is `lifetime` |
-| A `stopped` value, such as `timeout`, `out of fuel`, `cancelled`, or `stack overflow` | A turn was stopped, and the session ended with it |
+| A value of `stopped`, such as `timeout`, `out of fuel`, `cancelled`, or `stack overflow` | A turn was stopped, and the session ended with it. [Every value of `stopped`](#every-value-of-stopped) lists them |
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |
-| `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd` |
-| `snapshot error` | Making a snapshot failed after the program had begun it. The snapshot call failed with the reason, and the session could not go on |
-| `forked` | The session was used in a child process forked after it opened. The child's copy ends with nothing run, and the parent's session is whole |
-| `error` | wasiverse could not finish a step of a turn, as when a Rust function of yours panicked inside it. The turn's call failed with that error |
+| `error` | A turn failed with an error of wasiverse's or of your own code's, which the call raised, and the program could not go on. A panic in a turn's step, or in your code that answers it, is one |
+| `forked` | The session was closed, or dropped, in a child process forked after it opened. The child's copy ends with nothing run, and the parent's session is whole |
+| `snapshot error` | Making a snapshot failed after the program had begun it, as when the program was stopped while it got ready. The snapshot call failed with the reason, and the session could not go on |
+| The program's line, such as `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd`, and ran no code |
 
 ### Which Turns End a Session
 
-A turn ends its session when it is stopped, for any reason. That covers its time, fuel, and file-call limits, a cancel, and a trap such as `stack overflow` or `memory limit exceeded`. The session's reason is then the turn's `stopped` value. A turn also ends its session when its program quits or exits, as the table says.
+A turn ends its session when it is stopped, for any reason. That covers its time, fuel, and file-call limits, a cancel, and a trap such as `stack overflow` or `memory limit exceeded`. A cancel already set when the turn starts stops it before any of its code runs, and so does a fuel limit of 0. Such a turn ends the session too, and the files an earlier turn left open are closed without the writes your mount was not yet given. The session's reason is then the turn's `stopped` value. A turn also ends its session when its program quits or exits, as the table says.
 
 Every other turn leaves the session open. A turn whose code raises an error does not end the session, `MemoryError` included. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
 
@@ -77,7 +83,7 @@ A session that ends frees its interpreter's memory. What else happens depends on
 - **A close during a turn.** A close that comes while the program is still running a turn stops the turn, and the shutdown is skipped. A close that comes after the program finished its turn counts as a close after the turn, even if the turn has not yet returned to you. The shutdown runs. A program that exited before the close keeps its writes, and the session ends `exit`.
 - **A close while your mount answers.** A close that lands while your mount is answering one of the turn's file calls returns at once. Your mount's answer is used, and the rest of the turn is served on the thread that runs it. So a mount is never called from two threads at once, and an `async def` method or a mount under Node's `runAsync` keeps the writes the turn hands over. A session dropped while its turn waits for an answer ends the turn at the drop, and your mount is told to close the turn's open files.
 - **The shutdown calls none of your code but your mounts.** A close can come at any time and on any thread, as when the process exits. So the shutdown calls none of your tools, gates, or host functions. A tool call it makes raises `ToolDenied`, and a host call fails. What the shutdown prints is dropped, because a close returns no result.
-- **How the shutdown went.** `shutdown_outcome` is `finished`, `stopped`, or `skipped`, or none before the end. In Node and Bun it is `shutdownOutcome`. A shutdown that returns or exits, as an exit handler that calls `os._exit` does, is `finished`. `skipped` means the shutdown did not run. That is so after a close during a turn, at the idle limit or the lifetime, and when the program has no shutdown or refuses it.
+- **How the shutdown went.** `shutdown_outcome` says how the program's own shutdown went once the session ended, as the table below lists. In Node and Bun it is `shutdownOutcome`. It is none until the session has ended.
 - **The idle limit and the lifetime.** A timer ends the session at its idle limit or its lifetime in every library, with no call from you. Its memory goes back then. Between turns, its program's shutdown does not run, and none of your code is called. A turn running at the lifetime is stopped.
 
 A file the program leaves open on a mount you serve holds its writes in your process. Each ending hands them to your mount, or throws them away.
@@ -87,15 +93,22 @@ A file the program leaves open on a mount you serve holds its writes in your pro
 | The turn's code finishes, raises an error, or calls `sys.exit` | Handed over as the turn ends. The file stays open for the next turn | The thread that runs the turn |
 | The program exits, as `os._exit` does | Handed over, and the file is closed | The thread that runs the turn |
 | The program quits, as `exit()` in Python or `process.exit()` in JavaScript does | Handed over as the turn ends, before the shutdown runs. What the shutdown writes is handed over when it returns or exits, as at a close | The thread that runs the turn |
-| A stop, at a limit, a trap, a cancel, or a close while the program runs | Thrown away | The thread that runs the turn, or for a turn that waits on your tool, gate, or host function, the thread that closes the session |
+| A stop, at a limit, a trap, a cancel, or a close while the program runs. A cancel set before the turn began is a stop too | Thrown away | The thread that runs the turn, or for a turn that waits on your tool, gate, or host function, the thread that closes the session |
 | A close after the turn, or once the program has finished it | Handed over as the turn ends. The shutdown's own writes are handed over when it returns or exits. They are thrown away when it traps, runs past `shutdown_timeout`, is given no time, or does not run | The thread that closes the session, or the one that runs the turn |
 | The idle limit, or the lifetime between turns | Handed over at the end of the turn that made them, unless that turn's record names them | Not called |
-| The lifetime while a turn runs | Thrown away, as at any stop | The thread that runs the turn |
+| The lifetime while the program runs | Thrown away, as at any stop | The thread that runs the turn |
+| The lifetime once the program has finished its turn, as your code serves its hand-over | What your code served is kept, and the rest is not handed over | The thread that runs the turn |
 | A snapshot that fails | None is held, since a snapshot is refused while a file is open | Not called |
 
-A turn that is stopped throws the writes away, and its record names them, refused at `"exit"` with cause `"stopped"`. A turn a close stops returns no record, and nor does a shutdown that does not finish, which throws away what it wrote. A file an open created or emptied is already at your mount, empty, since the open wrote it at once.
+A turn that is stopped throws the writes away, and its record names them, refused at `"end"` with cause `"stopped"`. A turn a close stops returns no record, and nor does a shutdown that does not finish, which throws away what it wrote. A file an open created or emptied is already at your mount, empty, since the open wrote it at once.
 
-A close may call your mount on a thread you did not pick. That may be the garbage collector's thread or the process's exit. In Python the GIL is held then. A shutdown calls your mount as a blocking run does. In Python a method that is `async def` cannot be awaited there, and gets none of the shutdown's writes. In Node and Bun, a shutdown that runs off JavaScript's thread, after `runAsync` or at garbage collection or the process's exit, cannot call your JavaScript. Its file calls to a mount you serve fail with `ENOSYS`, so the mount gets none of its writes. In both, the writes of a turn that was not stopped reached your mount as the turn ended.
+A close may call your mount on a thread you did not pick. That may be the garbage collector's thread or the process's exit. In Python the GIL is held then. A shutdown calls your mount as a blocking run does. In Python a method that is `async def` cannot be awaited there, and gets none of the shutdown's writes. In Node and Bun, a shutdown that runs off JavaScript's thread, after `runAsync` or at garbage collection or the process's exit, cannot call your JavaScript. Its file calls to a mount you serve fail with `ENOSYS`, so the mount gets none of its writes. In both, the writes of a turn that was not stopped reached your mount as the turn ended. A close and the program's own ending can land together. A close that lands as the program exits or quits ends the session as the exit or the quit does, and the writes are handed over.
+
+| `shutdown_outcome` | How the shutdown went |
+|---|---|
+| `"finished"` | It returned, or ended with the program's own exit, as an exit handler that calls `os._exit` does. The writes of each file left open were handed over |
+| `"stopped"` | It trapped, or ran past `shutdown_timeout` or its fuel. The writes of each file left open were thrown away |
+| `"skipped"` | It did not run. The close gave it no time, the program has none or refused it, or the session ended at a limit, a stop, its idle limit, its lifetime, or a failed snapshot |
 
 A session that its idle limit or its lifetime ends between turns calls none of your code. So a mount that serves handles gets no `close` for the files left open. Free what it holds for them once the session ends.
 

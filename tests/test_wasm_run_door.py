@@ -80,3 +80,65 @@ def test_run_wasm_allows_usr_local_lib_grant_while_python_run_reserves_it(
 
     res = run_wasm_both(_DOOR_PROBE_WASM, grants=[grant], allow_host_call=True)
     assert res.exit_code == 42
+
+
+def _blocks_and_locals(n_locals: int, n_loops: int) -> bytes:
+    """One `_start` with `n_locals` i64 locals, `n_loops` empty loops, then a read of each local.
+    The compiler's work on such a function grows with its loops times its locals."""
+    from tests._stored_modules import _section as section
+    from tests._stored_modules import _uleb as uleb
+
+    body = (
+        b"\x01"
+        + uleb(n_locals)
+        + b"\x7e"
+        + b"\x03\x40\x41\x00\x0d\x00\x0b" * n_loops
+        + b"".join(b"\x20" + uleb(i) + b"\x1a" for i in range(n_locals))
+        + b"\x0b"
+    )
+    return (
+        b"\x00asm\x01\x00\x00\x00"
+        + section(1, b"\x01\x60\x00\x00")
+        + section(3, b"\x01\x00")
+        + section(5, b"\x01\x00\x01")
+        + section(7, b"\x02\x06_start\x00\x00\x06memory\x02\x00")
+        + section(10, b"\x01" + uleb(len(body)) + body)
+    )
+
+
+def test_a_file_over_a_compile_limit_is_refused_before_it_is_compiled() -> None:
+    """Compiling is outside the time limit, so a file whose function would make the compiler's
+    work grow faster than the file is refused before it is compiled, by the limit it is over."""
+    import time
+
+    started = time.monotonic()
+    raises_both(ValueError, r"max_wasm_block_locals \(1000000\)", _blocks_and_locals(3000, 3000))
+    raises_both(ValueError, r"max_wasm_blocks \(10000\)", _blocks_and_locals(0, 10_001))
+    assert time.monotonic() - started < 10, "the refusal came after a compile"
+
+    small = _blocks_and_locals(10, 10)
+    raises_both(ValueError, r"over max_wasm_bytes \(100\)", small, max_wasm_bytes=100)
+    raises_both(ValueError, r"over max_wasm_blocks \(9\)", small, max_wasm_blocks=9)
+    raises_both(ValueError, r"over max_wasm_block_locals \(99\)", small, max_wasm_block_locals=99)
+    for name in ("max_wasm_bytes", "max_wasm_blocks", "max_wasm_block_locals"):
+        raises_both(ValueError, name, small, **{name: -1})
+        assert run_wasm_both(small, **{name: None}).exit_code == 0
+    assert run_wasm_both(small, max_wasm_bytes=len(small)).exit_code == 0
+
+
+def test_the_time_a_compile_takes_counts_against_the_time_limit() -> None:
+    """A compile that uses the whole time limit leaves the program none: it ends as a timeout
+    with none of its code run, not as a finish within the limit."""
+    from tests._stored_modules import run_wasm_through_async
+
+    # A compiled file is kept, so each entry gets a file of its own to compile.
+    slow = _blocks_and_locals(1500, 1500)
+    for run, wasm in (
+        (wasiverse.run_wasm, slow),
+        (run_wasm_through_async, _blocks_and_locals(1501, 1500)),
+    ):
+        done = run(wasm, timeout_s=0.01, max_wasm_block_locals=None)
+        assert (done.stopped, done.exit_code, done.fuel_used) == ("timeout", None, 0)
+    # Once compiled, the file is kept, so the same call has the whole limit for the program.
+    again = wasiverse.run_wasm(slow, timeout_s=5, max_wasm_block_locals=None)
+    assert (again.stopped, again.exit_code) == (None, 0)

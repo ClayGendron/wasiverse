@@ -398,6 +398,7 @@ def test_cancel_event_pre_set_and_mid_loop(artifacts_ready: Path) -> None:
     pre_cancelled = wasiverse.run("python", ["-c", "print('never')"], cancel=ev)
     assert pre_cancelled.exit_code is None
     assert pre_cancelled.stopped == "cancelled"
+    assert (pre_cancelled.stdout, pre_cancelled.fuel_used) == (b"", None)
 
     mid_ev = threading.Event()
     started = threading.Event()

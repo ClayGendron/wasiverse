@@ -28,6 +28,21 @@ pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 pub use wasiverse_store::ArtifactStore;
 
+/// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
+/// alias it does: what a binding raises for a manual of a name it does not know.
+pub fn unknown_name(wv: &Wasiverse, name: &str) -> Error {
+    Error::UnknownProgram {
+        name: name.to_string(),
+        known: store(wv)
+            .manifest()
+            .alias_map()
+            .keys()
+            .map(|k| k.to_string())
+            .collect(),
+        listed: crate::KnownNames::NamesAndAliases,
+    }
+}
+
 /// A catalog a caller parsed itself, from the form it was given.
 pub fn catalog(manifest: CatalogManifest) -> Catalog {
     Catalog::from_manifest(manifest)
@@ -106,7 +121,7 @@ pub struct EndWatch(wasiverse_core::session::SharedMachine);
 impl EndWatch {
     /// As [`wait_ended`].
     pub fn wait(&self, backstop: std::time::Duration) -> Option<String> {
-        self.0.wait_ended(backstop)
+        self.0.wait_ended(backstop).map(|end| end.to_string())
     }
 }
 
@@ -170,11 +185,14 @@ pub fn adjust_tool_threads(delta: i64) -> u64 {
     }
 }
 
-/// Set the process's counters that only observe to zero, for a test that counts from there.
-/// The tool calls left running stay counted until each ends.
-pub fn reset_stats_for_test() {
-    wasiverse_core::process::process().stats.reset();
-}
+/// The process's counters only grow while it lives: no call sets them back, in any build, and a
+/// test counts from what it reads first.
+///
+/// ```compile_fail,E0425
+/// wasiverse::internal::reset_stats_for_test();
+/// ```
+#[cfg(doctest)]
+struct NoCallSetsTheCountersBack;
 
 /// What [`on_warning`] calls with a warning's category and its message.
 pub type OnWarning = Box<dyn Fn(&str, &str) + Send + Sync>;

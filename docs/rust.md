@@ -51,7 +51,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
 ## Standard Input
 
-`RunOptions` is a struct with public fields. Set the ones you need and take the rest from its default.
+`RunOptions` is a struct with public fields. Start from its default and set the ones you need. The option structs and the enums they take are marked `#[non_exhaustive]`, so a later release can add a field or a case. A `match` on one of the enums needs a last arm for the rest.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
@@ -60,7 +60,8 @@ fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     let code = "import sys\nfor line in sys.stdin:\n    print(line.strip().upper())";
     // give the program lines on standard input
-    let opts = RunOptions { stdin: b"east\nwest\n".to_vec(), ..RunOptions::default() };
+    let mut opts = RunOptions::default();
+    opts.stdin = b"east\nwest\n".to_vec();
     let done = wv.run("python", &["-c", code], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -97,13 +98,11 @@ print(len(rows), "rows,", total, "in all")
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // data is read-only and out is writable, with ten seconds and 256 MiB
-    let opts = RunOptions {
-        grants: vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")],
-        timeout: Some(Duration::from_secs(10)),
-        max_memory_bytes: Some(256 << 20),
-        max_fuel: Some(5_000_000_000),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.grants = vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")];
+    opts.timeout = Some(Duration::from_secs(10));
+    opts.max_memory_bytes = Some(256 << 20);
+    opts.max_fuel = Some(5_000_000_000);
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     println!("{:?} {:?}", done.exit_code, done.stopped);
@@ -133,10 +132,8 @@ fn main() -> Result<(), wasiverse::Error> {
     let seed = [7u8; 32];
     let mut printed = Vec::new();
     for _ in 0..2 {
-        let opts = RunOptions {
-            determinism: Determinism::deterministic(seed),
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.determinism = Determinism::deterministic(seed);
         printed.push(wv.run("python", &["-c", CODE], opts)?.stdout);
     }
     println!("{}", printed[0] == printed[1]);
@@ -150,7 +147,7 @@ true
 
 ## Mounts
 
-A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount.
+A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `Mount::read_only(source, sandbox_path)` makes one, and `Mount::writable` lets the program write in it. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are part of this crate's API and change only as the rest of it does. A request names its mount by a `MountId` and an open file by an `FsHandle`, the number your provider gave it at the open. A provider builds them with their constructors, such as `FileStat::regular` and `DirPage::new`, and a `match` on a request needs a last arm for the rest. An arm that names the fields of a request, an event, or an error the library makes ends with `..`, since each can gain a field. Paths in the map are relative to the mount. Rust has no provider that answers by path, as Python's and Node's do, so a Rust caller serves a mount of its own by the handle protocol.
 
 ```rust
 use std::collections::BTreeMap;
@@ -170,16 +167,10 @@ fn main() -> Result<(), wasiverse::Error> {
         ("q2.txt".to_string(), b"revenue 3606\n".to_vec()),
     ]);
     // a read-only folder served from memory
-    let reports = Mount {
-        sandbox_path: "/reports".to_string(),
-        writable: false,
-        source: MountSource::Memory(files),
-    };
+    let reports = Mount::read_only(MountSource::Memory(files), "/reports");
     let wv = Wasiverse::new()?;
-    let opts = RunOptions {
-        mounts: vec![reports],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![reports];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -232,7 +223,8 @@ fn main() -> Result<(), wasiverse::Error> {
         Ok(Value::from(json!(found)))
     })?;
     let wv = Wasiverse::new()?;
-    let opts = RunOptions { tools: vec![list_invoices], ..RunOptions::default() };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![list_invoices];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -285,11 +277,9 @@ fn main() -> Result<(), wasiverse::Error> {
         Ok(true)
     });
     let wv = Wasiverse::new()?;
-    let opts = RunOptions {
-        tools: vec![send],
-        gate: Some(gate),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.tools = vec![send];
+    opts.gate = Some(gate);
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -305,7 +295,7 @@ The result's `tools` records every call and what became of it. `max_tool_request
 
 ## Sessions and Snapshots
 
-`open_session` opens a session, one interpreter kept alive across turns. `session.run(code, TurnOptions)` runs a turn. `session.snapshot()` saves the session's memory, and `SessionOptions { snapshot, .. }` starts a new session from it. `snapshot.save(path)` writes a snapshot to a file, and `Snapshot::load(path)` reads it back. A session closes when you call `close()` or drop it.
+`open_session` opens a session, one interpreter kept alive across turns. `session.run(code, TurnOptions)` runs a turn. `session.snapshot()` saves the session's memory, and a `SessionOptions` whose `snapshot` is set starts a new session from it. `snapshot.save(path)` writes a snapshot to a file, and `Snapshot::load(path)` reads it back. A session closes when you call `close()` or drop it.
 
 ```rust
 use std::path::Path;
@@ -323,7 +313,8 @@ fn main() -> Result<(), wasiverse::Error> {
     base.close();
 
     let snapshot = Snapshot::load(Path::new("sales.snapshot"))?;
-    let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
+    let mut fork = SessionOptions::default();
+    fork.snapshot = Some(snapshot);
     let session = wv.open_session("python", fork)?;
     // this turn's own time limit
     let turn = TurnOptions::default().timeout(Duration::from_secs(5));
@@ -343,7 +334,7 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 A session ends when you close it, after `idle_timeout` with no turn, or after `lifetime`. [Why a session ends](results.md#why-a-session-ends) lists every reason, and [Handle an Ended Session](sessions.md#handle-an-ended-session) shows how to plan for one. In Rust, a turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`.
 
-A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. A turn you step by hand that waits on a file event you hold ends at your next step instead, and `close()` returns at once. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. What the shutdown prints is dropped.
+A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. A turn you step by hand that waits on a file event you hold ends at your next step instead, and `close()` returns at once. `session.abandon()` gives up the event the last step handed your thread, when your code will never answer it. The turn ends there, on that thread, and the session ends with it. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. What the shutdown prints is dropped.
 
 `TurnOptions` gives one turn its own limits, as [its table](#fields-of-turnoptions) lists. [One session per conversation](sessions.md#one-session-per-conversation) shows the pattern an agent uses.
 
@@ -367,10 +358,8 @@ fn main() -> Result<(), wasiverse::Error> {
             let next = requests.lock().unwrap().next();
             let Some(n) = next else { return Ok(()) };
             let code = format!("print({n} * {n})");
-            let opts = RunOptions {
-                max_memory_bytes: Some(256 << 20),
-                ..RunOptions::default()
-            };
+            let mut opts = RunOptions::default();
+            opts.max_memory_bytes = Some(256 << 20);
             let done = wv.run("python", &["-c", &code], opts)?;
             answers.lock().unwrap()[n] = String::from_utf8_lossy(&done.stdout).trim().to_string();
         }
@@ -407,10 +396,8 @@ sales.sum()
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // keep the value of the last expression
-    let opts = RunOptions {
-        results: Results::Values,
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.results = Results::Values;
     let done = wv.run("python", &["-c", CODE], opts)?;
     if let Some(value) = &done.value
         && let Some(DisplayData::Text(text)) = value.get("text/plain")
@@ -442,11 +429,9 @@ plt.show()
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // Matplotlib needs a writable folder, and a private root gives it one
-    let opts = RunOptions {
-        results: Results::Figures,
-        root: Some(Root::Private),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.results = Results::Figures;
+    opts.root = Some(Root::Private);
     let done = wv.run("python", &["-c", CODE], opts)?;
     for display in &done.displays {
         if let Some(DisplayData::Bytes(png)) = display.get("image/png") {
@@ -475,10 +460,8 @@ use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
 
 fn main() -> Result<(), wasiverse::Error> {
     // keep this application's programs in its own folder
-    let options = WasiverseOptions {
-        store: Some("programs".into()),
-        ..WasiverseOptions::default()
-    };
+    let mut options = WasiverseOptions::default();
+    options.store = Some("programs".into());
     let wv = Wasiverse::with_options(options)?;
     let done = wv.run("jq", &["-n", "[1,2]|add"], RunOptions::default())?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
@@ -514,7 +497,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
 `Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns, with the codes `TOOL_ERROR` and `TOOL_DENIED`. The program receives them, and the call does not fail.
 
-`e.code()` gives each error its code, the same in every library, as [errors in every library](results.md#errors-in-every-library) lists. A file that is missing from the store or does not match its pin is `NOT_DOWNLOADED`, whether `Error::NotDownloaded`, `Error::Prepare`, or `Error::Store` carries it.
+`e.code()` gives each error its code. Node's code is the same with `ERR_WASIVERSE_` before it, and Python names each error by an exception class instead, as [errors in every library](results.md#errors-in-every-library) lists. A file that is missing from the store or does not match its pin is `NOT_DOWNLOADED`, whether `Error::NotDownloaded`, `Error::Prepare`, or `Error::Store` carries it.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
@@ -553,13 +536,13 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `Wasiverse::default_store_folder()` | The store's folder when none is named, `$WASIVERSE_STORE` or your platform's folder |
 | `Wasiverse::default_cache_folder()` | The compile cache's folder when none is named, or `None` where the platform has none |
 | `Wasiverse::on_cache_warning(f)` | Calls `f` with each warning about the compile cache, such as a folder others can open, which is then not used |
-| `store_dir()` | The store's folder |
+| `store_folder()` | The store's folder |
 | `download(&[..])` | Downloads programs and checks each file |
 | `download_from(&[..], folder)` | Installs programs from a folder of the release's files, with no socket |
 | `download_with(&[..], DownloadFrom, progress)` | Downloads from the release, a mirror, or a folder, and reports the bytes fetched |
 | `run(program, &args, RunOptions)` | Runs a program and returns a `Completed` |
 | `start(program, &args, RunOptions)` | Begins a run and returns a `Run` to step by hand |
-| `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly file of your own. `args` starts with its name |
+| `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly file of your own. `args` starts with its name. The file is trusted to compile, as [The Sandbox](sandbox.md#limits) explains |
 | `start_wasm(&wasm, &args, RunOptions)` | Begins a run of a WebAssembly file of your own and returns a `Run` |
 | `open_session(program, SessionOptions)` | Opens a session |
 | `make_snapshot(program, from, SessionOptions)` | Runs code in a new session and returns its `Snapshot` |
@@ -569,7 +552,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `manual(name)` | Returns a program's manual, or `None` for an unknown name |
 | `stats()` | Returns the process's counters |
 
-`run_wasm` and `start_wasm` compile the file before the program starts, and the time, fuel, and memory limits start with the program. So give them only modules you trust to compile, or bound their size first.
+`run_wasm` and `start_wasm` compile the file before the program starts. The file is trusted to compile, as [Limits](sandbox.md#limits) explains. The three `max_wasm_` fields of `RunOptions` refuse a file before it is compiled, with `Error::Invalid`.
 
 ### Fields of `RunOptions`
 
@@ -604,6 +587,9 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `local_imports` | Let a Python script import the files beside it | `false` |
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
 | `entrypoint` | Where a WebAssembly file of your own starts, for `run_wasm` | its command |
+| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
+| `max_wasm_blocks` | The most blocks, loops, and ifs one function of that file may hold | 10,000 |
+| `max_wasm_block_locals` | The most one function's blocks times its locals may come to | 1,000,000 |
 
 `opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `Determinism::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 
@@ -681,38 +667,53 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
 | `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
 | `DownloadedFile` | A file a download fetched, or found in place, and checked against its pin. It holds `program`, `role`, `path`, `sha256`, and `size_bytes` |
-| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, `displays_truncated`, and `peak_memory_bytes`, the most memory the program held |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
 | `MountSource` | `Memory(map)`, files by their path in the mount, `Zip(path)`, the files of a zip archive, read-only, or `Provider(provider)`, your own `HandleFileProvider` |
 | `Root` | `Root::Private`, a new private folder removed when the run or the session ends, or `Root::Folder(path)`, a folder of yours, writable |
 | `HandleFileProvider` | Your code that serves a mount, by open handle, through `serve` |
-| `FsRequest`, `FsReply`, `FsError`, `Errno`, `AccessMode`, `OpenFlags`, `FdFlags`, `OpenedHandle`, `WriteTarget`, `TimeSpec`, `FileStat`, `FileType`, `DirEntry`, `DirPage` | What a `HandleFileProvider` reads and answers. `FsRequest` is one file operation, and `FsReply` its answer. `FsError::errno(e)` answers with an `Errno`, such as `Errno::NoEnt`, as a file system would. `FsError::fault(e, reason)` marks an answer your code got wrong. The others are the parts of a request and of its reply |
-| `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
-| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `request_close`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
+| `FsRequest`, `FsReply`, `FsError`, `Errno`, `AccessMode`, `OpenFlags`, `FdFlags`, `OpenedHandle`, `WriteTarget`, `TimeSpec`, `FileStat`, `FileType`, `DirEntry`, `DirPage` | What a `HandleFileProvider` reads and answers. `FsRequest` is one file operation, and `FsReply` its answer. `method_name()` names a request, and `mount_id()` gives its mount's `MountId`. `FsError::errno(e)` answers with an `Errno`, such as `Errno::NoEnt`, as a file system would. `FsError::fault(e, reason)` marks an answer your code got wrong, and `is_fault()` tells the two apart. `Errno::from_io_error`, `from_u16`, `as_u16`, and `as_i32` turn an errno to and from other forms. `AccessMode`'s `allows_read()` and `allows_write()` say what an open may do, and `FdFlags` holds `append`, `dsync`, `nonblock`, `rsync`, and `sync`. `FileStat` holds `dev`, `ino`, `file_type`, `nlink`, `size`, and the times `atim_ns`, `mtim_ns`, and `ctim_ns`, and `normalized()` gives it with fixed times. `FileType::as_u8` is WASI's number for a kind. A `DirPage` holds `entries` and the `next_cursor`. The others are the parts of a request and of its reply |
+| `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn. A `FileFault` holds the `method`, the `path`, and the `error`. A `RefusedWrite` holds the `mount`, the `method`, the `paths`, the `errno`, `at`, a `RefusedAt`, and `cause`, a `RefusedCause` |
+| `StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, `RefusedCause` | Why a program was stopped, why a session ended, how its shutdown went, and where and why a write was refused, as [the table below](#the-words-of-an-ending) lists. Each case's `as_str()` is the word Python and Node give, and so is its `Display`. Each is `#[non_exhaustive]`, so a `match` on one has a `_` arm |
+| `Session` | `run`, `start`, `step`, `answer`, `abandon`, `snapshot`, `close`, `request_close`, `program`, `ended_reason`, a `SessionEnd`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome`, a `ShutdownOutcome` |
 | `Snapshot` | `save`, `Snapshot::load`, `Snapshot::load_with_max_bytes`, `memory`, and `origin`, a `SnapshotOrigin` |
-| `SnapshotOrigin` | Where a snapshot came from. It holds the `program` and the exact files that made it, the `code` it ran, its `code_fuel_used`, its `memory_bytes`, and the `wasiverse_version` that made it. A start from it is refused unless the program and its files are the same |
+| `SnapshotOrigin` | Where a snapshot came from. It holds the `program`, the `wasm_sha256` and `library_sha256` of the files that made it, the `code` it ran with its `code_sha256` and its `code_fuel_used`, its `memory_bytes` and `memory_sha256`, `made_from`, `parent_memory_sha256`, the `home`, `sandbox_paths`, and `env_names` it was made with, `made_at`, and the `wasiverse_version` that made it, as [Python's](python.md#types) row says field by field. A start from it is refused unless the program and its files are the same |
 | `SnapshotFrom` | What `make_snapshot` makes a snapshot from. `Code(code)` is code, `Packages(names)` is Python's packages by distribution name, and `AllPackages` is every package Python lists. A `&str` is code |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
-| `Stats` | The process's counters, such as `compiled`, `loaded_from_cache`, and `sessions_open` |
-| `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
+| `Stats` | The process's counters, `compiled`, `loaded_from_cache`, `written_to_cache`, `snapshots_made`, `snapshot_starts`, `sessions_open`, `tool_threads_running`, and `tool_calls_left_running`, as [Python's](python.md#counters) table says |
+| `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls. A `ToolCall` holds the `seq`, the `tool`, the `arguments`, and the `request_bytes`. A `ToolRecord` holds `requests`, `outcomes`, `unlisted`, and `abandoned`. A `ToolOutcome` holds `seq`, `op`, `tool`, `outcome`, `message`, `request_bytes`, `response_bytes`, `fault`, and `abandoned`, as [Offer Tools](tools.md#the-call-record) shows |
 | `tools::ToolBuilder` | What `Tool::builder` returns. `timeout`, `output_schema`, `validates_input`, `read_only`, `destructive`, `idempotent`, and `open_world` set it, and `build` makes the `Tool` |
 | `tools::ToolFn`, `tools::GateFn` | The closures a `Tool` and a `Gate` hold |
 | `tools::RunningCalls` | The tool calls a run, or a session across its turns, answered without waiting for and that have not ended. `count()` says how many. A caller that answers a call `Answer::Timeout` or `Answer::Cancelled` calls `ended()` when it does end. While four are running, the next call is refused before its gate or its tool is asked |
 | `tools::PROTOCOL_VERSION` | The version of the tool protocol the crate speaks, 1 |
-| `tools::Value` | A value a tool takes or returns |
+| `tools::Value` | A value a tool takes or returns. `Value::parse` and `to_json` read and write it as JSON. `as_bool`, `as_f64`, `as_bytes`, and `big_int` read a value of that kind, or give `None` |
 | `results::Results` | What a run or a session keeps of Python's results, `Off`, `Values`, or `Figures` |
-| `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |
+| `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type. A `Display` holds `data`, `truncated`, and `stdout_at` and `stderr_at`, the bytes of each stream written before it |
 | `Determinism` | `seed`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans` |
 | `Entrypoint` | Where a WebAssembly file of your own starts. `Command` starts at its `_start` export, `Reactor` at its `_initialize` and then its `run` export, and `Export(name)` at an export that takes no arguments. A catalog program refuses any but `Command` |
-| `CancelHandle` | Stops a run or a turn from another thread. One handle may be given to many runs, and `cancel()` stops each that is running and each that starts after |
+| `CancelHandle` | Stops a run or a turn from another thread. One handle may be given to many runs, and `cancel()` stops each that is running and each that starts after. `is_cancelled()` says whether it was cancelled |
 | `OnOutput`, `OnHostCall` | The functions `on_output` and `on_host_call` hold, made with `OnOutput::new(f)` and `OnHostCall::new(f)` |
 | `OutputChunk` | `stream`, `data`, and `truncated`, one piece of output that `on_output` receives |
 | `OutputStream`, `OutputKeep` | `OutputStream::Stdout` or `Stderr`, the stream an `OutputChunk` or `truncated` names. `OutputKeep::Head` or `Tail`, the bytes of a long stream that are kept |
 | `StoreError` | What went wrong in the store. Its `source` is the reason behind it |
+| `KnownNames` | What the names in `Error::UnknownProgram` are. `Programs` is the catalog's programs, and `NamesAndAliases` every name and alias the catalog answers to |
+| `PrepareStep` | Where `Error::Prepare` failed. `Verify` is a file that does not match its pin, `Guest` a catalog that names no file to run, `Load(path)` a file that could not be loaded or compiled, `Module` a module that could not be prepared, `Library` the program's library that could not be mounted, and `Reserved` a path the library is mounted at |
 | `EngineError`, `EngineErrorKind` | What `Error::Engine` holds. `kind()` gives its `EngineErrorKind`, which is `DisallowedImport`, `PoolExhausted`, `Protocol`, `Io`, `Config`, or `Other` |
 | `Feature`, `SnapshotUse` | What `Error::NotSupported` says the program lacks, `Sessions`, `Snapshots`, or `Packages`, with the programs that have it. `SnapshotUse` says what a snapshot was wanted for, `StartSession`, `StartRun`, or `Snapshot` |
 | `SnapshotOutput` | What the code that was to make a snapshot wrote before `Error::SnapshotFailed`. It holds `stdout`, `stderr`, `exit_code`, and `stopped` |
+
+### The Words of an Ending
+
+Each case's word is what Python and Node give as a string. [Every value of `stopped`](results.md#every-value-of-stopped), [why a session ends](results.md#why-a-session-ends), [how the shutdown went](results.md#when-a-session-ends), and [the file record](sandbox.md#the-file-record) say what each means.
+
+| Enum | Its cases, and their words |
+|---|---|
+| `StopReason` | `Timeout` (`timeout`), `OutOfFuel` (`out of fuel`), `OutOfFileCalls` (`out of file calls`), `Cancelled` (`cancelled`), `MemoryLimitExceeded` (`memory limit exceeded`), `UncaughtException` (`uncaught exception`), and `Trap(text)`, a trap's own text |
+| `SessionEnd` | `Closed`, `Idle`, `Lifetime`, `Quit`, `Exit`, `Error`, `Forked`, and `SnapshotError` (`closed`, `idle`, `lifetime`, `quit`, `exit`, `error`, `forked`, and `snapshot error`), `Stopped(StopReason)`, whose word is the stop's, and `CwdNotEntered(line)`, whose word is the program's line |
+| `ShutdownOutcome` | `Finished`, `Stopped`, and `Skipped` (`finished`, `stopped`, and `skipped`) |
+| `RefusedAt` | `Call`, `Close`, `Sync`, and `End` (`call`, `close`, `sync`, and `end`) |
+| `RefusedCause` | `ReadOnly` (`read-only`), `Denied` (`denied`), `Fault` (`fault`), `Limit` (`limit`), and `Stopped` (`stopped`) |
 
 [docs.rs](https://docs.rs/wasiverse) holds the crate's full list of items, with the documentation of each.

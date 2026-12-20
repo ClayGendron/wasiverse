@@ -9,10 +9,8 @@ fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::with_options(page_options())?;
     let fine = wv.run("python", &["-c", "print('done')"], RunOptions::default())?;
     let raised = wv.run("python", &["-c", "1 / 0"], RunOptions::default())?;
-    let small = RunOptions {
-        max_output_bytes: Some(10),
-        ..RunOptions::default()
-    };
+    let mut small = RunOptions::default();
+    small.max_output_bytes = Some(10);
     let cut = wv.run("python", &["-c", "print('x' * 100)"], small)?;
     for (name, done) in [("fine", &fine), ("raised", &raised), ("cut", &cut)] {
         let (stopped, code, truncated) = (&done.stopped, done.exit_code, &done.truncated);

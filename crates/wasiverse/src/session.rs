@@ -3,6 +3,7 @@
 //! turns, its snapshots, and the sessions that start from them.
 
 use crate::drive::{Answer, Callbacks, Event, HostSetup, HostSide, Next, completed};
+use crate::endings::{SessionEnd, ShutdownOutcome};
 use crate::error::{Error, SnapshotUse};
 use crate::front_door::Completed;
 use crate::lower::{self, PythonOptions};
@@ -16,8 +17,9 @@ use std::time::{Duration, Instant};
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
-    Closing, SessionMachine, SessionPhase, SharedMachine, ShutdownDone, ShutdownOutcome,
-    ShutdownWork, TurnConfig, TurnStep, TurnStepFinished, TurnStepMachine,
+    Closing, SessionEnd as CoreEnd, SessionMachine, SessionPhase, SharedMachine, ShutdownDone,
+    ShutdownOutcome as CoreShutdown, ShutdownWork, TurnConfig, TurnStep, TurnStepFinished,
+    TurnStepMachine,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
@@ -32,7 +34,8 @@ use wasiverse_core::wasi_p1::{Errno, FsError};
 /// let base = wv.open_session("python", SessionOptions::default())?;
 /// base.run("import json\nseen = [1]", TurnOptions::default())?;
 /// let image = base.snapshot()?;
-/// let fork = SessionOptions { snapshot: Some(image), ..SessionOptions::default() };
+/// let mut fork = SessionOptions::default();
+/// fork.snapshot = Some(image);
 /// let agent = wv.open_session("python", fork)?;
 /// let done = agent.run("print(json.dumps(seen))", TurnOptions::default())?;
 /// assert_eq!(done.stdout, b"[1]\n");
@@ -385,15 +388,15 @@ impl Session {
         &self.program
     }
 
-    /// Why the session ended (`closed`, `idle`, `lifetime`, `quit`, `exit`, a trap), or will end
-    /// once the shutdown under way returns; `None` while it is open. A session past its idle
-    /// time or its lifetime ends here, at once, as the process's timer would end it.
-    pub fn ended_reason(&self) -> Option<String> {
+    /// Why the session ended, or will end once the shutdown under way returns; `None` while it
+    /// is open. A session past its idle time or its lifetime ends here, at once, as the
+    /// process's timer would end it.
+    pub fn ended_reason(&self) -> Option<SessionEnd> {
         self.machine.with(|m| {
             if m.phase() == SessionPhase::Open {
                 let _ = m.check_bounds();
             }
-            m.ended().or(m.stopping_reason()).map(str::to_string)
+            m.ended().or(m.stopping_reason()).map(SessionEnd::from)
         })
     }
 
@@ -408,17 +411,10 @@ impl Session {
         self._scratch.as_ref().map(Scratch::path)
     }
 
-    /// How the program's own shutdown went once the session ended: `finished` when it returned,
-    /// `stopped` when it trapped or ran past its bound, `skipped` when it was not run or the
-    /// program refused it. `None` until the session has ended.
-    pub fn shutdown_outcome(&self) -> Option<&'static str> {
-        self.machine.with(|m| {
-            m.shutdown_outcome().map(|o| match o {
-                ShutdownOutcome::Clean => "finished",
-                ShutdownOutcome::Trapped(_) => "stopped",
-                ShutdownOutcome::Skipped => "skipped",
-            })
-        })
+    /// How the program's own shutdown went once the session ended, or `None` until it has.
+    pub fn shutdown_outcome(&self) -> Option<ShutdownOutcome> {
+        self.machine
+            .with(|m| m.shutdown_outcome().map(ShutdownOutcome::from))
     }
 
     fn slot(&self) -> HeldSlot<'_> {
@@ -431,12 +427,12 @@ impl Session {
 
     /// The error of a call on a session that has ended, or is ending, with its reason.
     fn ended_error(&self) -> Error {
-        let reason = self
-            .machine
-            .with(|m| m.ended().or(m.stopping_reason()).map(str::to_string));
-        Error::SessionEnded {
-            reason: reason.unwrap_or_else(|| "closed".to_string()),
-        }
+        let reason = self.machine.with(|m| {
+            m.ended()
+                .or(m.stopping_reason())
+                .map_or(CoreEnd::Closed.to_string(), CoreEnd::to_string)
+        });
+        Error::SessionEnded { reason }
     }
 
     /// The error a refusal of the slot is answered with.
@@ -462,7 +458,12 @@ impl Session {
         loop {
             match self.step()? {
                 Next::Done(done) => return Ok(done),
-                Next::Event(event) => self.serve(event, &callbacks)?,
+                Next::Event(event) => {
+                    if let Err(e) = self.serve(event, &callbacks) {
+                        self.abandon();
+                        return Err(e);
+                    }
+                }
             }
         }
     }
@@ -564,7 +565,7 @@ impl Session {
                 _ => unreachable!("the slot refuses a step with no parked turn"),
             }
         };
-        let mut guard = Unwinding::new(self, "error");
+        let mut guard = Unwinding::new(self, CoreEnd::Error);
         let stepped = step_turn(&mut turn);
         guard.disarm();
         self.after_step(turn, stepped)
@@ -585,7 +586,7 @@ impl Session {
                 {
                     drop(slot);
                     let mut turn = turn;
-                    let mut guard = Unwinding::new(self, "closed");
+                    let mut guard = Unwinding::new(self, CoreEnd::Closed);
                     let answered = turn.host.closed_answer().map(|a| turn.host.answer(a));
                     let stepped = match answered {
                         Some(Err(e)) => Stepped::Failed(e),
@@ -599,8 +600,8 @@ impl Session {
             }
             Stepped::Failed(e) => {
                 let reason = match slot.with(|m| m.close_requested()) {
-                    true => "closed",
-                    false => "error",
+                    true => CoreEnd::Closed,
+                    false => CoreEnd::Error,
                 };
                 drop(turn);
                 slot.with(|m| m.abort_in_flight_turn(reason));
@@ -666,7 +667,7 @@ impl Session {
                 _ => unreachable!("the slot refuses an answer with no parked turn"),
             }
         };
-        let mut guard = Unwinding::new(self, "error");
+        let mut guard = Unwinding::new(self, CoreEnd::Error);
         let served = callbacks.serve(event, &mut turn.host);
         guard.disarm();
         let mut slot = self.slot();
@@ -761,7 +762,7 @@ impl Session {
             slot.work = Work::Snapshotting(me);
             work
         };
-        let mut guard = Unwinding::new(self, "snapshot error");
+        let mut guard = Unwinding::new(self, CoreEnd::SnapshotError);
         let ran = work.run();
         guard.disarm();
         let provenance = SnapshotProvenance {
@@ -800,18 +801,29 @@ impl Session {
     /// [`Session::request_close`] does. The shutdown calls no tool, gate, or host function of the
     /// caller's, since a close may come at a drop or at the process's exit.
     pub fn close(&self) {
-        self.close_and(true, false);
+        self.close_and(true, Closer::Other);
     }
 
     /// Close the session as [`Session::close`] does, but never wait for another thread: a step,
     /// a snapshot, or a shutdown under way ends the session when it is done. An open session's
     /// shutdown runs here.
     pub fn request_close(&self) {
-        self.close_and(false, false);
+        self.close_and(false, Closer::Other);
     }
 
-    /// Close the session. `dropping` says no caller is left, so none will answer the turn.
-    fn close_and(&self, wait: bool, dropping: bool) {
+    /// Give up the event the last step handed this thread, which it will never answer. A turn's
+    /// event is always either answered or abandoned by the thread that holds it, and no path
+    /// leaves it neither. The turn ends here, on this thread, and the session ends `closed` with
+    /// it, unless the program had already exited or quit. The event is answered as a closed
+    /// session answers it. A program still running is stopped, so its open files' writes are
+    /// thrown away. What a program that had finished its turn still hands over is served here
+    /// from the session's mounts, as at a close after the turn.
+    pub fn abandon(&self) {
+        self.close_and(false, Closer::Holder);
+    }
+
+    /// Close the session for `closer`.
+    fn close_and(&self, wait: bool, closer: Closer) {
         let me = std::thread::current().id();
         let mut slot = self.slot();
         let worker = match &slot.work {
@@ -824,7 +836,7 @@ impl Session {
                 }
                 return;
             }
-            Work::Parked(turn) if !dropping && turn.host.holds_file_event() => {
+            Work::Parked(turn) if closer == Closer::Other && turn.host.holds_file_event() => {
                 // The caller holds the turn's file event and may be inside its mount for it.
                 // The close is recorded: the caller's answer is used, and its next step ends
                 // the turn on its own thread, so a mount is never called from two at once.
@@ -835,8 +847,9 @@ impl Session {
             }
             Work::Parked(_) => {
                 // The turn waits on the caller's tool, gate, or host function, or on nothing,
-                // or the session is dropped. This thread answers it as a closed session does and
-                // runs the turn to its end, so the mounts get the turn's hand-over.
+                // or the thread that holds its event gives it up. This thread answers it as a
+                // closed session does and runs the turn to its end, so the mounts get the turn's
+                // hand-over.
                 slot.with(|m| {
                     let _ = m.begin_close();
                 });
@@ -845,7 +858,7 @@ impl Session {
                     unreachable!("the slot held a parked turn");
                 };
                 drop(slot);
-                let mut guard = Unwinding::new(self, "closed");
+                let mut guard = Unwinding::new(self, CoreEnd::Closed);
                 let stepped = self.finish_closed(&mut turn, None);
                 guard.disarm();
                 let _ = self.after_step(turn, stepped);
@@ -866,7 +879,7 @@ impl Session {
     /// thread as the one stopping it. Every shutdown, a close's and a quit's alike, is answered
     /// by [`Session::shutdown_host`].
     fn shut_down(&self, work: ShutdownWork) {
-        let reason = work.reason().to_string();
+        let reason = work.reason().clone();
         let mut host = self.shutdown_host();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(&mut host)));
         let done = match &ran {
@@ -876,7 +889,7 @@ impl Session {
             },
             Err(_) => ShutdownDone {
                 reason,
-                outcome: ShutdownOutcome::Trapped("the host panicked".to_string()),
+                outcome: CoreShutdown::Trapped("the host panicked".to_string()),
             },
         };
         let mut slot = self.slot();
@@ -958,14 +971,23 @@ fn no_turn_yet() -> Error {
 
 /// Ends the session as `reason` if a step, a serve, or a snapshot unwinds with its work out of
 /// the slot, so the slot is free and a close that waits is told.
+/// Who closes a session. A close from any other thread leaves a turn whose file event the
+/// caller holds to the caller, who may be inside its mount for it. The holder of the event,
+/// giving it up, ends the turn itself; so does a drop, which leaves no thread to hold it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closer {
+    Other,
+    Holder,
+}
+
 struct Unwinding<'a> {
     session: &'a Session,
-    reason: &'static str,
+    reason: CoreEnd,
     armed: bool,
 }
 
 impl<'a> Unwinding<'a> {
-    fn new(session: &'a Session, reason: &'static str) -> Self {
+    fn new(session: &'a Session, reason: CoreEnd) -> Self {
         Self {
             session,
             reason,
@@ -984,7 +1006,7 @@ impl Drop for Unwinding<'_> {
             return;
         }
         let mut slot = self.session.slot();
-        let reason = self.reason;
+        let reason = self.reason.clone();
         slot.with(|m| m.abort_in_flight_turn(reason));
         slot.work = Work::Idle;
     }
@@ -994,7 +1016,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         // No other thread holds the session now, so nothing is in flight to wait for.
         if self.machine.with(|m| m.ended().is_none()) {
-            self.close_and(false, true);
+            self.close_and(false, Closer::Holder);
         }
     }
 }

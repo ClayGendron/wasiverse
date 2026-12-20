@@ -69,13 +69,11 @@ fn main() -> Result<(), wasiverse::Error> {
     std::fs::create_dir_all("out")?;
 
     let wv = Wasiverse::new()?;
-    let opts = RunOptions {
-        grants: vec![
-            Grant::read_only("data", "/data"),
-            Grant::writable("out", "/out"),
-        ],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.grants = vec![
+        Grant::read_only("data", "/data"),
+        Grant::writable("out", "/out"),
+    ];
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     println!(
@@ -104,10 +102,8 @@ fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // a write to a read-only folder, and a file no grant holds
     for line in ["open('/data/sales.csv', 'w')", "open('/etc/passwd')"] {
-        let opts = RunOptions {
-            grants: vec![Grant::read_only("data", "/data")],
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.grants = vec![Grant::read_only("data", "/data")];
         let done = wv.run("python", &["-c", line], opts)?;
         let stderr = String::from_utf8_lossy(&done.stderr);
         println!("{}", stderr.trim().lines().last().unwrap_or_default());
@@ -133,10 +129,8 @@ use wasiverse::{RunOptions, Wasiverse};
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // a loop that never ends, stopped after a billion instructions
-    let opts = RunOptions {
-        max_fuel: Some(1_000_000_000),
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.max_fuel = Some(1_000_000_000);
     let done = wv.run("python", &["-c", "while True: pass"], opts)?;
     println!("stopped: {:?}", done.stopped);
     println!("exit code: {:?}", done.exit_code);
@@ -173,10 +167,8 @@ fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     let fine = wv.run("python", &["-c", "print('done')"], RunOptions::default())?;
     let raised = wv.run("python", &["-c", "1 / 0"], RunOptions::default())?;
-    let small = RunOptions {
-        max_output_bytes: Some(10),
-        ..RunOptions::default()
-    };
+    let mut small = RunOptions::default();
+    small.max_output_bytes = Some(10);
     let cut = wv.run("python", &["-c", "print('x' * 100)"], small)?;
     for (name, done) in [("fine", &fine), ("raised", &raised), ("cut", &cut)] {
         let (stopped, code, truncated) = (&done.stopped, done.exit_code, &done.truncated);

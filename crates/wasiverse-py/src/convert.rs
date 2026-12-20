@@ -29,13 +29,13 @@ fn populate_fs_request(py: Python<'_>, d: &Bound<'_, PyDict>, req: FsRequest) ->
             open_flags,
             access,
             fd_flags,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("path", path)?;
             d.set_item("folder_only", folder_only)?;
             d.set_item("follow_symlinks", follow_symlinks)?;
             d.set_item("create", open_flags.create)?;
-            d.set_item("directory", open_flags.directory)?;
             d.set_item("exclusive", open_flags.exclusive)?;
             d.set_item("truncate", open_flags.truncate)?;
             d.set_item(
@@ -44,6 +44,7 @@ fn populate_fs_request(py: Python<'_>, d: &Bound<'_, PyDict>, req: FsRequest) ->
                     AccessMode::ReadOnly => "ro",
                     AccessMode::WriteOnly => "wo",
                     AccessMode::ReadWrite => "rw",
+                    _ => return Err(unknown_request("access mode")),
                 },
             )?;
             d.set_item("append", fd_flags.append)?;
@@ -72,6 +73,7 @@ fn populate_fs_handle_io_request(
             handle,
             offset,
             max_bytes,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
@@ -83,6 +85,7 @@ fn populate_fs_handle_io_request(
             handle,
             target,
             data,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
@@ -95,6 +98,7 @@ fn populate_fs_handle_io_request(
                     d.set_item("append", true)?;
                     d.set_item("offset", py.None())?;
                 }
+                _ => return Err(unknown_request("write target")),
             }
             d.set_item("data", PyBytes::new(py, &data))?;
         }
@@ -102,6 +106,7 @@ fn populate_fs_handle_io_request(
             mount_id,
             handle,
             size,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
@@ -111,6 +116,7 @@ fn populate_fs_handle_io_request(
             mount_id,
             handle,
             fd_flags,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
@@ -124,7 +130,9 @@ fn populate_fs_handle_io_request(
 
 fn populate_fs_handle_meta_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyResult<()> {
     match req {
-        FsRequest::StatHandle { mount_id, handle } => {
+        FsRequest::StatHandle {
+            mount_id, handle, ..
+        } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
         }
@@ -132,6 +140,7 @@ fn populate_fs_handle_meta_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyR
             mount_id,
             handle,
             data_only,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
@@ -141,18 +150,18 @@ fn populate_fs_handle_meta_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyR
             mount_id,
             handle,
             commit,
-            at_exit,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
             d.set_item("commit", commit)?;
-            d.set_item("at_exit", at_exit)?;
         }
         FsRequest::ReaddirPage {
             mount_id,
             handle,
             cursor,
             max_entries,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
@@ -170,15 +179,16 @@ fn populate_fs_path_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyResult<(
             mount_id,
             path,
             follow_symlinks,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("path", path)?;
             d.set_item("follow_symlinks", follow_symlinks)?;
         }
-        FsRequest::Mkdir { mount_id, path }
-        | FsRequest::Remove { mount_id, path }
-        | FsRequest::Rmdir { mount_id, path }
-        | FsRequest::Readlink { mount_id, path } => {
+        FsRequest::Mkdir { mount_id, path, .. }
+        | FsRequest::Remove { mount_id, path, .. }
+        | FsRequest::Rmdir { mount_id, path, .. }
+        | FsRequest::Readlink { mount_id, path, .. } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("path", path)?;
         }
@@ -186,6 +196,7 @@ fn populate_fs_path_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyResult<(
             mount_id,
             old_path,
             new_path,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("old_path", old_path)?;
@@ -198,18 +209,20 @@ fn populate_fs_path_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyResult<(
             follow_symlinks,
             atim,
             mtim,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("path", path)?;
             d.set_item("handle", handle)?;
             d.set_item("follow_symlinks", follow_symlinks)?;
-            d.set_item("atim", timespec_to_tuple(atim))?;
-            d.set_item("mtim", timespec_to_tuple(mtim))?;
+            d.set_item("atim", timespec_to_tuple(atim)?)?;
+            d.set_item("mtim", timespec_to_tuple(mtim)?)?;
         }
         FsRequest::Symlink {
             mount_id,
             target,
             link_path,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("target", target)?;
@@ -220,6 +233,7 @@ fn populate_fs_path_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyResult<(
             old_path,
             new_path,
             follow_symlinks,
+            ..
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("old_path", old_path)?;
@@ -231,12 +245,22 @@ fn populate_fs_path_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyResult<(
     Ok(())
 }
 
-fn timespec_to_tuple(ts: TimeSpec) -> (&'static str, Option<u64>) {
-    match ts {
+fn timespec_to_tuple(ts: TimeSpec) -> PyResult<(&'static str, Option<u64>)> {
+    Ok(match ts {
         TimeSpec::Omit => ("omit", None),
         TimeSpec::Now => ("now", None),
         TimeSpec::TimestampNs(ns) => ("ns", Some(ns)),
-    }
+        _ => return Err(unknown_request("time")),
+    })
+}
+
+/// The refusal of a part of a file request this binding does not know yet. Python's provider is
+/// not called. During a run or a turn the `ValueError` is raised out of `run()`. Only while a
+/// session opens or closes is the program answered instead, with an I/O error.
+fn unknown_request(part: &str) -> PyErr {
+    PyValueError::new_err(format!(
+        "a file request's {part} this binding does not know"
+    ))
 }
 
 pub(crate) fn parse_fs_reply(d: &Bound<'_, PyDict>) -> PyResult<Result<FsReply, FsError>> {
@@ -267,7 +291,7 @@ pub(crate) fn parse_fs_reply(d: &Bound<'_, PyDict>) -> PyResult<Result<FsReply, 
                 .get_item("stat")?
                 .ok_or_else(|| PyValueError::new_err("missing 'stat' in opened fs reply"))?;
             let stat = parse_file_stat(st_obj.downcast::<PyDict>()?)?;
-            FsReply::Opened(OpenedHandle { handle, stat })
+            FsReply::Opened(OpenedHandle::new(handle, stat))
         }
         "dir_page" => {
             let raw_entries = d
@@ -277,17 +301,10 @@ pub(crate) fn parse_fs_reply(d: &Bound<'_, PyDict>) -> PyResult<Result<FsReply, 
             for item in raw_entries.try_iter()? {
                 let item = item?;
                 let (name, kind, ino): (String, String, u64) = item.extract()?;
-                entries.push(DirEntry {
-                    name,
-                    file_type: str_to_file_type(&kind),
-                    ino,
-                });
+                entries.push(DirEntry::new(name, str_to_file_type(&kind), ino));
             }
             let next_cursor: Option<String> = get_opt(d, "next_cursor")?;
-            FsReply::DirPage(DirPage {
-                entries,
-                next_cursor,
-            })
+            FsReply::DirPage(DirPage::new(entries, next_cursor))
         }
         other => {
             return Err(PyValueError::new_err(format!(
@@ -304,16 +321,9 @@ fn parse_file_stat(d: &Bound<'_, PyDict>) -> PyResult<FileStat> {
     let mtim_ns: u64 = get_opt(d, "mtime_ns")?.unwrap_or(0);
     let ino: u64 = get_opt(d, "ino")?.unwrap_or(1);
     let dev: u64 = get_opt(d, "dev")?.unwrap_or(1);
-    Ok(FileStat {
-        dev,
-        ino,
-        file_type: str_to_file_type(&kind),
-        nlink: 1,
-        size,
-        atim_ns: mtim_ns,
-        mtim_ns,
-        ctim_ns: mtim_ns,
-    })
+    let mut stat = FileStat::new(str_to_file_type(&kind), ino, size, mtim_ns);
+    stat.dev = dev;
+    Ok(stat)
 }
 
 fn str_to_file_type(s: &str) -> FileType {
@@ -336,7 +346,8 @@ pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<PyObject> 
     }
     let refused = PyList::empty(py);
     for r in rec.refused {
-        refused.append((r.mount, r.method, r.paths, r.errno.as_u16(), r.at, r.cause))?;
+        let (at, cause) = (r.at.as_str(), r.cause.as_str());
+        refused.append((r.mount, r.method, r.paths, r.errno.as_u16(), at, cause))?;
     }
     d.set_item("calls", calls)?;
     d.set_item("faults", faults)?;

@@ -203,6 +203,62 @@ testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   assert.equal(proc.signal, null, "child must exit naturally without timeout kill");
 });
 
+// One `_start` with `locals` i64 locals and `loops` empty loops. The compiler's work on it grows
+// with its loops times its locals.
+function loopsAndLocals(locals, loops) {
+  const leb = (n) => {
+    const out = [];
+    do {
+      let byte = n & 0x7f;
+      n >>>= 7;
+      if (n !== 0) byte |= 0x80;
+      out.push(byte);
+    } while (n !== 0);
+    return out;
+  };
+  const section = (id, body) => [id, ...leb(body.length), ...body];
+  const body = [1, ...leb(locals), 0x7e];
+  for (let i = 0; i < loops; i += 1) body.push(0x03, 0x40, 0x41, 0x00, 0x0d, 0x00, 0x0b);
+  body.push(0x0b);
+  const exports = [0x02, 0x06, ...Buffer.from("_start"), 0x00, 0x00, 0x06, ...Buffer.from("memory"), 0x02, 0x00];
+  return Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, [0x01, 0x60, 0x00, 0x00]),
+    ...section(3, [0x01, 0x00]),
+    ...section(5, [0x01, 0x00, 0x01]),
+    ...section(7, exports),
+    ...section(10, [0x01, ...leb(body.length), ...body]),
+  ]);
+}
+
+testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async () => {
+  const wv = freshFront();
+  const refused = (wasm, options, words) =>
+    assert.throws(
+      () => wv.runWasm(wasm, ["m"], options),
+      (err) => err.code === "ERR_WASIVERSE_INVALID" && err.message.includes(words)
+    );
+  const started = Date.now();
+  refused(loopsAndLocals(3000, 3000), {}, "over max_wasm_block_locals (1000000)");
+  refused(loopsAndLocals(0, 10001), {}, "over max_wasm_blocks (10000)");
+  assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
+  const small = loopsAndLocals(10, 10);
+  refused(small, { maxWasmBytes: 100 }, "over max_wasm_bytes (100)");
+  refused(small, { maxWasmBlocks: 9 }, "over max_wasm_blocks (9)");
+  refused(small, { maxWasmBlockLocals: 99 }, "over max_wasm_block_locals (99)");
+  await assert.rejects(
+    wv.runWasmAsync(small, ["m"], { maxWasmBlocks: 9 }),
+    (err) => err.code === "ERR_WASIVERSE_INVALID"
+  );
+  assert.throws(() => wv.run("python", [], { maxWasmBytes: 1 }), /unknown option 'maxWasmBytes'/);
+  const lifted = wv.runWasm(small, ["m"], {
+    maxWasmBytes: small.length,
+    maxWasmBlocks: null,
+    maxWasmBlockLocals: null,
+  });
+  assert.equal(lifted.exitCode, 0);
+});
+
 testCase("a_front_door_recovers_after_trap_fuel_exhaustion_and_abort_cancel", async () => {
   const wv = freshFront();
   const trapWasm = loadWasm("trap_unreachable");
@@ -307,7 +363,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.equal(trappedWrite.exitCode, null);
   assert.equal(rwStore.get("/out.txt").toString("utf8"), "");
   assert.deepEqual(trappedWrite.files.refused, [
-    { mount: "/", method: "close", paths: ["/out.txt"], errno: "ECANCELED", at: "exit", cause: "stopped" },
+    { mount: "/", method: "close", paths: ["/out.txt"], errno: "ECANCELED", at: "end", cause: "stopped" },
   ]);
 
   // Normal close (argc=1) commits sequential "AAA" + "BBB" -> "AAABBB".
@@ -344,11 +400,13 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.ok(unnamed.files.faults.length >= 1, "a code outside the set is a fault");
   assert.equal(unnamed.files.faults[0].error, "stat: Error: EWHATEVER");
 
-  // A stat whose kind is neither "file" nor "dir", or that names it the old way, is a fault
-  // that says so, not a file.
+  // A stat whose kind is neither "file" nor "dir", that names it the old way, or that names
+  // none, is a fault that says so, not a file, as Python's `Stat` takes no stat without one.
   for (const [stat, said] of [
     [{ kind: "folder" }, 'not "folder"'],
     [{ fileType: "dir" }, "not fileType"],
+    [{ size: 3 }, "names its kind"],
+    [{ kind: "dir", size: 2n ** 63n }, "size"],
   ]) {
     const odd = new Mount({ stat: () => stat, list: () => [], read: () => Buffer.alloc(0) }, "/");
     const res = await runWasmAsync(statWasm, [], { mounts: [odd] });
@@ -370,6 +428,34 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.equal(faultRes.exitCode, 0);
   assert.ok(faultRes.files.faults.length >= 1, "expected recorded FileFault for throw null");
   assert.equal(faultRes.files.faults[0].error, "stat: null");
+
+  // A Mount's options are read as its own keys. `writable` is true or false, and any other key
+  // is refused by name, so a misspelt option or a switch given as a string never passes as
+  // another value. A key the options only inherit is not read.
+  const pathHandlers = { stat: () => ({ kind: "dir" }), list: () => [], read: () => Buffer.alloc(0) };
+  for (const [options, message] of [
+    [{ writable: "false" }, "a Mount's writable must be true or false"],
+    [{ writable: 1 }, "a Mount's writable must be true or false"],
+    [{ writeable: true }, "a Mount's unknown option 'writeable'"],
+    [true, "a Mount's options must be an object"],
+    [["writable"], "a Mount's options must be an object"],
+  ]) {
+    assert.throws(
+      () => new Mount(pathHandlers, "/", options),
+      (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID && err.message === message,
+      JSON.stringify(options)
+    );
+  }
+  assert.equal(new Mount(pathHandlers, "/", { writable: true }).writable, true);
+  assert.equal(new Mount(pathHandlers, "/", { writable: null }).writable, false);
+  assert.equal(new Mount(pathHandlers, "/", Object.create({ writable: true })).writable, false);
+  Object.prototype.writable = true;
+  try {
+    assert.equal(new Mount(pathHandlers, "/").writable, false);
+    assert.equal(new Mount(pathHandlers, "/", {}).writable, false);
+  } finally {
+    delete Object.prototype.writable;
+  }
 
   // A source that is none of the three forms, or a mount that is not a Mount, is refused.
   assert.throws(
@@ -683,17 +769,24 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   );
   await runWasmAsync(writeWasm, ["prog"], { mounts: [servedMount] });
 
-  // A stat's inode number and size past 32 bits reach the program exactly, up to the largest
-  // integer a number holds, in a blocking run and an async one.
+  // A stat's size past 32 bits reaches the program exactly, up to the largest integer a number
+  // holds, in a blocking run and an async one. The inode number is the adapter's, the low 53
+  // bits of the SHA-256 of the path, as in Python: a stat names a kind, a size, and a time, and
+  // an `inode`, an `nlink`, or another time it gives is not read.
   const statWasm = loadWasm("stat_inode");
   const wide = new Mount(
     {
-      stat: (p) => (p === "/" ? { kind: "dir" } : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1 }),
+      stat: (p) =>
+        p === "/"
+          ? { kind: "dir" }
+          : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1, nlink: 5, atimeNs: 7 },
       list: () => [{ name: "a", kind: "file" }],
       read: () => Buffer.alloc(0),
     },
     "/"
   );
+  const digest = crypto.createHash("sha256").update("/a").digest();
+  const pathIno = digest.readBigUInt64LE(0) & (2n ** 53n - 1n);
   for (const done of [
     runWasm(statWasm, ["stat"], { mounts: [wide] }),
     await runWasmAsync(statWasm, ["stat"], { mounts: [wide] }),
@@ -701,7 +794,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     assert.equal(done.exitCode, 0);
     assert.deepEqual(
       [done.stdout.readBigUInt64LE(0), done.stdout.readBigUInt64LE(8)],
-      [2n ** 53n - 1n, 2n ** 40n + 3n]
+      [pathIno, 2n ** 40n + 3n]
     );
   }
   assert.deepEqual(statted, ["/out.txt"], "an open that empties the file asks stat of it alone");
@@ -709,6 +802,136 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     ["/out.txt", ""],
     ["/out.txt", "AAABBB"],
   ]);
+
+  // A lookup the provider refuses fails the open with its errno, and nothing is written, as
+  // Linux fails an open of a path it may not look up. The program returns when its open fails.
+  const refusedStat = [];
+  const refusedWrites = [];
+  const lockedMount = new Mount(
+    {
+      stat: async (p) => {
+        if (p === "/") return { kind: "dir", size: 0 };
+        refusedStat.push(p);
+        throw Object.assign(new Error("access denied"), { code: "EACCES" });
+      },
+      list: async () => [],
+      read: async () => Buffer.alloc(0),
+      write: async (p, data) => {
+        refusedWrites.push([p, Buffer.from(data).toString("utf8")]);
+      },
+    },
+    "/",
+    { writable: true }
+  );
+  const locked = await runWasmAsync(writeWasm, ["prog"], { mounts: [lockedMount] });
+  assert.equal(locked.exitCode, 0);
+  assert.deepEqual(refusedStat, ["/out.txt"]);
+  assert.deepEqual(refusedWrites, [], "an open whose lookup is refused writes nothing");
+  assert.deepEqual(locked.files.faults, []);
+});
+
+// A mount served by handle, which keeps each request it is given and takes every open and write.
+function keepingHandles(requests) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  return new Mount(
+    {
+      handle: (req) => {
+        requests.push(req);
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+        if (kind === "Open") return { Opened: { handle: 7, stat } };
+        if (kind === "StatHandle") return { Stat: stat };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "ReadAt") return { Bytes: [] };
+        return "Unit";
+      },
+    },
+    "/",
+    { writable: true }
+  );
+}
+
+// A close names the file and whether its writes are kept. A handle mount can do nothing more
+// with a close that the ending of the run made, so it is told nothing more.
+testCase("a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_more", async () => {
+  const writeWasm = loadWasm("write_and_trap");
+  for (const sync of [true, false]) {
+    const requests = [];
+    const options = { mounts: [keepingHandles(requests)] };
+    const done = sync ? runWasm(writeWasm, ["prog"], options) : await runWasmAsync(writeWasm, ["prog"], options);
+    assert.equal(done.exitCode, 0);
+    const closes = requests.filter((r) => r.Close).map((r) => Object.keys(r.Close).sort());
+    assert.deepEqual(closes, [["commit", "handle", "mount_id"]], JSON.stringify(requests));
+  }
+});
+
+// An open names a folder by one field, `folder_only`, which is set by `O_DIRECTORY` and by a
+// path that ends in `/` alike.
+testCase("an_open_names_a_folder_by_one_field", async () => {
+  const writeWasm = loadWasm("write_and_trap");
+  const requests = [];
+  runWasm(writeWasm, ["prog"], { mounts: [keepingHandles(requests)] });
+  const opens = requests.filter((r) => r.Open).map((r) => r.Open);
+  assert.ok(opens.length > 0, JSON.stringify(requests));
+  for (const open of opens) {
+    const names = [];
+    for (const [key, value] of Object.entries(open)) {
+      names.push(key);
+      if (value && typeof value === "object") names.push(...Object.keys(value).map((k) => `${key}.${k}`));
+    }
+    assert.deepEqual(
+      names.filter((n) => n.includes("folder") || n.includes("director")),
+      ["folder_only"],
+      JSON.stringify(open)
+    );
+  }
+});
+
+// A listing hashes each name once for its inode number, however many pages it takes, so a
+// program that lists a big folder costs the adapter in step with the folder's size. The provider
+// is asked to list the folder once.
+testCase("a_listing_hashes_each_name_once_however_many_pages_it_takes", async () => {
+  const listWasm = loadWasm("list_folder");
+  const n = 3000;
+  const names = Array.from({ length: n }, (_, i) => ({ name: `f${String(i).padStart(4, "0")}`, kind: "file" }));
+  for (const sync of [true, false]) {
+    const asked = [];
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          asked.push(["stat", p]);
+          return { kind: "dir" };
+        },
+        list: (p) => {
+          asked.push(["list", p]);
+          return names;
+        },
+        read: () => Buffer.alloc(0),
+      },
+      "/"
+    );
+    const realCreateHash = crypto.createHash;
+    let hashes = 0;
+    crypto.createHash = (...args) => {
+      hashes += 1;
+      return realCreateHash(...args);
+    };
+    let done;
+    try {
+      done = sync
+        ? runWasm(listWasm, ["prog"], { mounts: [mount] })
+        : await runWasmAsync(listWasm, ["prog"], { mounts: [mount] });
+    } finally {
+      crypto.createHash = realCreateHash;
+    }
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    // Each entry is a 24-byte header and its name, five bytes, so the read holds every name,
+    // with `.` and `..` before them.
+    assert.equal(done.stdout.readUInt32LE(0), 25 + 26 + n * 29);
+    assert.deepEqual(asked.filter(([m]) => m === "list"), [["list", "/"]]);
+    assert.ok(hashes <= n + 8, `${hashes} hashes to list ${n} names`);
+  }
 });
 
 // Every number in a mount's answer is a count from 0 to 2^64 - 1. A whole number up to
@@ -815,6 +1038,49 @@ testCase("an_ended_session_holds_no_staged_bytes", async () => {
   }
 });
 
+// A turn a cancel stopped ends its session, whenever the signal was aborted: one aborted before
+// the turn stops it before its code runs. The file an earlier turn left open is closed as at any
+// stop, without the writes the mount was not yet given.
+testCase("a_signal_aborted_before_the_turn_runs_nothing_and_ends_the_session", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  const log = [];
+  const stat = () => ({ dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+  const mount = new Mount(
+    {
+      handle: (req) => {
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (kind === "StatPath") return { Stat: { ...stat(), file_type: "Directory" } };
+        if (kind === "Open") return { Opened: { handle: 7, stat: stat() } };
+        if (kind === "StatHandle") return { Stat: stat() };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "Sync") log.push("sync");
+        if (kind === "Close") log.push(`close keeps=${p.commit}`);
+        return "Unit";
+      },
+    },
+    "/work",
+    { writable: true }
+  );
+  const sess = wv.openSession("scribe", { mounts: [mount] });
+  assert.equal(sess.run("n").exitCode, 0);
+  const abort = new AbortController();
+  abort.abort();
+  const done = await sess.runAsync("n", { signal: abort.signal });
+  assert.deepEqual([done.exitCode, done.stopped, done.fuelUsed], [null, "cancelled", null]);
+  assert.deepEqual(done.files.refused, []);
+  assert.deepEqual([sess.endedReason, sess.shutdownOutcome], ["cancelled", "skipped"]);
+  throwsWith(() => sess.run("n"), ERROR_CODES.SESSION_ENDED, "the session has ended: cancelled");
+  assert.deepEqual(log, ["sync", "close keeps=false"]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // A mount's answer that cannot be read fails the call it answered, and the session goes on to
 // serve the next turn's calls.
 testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async () => {
@@ -859,6 +1125,100 @@ testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async ()
     assert.deepEqual(written, ["saved"], label);
     assert.equal(sess.endedReason, null, label);
     sess.close();
+  }
+});
+
+// Whatever a mount answers or throws, reading it never throws out of the turn: an array with a
+// hole, or a thrown value whose `code` or prototype cannot be read, fails the call it answered
+// with EIO as the mount's fault, and the session's next turn runs. A child runs the turns, so an
+// abort is seen as the child's signal.
+testCase("no_answer_or_thrown_value_of_a_mount_leaves_a_session_busy", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { Wasiverse, Mount } = api;
+    const wv = new Wasiverse({
+      store: ${JSON.stringify(dir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(manifestPath)},
+    });
+    const stat = () => ({ dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+    const holed = [];
+    holed[2] = 1;
+    const unreadable = (message) => new Proxy({}, {
+      get() { throw new Error(message); },
+      getPrototypeOf() { throw new Error(message); },
+      has() { throw new Error(message); },
+      ownKeys() { throw new Error(message); },
+    });
+    const badOpen = {
+      "a hole": () => ({ Opened: { handle: 7, stat: { ...stat(), size: holed } } }),
+      "a code getter that throws": () => { throw { get code() { throw new Error("code getter"); } }; },
+      "a proxy that throws": () => { throw unreadable("trap"); },
+      "a reply that is a proxy": () => unreadable("trap"),
+    };
+    const seen = {};
+    for (const [name, open] of Object.entries(badOpen)) {
+      for (const firstAsync of [false, true]) {
+        let bad = true;
+        const written = [];
+        const mount = new Mount({
+          handle: (req) => {
+            const kind = Object.keys(req)[0];
+            const p = req[kind];
+            if (kind === "StatPath") return { Stat: { ...stat(), file_type: "Directory" } };
+            if (kind === "Open") {
+              if (bad) { bad = false; return open(); }
+              return { Opened: { handle: 7, stat: stat() } };
+            }
+            if (kind === "StatHandle") return { Stat: stat() };
+            if (kind === "Write") { written.push(Buffer.from(p.data).toString()); return { Written: p.data.length }; }
+            return "Unit";
+          },
+        }, "/work", { writable: true });
+        const sess = wv.openSession("scribe", { mounts: [mount] });
+        const key = name + (firstAsync ? " async" : " sync");
+        try {
+          const first = firstAsync ? await sess.runAsync("n") : sess.run("n");
+          const second = firstAsync ? sess.run("n") : await sess.runAsync("n");
+          seen[key] = [first.exitCode, first.files.faults.map((f) => f.error), second.exitCode,
+            second.files.faults.length, written, sess.endedReason];
+        } catch (err) {
+          seen[key] = ["threw", err.code, String(err.message).slice(0, 200)];
+        } finally {
+          sess.close();
+        }
+      }
+    }
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    for (const name of ["a hole", "a code getter that throws", "a proxy that throws", "a reply that is a proxy"]) {
+      for (const how of ["sync", "async"]) {
+        const got = seen[`${name} ${how}`];
+        assert.equal(got[0], 0, `${name} ${how}: ${JSON.stringify(got)}`);
+        assert.equal(got[1].length, 1, `${name} ${how}: ${JSON.stringify(got)}`);
+        assert.deepEqual(got.slice(2), [0, 0, ["saved"], null], `${name} ${how}: ${JSON.stringify(got)}`);
+      }
+    }
+    for (const how of ["sync", "async"]) {
+      assert.match(seen[`a hole ${how}`][1][0], /an array with a hole/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1176,6 +1536,86 @@ testCase("tools_gate_allows_refuses_and_names_the_call", async () => {
   assert.deepEqual(asyncDone.tools.outcomes, done.tools.outcomes);
 });
 
+// A time limit past what one of JavaScript's timers holds, 2^31 - 1 milliseconds, still waits
+// that long: an awaited tool is not cut off after a millisecond.
+testCase("a_time_limit_past_a_timers_reach_still_waits", async () => {
+  const wasm = loadWasm("tool_frames");
+  const later = (timeoutMs) =>
+    tool({
+      name: "later",
+      description: "Answers after a moment.",
+      inputSchema: EMPTY,
+      timeoutMs,
+      fn: () => new Promise((resolve) => setTimeout(() => resolve("late"), 30)),
+    });
+  const stdin = frames({ v: 1, id: 1, op: "call", tool: "later", args: {} });
+  const want = [{ v: 1, id: 1, ok: true, value: "late" }];
+  for (const [toolMs, runMs] of [
+    [2 ** 31, undefined],
+    [1e12, null],
+    [undefined, 2 ** 32],
+    [undefined, 1e15],
+  ]) {
+    const done = await runWasmAsync(wasm, ["t"], { stdin, tools: [later(toolMs)], timeoutMs: runMs });
+    assert.deepEqual(answers(done), want, `tool ${toolMs}, run ${runMs}`);
+  }
+});
+
+// A module's path that cannot be read is refused with the library's code, as a catalog file that
+// cannot be read is, and the system's error is kept as its cause.
+testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () => {
+  const missing = path.join(tmpWasmDir, "no-such-module.wasm");
+  const refused = (err) =>
+    err.code === ERROR_CODES.INVALID &&
+    err.message.startsWith(`cannot read the WebAssembly file ${missing}: `) &&
+    err.cause?.code === "ENOENT";
+  assert.throws(() => runWasm(missing, []), refused);
+  await assert.rejects(runWasmAsync(missing, []), refused);
+  assert.throws(() => runWasm(tmpWasmDir, []), (err) => err.code === ERROR_CODES.INVALID && err.cause?.code === "EISDIR");
+});
+
+// An option a call does not take is refused by name, in every options object, and a value of
+// the wrong type is refused, never passed over as if it were left out.
+testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const wasm = loadWasm("exit_code");
+  const t = (extra) => tool({ name: "t", description: "d", inputSchema: {}, fn: () => 1, ...extra });
+  const host = { hostPath: tmpWasmDir, sandboxPath: "/g" };
+  try {
+    for (const [call, message] of [
+      [() => wv.runWasm(wasm, ["0"], { onStdout: () => {}, timeoutMS: 5 }), "output comes to onOutput(chunk), whose chunk.stream says which stream"],
+      [() => wv.runWasm(wasm, ["0"], { timeoutMS: 5, onStderr: () => {} }), "unknown option 'timeoutMS'"],
+      [() => wv.runWasm(wasm, ["0"], { determinism: { onStdout: 1, sortReadir: true } }), "unknown option 'determinism.onStdout'"],
+      [() => new Wasiverse({ onStdout: 1, stroe: "/x" }), "unknown option 'onStdout'"],
+      [() => wv.runWasm(wasm, ["0"], { grants: [{ ...host, writeable: true }] }), "unknown option 'grants[0].writeable'"],
+      [() => t({ timeoutMS: 5 }), "t: unknown option 'timeoutMS'"],
+      [() => wv.makeSnapshot("toy", { code: "one;", pakages: [] }), "unknown option 'pakages'"],
+      [() => wv.openSession("toy").run("one;", { onStdout: () => {} }), "output comes to onOutput(chunk), whose chunk.stream says which stream"],
+      [() => wv.runWasm(wasm, ["0"], { cwd: 5 }), "cwd must be a string"],
+      [() => wv.runWasm(wasm, ["0"], { entrypoint: 5 }), "entrypoint must be a string"],
+      [() => wv.runWasm(wasm, ["0"], { outputKeep: 1 }), 'outputKeep must be "head" or "tail"'],
+      [() => wv.runWasm(wasm, ["0"], { localImports: 1 }), "unknown option 'localImports'"],
+      [() => wv.run("toy", [], { localImports: "yes" }), "localImports must be true or false"],
+      [() => wv.runWasm(wasm, ["0"], { grants: [{ ...host, writable: "false" }] }), "grants[0].writable must be true or false"],
+      [() => new Wasiverse({ disableCache: "no" }), "disableCache must be true or false"],
+      [() => new Wasiverse({ pooling: 1 }), "pooling must be true or false"],
+      [() => t({ readOnly: "yes" }), "t: readOnly must be true or false"],
+      [() => t({ validatesInput: 1 }), "t: validatesInput must be true or false"],
+      [() => wv.makeSnapshot("toy", { code: 1n }), "makeSnapshot's code must be a string"],
+      [() => wv.makeSnapshot("toy", { packages: [1n] }), "packages must be an array of strings, or null"],
+    ]) {
+      assert.throws(
+        call,
+        (err) => err.code === ERROR_CODES.INVALID && err.message === message,
+        message
+      );
+    }
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
 testCase("a_tool_past_its_time_limit_is_answered_timeout_in_an_async_run", async () => {
   const wasm = loadWasm("tool_frames");
   const slow = tool({
@@ -1405,11 +1845,11 @@ testCase("a_snapshots_deadline_is_the_one_its_caller_named", () => {
   // Making a snapshot waits ten minutes when its caller names no deadline, and exactly what the
   // caller named otherwise, a session's own minute included.
   const native = createRequire(import.meta.url)("../wasiverse.node");
-  assert.equal(native.snapshotDeadlineMs({}), 600_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: undefined }), 600_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: 60_000 }), 60_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: 5_000 }), 5_000);
-  assert.equal(native.snapshotDeadlineMs({ timeoutMs: null }), null);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({})), 600_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: undefined })), 600_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: 60_000 })), 60_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: 5_000 })), 5_000);
+  assert.equal(native.snapshotDeadlineMs(JSON.stringify({ timeoutMs: null })), null);
 });
 
 testCase("a_tag_is_decided_after_the_keys_json_drops", async () => {
@@ -1856,7 +2296,9 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
   const manifestPath = path.join(dir, "catalog.toml");
   fs.writeFileSync(
     manifestPath,
-    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+    CATALOG_HEAD +
+      catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")) +
+      catalogEntry(dir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
   );
   const wv = storeFront({ dir, manifestPath });
   // A writable mount whose provider logs each write in `writes`.
@@ -1900,7 +2342,7 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
     assert.deepEqual([done.exitCode, kept ? null : done.stopped !== null], [exitCode, kept ? null : true], label);
     assert.deepEqual(
       done.files.refused.map((r) => [r.method, r.paths, r.errno, r.at, r.cause]),
-      kept ? [] : [["close", ["/work/out.txt"], "ECANCELED", "exit", "stopped"]],
+      kept ? [] : [["close", ["/work/out.txt"], "ECANCELED", "end", "stopped"]],
       label,
     );
     assert.deepEqual(writes, kept ? [["/out.txt", ""], ["/out.txt", "saved"]] : [["/out.txt", ""]], label);
@@ -1965,6 +2407,52 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
     assert.deepEqual(writes, [["/out.txt", ""], ["/out.txt", "saved"]], run);
     assert.equal(most, 1, run);
     assert.equal(sess.endedReason, "closed", run);
+  }
+  // The same, with two files to hand over and an async write, under runAsync: the close comes
+  // inside the first file's write. The second file's write waits for the first, and both are
+  // kept.
+  {
+    const calls = [];
+    let active = 0;
+    let most = 0;
+    let sess = null;
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
+        write: async (p, data) => {
+          active += 1;
+          most = Math.max(most, active);
+          const text = Buffer.from(data).toString();
+          if (text === "A") sess.close();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          calls.push([p, text]);
+          active -= 1;
+        },
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      },
+      "/work",
+      { writable: true },
+    );
+    sess = wv.openSession("duo", { mounts: [mount] });
+    await assert.rejects(sess.runAsync("n"), { code: "ERR_WASIVERSE_SESSION_ENDED" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(most, 1, JSON.stringify(calls));
+    assert.deepEqual(
+      calls.filter(([, text]) => text),
+      [
+        ["/a.txt", "A"],
+        ["/b.txt", "B"],
+      ],
+    );
+    assert.equal(sess.endedReason, "closed");
   }
 });
 
@@ -2294,6 +2782,473 @@ testCase("a_sessions_bounds_are_checked_and_default_to_idle_alone", () => {
     assert.equal(s.endedReason, "closed");
   } finally {
     fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
+// Every number an option takes is checked before the engine converts it: a value no limit can
+// hold is refused by name, and never ends the process. A child runs the calls, so an abort is
+// seen as the child's signal and not as this suite's end.
+testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
+  const store = sessionStore();
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { Wasiverse, tool } = api;
+    const wv = new Wasiverse({
+      store: ${JSON.stringify(store.dir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(store.manifestPath)},
+    });
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const t = (timeoutMs) => tool({ name: "t", description: "d", inputSchema: {}, fn: () => 1, timeoutMs });
+    const turn = (opts) => {
+      const s = wv.openSession("toy");
+      try { return s.run("one;", opts); } finally { s.close(); }
+    };
+    const cases = [];
+    for (const v of [1e300, Number.MAX_VALUE, 2 ** 64 * 1000]) {
+      cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
+      cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
+      cases.push(["session timeoutMs " + v, () => wv.openSession("toy", { timeoutMs: v })]);
+      cases.push(["tool timeoutMs " + v, () => t(v)]);
+      for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
+        cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
+      }
+    }
+    for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
+      cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
+      cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
+      cases.push(["tool timeoutMs " + v, () => t(v)]);
+      for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
+        cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
+      }
+    }
+    const counts = ["maxMemoryBytes", "maxFuel", "maxOutputBytes", "maxFileCalls", "maxOpenFiles",
+      "maxHostCallBytes", "maxStagedBytes", "maxToolRequests", "maxToolRequestBytes"];
+    for (const v of [1e300, 2 ** 64, 2n ** 64n, NaN, Infinity, -1, 1.5, "5"]) {
+      for (const key of counts) {
+        cases.push([key + " " + v, () => wv.runWasm(wasm, ["0"], { [key]: v })]);
+      }
+      for (const key of ["maxFuel", "maxOutputBytes"]) {
+        cases.push(["turn " + key + " " + v, () => turn({ [key]: v })]);
+      }
+      for (const key of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
+        cases.push(["determinism." + key + " " + v,
+          () => wv.runWasm(wasm, ["0"], { determinism: { [key]: v } })]);
+      }
+    }
+    const seen = {};
+    for (const [name, call] of cases) {
+      try {
+        call();
+        seen[name] = "accepted";
+      } catch (err) {
+        seen[name] = [err.constructor.name, err.code, err.message];
+      }
+    }
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    const tooLarge = (name, v) => ["RangeError", ERROR_CODES.INVALID, `${name} is too large: ${v} milliseconds`];
+    for (const v of [1e300, Number.MAX_VALUE, 2 ** 64 * 1000]) {
+      assert.deepEqual(seen[`run timeoutMs ${v}`], tooLarge("timeoutMs", v));
+      assert.deepEqual(seen[`turn timeoutMs ${v}`], tooLarge("timeoutMs", v));
+      assert.deepEqual(seen[`session timeoutMs ${v}`], tooLarge("timeoutMs", v));
+      assert.deepEqual(seen[`tool timeoutMs ${v}`], tooLarge("t: timeoutMs", v));
+      for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
+        assert.deepEqual(seen[`${key} ${v}`], tooLarge(key, v));
+      }
+    }
+    const positive = (name) => `${name} must be finite and positive, or null for no limit`;
+    for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
+      const kind = typeof v === "number" ? "RangeError" : "TypeError";
+      assert.deepEqual(seen[`run timeoutMs ${v}`], [kind, ERROR_CODES.INVALID, positive("timeoutMs")]);
+      assert.deepEqual(seen[`turn timeoutMs ${v}`], [kind, ERROR_CODES.INVALID, positive("timeoutMs")]);
+      assert.deepEqual(seen[`tool timeoutMs ${v}`], [kind, ERROR_CODES.INVALID, "t: timeoutMs must be a positive number"]);
+      assert.deepEqual(seen[`idleTimeoutMs ${v}`], [kind, ERROR_CODES.INVALID, positive("idleTimeoutMs")]);
+      assert.deepEqual(seen[`lifetimeMs ${v}`], [kind, ERROR_CODES.INVALID, positive("lifetimeMs")]);
+      assert.deepEqual(seen[`shutdownTimeoutMs ${v}`], [
+        kind,
+        ERROR_CODES.INVALID,
+        "shutdownTimeoutMs must be finite and not negative",
+      ]);
+    }
+    const counts = ["maxMemoryBytes", "maxFuel", "maxOutputBytes", "maxFileCalls", "maxOpenFiles",
+      "maxHostCallBytes", "maxStagedBytes", "maxToolRequests", "maxToolRequestBytes"];
+    const countRefusal = (name, v) => {
+      if (v === 2n ** 64n) return ["RangeError", ERROR_CODES.INVALID, `${name} out of u64 range`];
+      if (v === 1e300 || v === 2 ** 64) {
+        return ["RangeError", ERROR_CODES.INVALID, `${name} must be at most 18446744073709551615; got ${v}`];
+      }
+      return ["RangeError", ERROR_CODES.INVALID, `${name} must be a non-negative integer, bigint, or null`];
+    };
+    for (const v of [1e300, 2 ** 64, 2n ** 64n, NaN, Infinity, -1, 1.5, "5"]) {
+      for (const key of counts) assert.deepEqual(seen[`${key} ${v}`], countRefusal(key, v), `${key} ${v}`);
+      for (const key of ["maxFuel", "maxOutputBytes"]) {
+        assert.deepEqual(seen[`turn ${key} ${v}`], countRefusal(key, v), `turn ${key} ${v}`);
+      }
+      for (const key of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
+        const name = `determinism.${key}`;
+        assert.deepEqual(seen[`${name} ${v}`], countRefusal(name, v), `${name} ${v}`);
+      }
+    }
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
+// A tool's answer or a gate's that has no JSON form, and an answer read while a tool has left
+// `Object.prototype` changed, fail that call alone: the program reads the tool's internal error,
+// the record keeps the fault, and the process and the run go on. A child runs the calls, so an
+// abort is seen as the child's signal.
+testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { tool, runWasm, runWasmAsync, ToolError } = api;
+    const unreadable = () => new Proxy({}, {
+      get() { throw new ToolError("a trap"); },
+      getPrototypeOf() { throw new ToolError("a trap"); },
+      has() { throw new ToolError("a trap"); },
+      ownKeys() { throw new ToolError("a trap"); },
+      getOwnPropertyDescriptor() { throw new ToolError("a trap"); },
+    });
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "tool_frames.wasm"))};
+    const call = JSON.stringify({ v: 1, id: 1, op: "call", tool: "give", args: {} }) + "\\n";
+    const give = (fn) => tool({ name: "give", description: "Give.", inputSchema: { type: "object" }, fn });
+    const cyclic = { a: 1 };
+    cyclic.self = cyclic;
+    let deep = 1;
+    for (let i = 0; i < 20000; i++) deep = [deep];
+    const values = {
+      function: () => () => 1,
+      symbol: () => Symbol("s"),
+      nan: () => NaN,
+      infinity: () => Infinity,
+      "nested nan": () => ({ n: [1, -Infinity] }),
+      cyclic: () => cyclic,
+      deep: () => deep,
+      "huge string": () => "x".repeat(64 << 20),
+      "a BigInt on the prototype": () => {
+        Object.prototype.planted = 1n;
+        return 1;
+      },
+      "an object on the prototype": () => {
+        Object.prototype.planted = { nested: 1 };
+        return 1;
+      },
+      "an error that cannot be read": () => {
+        throw Object.create(null);
+      },
+      "a thrown proxy": () => {
+        throw unreadable();
+      },
+      "a thrown message getter": () => {
+        throw { get message() { throw new ToolError("a getter"); } };
+      },
+      "a proxy": () => ({ inside: unreadable() }),
+      "a revoked proxy": () => [revoked.proxy],
+      "a getter that throws": () => ({ get x() { throw new ToolError("a getter"); } }),
+      "a toJSON that throws": () => ({ toJSON() { throw new ToolError("toJSON"); } }),
+    };
+    const seen = {};
+    for (const [name, fn] of Object.entries(values)) {
+      for (const how of ["sync", "async"]) {
+        try {
+          const run = how === "sync" ? runWasm : runWasmAsync;
+          const done = await run(wasm, ["t"], { stdin: call, tools: [give(fn)] });
+          const line = done.stdout.toString().split("\\n")[0];
+          seen[name + " " + how] = [done.exitCode, line.slice(0, 200), done.tools.outcomes[0].fault !== null];
+        } catch (err) {
+          seen[name + " " + how] = ["threw", err.code, String(err.message).slice(0, 200)];
+        } finally {
+          delete Object.prototype.planted;
+        }
+      }
+    }
+    const gate = (fn) => ({ stdin: call, tools: [give(() => 1)], gate: fn });
+    for (const [name, fn] of Object.entries({
+      "gate throws what cannot be read": () => { throw Object.create(null); },
+      "gate throws a proxy": () => { throw unreadable(); },
+      "gate leaves a BigInt on the prototype": () => { Object.prototype.planted = 1n; return true; },
+    })) {
+      try {
+        const done = runWasm(wasm, ["t"], gate(fn));
+        seen[name] = [done.exitCode, JSON.parse(done.stdout.toString().split("\\n")[0]).ok];
+      } catch (err) {
+        seen[name] = ["threw", err.code, String(err.message).slice(0, 200)];
+      } finally {
+        delete Object.prototype.planted;
+      }
+    }
+    console.log(JSON.stringify(seen));
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: REPO_ROOT,
+    timeout: 120000,
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  });
+  assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr.slice(-2000)}`);
+  assert.equal(proc.status, 0, proc.stderr.slice(-2000));
+  const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+  const failed = JSON.stringify({
+    v: 1,
+    id: 1,
+    ok: false,
+    error: { kind: "tool_error", message: "give failed (internal error)" },
+  });
+  for (const name of ["function", "symbol", "nan", "infinity", "nested nan", "cyclic", "deep",
+    "an error that cannot be read", "a thrown proxy", "a thrown message getter", "a proxy",
+    "a revoked proxy", "a getter that throws", "a toJSON that throws"]) {
+    for (const how of ["sync", "async"]) {
+      assert.deepEqual(seen[`${name} ${how}`], [0, failed, true], `${name} ${how}`);
+    }
+  }
+  for (const name of ["a BigInt on the prototype", "an object on the prototype"]) {
+    for (const how of ["sync", "async"]) {
+      assert.deepEqual(seen[`${name} ${how}`], [0, JSON.stringify({ v: 1, id: 1, ok: true, value: 1 }), false], `${name} ${how}`);
+    }
+  }
+  for (const how of ["sync", "async"]) {
+    assert.equal(seen[`huge string ${how}`][0], 0, `huge string ${how}: ${seen[`huge string ${how}`]}`);
+  }
+  assert.deepEqual(seen["gate throws what cannot be read"], [0, false]);
+  assert.deepEqual(seen["gate throws a proxy"], [0, false]);
+  assert.deepEqual(seen["gate leaves a BigInt on the prototype"], [0, true]);
+});
+
+// An option is read from what the caller's object holds as its own. A key a change to
+// `Object.prototype` adds, as a careless merge in a tool can, or a key an object inherits from
+// its own prototype, is never read: it grants no folder, sets no limit, and ends no process.
+testCase("an_option_is_read_from_the_objects_own_keys_alone", () => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-chain-"));
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-chain-store-"));
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { Wasiverse, tool } = api;
+    const host = ${JSON.stringify(host)};
+    const write = ${JSON.stringify(path.join(tmpWasmDir, "mount_write.wasm"))};
+    const plain = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const wv = new Wasiverse({ store: ${JSON.stringify(store)}, disableCache: true });
+    const seen = {};
+    const out = (done) => [done.exitCode, done.stdout.toString()];
+    const attempt = (name, call) => {
+      try {
+        const got = call();
+        seen[name] = Array.isArray(got) ? got : out(got);
+      } catch (err) {
+        seen[name] = [err.code, err.message];
+      }
+    };
+    const planted = { root: host, grants: [{ hostPath: host, sandboxPath: "/g", writable: true }],
+      timeoutMs: 1, maxFuel: 1, store: "/no/such/store", disableCache: "yes", cwd: "/g" };
+    for (const [key, value] of Object.entries(planted)) Object.prototype[key] = value;
+    try {
+      attempt("polluted run", () => wv.runWasm(write, ["w"], { stdin: "W" }));
+      attempt("polluted run with no options", () => wv.runWasm(write, ["w"]));
+      attempt("polluted front door", () => new Wasiverse({ disableCache: true }).runWasm(plain, ["p"]));
+      attempt("polluted tool", () => [tool({ name: "t", description: "d", inputSchema: {}, fn: () => 1 }).timeoutMs]);
+    } finally {
+      for (const key of Object.keys(planted)) delete Object.prototype[key];
+    }
+    attempt("inherited options", () => wv.runWasm(write, ["w"], Object.assign(Object.create({ root: host }), { stdin: "W" })));
+    const grant = Object.assign(Object.create({ writable: true }), { hostPath: host, sandboxPath: "/g" });
+    attempt("inherited grant", () => wv.runWasm(write, ["w"], { stdin: "W", grants: [grant] }));
+    Object.prototype.anything = { nested: 1 };
+    try {
+      attempt("an object on the prototype", () => wv.runWasm(plain, ["p"], { env: { A: "1" } }));
+    } finally {
+      delete Object.prototype.anything;
+    }
+    seen.host = (await import("node:fs")).readdirSync(host);
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    // With no folder of the caller's, the program has no folder to write in.
+    assert.deepEqual(seen["polluted run"], [0, "ROFS"]);
+    assert.deepEqual(seen["polluted run with no options"], [0, "ROFS"]);
+    assert.deepEqual(seen["polluted front door"], [42, ""]);
+    assert.deepEqual(seen["polluted tool"], [null]);
+    assert.deepEqual(seen["inherited options"], [0, "ROFS"]);
+    assert.deepEqual(seen["inherited grant"], [0, "ROFS"]);
+    assert.deepEqual(seen["an object on the prototype"], [42, ""]);
+    assert.deepEqual(seen.host, [], "nothing was written in the host folder");
+  } finally {
+    fs.rmSync(host, { recursive: true, force: true });
+    fs.rmSync(store, { recursive: true, force: true });
+  }
+});
+
+// The addon's mark of the test switches counts only as its own property, and only as `true`. A
+// mark that a change to `Object.prototype` lends every object never lets an addon that ships
+// take a test catalog. An addon built without the switches shows the rest in CI.
+testCase("the_test_switches_mark_is_read_as_the_addons_own", () => {
+  const { hasTestSwitches } = createRequire(import.meta.url)("../lib/errors.cjs");
+  assert.equal(hasTestSwitches({ TEST_SWITCHES: true }), true);
+  assert.equal(hasTestSwitches({}), false);
+  assert.equal(hasTestSwitches({ TEST_SWITCHES: 1 }), false);
+  assert.equal(hasTestSwitches({ TEST_SWITCHES: "true" }), false);
+  assert.equal(hasTestSwitches(Object.create({ TEST_SWITCHES: true })), false);
+  Object.prototype.TEST_SWITCHES = true;
+  try {
+    assert.equal(hasTestSwitches({}), false);
+  } finally {
+    delete Object.prototype.TEST_SWITCHES;
+  }
+});
+
+// A panic in the addon is an error of the call with the library's code for any other failure,
+// the run or the session it happened in ends, and the process lives. The panic is planted by an
+// addon built with the `test-panic` feature; one built without it skips this check, unless
+// WASIVERSE_REQUIRE_PLANTED_PANIC is 1.
+testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  if (typeof native.plantPanic !== "function") {
+    if (process.env.WASIVERSE_REQUIRE_PLANTED_PANIC === "1") {
+      throw new Error("the addon has no plantPanic, and WASIVERSE_REQUIRE_PLANTED_PANIC is 1");
+    }
+    console.log("SKIP a_panic_in_the_addon_is_an_error_and_the_process_lives: no test-panic feature");
+    return;
+  }
+  const store = sessionStore();
+  const scribeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const scribeCatalog = path.join(scribeDir, "catalog.toml");
+  fs.writeFileSync(
+    scribeCatalog,
+    CATALOG_HEAD + catalogEntry(scribeDir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const script = `
+    import { createRequire } from "node:module";
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const native = createRequire(${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.cjs")).href)})(
+      ${JSON.stringify(path.resolve(__dirname, "../wasiverse.node"))}
+    );
+    const { Wasiverse } = api;
+    const wv = new Wasiverse({
+      store: ${JSON.stringify(store.dir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(store.manifestPath)},
+    });
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const seen = {};
+    const tell = (err) => [err.code, err.message];
+    const attempt = async (name, at, call) => {
+      native.plantPanic(at);
+      try {
+        await call();
+        seen[name] = "returned";
+      } catch (err) {
+        seen[name] = tell(err);
+      }
+    };
+    await attempt("start", "start", () => wv.runWasm(wasm, ["0"]));
+    await attempt("run step", "step", () => wv.runWasm(wasm, ["0"]));
+    await attempt("async run step", "step", () => wv.runWasmAsync(wasm, ["0"]));
+    seen["a run after"] = wv.runWasm(wasm, ["0"]).exitCode;
+    for (const how of ["run", "runAsync"]) {
+      const s = wv.openSession("toy");
+      s.run("one;");
+      await attempt("session " + how, "step", () => s[how]("two;"));
+      seen["session " + how + " ended"] = s.endedReason;
+      try {
+        s.run("three;");
+        seen["session " + how + " after"] = "returned";
+      } catch (err) {
+        seen["session " + how + " after"] = tell(err);
+      }
+      s.close();
+    }
+    // A panic as JavaScript answers a turn's file event, which the turn then waits on: the event
+    // is given up, so the session ends with the panic and is not left busy.
+    const scribe = new Wasiverse({
+      store: ${JSON.stringify(scribeDir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(scribeCatalog)},
+    });
+    const { Mount, stats } = api;
+    const opened = stats().sessionsOpen;
+    for (const how of ["run", "runAsync"]) {
+      const mount = new Mount(
+        {
+          stat: (p) => {
+            if (p === "/") return { kind: "dir" };
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          },
+          list: () => [],
+          read: () => Buffer.alloc(0),
+          write: () => {},
+          mkdir: () => {},
+          remove: () => {},
+          rmdir: () => {},
+          rename: () => {},
+        },
+        "/work",
+        { writable: true },
+      );
+      const s = scribe.openSession("scribe", { mounts: [mount] });
+      await attempt("answer " + how, "answer", () => s[how]("n"));
+      seen["answer " + how + " ended"] = s.endedReason;
+      try {
+        s.run("n");
+        seen["answer " + how + " after"] = "returned";
+      } catch (err) {
+        seen["answer " + how + " after"] = tell(err);
+      }
+      s.close();
+    }
+    seen["answer sessions left open"] = stats().sessionsOpen - opened;
+    seen["a session after"] = wv.openSession("toy").run("one;").stdout.toString();
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    const internal = (what) => [ERROR_CODES.RUNTIME, `an internal error ended the ${what}: a panic planted at step`];
+    assert.deepEqual(seen.start, [ERROR_CODES.RUNTIME, "a panic planted at start"]);
+    assert.deepEqual(seen["run step"], internal("run"));
+    assert.deepEqual(seen["async run step"], internal("run"));
+    assert.equal(seen["a run after"], 42, "the fixture exits with 42");
+    for (const how of ["run", "runAsync"]) {
+      assert.deepEqual(seen[`session ${how}`], internal("session"));
+      assert.equal(seen[`session ${how} ended`], "closed");
+      assert.deepEqual(seen[`session ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
+    }
+    for (const how of ["run", "runAsync"]) {
+      assert.deepEqual(seen[`answer ${how}`], [
+        ERROR_CODES.RUNTIME,
+        "an internal error ended the session: a panic planted at answer",
+      ]);
+      assert.equal(seen[`answer ${how} ended`], "closed");
+      assert.deepEqual(seen[`answer ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
+    }
+    assert.equal(seen["answer sessions left open"], 0);
+    assert.equal(seen["a session after"], "one;");
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+    fs.rmSync(scribeDir, { recursive: true, force: true });
   }
 });
 
