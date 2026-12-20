@@ -109,6 +109,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** Ship jobs take only literal `--features`. Each test job's `uses:` is an allow-list and its permissions equal `contents: read`. The verify-line check also reads each npm platform package's README.
 - **Where.** `tests/test_release_workflow.py:test_no_build_that_ships_can_be_given_the_test_feature`, `tests/test_release_workflow.py:test_a_build_with_the_test_switches_never_leaves_its_job`, `tests/test_release_workflow.py:SENDS_OUT`, `tests/test_install_page.py:metadata_files`.
 
+### The release's lanes and gates have one name each
+
+- **Today.** A lane has three spellings: the dispatch input and tag prefix `sec-runner`, `sec-guest`, and `sec-guest-python`, and the value jobs read, `class_a_runner`, `class_b_guest`, and `class_c_python`. The output `prerelease` means a rehearsal tag in every comment, message, and test, and a rehearsal never publishes, where a prerelease on GitHub is something published. "Is a tag" is `is_tag` at some sites and `startsWith(github.ref, 'refs/tags/')` at others, the publish jobs among them. `build_runners` builds what the job's own name calls host files, in a job whose `runs-on` reads `matrix.runner`, a machine. "Stage 1 ran" has no output of its own and is asked four ways. The workflow says "guest" on 159 lines where the scripts and pages say "program". One job is named `verify-w3-live-download-and-upstream`, "W3 download gate and 1,399 upstream Python suites": W3 is defined nowhere, and the job runs no upstream suite. "Rehearse" names a tag, a script's self-test, an ad-hoc signing run, and a set-up job.
+- **Wanted.** One lane word. `rehearsal` for the tag. One `is_tag`, one `publishes`, and one `stage1_ran` from the plan, read everywhere. `build_host_files`. Job names that say what the job does.
+- **Where.** `.github/workflows/release.yml` (`plan-lane`), `tests/test_release_workflow.py`.
+
+### A release job owns one thing, and a release rule has one home
+
+- **Today.** `build-runners` builds the host files, packs the crates on one row, and checks earlier releases' attestations. `test-hosted` tests the packed files and also runs the source's own `cargo test --workspace`. `stage2-attest-and-verify` enforces which jobs each lane needs, assembles the sums and scripts, and attests. `release/pypi_readback.py` is the script that publishes to PyPI, beside `npm_release.py` and `crates_release.py`. Rules sit in several homes that nothing holds equal. The tag grammar is in the workflow's triggers and plan, in `docs.yml`, in `package_manifests.py`, and in `install.sh`. The glibc floor of 2.28 is in the release matrix, in the CI workflow, in `check_glibc_floor.py`, in `install.sh`, and on the install page. `archives.py` calls itself the one place archive names are spelled, and the workflow spells them again by hand. `render_install_scripts.py` says eight `.tar.gz` archives where the table gives four.
+- **Wanted.** Each job named above gives up its second task to a job or a script of its own. `pypi_release.py`. The tag grammar and the glibc floor are each one value in `release/platforms.py` or beside it, read by the rest and held by a test.
+- **Where.** `.github/workflows/release.yml`, `.github/workflows/docs.yml`, `.github/workflows/wasiverse-ci.yml`, `release/package_manifests.py`, `release/install/install.sh`, `release/check_glibc_floor.py`, `release/archives.py`, `release/render_install_scripts.py`, `docs/install.md`.
+
 ## The compile of a caller's WebAssembly file
 
 ### A bound on a whole file's compile
@@ -272,6 +284,12 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Today.** A file under a renamed folder keeps its inode number while it is open. A file there that is not open takes the number of its new path. This holds on Python's path and handle mounts and on Node's path mount. Linux keeps every file's number across a rename.
 - **Wanted.** Every file under a renamed folder keeps its number, open or not, and the mounts page says so.
 - **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._move_inos`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
+
+### The provider contract is written once
+
+- **Today.** The path provider's rules are on one page. The handle provider's are restated by library, to different depths: Python's page names 14 methods, Node's names 6 of 18 request kinds and points at docs.rs, and Rust's names all 18. No page lists each request's fields and answers. The three shapes differ in kind. Rust is a trait with `serve` over `FsRequest`. Node is one function, `handle`, over that enum as serde writes it, so a Rust field's name is a Node caller's key. `index.d.ts` promises all 18 kinds, and one Node test holds the shape of five of them as they arrive. Python is 14 methods with no `set_times`, `readlink`, `symlink`, or `link`. Python and Node each turn a file request into a wire shape of their own, `{"op": "stat_path"}` and `{ StatPath: {} }`, so the two path adapters cannot be read side by side. Python's path adapter also holds each call twice, once plain and once `async`, the same lines but for `await`, where Node's writes each once as a generator. That last point adds to "One path adapter in Rust under all three libraries".
+- **Wanted.** One page that lists every request, its fields, and its answers, which each library's page points at. A test that holds every kind of Node's `FileRequest` to Rust's `FsRequest`, and Python's methods to the same list.
+- **Where.** `docs/sandbox.md`, `docs/python.md`, `docs/node.md`, `docs/rust.md`, `crates/wasiverse-node/index.d.ts`, `python/wasiverse/_types.py`, `python/wasiverse/_mounts.py`, `crates/wasiverse-wasi-p1/src/fs.rs`, `crates/wasiverse-node/test/node_bun.test.mjs`.
 
 ## The Python library
 
@@ -466,6 +484,12 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** The refusal names the part that is large, such as a tool's schema, and offers a provider only when the memory files or stdin take a large share.
 - **Where.** `crates/wasiverse-node/index.cjs:optionsText`.
 
+### Node reads each option from one table
+
+- **Today.** An option's name is in a list of allowed keys, its check and its copy to the addon are in `prepareOptions`, its read is in the addon's `options.rs`, its type is in `index.d.ts`, and its Python spelling is in the names table. A key added to the allowed list and not to the copy is taken and dropped without a word.
+- **Wanted.** One table row an option, with its name, its check, and whether it crosses. The allowed list and the copy both come from it.
+- **Where.** `crates/wasiverse-node/index.cjs`, `crates/wasiverse-node/src/options.rs`, `crates/wasiverse-node/index.d.ts`.
+
 ## The Rust library
 
 ### A Rust session holds a memory source's files once
@@ -512,6 +536,12 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** One set of words for each, chosen once.
 - **Where.** `crates/wasiverse/src/front_door.rs` (`Cache`), `crates/wasiverse/src/results.rs` (`Results`), `crates/wasiverse/src/error.rs`, `python/wasiverse/_wasiverse.py` (`Wasiverse.__init__`).
 - **Breaking.** Public names change.
+
+### The words a caller reads are typed wherever they appear
+
+- **Today.** Rust's `Error::SessionEnded` carries `reason: String` where `Session::ended_reason()` gives a `SessionEnd`, so the crate's own tests compare text, `reason == "idle"`. Python's `Session` has no `program` and its `Snapshot` no `memory`, which Node and Rust both have. Python types five sets of words and leaves the rest as `str`: `Stat.kind`, `OutputChunk.stream`, `Completed.truncated`, and a handle provider's `access`, each a union in Node. Node takes `shutdownTimeoutMs: null` as the default, and Python refuses `shutdown_timeout_s=None`. Node's failed-snapshot error types `completed.fuelUsed` as `null`, a field that can hold nothing.
+- **Wanted.** The error gains a typed field beside its text. Python gains the two members and the four `Literal`s. Python takes `None` as Node takes `null`. Each is an addition.
+- **Where.** `crates/wasiverse/src/error.rs`, `crates/wasiverse/src/session.rs`, `python/wasiverse/_session.py`, `python/wasiverse/_snapshot.py`, `python/wasiverse/_types.py`, `crates/wasiverse-node/index.cjs`, `crates/wasiverse-node/index.d.ts`.
 
 ## Sessions, leaves, and cancels
 
@@ -593,6 +623,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Today.** A tool call with a cancel and no time limit ends after 3,600 seconds. No page says so.
 - **Wanted.** A sentence on the page.
 - **Where.** `crates/wasiverse/src/tools/bound.rs:WAIT_CEILING`, `docs/results.md`, `docs/tools.md`.
+
+### A caller that leaves has one verb for each case
+
+- **Today.** Two acts share four verbs. A caller that gives up the event it holds is `give_up` in the core's cancel handle, `begin_abandon` in the core's session, `Session::abandon` in the Rust library, `abandon` in both bindings' native classes, and `Run::leave` and `internal::leave_run` for a one-shot run. A caller that left at a moment it did not choose is `CancelHandle::leave`, `begin_leave`, `Session::leave`, `internal::leave`, and `Closer::Leaver`, and Python's method for it is `_door_abort`. So `leave` on a `Run` is what `abandon` is on a `Session`, and `leave` on a `Session` is something else. A third meaning sits beside them: `FileAction::Leave` and `leave_open_files` are what the engine does with files. Python's driver takes `leaves=` on one path and `abandons=` on the other. The reason for a stop is four booleans on one handle, `cancelled`, `closing`, `leaving`, and `given_up`.
+- **Wanted.** `abandon` for an event given up, on a run and a session alike. `leave` for a caller that left, and for nothing else. The reason for a stop is one enum.
+- **Where.** `crates/wasiverse-core/src/step.rs` (`CancelHandle`), `crates/wasiverse-core/src/session.rs`, `crates/wasiverse-core/src/ending.rs`, `crates/wasiverse/src/drive.rs` (`Run::leave`), `crates/wasiverse/src/session.rs`, `crates/wasiverse/src/internal.rs`, `python/wasiverse/_session.py`, `python/wasiverse/_drive.py`, `crates/wasiverse-node/index.cjs`.
+
+### A mount that is called no more has one owner
+
+- **Today.** "Called no more" is one phrase with two owners, two causes, and two identities. In Rust the front door's `ProviderTable` marks a provider that panicked, by the provider's address, so every path it is mounted at stops. In Node a module-level `WeakSet` named `unsettled` marks an adapter whose call did not settle within the grace, by the adapter, so the same provider at a second path is still called. Each writes its own refusal words. Python has neither. The engine knows of none of it, so a file call for such a mount still crosses to JavaScript to be refused there. The table that decides lives in `lower.rs`, the module that turns options into the engine's.
+- **Wanted.** One type in the front door that holds why a mount is called no more, a panic or a call that never settled, and answers for it. Node tells it, and asks it nothing after.
+- **Where.** `crates/wasiverse/src/lower.rs` (`ProviderTable`), `crates/wasiverse/src/drive.rs` (`HeldCall`), `crates/wasiverse-node/index.cjs`.
 
 ## Memory and zip mounts
 
@@ -747,6 +789,37 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** One name for each idea, one function for the entry check, and modules public only where a crate means them to be.
 - **Where.** `crates/wasiverse-core/src/step.rs:CancelHandle`, `python/wasiverse/_drive.py`, `crates/wasiverse-node/src/events.rs`, `python/wasiverse/tools.py:_bound_keywords`, `crates/wasiverse-core/src/lib.rs`, `crates/wasiverse-wasi-p1/src/lib.rs`.
 
+### The core's session has one way in
+
+- **Today.** `SessionMachine` keeps a blocking form of each act beside the split form the product uses: `run_turn`, `checkpoint`, `close`, `close_with_handler`, and `finish_turn_step`. No product code calls them. The front door uses `start_turn_step`, `begin_checkpoint`, and `begin_close`. Twenty-six calls of `run_turn` across six of the core's test files test a path no caller takes.
+- **Wanted.** The blocking forms move to a test helper built on the split ones, or go, so the core's tests drive the session as the front door does.
+- **Where.** `crates/wasiverse-core/src/session.rs`, `crates/wasiverse-core/tests/`.
+
+### A refusal names its option by a key each front end spells
+
+- **Today.** The engine and the front door write each refusal with the option named as Python spells it. Node rewrites the text by a table of 22 templates and a second rule for limits, and the command rewrites it by two string replacements. An option added to a message needs a new row, and nothing fails without one. Two items already here, "The names table uses the template that fits best" and "A grant refusal names an import path entry as Node writes it", are symptoms of it.
+- **Wanted.** A refusal carries the option's key apart from its words, and each library and the command spell the key as their caller wrote it. The table and both replacements go.
+- **Where.** `crates/wasiverse-node/src/convert.rs` (`NODE_WORDS`), `crates/wasiverse/src/cli/run.rs` (`in_flag_words`), `crates/wasiverse/src/error.rs` (`Error::Invalid`).
+
+### A cache entry's record is one type
+
+- **Today.** The record beside a compiled program is one line of text, written by `format!` in one place and rewritten token by token in another. Five places read it, each by its own split: the program it names, the digest, the stamp, and the start flag twice. The code calls it a record and a sidecar, and its file ends `.blake3` though it now holds four things. The decision to trust an entry is in one function, which is right, and the format it reads is not.
+- **Wanted.** One `EntryRecord` with a parse and a line. Every reader and both writers use it, and one word names it.
+- **Where.** `crates/wasiverse-core/src/cache.rs`.
+
+### Modules past one job are split
+
+- **Today.** Six files hold several jobs each. `crates/wasiverse/src/lower.rs` (1,241 lines) holds the provider table that serves mounts as a program runs, the lowering of grants and mounts, Python's import-path checks, the refusals of a call's options, and the start of a run. `crates/wasiverse-core/src/session.rs` (2,031) holds the session machine, the shutdown, the checkpoint, the shared machine, the turn's stepper, and the making of a snapshot. `crates/wasiverse-node/index.cjs` (1,410) holds option reading, the serving of events, and the classes. `crates/wasiverse-node/lib/mounts.cjs` (1,782) holds `MemorySource`, `Mount`, the handle adapter and its reply checks, the path adapter, and the one-string send limit. `python/wasiverse/_mounts.py` (1,546) holds both adapters and the dispatcher. `crates/wasiverse-node/test/node_bun.test.mjs` is 6,932 lines with 120 flat cases on about fourteen subjects.
+- **Wanted.** `lower.rs` gives `providers.rs`, `python_imports.rs`, and `refusals.rs`. The core's `session.rs` gives `shutdown.rs`, `checkpoint.rs`, `shared.rs`, and `turn.rs`. `index.cjs` gives `lib/options.cjs` and `lib/serve.cjs`. `mounts.cjs` gives `memory.cjs`, `handles.cjs`, `paths.cjs`, and `send.cjs`. `_mounts.py` gives one file an adapter. The Node test gives one file a subject.
+- **Where.** The six files named.
+
+### The catalog crate holds the catalog alone
+
+- **Today.** `wasiverse-catalog` is the workspace's one crate with no crate below it, so it also holds what every crate needs: `sha256_hex`, `verify_bytes_sha256`, `current_host_platform`, and the rule for names Windows reads otherwise. The file layer depends on the catalog for that one rule.
+- **Wanted.** A small base crate holds the four, or the name rule lives in the file layer, and the file layer names no catalog.
+- **Where.** `crates/wasiverse-catalog/src/lib.rs`, `crates/wasiverse-wasi-p1/src/path.rs`, `crates/wasiverse-wasi-p1/Cargo.toml`.
+- **Breaking.** Public items of a published crate move.
+
 ## Tests and CI
 
 ### Each test is seen green on CI's pinned tools and on its own system
@@ -784,6 +857,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Today.** The Node pool test tells the old code from the new only where the pool holds three workers or more. On a two-thread machine the old code passes too.
 - **Wanted.** A test that fails on the old rule on any machine.
 - **Where.** `crates/wasiverse-node/test/node_bun.test.mjs`, `crates/wasiverse-node/src/worker.rs`.
+
+### The shared cases have one runner and a stated format
+
+- **Today.** Four shared files have four unrelated runners: a script with its own host table for `cases.json`, a second script with its own for `sessions.json`, a pytest file that starts Node for `adapters.json`, and three separate readers for `memory_sources.json`. Nothing says every library runs every file, and no test fails when one skips. `adapters.json` never runs under Bun. Each file carries `schema_version`, and no driver reads it. The format lives only in the drivers, which already differ: a case with no `tick_per_call_ns` gets 0 in Python and 1,000 in Node and Rust. The fixtures are split between `conformance/fixtures/` and the Node crate's test folder, and the engine's own tests read from the Node crate.
+- **Wanted.** One runner that lists the shared files and the libraries, and fails when a library runs fewer cases than a file holds. A page or a schema for each file's keys, and drivers that refuse a key they do not know. One fixtures folder that every crate reads.
+- **Where.** `conformance/run_conformance.py`, `conformance/node_driver.mjs`, `crates/wasiverse-tools/src/bin/conformance_driver.rs`, `conformance/sessions.py`, `tests/test_path_adapters_agree.py`, `crates/wasiverse-core/tests/session_endings.rs`, `crates/wasiverse-node/test/fixtures/`.
+
+### The public records see what a caller can name
+
+- **Today.** Python's record lists a class's methods and a dataclass's fields. It misses every property, `Session.ended_reason`, `Session.shutdown_outcome`, `Snapshot.origin`, `Mount.kind`, `Wasiverse.store`, `MemorySource.files`, and `Tool.input_schema` among them. It misses a dataclass's methods, an exception's fields such as `SessionEnded.reason`, and every annotation. `Wasiverse`'s methods take `**options`, so the record holds none of their options. Rust's record says it cannot see what a macro makes, and the five enums of words get `as_str` and `Display` from one. This extends "The public record sees every change that breaks a caller", which lists other misses.
+- **Wanted.** Python's record lists properties, a dataclass's public methods, and an exception's fields, and a test holds each `Wasiverse` method's options to its function's. Rust's record lists what `words!` makes.
+- **Where.** `tests/test_public_api.py` (`_symbol_lines`), `tests/public_api.txt`, `python/wasiverse/_wasiverse.py`, `crates/wasiverse/tests/public_api.rs`, `crates/wasiverse-wasi-p1/src/words.rs`.
 
 ## wasi-python (the older product)
 
