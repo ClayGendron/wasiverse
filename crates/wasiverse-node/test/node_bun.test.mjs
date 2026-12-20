@@ -4253,7 +4253,20 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
   };
   // A write past the limit fails with EFBIG.
   assert.deepEqual(run("a6b6", [mount({})]), [0, EFBIG]);
-  assert.deepEqual(run("a9b9", [mount({})], null), [0, 0]);
+  // With no limit given, the default binds: the smaller of maxMemoryBytes and 64 MiB. A small
+  // memory limit makes a small one, so a write of 100 bytes fits beside starting files 200 bytes
+  // under it, starting files at it leave no room, and one byte more is refused.
+  const small = 2 * 65536;
+  const bySize = (size, script = "a1") =>
+    runWasm(wasm, ["budget", script], { mounts: [mount({ s: "x".repeat(size) })], maxMemoryBytes: small });
+  assert.deepEqual([...bySize(small - 200).stdout], [0]);
+  assert.deepEqual([...bySize(small).stdout], [EFBIG]);
+  throwsWith(
+    () => bySize(small + 1),
+    ERROR_CODES.INVALID,
+    "mounts[0] at '/m': its starting files hold 131073 bytes, more than the 131072 that " +
+      "maxStagedBytes allows"
+  );
   const async = await runWasmAsync(wasm, ["budget", "a6b6"], {
     mounts: [mount({})],
     maxStagedBytes: LIMIT,

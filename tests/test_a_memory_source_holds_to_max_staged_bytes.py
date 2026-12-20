@@ -49,8 +49,26 @@ def _run(script: str, mounts: list[Mount], limit: int | None = LIMIT) -> bytes:
 
 def test_a_write_past_the_limit_fails_with_efbig() -> None:
     assert _run("a6b6", [_mount({})]) == b"\0" + EFBIG
-    # The limit binds a memory mount alone too, with no path provider beside it.
-    assert _run("a9b9", [_mount({})], limit=None) == b"\0\0"
+
+
+def test_with_no_limit_given_the_default_binds_the_memory_mounts() -> None:
+    # The default is the smaller of max_memory_bytes and 64 MiB, so a small memory limit makes
+    # a small one here: a write of 100 bytes fits beside starting files 200 bytes under it, starting
+    # files at it leave no room, and one byte more is refused.
+    small = 2 * 65536
+    for size, held in [(small - 200, b"\0"), (small, EFBIG)]:
+        done = wasiverse.run_wasm(
+            PROGRAM, ["budget", "a1"], mounts=[_mount({"s": b"x" * size})], max_memory_bytes=small
+        )
+        assert done.stdout == held, size
+    with pytest.raises(ValueError) as info:
+        wasiverse.run_wasm(
+            PROGRAM, ["budget"], mounts=[_mount({"s": b"x" * (small + 1)})], max_memory_bytes=small
+        )
+    assert str(info.value) == (
+        "mounts[0] at '/m': its starting files hold 131073 bytes, more than the 131072 that "
+        "max_staged_bytes allows"
+    )
 
 
 def test_starting_files_at_the_limit_are_taken_and_leave_no_room() -> None:
