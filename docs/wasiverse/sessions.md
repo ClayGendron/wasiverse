@@ -215,6 +215,8 @@ A session holds its interpreter's memory until it ends. It ends for one of these
 - **It reaches its lifetime.** A session has no lifetime limit unless you set one. A turn still running at the lifetime is stopped there for time.
 - **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error, `MemoryError` included, does not end the session.
 
+A turn that ends hands the writes of each file still open to the mount you serve. A turn that is stopped throws them away, and its record names them, refused at `"exit"` with cause `"stopped"`. A file an open created or emptied is already at your mount, empty, since the open wrote it at once. [Mounts](sandbox.md#mounts) gives the rules.
+
 The session records why it ended. A turn on an ended session raises `SessionEnded`, which gives the reason.
 
 ```python

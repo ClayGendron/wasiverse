@@ -577,6 +577,36 @@ impl WasiState {
         }
     }
 
+    /// Record the writes descriptor `fd` held that a stop threw away. A mount served by the
+    /// caller keeps a file's writes until its close, and the close a stop sends keeps none. A
+    /// folder of the engine's own has written each write already, so it loses nothing.
+    pub fn record_stopped_writes(&mut self, fd: u32) {
+        let Some(FdEntry::File {
+            mount_idx,
+            removed: false,
+            dirty: true,
+            ..
+        }) = self.fds.get(&fd)
+        else {
+            return;
+        };
+        if self.mounts[*mount_idx].is_inline() {
+            return;
+        }
+        if let Some((mount_idx, path)) = self.holds_writes(fd) {
+            let mount = self.mounts[mount_idx].guest_path.clone();
+            let path = self.sandbox_path(mount_idx, &path);
+            self.file_record.record_refused(
+                &mount,
+                "close",
+                vec![path],
+                Errno::Canceled,
+                "exit",
+                "stopped",
+            );
+        }
+    }
+
     /// Record the failure of a close the run's end sent for `fd`, before the descriptor leaves
     /// the table: the writes it held were not kept.
     pub fn record_exit_close(&mut self, fd: u32, err: &FsError) {

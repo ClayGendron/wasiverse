@@ -578,11 +578,15 @@ impl HandleFileProvider for RefusesAtClose {
 /// Open `out.txt` in the folder at descriptor 3 to write, write to it, read from it, and then
 /// close it, or exit with it still open.
 fn write_then(close: bool) -> Vec<u8> {
-    let end = if close {
+    write_and(if close {
         "(drop (call $fd_close (local.get $fd)))"
     } else {
         "(call $proc_exit (i32.const 0))"
-    };
+    })
+}
+
+/// The same program, which ends with `end` once the file is written and read.
+fn write_and(end: &str) -> Vec<u8> {
     wat::parse_str(format!(
         r#"(module
   (import "wasi_snapshot_preview1" "path_open"
@@ -666,6 +670,29 @@ fn the_record_names_a_write_the_folder_refused_at_close_or_at_exit_by_its_sandbo
         .unwrap();
     assert_eq!(exited.exit_code, Some(0));
     assert_eq!(refusals(&exited), at("exit", "refused"));
+}
+
+#[test]
+fn the_record_names_the_writes_a_stop_threw_away() {
+    let wv = front_door();
+    let mut opts = refusing_mount(Errno::NoSpc);
+    opts.max_fuel = Some(2_000_000);
+    let done = wv
+        .run_wasm(&write_and("(loop $spin (br $spin))"), &["w"], opts)
+        .unwrap();
+    assert_eq!(done.exit_code, None);
+    assert_eq!(
+        refusals(&done),
+        [(
+            "/work".to_string(),
+            "close".to_string(),
+            vec!["/work/out.txt".to_string()],
+            Errno::Canceled,
+            "exit".to_string(),
+            "stopped".to_string(),
+        )]
+    );
+    assert_eq!(done.files.refused_total, 1);
 }
 
 #[test]

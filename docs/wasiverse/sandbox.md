@@ -98,11 +98,11 @@ Every result has `files`, the record of what the program's file calls did. It me
 
 - `calls` counts the program's file calls to its root, its grants, and its mounts, by the name of each call, such as `open`, `read_at`, `write`, and `stat_path`. These are the calls `max_file_calls` limits. Calls to the program's own files, such as Python's library, are not counted.
 - `faults` lists each call your code answered wrongly. A provider that raised an error that names no errno, or gave an answer of the wrong kind, made a fault. Each has the call, the path in the sandbox, and the reason. For a mount served by path, the reason begins with the name of the provider's method that failed, such as `read`.
-- `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` is where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the run or the end of the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, or a `"limit"`.
+- `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` is where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the run or the end of the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, a `"limit"`, or `"stopped"`. A write a stop threw away is refused at `"exit"`, with cause `"stopped"` and the errno ECANCELED.
 
 At the program's own call, a write counts as refused when the folder is read-only, says no, or has no room, or when your code fails. An answer such as "exists" or "not found" is the program's to handle, and is not a refusal. Writes handed over at a close, a sync, or the end are refused whatever the error, because the program may never learn of it.
 
-The record keeps the first 1,000 faults and the first 1,000 refused writes, and `refused_total` counts every refused write. Node names it `refusedTotal`. An errno is `Errno.EPERM` in Python, `"EPERM"` in Node, and `Errno::Perm` in Rust.
+The record keeps the first 1,000 faults and the first 1,000 refused writes, and `refused_total` counts every refused write. A fault's reason keeps its first 200 characters. Node names it `refusedTotal`. An errno is `Errno.EPERM` in Python, `"EPERM"` in Node, and `Errno::Perm` in Rust.
 
 ## The Network
 

@@ -563,6 +563,9 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
                 .wasi
                 .close_inline_fd_at_exit(info.fd, commit);
         } else {
+            if !commit {
+                store.data_mut().wasi.record_stopped_writes(info.fd);
+            }
             let req = HostRequest::Fs(FsRequest::Close {
                 mount_id: info.mount_id,
                 handle: info.handle,

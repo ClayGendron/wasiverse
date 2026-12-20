@@ -315,6 +315,8 @@ pub const MAX_SUBSCRIPTIONS: usize = 4096;
 pub const PREAD_CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_RECORDED_FAULTS: usize = 1000;
 pub const MAX_RECORDED_REFUSALS: usize = 1000;
+/// A fault's reason is kept to this many characters, so a long error cannot fill the record.
+pub const MAX_FAULT_REASON_CHARS: usize = 200;
 pub const DEFAULT_MAX_OPEN_FILES: usize = 1024;
 pub const DEFAULT_MAX_FILE_CALLS: u64 = 10_000;
 
@@ -438,10 +440,14 @@ impl FileRecord {
 
     pub fn record_fault(&mut self, method: &str, path: &str, error: impl Into<String>) {
         if self.faults.len() < MAX_RECORDED_FAULTS {
+            let mut error = error.into();
+            if let Some((cut, _)) = error.char_indices().nth(MAX_FAULT_REASON_CHARS) {
+                error.truncate(cut);
+            }
             self.faults.push(FileFault {
                 method: method.to_string(),
                 path: path.to_string(),
-                error: error.into(),
+                error,
             });
         }
     }
@@ -481,4 +487,46 @@ pub enum WasiExit {
     /// Guest passed an invalid ABI argument (misaligned pointer or invalid discriminant).
     #[error("WASI ABI error: {0}")]
     AbiViolation(String),
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn the_record_keeps_the_first_faults_and_refusals_and_counts_every_refusal() {
+        let mut record = FileRecord::default();
+        for i in 0..MAX_RECORDED_FAULTS + 5 {
+            record.record_fault("open", &format!("/m/{i}"), "boom");
+            record.record_refused(
+                "/m",
+                "close",
+                vec![format!("/m/{i}")],
+                Errno::Io,
+                "close",
+                "refused",
+            );
+        }
+        assert_eq!(MAX_RECORDED_FAULTS, 1000);
+        assert_eq!(MAX_RECORDED_REFUSALS, 1000);
+        assert_eq!(record.faults.len(), MAX_RECORDED_FAULTS);
+        assert_eq!(record.faults.last().unwrap().path, "/m/999");
+        assert_eq!(record.refused.len(), MAX_RECORDED_REFUSALS);
+        assert_eq!(record.refused.last().unwrap().paths, ["/m/999"]);
+        assert_eq!(record.refused_total, 1005);
+    }
+
+    #[test]
+    fn a_faults_reason_is_cut_to_its_first_two_hundred_characters() {
+        let mut record = FileRecord::default();
+        let long: String = "é".repeat(150) + &"x".repeat(150);
+        record.record_fault("open", "/m/a", long.clone());
+        record.record_fault("open", "/m/b", "short");
+        assert_eq!(MAX_FAULT_REASON_CHARS, 200);
+        assert_eq!(
+            record.faults[0].error,
+            long.chars().take(200).collect::<String>()
+        );
+        assert_eq!(record.faults[1].error, "short");
+    }
 }

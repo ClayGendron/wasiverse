@@ -39,8 +39,8 @@ pub use state::{
 pub use syscalls::{ALL_WASI_P1_FUNCTIONS, register_wasi_p1};
 pub use types::{
     DEFAULT_MAX_FILE_CALLS, DEFAULT_MAX_OPEN_FILES, DirEntry, DirPage, Errno, FileFault,
-    FileRecord, FileStat, FileType, MAX_IOVECS, MAX_NAME_BYTES, MAX_PATH_BYTES,
-    MAX_RECORDED_FAULTS, MAX_RECORDED_REFUSALS, MAX_SUBSCRIPTIONS, PREAD_CHUNK_BYTES, RefusedWrite,
-    WasiExit,
+    FileRecord, FileStat, FileType, MAX_FAULT_REASON_CHARS, MAX_IOVECS, MAX_NAME_BYTES,
+    MAX_PATH_BYTES, MAX_RECORDED_FAULTS, MAX_RECORDED_REFUSALS, MAX_SUBSCRIPTIONS,
+    PREAD_CHUNK_BYTES, RefusedWrite, WasiExit,
 };
 pub use zip_fs::ZipFs;
