@@ -860,6 +860,52 @@ testCase("an_open_names_a_folder_by_one_field", async () => {
   }
 });
 
+// A listing hashes each name once for its inode number, however many pages it takes, so a
+// program that lists a big folder costs the adapter in step with the folder's size. The provider
+// is asked to list the folder once.
+testCase("a_listing_hashes_each_name_once_however_many_pages_it_takes", async () => {
+  const listWasm = loadWasm("list_folder");
+  const n = 3000;
+  const names = Array.from({ length: n }, (_, i) => ({ name: `f${String(i).padStart(4, "0")}`, kind: "file" }));
+  for (const sync of [true, false]) {
+    const asked = [];
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          asked.push(["stat", p]);
+          return { kind: "dir" };
+        },
+        list: (p) => {
+          asked.push(["list", p]);
+          return names;
+        },
+        read: () => Buffer.alloc(0),
+      },
+      "/"
+    );
+    const realCreateHash = crypto.createHash;
+    let hashes = 0;
+    crypto.createHash = (...args) => {
+      hashes += 1;
+      return realCreateHash(...args);
+    };
+    let done;
+    try {
+      done = sync
+        ? runWasm(listWasm, ["prog"], { mounts: [mount] })
+        : await runWasmAsync(listWasm, ["prog"], { mounts: [mount] });
+    } finally {
+      crypto.createHash = realCreateHash;
+    }
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    // Each entry is a 24-byte header and its name, five bytes, so the read holds every name,
+    // with `.` and `..` before them.
+    assert.equal(done.stdout.readUInt32LE(0), 25 + 26 + n * 29);
+    assert.deepEqual(asked.filter(([m]) => m === "list"), [["list", "/"]]);
+    assert.ok(hashes <= n + 8, `${hashes} hashes to list ${n} names`);
+  }
+});
+
 // Every number in a mount's answer is a count from 0 to 2^64 - 1. A whole number up to
 // 2^53 - 1 and a BigInt up to 2^64 - 1 are read exactly. Any other value, a fraction, a whole
 // number past 2^53 - 1, a negative, a string, a BigInt out of range, a function, or a symbol, is

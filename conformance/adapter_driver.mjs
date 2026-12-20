@@ -29,6 +29,11 @@ function parentOf(p) {
 class Tree {
   constructor(c, files, controller) {
     this.fileBytes = new Map(Object.entries(files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
+    // A folder of many empty files, `[folder, count]`, named by number, too many to list.
+    if (c.many) {
+      const [folder, count] = c.many;
+      for (let i = 0; i < count; i++) this.fileBytes.set(`${folder}/f${String(i).padStart(4, "0")}`, Buffer.alloc(0));
+    }
     this.denied = new Set(c.denied || []);
     this.refusesChanges = new Set(c.refuses_changes || []);
     this.raises = c.raises || {};

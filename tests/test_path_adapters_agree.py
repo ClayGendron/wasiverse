@@ -77,6 +77,10 @@ class Tree:
         self, case: dict[str, Any], files: dict[str, str], cancel: threading.Event
     ) -> None:
         self.files = {p: text.encode("latin-1") for p, text in files.items()}
+        # A folder of many empty files, `[folder, count]`, named by number, too many to list.
+        if "many" in case:
+            folder, count = case["many"]
+            self.files.update({f"{folder}/f{i:04d}": b"" for i in range(count)})
         self.denied = set(case.get("denied", []))
         self.refuses_changes = set(case.get("refuses_changes", []))
         self.raises: dict[str, list[str]] = case.get("raises", {})
@@ -371,7 +375,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 38
+    assert len(ids) == len(set(ids)) == 39
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

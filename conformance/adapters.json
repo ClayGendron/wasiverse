@@ -968,6 +968,37 @@
       "expect": {
         "stdout": "stat device EINVAL\ncreate device EINVAL\nmkdir trailing dot EINVAL\nrename onto device EINVAL\nstat look-alike ENOENT\n"
       }
+    },
+    {
+      "id": "a_big_folder_is_listed_with_one_list_and_no_stat_of_its_names",
+      "files": {},
+      "many": [
+        "/big",
+        3000
+      ],
+      "code": "import os\nnames = os.listdir('/w/big')\nprint(len(names), len(set(names)), names[0], names[-1])\nagain = os.listdir('/w/big')\nprint(again == names)\n",
+      "expect": {
+        "stdout": "3000 3000 f0000 f2999\nTrue\n",
+        "faults": [],
+        "asked": [
+          [
+            "stat",
+            "/big"
+          ],
+          [
+            "list",
+            "/big"
+          ],
+          [
+            "stat",
+            "/big"
+          ],
+          [
+            "list",
+            "/big"
+          ]
+        ]
+      }
     }
   ]
 }

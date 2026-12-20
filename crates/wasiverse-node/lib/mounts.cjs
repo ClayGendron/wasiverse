@@ -224,8 +224,12 @@ function makeStat(info, ino) {
   };
 }
 
+// One page of a folder's listing. Only the page's own names are given their inode numbers, each
+// hashed from its path, so a listing of n names costs n hashes however many pages it takes.
 function buildDirPage(dirPath, items, cursor, maxEntries, inoOf) {
-  const entries = (items || []).map((entry) => {
+  const all = items || [];
+  const start = cursor ? Number(cursor) || 0 : 0;
+  const page = all.slice(start, start + maxEntries).map((entry) => {
     const childPath = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
     return {
       name: entry.name,
@@ -233,9 +237,7 @@ function buildDirPage(dirPath, items, cursor, maxEntries, inoOf) {
       ino: inoOf(childPath),
     };
   });
-  const start = cursor ? Number(cursor) || 0 : 0;
-  const page = entries.slice(start, start + maxEntries);
-  const next = start + page.length < entries.length ? String(start + page.length) : null;
+  const next = start + page.length < all.length ? String(start + page.length) : null;
   return { DirPage: { entries: page, next_cursor: next } };
 }
 
