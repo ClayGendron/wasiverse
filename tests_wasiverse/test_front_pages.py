@@ -61,10 +61,14 @@ WASIVERSE_PATHS = (
     "tests_wasiverse/",
     "release/",
     "guests/",
+    "recipes/",
+    "scripts/",
     "conformance/",
     "docs/wasiverse/",
+    ".github/actions/",
     ".github/workflows/release.yml",
     ".github/workflows/wasiverse-ci.yml",
+    "pyproject.toml",
 )
 # Files under those paths that may name wasi-python's paths, each for its reason.
 APART_EXCUSED = {
@@ -72,8 +76,20 @@ APART_EXCUSED = {
     "release/precheck.py": "wasi-python's release precheck, until it is broken off",
     "release/version.py": "wasi-python's version check, until it is broken off",
     "release/licences.py": "wasi-python's licence check, until it is broken off",
+    "pyproject.toml": "wasi-python's project, whose tests it runs, until it is broken off",
     "tests_wasiverse/test_python_set_key.py": "it plants a tests folder to show the key skips it",
+}
+# Files whose string constants alone may name wasi-python's paths: the rest of the file is held.
+APART_EXCUSED_STRINGS = {
     "tests_wasiverse/test_front_pages.py": "it names what it refuses",
+}
+# Single lines, held to their text, that may name wasi-python's paths. The Python set records the
+# digest of the start recipe, so a change to its comment waits for the next build of the set.
+APART_EXCUSED_LINES = {
+    "recipes/reactor_main.c": (
+        " * tests/harness/paths.py's PREIMPORT. The #ifndef is for stand-ins built by hand; no "
+        "build step"
+    ),
 }
 # A suite's plan and expected lists name files in an upstream project's own tree.
 APART_EXCUSED_FOLDERS = ("tests_wasiverse/suites/plans/", "tests_wasiverse/suites/expected/")
@@ -276,26 +292,69 @@ def old_address_hits(root: Path, files: list[str]) -> list[str]:
     return hits
 
 
-def wasi_pythons_paths(root: Path) -> re.Pattern[str] | None:
-    """A path from the repository's root into wasi-python's code or tests: `tests/` or `src/`,
-    then a name git tracks there. `None` once neither folder holds a file."""
-    names = {p.split("/")[1] for p in tracked(root) if p.startswith(("tests/", "src/"))}
-    if not names:
-        return None
+# Where wasi-python's code and tests are: at the root today, and under its own folder once it
+# moves there.
+WASI_PYTHON_CODE = ("tests/", "src/", "wasi-python/tests/", "wasi-python/src/")
+
+
+def wasi_pythons_names(root: Path) -> tuple[set[str], set[str]]:
+    """The names git tracks at the top of wasi-python's code and tests, and the modules its tests
+    import by their own name (`from harness import ...`), since its tests run with `tests/` on
+    the import path. The check fails where it finds none, since it would then look for nothing."""
+    names, modules = set(), set()
+    for p in tracked(root):
+        for top in WASI_PYTHON_CODE:
+            if p.startswith(top):
+                name = p[len(top) :].split("/", 1)[0]
+                names.add(name)
+                module = name.removesuffix(".py")
+                if top.endswith("tests/") and module.isidentifier() and module != "conftest":
+                    modules.add(module)
+    assert names, f"no file under {', '.join(WASI_PYTHON_CODE)}: the check would look for nothing"
+    return names, modules
+
+
+def wasi_pythons_paths(root: Path) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """A path from the repository's root into wasi-python's code or tests, at the root or under
+    its own folder, then a name git tracks there; and an import of a module of its tests."""
+    names, modules = wasi_pythons_names(root)
     alternatives = "|".join(re.escape(n) for n in sorted(names))
-    return re.compile(rf"(?<![\w./-])(?:tests|src)/(?:{alternatives})(?![\w.-])")
+    path = re.compile(rf"(?<![\w./-])(?:wasi-python/)?(?:tests|src)/(?:{alternatives})(?![\w.-])")
+    imported = "|".join(re.escape(n) for n in sorted(modules))
+    module = re.compile(
+        rf"^\s*(?:from\s+(?:{imported})(?:\.\w+)*\s+import|import\s+(?:{imported})\b)"
+    )
+    return path, module
+
+
+def string_lines(path: Path) -> set[int]:
+    """The lines of a Python file that hold a string constant."""
+    import ast
+
+    lines: set[int] = set()
+    for node in ast.walk(ast.parse(_text(path))):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            lines.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    return lines
 
 
 def separation_hits(root: Path, files: list[str]) -> list[str]:
-    """`path:line: what` for every line of `files` that imports wasi-python's package, reads a
-    path into its code or tests, or names the adapter that once ran its tests on wasiverse."""
-    paths = wasi_pythons_paths(root)
+    """`path:line: what` for every line of `files` that imports wasi-python's package or a module
+    of its tests, reads a path into its code or tests, or names the adapter that once ran its
+    tests on wasiverse."""
+    paths, modules = wasi_pythons_paths(root)
     hits = []
     for rel in files:
+        excused = string_lines(root / rel) if rel in APART_EXCUSED_STRINGS else set()
+        line_excused = APART_EXCUSED_LINES.get(rel)
         for n, line in enumerate(_text(root / rel).splitlines(), 1):
+            if n in excused or line == line_excused:
+                continue
             if WASI_PYTHON_IMPORT.search(line):
                 hits.append(f"{rel}:{n}: imports wasi_python")
-            if paths is not None and paths.search(line):
+            if modules.search(line):
+                hits.append(f"{rel}:{n}: imports a module of wasi-python's tests")
+            if paths.search(line):
                 hits.append(f"{rel}:{n}: reads wasi-python's code or tests")
             if ADAPTER_NAME.search(line):
                 hits.append(f"{rel}:{n}: names the adapter")
@@ -461,9 +520,16 @@ def test_no_wasiverse_file_uses_wasi_pythons_code_or_tests() -> None:
     assert hits == [], "\n".join(hits)
 
 
+def test_each_excused_line_is_still_there() -> None:
+    """An excuse for one line goes with that line: once it is changed, its excuse is dropped."""
+    for rel, line in APART_EXCUSED_LINES.items():
+        assert line in _text(ROOT / rel).splitlines(), f"{rel} no longer holds its excused line"
+
+
 def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
     planted = {
         "tests/checks/test_a.py": "",
+        "tests/harness/paths.py": "",
         "src/wasi_python/__init__.py": "",
         "tests_wasiverse/test_b.py": "import wasi_python\n",
         "release/c.py": 'ROOT = "tests/checks/test_a.py"\n',
@@ -473,6 +539,9 @@ def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
         "tests_wasiverse/suites/plans/g.toml": 'paths = ["tests/checks"]\n',
         "release/version.py": "import wasi_python\n",
         "docs/h.md": "import wasi_python\n",
+        "release/i.py": "from harness import paths\n",
+        "scripts/j.sh": "python3 tests/checks/test_a.py\n",
+        "tests_wasiverse/test_front_pages.py": 'X = "tests/checks"\nimport wasi_python\n',
     }
     for rel, text in planted.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -483,8 +552,38 @@ def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
         "crates/d/README.md:1: names the adapter",
         "python/e.py:1: reads wasi-python's code or tests",
         "release/c.py:1: reads wasi-python's code or tests",
+        "release/i.py:1: imports a module of wasi-python's tests",
+        "scripts/j.sh:1: reads wasi-python's code or tests",
         "tests_wasiverse/test_b.py:1: imports wasi_python",
+        "tests_wasiverse/test_front_pages.py:2: imports wasi_python",
     ]
+
+
+def test_the_separation_check_finds_wasi_python_in_its_own_folder(tmp_path: Path) -> None:
+    planted = {
+        "wasi-python/tests/harness/paths.py": "",
+        "wasi-python/src/wasi_python/__init__.py": "",
+        "scripts/a.py": "# held equal to wasi-python/tests/harness/paths.py\n",
+        "release/b.py": "from harness import paths\n",
+    }
+    for rel, text in planted.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert separation_hits(tmp_path, kept_apart(tmp_path)) == [
+        "release/b.py:1: imports a module of wasi-python's tests",
+        "scripts/a.py:1: reads wasi-python's code or tests",
+    ]
+
+
+def test_the_separation_check_fails_where_it_finds_nothing_to_look_for(tmp_path: Path) -> None:
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "a.py").write_text("# tests/harness/paths.py\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    with pytest.raises(AssertionError, match="the check would look for nothing"):
+        separation_hits(tmp_path, kept_apart(tmp_path))
 
 
 def test_the_published_fields_name_the_new_addresses() -> None:
