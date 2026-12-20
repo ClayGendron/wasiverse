@@ -836,6 +836,7 @@ wasiverse::WasiverseOptions
     pub store: Option<PathBuf>
     pub catalog: Option<Catalog>
     pub cache: Cache
+    pub trust_copied_cache: bool
     pub pooling: bool
     pub protected: Vec<PathBuf>
 wasiverse::WriteTarget = wasiverse_wasi_p1::WriteTarget

@@ -122,6 +122,8 @@ export interface WasiverseOptions {
   cacheDir?: string;
   /** Keep no compiled programs. */
   disableCache?: boolean;
+  /** Load a cache copied from another folder or host; a compiled program is native code, so copy only a cache you made. */
+  trustCopiedCache?: boolean;
   /** Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand. */
   pooling?: boolean;
 }

@@ -1,7 +1,8 @@
 """The compiled Python program is kept in the cache folder: a first process compiles it and
 writes it there, a later process loads it and compiles nothing, and a program spends the same
 fuel either way. A cache folder others can write is neither read nor written, since what it holds
-is native code.
+is native code. A cache copied from another folder or host is used only when the caller says
+`trust_copied_cache=True`.
 
 Each process starts with an empty cache folder of its own, so the first compile is a cold one:
 each test takes about half a minute."""
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +30,15 @@ done = wasiverse.run("python", ["-c", "import json; print(json.dumps([1]))"], ma
                      timeout_s=None, determinism=determinism)
 stats = wasiverse.stats()
 print(json.dumps([done.exit_code, done.stdout.decode(), done.fuel_used,
+                  {k: stats[k] for k in ("compiled", "loaded_from_cache", "written_to_cache")}]))
+"""
+
+TRUSTING_CALL = r"""
+import json, sys, wasiverse
+wv = wasiverse.Wasiverse(cache_dir=sys.argv[1], trust_copied_cache=sys.argv[2] == "yes")
+done = wv.run("python", ["-c", "print(1)"], timeout_s=None)
+stats = wasiverse.stats()
+print(json.dumps([done.exit_code, done.stdout.decode(),
                   {k: stats[k] for k in ("compiled", "loaded_from_cache", "written_to_cache")}]))
 """
 
@@ -72,3 +83,59 @@ def test_a_cache_folder_others_can_write_is_neither_read_nor_written(
     assert (exit_code, out) == (0, "[1]\n")
     assert stats == {"compiled": 1, "loaded_from_cache": 0, "written_to_cache": 0}, stats
     assert list(cache.iterdir()) == []
+
+
+def _trusting_call(cache: Path, trust: bool) -> tuple[list[Any], str]:
+    """One call through `Wasiverse(cache_dir=cache, trust_copied_cache=trust)`, in a new process."""
+    env = {**os.environ, "WASIVERSE_STORE": str(TEST_ARTIFACTS_DIR)}
+    env.pop("WASIVERSE_CACHE", None)
+    args = [sys.executable, "-c", TRUSTING_CALL, str(cache), "yes" if trust else "no"]
+    out = subprocess.run(args, capture_output=True, text=True, env=env, timeout=900)
+    assert out.returncode == 0, out.stderr[-2000:]
+    return json.loads(out.stdout.splitlines()[-1]), out.stderr
+
+
+def _copy_cache(made: Path, to: Path) -> Path:
+    """A private copy of the cache folder `made`, each file keeping its mode, as `cp -p` does."""
+    to.mkdir(mode=0o700)
+    for entry in made.iterdir():
+        shutil.copy2(entry, to / entry.name)
+    return to
+
+
+def test_a_copied_cache_is_used_only_when_the_caller_trusts_it(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A compiled program is native code, and a copied cache's record came with the copy. So by
+    default a copy is not loaded: Python is compiled again, a warning says why, and the entry is
+    written anew. With `trust_copied_cache=True` the copy is loaded and nothing is compiled."""
+    made = tmp_path / "made"
+    made.mkdir(mode=0o700)
+    (exit_code, out, stats), _ = _trusting_call(made, False)
+    assert (exit_code, out) == (0, "1\n")
+    assert stats["compiled"] == 1, stats
+
+    trusted = _copy_cache(made, tmp_path / "trusted")
+    (exit_code, out, stats), said = _trusting_call(trusted, True)
+    assert (exit_code, out) == (0, "1\n")
+    assert stats == {"compiled": 0, "loaded_from_cache": 1, "written_to_cache": 0}, (stats, said)
+
+    plain = _copy_cache(made, tmp_path / "plain")
+    (exit_code, out, stats), said = _trusting_call(plain, False)
+    assert (exit_code, out) == (0, "1\n")
+    assert stats == {"compiled": 1, "loaded_from_cache": 0, "written_to_cache": 1}, stats
+    assert "a copied cache is used only when the caller trusts it" in said, said[-2000:]
+    (_, _, stats), _ = _trusting_call(plain, False)
+    assert stats == {"compiled": 0, "loaded_from_cache": 1, "written_to_cache": 0}, stats
+
+
+def test_trust_copied_cache_is_named_and_true_or_false() -> None:
+    """The switch is a keyword alone, so a caller types its name, and it takes True or False."""
+    import wasiverse
+
+    with pytest.raises(TypeError, match="trust_copied_cache must be True or False, not int"):
+        wasiverse.Wasiverse(trust_copied_cache=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        wasiverse.Wasiverse(None, None, False, False, True)  # type: ignore[misc]
+    shown = repr(wasiverse.Wasiverse(trust_copied_cache=True))
+    assert shown.endswith("trust_copied_cache=True)"), shown

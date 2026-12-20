@@ -114,6 +114,11 @@ pub struct WasiverseOptions {
     pub catalog: Option<Catalog>,
     /// Where compiled modules are kept.
     pub cache: Cache,
+    /// Load a compiled program from a cache copied from another folder or host when its bytes are
+    /// the ones its record names. Off by default: a copied cache is not loaded, and each program
+    /// is compiled again. A compiled program is native code, so with this on a copied cache is as
+    /// trusted as a program you run: copy only a cache you made, from a place only you can write.
+    pub trust_copied_cache: bool,
     /// Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand.
     pub pooling: bool,
     /// Host folders no writable grant may reach, beside the store, the default store, and the
@@ -232,7 +237,10 @@ impl Wasiverse {
         };
         pool.total_core_instances = POOLED_INSTANCES;
         pool.max_memory_size = POOLED_MEMORY_BYTES;
-        let default_cache = CacheConfig::default();
+        let default_cache = CacheConfig {
+            trust_copied_cache: opts.trust_copied_cache,
+            ..CacheConfig::default()
+        };
         let cache = match opts.cache {
             Cache::Default => default_cache,
             Cache::Folder(dir) => CacheConfig {

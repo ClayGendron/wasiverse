@@ -62,7 +62,7 @@ exports:
   exception ToolError(Exception)
   exception UnknownProgram(ValueError)
   class Wasiverse
-    __init__(store=None, cache_dir=None, disable_cache=False, pooling=False)
+    __init__(store=None, cache_dir=None, disable_cache=False, pooling=False, kw:trust_copied_cache=False)
     def catalog()
     def download(programs, **options)
     def make_snapshot(program, *args, **options)

@@ -153,6 +153,12 @@ pub struct CacheConfig {
     /// Check each entry's BLAKE3 hash, from the record beside it, before mapping it. Off by
     /// default, since it reads the whole module on the hot path.
     pub verify_blake3_on_load: bool,
+    /// Load an entry whose record names another file, as in a cache copied from another folder
+    /// or host, when its bytes are the ones its record names, and write the record again so the
+    /// next start reads nothing. Off by default: such an entry is not loaded, and the program is
+    /// compiled again. A compiled module is native code, and the record that vouches for a copied
+    /// entry came with the copy, so whoever made the copy chose what runs.
+    pub trust_copied_cache: bool,
     /// Optional explicit 16-hex engine compatibility hash override (used by AOT-only builds
     /// compiled without Cranelift to match manifest-pinned precompiled `.cwasm` filenames).
     pub engine_compat_hash_override: Option<String>,
@@ -164,6 +170,7 @@ impl Default for CacheConfig {
             dir: crate::platform::default_cache_dir(),
             allow_system_cache: false,
             verify_blake3_on_load: false,
+            trust_copied_cache: false,
             engine_compat_hash_override: None,
         }
     }
@@ -292,20 +299,23 @@ impl ModuleCache {
     }
 
     /// Open the entry `filename` for the program `program_sha256`, only when its record names that
-    /// program and holds the entry's bytes. The engine writes a record only for a module it
-    /// compiled from the program, or one a download checked against the program's pin, and the
+    /// program and the very file written with it. The engine writes a record only for a module
+    /// it compiled from the program, or one a download checked against the program's pin, and the
     /// record holds the BLAKE3 digest of the bytes it wrote and a stamp of the file it wrote them
-    /// to: its inode, size, and time. A file the stamp still names is trusted without a read. A
-    /// file it does not name, as in a cache copied into a new image or a new host, is read whole
-    /// and used only when its digest is the record's; its stamp is then written into the record,
-    /// so the next run reads nothing, or, where the folder may not be written, every run reads it.
-    /// Any other file under the program's name, a copy of another program's module or bytes
-    /// changed by one, is not run as that program, and the program is compiled again.
+    /// to. A file the stamp names is trusted without a read. A file it does not name, as in a
+    /// cache copied from another folder or host, is not run: the record came with the copy, and
+    /// whoever made the copy could write any bytes and a record that matches them. The program is
+    /// compiled again, and the refusal says whether the copy's bytes matched its record, so a
+    /// caller can see why.
     ///
-    /// None of this guards against whoever may write the cache folder. A compiled module is
-    /// native code, and such a writer can write an entry and a record that matches it, by its
-    /// stamp before this check read bytes and by its digest now: the folder is the boundary. It
-    /// must be its owner's alone, which the folder's own check holds before any entry is opened.
+    /// With `trust_copied_cache`, the caller vouches for its copies: such a file is read whole and
+    /// used when its digest is the record's, and its stamp is written into the record, so the next
+    /// run reads nothing, or, where the folder may not be written, every run reads it. Even then a
+    /// file whose bytes or program differ from its record is compiled again.
+    ///
+    /// None of this guards against whoever may write the cache folder: such a writer can write an
+    /// entry and a record whose stamp names it. The folder must be its owner's alone, which the
+    /// folder's own check holds before any entry is opened.
     fn open_entry(
         &self,
         resolved_dir: &Path,
@@ -353,7 +363,16 @@ impl ModuleCache {
         }
         let mut file = file;
         let digest = record.split_whitespace().next().unwrap_or("");
-        if blake3_of_file(&mut file)? != digest {
+        let matches = blake3_of_file(&mut file)? == digest;
+        if !self.config.trust_copied_cache {
+            return Err(refused(if matches {
+                "it is a copy of the file its record was written with, and a copied cache is \
+                 used only when the caller trusts it"
+            } else {
+                "it is not the file its record was written with"
+            }));
+        }
+        if !matches {
             return Err(refused("it is not the bytes its record names"));
         }
         // The stamp is written again so the next run trusts the file without a read. A folder
@@ -894,60 +913,197 @@ mod tests {
         }
     }
 
-    /// The file the record's stamp names is trusted without a read; a copy is read once, then
-    /// trusted on the stamp written for it.
-    #[test]
-    fn an_entry_its_stamp_names_is_loaded_without_a_read() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let first = tmp.path().join("first");
-        let engine = Engine::default();
-        let cache = |dir: &Path| {
-            ModuleCache::new(
-                &engine,
-                "portable",
-                CacheConfig {
-                    dir: Some(dir.to_path_buf()),
-                    ..CacheConfig::default()
-                },
-            )
-            .unwrap()
-        };
-        let wasm = wat::parse_str("(module (func (export \"_start\")))").unwrap();
-        let (_, sha) = cache(&first)
-            .load_or_compile_wasm(&engine, &wasm, None)
-            .unwrap();
-        let hashed = || HASHED.with(|h| h.get());
+    /// A cache folder holding one compiled module, its program's hash, and the engine.
+    struct Filled {
+        tmp: tempfile::TempDir,
+        engine: Engine,
+        wasm: Vec<u8>,
+        sha: String,
+    }
 
-        let before = hashed();
-        assert!(
-            cache(&first)
-                .try_load_cached(&engine, &sha)
+    impl Filled {
+        fn new() -> Self {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let engine = Engine::default();
+            let wasm = wat::parse_str("(module (func (export \"_start\")))").unwrap();
+            let first = tmp.path().join("first");
+            let (_, sha) = cache(&engine, &first, false)
+                .load_or_compile_wasm(&engine, &wasm, None)
+                .unwrap();
+            Self {
+                tmp,
+                engine,
+                wasm,
+                sha,
+            }
+        }
+
+        fn first(&self) -> PathBuf {
+            self.tmp.path().join("first")
+        }
+
+        /// A copy of the first folder, as a cache copied into an image or onto another host.
+        fn copy(&self, name: &str) -> PathBuf {
+            let to = self.tmp.path().join(name);
+            copy_folder(&self.first(), &to);
+            to
+        }
+
+        fn loads(&self, dir: &Path, trust: bool) -> bool {
+            cache(&self.engine, dir, trust)
+                .try_load_cached(&self.engine, &self.sha)
                 .unwrap()
                 .is_some()
-        );
-        assert_eq!(hashed(), before, "the fast path read the entry");
+        }
+    }
 
-        let copied = tmp.path().join("copied");
-        copy_folder(&first, &copied);
-        let size: u64 = std::fs::read_dir(&copied)
+    fn cache(engine: &Engine, dir: &Path, trust: bool) -> ModuleCache {
+        ModuleCache::new(
+            engine,
+            "portable",
+            CacheConfig {
+                dir: Some(dir.to_path_buf()),
+                trust_copied_cache: trust,
+                ..CacheConfig::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn entry(dir: &Path) -> PathBuf {
+        std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|x| x == "cwasm"))
-            .map(|p| p.metadata().unwrap().len())
-            .sum();
-        assert!(
-            cache(&copied)
-                .try_load_cached(&engine, &sha)
-                .unwrap()
-                .is_some()
+            .find(|p| p.extension().is_some_and(|x| x == "cwasm"))
+            .unwrap()
+    }
+
+    fn record(dir: &Path) -> String {
+        let mut name = entry(dir).into_os_string();
+        name.push(".blake3");
+        std::fs::read_to_string(name).unwrap()
+    }
+
+    fn write_record(dir: &Path, text: &str) {
+        let mut name = entry(dir).into_os_string();
+        name.push(".blake3");
+        std::fs::write(name, text).unwrap();
+    }
+
+    fn stamp_of(record: &str) -> &str {
+        record
+            .split_whitespace()
+            .find_map(|t| t.strip_prefix("file="))
+            .unwrap()
+    }
+
+    fn hashed() -> u64 {
+        HASHED.with(|h| h.get())
+    }
+
+    /// The file the record's stamp names is trusted without a read.
+    #[test]
+    fn an_entry_its_stamp_names_is_loaded_without_a_read() {
+        let filled = Filled::new();
+        let before = hashed();
+        assert!(filled.loads(&filled.first(), false));
+        assert!(filled.loads(&filled.first(), true));
+        assert_eq!(hashed(), before, "the fast path read the entry");
+    }
+
+    /// By default a copied cache is not loaded, as it was before copies could be checked: its
+    /// record came with the copy, so it vouches for nothing. The program is compiled again, and
+    /// the entry is written anew with a record that names it.
+    #[test]
+    fn a_copied_entry_is_compiled_again_by_default() {
+        let filled = Filled::new();
+        let copied = filled.copy("copied");
+        let before = record(&copied);
+        assert!(!filled.loads(&copied, false), "a copy was trusted");
+        assert_eq!(
+            record(&copied),
+            before,
+            "a refused copy's record was written"
         );
+
+        let engine = &filled.engine;
+        cache(engine, &copied, false)
+            .load_or_compile_wasm(engine, &filled.wasm, None)
+            .unwrap();
+        let file = File::open(entry(&copied)).unwrap();
+        assert_eq!(
+            stamp_of(&record(&copied)),
+            file_stamp(&file).unwrap(),
+            "the compile did not write a record of the new entry"
+        );
+        let read = hashed();
+        assert!(filled.loads(&copied, false));
+        assert_eq!(hashed(), read, "the new entry was read");
+    }
+
+    /// With the caller's trust, a copy is read once and used when its bytes are the ones its
+    /// record names, and the record is written again, so the next start reads nothing.
+    #[test]
+    fn a_copied_entry_is_loaded_when_the_caller_trusts_copies() {
+        let filled = Filled::new();
+        let copied = filled.copy("copied");
+        let size = entry(&copied).metadata().unwrap().len();
+        let before = hashed();
+        assert!(filled.loads(&copied, true));
         assert_eq!(hashed(), before + size);
+        let file = File::open(entry(&copied)).unwrap();
+        assert_eq!(stamp_of(&record(&copied)), file_stamp(&file).unwrap());
+        assert!(filled.loads(&copied, true));
         assert!(
-            cache(&copied)
-                .try_load_cached(&engine, &sha)
-                .unwrap()
-                .is_some()
+            filled.loads(&copied, false),
+            "the restamped entry is the file"
         );
         assert_eq!(hashed(), before + size, "the stamp was not written again");
+    }
+
+    /// Trust reaches only a copy whose bytes and program are the ones its record names.
+    #[test]
+    fn a_trusted_copy_whose_bytes_or_program_differ_is_compiled_again() {
+        let filled = Filled::new();
+        let flipped = filled.copy("flipped");
+        let path = entry(&flipped);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.len() / 2;
+        bytes[at] ^= 0x01;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(!filled.loads(&flipped, true));
+
+        let other = filled.copy("other");
+        let text = record(&other);
+        let source = text
+            .split_whitespace()
+            .find(|t| t.starts_with("source="))
+            .unwrap();
+        write_record(
+            &other,
+            &text.replace(source, &format!("source={}", "0".repeat(64))),
+        );
+        assert!(!filled.loads(&other, true));
+    }
+
+    /// A trusted copy in a folder that cannot be written, such as an image's layer, is used at
+    /// every start and read at every start, and its record is left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_trusted_copy_in_a_folder_that_cannot_be_written_is_read_at_every_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let filled = Filled::new();
+        let frozen = filled.copy("frozen");
+        let size = entry(&frozen).metadata().unwrap().len();
+        let before = record(&frozen);
+        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let read = hashed();
+        let first = filled.loads(&frozen, true);
+        let second = filled.loads(&frozen, true);
+        let after = record(&frozen);
+        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(first && second);
+        assert_eq!(hashed(), read + 2 * size);
+        assert_eq!(after, before);
     }
 }

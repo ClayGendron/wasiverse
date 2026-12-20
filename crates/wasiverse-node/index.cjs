@@ -183,7 +183,7 @@ const KEYS = {
   ]),
   session: new Set([...COMMON_KEYS, "snapshot", "idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]),
   turn: new Set(["stdin", "timeoutMs", "maxFuel", "maxOutputBytes", "outputKeep", "onOutput", "signal"]),
-  wasiverse: new Set(["store", "cacheDir", "disableCache", "pooling"]),
+  wasiverse: new Set(["store", "cacheDir", "disableCache", "pooling", "trustCopiedCache"]),
   download: new Set(["fromDir"]),
   determinism: new Set([
     "seed", "realtimeStartNs", "monotonicStartNs", "tickPerCallNs", "advanceOnPollSleep",
@@ -962,6 +962,7 @@ class Wasiverse {
             cacheDir: checkText(o.cacheDir, "cacheDir"),
             disableCache: checkSwitch(o.disableCache, "disableCache"),
             pooling: checkSwitch(o.pooling, "pooling"),
+            trustCopiedCache: checkSwitch(o.trustCopiedCache, "trustCopiedCache"),
             testCatalogPath: testCatalog(ownTestCatalog(options) ?? testCatalogPath),
             protected: protectedDirs,
           })

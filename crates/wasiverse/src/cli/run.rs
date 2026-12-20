@@ -59,6 +59,9 @@ Options:
     --store <path>             The program store ($WASIVERSE_STORE)
     --cache-dir <path>         The compile cache ($WASIVERSE_CACHE)
     --system-cache             Use the system-wide compile cache
+    --trust-copied-cache       Load compiled programs from a cache copied from another folder
+                               or host. A compiled program is native code: copy only a cache
+                               you made, from a place only you can write
     --cpu-profile <profile>    portable or native
     --catalog <path>           A catalog file other than the built-in one
     --json                     Print one JSON object with the outputs and counters";
@@ -70,6 +73,7 @@ struct RunOpts {
     dir: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
     system_cache: bool,
+    trust_copied_cache: bool,
     cpu_profile: String,
     max_memory_bytes: Option<usize>,
     deadline: Option<Duration>,
@@ -104,6 +108,7 @@ fn default_run_opts() -> RunOpts {
         dir: None,
         cache_dir: None,
         system_cache: false,
+        trust_copied_cache: false,
         cpu_profile: "portable".to_string(),
         max_memory_bytes: d.max_memory_bytes,
         deadline: d.timeout_s.map(Duration::from_secs_f64),
@@ -286,6 +291,7 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
         match arg {
             "-h" | "--help" => opts.help = true,
             "--system-cache" => opts.system_cache = true,
+            "--trust-copied-cache" => opts.trust_copied_cache = true,
             "--virtual-clock" => opts.virtual_clock = true,
             "--json" => opts.json = true,
             "--no-download" => opts.no_download = true,
@@ -376,7 +382,8 @@ pub fn cmd_run(args: &[String]) -> u8 {
 fn front_door(opts: &RunOpts) -> Result<Wasiverse, String> {
     let (manifest, _) = load_manifest(opts.manifest.as_deref())?;
     let store_dir = resolve_store_dir(opts.dir.as_deref())?;
-    let cache_cfg = resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache)?;
+    let mut cache_cfg = resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache)?;
+    cache_cfg.trust_copied_cache = opts.trust_copied_cache;
     let mut pool_cfg = PoolConfig::on_demand();
     pool_cfg.cpu_profile = opts.cpu_profile.clone();
     let store = ArtifactStore::new(store_dir, manifest);

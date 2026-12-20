@@ -72,8 +72,13 @@ struct Demo {
 
 impl Demo {
     fn new() -> Self {
+        Self::with_code(0)
+    }
+
+    /// A catalog whose `demo` prints a line and exits with `code`.
+    fn with_code(code: u32) -> Self {
         let tmp = TempDir::new().unwrap();
-        let wasm = guest_wasm(0);
+        let wasm = guest_wasm(code);
         let asset = zstd::stream::encode_all(wasm.as_slice(), 3).unwrap();
         let wasm_sha = sha256_hex(&wasm);
         let asset_sha = sha256_hex(&asset);
@@ -647,14 +652,25 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// A cache filled in one place and copied to another, as an image built once and run in a new
-/// container, holds files with other inodes and times. Each entry is then checked against the
-/// digest its record holds, used when it matches, and its record written again, so the next run
-/// trusts it without reading it. An entry whose bytes changed, or whose record names another
-/// program, is compiled again. A copy the run may not write is used all the same.
-#[test]
-fn a_copied_cache_is_used_after_its_bytes_are_checked() {
-    let demo = Demo::new();
+/// Run `demo` with `cache` as the cache and `extra` before the program's name, and return the
+/// JSON it prints with what it said on standard error.
+fn run_demo(demo: &Demo, cache: &Path, extra: &[&str]) -> (serde_json::Value, String) {
+    let out = cmd()
+        .args(["run", "--json"])
+        .args(["--catalog", demo.manifest.to_str().unwrap()])
+        .args(["--store", demo.store().to_str().unwrap()])
+        .args(["--cache-dir", cache.to_str().unwrap()])
+        .args(extra)
+        .arg("demo")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+    (v, text(&out.stderr))
+}
+
+/// Download `demo` into its store from a release folder of its own.
+fn download_demo(demo: &Demo) {
     let folder = demo.tmp.path().join("release");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
@@ -663,68 +679,93 @@ fn a_copied_cache_is_used_after_its_bytes_are_checked() {
         .output()
         .unwrap();
     assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
-    let first = demo.tmp.path().join("cache");
-    let run_in = |cache: &Path, want_compiled: u64| -> String {
-        let out = cmd()
-            .args(["run", "--json"])
-            .args(["--catalog", demo.manifest.to_str().unwrap()])
-            .args(["--store", demo.store().to_str().unwrap()])
-            .args(["--cache-dir", cache.to_str().unwrap()])
-            .arg("demo")
-            .output()
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
-        assert_eq!(v["exit_code"], 0, "{v}");
-        assert_eq!(
-            v["stats"]["compiled"],
-            want_compiled,
-            "{v} {}",
-            text(&out.stderr)
-        );
-        text(&out.stderr)
-    };
-    run_in(&first, 1);
-    let entry_name = std::fs::read_dir(&first)
+}
+
+/// The names of the one compiled entry in `cache` and of its record.
+fn entry_and_record(cache: &Path) -> (String, String) {
+    let entry = std::fs::read_dir(cache)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .find(|n| n.ends_with(".cwasm"))
         .unwrap();
-    let record_name = format!("{entry_name}.blake3");
+    let record = format!("{entry}.blake3");
+    (entry, record)
+}
+
+/// A new private folder at `to` holding a copy of `names` from `from`, each keeping its mode,
+/// as `cp -p`, an archive, and an image's layer do.
+fn copy_cache(from: &Path, to: &Path, names: &[&String]) {
+    std::fs::create_dir(to).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for name in names {
+        std::fs::copy(from.join(name), to.join(name)).unwrap();
+    }
+}
+
+fn stamp_in(cache: &Path, record_name: &str) -> String {
+    let record = std::fs::read_to_string(cache.join(record_name)).unwrap();
+    record
+        .split_whitespace()
+        .find(|t| t.starts_with("file="))
+        .unwrap()
+        .to_string()
+}
+
+/// A cache filled in one place and copied to another, as an image built once and run in a new
+/// container, is not loaded by default: its record came with the copy, so it vouches for
+/// nothing. The program is compiled again, the run says why on standard error, and the entry is
+/// written anew. With `--trust-copied-cache`, each entry is checked against the digest its
+/// record holds, used when it matches, and its record written again, so the next run trusts it
+/// without reading it. An entry whose bytes changed, or whose record names another program, is
+/// compiled again even then. A trusted copy the run may not write is used all the same.
+#[test]
+fn a_copied_cache_is_compiled_again_unless_the_caller_trusts_it() {
+    let demo = Demo::new();
+    download_demo(&demo);
+    let first = demo.tmp.path().join("cache");
+    let run_in = |cache: &Path, extra: &[&str], want_compiled: u64| -> String {
+        let (v, said) = run_demo(&demo, cache, extra);
+        assert_eq!(v["exit_code"], 0, "{v}");
+        assert_eq!(v["stats"]["compiled"], want_compiled, "{v} {said}");
+        said
+    };
+    let trust: &[&str] = &["--trust-copied-cache"];
+    run_in(&first, &[], 1);
+    let (entry_name, record_name) = entry_and_record(&first);
     let n = std::cell::Cell::new(0);
     let copy = |change: &dyn Fn(&Path)| -> PathBuf {
         n.set(n.get() + 1);
         let to = demo.tmp.path().join(format!("copy-{}", n.get()));
-        std::fs::create_dir(&to).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        // A copy keeps each file's mode, as `cp -p` and an image's layer do.
-        for name in [&entry_name, &record_name] {
-            std::fs::copy(first.join(name), to.join(name)).unwrap();
-        }
+        copy_cache(&first, &to, &[&entry_name, &record_name]);
         change(&to);
         to
     };
-    let stamp = |cache: &Path| -> String {
-        let record = std::fs::read_to_string(cache.join(&record_name)).unwrap();
-        record
-            .split_whitespace()
-            .find(|t| t.starts_with("file="))
-            .unwrap()
-            .to_string()
-    };
 
-    // A plain copy: used without a compile or a word, and its record now names the copy.
+    // By default: compiled again, with one line that says why, and written anew.
+    let plain = copy(&|_| {});
+    let said = run_in(&plain, &[], 1);
+    assert!(
+        said.contains("a copied cache is used only when the caller trusts it"),
+        "{said}"
+    );
+    assert_eq!(run_in(&plain, &[], 0), "");
+
+    // Trusted: used without a compile or a word, and its record now names the copy.
     let copied = copy(&|_| {});
-    let before = stamp(&copied);
-    assert_eq!(run_in(&copied, 0), "");
-    assert_ne!(stamp(&copied), before, "the record was not written again");
-    assert_eq!(run_in(&copied, 0), "");
+    let before = stamp_in(&copied, &record_name);
+    assert_eq!(run_in(&copied, trust, 0), "");
+    assert_ne!(
+        stamp_in(&copied, &record_name),
+        before,
+        "the record was not written again"
+    );
+    assert_eq!(run_in(&copied, &[], 0), "");
 
-    // One byte of the compiled program changed: compiled again.
+    // Trusted, with one byte of the compiled program changed: compiled again.
     let flipped = copy(&|to| {
         let path = to.join(&entry_name);
         let mut bytes = std::fs::read(&path).unwrap();
@@ -732,11 +773,11 @@ fn a_copied_cache_is_used_after_its_bytes_are_checked() {
         bytes[at] ^= 0x01;
         std::fs::write(&path, bytes).unwrap();
     });
-    let said = run_in(&flipped, 1);
+    let said = run_in(&flipped, trust, 1);
     assert!(said.contains("not the bytes its record names"), "{said}");
-    run_in(&flipped, 0);
+    run_in(&flipped, trust, 0);
 
-    // The record names another program: compiled again.
+    // Trusted, with a record that names another program: compiled again.
     let other = copy(&|to| {
         let path = to.join(&record_name);
         let record = std::fs::read_to_string(&path).unwrap();
@@ -750,21 +791,120 @@ fn a_copied_cache_is_used_after_its_bytes_are_checked() {
         )
         .unwrap();
     });
-    let said = run_in(&other, 1);
+    let said = run_in(&other, trust, 1);
     assert!(said.contains("compiled from another program"), "{said}");
 
-    // A copy the run may not write, as an image's layer: used every time, and left as it was.
+    // A trusted copy the run may not write, as an image's layer: used every time, and left as
+    // it was.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let frozen = copy(&|_| {});
-        let before = stamp(&frozen);
+        let before = stamp_in(&frozen, &record_name);
         std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o500)).unwrap();
-        assert_eq!(run_in(&frozen, 0), "");
-        assert_eq!(run_in(&frozen, 0), "");
-        assert_eq!(stamp(&frozen), before);
+        assert_eq!(run_in(&frozen, trust, 0), "");
+        assert_eq!(run_in(&frozen, trust, 0), "");
+        assert_eq!(stamp_in(&frozen, &record_name), before);
         std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+}
+
+/// A cache someone else made can hold any native code under a program's name, with a record
+/// that agrees with it. Made with nothing but this command: another program compiled into a
+/// cache of its own, its entry renamed to `demo`'s name, and its record told it came from
+/// `demo`. Copied in, it does not run by default; `demo` is compiled and runs. A caller who
+/// trusts copied caches gets what the copy holds, which is why the switch says trust.
+#[test]
+fn a_poisoned_copied_cache_does_not_run_by_default() {
+    let victim = Demo::new();
+    download_demo(&victim);
+    let attacker = Demo::with_code(7);
+    download_demo(&attacker);
+    let made = attacker.tmp.path().join("made");
+    let (v, said) = run_demo(&attacker, &made, &[]);
+    assert_eq!(v["exit_code"], 7, "{v} {said}");
+    let (their_entry, their_record) = entry_and_record(&made);
+    let ours = victim.wasm_sha[..32].to_string() + &their_entry[32..];
+    let poison = attacker.tmp.path().join("poison");
+    copy_cache(&made, &poison, &[&their_entry, &their_record]);
+    std::fs::rename(poison.join(&their_entry), poison.join(&ours)).unwrap();
+    let record = std::fs::read_to_string(poison.join(&their_record)).unwrap();
+    std::fs::remove_file(poison.join(&their_record)).unwrap();
+    let ours_record = format!("{ours}.blake3");
+    std::fs::write(
+        poison.join(&ours_record),
+        record.replace(&attacker.wasm_sha, &victim.wasm_sha),
+    )
+    .unwrap();
+    // The record keeps the mode the engine gives its files, so the folder's own check passes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(poison.join(&ours_record), mode).unwrap();
+    }
+    let names = [&ours, &ours_record];
+
+    let copied = victim.tmp.path().join("copied");
+    copy_cache(&poison, &copied, &names);
+    let (v, said) = run_demo(&victim, &copied, &[]);
+    assert_eq!(v["exit_code"], 0, "the copy's code ran: {v} {said}");
+    assert_eq!(v["stats"]["compiled"], 1, "{v}");
+    let (v, _) = run_demo(&victim, &copied, &[]);
+    assert_eq!(v["exit_code"], 0, "{v}");
+
+    let trusted = victim.tmp.path().join("trusted");
+    copy_cache(&poison, &trusted, &names);
+    let (v, said) = run_demo(&victim, &trusted, &["--trust-copied-cache"]);
+    assert_eq!(v["exit_code"], 7, "{v} {said}");
+    assert_eq!(v["stats"]["compiled"], 0, "{v}");
+}
+
+/// Four runs at once over a freshly copied cache they trust each load it, and the record they
+/// race to write again ends whole, with no file of theirs left beside it.
+#[test]
+fn four_runs_at_once_over_a_trusted_copy_each_load_it() {
+    let demo = Demo::new();
+    download_demo(&demo);
+    let first = demo.tmp.path().join("cache");
+    let (v, _) = run_demo(&demo, &first, &[]);
+    assert_eq!(v["stats"]["compiled"], 1, "{v}");
+    let (entry_name, record_name) = entry_and_record(&first);
+    let copied = demo.tmp.path().join("copied");
+    copy_cache(&first, &copied, &[&entry_name, &record_name]);
+    let runs: Vec<_> = (0..4)
+        .map(|_| {
+            cmd()
+                .args(["run", "--json", "--trust-copied-cache"])
+                .args(["--catalog", demo.manifest.to_str().unwrap()])
+                .args(["--store", demo.store().to_str().unwrap()])
+                .args(["--cache-dir", copied.to_str().unwrap()])
+                .arg("demo")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for run in runs {
+        let out = run.wait_with_output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+        assert_eq!(v["exit_code"], 0, "{v}");
+        assert_eq!(v["stats"]["compiled"], 0, "{v} {}", text(&out.stderr));
+        assert_eq!(text(&out.stderr), "");
+    }
+    let record = std::fs::read_to_string(copied.join(&record_name)).unwrap();
+    assert_eq!(record.split_whitespace().count(), 4, "{record:?}");
+    assert!(record.ends_with('\n'), "{record:?}");
+    let mut left: Vec<String> = std::fs::read_dir(&copied)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    let mut want = vec![entry_name, record_name];
+    want.sort();
+    assert_eq!(left, want);
 }
 
 /// An entry written before records named their program, or with no record at all, is compiled

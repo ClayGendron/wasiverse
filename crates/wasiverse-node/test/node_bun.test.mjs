@@ -2094,6 +2094,7 @@ testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type",
       [() => wv.runWasm(wasm, ["0"], { grants: [{ ...host, writable: "false" }] }), "grants[0].writable must be true or false"],
       [() => new Wasiverse({ disableCache: "no" }), "disableCache must be true or false"],
       [() => new Wasiverse({ pooling: 1 }), "pooling must be true or false"],
+      [() => new Wasiverse({ trustCopiedCache: "yes" }), "trustCopiedCache must be true or false"],
       [() => t({ readOnly: "yes" }), "t: readOnly must be true or false"],
       [() => t({ validatesInput: 1 }), "t: validatesInput must be true or false"],
       [() => wv.makeSnapshot("toy", { code: 1n }), "makeSnapshot's code must be a string"],
@@ -4020,6 +4021,43 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
     process.off("warning", listen);
     fs.rmSync(store.dir, { recursive: true, force: true });
     fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+// A cache copied from another folder or host is not loaded by default: its record came with
+// the copy, so it vouches for nothing, and the program is compiled again. Only a caller who
+// names `trustCopiedCache` loads it, after its bytes are checked against its record.
+testCase("a_copied_cache_is_used_only_when_the_caller_trusts_it", () => {
+  if (process.platform === "win32") return;
+  const store = sessionStore();
+  const made = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-made-cache-"));
+  const copies = [];
+  const copy = () => {
+    const to = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-copied-cache-"));
+    for (const name of fs.readdirSync(made)) {
+      fs.copyFileSync(path.join(made, name), path.join(to, name));
+      fs.chmodSync(path.join(to, name), 0o600);
+    }
+    copies.push(to);
+    return to;
+  };
+  const counted = (cacheDir, more) => {
+    const wv = new Wasiverse({ store: store.dir, cacheDir, [TEST_CATALOG]: store.manifestPath, ...more });
+    const before = stats();
+    assert.equal(wv.run("plain").stopped, null);
+    const after = stats();
+    return [after.compiled - before.compiled, after.loadedFromCache - before.loadedFromCache];
+  };
+  try {
+    assert.deepEqual(counted(made, {}), [1, 0]);
+    assert.ok(fs.readdirSync(made).some((n) => n.endsWith(".cwasm")), fs.readdirSync(made).join(", "));
+    assert.deepEqual(counted(copy(), {}), [1, 0]);
+    assert.deepEqual(counted(copy(), { trustCopiedCache: false }), [1, 0]);
+    const trusted = copy();
+    assert.deepEqual(counted(trusted, { trustCopiedCache: true }), [0, 1]);
+    assert.deepEqual(counted(trusted, {}), [0, 1]);
+  } finally {
+    for (const dir of [store.dir, made, ...copies]) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -125,15 +125,17 @@ impl NativeWasiverse {
     /// The store at `store`, else `$WASIVERSE_STORE` or the platform's folder, and the
     /// compile cache at `cache_dir`, else the default one, or none with `disable_cache`. A pooled
     /// front door keeps instances of at most 1 GiB ready; one that is not pooled makes each on
-    /// demand. `catalog`, as JSON, stands in for the built-in catalog.
+    /// demand. `catalog`, as JSON, stands in for the built-in catalog. `trust_copied_cache` loads
+    /// a cache copied from another folder or host.
     #[new]
-    #[pyo3(signature = (store=None, cache_dir=None, disable_cache=false, pooling=false, catalog=None))]
+    #[pyo3(signature = (store=None, cache_dir=None, disable_cache=false, pooling=false, catalog=None, trust_copied_cache=false))]
     fn new(
         store: Option<String>,
         cache_dir: Option<String>,
         disable_cache: bool,
         pooling: bool,
         catalog: Option<String>,
+        trust_copied_cache: bool,
     ) -> PyResult<Self> {
         let cache = match (disable_cache, cache_dir) {
             (true, _) => Cache::Off,
@@ -145,6 +147,7 @@ impl NativeWasiverse {
         options.store = store.map(PathBuf::from);
         options.catalog = catalog;
         options.cache = cache;
+        options.trust_copied_cache = trust_copied_cache;
         options.pooling = pooling;
         let door = Wasiverse::with_options(options).map_err(error_to_py)?;
         Ok(Self {
@@ -844,7 +847,7 @@ mod tests {
     fn door(folder: &std::path::Path) -> NativeWasiverse {
         std::fs::create_dir_all(folder).expect("the folder is made");
         let store = Some(folder.to_string_lossy().into_owned());
-        NativeWasiverse::new(store, None, true, false, None)
+        NativeWasiverse::new(store, None, true, false, None, false)
             .unwrap_or_else(|_| panic!("a front door over an empty folder opens"))
     }
 

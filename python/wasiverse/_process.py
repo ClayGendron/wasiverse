@@ -46,7 +46,9 @@ class _Process:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self._native_mod: Any = None
-        self._front_doors: dict[tuple[str | None, str | None, bool, bool, str | None], Any] = {}
+        self._front_doors: dict[
+            tuple[str | None, str | None, bool, bool, str | None, bool], Any
+        ] = {}
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         # The open sessions, which the exit hook closes; a session's life is wasiverse's.
         self._sessions: weakref.WeakSet[Session] = weakref.WeakSet()
@@ -109,14 +111,16 @@ class _Process:
         disable_cache: bool,
         pooling: bool = False,
         catalog: str | None = None,
+        trust_copied_cache: bool = False,
     ) -> Any:
         """Return wasiverse over the store at `store`, else the one `$WASIVERSE_STORE`
         names, else the default one, kept for the process. It keeps instances ready in a pool
-        only when `pooling` asks. `catalog`, as JSON, stands in for the built-in catalog."""
+        only when `pooling` asks. `catalog`, as JSON, stands in for the built-in catalog.
+        `trust_copied_cache` loads a cache copied from another folder or host."""
         native = self.load_native()
         store = store or os.environ.get("WASIVERSE_STORE") or None
         pooled = pooling
-        key = (store, cache_dir, disable_cache, pooled, catalog)
+        key = (store, cache_dir, disable_cache, pooled, catalog, trust_copied_cache)
         with self.lock:
             door = self._front_doors.get(key)
             if door is None:
@@ -127,6 +131,7 @@ class _Process:
                         disable_cache=disable_cache,
                         pooling=pooled,
                         catalog=catalog,
+                        trust_copied_cache=trust_copied_cache,
                     )
                 except BaseException as exc:
                     raise translate_native_error(exc) from None

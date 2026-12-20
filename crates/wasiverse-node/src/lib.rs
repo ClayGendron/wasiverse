@@ -110,6 +110,7 @@ fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
     options.catalog = catalog;
     options.cache = cache;
     options.pooling = o.get("pooling").and_then(Value::as_bool).unwrap_or(false);
+    options.trust_copied_cache = o.get("trustCopiedCache").and_then(Value::as_bool) == Some(true);
     options.protected = match o.get("protected") {
         None | Some(Value::Null) => Vec::new(),
         Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
