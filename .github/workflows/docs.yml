@@ -1,8 +1,8 @@
-# The documentation sites: wasiverse's, from docs/, and wasi-python's, from the rest of
-# docs/, both built strictly on every pull request, so a broken link or a stale generated page
-# fails before it ships. wasiverse's is deployed to GitHub Pages from a wasiverse release tag, or
-# by hand, and only from the repository named ClayGendron/wasiverse; wasi-python's is built and
-# never uploaded. It builds web sites and nothing else: it neither builds nor publishes a release.
+# The documentation site, wasiverse's, from docs/, built strictly on every pull request, so a
+# broken link fails before it ships. It is deployed to GitHub Pages from a wasiverse release tag,
+# or by hand, and only from the repository named ClayGendron/wasiverse. It builds a web site and
+# nothing else: it neither builds nor publishes a release. wasi-python's site, under wasi-python/,
+# is built by wasi-python's own project and never from here.
 name: docs
 
 on:
@@ -20,7 +20,7 @@ env:
 
 jobs:
   build:
-    name: build the sites strictly
+    name: build the site strictly
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -35,15 +35,6 @@ jobs:
           enable-cache: false
       - name: Build wasiverse's site (a warning is an error)
         run: uv run --group docs mkdocs build --strict
-      # wasi-python's pages stay in docs/ until it is broken off; its site is built from the root,
-      # where its changelog snippet is found, into a folder of its own, and never deployed.
-      - name: Build wasi-python's site (a warning is an error)
-        run: uv run --group docs mkdocs build --strict -f wasi-python/mkdocs.yml -d "$RUNNER_TEMP/wasi-python-site"
-      # wasi-python's two generated reference pages must equal what its package renders today.
-      - name: The Python API page is current
-        run: uv run python tests/harness/api.py --check
-      - name: The command-line page is current
-        run: uv run python tests/harness/cli_doc.py --check
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site

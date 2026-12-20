@@ -1,9 +1,6 @@
-# The documentation site, built from docs/ with
-# `UV_PROJECT_ENVIRONMENT=build/docs-venv uv run --group docs mkdocs build --strict`: in an
-# environment of its own, since the docs group brings platformdirs, which registers a pytest
-# plugin, and the judge refuses a run a foreign plugin steers. Deployed to GitHub Pages from each
-# release tag by .github/workflows/docs.yml. Only settings that Zensical also reads are used, so
-# the site can move to it without a rewrite.
+# The documentation site, built from docs/ with `uv run --group docs mkdocs build --strict`.
+# Deployed to GitHub Pages from each release tag by .github/workflows/docs.yml. Only settings
+# that Zensical also reads are used, so the site can move to it without a rewrite.
 site_name: wasiverse
 site_description: Command-line programs compiled to WebAssembly, run in a sandbox for AI agents.
 docs_dir: docs

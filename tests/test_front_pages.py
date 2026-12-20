@@ -642,9 +642,9 @@ def test_a_dead_site_link_is_refused(tmp_path: Path) -> None:
 
 
 def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
-    """The site workflow builds both sites on a pull request, runs on wasiverse's release tags
-    and by hand, and deploys only from the repository named for wasiverse: under another name
-    the address it would publish at is another product's."""
+    """The site workflow builds wasiverse's site on a pull request, runs on wasiverse's release
+    tags and by hand, and deploys only from the repository named for wasiverse: under another
+    name the address it would publish at is another product's."""
     workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
     on = workflow[workflow.index("\non:\n") : workflow.index("\npermissions:")]
     assert "  pull_request:\n" in on
@@ -652,8 +652,7 @@ def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
     assert "branches" not in on
     assert "  workflow_dispatch:\n" in on
     builds = re.findall(r"^\s+run: uv run --group docs mkdocs build --strict(.*)$", workflow, re.M)
-    assert builds[0] == ""
-    assert builds[1].startswith(" -f wasi-python/mkdocs.yml -d ")
+    assert builds == [""]
     deploy = workflow[workflow.index("\n  deploy:\n") :]
     guard = re.search(r"^    if: (.*)$", deploy, re.M)
     assert guard is not None
