@@ -12,8 +12,8 @@ const {
   toBuffer,
   normalizeU64Opt,
   assertNoBigInt,
-  mapJsErrno,
   errnoCode,
+  fsError,
 } = require("./lib/errors.cjs");
 const { Mount, prepareMounts } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -328,12 +328,6 @@ function dropped(value) {
 }
 
 const NEEDS_ASYNC = "returned a promise; a promise is awaited only by an async call";
-
-function fsError(err) {
-  const errno = mapJsErrno(err);
-  const isFault = errno === "Io" || !(err && typeof err === "object" && err.code);
-  return { errno, message: errorMessageOf(err), is_fault: isFault };
-}
 
 function callOf(ev, handlers) {
   return {

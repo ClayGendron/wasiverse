@@ -92,12 +92,22 @@ Grants and mounts sit on top of the root at their own paths. The root is checked
 
 A mount is a folder whose files come from your code instead of your disk. You write a provider, an object of yours that answers the program's file calls. The program sees its answers as files. A mount can serve records from a database as files, or keep what a program writes in memory for you to read after the run. The [Python](python.md) page lists the calls a provider answers.
 
+A provider that serves a mount by path answers the same calls in Python and in Node, in the same order:
+
+- An open reads the file with `read` alone. A folder open, an open that must create a new file, and an open that empties a file that must exist ask `stat` first.
+- An open that creates a file or empties it writes the empty file at once, with `write` and no bytes. The program finds the file by its path, and sees it emptied, as on a disk.
+- The program's other writes to a file are held in your process's memory. They reach `write` when the program closes the file or syncs it. Those to a file still open reach it when the program exits, with any status, or when a session's turn ends.
+- A file renamed while open takes its writes to its new name. A file removed while open is not written back.
+- A stop at a limit, a cancel, or a trap throws away the writes not yet handed over. It leaves what your provider already has, such as an emptied file or a new empty one. The record names each file whose writes were thrown away.
+- Setting a file's times succeeds where `stat` finds the file, and changes nothing, since a provider keeps no times. Reading a link asks `stat`, and fails with EINVAL where the path exists, since a provider serves no links.
+- An error your code raises or throws that names an errno, EIO among them, is the program's answer. Any other error is a fault, and the program gets EIO.
+
 ## The File Record
 
 Every result has `files`, the record of what the program's file calls did. It means the same in every library, and a run with no file calls has an empty one. A session's turn has a record of its own.
 
 - `calls` counts the program's file calls to its root, its grants, and its mounts, by the name of each call, such as `open`, `read_at`, `write`, and `stat_path`. These are the calls `max_file_calls` limits. Calls to the program's own files, such as Python's library, are not counted.
-- `faults` lists each call your code answered wrongly. A provider that raised an error that names no errno, or gave an answer of the wrong kind, made a fault. Each has the call, the path in the sandbox, and the reason. For a mount served by path, the reason begins with the name of the provider's method that failed, such as `read`.
+- `faults` lists each call your code answered wrongly. A provider that raised an error that names no errno, or gave an answer of the wrong kind, made a fault. Each has the call, the path in the sandbox, and the reason. The reason names the error's type and the first line of its message, as in `TypeError: boom`. For a mount served by path, it begins with the name of the provider's method that failed, as in `read: TypeError: boom`.
 - `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` is where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the run or the end of the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, a `"limit"`, or `"stopped"`. A write a stop threw away is refused at `"exit"`, with cause `"stopped"` and the errno ECANCELED.
 
 At the program's own call, a write counts as refused when the folder is read-only, says no, or has no room, or when your code fails. An answer such as "exists" or "not found" is the program's to handle, and is not a refusal. Writes handed over at a close, a sync, or the end are refused whatever the error, because the program may never learn of it.

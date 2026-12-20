@@ -157,6 +157,48 @@ const ERRNO_NAMES = {
 // Errno.ENOENT })`. Node's own file errors carry the same names.
 const Errno = Object.freeze(Object.fromEntries(Object.keys(ERRNO_NAMES).map((k) => [k, k])));
 
+// The library's name for the errno an error names in `code`, or undefined when it names none
+// of them. An error that names one is an answer the program gets, and any other is a fault.
+function namedErrno(err) {
+  const raw = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  return ERRNO_NAMES[raw === "EOPNOTSUPP" ? "ENOTSUP" : raw];
+}
+
+// What a fault's reason says of the error, as Python says it of an exception: the error's type
+// and the first line of its message, or the type alone. Reading the error never throws.
+function describeError(err) {
+  let name;
+  let text;
+  try {
+    if (err === null || (typeof err !== "object" && typeof err !== "function")) {
+      name = err === null ? "null" : typeof err;
+      text = err === null || err === undefined ? "" : String(err);
+    } else {
+      const ctor = Object.getPrototypeOf(err)?.constructor?.name;
+      name = typeof ctor === "string" && ctor ? ctor : "Object";
+      const message = err.message;
+      text = message === undefined ? "" : String(message);
+    }
+  } catch {
+    return name || "Error";
+  }
+  const line = text.trim().split(/\r?\n/)[0];
+  return line ? `${name}: ${line}` : name;
+}
+
+// Marks an error the library made for a provider's fault, whose message is the reason already.
+const FAULT = Symbol("wasiverse.fault");
+
+// The answer the engine gets for an error from a mount's code: the errno it names, or a fault.
+function fsError(err) {
+  if (err && typeof err === "object" && err[FAULT] === true) {
+    return { errno: "Io", message: String(err.message), is_fault: true };
+  }
+  const errno = namedErrno(err);
+  if (errno) return { errno, message: errorMessageOf(err), is_fault: false };
+  return { errno: "Io", message: describeError(err), is_fault: true };
+}
+
 function mapJsErrno(err) {
   const raw = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
   const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
@@ -181,6 +223,10 @@ module.exports = {
   invalid,
   normalizeError,
   errorMessageOf,
+  describeError,
+  namedErrno,
+  fsError,
+  FAULT,
   toBuffer,
   normalizeU64Opt,
   assertNoBigInt,

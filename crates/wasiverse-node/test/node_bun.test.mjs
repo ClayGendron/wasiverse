@@ -299,10 +299,14 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
       { writable: true }
     );
 
-  // Trap before close (argc=2) MUST NOT commit dirty writes (commit=false rollback).
+  // An open that empties the file reaches the provider at once. A trap before the close throws
+  // the writes after it away, leaves the file empty, and the record names what was lost.
   const trappedWrite = await runWasmAsync(writeWasm, ["prog", "trap"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
   assert.equal(trappedWrite.exitCode, null);
-  assert.equal(rwStore.get("/out.txt").toString("utf8"), "ORIGINAL");
+  assert.equal(rwStore.get("/out.txt").toString("utf8"), "");
+  assert.deepEqual(trappedWrite.files.refused, [
+    { mount: "/", method: "close", paths: ["/out.txt"], errno: "ECANCELED", at: "exit", cause: "stopped" },
+  ]);
 
   // Normal close (argc=1) commits sequential "AAA" + "BBB" -> "AAABBB".
   const cleanWrite = await runWasmAsync(writeWasm, ["prog"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
@@ -316,6 +320,8 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
 
   // A named errno, EBADF and ELOOP among them, reaches the program as that error and is no
   // fault; a code outside the set is EIO and is recorded as a fault.
+  // The program stats a path, which an open does not, so each error reaches it from `stat`.
+  const statWasm = loadWasm("file_calls_loop");
   const throwing = (code) =>
     new Mount(
       {
@@ -327,13 +333,14 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
       },
       "/"
     );
-  for (const code of [Errno.EBADF, Errno.ELOOP, Errno.EACCES]) {
-    const res = await runWasmAsync(fsWasm, ["fs"], { mounts: [throwing(code)] });
+  for (const code of [Errno.EBADF, Errno.ELOOP, Errno.EACCES, Errno.EIO]) {
+    const res = await runWasmAsync(statWasm, [], { mounts: [throwing(code)] });
     assert.equal(res.exitCode, 0, code);
     assert.deepEqual(res.files.faults, [], code);
   }
-  const unnamed = await runWasmAsync(fsWasm, ["fs"], { mounts: [throwing("EWHATEVER")] });
+  const unnamed = await runWasmAsync(statWasm, [], { mounts: [throwing("EWHATEVER")] });
   assert.ok(unnamed.files.faults.length >= 1, "a code outside the set is a fault");
+  assert.equal(unnamed.files.faults[0].error, "stat: Error: EWHATEVER");
 
   // A stat whose kind is neither "file" nor "dir", or that names it the old way, is a fault
   // that says so, not a file.
@@ -342,7 +349,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
     [{ fileType: "dir" }, "not fileType"],
   ]) {
     const odd = new Mount({ stat: () => stat, list: () => [], read: () => Buffer.alloc(0) }, "/");
-    const res = await runWasmAsync(fsWasm, ["fs"], { mounts: [odd] });
+    const res = await runWasmAsync(statWasm, [], { mounts: [odd] });
     assert.ok(res.files.faults.some((f) => f.error.includes(said)), JSON.stringify(res.files));
   }
 
@@ -357,9 +364,10 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
     },
     "/"
   );
-  const faultRes = await runWasmAsync(fsWasm, ["fs"], { mounts: [brokenMount] });
+  const faultRes = await runWasmAsync(statWasm, [], { mounts: [brokenMount] });
   assert.equal(faultRes.exitCode, 0);
   assert.ok(faultRes.files.faults.length >= 1, "expected recorded FileFault for throw null");
+  assert.equal(faultRes.files.faults[0].error, "stat: null");
 
   // A source that is none of the three forms, or a mount that is not a Mount, is refused.
   assert.throws(
@@ -631,26 +639,33 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT
   );
 
-  // Non-ENOENT stat() error during O_CREAT MUST propagate rather than overwriting.
-  let writeCalled = false;
+  // An open with O_CREAT and O_TRUNC asks no stat. It writes the empty file at the open, and
+  // the program's bytes at the close.
+  let statCalled = false;
+  const written = [];
   const writeWasm = loadWasm("write_and_trap");
   const eaccesMount = new Mount(
     {
       stat: async (p) => {
         if (p === "/") return { kind: "dir", size: 0 };
+        statCalled = true;
         throw Object.assign(new Error("access denied"), { code: "EACCES" });
       },
       list: async () => [],
       read: async () => Buffer.alloc(0),
-      write: async () => {
-        writeCalled = true;
+      write: async (p, data) => {
+        written.push([p, Buffer.from(data).toString("utf8")]);
       },
     },
     "/",
     { writable: true }
   );
   await runWasmAsync(writeWasm, ["prog"], { mounts: [eaccesMount] });
-  assert.equal(writeCalled, false, "O_CREAT must never overwrite when stat() fails with EACCES");
+  assert.equal(statCalled, false, "an open that empties the file asks no stat");
+  assert.deepEqual(written, [
+    ["/out.txt", ""],
+    ["/out.txt", "AAABBB"],
+  ]);
 });
 
 testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {

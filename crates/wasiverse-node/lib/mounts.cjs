@@ -1,6 +1,14 @@
 "use strict";
 
-const { invalid, toBuffer, mapJsErrno, fsErr, errorMessageOf } = require("./errors.cjs");
+const {
+  invalid,
+  toBuffer,
+  mapJsErrno,
+  fsErr,
+  describeError,
+  namedErrno,
+  FAULT,
+} = require("./errors.cjs");
 
 // A folder the program sees at `sandboxPath`, served by `source`: files held in memory
 // (`{ files, dirs }`), handlers by path (`stat`, `list`, `read`, and for a writable
@@ -127,11 +135,12 @@ class StagingBudget {
   }
 }
 
-// A failure of the provider's method `name`: an error that names an errno is the program's
-// answer, and any other is a fault whose reason names the method, as the record keeps it.
+// A failure of the provider's method `name`: an error that names an errno, EIO among them, is
+// the program's answer, and any other is a fault whose reason names the method, as the record
+// keeps it.
 function namedFault(name, err) {
-  if (err && typeof err === "object" && err.code && mapJsErrno(err) !== "Io") return err;
-  return fsErr(`${name}: ${errorMessageOf(err)}`, "EIO");
+  if (namedErrno(err)) return err;
+  return Object.assign(fsErr(`${name}: ${describeError(err)}`, "EIO"), { [FAULT]: true });
 }
 
 function checkedStat(st) {
@@ -206,17 +215,10 @@ class PathMountAdapter {
     }
   }
 
-  _registerOpened(pathKey, st, buf, openFlags, fdFlags, created, wantWrite) {
+  _registerOpened(pathKey, st, buf, fdFlags, wantWrite) {
     const isDir = isDirKind(st);
-    if (openFlags && openFlags.directory && !isDir) {
-      throw fsErr("not a directory", "ENOTDIR");
-    }
-    if (isDir && wantWrite) {
-      throw fsErr("is a directory", "EISDIR");
-    }
     this._reserveHandleBytes(0, buf.length);
     const id = this.nextHandle++;
-    const dirty = Boolean(created || (openFlags && openFlags.truncate));
     const statObj = makeStat({ ...st, size: isDir ? 0 : buf.length }, pathKey);
     this.handles.set(id, {
       path: pathKey,
@@ -225,7 +227,7 @@ class PathMountAdapter {
       append: Boolean(fdFlags && fdFlags.append),
       buf,
       held: buf.length,
-      dirty,
+      dirty: false,
       removed: false,
       stat: statObj,
       dirEntries: null,
@@ -293,90 +295,20 @@ class PathMountAdapter {
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
     if (local !== null) return local;
-    if (kind === "StatPath") {
-      const pathKey = normMountPath(p.path);
-      return { Stat: makeStat(this._ask("stat", [pathKey], checkedStat), pathKey) };
-    }
-    if (kind === "Open") {
-      const pathKey = normMountPath(p.path);
-      const flags = p.open_flags || {};
-      const wantDir = Boolean(p.folder_only || flags.directory);
-      const wantWrite =
-        p.access === "WriteOnly" ||
-        p.access === "ReadWrite" ||
-        Boolean(flags.create) ||
-        Boolean(flags.truncate);
-      if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
-      let st;
-      let created = false;
+    const steps = this._steps(kind, p);
+    let next = steps.next();
+    while (!next.done) {
+      const [name, args, check] = next.value;
+      let answer;
       try {
-        st = this._ask("stat", [pathKey], checkedStat);
-        if (flags.create && flags.exclusive) throw fsErr("file exists", "EEXIST");
+        answer = this._ask(name, args, check);
       } catch (err) {
-        if (mapJsErrno(err) !== "NoEnt" || !flags.create || wantDir) throw err;
-        if (!this.writable || !this.h.write) throw fsErr("read-only", "EPERM");
-        st = { kind: "file", size: 0 };
-        created = true;
+        next = steps.throw(err);
+        continue;
       }
-      const isDir = isDirKind(st);
-      if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
-      const buf =
-        !isDir && !created && !flags.truncate
-          ? this._ask("read", [pathKey], toBuffer)
-          : Buffer.alloc(0);
-      return this._registerOpened(pathKey, st, buf, flags, p.fd_flags, created, wantWrite);
+      next = steps.next(answer);
     }
-    if (kind === "Sync") {
-      const h = this._requireHandle(p.handle);
-      if (h.dirty && this.writable && this.h.write) {
-        this._ask("write", [h.path, h.buf]);
-        h.dirty = false;
-      }
-      return "Unit";
-    }
-    if (kind === "Close") {
-      const h = this.handles.get(p.handle);
-      this.handles.delete(p.handle);
-      if (h) {
-        try {
-          if (h.dirty && p.commit && this.writable && this.h.write) this._ask("write", [h.path, h.buf]);
-        } finally {
-          this.budget.release(h.held);
-          h.held = 0;
-        }
-      }
-      return "Unit";
-    }
-    if (kind === "ReaddirPage") {
-      const h = this._requireHandle(p.handle);
-      if (!h.isDir) throw fsErr("not a directory", "ENOTDIR");
-      if (!p.cursor || h.dirEntries === null) {
-        h.dirEntries = this._ask("list", [h.path], checkedList);
-      }
-      return buildDirPage(h.path, h.dirEntries, p.cursor, p.max_entries);
-    }
-    if (kind === "Mkdir") {
-      if (!this.writable || !this.h.mkdir) throw fsErr("read-only", "EPERM");
-      this._ask("mkdir", [normMountPath(p.path)]);
-      return "Unit";
-    }
-    if (kind === "Remove" || kind === "Rmdir") {
-      const method = kind === "Remove" ? "remove" : "rmdir";
-      if (!this.writable || !this.h[method]) throw fsErr("read-only", "EPERM");
-      const pathKey = normMountPath(p.path);
-      this._ask(method, [pathKey]);
-      this._markRemoved(pathKey);
-      return "Unit";
-    }
-    if (kind === "Rename") {
-      if (!this.writable || !this.h.rename) throw fsErr("read-only", "EPERM");
-      const oldPath = normMountPath(p.old_path);
-      const newPath = normMountPath(p.new_path);
-      this._ask("rename", [oldPath, newPath]);
-      this._markRenamed(oldPath, newPath);
-      return "Unit";
-    }
-    throw fsErr(`unsupported fs op ${kind}`, "ENOTSUP");
+    return next.value;
   }
 
   async dispatchAsync(req) {
@@ -384,43 +316,34 @@ class PathMountAdapter {
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
     if (local !== null) return local;
+    const steps = this._steps(kind, p);
+    let next = steps.next();
+    while (!next.done) {
+      const [name, args, check] = next.value;
+      let answer;
+      try {
+        answer = await this._askAsync(name, args, check);
+      } catch (err) {
+        next = steps.throw(err);
+        continue;
+      }
+      next = steps.next(answer);
+    }
+    return next.value;
+  }
+
+  // The answer to a request that needs the provider. It yields each call it makes, as
+  // `[method, args, check]`, and the run, sync or async, makes it and sends back the answer.
+  *_steps(kind, p) {
     if (kind === "StatPath") {
       const pathKey = normMountPath(p.path);
-      return { Stat: makeStat(await this._askAsync("stat", [pathKey], checkedStat), pathKey) };
+      return { Stat: makeStat(yield ["stat", [pathKey], checkedStat], pathKey) };
     }
-    if (kind === "Open") {
-      const pathKey = normMountPath(p.path);
-      const flags = p.open_flags || {};
-      const wantDir = Boolean(p.folder_only || flags.directory);
-      const wantWrite =
-        p.access === "WriteOnly" ||
-        p.access === "ReadWrite" ||
-        Boolean(flags.create) ||
-        Boolean(flags.truncate);
-      if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
-      let st;
-      let created = false;
-      try {
-        st = await this._askAsync("stat", [pathKey], checkedStat);
-        if (flags.create && flags.exclusive) throw fsErr("file exists", "EEXIST");
-      } catch (err) {
-        if (mapJsErrno(err) !== "NoEnt" || !flags.create || wantDir) throw err;
-        if (!this.writable || !this.h.write) throw fsErr("read-only", "EPERM");
-        st = { kind: "file", size: 0 };
-        created = true;
-      }
-      const isDir = isDirKind(st);
-      if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
-      const buf =
-        !isDir && !created && !flags.truncate
-          ? await this._askAsync("read", [pathKey], toBuffer)
-          : Buffer.alloc(0);
-      return this._registerOpened(pathKey, st, buf, flags, p.fd_flags, created, wantWrite);
-    }
+    if (kind === "Open") return yield* this._openSteps(p);
     if (kind === "Sync") {
       const h = this._requireHandle(p.handle);
-      if (h.dirty && this.writable && this.h.write) {
-        await this._askAsync("write", [h.path, h.buf]);
+      if (h.dirty && this.writable) {
+        yield ["write", [h.path, h.buf]];
         h.dirty = false;
       }
       return "Unit";
@@ -430,9 +353,7 @@ class PathMountAdapter {
       this.handles.delete(p.handle);
       if (h) {
         try {
-          if (h.dirty && p.commit && this.writable && this.h.write) {
-            await this._askAsync("write", [h.path, h.buf]);
-          }
+          if (h.dirty && p.commit && this.writable) yield ["write", [h.path, h.buf]];
         } finally {
           this.budget.release(h.held);
           h.held = 0;
@@ -444,33 +365,105 @@ class PathMountAdapter {
       const h = this._requireHandle(p.handle);
       if (!h.isDir) throw fsErr("not a directory", "ENOTDIR");
       if (!p.cursor || h.dirEntries === null) {
-        h.dirEntries = await this._askAsync("list", [h.path], checkedList);
+        h.dirEntries = yield ["list", [h.path], checkedList];
       }
       return buildDirPage(h.path, h.dirEntries, p.cursor, p.max_entries);
     }
     if (kind === "Mkdir") {
-      if (!this.writable || !this.h.mkdir) throw fsErr("read-only", "EPERM");
-      await this._askAsync("mkdir", [normMountPath(p.path)]);
+      this._requireWritable("mkdir");
+      yield ["mkdir", [normMountPath(p.path)]];
       return "Unit";
     }
     if (kind === "Remove" || kind === "Rmdir") {
       const method = kind === "Remove" ? "remove" : "rmdir";
-      if (!this.writable || !this.h[method]) throw fsErr("read-only", "EPERM");
+      this._requireWritable(method);
       const pathKey = normMountPath(p.path);
-      await this._askAsync(method, [pathKey]);
+      yield [method, [pathKey]];
       this._markRemoved(pathKey);
       return "Unit";
     }
     if (kind === "Rename") {
-      if (!this.writable || !this.h.rename) throw fsErr("read-only", "EPERM");
+      this._requireWritable("rename");
       const oldPath = normMountPath(p.old_path);
       const newPath = normMountPath(p.new_path);
-      await this._askAsync("rename", [oldPath, newPath]);
+      yield ["rename", [oldPath, newPath]];
       this._markRenamed(oldPath, newPath);
       return "Unit";
     }
+    // A path provider keeps no times, so setting them succeeds where the file exists and does
+    // nothing. Only a writable mount takes it.
+    if (kind === "SetTimes") {
+      if (!this.writable) throw fsErr("read-only", "EPERM");
+      if (p.handle !== null && p.handle !== undefined) {
+        if (!this.handles.has(p.handle)) throw fsErr("bad handle", "EINVAL");
+        return "Unit";
+      }
+      const pathKey = normMountPath(p.path);
+      if (pathKey !== "/") yield ["stat", [pathKey], checkedStat];
+      return "Unit";
+    }
+    // A path provider serves no links, so a path that exists is not one.
+    if (kind === "Readlink") {
+      yield ["stat", [normMountPath(p.path)], checkedStat];
+      throw fsErr("not a link", "EINVAL");
+    }
     throw fsErr(`unsupported fs op ${kind}`, "ENOTSUP");
   }
+
+  _requireWritable(method) {
+    if (!this.writable || typeof this.h[method] !== "function") throw fsErr("read-only", "EPERM");
+  }
+
+  // An open asks the provider as little as it can, and a file it creates or empties reaches
+  // the provider at once, so the program finds it by path and sees it emptied, as on a disk.
+  // A plain open reads the file alone, and a read answered EISDIR opens a folder. Only a
+  // folder open, an exclusive create, or an emptying of a file that must exist asks `stat`.
+  *_openSteps(p) {
+    const pathKey = normMountPath(p.path);
+    const flags = p.open_flags || {};
+    const create = Boolean(flags.create);
+    const exclusive = create && Boolean(flags.exclusive);
+    const truncate = Boolean(flags.truncate);
+    const wantDir = Boolean(p.folder_only || flags.directory);
+    const wantWrite = p.access === "WriteOnly" || p.access === "ReadWrite" || create || truncate;
+    if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
+    if (wantDir || exclusive || (truncate && !create)) {
+      let st = null;
+      try {
+        st = yield ["stat", [pathKey], checkedStat];
+      } catch (err) {
+        if (!exclusive || mapJsErrno(err) !== "NoEnt") throw err;
+      }
+      if (exclusive) {
+        if (st !== null) throw fsErr("file exists", "EEXIST");
+      } else if (isDirKind(st)) {
+        if (wantWrite) throw fsErr("is a directory", "EISDIR");
+        return this._registerOpened(pathKey, st, Buffer.alloc(0), p.fd_flags, false);
+      } else if (wantDir) {
+        throw fsErr("not a directory", "ENOTDIR");
+      }
+    }
+    if (exclusive || truncate) return yield* this._openEmpty(pathKey, p.fd_flags);
+    let buf;
+    try {
+      buf = yield ["read", [pathKey], toBuffer];
+    } catch (err) {
+      const errno = mapJsErrno(err);
+      if (errno === "NoEnt" && create) return yield* this._openEmpty(pathKey, p.fd_flags);
+      if (errno === "IsDir" && !wantWrite) {
+        return this._registerOpened(pathKey, { kind: "dir" }, Buffer.alloc(0), p.fd_flags, false);
+      }
+      throw err;
+    }
+    return this._registerOpened(pathKey, { kind: "file" }, buf, p.fd_flags, wantWrite);
+  }
+
+  *_openEmpty(pathKey, fdFlags) {
+    this._requireWritable("write");
+    yield ["write", [pathKey, Buffer.alloc(0)]];
+    return this._registerOpened(pathKey, { kind: "file" }, Buffer.alloc(0), fdFlags, true);
+  }
+
 }
 
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
