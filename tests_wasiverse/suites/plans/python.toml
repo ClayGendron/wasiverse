@@ -132,7 +132,7 @@ reason = "an unguarded import of _testinternalcapi, which --disable-test-modules
 
 [[not_selected]]
 modules = ["test_ensurepip", "test_venv", "test_sysconfig"]
-reason = "ensurepip and venv are not in the zip (no pip, no venv: constitution section 3); test_sysconfig imports test.support.venv"
+reason = "ensurepip and venv are not in the zip (the Python program ships no pip and no venv); test_sysconfig imports test.support.venv"
 
 [[not_selected]]
 modules = ["test_ast"]
@@ -550,7 +550,7 @@ id = "no-missing-stdlib-info"
 group = "cpython-a"
 outcome = "failed"
 match = "Unsupported platform for Windows-only standard library module"
-reason = "closed: the stdlib zip carries the build's generated _missing_stdlib_info.py, so traceback names a missing stdlib module as natively (it was 'not found' while scripts/steps/70_zip.sh copied only _sysconfigdata; test_traceback runs since spec 078)"
+reason = "closed: the stdlib zip carries the build's generated _missing_stdlib_info.py, so traceback names a missing stdlib module as natively (it was 'not found' while scripts/steps/70_zip.sh copied only _sysconfigdata; test_traceback has run since)"
 
 [[expected]]
 id = "no-executable-file"
