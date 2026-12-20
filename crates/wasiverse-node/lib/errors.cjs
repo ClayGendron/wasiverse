@@ -171,7 +171,16 @@ function millisOpt(val, name) {
 function own(value, what = "options") {
   checkPlain(value, what);
   const out = Object.create(null);
-  for (const key of Object.keys(value)) out[key] = value[key];
+  // A proxy's trap or a getter that throws is refused with a code, as the object it reads.
+  let reading = "its keys";
+  try {
+    for (const key of Object.keys(value)) {
+      reading = key;
+      out[key] = value[key];
+    }
+  } catch (err) {
+    throw Object.assign(invalid(`${what} cannot be read at ${reading}: ${describeError(err)}`), { cause: err });
+  }
   return out;
 }
 

@@ -743,6 +743,14 @@ function eitherSignal(a, b) {
   };
 }
 
+// The options as a plain object's own keys, and the signal among them. The object is checked as
+// plain before any key of it is read, so a proxy or a getter is refused with a code before it
+// runs, and each key is read once.
+function withSignal(options, what) {
+  const o = ownOptions(options, what);
+  return { o, signal: checkSignal(o.signal) };
+}
+
 function checkSignal(signal) {
   if (signal === undefined || signal === null) return null;
   if (typeof signal.aborted !== "boolean" || typeof signal.addEventListener !== "function") {
@@ -837,8 +845,8 @@ class Session {
   // A blocking turn cannot see its signal aborted while it runs, but one aborted before it starts
   // stops the turn before its code runs, as `runAsync` does.
   run(code, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const handlers = this._start(code, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.turn);
+    const handlers = this._start(code, o);
     const serve = (ev) => wire(serveSync(ev, this._handlers));
     try {
       if (signal?.aborted) this._native.cancelTurn();
@@ -852,8 +860,8 @@ class Session {
   }
 
   async runAsync(code, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const handlers = this._start(code, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.turn);
+    const handlers = this._start(code, o);
     const either = eitherSignal(signal, this._closing.signal);
     try {
       // A close takes effect between file calls: one in flight is awaited, so the mount is
@@ -1003,8 +1011,8 @@ class Wasiverse {
   // A signal aborted before the call starts stops the run before it runs anything; one aborted
   // while it runs cannot be seen until it returns.
   run(program, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._start(program, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.run);
+    const { stepper, handlers } = this._start(program, args, o);
     try {
       if (signal?.aborted) stepper.cancel();
       return driveSync(stepper, handlers);
@@ -1014,8 +1022,8 @@ class Wasiverse {
   }
 
   async runAsync(program, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._start(program, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.run);
+    const { stepper, handlers } = this._start(program, args, o);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
     } finally {
@@ -1026,8 +1034,8 @@ class Wasiverse {
   // Run a WebAssembly module of the caller's own; `args` is the list it sees, its name first.
   // A signal aborted before the call starts stops the run, as for `run`.
   runWasm(wasm, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._startWasm(wasm, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.wasm);
+    const { stepper, handlers } = this._startWasm(wasm, args, o);
     try {
       if (signal?.aborted) stepper.cancel();
       return driveSync(stepper, handlers);
@@ -1037,8 +1045,8 @@ class Wasiverse {
   }
 
   async runWasmAsync(wasm, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._startWasm(wasm, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.wasm);
+    const { stepper, handlers } = this._startWasm(wasm, args, o);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
     } finally {

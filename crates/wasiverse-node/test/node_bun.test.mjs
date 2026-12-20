@@ -2515,6 +2515,49 @@ testCase("a_tojson_on_a_prototype_changes_nothing_the_addon_reads", () => {
   fs.rmSync(host, { recursive: true, force: true });
 });
 
+// Each call reads its options object as a plain object's own keys before it reads any of them,
+// the signal among them, so a revoked proxy, a proxy that is not plain, or a getter that throws
+// is refused with a code, and a proxy's traps beyond its prototype never run.
+testCase("an_options_object_is_checked_before_its_signal_is_read", async () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const wasm = loadWasm("exit_code");
+  const session = wv.openSession("toy");
+  const calls = {
+    run: (o) => wv.run("toy", [], o),
+    runAsync: (o) => wv.runAsync("toy", [], o),
+    runWasm: (o) => wv.runWasm(wasm, ["m"], o),
+    runWasmAsync: (o) => wv.runWasmAsync(wasm, ["m"], o),
+    "session.run": (o) => session.run("1", o),
+    "session.runAsync": (o) => session.runAsync("1", o),
+  };
+  class Options {}
+  for (const [name, call] of Object.entries(calls)) {
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const traps = [];
+    const watched = new Proxy(new Options(), {
+      getPrototypeOf: (t) => (traps.push("getPrototypeOf"), Object.getPrototypeOf(t)),
+      ownKeys: (t) => (traps.push("ownKeys"), Reflect.ownKeys(t)),
+      get: (t, k) => (traps.push(`get ${String(k)}`), t[k]),
+    });
+    const unreadable = { get signal() { throw new Error("no signal"); } };
+    for (const [what, options] of [["revoked", revoked.proxy], ["not plain", watched], ["a getter that throws", unreadable]]) {
+      let thrown;
+      try {
+        await call(options);
+      } catch (err) {
+        thrown = err;
+      }
+      assert.ok(thrown, `${name}, ${what}: nothing thrown`);
+      assert.equal(thrown.code, ERROR_CODES.INVALID, `${name}, ${what}: ${thrown.stack}`);
+    }
+    assert.deepEqual(traps, ["getPrototypeOf"], name);
+  }
+  session.close();
+  fs.rmSync(store.dir, { recursive: true, force: true });
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
