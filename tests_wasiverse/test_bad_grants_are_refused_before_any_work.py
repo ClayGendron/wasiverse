@@ -42,11 +42,11 @@ def test_a_bad_grant_or_root_is_refused_before_any_work(tmp_path: Path) -> None:
 
     wrong: list[tuple[str, str]] = []
 
-    def refused(name: str, error: type[Exception], match: str, **kw: Any) -> None:
+    def refused(
+        name: str, error: type[Exception], match: str, run: Any = wasiverse.run, **kw: Any
+    ) -> None:
         try:
-            wasiverse.run(
-                "python", ["-c", "import _host; _host.call(b'x')"], on_host_call=host, **kw
-            )
+            run("python", ["-c", "import _host; _host.call(b'x')"], on_host_call=host, **kw)
         except error as e:
             if match not in str(e):
                 wrong.append((name, f"message: {e}"))
@@ -72,11 +72,17 @@ def test_a_bad_grant_or_root_is_refused_before_any_work(tmp_path: Path) -> None:
             cached,
             root=str(cache / "made-by-no-one").swapcase(),
         )
-    refused("a root above the store", ValueError, "overlaps the store", root=store.parent)
+    # The folder above the store may hold the compile cache too, and then the cache is what a
+    # refusal names. These two cases keep their cache elsewhere, so the store is what is refused.
+    apart = wasiverse.Wasiverse(cache_dir=tmp_path / "a-cache-apart").run
+    refused(
+        "a root above the store", ValueError, "overlaps the store", run=apart, root=store.parent
+    )
     refused(
         "a writable grant above the store",
         ValueError,
         "overlaps the store",
+        run=apart,
         grants=[Grant(store.parent, "/s", writable=True)],
     )
     missing = "parent traversal inside missing path tail"
