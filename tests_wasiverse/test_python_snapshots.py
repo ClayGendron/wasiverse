@@ -467,6 +467,39 @@ def test_exit_handlers_of_the_snapshot_and_the_run_both_run(artifacts_ready: Pat
     assert _ok(done) == "run\nsnapshot\n"
 
 
+def test_a_session_closed_before_any_turn_shuts_down(artifacts_ready: Path) -> None:
+    with wasiverse.open_session("python") as plain:
+        pass
+    assert (plain.ended_reason, plain.shutdown_outcome) == ("closed", "finished")
+
+
+# Today the program refuses a shutdown before its first turn (recipes/reactor_main.c, `shutdown`
+# returns -1 while `turned` is 0), and the session reports "finished" all the same, since the
+# host reads no answer from `shutdown`. The mark fails the test once the handlers run.
+@pytest.mark.xfail(
+    strict=True,
+    reason="a session closed before any turn skips its snapshot's exit handlers",
+)
+def test_a_session_closed_before_any_turn_runs_its_snapshots_exit_handlers(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A session that never ran a turn still ends as a program does: the exit handlers its
+    snapshot's code registered run, as a close's shutdown runs them after a turn."""
+    made = wasiverse.make_snapshot(
+        "python",
+        "import atexit\n"
+        "def bye():\n"
+        "    with open('/out/bye.txt', 'w') as f:\n"
+        "        f.write('bye')\n"
+        "atexit.register(bye)\n",
+    )
+    grants = [wasiverse.Grant(tmp_path, "/out", writable=True)]
+    with wasiverse.open_session("python", snapshot=made, grants=grants) as s:
+        pass
+    assert s.shutdown_outcome == "finished"
+    assert (tmp_path / "bye.txt").read_text() == "bye"
+
+
 def test_a_session_from_a_snapshot_starts_with_its_memory_and_shuts_down(
     artifacts_ready: Path, namespace_snapshot: wasiverse.Snapshot, tmp_path: Path
 ) -> None:
