@@ -173,7 +173,7 @@ class _Process:
 
     def stop_stepping_runs(self) -> None:
         """Stop the runs that step on an executor, as the main thread ends. Python joins every
-        executor's workers then, and a worker in a step of a run with no deadline never returns.
+        executor's workers then, and a worker in a step of a run with no time limit never returns.
         Every such run is stopped, one awaited on a thread Python waits for included: Python
         takes no more work on any executor from here on, so no run could take its next step."""
         with self.lock:
