@@ -630,11 +630,13 @@ fn a_lifetime_that_passes_while_the_caller_serves_the_hand_over_keeps_what_was_h
 
 /// A mount that serves `a.txt` as handle 1 and `b.txt` as handle 2, and logs, with its thread,
 /// each write, sync, and close that reaches it by the file's name. It panics at the call
-/// `panic_at` names, once that call is logged.
+/// `panic_at` names, once that call is logged, and with `poison` at every call after that too.
 #[derive(Default)]
 struct Ledger {
     log: Mutex<Vec<(String, std::thread::ThreadId)>>,
     panic_at: Option<&'static str>,
+    poison: bool,
+    panicked: std::sync::atomic::AtomicBool,
 }
 
 impl Ledger {
@@ -675,7 +677,9 @@ impl HandleFileProvider for Ledger {
             let me = std::thread::current().id();
             self.log.lock().unwrap().push((entry, me));
         }
-        if self.panic_at.is_some_and(|at| at == Self::call(&request)) {
+        let again = self.poison && self.panicked.load(AtomicOrdering::SeqCst);
+        if again || self.panic_at.is_some_and(|at| at == Self::call(&request)) {
+            self.panicked.store(true, AtomicOrdering::SeqCst);
             panic!("a mount that panics at {}", Self::call(&request));
         }
         match request {
@@ -843,6 +847,54 @@ fn a_mount_that_panics_ends_the_session_and_is_called_no_more() {
         assert!(
             !ledger.entries().iter().any(|e| e.starts_with("close")),
             "{at}"
+        );
+    }
+}
+
+#[test]
+fn a_session_dropped_while_its_caller_panics_calls_no_mount() {
+    // A caller that steps by hand serves its mount itself, so a panic there unwinds through the
+    // caller and drops the session. The drop calls no mount, the one that panicked above all:
+    // a second panic while the first unwinds would end the process. With `poison`, the mount
+    // panics at every call after its first panic, as one whose lock the panic poisoned does.
+    for poison in [false, true] {
+        let ledger = Arc::new(Ledger {
+            panic_at: Some("sync a"),
+            poison,
+            ..Ledger::default()
+        });
+        let store = TempDir::new().unwrap();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let wv = front_door(store.path());
+            let session = wv
+                .open_session("duet", {
+                    let mut opts = SessionOptions::default();
+                    opts.mounts = vec![Mount::writable(
+                        MountSource::Provider(ledger.clone()),
+                        "/work",
+                    )];
+                    opts
+                })
+                .unwrap();
+            session.start("n", TurnOptions::default()).unwrap();
+            loop {
+                match session.step().unwrap() {
+                    Next::Event(Event::File { request, .. }) => {
+                        session.answer(Answer::File(ledger.serve(request))).unwrap();
+                    }
+                    Next::Event(_) => {}
+                    Next::Done(_) => break,
+                }
+            }
+        }));
+        assert!(
+            ran.is_err(),
+            "poison={poison}: the panic reached the caller"
+        );
+        assert_eq!(
+            ledger.entries(),
+            ["write a", "write b", "sync a"],
+            "poison={poison}"
         );
     }
 }

@@ -823,7 +823,8 @@ impl Session {
     /// holds an event, a file call above all, that it will not answer: an error of its own, an
     /// interrupt, or a timeout. [`Session::run`] calls it when serving an event fails. A turn's
     /// event is always either answered or abandoned by the thread that holds it, and no path
-    /// leaves it neither.
+    /// leaves it neither. Only the thread that holds the event may call this: from any other,
+    /// the event's answer and the abandon's closes could reach a mount at once.
     ///
     /// The event is answered as a closed session answers it, and a program still running is
     /// stopped. An abandon keeps what was fully handed over before it and throws away the rest:
@@ -1057,6 +1058,18 @@ impl Drop for Unwinding<'_> {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // A panic unwinds through the caller, perhaps from a mount the caller serves by
+            // hand. No mount is called while it unwinds, since a second panic there would end
+            // the process. The session ends `error` with its shutdown skipped, as a panic in a
+            // mount `run` serves ends it, and what it held is let go of unwritten.
+            let mut slot = self.slot();
+            if slot.with(|m| m.ended().is_none()) {
+                slot.with(|m| m.abort_in_flight_turn(CoreEnd::Error));
+            }
+            slot.work = Work::Idle;
+            return;
+        }
         // No other thread holds the session now, so nothing is in flight to wait for.
         if self.machine.with(|m| m.ended().is_none()) {
             self.close_and(false, Closer::Holder);
