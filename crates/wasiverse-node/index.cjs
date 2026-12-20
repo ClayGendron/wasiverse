@@ -28,7 +28,7 @@ const {
   fsError,
   describeError,
 } = require("./lib/errors.cjs");
-const { MemorySource, Mount, prepareMounts, useNative } = require("./lib/mounts.cjs");
+const { MemorySource, Mount, prepareMounts, checkSendable, base64Chars, useNative } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
   "./lib/tools.cjs"
 );
@@ -38,7 +38,7 @@ const { nativePackageDir } = require("./lib/platform.cjs");
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
 // The key a check gives the most bytes of memory files a run may send under, so that the refusal
 // of more is checked without hundreds of MiB; not part of the package's API.
-const TEST_SENDABLE_BYTES = Symbol.for("wasiverse.testSendableBytes");
+const TEST_SENDABLE_CHARS = Symbol.for("wasiverse.testSendableChars");
 
 let cachedNative = null;
 let nativeDir = null;
@@ -46,7 +46,7 @@ let nativeDir = null;
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
 // The most bytes of memory files a check lets a run send, or null for the runtime's own.
-let testSendableBytes = null;
+let testSendableChars = null;
 
 // A catalog file a check names, or null. Only an addon built with the test switches takes one;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
@@ -214,24 +214,15 @@ function checkText(value, name) {
   return value;
 }
 
-// The input as base64, or `undefined` when left out. Text that holds a lone surrogate is no text,
-// and is refused, never sent as U+FFFD.
+// The input's bytes, or `undefined` when left out. Text that holds a lone surrogate is no text,
+// and is refused, never sent as U+FFFD. The bytes are sent as base64 only once their length has
+// been checked against what one string may hold.
 function stdinOf(stdin) {
   if (stdin === undefined) return undefined;
   if (typeof stdin === "string" && !stdin.isWellFormed()) {
     throw invalid("stdin holds a lone surrogate, which is not text");
   }
-  const bytes = toBuffer(stdin);
-  // Base64 takes four characters for each three bytes, and a string past the runtime's longest
-  // throws a RangeError with no code, so such an input is refused by name.
-  try {
-    return bytes.toString("base64");
-  } catch (err) {
-    throw Object.assign(
-      invalid(`stdin is ${bytes.length} bytes, too large to send as one string; serve it from a mount`, RangeError),
-      { cause: err }
-    );
-  }
+  return toBuffer(stdin);
 }
 
 function checkOutputKeep(value) {
@@ -278,7 +269,10 @@ function checkTexts(list, name) {
 function prepareOptions(options, kind) {
   const o = ownOptions(options, OPTIONS_NAMES[kind]);
   checkKeys(o, kind);
-  const mounts = prepareMounts(o.mounts, testSendableBytes ?? undefined);
+  // The input is read first, so that it is checked with the memory mounts it is sent beside.
+  const stdin = kind === "session" ? undefined : stdinOf(o.stdin);
+  const what = kind === "session" ? "a session" : "a run";
+  const mounts = prepareMounts(o.mounts, { stdin, what, limit: testSendableChars ?? undefined });
   const tools = prepareTools(o.tools);
   // The run's own record, with no prototype, so `outputFailed` and the rest are read as its own.
   const handlers = Object.assign(Object.create(null), {
@@ -324,7 +318,7 @@ function prepareOptions(options, kind) {
       native.shutdownTimeoutMs = checkMillis(o.shutdownTimeoutMs, "shutdownTimeoutMs", wrong, true);
     }
   } else {
-    native.stdinB64 = stdinOf(o.stdin);
+    native.stdinB64 = stdin?.toString("base64");
     native.outputKeep = checkOutputKeep(o.outputKeep);
     native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = checkText(o.entrypoint, "entrypoint");
@@ -368,8 +362,11 @@ function prepareTurn(options, session) {
   const o = ownOptions(options, OPTIONS_NAMES.turn);
   checkKeys(o, "turn");
   const onOutput = checkOutput(o);
+  const stdin = stdinOf(o.stdin);
+  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
+  checkSendable({ stdin: stdinChars }, "a turn", testSendableChars ?? undefined);
   const native = {
-    stdinB64: stdinOf(o.stdin),
+    stdinB64: stdin?.toString("base64"),
     timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
@@ -1240,13 +1237,14 @@ module.exports = {
   stats: () => front().stats(),
 };
 
-// Only an addon built with the test switches takes a ceiling of a check's own.
-Object.defineProperty(module.exports, TEST_SENDABLE_BYTES, {
-  set(bytes) {
-    if (bytes !== null && !hasTestSwitches(loadNative())) {
-      throw invalid("this build of wasiverse has no test switches, so it takes no test limit on the bytes sent");
+// Only an addon built with the test switches takes a limit of a check's own on the characters
+// a run sends as one string.
+Object.defineProperty(module.exports, TEST_SENDABLE_CHARS, {
+  set(chars) {
+    if (chars !== null && !hasTestSwitches(loadNative())) {
+      throw invalid("this build of wasiverse has no test switches, so it takes no test limit on the text sent");
     }
-    testSendableBytes = bytes;
+    testSendableChars = chars;
   },
   enumerable: false,
 });

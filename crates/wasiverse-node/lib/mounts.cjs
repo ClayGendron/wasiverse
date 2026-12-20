@@ -245,7 +245,19 @@ class MemorySource {
         throw invalid(`a MemorySource's file ${quoted(key)} is also a folder, by ${quoted(by)}`);
       }
     }
-    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]) });
+    // What the files and folders take of a run's text, counted once here, so that a run checks
+    // what it would send by lengths alone: each file as ["name","base64"] and each folder as
+    // "name", in a list with commas between.
+    const listed = (count) => Math.max(0, count - 1);
+    let names = listed(kept.size) + listed(folders.size);
+    let bytes = 0;
+    for (const [name, data] of kept) {
+      names += JSON.stringify(name).length + '[,""]'.length;
+      bytes += base64Chars(data.length);
+    }
+    for (const name of folders.keys()) names += JSON.stringify(name).length;
+    const sent = Object.freeze({ files: bytes, names });
+    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]), sent });
     Object.freeze(this);
   }
 
@@ -1350,48 +1362,74 @@ class PathMountAdapter {
 // The room the rest of the options keep in their text, in characters.
 const OTHER_OPTIONS_ROOM = 1 << 20;
 
-// The most bytes the memory mounts' files may hold together and still reach the engine. They
-// cross to it as base64 text, three bytes in four characters, within the options' one JSON
-// string, which can be no longer than the runtime's longest string.
-function sendableBytes() {
-  return Math.floor((bufferConstants.MAX_STRING_LENGTH - OTHER_OPTIONS_ROOM) / 4) * 3;
+// The most characters the memory mounts and stdin may take together in the options' text. It is
+// one JSON string, which can be no longer than the runtime's longest string, less the room.
+function sendableChars() {
+  return bufferConstants.MAX_STRING_LENGTH - OTHER_OPTIONS_ROOM;
 }
 
-// Refuse memory mounts whose files hold more together than `sendable` bytes, by the first
-// mount that takes them past it, before any of their text is built.
-function checkSendable(mounts, sendable) {
-  let total = 0;
-  for (const [i, m] of mounts.entries()) {
+// The characters `bytes` bytes take as base64: four for each three, and four for a last one or
+// two.
+function base64Chars(bytes) {
+  return Math.ceil(bytes / 3) * 4;
+}
+
+// A memory mount's own text beside its files and folders: its keys, and the marks around them.
+const MOUNT_TEXT = '{"kind":"memory","sandboxPath":,"writable":,"dirs":[],"files":[]}'.length;
+
+// What the memory mounts take of the options' text, in characters, from lengths alone: their
+// files' bytes as base64, and the rest of each, its path, its folders, and its files' names.
+function sentByMounts(mounts) {
+  let files = 0;
+  let names = 0;
+  for (const m of mounts) {
     if (m.kind !== "memory") continue;
-    let own = 0;
-    for (const bytes of heldOf(m.source).files.values()) own += bytes.length;
-    total += own;
-    if (total > sendable) {
-      const before = total === own ? "" : `, and ${total} with those of the memory mounts before it`;
-      throw invalid(
-        `mounts[${i}] at '${m.sandboxPath}': its files hold ${own} bytes${before}, more than the ` +
-          `${sendable} that can be sent to the engine, since memory files cross to it as text in ` +
-          "one JavaScript string"
-      );
-    }
+    const { sent } = heldOf(m.source);
+    files += sent.files;
+    names += sent.names + MOUNT_TEXT + JSON.stringify(m.sandboxPath).length + String(m.writable).length;
   }
+  return { files, names };
+}
+
+// Refuse what `what` would send, as one string, past `limit` characters, before any of its text
+// is built, with words that give each part's size. `sent` gives the memory files' bytes as
+// base64, their names and folders, and stdin as base64, each in characters, and leaves out a
+// part that is not sent.
+function checkSendable(sent, what, limit = sendableChars()) {
+  const { files = 0, names = 0, stdin } = sent;
+  const total = files + names + (stdin ?? 0);
+  if (total <= limit) return;
+  const parts = [];
+  if (names > 0) parts.push(`the memory files' bytes take ${files} as base64`, `their names and folders ${names}`);
+  if (stdin !== undefined) parts.push(parts.length > 0 ? `stdin ${stdin} as base64` : `stdin takes ${stdin} as base64`);
+  const listed =
+    parts.length < 3 ? parts.join(", and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
+  throw invalid(
+    `${what} would send the engine ${total} characters of text, more than the ${limit} that one ` +
+      `JavaScript string may hold beside the other options: ${listed}. Serve a large input or file ` +
+      "from a provider of your own.",
+    RangeError
+  );
 }
 
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
 // share the run's bound on its writable mounts, which the library resolves and the caller sets
-// on the budget before the run starts. `sendable` is the most bytes the memory mounts may send.
-function prepareMounts(mounts, sendable = sendableBytes()) {
+// on the budget before the run starts. What the memory mounts send, with `stdin`, the bytes of
+// the input sent beside them, is checked against `limit` characters before any text is built,
+// and refused as what `what` would send.
+function prepareMounts(mounts, { stdin, what = "a run", limit } = {}) {
   const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
-  if (mounts === undefined || mounts === null) return { native, served, budget };
-  if (!Array.isArray(mounts)) throw invalid("mounts must be an array of Mount");
-  for (const m of mounts) {
+  const given = mounts === undefined || mounts === null ? [] : mounts;
+  if (!Array.isArray(given)) throw invalid("mounts must be an array of Mount");
+  for (const m of given) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
   }
-  checkSendable(mounts, sendable);
-  for (const m of mounts) {
+  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
+  checkSendable({ ...sentByMounts(given), stdin: stdinChars }, what, limit);
+  for (const m of given) {
     if (m.kind === "memory") {
       const held = heldOf(m.source);
       const files = [...held.files].map(([name, bytes]) => [name, bytes.toString("base64")]);
@@ -1418,5 +1456,8 @@ module.exports = {
   MemorySource,
   Mount,
   prepareMounts,
+  checkSendable,
+  sendableChars,
+  base64Chars,
   useNative,
 };

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { constants as bufferConstants } from "node:buffer";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -2639,15 +2640,47 @@ testCase("a_lone_surrogate_is_refused_by_the_option_that_holds_it", () => {
   fs.rmSync(store.dir, { recursive: true, force: true });
 });
 
-// An input too large for the runtime to write as one base64 string is refused by name, with a
-// code, never with the runtime's own RangeError. Bun's longest string is longer than Node's.
+// What a run or a turn sends crosses to the engine as one JSON string, which can be no longer
+// than the runtime's longest. The library leaves 1 MiB of it to the other options, and refuses,
+// by lengths alone and with a code, any stdin and memory files that would take more as text.
+// The bytes are never read, so a stdin one byte past the limit is refused at once in Node. Bun's
+// longest string is longer than Node's, so Bun's check is of the numbers alone.
 testCase("an_input_too_large_to_send_is_refused_naming_stdin", () => {
+  const sends = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
+  const limit = bufferConstants.MAX_STRING_LENGTH - 2 ** 20;
+  assert.equal(sends.sendableChars(), limit);
+  const most = Math.floor(limit / 4) * 3;
+  const b64 = (n) => Math.ceil(n / 3) * 4;
+  assert.equal(sends.base64Chars(most), b64(most));
+  assert.equal(sends.base64Chars(most + 1), b64(most + 1));
+  sends.checkSendable({ stdin: sends.base64Chars(most) }, "a run");
+  sends.checkSendable({ files: limit - 100, names: 100 }, "a run");
+  const words = (what, n) =>
+    `${what} would send the engine ${b64(n)} characters of text, more than the ${limit} that one ` +
+    `JavaScript string may hold beside the other options: stdin takes ${b64(n)} as base64. Serve a ` +
+    "large input or file from a provider of your own.";
+  throwsWith(() => sends.checkSendable({ stdin: b64(most + 1) }, "a run"), ERROR_CODES.INVALID, words("a run", most + 1));
+  assert.throws(() => sends.checkSendable({ files: limit - 100, names: 101 }, "a run"), { code: ERROR_CODES.INVALID });
   if (process.versions.bun) return;
-  const big = Buffer.alloc(403 * 2 ** 20);
-  assert.throws(
-    () => runWasm(loadWasm("exit_code"), ["m"], { stdin: big }),
-    (err) => err.code === ERROR_CODES.INVALID && /^stdin is \d+ bytes, too large to send/.test(err.message)
-  );
+  // A stdin one byte past, and one whose base64 alone is exactly the runtime's longest string.
+  const store = sessionStore();
+  try {
+    const wv = storeFront(store);
+    const session = wv.openSession("toy");
+    try {
+      for (const n of [most + 1, (bufferConstants.MAX_STRING_LENGTH / 4) * 3 - 2]) {
+        const big = Buffer.alloc(n);
+        const started = Date.now();
+        throwsWith(() => wv.runWasm(loadWasm("exit_code"), ["m"], { stdin: big }), ERROR_CODES.INVALID, words("a run", n));
+        throwsWith(() => session.run("1", { stdin: big }), ERROR_CODES.INVALID, words("a turn", n));
+        assert.ok(Date.now() - started < 2000, "the refusal came from the lengths, before any text was built");
+      }
+    } finally {
+      session.close();
+    }
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
 });
 
 // An answer's `pending` is read as the answer's own: one a change to `Object.prototype` lends
@@ -5314,29 +5347,94 @@ testCase("odd_names_and_texts_are_taken_or_refused_by_name", () => {
 // The files of the memory mounts cross to the engine as text, in one JavaScript string. A source
 // too large for it is refused, by its size and the most that can be sent, before any of the text
 // is built. A check sets a small ceiling; only an addon with the test switches takes one.
-testCase("memory_files_too_large_to_send_are_refused_before_the_text_is_built", () => {
-  const CEILING = Symbol.for("wasiverse.testSendableBytes");
+testCase("what_is_sent_as_one_string_is_checked_against_one_limit_before_any_text_is_built", () => {
+  const LIMIT = Symbol.for("wasiverse.testSendableChars");
   const wasm = loadWasm("read_named");
   const api = createRequire(import.meta.url)(CJS_PATH);
-  api[CEILING] = 1000;
+  // A memory mount's text beside its bytes: the mount's own keys, and each name in quotes.
+  const around = (files, at = "/m") =>
+    JSON.stringify({ kind: "memory", sandboxPath: at, writable: false, dirs: [], files }).length;
+  const b64 = (n) => Math.ceil(n / 3) * 4;
+  const serve = "Serve a large input or file from a provider of your own.";
+  const over = (what, total, limit, parts) =>
+    `${what} would send the engine ${total} characters of text, more than the ${limit} that one ` +
+    `JavaScript string may hold beside the other options: ${parts}. ${serve}`;
+  const mount = (n, at = "/m") => new Mount(new MemorySource({ s: "x".repeat(n) }), at);
+  const names = around([["s", ""]]);
+  api[LIMIT] = b64(999) + names;
   try {
-    const mount = (n, at = "/m") => new Mount(new MemorySource({ s: "x".repeat(n) }), at);
-    assert.equal(runWasm(wasm, ["read", "s"], { mounts: [mount(1000)] }).stdout.length, 1000);
+    // At the limit a run is sent, and one byte more is refused.
+    assert.equal(runWasm(wasm, ["read", "s"], { mounts: [mount(999)] }).stdout.length, 999);
     throwsWith(
-      () => runWasm(wasm, ["read", "s"], { mounts: [mount(1001)] }),
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(1000)] }),
       ERROR_CODES.INVALID,
-      "mounts[0] at '/m': its files hold 1001 bytes, more than the 1000 that can be sent to the " +
-        "engine, since memory files cross to it as text in one JavaScript string"
+      over("a run", b64(1000) + names, b64(999) + names,
+        `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
+    );
+    // Each part is under the limit, and together they are over it.
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600)], stdin: Buffer.alloc(600) }),
+      ERROR_CODES.INVALID,
+      over("a run", 2 * b64(600) + names, b64(999) + names,
+        `the memory files' bytes take ${b64(600)} as base64, their names and folders ${names}, ` +
+          `and stdin ${b64(600)} as base64`)
     );
     throwsWith(
-      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600), mount(401, "/n")] }),
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600), mount(400, "/n")] }),
       ERROR_CODES.INVALID,
-      "mounts[1] at '/n': its files hold 401 bytes, and 1001 with those of the memory mounts " +
-        "before it, more than the 1000 that can be sent to the engine, since memory files cross " +
-        "to it as text in one JavaScript string"
+      over("a run", b64(600) + b64(400) + 2 * names, b64(999) + names,
+        `the memory files' bytes take ${b64(600) + b64(400)} as base64, and their names and ` +
+          `folders ${2 * names}`)
     );
+    // Names alone, with no bytes, are counted too.
+    const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`n${String(i).padStart(4, "0")}`, ""]));
+    const manyNames = around(Object.keys(many).map((k) => [k, ""]));
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [new Mount(new MemorySource(many), "/m")] }),
+      ERROR_CODES.INVALID,
+      over("a run", manyNames, b64(999) + names, `the memory files' bytes take 0 as base64, and their names and folders ${manyNames}`)
+    );
+    // Folders are counted as names are.
+    const folders = Array.from({ length: 300 }, (_, i) => `d${i}`);
+    const withFolders = around([]) + folders.reduce((n, d) => n + JSON.stringify(d).length, 0) + folders.length - 1;
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [new Mount(new MemorySource({}, folders), "/m")] }),
+      ERROR_CODES.INVALID,
+      over("a run", withFolders, b64(999) + names, `the memory files' bytes take 0 as base64, and their names and folders ${withFolders}`)
+    );
+    // Stdin alone, in a run and in a session's turn, and a session's memory mounts. A stdin of
+    // 1,100 bytes takes 1,468 characters, past the limit with no mount beside it.
+    assert.ok(b64(1100) > b64(999) + names);
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { stdin: Buffer.alloc(1100) }),
+      ERROR_CODES.INVALID,
+      over("a run", b64(1100), b64(999) + names, `stdin takes ${b64(1100)} as base64`)
+    );
+    const store = sessionStore();
+    try {
+      const wv = storeFront(store);
+      throwsWith(
+        () => wv.openSession("toy", { mounts: [mount(1000)] }),
+        ERROR_CODES.INVALID,
+        over("a session", b64(1000) + names, b64(999) + names,
+          `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
+      );
+      const session = wv.openSession("toy", { mounts: [mount(999)] });
+      try {
+        throwsWith(
+          () => session.run("1", { stdin: Buffer.alloc(1100) }),
+          ERROR_CODES.INVALID,
+          over("a turn", b64(1100), b64(999) + names, `stdin takes ${b64(1100)} as base64`)
+        );
+        assert.equal(session.run("1", { stdin: Buffer.alloc(999) }).exitCode, 0);
+      } finally {
+        session.close();
+      }
+    } finally {
+      fs.rmSync(store.dir, { recursive: true, force: true });
+    }
   } finally {
-    api[CEILING] = null;
+    api[LIMIT] = null;
   }
 });
 
