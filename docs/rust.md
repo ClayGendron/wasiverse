@@ -118,6 +118,36 @@ Some(0) None
 
 `cwd` names the folder the program starts in, and it must be a folder that a grant or a mount serves. A run whose `cwd` is not one returns `Error::InvalidGrant`. [Grants and Limits](sandbox.md#limits) shows what a program sees at each limit.
 
+## A Repeatable Run
+
+A program's random bytes and clocks come from your machine by default, so two runs of the same code can differ. Set `determinism`, and they come from a seed instead. `Determinism::deterministic(seed)` takes 32 bytes, as `[u8; 32]`. It gives the program seeded random bytes and virtual clocks, sorts folder listings, gives every file the same times, and makes NaN values the same on every processor.
+
+```rust
+use wasiverse::{Determinism, RunOptions, Wasiverse};
+
+const CODE: &str = "import random, time\nprint(random.random(), time.time())";
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    // two runs with one seed draw the same numbers and read the same clock
+    let seed = [7u8; 32];
+    let mut printed = Vec::new();
+    for _ in 0..2 {
+        let opts = RunOptions {
+            determinism: Determinism::deterministic(seed),
+            ..RunOptions::default()
+        };
+        printed.push(wv.run("python", &["-c", CODE], opts)?.stdout);
+    }
+    println!("{}", printed[0] == printed[1]);
+    Ok(())
+}
+```
+
+```text
+true
+```
+
 ## Mounts
 
 A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount.
@@ -313,9 +343,51 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 A session ends when you close it, after `idle_timeout` with no turn, or after `lifetime`. [Why a session ends](results.md#why-a-session-ends) lists every reason, and [Handle an Ended Session](sessions.md#handle-an-ended-session) shows how to plan for one. In Rust, a turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`.
 
-A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. What the shutdown prints is dropped.
+A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. A turn you step by hand that waits on a file event you hold ends at your next step instead, and `close()` returns at once. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. What the shutdown prints is dropped.
 
 `TurnOptions` gives one turn its own limits, as [its table](#fields-of-turnoptions) lists. [One session per conversation](sessions.md#one-session-per-conversation) shows the pattern an agent uses.
+
+## Many Calls at Once
+
+A `Wasiverse` can be shared between threads, and each thread may run a program at the same time. Put a limit of your own in front of the runs, such as a fixed number of threads that take the requests in turn. A run makes its memory when it starts, so the limit also bounds the memory the runs hold together. With `pooling`, keep the limit at 16 or fewer, since a seventeenth run at once fails with `POOL_EXHAUSTED`.
+
+```rust
+use std::sync::Mutex;
+use std::thread;
+
+use wasiverse::{RunOptions, Wasiverse};
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    // twenty requests, and at most four programs run at once
+    let requests = Mutex::new(0..20);
+    let answers = Mutex::new(vec![String::new(); 20]);
+    let worker = || -> Result<(), wasiverse::Error> {
+        loop {
+            let next = requests.lock().unwrap().next();
+            let Some(n) = next else { return Ok(()) };
+            let code = format!("print({n} * {n})");
+            let opts = RunOptions {
+                max_memory_bytes: Some(256 << 20),
+                ..RunOptions::default()
+            };
+            let done = wv.run("python", &["-c", &code], opts)?;
+            answers.lock().unwrap()[n] = String::from_utf8_lossy(&done.stdout).trim().to_string();
+        }
+    };
+    thread::scope(|s| {
+        let workers: Vec<_> = (0..4).map(|_| s.spawn(worker)).collect();
+        workers.into_iter().try_for_each(|w| w.join().unwrap())
+    })?;
+    let answers = answers.into_inner().unwrap();
+    println!("{} answers, the last {}", answers.len(), answers[19]);
+    Ok(())
+}
+```
+
+```text
+20 answers, the last 361
+```
 
 ## Results
 
@@ -528,7 +600,8 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
-| `import_path`, `local_imports` | Where the Python program imports from | none |
+| `import_path` | Folders the Python program imports from | none |
+| `local_imports` | Let a Python script import the files beside it | `false` |
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
 | `entrypoint` | Where a WebAssembly file of your own starts, for `run_wasm` | its command |
 

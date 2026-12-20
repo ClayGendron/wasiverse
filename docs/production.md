@@ -245,6 +245,8 @@ asyncio.run(main())
 20 answers, the last 361
 ```
 
+[Node and Bun](node.md#many-calls-at-once) and [Rust](rust.md#many-calls-at-once) put the same limit in front of their calls. Node's `runAsync` has a pool of at most 16 workers and a queue of 256 waits, past which a call fails. Rust is blocking, as [Install](rust.md#install) says.
+
 ### Planning Memory
 
 The memory limit is a limit, not a cost. A program's memory grows only as it asks for more. Plan for the worst case anyway, because a model's code can ask for all of it. Eight runs at once with the default limit of 1 GiB can hold 8 GiB. With a limit of 256 MiB, they hold at most 2 GiB. Add each open session's memory, and the process's own, which holds each program's machine code once.
@@ -255,8 +257,6 @@ Measure what a request really uses before you set the limit. The command's `--js
 # the most memory a pandas request holds
 wasiverse run --json --no-download python -c "import pandas; print(pandas.__version__)"
 ```
-
-Node and Bun run without blocking with `runAsync`, as [Download, Then Run](node.md#download-then-run) shows. Its pool has at most 16 workers and a queue of 256 waits, past which a call fails, so put a limit in front of the calls in Node too. Rust is blocking, as [Install](rust.md#install) says.
 
 ## Shut Down
 

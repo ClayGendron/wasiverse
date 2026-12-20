@@ -39,6 +39,7 @@ EXAMPLES = {
     "sessions": ("js",),
     "make_snapshot": ("js",),
     "missing_folder": ("js",),
+    "many_calls": ("python",),
     "run_wasm": (),
     "own_store": ("jq",),
     "errors": (),

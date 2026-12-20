@@ -9,6 +9,7 @@ These read files alone: they import no `wasiverse` and need nothing built.
 
 from __future__ import annotations
 
+import functools
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -916,9 +917,16 @@ def value_set_findings(pages: dict[str, str]) -> list[str]:
         found.append(
             f"node.md: shutdownOutcome {sorted(got)}, and the code gives {sorted(outcomes)}"
         )
-    results = sentence_with(pages["results.md"], "`shutdown_outcome` is")
-    if set(spans(results)) & outcomes != outcomes:
-        found.append(f"results.md: shutdown_outcome does not name {sorted(outcomes)}")
+    results = set(spans(sentence_with(pages["results.md"], "`shutdown_outcome` is")))
+    if results - {"shutdown_outcome"} != outcomes:
+        found.append(
+            f"results.md: shutdown_outcome {sorted(results)}, and the code gives {sorted(outcomes)}"
+        )
+    got = quoted_values(sentence_with(pages["python.md"], "`shutdown_outcome` says"))
+    if got != outcomes:
+        found.append(
+            f"python.md: shutdown_outcome {sorted(got)}, and the code gives {sorted(outcomes)}"
+        )
     types = FILE_TYPES_RS.read_text("utf-8")
     for field_name, words in (("at", "`at` is where it was refused"), ("cause", "`cause` is")):
         want = set(re.findall(r'"([a-z-]+)"', doc_comment(types, field_name)))
@@ -929,6 +937,15 @@ def value_set_findings(pages: dict[str, str]) -> list[str]:
             found.append(
                 f"sandbox.md: {field_name} {sorted(got)}, and the record holds {sorted(want)}"
             )
+        # Any page that names one value, as "refused at `"exit"`", names one the record holds.
+        words = r"\bat" if field_name == "at" else r"\bcause"
+        for name in sorted(p.name for p in DOCS_DIR.glob("*.md")):
+            text = pages.get(name) or page(name)
+            for value in re.findall(words + r' `"([a-z-]+)"`', " ".join(outside_fences(text))):
+                if value not in want:
+                    found.append(
+                        f"{name}: {field_name} `{value}`, and the record holds {sorted(want)}"
+                    )
     return found
 
 
@@ -967,3 +984,393 @@ def test_a_wrong_default_none_or_value_set_is_found() -> None:
     assert any("max_staged_bytes" in f for f in none_findings({**pages, "rust.md": rust}))
     python = pages["python.md"].replace('`made_from` is `"session"`', '`made_from` is `"snapshot"`')
     assert any("made_from" in f for f in value_set_findings({**pages, "python.md": python}))
+
+
+# ---------------------------------------------------------------------------------------------
+# Every default in every options table, held to the code
+
+CONFIG_RS = CRATES / "wasiverse-core" / "src" / "config.rs"
+
+# Each options table on a library page, and the Rust struct whose default its rows lower to.
+OPTION_TABLES = {
+    "python.md": (("Options of a Run", "RunOptions"),),
+    "node.md": (
+        ("Options of a Run", "RunOptions"),
+        ("Options of a WebAssembly File", "RunOptions"),
+        ("Options of a Session", "SessionOptions"),
+        ("Options of a Turn", "TurnOptions"),
+        ("Options of a Store", "WasiverseOptions"),
+    ),
+    "rust.md": (
+        ("Fields of `RunOptions`", "RunOptions"),
+        ("Fields of `SessionOptions`", "SessionOptions"),
+        ("Fields of `TurnOptions`", "TurnOptions"),
+    ),
+}
+
+# Options whose Rust field has another name than the option's own, once the unit is dropped.
+RENAMED = {"signal": "cancel", "figures": "results", "disable_cache": "cache", "cache_dir": "cache"}
+
+# Where a library writes a default of the code in words of its own: the field, the code's word,
+# and the page's. Python and Node take `root=True` or a path, so no root is `False`. Their
+# results and figures are switches, so `Results::Off` is `False`. Their determinism is an
+# object left out, so the Rust default that fixes nothing is none. A cwd left unset is the
+# sandbox's root, as the core reads it. A cache that is on is not disabled.
+WRITTEN_AS = {
+    ("root", "none"): {"false"},
+    ("results", "off"): {"false"},
+    ("determinism", "nothing"): {"none"},
+    ("cwd", "none"): {"/"},
+    ("cache", "default"): {"false", "default"},
+}
+
+
+def rust_sources() -> str:
+    """Every Rust source of the crates, joined, to find a constant or an enum by name."""
+    return "\n".join(p.read_text("utf-8") for p in sorted(CRATES.glob("*/src/**/*.rs")))
+
+
+@functools.cache
+def named_constant(name: str) -> float:
+    """The value of the constant `name`, wherever in the crates it is defined."""
+    for path in sorted(CRATES.glob("*/src/**/*.rs")):
+        if re.search(rf"const {name}: ", path.read_text("utf-8")):
+            return constant(str(path.relative_to(CRATES)), name)
+    raise AssertionError(f"no constant {name}")
+
+
+def default_variant(enum: str) -> str:
+    """The variant an enum marks `#[default]`, as a word."""
+    m = re.search(rf"pub enum {enum} \{{[^}}]*?#\[default\]\s*(\w+)", rust_sources())
+    assert m, f"{enum} marks no default"
+    return m[1].lower()
+
+
+def default_exprs(code: str, struct: str) -> dict[str, str]:
+    """Each field of `struct` with the expression its default gives it: the written `Default`,
+    or for a derived one each field's type's own default."""
+    m = re.search(rf"impl Default for {struct} \{{.*?Self \{{\n(.*?)\n\s*\}}\n\s*\}}", code, re.S)
+    if m:
+        return dict(re.findall(r"^\s*(\w+): (.+),$", m[1], re.M))
+    return {f: f"<{kind}>::default()" for f, kind in struct_fields(code, struct).items()}
+
+
+def code_value(expr: str, core: dict[str, str]) -> tuple[str, object]:
+    """What a default expression gives: ("n", a number in bytes, seconds, or a count) or
+    ("w", a word). `core` is the engine's `Defaults`, by field."""
+    expr = expr.strip()
+    if expr == "None" or expr.startswith("<Option<"):
+        return ("w", "none")
+    if re.fullmatch(r"(Vec|BTreeMap|String)::new\(\)", expr) or expr.startswith("<Vec<"):
+        return ("w", "none")
+    if expr in ("false", "<bool>::default()"):
+        return ("w", "false")
+    if m := re.fullmatch(r"(?:Duration::from_secs_f64\()?d\.(\w+)\)?(?:\.map\(\S+\))?", expr):
+        return code_value(core[m[1]], core)
+    if m := re.fullmatch(r"Some\((\w+)\)", expr):
+        return ("n", named_constant(m[1]))
+    if re.fullmatch(r"[A-Z][A-Z0-9_]+", expr):
+        return ("n", named_constant(expr))
+    if expr == "Determinism::default()":
+        return ("w", "nothing")
+    if m := re.fullmatch(r"<(\w+)>::default\(\)", expr):
+        return ("w", default_variant(m[1]))
+    if m := re.fullmatch(r"(?:crate::\w+::)?\w+::(\w+)", expr):
+        return ("w", m[1].lower())
+    raise AssertionError(f"a default this check cannot read: {expr}")
+
+
+def page_value(cell: str, per_second: float) -> tuple[str, object] | None:
+    """What a page's Default cell says, in the same terms as `code_value`, or `None` for a cell
+    this check does not read."""
+    c = cell.strip()
+    word = c.strip("`").lower()
+    if word in ("none", "empty"):
+        return ("w", "none")
+    if word in ("false", "/"):
+        return ("w", word)
+    if m := re.fullmatch(r'`"(\w+)"`', c):
+        return ("w", m[1])
+    if c.startswith("the head"):
+        return ("w", "head")
+    if c == "its command":
+        return ("w", "command")
+    if m := re.fullmatch(r"`Results::(\w+)`", c):
+        return ("w", m[1].lower())
+    if c == "changes nothing":
+        return ("w", "nothing")
+    if c == "the session's":
+        return ("w", "session")
+    if c == "the default cache":
+        return ("w", "default")
+    if (n := stated(c, per_second)) is not None:
+        return ("n", n)
+    return None
+
+
+def rust_field(option: str) -> str:
+    """The Rust field an option of any library lowers to."""
+    snake = re.sub(r"(?<!^)([A-Z])", r"_\1", option).lower()
+    snake = re.sub(r"_(s|ms)$", "", snake)
+    return RENAMED.get(snake, snake)
+
+
+def option_table(text: str, heading: str) -> list[tuple[list[str], dict[str, str]]]:
+    """Each row of the tables under `heading`: the names its first cell gives, and its cells by
+    their column's title."""
+    out: list[tuple[list[str], dict[str, str]]] = []
+    titles: list[str] = []
+    seen = 0
+    for line in section(text, heading):
+        if not line.startswith("|"):
+            titles, seen = [], 0
+            continue
+        seen += 1
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if seen == 1:
+            titles = cells
+        elif seen > 2:
+            out.append((spans(cells[0]), dict(zip(titles, cells, strict=False))))
+    return out
+
+
+def every_default_findings(pages: dict[str, str]) -> list[str]:
+    """Each Default cell of an options table on a library page that is not the code's."""
+    code = OPTIONS_RS.read_text("utf-8") + FRONT_DOOR.read_text("utf-8")
+    core = default_exprs(CONFIG_RS.read_text("utf-8"), "Defaults")
+    staged_ceiling = constant("wasiverse/src/options.rs", "STAGED_CEILING")
+    snapshot_s = float(
+        re.search(r"SNAPSHOT_DEADLINE: Duration = Duration::from_secs\((\d+)\)", code)[1]
+    )
+    found: list[str] = []
+    for page_name, tables in OPTION_TABLES.items():
+        for heading, struct in tables:
+            exprs = default_exprs(code, struct)
+            fields = struct_fields(code, struct)
+            rows = option_table(pages[page_name], heading)
+            if not rows:
+                found.append(f"{page_name} has no table under {heading}")
+            for names, cells in rows:
+                cell = cells.get("Default", "")
+                parts = [p.strip() for p in cell.split(",")] if len(names) > 1 else [cell]
+                for i, option in enumerate(names):
+                    part = parts[i] if len(parts) == len(names) else cell
+                    where = f"{page_name}, {heading}, {option}"
+                    field = rust_field(option)
+                    if field not in exprs:
+                        found.append(f"{where}: {struct} has no field {field}")
+                        continue
+                    nested = fields.get(field, "").startswith("Option<Option<")
+                    if part == "as in `RunOptions`":
+                        run = default_exprs(code, "RunOptions")
+                        if run.get(field) != exprs[field]:
+                            found.append(f"{where}: the default is not RunOptions' own")
+                        continue
+                    if field == "max_staged_bytes":
+                        memory = "maxMemoryBytes" if page_name == "node.md" else "max_memory_bytes"
+                        if written(staged_ceiling) not in part or f"`{memory}`" not in part:
+                            found.append(
+                                f"{where}: {part}, and the code takes "
+                                f"{written(staged_ceiling)} or the memory limit"
+                            )
+                        continue
+                    if struct == "SessionOptions" and field == "timeout":
+                        want = code_value(core["timeout_s"], core)[1]
+                        if (
+                            stated(part) != want
+                            or f"{snapshot_s:g} seconds for `make_snapshot`" not in part
+                        ):
+                            found.append(
+                                f"{where}: {part}, and the code gives {want:g} a turn "
+                                f"and {snapshot_s:g} a snapshot"
+                            )
+                        continue
+                    want = (
+                        ("w", "session")
+                        if nested and struct == "TurnOptions"
+                        else code_value(exprs[field], core)
+                    )
+                    per_second = 1000.0 if option.endswith("Ms") else 1.0
+                    got = page_value(part, per_second)
+                    if got == want or (
+                        want[0] == "w" and got and got[1] in WRITTEN_AS.get((field, want[1]), set())
+                    ):
+                        continue
+                    if (
+                        field == "store"
+                        and "`$WASIVERSE_STORE`" in part
+                        and "`$WASIVERSE_STORE`" in doc_comment(code, "store")
+                    ):
+                        continue
+                    found.append(f"{where}: the page says {part!r}, and the code gives {want[1]}")
+    # Defaults a page states in a sentence: the number after the option, before the next option.
+    prose = (
+        ("python.md", "idle_timeout_s", "SessionOptions"),
+        ("python.md", "shutdown_timeout_s", "SessionOptions"),
+    )
+    for page_name, option, struct in prose:
+        want = code_value(default_exprs(code, struct)[rust_field(option)], core)[1]
+        flat = " ".join(outside_fences(pages[page_name]))
+        said = []
+        for m in re.finditer(rf"`{option}`", flat):
+            window = re.split(r"`[a-z_]+`", flat[m.end() : m.end() + 300], maxsplit=1)[0]
+            if n := re.search(r"([0-9][0-9,.]*)(?:\s*(seconds|minutes))? by default", window):
+                said.append(float(n[1].replace(",", "")) * TIME_UNITS.get(n[2] or "seconds", 1.0))
+        if not said or any(s != want for s in said):
+            found.append(
+                f"{page_name}: {option} is said to default to {said}, and the code gives {want:g}"
+            )
+    return found
+
+
+def test_every_default_in_every_options_table_is_the_codes() -> None:
+    assert every_default_findings(library_pages()) == []
+
+
+# ---------------------------------------------------------------------------------------------
+# What every sentence says `None` means, field by field
+
+DEFAULT_CLAUSE = re.compile(r"(takes|gives) the default")
+
+
+def none_clause_findings(pages: dict[str, str]) -> list[str]:
+    """Each sentence or table cell that gives `None`, or Node's `null`, no limit for a field
+    whose `None` is a default in the code."""
+    code = OPTIONS_RS.read_text(encoding="utf-8")
+    run = struct_fields(code, "RunOptions")
+    not_unbounded = [
+        f
+        for f, kind in run.items()
+        if kind.startswith("Option<") and "is never" in doc_comment(code, f)
+    ]
+    table = names_table(pages["sandbox.md"])
+    by_rust = {spans(r["Rust"])[0]: r for r in table.values() if spans(r["Rust"])}
+    names = {
+        f: {
+            "python.md": spans(by_rust[f]["Python"])[0],
+            "node.md": spans(by_rust[f]["Node and Bun"])[0],
+            "rust.md": f,
+            "sandbox.md": f,
+        }
+        for f in not_unbounded
+    }
+    nested = {
+        f
+        for s in ("SessionOptions", "TurnOptions")
+        for f, kind in struct_fields(code, s).items()
+        if kind.startswith("Option<Option<")
+    }
+    found: list[str] = []
+    for page_name in ("python.md", "node.md", "rust.md", "sandbox.md"):
+        for line in outside_fences(pages[page_name]):
+            if line.startswith("|"):
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                text = " ".join(cells[1:])
+                if not re.search(r"`(None|null)`", text) or "no limit" not in text.replace(
+                    "not no limit", ""
+                ):
+                    continue
+                for option in spans(cells[0]):
+                    field = rust_field(option)
+                    if field in not_unbounded:
+                        found.append(
+                            f"{page_name}: the row of {option} gives `None` no limit, "
+                            "and the code gives the default"
+                        )
+                    elif field in nested and page_name == "rust.md" and "Some(None)" not in text:
+                        found.append(
+                            f"{page_name}: the row of {option} gives `None` no limit, "
+                            "and `None` there takes the default"
+                        )
+                continue
+            for sentence in re.split(r"(?<=[.!?])\s+", line):
+                if not re.search(r"`(None|null)`", sentence) or "no limit" not in sentence:
+                    continue
+                for f in not_unbounded:
+                    name = names[f][page_name]
+                    if f"`{name}`" not in sentence:
+                        found.append(
+                            f"{page_name}: “{sentence}” gives `None` no limit "
+                            f"and names no exception for {name}"
+                        )
+                        continue
+                    clause = re.split(r"[.;]", sentence.split(f"`{name}`", 1)[1])[0]
+                    if "no limit" in clause or not DEFAULT_CLAUSE.search(clause):
+                        found.append(
+                            f"{page_name}: “{sentence}” does not say "
+                            f"{name}'s `None` takes the default"
+                        )
+    return found
+
+
+def test_every_sentence_on_none_says_what_the_code_does() -> None:
+    assert none_clause_findings(library_pages()) == []
+
+
+def test_the_blind_spots_of_the_first_checks_are_found() -> None:
+    """The false sentences a second read found passing every check before these."""
+    pages = library_pages()
+
+    def changed(name: str, old: str, new: str) -> dict[str, str]:
+        assert pages[name].count(old) == 1, (name, old)
+        return {**pages, name: pages[name].replace(old, new)}
+
+    defaults = [
+        changed(
+            "node.md",
+            "take at a close. It takes no `null` | 5,000 |",
+            "take at a close. It takes no `null` | 6,000 |",
+        ),
+        changed(
+            "rust.md",
+            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |",
+            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 2 MiB |",
+        ),
+        changed(
+            "python.md",
+            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |",
+            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 2 MiB |",
+        ),
+        changed(
+            "rust.md",
+            "| How long the program's own shutdown may take at a close | 5 seconds |",
+            "| How long the program's own shutdown may take at a close | 9 seconds |",
+        ),
+        changed(
+            "python.md", "at a close, 5 seconds by default.", "at a close, 9 seconds by default."
+        ),
+        changed(
+            "node.md",
+            "| 64 MiB, or `maxMemoryBytes` if smaller |",
+            "| 32 MiB, or `maxMemoryBytes` if smaller |",
+        ),
+    ]
+    for wrong in defaults:
+        assert every_default_findings(wrong), "a wrong default passed"
+    nones = [
+        changed(
+            "rust.md",
+            "apart from `max_staged_bytes`, where `None` takes the default",
+            "apart from `max_staged_bytes`, where `None` has no limit",
+        ),
+        changed(
+            "node.md",
+            "except `maxStagedBytes`, where it gives the default",
+            "except `maxStagedBytes`, where it also means no limit",
+        ),
+        changed(
+            "rust.md",
+            "A limit set to `None` has no limit, apart from",
+            "In a session, `None` means no limit. A limit set to `None` has no limit, apart from",
+        ),
+    ]
+    for wrong in nones:
+        assert none_clause_findings(wrong), "a wrong sentence on `None` passed"
+    outcome = changed(
+        "results.md",
+        "`stopped`, or `skipped`, or none before the end",
+        "`stopped`, `lost`, or `skipped`, or none before the end",
+    )
+    assert any("results.md" in f for f in value_set_findings(outcome))
+    at = changed("results.md", 'refused at `"exit"` with cause', 'refused at `"end"` with cause')
+    assert any("results.md: at" in f for f in value_set_findings(at))

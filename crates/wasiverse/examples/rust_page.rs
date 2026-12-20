@@ -12,14 +12,16 @@
 
 use wasiverse::{Catalog, WasiverseOptions};
 
-const EXAMPLES: [&str; 11] = [
+const EXAMPLES: [&str; 13] = [
     "download_then_run",
     "standard_input",
     "grants",
+    "repeatable",
     "mounts",
     "tools",
     "gate",
     "sessions",
+    "many_calls",
     "results",
     "figures",
     "own_store",
@@ -62,6 +64,14 @@ mod grants {
     }
 }
 
+mod repeatable {
+    use super::page_options;
+    include!("rust_page/repeatable.rs");
+    pub fn run() -> Result<(), wasiverse::Error> {
+        main()
+    }
+}
+
 mod mounts {
     use super::page_options;
     include!("rust_page/mounts.rs");
@@ -89,6 +99,14 @@ mod gate {
 mod sessions {
     use super::page_options;
     include!("rust_page/sessions.rs");
+    pub fn run() -> Result<(), wasiverse::Error> {
+        main()
+    }
+}
+
+mod many_calls {
+    use super::page_options;
+    include!("rust_page/many_calls.rs");
     pub fn run() -> Result<(), wasiverse::Error> {
         main()
     }
@@ -132,10 +150,12 @@ fn main() -> Result<(), wasiverse::Error> {
         "download_then_run" => download_then_run::run(),
         "standard_input" => standard_input::run(),
         "grants" => grants::run(),
+        "repeatable" => repeatable::run(),
         "mounts" => mounts::run(),
         "tools" => tools::run(),
         "gate" => gate::run(),
         "sessions" => sessions::run(),
+        "many_calls" => many_calls::run(),
         "results" => results::run(),
         "figures" => figures::run(),
         "own_store" => own_store::run(),
