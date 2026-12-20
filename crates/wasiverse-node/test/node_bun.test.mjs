@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -5168,8 +5169,10 @@ testCase("a_memory_source_copies_what_it_is_given_and_refuses_other_content", ()
 
 // A memory source's files are a plain object, or a `Map` whose keys are strings, and its folders
 // are any iterable of strings but a string. Every own string key of an object is a file, one that
-// is not enumerable too, and an inherited key is none. Anything else is refused by name, never
-// read as an empty source, and bytes are refused before a key of them is read.
+// is not enumerable too, and an inherited key is none. A `Map` from another realm is a Map, and
+// so is a subclass of one, read by its true entries. Anything else is refused by name, never read
+// as an empty source, and bytes are refused before a key of them is read. An object that only
+// claims to be a Map, such as a Proxy over one, is named so, never as the Map it is not.
 testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", () => {
   const names = (source) =>
     Object.fromEntries(Object.entries(source.files).map(([n, b]) => [n, b.toString("utf8")]));
@@ -5178,6 +5181,17 @@ testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", (
   Object.defineProperty(hidden, "h", { value: "2", enumerable: false });
   assert.deepEqual(names(new MemorySource(hidden)), { a: "1", h: "2" });
   assert.deepEqual(names(new MemorySource(Object.assign(Object.create(null), { n: "1" }))), { n: "1" });
+  assert.deepEqual(names(new MemorySource(vm.runInNewContext("new Map([['a', '1']])"))), { a: "1" });
+  assert.deepEqual(names(new MemorySource(vm.runInNewContext("({ a: '1' })"))), { a: "1" });
+  class Lying extends Map {
+    entries() {
+      return [["lie", "0"]][Symbol.iterator]();
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+  }
+  assert.deepEqual(names(new MemorySource(new Lying([["a", "1"]]))), { a: "1" });
   Object.prototype.inherited = "lent";
   try {
     assert.deepEqual(names(new MemorySource({ a: "1" })), { a: "1" });
@@ -5200,7 +5214,8 @@ testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", (
   files(Object.create({ a: "1" }), "Object");
   files(new (class Files {})(), "Files");
   files(new Proxy({ a: "1" }, { getPrototypeOf: () => { throw new Error("no"); } }), "object");
-  files(Object.create(Map.prototype), "Map");
+  files(Object.create(Map.prototype), "an object that only claims to be a Map");
+  files(new Proxy(new Map([["a", "1"]]), {}), "an object that only claims to be a Map");
   const path = (bad, kind) =>
     throwsWith(() => new MemorySource(bad), ERROR_CODES.INVALID, `a MemorySource's path must be a string, not ${kind}`);
   path({ [Symbol("a")]: "1", b: "2" }, "symbol");
@@ -5212,6 +5227,7 @@ testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", (
   const dirs = (bad, kind) =>
     throwsWith(() => new MemorySource({}, bad), ERROR_CODES.INVALID, `a MemorySource's dirs must be paths, not ${kind}`);
   dirs("ab", "string");
+  dirs(new String("dd"), "string");
   dirs(Buffer.from("ab"), "bytes");
   dirs(7, "number");
   dirs({ 0: "a", length: 1 }, "Object");

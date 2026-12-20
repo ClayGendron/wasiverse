@@ -74,6 +74,41 @@ function memoryName(key, folder) {
   return name;
 }
 
+// The engine's own readers of what a value is, which look at the value itself, as no property
+// or prototype of it can say otherwise, and which see a value from another realm as what it is.
+const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
+const mapSize = getter(Map.prototype, "size");
+
+// Whether `value` holds a Map's entries: a Map of any realm, or of a subclass. A Proxy over a Map,
+// or an object made from Map's prototype, holds none.
+function isMap(value) {
+  try {
+    mapSize.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Whether `value` is a String object, which iterates by character as a string does.
+function isStringObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  try {
+    String.prototype.valueOf.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// What a refused value is, as its refusal names it. A value that names itself `kind` but is not
+// one, such as a Proxy over one, is called so, never by the kind it fails to be.
+function refusedKind(value, kind) {
+  const named = value !== null && typeof value === "object" ? kindOfObject(value) : kindOf(value);
+  const claims = named === kind || (kind === "Uint8Array" && named === "Buffer");
+  return claims ? `an object that only claims to be a ${kind}` : named;
+}
+
 // What a value is, as a refusal names it.
 function kindOf(value) {
   if (value === null) return "null";
@@ -82,26 +117,22 @@ function kindOf(value) {
 }
 
 // A memory source's files as [key, data] pairs: a plain object's own string keys, each a file
-// whether or not it is enumerable, or a `Map`'s entries. An inherited key is no file. Anything
-// else is refused by name, never read as no files, and bytes before any key of them is listed:
-// listing the keys of 100 MB of bytes runs the process out of memory.
+// whether or not it is enumerable, or a `Map`'s true entries, whatever its realm or subclass. An
+// inherited key is no file. Anything else is refused by name, never read as no files, and bytes
+// before any key of them is listed: listing the keys of 100 MB of bytes runs the process out of
+// memory.
 function entriesOf(files) {
   const refused = (kind) =>
     invalid(`a MemorySource's files must be a plain object or a Map of paths to bytes or text, not ${kind}`);
   if (ArrayBuffer.isView(files)) throw refused("bytes");
-  let map = false;
+  // An object whose prototype cannot be read, such as a Proxy that throws, is no plain object.
   try {
-    map = files instanceof Map;
+    if (files !== null && typeof files === "object") Object.getPrototypeOf(files);
   } catch {
     throw refused("object");
   }
-  if (map) {
-    let entries;
-    try {
-      entries = [...Map.prototype.entries.call(files)];
-    } catch {
-      throw refused(kindOf(files));
-    }
+  if (isMap(files)) {
+    const entries = [...Map.prototype.entries.call(files)];
     for (const [key] of entries) {
       if (typeof key !== "string") throw invalid(`a MemorySource's path must be a string, not ${kindOf(key)}`);
     }
@@ -110,7 +141,7 @@ function entriesOf(files) {
   try {
     checkPlain(files, "a MemorySource's files");
   } catch {
-    throw refused(typeof files === "object" && files !== null ? kindOfObject(files) : kindOf(files));
+    throw refused(refusedKind(files, "Map"));
   }
   const symbols = Object.getOwnPropertySymbols(files);
   if (symbols.length > 0) throw invalid("a MemorySource's path must be a string, not symbol");
@@ -126,14 +157,14 @@ function kindOfObject(value) {
   }
 }
 
-// A memory source's folders: any iterable of paths but a string or bytes, which iterate as
-// characters or numbers.
+// A memory source's folders: any iterable of paths but a string, a String object, or bytes, which
+// iterate as characters or numbers.
 function foldersOf(dirs) {
   if (dirs === undefined) return [];
   const iterable =
     dirs !== null && typeof dirs === "object" && typeof dirs[Symbol.iterator] === "function";
-  if (!iterable || ArrayBuffer.isView(dirs)) {
-    const kind = ArrayBuffer.isView(dirs) ? "bytes" : kindOf(dirs);
+  if (!iterable || ArrayBuffer.isView(dirs) || isStringObject(dirs)) {
+    const kind = ArrayBuffer.isView(dirs) ? "bytes" : isStringObject(dirs) ? "string" : kindOf(dirs);
     throw invalid(`a MemorySource's dirs must be paths, not ${kind}`);
   }
   return [...dirs];
