@@ -783,6 +783,8 @@ fn the_record_holds_the_file_layers_types_as_the_crates_own() {
         "OpenedHandle",
         "TimeSpec",
         "WriteTarget",
+        "MountId",
+        "FsHandle",
     ] {
         let line = format!("wasiverse::{name} = wasiverse_wasi_p1::{name}\n");
         assert!(

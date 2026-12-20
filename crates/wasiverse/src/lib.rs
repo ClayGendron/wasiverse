@@ -65,9 +65,11 @@ pub use wasiverse_wasi_p1::{
 };
 // The parts of a file request and of its reply, which a `HandleFileProvider` reads and writes.
 // Each is this crate's promise as much as a type defined here.
+// The two numbers a request names a mount and an open file by are re-exported by name, so a
+// provider holds them as the crate's types and not as the integers they are today.
 pub use wasiverse_wasi_p1::{
-    AccessMode, DirEntry, DirPage, FdFlags, FileStat, FileType, OpenFlags, OpenedHandle, TimeSpec,
-    WriteTarget,
+    AccessMode, DirEntry, DirPage, FdFlags, FileStat, FileType, FsHandle, MountId, OpenFlags,
+    OpenedHandle, TimeSpec, WriteTarget,
 };
 
 /// A run's file record is read, never written, by a caller: wasiverse alone records into it.

@@ -317,6 +317,8 @@ wasiverse::FsError = wasiverse_wasi_p1::FsError
     pub fn errno(errno: Errno) -> Self
     pub fn fault(errno: Errno, message: impl Into<String>) -> Self
     impl From<Errno> for FsError
+wasiverse::FsHandle = wasiverse_wasi_p1::FsHandle
+  pub type FsHandle = u64
 wasiverse::FsReply = wasiverse_wasi_p1::FsReply
   #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
   #[non_exhaustive]
@@ -387,6 +389,8 @@ wasiverse::Mount
     pub fn read_only(source: MountSource, sandbox_path: impl Into<String>) -> Self
     pub fn writable(source: MountSource, sandbox_path: impl Into<String>) -> Self
     impl fmt::Debug for Mount
+wasiverse::MountId = wasiverse_wasi_p1::MountId
+  pub type MountId = u32
 wasiverse::MountSource
   #[derive(Clone)]
   #[non_exhaustive]
