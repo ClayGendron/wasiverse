@@ -22,6 +22,10 @@ hold only its README and META files, since a Perl distribution states its licenc
 program that bundles crates or distributions must carry its list, and the list must name
 something: a missing list would otherwise leave nothing to check.
 
+The release runs this rule on the files it is about to publish, through the command line at
+the end of this module for Python's zip, and through `built_program_errors` in
+`guests/_verify_oracles.py` for every other program's.
+
 Standard library only, like every check under `scripts/buildcheck`.
 """
 
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import io
 import re
+import sys
 import zipfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -273,3 +278,61 @@ def program_notice_errors(
             if not _has_notice(found, f"cpan/{stem}/"):
                 errors.append(f"cpan/{stem}/ holds no notice")
     return errors
+
+
+# Each program other than Python, by its folder under guests/: the notices file it ships, and the
+# lists of what it bundles that it must carry, Rust's crates or Perl's CPAN distributions.
+CRATES = ("THIRD-PARTY-CRATES.txt",)
+PROGRAMS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "awk": ("awk-notices.zip", ()),
+    "jq": ("jq-notices.zip", CRATES),
+    "js": ("js-notices.zip", CRATES),
+    "perl": ("perl-notices.zip", ("CPAN-LICENSES.txt",)),
+    "rg": ("rg-notices.zip", CRATES),
+    "sed": ("sed-notices.zip", ()),
+    "sqlite3": ("sqlite3-notices.zip", ()),
+    "utils": ("wasiverse-utils-notices.zip", CRATES),
+}
+
+
+def built_program_errors(program: str, notices_file: Path, guests: Path) -> list[str]:
+    """What a built program's notices file lacks, against the notices its build packs from the
+    `guests` folder: the runtime's from `common/LICENSES`, Rust's among them, and the program's
+    own from `<program>/LICENSES`."""
+    _, lists = PROGRAMS[program]
+    common = sorted(p.name for p in (guests / "common" / "LICENSES").iterdir() if p.is_file())
+    own_dir = guests / program / "LICENSES"
+    own = sorted(p.relative_to(own_dir).as_posix() for p in own_dir.rglob("*") if p.is_file())
+    return program_notice_errors(
+        program,
+        read_notices(notices_file),
+        own=own,
+        runtime=[n for n in common if not n.startswith("rust-std-")],
+        rust_runtime=[n for n in common if n.startswith("rust-std-")],
+        lists=lists,
+    )
+
+
+def main(argv: list[str]) -> int:
+    """`python <set notices> <MANIFEST>` checks the Python program's notices; `program <name>
+    <notices zip> <guests folder>` checks another program's. Each error is printed, and any
+    error fails."""
+    if len(argv) == 3 and argv[0] == "python":
+        manifest = Path(argv[2]).read_text(encoding="utf-8")
+        errors = python_notice_errors(read_notices(Path(argv[1])), manifest)
+    elif len(argv) == 4 and argv[0] == "program" and argv[1] in PROGRAMS:
+        errors = built_program_errors(argv[1], Path(argv[2]), Path(argv[3]))
+    else:
+        print(
+            f"usage: notices.py python <notices> <MANIFEST> | program {{{','.join(PROGRAMS)}}} "
+            "<notices zip> <guests folder>",
+            file=sys.stderr,
+        )
+        return 2
+    for error in errors:
+        print(f"notices: {error}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

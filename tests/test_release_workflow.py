@@ -925,14 +925,18 @@ def test_each_whole_suite_gate_is_strict_and_says_what_it_lacks(wf: dict[str, An
 
 def test_the_guests_job_packs_pythons_notices_with_its_other_files(wf: dict[str, Any]) -> None:
     """The Python set's notices leave the guests job as python-notices.zip, beside the other files
-    the catalog pins for Python."""
+    the catalog pins for Python. The zip it is about to publish is held to the build's own rule,
+    the one the tests hold the set to, and to no weaker check beside it."""
     built = scripts(job(wf, "build-guests-linux"))
     assert in_order(
         built,
         "cp build/artifacts/SHA256SUMS build/release-guests/python-SHA256SUMS",
         'lic_dir = Path("build/artifacts/LICENSES")',
         'out_zip = Path("build/release-guests/python-notices.zip")',
+        "python3 -I scripts/buildcheck/notices.py python"
+        " build/release-guests/python-notices.zip build/artifacts/MANIFEST",
     )
+    assert "-source.whl" not in built
 
 
 def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any]) -> None:

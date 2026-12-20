@@ -326,24 +326,9 @@ def test_the_python_set_carries_a_notice_for_every_component() -> None:
 
 
 # Each program other than Python, by its folder under guests/, with its notices file and the
-# lists of what it bundles that it must carry: Rust's crates, or Perl's CPAN distributions.
-CRATES = ("THIRD-PARTY-CRATES.txt",)
-PROGRAMS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "awk": ("awk-notices.zip", ()),
-    "jq": ("jq-notices.zip", CRATES),
-    "js": ("js-notices.zip", CRATES),
-    "perl": ("perl-notices.zip", ("CPAN-LICENSES.txt",)),
-    "rg": ("rg-notices.zip", CRATES),
-    "sed": ("sed-notices.zip", ()),
-    "sqlite3": ("sqlite3-notices.zip", ()),
-    "utils": ("wasiverse-utils-notices.zip", CRATES),
-}
-COMMON = REPO_ROOT / "guests" / "common" / "LICENSES"
-
-
-def _common(rust: bool) -> tuple[str, ...]:
-    names = sorted(p.name for p in COMMON.iterdir() if p.is_file())
-    return tuple(n for n in names if n.startswith("rust-std-") == rust)
+# lists of what it bundles that it must carry: Rust's crates, or Perl's CPAN distributions. The
+# release holds each program it built to the rule through the same table.
+PROGRAMS = notices.PROGRAMS
 
 
 def _catalog_notices() -> dict[str, str]:
@@ -383,19 +368,47 @@ def test_the_catalog_names_the_python_sets_notices() -> None:
 
 @pytest.mark.parametrize("program", list(PROGRAMS))
 def test_each_built_program_carries_a_notice_for_every_component(program: str) -> None:
-    file, lists = PROGRAMS[program]
+    file, _ = PROGRAMS[program]
     require_built_guest(program, (file,))
-    own = sorted(p.name for p in (REPO_ROOT / "guests" / program / "LICENSES").iterdir())
-    found = notices.read_notices(GUESTS_DIR / file)
-    errors = notices.program_notice_errors(
-        program,
-        found,
-        own=tuple(own),
-        runtime=_common(rust=False),
-        rust_runtime=_common(rust=True),
-        lists=lists,
-    )
+    errors = notices.built_program_errors(program, GUESTS_DIR / file, REPO_ROOT / "guests")
     assert errors == [], "\n".join(errors)
+
+
+def _packed(program: str, crates: dict[str, bytes], listed: str) -> bytes:
+    """A notices zip laid out as the build packs one for `program`, with `crates` beside."""
+    guests = REPO_ROOT / "guests"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for path in sorted((guests / "common" / "LICENSES").iterdir()):
+            z.writestr(f"runtime/{path.name}", path.read_bytes())
+        for path in sorted((guests / program / "LICENSES").iterdir()):
+            z.writestr(f"{program}/{path.name}", path.read_bytes())
+        for name, data in crates.items():
+            z.writestr(name, data)
+        z.writestr("THIRD-PARTY-CRATES.txt", "# crates\n" + listed)
+    return out.getvalue()
+
+
+def test_the_release_holds_each_program_it_built_to_the_rule(tmp_path: Path) -> None:
+    """The release's own check of the programs it built, `guests/_verify_oracles.py`, runs the
+    rule above. A notices zip that has each file its older check asked for, and still lacks a
+    crate's notice, stops the release."""
+    sys.path.insert(0, str(REPO_ROOT / "guests"))
+    import _verify_oracles as oracles
+
+    listed = "self_cell 1.3.0: Apache-2.0 (elected from Apache-2.0 OR GPL-2.0-only; zero GPL)\n"
+    crates = {}
+    for n in range(10):
+        listed += f"demo{n} 1.0.0: MIT\n"
+        crates[f"crates/demo{n}-1.0.0/LICENSE-MIT"] = b"terms"
+    crates["crates/self_cell-1.3.0/README.md"] = b"about"
+    zip_path = tmp_path / "jq-notices.zip"
+    zip_path.write_bytes(_packed("jq", crates, listed))
+    with pytest.raises(AssertionError, match=r"crates/self_cell-1\.3\.0/ holds no notice"):
+        oracles.verify_notices_zip("jq", zip_path)
+    crates["crates/self_cell-1.3.0/LICENSE-APACHE"] = b"terms"
+    zip_path.write_bytes(_packed("jq", crates, listed))
+    assert oracles.verify_notices_zip("jq", zip_path) == len(notices.read_notices(zip_path))
 
 
 # What the build writes for the rules above: scripts/assemble_artifacts.py, read as the build
