@@ -647,26 +647,41 @@ def test_a_tag_packs_an_unsigned_command_for_windows_alone_and_only_when_told(
                     assert done.returncode == 1 and "chose" not in done.stdout, case
 
 
+def _release_notes_step(wf: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    release = job(wf, "publish-github-release")
+    step = next(s for s in release["steps"] if "build/release-notes.md" in s.get("run", ""))
+    start = step["run"].index("mkdir -p build\n")
+    end = step["run"].index("python3 -I release/github_release.py upload")
+    return step, "set -euo pipefail\n" + step["run"][start:end]
+
+
 def test_the_release_notes_say_when_the_windows_command_is_unsigned(
     wf: dict[str, Any], tmp_path: Path
 ) -> None:
     from tests.test_install_page import verify_faults
 
-    release = job(wf, "publish-github-release")
-    step = next(s for s in release["steps"] if "build/release-notes.md" in s.get("run", ""))
+    step, script = _release_notes_step(wf)
     assert step["env"]["SIGN_WINDOWS"] == "${{ needs.plan-lane.outputs.sign_windows }}"
     assert step["env"]["BUILD_RUNNERS"] == "${{ needs.plan-lane.outputs.build_runners }}"
-    start = step["run"].index("mkdir -p build\n")
-    end = step["run"].index("python3 -I release/github_release.py upload")
-    script = "set -euo pipefail\n" + step["run"][start:end]
+    assert step["env"]["LANE"] == "${{ needs.plan-lane.outputs.lane }}"
+    assert step["env"]["TARGET_GUEST"] == "${{ needs.plan-lane.outputs.target_guest }}"
+    assert step["env"]["PRERELEASE"] == "${{ needs.plan-lane.outputs.prerelease }}"
     for i, (signs, runners, said) in enumerate(
         (("false", "true", True), ("true", "true", False), ("", "true", False))
         + (("false", "false", False),)
     ):
         cwd = tmp_path / str(i)
         cwd.mkdir()
-        env = {"VERSION": "0.1.0", "REPO": "o/r", "SIGN_WINDOWS": signs, "BUILD_RUNNERS": runners}
-        env["TAG"] = "wasiverse-v0.1.0"
+        env = {
+            "VERSION": "0.1.0",
+            "TAG": "wasiverse-v0.1.0",
+            "REPO": "o/r",
+            "LANE": "full" if runners == "true" else "class_b_guest",
+            "TARGET_GUEST": "" if runners == "true" else "jq",
+            "PRERELEASE": "false",
+            "SIGN_WINDOWS": signs,
+            "BUILD_RUNNERS": runners,
+        }
         done = run_bash(script, cwd, env)
         assert done.returncode == 0, done.stderr
         notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
@@ -680,16 +695,178 @@ def test_the_release_notes_say_when_the_windows_command_is_unsigned(
         assert verify_faults(notes, "o/r", "wasiverse-v0.1.0") == [], notes
         assert ("The Windows command is not signed." in notes) is said, (signs, runners)
         built = runners == "true"
-        assert ("built for Linux with glibc, macOS, and Windows" in notes) is built, runners
+        assert ("The Windows command is signed." in notes) is (built and signs == "true"), (
+            signs,
+            runners,
+        )
+        assert (
+            "built for Linux with glibc 2.28 or later, macOS, and Windows,"
+            " each on x86-64 and aarch64." in notes
+        ) is built, runners
+        assert (
+            "No prebuilt file serves another Linux C library or a mobile system." in notes
+        ) is built, runners
+        assert ("The macOS command is signed and notarized." in notes) is built, runners
+        assert ("The Linux command is not signed." in notes) is built, runners
+        assert ("wheel's native module" in notes and "npm addon" in notes) is built, runners
+        assert ("No Homebrew tap serves the attached formula yet." in notes) is built, runners
         assert ("Known in this release:" in notes) is built, runners
         known = [line[2:] for line in notes.splitlines() if line.startswith("- ")]
         assert len(known) == (6 if built else 0), notes
         if built:
             # Each is a rule a caller meets with no error to explain it, or one error for all.
-            for words in ("A backslash in a file name", "virtual clock", "signal handler"):
+            for words in (
+                "Importing Matplotlib needs a writable folder",
+                "A backslash in a file name",
+                "virtual clock",
+                "signal handler",
+                "Compiling a WebAssembly file of your own",
+                "In the Python program, with a grant at or under /tmp and no HOME in env,"
+                " HOME is /tmp itself.",
+            ):
                 assert sum(words in line for line in known) == 1, words
+            assert sum("catalog of your own" in line for line in known) == 1, known
+            assert not any("256 levels" in line for line in known), notes
             # A display of any size is delivered or said to be cut, so no line warns of one.
             assert not any("display" in line for line in known), notes
+
+
+def test_the_release_notes_name_each_lane_and_mark_a_rehearsal(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    from tests.test_install_page import verify_faults
+
+    _, script = _release_notes_step(wf)
+
+    # A rehearsal tag cannot be mistaken for a public release, whether PRERELEASE is set, the
+    # version carries a hyphen, or the tag itself is a rehearsal tag.
+    rehearsal_cases = (
+        ("0.1.0-rc.1", "wasiverse-v0.1.0-rc.1", "true"),
+        ("0.1.0-rc.1", "wasiverse-v0.1.0-rc.1", "false"),
+        ("0.1.0", "wasiverse-v0.1.0-rc.1", "false"),
+    )
+    for i, (version, tag, prerelease) in enumerate(rehearsal_cases):
+        cwd = tmp_path / f"rehearsal-{i}"
+        cwd.mkdir()
+        env = {
+            "VERSION": version,
+            "TAG": tag,
+            "REPO": "o/r",
+            "LANE": "full",
+            "TARGET_GUEST": "",
+            "PRERELEASE": prerelease,
+            "SIGN_WINDOWS": "false",
+            "BUILD_RUNNERS": "true",
+        }
+        done = run_bash(script, cwd, env)
+        assert done.returncode == 0, done.stderr
+        notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
+        first_line = notes.splitlines()[0]
+        assert first_line == f"wasiverse {version} (rehearsal, not a public release)", first_line
+        assert (
+            f"This is a release rehearsal for tag {tag}, not a public release."
+            " Nothing is published to PyPI, npm, or crates.io."
+        ) in notes
+        assert "Known in this rehearsal:" in notes
+        assert "Known in this release:" not in notes
+        assert "This release is built" not in notes
+        assert "Every file of this release" not in notes
+        assert verify_faults(notes, "o/r", tag) == [], notes
+
+    # A security lane marked as a rehearsal stays consistent with its rehearsal banner.
+    for lane, target, tag, runners in (
+        ("class_a_runner", "", "sec-runner-20260418", "true"),
+        ("class_b_guest", "jq", "sec-guest-jq-20260418", "false"),
+    ):
+        cwd = tmp_path / f"rehearsal-{lane}"
+        cwd.mkdir()
+        done = run_bash(
+            script,
+            cwd,
+            {
+                "VERSION": "0.1.0-rc.1",
+                "TAG": tag,
+                "REPO": "o/r",
+                "LANE": lane,
+                "TARGET_GUEST": target,
+                "PRERELEASE": "true",
+                "SIGN_WINDOWS": "false",
+                "BUILD_RUNNERS": runners,
+            },
+        )
+        assert done.returncode == 0, done.stderr
+        notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
+        assert "This security rehearsal rebuilds" in notes
+        assert "This security release" not in notes
+        assert notes.lower().count("nothing is published to pypi, npm, or crates.io") == 1, notes
+        assert verify_faults(notes, "o/r", tag) == [], notes
+
+    # The runner security lane builds host files only, with no rebuilt programs and no install
+    # scripts or package manifests attached.
+    runner_cwd = tmp_path / "runner"
+    runner_cwd.mkdir()
+    runner_tag = "sec-runner-20260418"
+    done = run_bash(
+        script,
+        runner_cwd,
+        {
+            "VERSION": "0.1.1",
+            "TAG": runner_tag,
+            "REPO": "o/r",
+            "LANE": "class_a_runner",
+            "TARGET_GUEST": "",
+            "PRERELEASE": "false",
+            "SIGN_WINDOWS": "true",
+            "BUILD_RUNNERS": "true",
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    runner_notes = (runner_cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
+    assert runner_notes.splitlines()[0] == "wasiverse 0.1.1"
+    assert (
+        f"This security release rebuilds the command, libraries, and packages for tag {runner_tag}."
+        " No program is rebuilt, and no install script or package manifest is attached."
+    ) in runner_notes
+    assert "No Homebrew tap serves the attached formula yet." not in runner_notes
+    assert "The Windows command is signed." in runner_notes
+    assert "The Windows command is not signed." not in runner_notes
+    assert "Known in this release:" in runner_notes
+    assert verify_faults(runner_notes, "o/r", runner_tag) == [], runner_notes
+
+    # The single-program security lanes rebuild one program only, with no command, library, or
+    # package.
+    for lane, target, tag in (
+        ("class_b_guest", "jq", "sec-guest-jq-20260418"),
+        ("class_c_python", "python", "sec-guest-python-20260418"),
+    ):
+        cwd = tmp_path / lane
+        cwd.mkdir()
+        done = run_bash(
+            script,
+            cwd,
+            {
+                "VERSION": "0.1.0",
+                "TAG": tag,
+                "REPO": "o/r",
+                "LANE": lane,
+                "TARGET_GUEST": target,
+                "PRERELEASE": "false",
+                "SIGN_WINDOWS": "false",
+                "BUILD_RUNNERS": "false",
+            },
+        )
+        assert done.returncode == 0, done.stderr
+        notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
+        assert notes.splitlines()[0] == "wasiverse 0.1.0"
+        assert (
+            f"This security release rebuilds the {target} program for tag {tag}."
+            " No command, library, or package is attached,"
+            " and nothing is published to PyPI, npm, or crates.io."
+        ) in notes
+        assert "Known in this release:" not in notes
+        assert "The macOS command is signed" not in notes
+        assert "No Homebrew tap" not in notes
+        assert verify_faults(notes, "o/r", tag) == [], notes
 
 
 SIGN_JOBS = ("sign-macos", "sign-windows")
