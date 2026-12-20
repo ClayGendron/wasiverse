@@ -51,8 +51,12 @@ nav:
   - Tutorials:
       - Your First Run:
           - Python: first-run.md
+          - Node and Bun: first-run-node.md
+          - Rust: first-run-rust.md
       - Build an Agent Loop:
           - Python: agent-loop.md
+          - Node and Bun: agent-loop-node.md
+          - Rust: agent-loop-rust.md
   - How-To Guides:
       - Install: install.md
       - Give a Program Files: files.md
