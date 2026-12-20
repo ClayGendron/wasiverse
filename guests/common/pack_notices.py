@@ -1,17 +1,34 @@
-"""Deterministically package runtime, upstream, Rust crate, and CPAN LICENSES into a zip bundle."""
+"""Deterministically package runtime, upstream, Rust crate, and CPAN LICENSES into a zip bundle.
+
+A Rust crate whose package carries no licence file gets a notice written from its Cargo.toml: its
+name, version, authors, and repository, then the text of each licence its expression names, from
+`guests/common/licence-texts/`. A crate that names no licence, or one with no text there, stops
+the build with its name.
+"""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 COMMON_LICENSES = REPO_ROOT / "guests" / "common" / "LICENSES"
+# The text of each licence a crate's Cargo.toml may name, by its SPDX identifier, for a crate whose
+# package carries no licence file of its own.
+LICENCE_TEXTS = REPO_ROOT / "guests" / "common" / "licence-texts"
+# The line of a text that takes the crate's copyright holders.
+COPYRIGHT_LINE = "Copyright (c) <year> <copyright holders>"
+# Licences the build never takes when an expression offers a permissive choice beside them.
+NEVER_ELECTED = ("GPL-", "LGPL-", "AGPL-")
+# A crate of this project is its own code, under the project's licence.
+OWN_CRATE = "wasiverse-"
 FIXED_DATE = (2026, 1, 1, 0, 0, 0)
 
 _NOTICE_PREFIXES = ("license", "licence", "copying", "notice", "copyright", "unlicense", "artistic")
@@ -30,6 +47,116 @@ def _elected_spdx_note(expr: str) -> str:
     if "Artistic-1.0-Perl" in expr:
         return f"Artistic-1.0-Perl (elected from {expr}; zero GPL)"
     return expr
+
+
+_SPDX_TOKEN = re.compile(r"\(|\)|[A-Za-z0-9.+-]+")
+
+
+def _licences_named(expr: str) -> set[str]:
+    """Each licence and exception an SPDX expression names, and the build must ship the text of.
+
+    `OR` offers a choice, and a legacy `/` means the same. A choice that names a GPL-family
+    licence is left out where a choice without one stands beside it, because the build never
+    takes those. Every other choice is kept, so a reader may take any of them."""
+    tokens: list[str] = _SPDX_TOKEN.findall(expr.replace("/", " OR "))
+    pos = 0
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def take() -> str:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError(f"licence expression {expr!r} ends too soon")
+        pos += 1
+        return tokens[pos - 1]
+
+    def choice() -> set[str]:
+        branches = [every()]
+        while peek() == "OR":
+            take()
+            branches.append(every())
+        kept = [b for b in branches if not any(n.startswith(NEVER_ELECTED) for n in b)]
+        return set().union(*(kept or branches))
+
+    def every() -> set[str]:
+        names = one()
+        while peek() == "AND":
+            take()
+            names |= one()
+        return names
+
+    def one() -> set[str]:
+        token = take()
+        if token == "(":
+            names = choice()
+            if take() != ")":
+                raise ValueError(f"licence expression {expr!r} has an unclosed '('")
+            return names
+        if token in ("AND", "OR", "WITH", ")"):
+            raise ValueError(f"licence expression {expr!r} has {token!r} where a licence belongs")
+        names = {token}
+        if peek() == "WITH":
+            take()
+            names.add(take())
+        return names
+
+    found = choice()
+    if peek() is not None:
+        raise ValueError(f"licence expression {expr!r} has {peek()!r} left over")
+    return found
+
+
+def _written_notice(pkg: dict[str, Any], expr: str) -> bytes:
+    """A notice for a crate whose package carries no licence file: what its Cargo.toml says of it,
+    then the text of each licence its expression names."""
+    named = _licences_named(expr)
+    unknown = sorted(n for n in named if not (LICENCE_TEXTS / f"{n}.txt").is_file())
+    if unknown:
+        raise ValueError(
+            f"licence expression {expr!r} names {', '.join(unknown)}, which has no text in "
+            f"{LICENCE_TEXTS.relative_to(REPO_ROOT).as_posix()}/"
+        )
+    authors = ", ".join(pkg.get("authors") or [])
+    holders = authors or f"the {pkg['name']} authors"
+    lines = [
+        f"{pkg['name']} {pkg['version']}",
+        f"Licence: {expr}",
+        f"Authors: {authors or '(none named)'}",
+        f"Repository: {pkg.get('repository') or '(none named)'}",
+        "",
+        "The crate's package carries no licence file. This notice is written from its Cargo.toml:",
+        "the text of each licence its expression names follows.",
+        "",
+    ]
+    # In the order the expression names them, so the notice reads as the expression does.
+    order = [t for t in _SPDX_TOKEN.findall(expr.replace("/", " OR ")) if t in named]
+    for name in dict.fromkeys(order):
+        text = (LICENCE_TEXTS / f"{name}.txt").read_text(encoding="utf-8")
+        text = text.replace(COPYRIGHT_LINE, f"Copyright (c) {holders}")
+        lines += [f"==== {name} ====", text.rstrip("\n"), ""]
+    return "\n".join(lines).encode("utf-8")
+
+
+def _crate_notices(pkg: dict[str, Any], pkg_dir: Path) -> list[tuple[str, bytes]]:
+    """The notice files of one crate, by their name in its folder of the zip."""
+    found: dict[str, bytes] = {}
+    for child in sorted(pkg_dir.iterdir()):
+        low = child.name.lower()
+        if child.is_file() and any(low.startswith(p) for p in _NOTICE_PREFIXES):
+            found[child.name] = child.read_bytes()
+    named_file = pkg.get("license_file")
+    if named_file:
+        path = pkg_dir / named_file
+        if not path.is_file():
+            raise ValueError(f"its Cargo.toml names license-file {named_file!r}, which is absent")
+        found.setdefault(path.name, path.read_bytes())
+    if found:
+        return sorted(found.items())
+    expr = pkg.get("license")
+    if not expr:
+        raise ValueError("names no licence and carries no licence file")
+    return [("LICENSE.txt", _written_notice(pkg, expr))]
 
 
 def _collect_cargo_notices(manifest_path: Path) -> list[tuple[str, bytes]]:
@@ -54,6 +181,7 @@ def _collect_cargo_notices(manifest_path: Path) -> list[tuple[str, bytes]]:
     entries: list[tuple[str, bytes]] = []
     inventory_lines = ["# Third-party Rust crates resolved for wasm32-wasip1\n"]
     seen_pkgs: set[tuple[str, str]] = set()
+    failures: list[str] = []
     for pkg in sorted(meta.get("packages", []), key=lambda p: (p["name"], p["version"])):
         key = (pkg["name"], pkg["version"])
         if key in seen_pkgs:
@@ -61,16 +189,20 @@ def _collect_cargo_notices(manifest_path: Path) -> list[tuple[str, bytes]]:
         seen_pkgs.add(key)
         lic = pkg.get("license") or pkg.get("license_file") or "UNKNOWN"
         inventory_lines.append(f"{pkg['name']} {pkg['version']}: {_elected_spdx_note(lic)}\n")
-        pkg_dir = Path(pkg["manifest_path"]).parent
-        if not pkg_dir.is_dir():
+        if pkg["name"].startswith(OWN_CRATE):
             continue
-        for child in sorted(pkg_dir.iterdir()):
-            if not child.is_file():
-                continue
-            low = child.name.lower()
-            if any(low.startswith(p) for p in _NOTICE_PREFIXES):
-                arc = f"crates/{pkg['name']}-{pkg['version']}/{child.name}"
-                entries.append((arc, child.read_bytes()))
+        try:
+            files = _crate_notices(pkg, Path(pkg["manifest_path"]).parent)
+        except (OSError, ValueError) as err:
+            failures.append(f"{pkg['name']} {pkg['version']}: {err}")
+            continue
+        for name, data in files:
+            entries.append((f"crates/{pkg['name']}-{pkg['version']}/{name}", data))
+    if failures:
+        # A crate shipped without its licence's text is a broken build, never a skipped crate.
+        raise SystemExit(
+            "pack_notices: no notice for these crates:\n" + "\n".join(f"  {f}" for f in failures)
+        )
     entries.append(("THIRD-PARTY-CRATES.txt", "".join(inventory_lines).encode("utf-8")))
     return entries
 
