@@ -1788,6 +1788,16 @@ testCase("a_buffer_the_library_hands_over_holds_those_bytes_alone", async () => 
   out(await runWasmAsync(loadWasm("tool_frames"), ["calls"], { stdin, tools: [blob] }));
   sprinkle();
   check("seed", deterministic(Buffer.alloc(32, 7)).seed);
+  // A memory source's files, from text and from bytes, at sizes below, at, and above the size
+  // Node takes a Buffer from its shared pool.
+  for (const size of [1, 4095, 4096, 8192]) {
+    const source = new MemorySource({ text: "t".repeat(size), bytes: Buffer.alloc(size, 9) });
+    sprinkle();
+    for (const [name, bytes] of Object.entries(source.files)) {
+      check(`memory file ${name} ${size}`, bytes);
+      assert.equal(bytes.length, size);
+    }
+  }
   assert.deepEqual(showed, []);
   for (const what of ["host call", "output", "tool bytes"]) assert.ok(seen.has(what), what);
 });

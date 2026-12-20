@@ -8,6 +8,7 @@ const {
   checkPlain,
   toBuffer,
   isWhole,
+  wholeBuffer,
   mapJsErrno,
   fsErr,
   describeError,
@@ -263,11 +264,12 @@ class MemorySource {
     Object.freeze(this);
   }
 
-  // Each file's name within the mount, with no leading `/`, and a copy of its bytes.
+  // Each file's name within the mount, with no leading `/`, and a copy of its bytes in memory
+  // of its own, as a small copy from Node's shared pool would show other code's bytes.
   get files() {
     const { files } = heldOf(this);
     return Object.freeze(
-      Object.fromEntries([...files].map(([name, bytes]) => [name, Buffer.from(bytes)]))
+      Object.fromEntries([...files].map(([name, bytes]) => [name, wholeBuffer(Buffer.from(bytes))]))
     );
   }
 
