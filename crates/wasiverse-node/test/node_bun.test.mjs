@@ -3941,6 +3941,83 @@ testCase("a_handle_reply_of_another_variant_is_a_fault_that_names_what_it_takes"
   }
 });
 
+// A handle read answers with the bytes a provider holds as a Node developer holds them: a
+// Buffer, such as `fs.readSync` fills, a Uint8Array of any realm, or an array of byte values. A
+// link's target and a listing's names are text. Any other value is a fault whose reason names
+// what came, never the bridge's own words.
+testCase("a_handle_read_answers_with_a_buffer_a_uint8array_or_byte_values", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const read = { ReadAt: { handle: 1, offset: 0, max_bytes: 4 } };
+  const link = { Readlink: { path: "l" } };
+  const list = { ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } };
+  const takes = "a Buffer, a Uint8Array, or an array of byte values";
+  const detached = new Uint8Array(new ArrayBuffer(2));
+  structuredClone(detached.buffer, { transfer: [detached.buffer] });
+  const claims = new Proxy(new Uint8Array(2), {});
+  for (const how of ["sync", "async"]) {
+    const served = async (reply, request) => {
+      const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+      try {
+        return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+      } catch (err) {
+        return here.errors.fsError(err);
+      }
+    };
+    for (const [bytes, what] of [
+      [Buffer.from("hi!"), "a Buffer"],
+      [Buffer.from("xxhi!").subarray(2), "a Buffer over part of its memory"],
+      [new Uint8Array([104, 105, 33]), "a Uint8Array"],
+      [vm.runInNewContext("new Uint8Array([104, 105, 33])"), "another realm's Uint8Array"],
+      [[104, 105, 33], "an array of byte values"],
+    ]) {
+      assert.deepEqual(await served({ Bytes: bytes }, read), { reply: { Bytes: [104, 105, 33] } }, what);
+    }
+    assert.deepEqual(await served({ Bytes: Buffer.alloc(0) }, read), { reply: { Bytes: [] } });
+    for (const [bytes, what] of [
+      ["hi", 'the text "hi"'],
+      [new Int8Array(2), "an object of type Int8Array"],
+      [new ArrayBuffer(2), "an object of type ArrayBuffer"],
+      [{ 0: 104 }, "an object of type Object"],
+      [claims, "an object that only claims to be a Uint8Array"],
+      [[104, 256], "an array whose item 1 is the number 256"],
+      [[1.5], "an array whose item 0 is the number 1.5"],
+      [[-1], "an array whose item 0 is the number -1"],
+      [["1"], 'an array whose item 0 is the text "1"'],
+      [[104, , 105], "an array with a hole at item 1"],
+    ]) {
+      assert.deepEqual(await served({ Bytes: bytes }, read), fault(`handle: ReadAt's Bytes is ${takes}, not ${what}`), what);
+    }
+    assert.deepEqual(
+      await served({ Bytes: detached }, read),
+      fault("handle: ReadAt's Bytes is a Uint8Array whose memory was detached, which has no bytes to read")
+    );
+
+    // A link's target is text, whole UTF-16, as UTF-8 holds it.
+    assert.deepEqual(await served({ LinkTarget: "t" }, link), { reply: { LinkTarget: "t" } });
+    assert.deepEqual(
+      await served({ LinkTarget: Buffer.from("t") }, link),
+      fault("handle: Readlink's LinkTarget is text, not an object of type Buffer")
+    );
+    assert.deepEqual(
+      await served({ LinkTarget: "t\ud800" }, link),
+      fault("handle: Readlink's LinkTarget is text with a lone surrogate, which UTF-8 cannot hold")
+    );
+
+    // So is each name in a listing.
+    const page = (name) => ({ DirPage: { entries: [{ name, ino: 1, file_type: "RegularFile" }], next_cursor: null } });
+    assert.deepEqual((await served(page("n"), list)).reply.DirPage.entries[0].name, "n");
+    assert.deepEqual(
+      await served(page(Buffer.from("n")), list),
+      fault("handle: a DirPage entry's name is text, not an object of type Buffer")
+    );
+    assert.deepEqual(
+      await served(page("n\udc00"), list),
+      fault("handle: a DirPage entry's name is text with a lone surrogate, which UTF-8 cannot hold")
+    );
+  }
+});
+
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);

@@ -243,11 +243,12 @@ function handleProvider(log, file) {
 }
 
 // A provider that serves by handle, at `/h`, over files in memory, as Python's test does. It
-// returns each errno it gives, as a handle provider may. A file's size is the one the case sets
-// for it, where it sets one, but at its open for a file whose size the case sets late. Each file
-// and folder has an inode number of its own, which it keeps across a rename, as on a disk. Once a
-// call has done its work, it answers with the value the case sets for its method and path, as
-// Python's test names them, where it sets one: as its whole reply, or as a write's count.
+// returns each errno it gives, as a handle provider may, and answers a read with a Buffer, as
+// `fs.readSync` fills one. A file's size is the one the case sets for it, where it sets one, but
+// at its open for a file whose size the case sets late. Each file and folder has an inode number
+// of its own, which it keeps across a rename, as on a disk. Once a call has done its work, it
+// answers with the value the case sets for its method and path, as Python's test names them,
+// where it sets one: as its whole reply, or as a write's count.
 function handleTree(c) {
   const at = (q) => `/${String(q).replace(/^\/+|\/+$/g, "")}`;
   let files = new Map(Object.entries(c.handle_files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
@@ -311,7 +312,7 @@ function handleTree(c) {
         case "ReadAt": {
           const data = files.get(opened.get(p.handle)) || Buffer.alloc(0);
           const start = Number(p.offset);
-          return answer("read_at", opened.get(p.handle), { Bytes: [...data.subarray(start, start + Number(p.max_bytes))] });
+          return answer("read_at", opened.get(p.handle), { Bytes: data.subarray(start, start + Number(p.max_bytes)) });
         }
         case "Write": {
           const q = opened.get(p.handle);

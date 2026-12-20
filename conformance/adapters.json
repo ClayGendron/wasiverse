@@ -1373,6 +1373,18 @@
         "stdout": "stat 29\nopen 29\nfstat 29\nread 29\nlist 29\n1\n",
         "faults_count": 5
       }
+    },
+    {
+      "id": "a_handle_provider_s_read_answers_with_the_bytes_it_holds",
+      "files": {},
+      "handle_files": {
+        "/a": "abÿc"
+      },
+      "code": "import os\nprint(open('/h/a', 'rb').read())\nfd = os.open('/h/a', os.O_RDONLY)\nprint(os.pread(fd, 2, 1))\nos.close(fd)\n",
+      "expect": {
+        "stdout": "b'ab\\xffc'\nb'b\\xff'\n",
+        "faults_count": 0
+      }
     }
   ]
 }

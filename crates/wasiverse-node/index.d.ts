@@ -282,7 +282,13 @@ export type FileRequest =
  * A mount served by open handle: one function answers each file request as the engine writes it.
  * A request that changes files and carries no value back, such as `Mkdir` or `Close`, is answered
  * with nothing, `"Unit"`, or an `Errno`, and a `Write` with `{ Written: n }`, from 0 to the bytes
- * it was given. Any other answer is a fault, and the change the function made may stand.
+ * it was given. Any other answer is a fault, and the change the function made may stand. A
+ * request that carries a value back is answered with its one variant or an `Errno`: `Open` with
+ * `{ Opened: { handle, stat } }`, `ReadAt` with `{ Bytes: bytes }`, the bytes a `Buffer`, a
+ * `Uint8Array`, or an array of byte values, `StatPath` and `StatHandle` with `{ Stat: stat }`,
+ * `ReaddirPage` with `{ DirPage: { entries, next_cursor } }`, and `Readlink` with
+ * `{ LinkTarget: text }`. A link's target and a listing's names are text. Another variant, or
+ * anything else in its place, is a fault.
  */
 export interface HandleFileProvider {
   handle(request: FileRequest): unknown | Promise<unknown>;

@@ -463,21 +463,120 @@ function handleReply(req, reply) {
     );
   }
   if (kind === "Write") checkWritten(reply, req.Write.data.length);
+  if (kind === "ReadAt" || kind === "Readlink") return carried(kind, reply);
   const wire = toWire(reply);
-  if (Object.hasOwn(VALUE_REPLIES, kind)) checkVariant(kind, reply, wire);
+  if (Object.hasOwn(VALUE_REPLIES, kind)) checkVariant(kind, reply, wireKeys(wire));
   if (kind === "StatPath" || kind === "StatHandle") checkHandleStat(wire, "Stat");
   if (kind === "Open") checkHandleStat(wire, "Opened");
+  if (kind === "ReaddirPage") checkDirPage(reply, wire);
   return wire;
+}
+
+// The keys of a reply's copy, `wire`, of plain values alone, so reading it never throws.
+function wireKeys(wire) {
+  return wire !== null && typeof wire === "object" && !Array.isArray(wire) ? Object.keys(wire) : [];
+}
+
+// The answer to a read or to a link, as the addon reads it, made here from the one value it
+// carries, read once: a read's bytes as an array of byte values, and a link's target as text.
+// A key whose value is undefined is left out, as a copy of any other answer leaves it.
+function carried(kind, reply) {
+  let entries = [];
+  try {
+    if (reply !== null && typeof reply === "object" && !Array.isArray(reply)) {
+      entries = Object.entries(reply).filter(([, value]) => value !== undefined);
+    }
+  } catch (err) {
+    throw readingFault(err, "bad answer: it cannot be read: ");
+  }
+  checkVariant(kind, reply, entries.map(([key]) => key));
+  const value = entries[0][1];
+  if (kind === "Readlink") return { LinkTarget: checkedText(value, "Readlink's LinkTarget") };
+  return { Bytes: byteValues(value) };
+}
+
+const BYTES_TAKEN = "a Buffer, a Uint8Array, or an array of byte values";
+
+// A read's bytes as the array of byte values the addon reads: a Buffer or a Uint8Array of any
+// realm, read as `viewedBytes` reads a memory file's, since a Buffer is what `fs.readSync` fills,
+// or an array of whole numbers from 0 to 255. Anything else is a fault that names what came, a
+// Proxy over a Uint8Array among them, never the bridge's own words for a map.
+function byteValues(bytes) {
+  const refused = (what) => providerFault(`handle: ReadAt's Bytes is ${BYTES_TAKEN}, not ${what}`);
+  if (typedArrayName.call(bytes) === "Uint8Array") {
+    let view;
+    try {
+      view = viewedBytes(bytes, "ReadAt's Bytes");
+    } catch (err) {
+      throw providerFault(`handle: ${err.message}`);
+    }
+    const out = new Array(view.length);
+    for (let i = 0; i < view.length; i++) out[i] = view[i];
+    return out;
+  }
+  if (!Array.isArray(bytes)) {
+    if (bytes === null || typeof bytes !== "object") throw refused(describedReply(bytes));
+    const named = refusedKind(bytes, "Uint8Array");
+    throw refused(named.startsWith("an ") ? named : `an object of type ${named}`);
+  }
+  // A hole is no byte, and never one a change to `Array.prototype` lends.
+  try {
+    const length = bytes.length;
+    const out = new Array(length);
+    for (let i = 0; i < length; i++) {
+      if (!Object.hasOwn(bytes, i)) throw refused(`an array with a hole at item ${i}`);
+      const byte = bytes[i];
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
+        throw refused(`an array whose item ${i} is ${describedReply(byte)}`);
+      }
+      out[i] = byte;
+    }
+    return out;
+  } catch (err) {
+    throw readingFault(err, "bad answer: it cannot be read: ");
+  }
+}
+
+// `text`, a link's target or a name a provider gave, which `what` names, when it is text that
+// UTF-8 holds. A lone surrogate would cross as U+FFFD, another name, so it is a fault.
+function checkedText(text, what) {
+  if (typeof text !== "string") throw providerFault(`handle: ${what} is text, not ${describedReply(text)}`);
+  if (!text.isWellFormed()) {
+    throw providerFault(`handle: ${what} is text with a lone surrogate, which UTF-8 cannot hold`);
+  }
+  return text;
+}
+
+// Refuse a listing whose entry's name is not text UTF-8 holds. `wire` is the reply's copy, which
+// holds a Buffer as an object of its bytes, so a name that is not text is named by what the
+// provider gave. A reply of another shape is the addon's to refuse.
+function checkDirPage(reply, wire) {
+  const entries = ownValue(ownValue(wire, "DirPage"), "entries");
+  if (!Array.isArray(entries)) return;
+  entries.forEach((entry, i) => {
+    const name = ownValue(entry, "name");
+    if (typeof name === "string") {
+      checkedText(name, "a DirPage entry's name");
+      return;
+    }
+    let given = name;
+    try {
+      given = reply.DirPage.entries[i].name;
+    } catch {
+      // The copy's value names it then.
+    }
+    const what = describedReply(typeof given === "string" ? name : given);
+    throw providerFault(`handle: a DirPage entry's name is text, not ${what}`);
+  });
 }
 
 // Refuse a reply to `kind`, a request whose answer carries a value, unless its one key is the
 // variant that request takes. Another variant, the text "Unit", or a key beside the variant
 // would reach the program as EIO with no word in the record, so each is a fault that names what
 // came and what the request takes, as Python's adapter faults an answer of the wrong type.
-// `wire` is the reply's copy, of plain values alone, so reading it never throws.
-function checkVariant(kind, reply, wire) {
+// `keys` are the reply's own keys whose values are not undefined.
+function checkVariant(kind, reply, keys) {
   const [variant, takes] = VALUE_REPLIES[kind];
-  const keys = wire !== null && typeof wire === "object" && !Array.isArray(wire) ? Object.keys(wire) : [];
   if (keys.length === 1 && keys[0] === variant) return;
   throw providerFault(
     `handle: returned ${replyShape(reply, keys)} for ${kind}, which is answered with ${takes} or an Errno`
