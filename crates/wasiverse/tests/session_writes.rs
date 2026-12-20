@@ -967,3 +967,80 @@ fn a_caller_that_leaves_once_its_turn_has_ended_ends_the_session_with_no_shutdow
     assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
     assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
 }
+
+/// A mount that serves as `inner` does, and trips `cancel` once it has answered the call `at`
+/// names, as a caller's code that cancels from inside its own mount does.
+struct Trips {
+    inner: Arc<Ledger>,
+    at: &'static str,
+    cancel: CancelHandle,
+}
+
+impl HandleFileProvider for Trips {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let call = Ledger::call(&request);
+        let answer = self.inner.serve(request);
+        if call == self.at {
+            self.cancel.cancel();
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_cancel_during_a_turns_hand_over_ends_the_turn_and_the_session_cancelled() {
+    // The turn holds two files, `a` and `b`, and the caller's mount cancels the turn from inside
+    // the hand-over's call for `a`. What the mount answered stays answered. Nothing more is
+    // synced or committed: each file still open is closed with no commit. The turn is stopped
+    // `cancelled`, and the session ends with it, its shutdown skipped, whatever ending the
+    // program had made.
+    let rows: [(&str, &str, &[&str]); 3] = [
+        (
+            "n",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        (
+            "q",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        ("x", "close a", &["close b keeps=false"]),
+    ];
+    for (code, at, after) in rows {
+        let ledger = Arc::new(Ledger::default());
+        let cancel = CancelHandle::new();
+        let trips = Arc::new(Trips {
+            inner: ledger.clone(),
+            at,
+            cancel: cancel.clone(),
+        });
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let session = wv
+            .open_session("duet", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(MountSource::Provider(trips), "/work")];
+                opts
+            })
+            .unwrap();
+        let mut opts = TurnOptions::default();
+        opts.cancel = Some(cancel);
+        let done = session.run(code, opts).unwrap();
+        let entries = ledger.entries();
+        let tripped = entries.iter().position(|e| e.starts_with(at)).unwrap();
+        let row = format!("{code} at {at}: {entries:?}");
+        assert_eq!(entries[tripped + 1..], *after, "{row}");
+        assert_eq!(done.stopped, Some(StopReason::Cancelled), "{row}");
+        assert_eq!(
+            session.ended_reason(),
+            Some(SessionEnd::Stopped(StopReason::Cancelled)),
+            "{row}"
+        );
+        assert_eq!(
+            session.shutdown_outcome(),
+            Some(ShutdownOutcome::Skipped),
+            "{row}"
+        );
+    }
+}

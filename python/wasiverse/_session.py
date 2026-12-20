@@ -497,7 +497,11 @@ class Session:
             cancel,
             False,
         )
-        return self._door_finish(turn, lambda: _drive.drive_sync(*turn[:2], cancel=turn[2]))
+        # Only the caller's own `cancel` cancels the run. A close sets the turn's event to end a
+        # wait in Python on a gate or a tool, and stops the program itself, as a close.
+        return self._door_finish(
+            turn, lambda: _drive.drive_sync(*turn[:2], cancel=cancel, leaves=True)
+        )
 
     async def run_async(
         self,

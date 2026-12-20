@@ -5433,6 +5433,82 @@ testCase("a_signal_aborted_in_the_hand_over_calls_the_mount_no_more", async () =
   }
 });
 
+// A mount served by handle for the trio programs: `a.txt`, `b.txt`, and `c.txt` are handles 1,
+// 2, and 3. It logs each sync and close by the file's name, and calls `onCall` with what it
+// logged once it has answered. With `asynchronous` its method returns a promise.
+function trioHandles(log, onCall = () => {}, asynchronous = false) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const name = (h) => "abc"[h - 1];
+  const handle = (req) => {
+    const kind = Object.keys(req)[0];
+    const p = req[kind];
+    if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+    if (kind === "Open") return { Opened: { handle: 1 + "abc".indexOf(p.path.slice(-5, -4)), stat } };
+    if (kind === "StatHandle") return { Stat: stat };
+    if (kind === "Write") return { Written: p.data.length };
+    let entry = null;
+    if (kind === "Sync") entry = `sync ${name(p.handle)}`;
+    if (kind === "Close") entry = `close ${name(p.handle)} keeps=${p.commit}`;
+    if (entry !== null) {
+      log.push(entry);
+      onCall(entry);
+    }
+    return "Unit";
+  };
+  return new Mount({ handle: asynchronous ? async (req) => handle(req) : handle }, "/work", { writable: true });
+}
+
+// A front door whose catalog holds the session program `trio`.
+function trioFront(dir) {
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "trio", "", true, false, "reactor", loadWasm("session_trio")),
+  );
+  return storeFront({ dir, manifestPath });
+}
+
+// The program leaves `a`, `b`, and `c` open, and its turn returns, or its run exits. The
+// caller's signal aborts from inside the mount's call for `a`, the first file handed over: its
+// sync in a turn, its committing close at a run's exit. What the mount answered stays answered.
+// No file call reaches the mount after it but a close with no commit for each file still open.
+// The call is stopped `cancelled`, and a session ends with it, its shutdown skipped.
+testCase("a_signal_aborted_in_the_hand_over_closes_each_open_file_and_ends_cancelled", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-trio-"));
+  const wv = trioFront(dir);
+  try {
+    for (const how of ["run", "runAsync", "runWasm", "runWasmAsync"]) {
+      for (const asynchronous of how.endsWith("Async") ? [false, true] : [false]) {
+        const log = [];
+        const ac = new AbortController();
+        const oneShot = how.startsWith("runWasm");
+        const first = oneShot ? "close a keeps=true" : "sync a";
+        const mount = trioHandles(log, (entry) => { if (entry === first) ac.abort(); }, asynchronous);
+        const options = { mounts: [mount], signal: ac.signal };
+        const at = `${how}${asynchronous ? " with an async mount" : ""}`;
+        let done;
+        let sess = null;
+        if (oneShot) {
+          done = await wv[how](loadWasm("run_trio"), ["trio"], options);
+        } else {
+          sess = wv.openSession("trio", { mounts: [mount] });
+          done = await sess[how]("n", { signal: ac.signal });
+        }
+        const after = log.slice(log.indexOf(first) + 1);
+        const open = oneShot ? "bc" : "abc";
+        assert.deepEqual(after, [...open].map((f) => `close ${f} keeps=false`), `${at}: ${JSON.stringify(log)}`);
+        assert.equal(done.stopped, "cancelled", at);
+        if (sess !== null) {
+          assert.equal(sess.endedReason, "cancelled", at);
+          assert.equal(sess.shutdownOutcome, "skipped", at);
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;

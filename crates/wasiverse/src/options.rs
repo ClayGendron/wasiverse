@@ -296,6 +296,16 @@ impl CancelHandle {
         self.0.cancelled.load(Ordering::Acquire)
     }
 
+    /// Stop every run this handle was given for a caller that leaves, by an interrupt or a
+    /// cancelled task, and ends the session as a leave does: a turn whose program had already
+    /// ended keeps its ending for the leave, where [`Self::cancel`] ends it `cancelled`.
+    pub(crate) fn leave(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        for (_, engine) in self.running().iter() {
+            engine.leave();
+        }
+    }
+
     fn running(&self) -> std::sync::MutexGuard<'_, Running> {
         self.0.running.lock().unwrap_or_else(|e| e.into_inner())
     }

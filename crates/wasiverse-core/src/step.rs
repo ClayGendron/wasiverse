@@ -42,6 +42,10 @@ pub(crate) enum EpochStop {
 #[derive(Clone)]
 pub struct CancelHandle {
     cancelled: Arc<AtomicBool>,
+    /// The stop is a session's close, which lets a turn that ran to its end hand its files over.
+    closing: Arc<AtomicBool>,
+    /// The stop is for a caller that leaves, whose session ends as a leave ends it.
+    leaving: Arc<AtomicBool>,
     engine: Arc<Engine>,
 }
 
@@ -49,13 +53,33 @@ impl CancelHandle {
     pub(crate) fn new(engine: Arc<Engine>) -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
+            closing: Arc::new(AtomicBool::new(false)),
+            leaving: Arc::new(AtomicBool::new(false)),
             engine,
         }
     }
 
+    /// The caller's cancel. It stops the program, and a turn's hand-over of its open files too:
+    /// from here each file still open is closed with no commit, and the run or the turn ends
+    /// `cancelled`, whatever ending the program had made.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         self.engine.increment_epoch();
+    }
+
+    /// Stop the program for a caller that leaves, by an interrupt or a cancelled task, and
+    /// that ends its session as a leave does once the step under way returns. It is
+    /// [`Self::cancel`], except that a turn whose program had already ended keeps its own
+    /// ending, for the leave to end the session with.
+    pub fn leave(&self) {
+        self.leaving.store(true, Ordering::Release);
+        self.cancel();
+    }
+
+    /// Stop the program for a close of its session.
+    pub(crate) fn stop_for_close(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -64,10 +88,8 @@ impl CancelHandle {
 
     pub(crate) fn clear(&self) {
         self.cancelled.store(false, Ordering::Release);
-    }
-
-    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancelled)
+        self.closing.store(false, Ordering::Release);
+        self.leaving.store(false, Ordering::Release);
     }
 }
 
@@ -249,6 +271,10 @@ pub struct StoreState {
     pub(crate) slot: SharedStepSlot,
     pub(crate) next_seq: Arc<AtomicU64>,
     pub(crate) cancelled: Arc<AtomicBool>,
+    /// The cancel is a close's, as [`CancelHandle`] keeps it.
+    closing: Arc<AtomicBool>,
+    /// The cancel is for a caller that leaves, as [`CancelHandle`] keeps it.
+    leaving: Arc<AtomicBool>,
     pub(crate) ticker: EpochTicker,
     pub(crate) deadline_tick: Option<u64>,
     pub(crate) deadline_instant: Option<Instant>,
@@ -265,7 +291,7 @@ impl StoreState {
         door: DoorState,
         limiter: WasiverseLimiter,
         slot: SharedStepSlot,
-        cancelled: Arc<AtomicBool>,
+        cancel: &CancelHandle,
         ticker: EpochTicker,
     ) -> Self {
         Self {
@@ -274,7 +300,9 @@ impl StoreState {
             limiter,
             slot,
             next_seq: Arc::new(AtomicU64::new(1)),
-            cancelled,
+            cancelled: Arc::clone(&cancel.cancelled),
+            closing: Arc::clone(&cancel.closing),
+            leaving: Arc::clone(&cancel.leaving),
             ticker,
             deadline_tick: None,
             deadline_instant: None,
@@ -290,14 +318,27 @@ impl StoreState {
     }
 
     /// The ending the program's open files go by now: `ending`, until the caller gives up the
-    /// turn's event, and [`Ending::Stopped`] from then on, since what the caller never answered
-    /// was never handed over.
+    /// turn's event or cancels, and [`Ending::Stopped`] from then on, since what the caller
+    /// never answered was never handed over. A close's cancel changes nothing here: a program
+    /// that ran to its end before the close still hands its files over.
     pub(crate) fn files_go_by(&self, ending: Ending) -> Ending {
-        if self.event_given_up() {
+        let cancelled =
+            self.cancelled.load(Ordering::Acquire) && !self.closing.load(Ordering::Acquire);
+        if self.event_given_up() || cancelled {
             Ending::Stopped
         } else {
             ending
         }
+    }
+
+    /// Whether the caller's own cancel came: not a close's, and not one for a caller that
+    /// leaves. Such a cancel ends the run or the turn `cancelled` even after the program ended
+    /// itself, since it may have cut the hand-over of its files short.
+    pub(crate) fn cancel_ends_it(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            && !self.closing.load(Ordering::Acquire)
+            && !self.leaving.load(Ordering::Acquire)
+            && !self.event_given_up()
     }
 
     pub(crate) fn yield_raw(
@@ -814,14 +855,7 @@ impl StepMachine {
         let door_max_request_bytes = door.cap_handle();
         let limiter = WasiverseLimiter::new(config.max_memory_bytes, max_table_elements);
 
-        let state = StoreState::new(
-            wasi,
-            door,
-            limiter,
-            Arc::clone(&slot),
-            cancel.flag(),
-            ticker,
-        );
+        let state = StoreState::new(wasi, door, limiter, Arc::clone(&slot), &cancel, ticker);
         let fuel_budget = Arc::clone(&state.fuel_budget);
         let fuel_remaining = Arc::clone(&state.fuel_remaining);
 
@@ -983,6 +1017,17 @@ impl StepMachine {
                 _ => Ending::Stopped,
             };
             end_open_files(&mut store, ending).await;
+            // A cancel that came after the program exited, during the hand-over of its open
+            // files or before the result is made, cut the hand-over short. The run is stopped
+            // `cancelled`, as one cancelled while its program ran: what the caller answered
+            // stays answered, and each file still open is closed with no commit.
+            let (termination, reported_fuel) =
+                if ending != Ending::Stopped && store.data().cancel_ends_it() {
+                    end_open_files(&mut store, Ending::Stopped).await;
+                    (Termination::Cancelled, None)
+                } else {
+                    (termination, reported_fuel)
+                };
 
             Ok(RunOutput {
                 termination,

@@ -110,9 +110,11 @@ class _Interrupt:
     to a wakeup socket by the C handler at once, is what stops the program and its tools; the
     handler then marks the call, and the loop raises `KeyboardInterrupt` once it has ended."""
 
-    def __init__(self, run: Any, answers: Answers) -> None:
+    def __init__(self, run: Any, answers: Answers, *, leaves: bool) -> None:
         self.raised = False
         self._run, self._answers = run, answers
+        # A session's caller leaves its turn at Ctrl-C, and the session ends as a leave ends it.
+        self._cancel = run.cancel_leaving if leaves else run.cancel
         self._prev: Any = signal.getsignal(signal.SIGINT)
         self._reader, writer = socket.socketpair()
         writer.setblocking(False)
@@ -125,7 +127,7 @@ class _Interrupt:
         self._watcher.start()
 
     def _stop(self) -> None:
-        self._run.cancel()
+        self._cancel()
         self._answers.cancel_tools()
 
     def _on_sigint(self, _signum: int, _frame: Any) -> None:
@@ -151,12 +153,17 @@ class _Interrupt:
         self._watcher.join(timeout=1.0)
 
 
-def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) -> dict[str, Any]:
+def drive_sync(
+    run: Any, answers: Answers, *, cancel: threading.Event | None, leaves: bool = False
+) -> dict[str, Any]:
     """Step `run` to its end on this thread. Ctrl-C and the caller's `cancel` stop the program,
-    and Ctrl-C is raised again once it has stopped."""
+    and Ctrl-C is raised again once it has stopped. With `leaves`, a session's turn, Ctrl-C is
+    the caller leaving the turn, and its owner ends the session as a leave ends it."""
     done_ev, watcher = _start_cancel_bridge(cancel, run)
     interrupt = (
-        _Interrupt(run, answers) if threading.current_thread() is threading.main_thread() else None
+        _Interrupt(run, answers, leaves=leaves)
+        if threading.current_thread() is threading.main_thread()
+        else None
     )
     try:
         while True:
@@ -309,7 +316,9 @@ async def _drive_async(
         try:
             event = await asyncio.shield(in_flight)
         except asyncio.CancelledError:
-            await drain(in_flight, run.cancel)
+            # A session's caller leaves its turn, and its owner ends the session as a leave
+            # ends it, even when the step it waited for ends the turn.
+            await drain(in_flight, run.cancel_leaving if abandons else run.cancel)
             # A one-shot run's step may have handed back a file call, such as a close of its
             # exit, that the leave must still end; a session's owner ends its turn itself.
             if not abandons and not in_flight.cancelled() and in_flight.exception() is None:

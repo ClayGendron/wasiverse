@@ -1550,3 +1550,85 @@ def test_a_second_close_of_a_released_handle_is_no_fault(asynchronous: bool) -> 
     else:
         reply = adapter.handle_sync(0, request)
     assert reply == {"seq": 0, "kind": "fs", "reply": "unit"}, reply
+
+
+THREE_FILES_LEFT_OPEN = "import os\n" + "".join(
+    f"{n} = os.open('/w/{n}.txt', os.O_WRONLY | os.O_CREAT)\nos.write({n}, b'turn wrote {n}')\n"
+    for n in "abc"
+)
+
+
+class CancellingSource(LoggingSource):
+    """A path provider that sets `cancel` from inside its write of `/a.txt` with bytes, the first
+    of the three files a finished turn or an exit hands over, once it has kept it."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        super().__init__()
+        self.cancel = cancel
+        self.cancelled_at: int | None = None
+
+    def write(self, path: str, data: bytes) -> None:
+        super().write(path, data)
+        if data and path == "/a.txt" and self.cancelled_at is None:
+            self.cancelled_at = len(self.log)
+            self.cancel.set()
+
+
+class CancellingHandles(StagingHandles):
+    """A provider by handle that sets `cancel` from inside the hand-over's call for `/a.txt`, the
+    first of three files: its sync in a turn, its close in a run's exit, once it has answered."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        super().__init__("")
+        self.cancel = cancel
+        self.cancelled_at: int | None = None
+
+    def _cancels(self, path: str) -> None:
+        if path == "/a.txt" and self.cancelled_at is None:
+            self.cancelled_at = len(self.log)
+            self.cancel.set()
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        super().sync(handle, data_only=data_only)
+        self._cancels(self.staged[handle][0])
+
+    def close(self, handle: int, *, commit: bool = True) -> None:
+        path = self.staged[handle][0] if handle in self.staged else ""
+        super().close(handle, commit=commit)
+        if commit:
+            self._cancels(path)
+
+
+@pytest.mark.parametrize("kind", ["a path provider", "a provider by handle"])
+@pytest.mark.parametrize("call", ["a session's turn", "a one-shot run"])
+def test_a_cancel_during_the_hand_over_stops_it_and_closes_each_open_file(
+    artifacts_ready: Path, call: str, kind: str
+) -> None:
+    """The program leaves `a`, `b`, and `c` open, and its turn returns, or its run exits. The
+    caller's `cancel` is set from inside the provider's call for `a`, the first file handed
+    over. What the provider answered stays answered: `a`'s write, sync, or committing close.
+    No file call reaches the mount after it but a close with `commit` false for each file still
+    open. The call is stopped `cancelled`, and a session ends with it, its shutdown skipped."""
+    cancel = threading.Event()
+    source: Any = CancellingSource(cancel) if "path" in kind else CancellingHandles(cancel)
+    mounts = [wasiverse.Mount(source, "/w", writable=True)]
+    if call == "a one-shot run":
+        r = wasiverse.run("python", ["-c", THREE_FILES_LEFT_OPEN], mounts=mounts, cancel=cancel)
+    else:
+        s = wasiverse.open_session("python", mounts=mounts)
+        s.run("x = 1")
+        r = s.run(THREE_FILES_LEFT_OPEN, cancel=cancel)
+        assert (s.ended_reason, s.shutdown_outcome) == ("cancelled", "skipped"), source.log
+        assert _staged(s) == (0, 0)
+    assert r.stopped == "cancelled", (r, source.log)
+    assert source.cancelled_at is not None, source.log
+    after = source.log[source.cancelled_at :]
+    if isinstance(source, CancellingHandles):
+        assert after == [("close", f"/{n}.txt", False) for n in "abc"[call == "a one-shot run" :]]
+        assert source.staged == {}, source.log
+        kept = {"/a.txt": b"turn wrote a"} if call == "a one-shot run" else {}
+        assert source.files == {"/a.txt": b"", "/b.txt": b"", "/c.txt": b"", **kept}, source.log
+    else:
+        assert after == [], source.log
+        assert source.files["/a.txt"] == b"turn wrote a", source.log
+        assert source.files.get("/b.txt", b"") == source.files.get("/c.txt", b"") == b""

@@ -229,7 +229,7 @@ impl SessionMachine {
             door,
             limiter,
             Arc::clone(&slot),
-            cancel.flag(),
+            &cancel,
             ticker.clone(),
         );
         let abandoned = Arc::clone(&state.abandoned);
@@ -597,7 +597,7 @@ impl SessionMachine {
             }
             SessionPhase::InTurn => {
                 self.close_requested = true;
-                self.cancel.cancel();
+                self.cancel.stop_for_close();
                 Closing::Recorded
             }
             SessionPhase::Snapshotting => {
@@ -881,6 +881,24 @@ impl SessionMachine {
             // the files open, so the turn's own writes never wait on a shutdown that may not
             // reach the mount, and its record names any that fail.
             end_open_files(&mut live.store, ending).await;
+
+            // A cancel of the caller's that came after the program ended itself, during the
+            // hand-over or before the turn's result is made, cut the hand-over short. The turn
+            // is stopped `cancelled`, as one cancelled while its program ran, and so is the
+            // session: what the caller answered stays answered, and each file still open is
+            // closed with no commit, so none is left open with writes it never handed over.
+            let (term, fuel_opt, ended_reason, ending) =
+                if ending != Ending::Stopped && live.store.data().cancel_ends_it() {
+                    end_open_files(&mut live.store, Ending::Stopped).await;
+                    (
+                        Termination::Cancelled,
+                        None,
+                        Some(SessionEnd::Stopped(Termination::Cancelled)),
+                        Ending::Stopped,
+                    )
+                } else {
+                    (term, fuel_opt, ended_reason, ending)
+                };
 
             let output = TurnOutput {
                 termination: term,
@@ -1672,14 +1690,7 @@ where
     let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
     let door = DoorState::new(config.host_door_enabled, config.max_host_call_bytes);
     let limiter = WasiverseLimiter::new(config.max_memory_bytes, max_table_elements);
-    let state = StoreState::new(
-        wasi,
-        door,
-        limiter,
-        Arc::clone(&slot),
-        cancel.flag(),
-        ticker,
-    );
+    let state = StoreState::new(wasi, door, limiter, Arc::clone(&slot), &cancel, ticker);
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limiter);
     arm_store_epoch(&mut store, config.default_deadline);

@@ -704,8 +704,11 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
   }
 }
 
-function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
+// A signal the caller's code aborts as it answers an event, the only time a blocking call lets
+// JavaScript run, stops the run before its next step, as a signal aborted before the call does.
+function driveSync(stepper, handlers, step = () => stepper.stepSync(), signal = null, cancel = null) {
   for (;;) {
+    if (signal?.aborted) cancel();
     const ev = rethrow(step);
     if (ev.kind === "done") return new Completed(ev.result);
     const answer = serveSync(ev, handlers);
@@ -866,15 +869,16 @@ class Session {
 
   // A quit ends the turn with the program's shutdown, and a mount the caller serves answers its
   // file calls there, as at a close.
-  // A blocking turn cannot see its signal aborted while it runs, but one aborted before it starts
-  // stops the turn before its code runs, as `runAsync` does.
+  // A blocking turn sees its signal only when it calls the caller's code: one aborted before it
+  // starts stops the turn before its code runs, as `runAsync` does, and one aborted in a call of
+  // the caller's stops it once that call returns.
   run(code, options) {
     const { o, signal } = withSignal(options, OPTIONS_NAMES.turn);
     const handlers = this._start(code, o);
     const serve = (ev) => wire(serveSync(ev, this._handlers));
     try {
-      if (signal?.aborted) this._native.cancelTurn();
-      return driveSync(this._native, handlers, () => this._native.stepSync(serve));
+      const cancel = () => this._native.cancelTurn();
+      return driveSync(this._native, handlers, () => this._native.stepSync(serve), signal, cancel);
     } catch (err) {
       this._abandon(handlers);
       throw err;
@@ -1033,13 +1037,13 @@ class Wasiverse {
 
   // Run a downloaded catalog program by name or alias, and wait for it to end.
   // A signal aborted before the call starts stops the run before it runs anything; one aborted
+  // in a call of the caller's code stops it once that call returns, and one aborted otherwise
   // while it runs cannot be seen until it returns.
   run(program, args, options) {
     const { o, signal } = withSignal(options, OPTIONS_NAMES.run);
     const { stepper, handlers } = this._start(program, args, o);
     try {
-      if (signal?.aborted) stepper.cancel();
-      return driveSync(stepper, handlers);
+      return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
     } finally {
       stepper.close();
     }
@@ -1061,8 +1065,7 @@ class Wasiverse {
     const { o, signal } = withSignal(options, OPTIONS_NAMES.wasm);
     const { stepper, handlers } = this._startWasm(wasm, args, o);
     try {
-      if (signal?.aborted) stepper.cancel();
-      return driveSync(stepper, handlers);
+      return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
     } finally {
       stepper.close();
     }

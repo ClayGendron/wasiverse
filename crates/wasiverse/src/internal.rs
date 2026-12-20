@@ -31,6 +31,14 @@ pub use wasiverse_store::ArtifactStore;
 /// refuses a longer one when it is made.
 pub use wasiverse_wasi_p1::MAX_NAME_BYTES;
 
+/// Stop the runs `handle` was given for a caller that leaves its turn, by an interrupt or a
+/// cancelled task, before the binding ends the session with [`leave`]. The program stops, and
+/// so does the hand-over of its open files, as at a cancel; but a turn whose program had
+/// already ended keeps its ending, so the leave, not the cancel, says how the session ends.
+pub fn cancel_leaving(handle: &crate::CancelHandle) {
+    handle.leave();
+}
+
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
 /// alias it does: what a binding raises for a manual of a name it does not know.
 pub fn unknown_name(wv: &Wasiverse, name: &str) -> Error {
