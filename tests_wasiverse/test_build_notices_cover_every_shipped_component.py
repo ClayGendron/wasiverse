@@ -19,6 +19,7 @@ from tests_wasiverse._fixtures import (
     GUESTS_DIR,
     REPO_ROOT,
     TEST_ARTIFACTS_DIR,
+    built_guests_required,
     require_built_guest,
     require_staged_python_set,
 )
@@ -228,17 +229,41 @@ def _common(rust: bool) -> tuple[str, ...]:
     return tuple(n for n in names if n.startswith("rust-std-") == rust)
 
 
-def test_the_programs_are_the_catalogs() -> None:
+def _catalog_notices() -> dict[str, str]:
+    """Each program's notices file, as the catalog names it."""
     import tomllib
 
     catalog = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
-    shipped = {
+    return {
         p["name"]: Path(f["local_path"]).name
         for p in catalog["programs"]
         for f in p["files"]
         if f["role"] == "notices"
     }
+
+
+def test_the_programs_are_the_catalogs() -> None:
+    shipped = _catalog_notices()
+    # Python's is held by the test below.
+    shipped.pop("python", None)
     assert shipped == {name: file for name, (file, _) in PROGRAMS.items()}
+
+
+def test_the_catalog_names_the_python_sets_notices() -> None:
+    """An install fetches a program's notices only when the catalog names them. A release writes
+    the catalog from the files it built, and the committed one dates from such a run. One written
+    before the release packed Python's notices lacks their row: it skips here, naming that, and
+    fails where `WASIVERSE_REQUIRE_BUILT_GUESTS` says the release's own catalog is in place."""
+    shipped = _catalog_notices()
+    if "python" not in shipped:
+        reason = (
+            "manifests/artifacts.toml names no notices file for python; "
+            "the catalog the next release writes does"
+        )
+        if built_guests_required():
+            pytest.fail(reason, pytrace=False)
+        pytest.skip(reason)
+    assert shipped["python"] == "python-notices.zip"
 
 
 @pytest.mark.parametrize("program", list(PROGRAMS))

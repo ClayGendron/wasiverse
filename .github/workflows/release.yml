@@ -341,14 +341,14 @@ jobs:
               # names the release gives them, and taken away again: the copy loop below would
               # count them twice. A job that built no Python says so, and the test skips it.
               if [ -n "$python_set" ]; then
-                for f in python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS; do
+                for f in python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS python-notices.zip; do
                   cp "build/release-guests/$f" "build/guests/$f"
                 done
               fi
               WASIVERSE_REQUIRE_TREE_PYTHON_SET="$python_set" \
                 WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs
               if [ -n "$python_set" ]; then
-                for f in python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS; do
+                for f in python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS python-notices.zip; do
                   rm "build/guests/$f"
                 done
               fi

@@ -827,6 +827,18 @@ def test_each_whole_suite_gate_is_strict_and_says_what_it_lacks(wf: dict[str, An
     assert [n for n in SWITCHES[1:] if checked[n] != "0"] == []
 
 
+def test_the_guests_job_packs_pythons_notices_with_its_other_files(wf: dict[str, Any]) -> None:
+    """The Python set's notices leave the guests job as python-notices.zip, beside the other files
+    the catalog pins for Python."""
+    built = scripts(job(wf, "build-guests-linux"))
+    assert in_order(
+        built,
+        "cp build/artifacts/SHA256SUMS build/release-guests/python-SHA256SUMS",
+        'lic_dir = Path("build/artifacts/LICENSES")',
+        'out_zip = Path("build/release-guests/python-notices.zip")',
+    )
+
+
 def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any]) -> None:
     """The Python set the download gate fetched from the release's own files runs real tests of
     running Python, staged where the tests read it, and a skip for want of it fails."""
@@ -1303,7 +1315,10 @@ def test_the_front_doors_test_finds_python_beside_the_other_programs(wf: dict[st
     """The Rust test reads every program from one folder, and this job builds Python into
     another. The copies are taken away again, since the loop after it would count them twice."""
     run = "\n".join(str(s.get("run", "")) for s in job(wf, "build-guests-linux")["steps"])
-    names = "python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS"
+    names = (
+        "python-snapshot.wasm python.wasm python-stdlib.zip python-MANIFEST python-SHA256SUMS"
+        " python-notices.zip"
+    )
     assert run.count(f"for f in {names}; do") == 2
     # Python is required of the test only where this job built it.
     both = (

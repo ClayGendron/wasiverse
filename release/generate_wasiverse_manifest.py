@@ -36,7 +36,7 @@ _PROGRAM_LAYOUT: dict[str, list[tuple[str, str, str, str | None, bool]]] = {
         ("stdlib", "python/python-stdlib.zip", "python-stdlib.zip", None, True),
         ("manifest", "python/MANIFEST", "python-MANIFEST", None, True),
         ("checksums", "python/SHA256SUMS", "python-SHA256SUMS", None, True),
-        ("notices", "python/python-notices.zip", "python-notices.zip", None, False),
+        ("notices", "python/python-notices.zip", "python-notices.zip", None, True),
     ],
     "js": [
         ("plain", "js/js.wasm", "js.wasm", "js.wasm.zst", True),
