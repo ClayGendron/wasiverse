@@ -628,9 +628,10 @@ mod tests {
         }
     }
 
-    /// A module of one function that holds `blocks` empty blocks, each a branch to the compile
-    /// estimate, written byte by byte so no compiler of text is needed.
-    fn module_of_blocks(blocks: usize) -> Vec<u8> {
+    /// A module of one function that holds `branches` conditional branches to its end, one after
+    /// another, which is a shape the compile estimate charges for. It is written byte by byte so
+    /// no compiler of text is needed.
+    fn module_of_branches(branches: usize) -> Vec<u8> {
         fn leb(mut n: usize, out: &mut Vec<u8>) {
             loop {
                 let byte = (n & 0x7f) as u8;
@@ -643,8 +644,9 @@ mod tests {
             }
         }
         let mut body = vec![0x00];
-        for _ in 0..blocks {
-            body.extend([0x02, 0x40, 0x0b]);
+        for _ in 0..branches {
+            // i32.const 0, br_if 0
+            body.extend([0x41, 0x00, 0x0d, 0x00]);
         }
         body.push(0x0b);
         let mut code = vec![0x01];
@@ -688,8 +690,8 @@ mod tests {
         options.store = Some(dir.join("store"));
         options.cache = wasiverse::Cache::Off;
         let wv = Wasiverse::with_options(options).unwrap();
-        let small = module_of_blocks(1);
-        let costly = module_of_blocks(1000);
+        let small = module_of_branches(1);
+        let costly = module_of_branches(3000);
         let host = || Some(OnHostCall::new(|_| None));
         let tool = |schema: &str| {
             Tool::builder("t", "T.", ToolValue::parse(schema).unwrap(), |_| {
