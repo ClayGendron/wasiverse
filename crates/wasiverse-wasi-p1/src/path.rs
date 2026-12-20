@@ -177,35 +177,16 @@ pub fn check_host_name_parts(path: &str) -> Result<(), Errno> {
     if path.contains([':', '\\', '\0']) {
         return Err(Errno::Inval);
     }
+    // The list of such names is the catalog's, so a catalog's paths and a mount's names are
+    // held to one rule.
     let refused = path
         .split('/')
         .filter(|part| !part.is_empty() && *part != "." && *part != "..")
-        .any(|part| part.ends_with(['.', ' ']) || is_windows_device_name(part));
+        .any(wasiverse_catalog::is_name_windows_reads_otherwise);
     if refused {
         return Err(Errno::Inval);
     }
     Ok(())
-}
-
-/// Whether Windows opens a device for this name part. It reads the part before the first dot,
-/// without the spaces that end it, as the device's name.
-fn is_windows_device_name(part: &str) -> bool {
-    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
-        return true;
-    }
-    // COM and LPT take one digit from 1 to 9, or a superscript one, two, or three.
-    let numbered = upper
-        .strip_prefix("COM")
-        .or_else(|| upper.strip_prefix("LPT"));
-    matches!(
-        numbered,
-        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}")
-    )
 }
 
 /// Check whether renaming a directory `old_rel` to `new_rel` would cause any descendant's
@@ -333,6 +314,9 @@ mod tests {
             "LPT9.log",
             "COM\u{b9}",
             "lpt\u{b3}.x",
+            "COM0",
+            "lpt0.txt",
+            "Com\u{b2}",
             "CONIN$",
             "conout$.txt",
             "con .txt",
@@ -355,7 +339,7 @@ mod tests {
             "CONFIG",
             "con-notes.txt",
             "COM10",
-            "COM0",
+            "LPT00",
             "LPT",
             "a.b",
             ".hidden",

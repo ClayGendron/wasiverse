@@ -360,7 +360,53 @@ pub fn manual_text(file: &str) -> Option<&'static str> {
 
 /// One name a folder holds, with no separator and no name a file system reads otherwise.
 fn is_plain(part: &str) -> bool {
-    !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', ':', '\0'])
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && !part.contains(['/', '\\', ':', '\0'])
+        && !is_name_windows_reads_otherwise(part)
+}
+
+/// Whether Windows reads one name as something other than a file of that name. A device, such
+/// as `CON`, `NUL`, `COM1`, or `CONIN$`, in any case and with or without an extension, opens the
+/// device; Windows reads the part before the first dot, without the spaces that end it, as the
+/// device's name. A name that ends in a dot or a space names the file without them. This is the
+/// one list: a catalog refuses such a name in a path it joins onto a folder, and the file layer
+/// refuses it in a mount, on every host, so a program sees one behaviour wherever it runs.
+#[doc(hidden)]
+pub fn is_name_windows_reads_otherwise(part: &str) -> bool {
+    if part.ends_with(['.', ' ']) && part != "." && part != ".." {
+        return true;
+    }
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    // COM and LPT take one digit from 0 to 9, or a superscript one, two, or three.
+    let numbered = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
+    matches!(
+        numbered,
+        Some(
+            "0" | "1"
+                | "2"
+                | "3"
+                | "4"
+                | "5"
+                | "6"
+                | "7"
+                | "8"
+                | "9"
+                | "\u{b9}"
+                | "\u{b2}"
+                | "\u{b3}"
+        )
+    )
 }
 
 fn plain_name(field: &'static str, value: &str) -> Result<(), Error> {
@@ -588,6 +634,11 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             ("v1", "", "p.wasm", "p\\\\p.wasm", "local_path"),
             ("v1", "", "p.wasm", "C:p.wasm", "local_path"),
             ("v1", "", "p.wasm", "", "local_path"),
+            ("v1", "", "p.wasm", "p/CON", "local_path"),
+            ("v1", "", "p.wasm", "p/com0.wasm", "local_path"),
+            ("v1", "", "p.wasm", "Lpt\u{b2}/p.wasm", "local_path"),
+            ("v1", "", "p.wasm", "p./p.wasm", "local_path"),
+            ("v1", "", "nul.wasm", "p.wasm", "asset_name"),
             ("v1", "", "../p.wasm", "p.wasm", "asset_name"),
             ("v1", "", "sub/p.wasm", "p.wasm", "asset_name"),
             ("..", "", "p.wasm", "p.wasm", "release_tag"),
