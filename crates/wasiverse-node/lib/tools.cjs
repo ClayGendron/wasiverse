@@ -8,6 +8,7 @@ const {
   own,
   jsonText,
   MAX_DEPTH,
+  isObjectPrototype,
   refuseUnknown,
   checkSwitch,
   fromBase64,
@@ -136,7 +137,8 @@ function fromWire(text) {
 // `toJSON`, but a function put on those prototypes would rewrite every tool's answer.
 function classToJSON(v) {
   for (let o = v; o !== null; o = Object.getPrototypeOf(o)) {
-    if (o === Object.prototype || o === Array.prototype) return null;
+    // `Object.prototype` or `Array.prototype`, of this realm or another.
+    if (isObjectPrototype(o) || Array.isArray(o)) return null;
     const found = Object.getOwnPropertyDescriptor(o, "toJSON");
     if (found) {
       const f = "value" in found ? found.value : found.get ? Reflect.apply(found.get, v, []) : undefined;

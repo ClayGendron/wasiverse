@@ -2558,6 +2558,28 @@ testCase("an_options_object_is_checked_before_its_signal_is_read", async () => {
   fs.rmSync(store.dir, { recursive: true, force: true });
 });
 
+// A plain object or an array made in another realm, a `vm` context's, is taken where one of this
+// realm is: as options, as an environment, as a tool's schema, and as a list. A class's instance
+// or an `Object.create(base)` from there is refused, as one from here is.
+testCase("a_plain_object_or_an_array_of_another_realm_is_taken", async () => {
+  const vm = await import("node:vm");
+  const there = (code) => vm.runInNewContext(code);
+  const wasm = loadWasm("env_print");
+  const env = there('({ A: "1" })');
+  const done = runWasm(wasm, there('["e"]'), there("(env) => ({ env, timeoutMs: 60000, grants: [] })")(env));
+  assert.equal(done.stdout.toString(), "A=1\n");
+  const schema = there('({ type: "object", properties: { n: { type: "number" } }, required: ["n"] })');
+  const t = tool({ name: "t", description: "T.", inputSchema: schema, fn: () => 1 });
+  assert.equal(t.inputSchema, schema);
+  for (const [what, value] of [
+    ["a class's instance", there("new (class Options {})()")],
+    ["an Object.create(base)", there("Object.create({ timeoutMs: 1 })")],
+    ["an array's subclass", there("new (class List extends Array {})()")],
+  ]) {
+    assert.throws(() => runWasm(wasm, ["e"], what === "an array's subclass" ? { env: {}, grants: value } : value), (err) => err.code === ERROR_CODES.INVALID, what);
+  }
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {

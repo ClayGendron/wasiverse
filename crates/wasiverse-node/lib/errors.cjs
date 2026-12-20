@@ -164,10 +164,11 @@ function millisOpt(val, name) {
 // key an object inherits is ever read: not one its prototype gives it, and not one a change to
 // `Object.prototype` adds to every object. Each value is read once.
 //
-// Only a plain object is read: one whose prototype is `Object.prototype` or none. A class's
-// instance or an `Object.create(base)` keeps options on its prototype that a copy of its own
-// keys would lose without a word, so it is refused, and so is a Buffer or a typed array, before a
-// single key is listed: listing the keys of 100 MB of bytes runs the process out of memory.
+// Only a plain object is read: one whose prototype is `Object.prototype`, of this realm or
+// another, or none. A class's instance or an `Object.create(base)` keeps options on its
+// prototype that a copy of its own keys would lose without a word, so it is refused, and so is a
+// Buffer or a typed array, before a single key is listed: listing the keys of 100 MB of bytes
+// runs the process out of memory.
 function own(value, what = "options") {
   checkPlain(value, what);
   const out = Object.create(null);
@@ -184,6 +185,32 @@ function own(value, what = "options") {
   return out;
 }
 
+// Whether `proto` is `Object.prototype` of this realm or of another, such as a `vm` context's
+// or a worker's: an object with no prototype of its own that owns `hasOwnProperty` and
+// `isPrototypeOf`, and whose `constructor` is a function named `Object` that names it back. A
+// class's prototype has a prototype, and so does an `Object.create(base)`'s, so neither passes.
+function isObjectPrototype(proto) {
+  if (proto === Object.prototype) return true;
+  if (proto === null || typeof proto !== "object" || Object.getPrototypeOf(proto) !== null) return false;
+  const ctor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value;
+  return (
+    Object.hasOwn(proto, "hasOwnProperty") &&
+    Object.hasOwn(proto, "isPrototypeOf") &&
+    typeof ctor === "function" &&
+    ctor.name === "Object" &&
+    Object.getOwnPropertyDescriptor(ctor, "prototype")?.value === proto
+  );
+}
+
+// Whether `value` is an array of this realm or another: an array whose prototype is
+// `Array.prototype` of some realm, itself an array whose prototype is that realm's
+// `Object.prototype`. A subclass's prototype is no array, so its instance does not pass.
+function isPlainArray(value) {
+  if (!Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Array.prototype || (Array.isArray(proto) && isObjectPrototype(Object.getPrototypeOf(proto)));
+}
+
 // Refuse `value` unless it is a plain object, reading no key of it. A proxy that cannot say its
 // prototype is refused too.
 function checkPlain(value, what) {
@@ -193,7 +220,7 @@ function checkPlain(value, what) {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
       bytes = ArrayBuffer.isView(value);
       const proto = Object.getPrototypeOf(value);
-      plain = !bytes && (proto === Object.prototype || proto === null);
+      plain = !bytes && (proto === null || isObjectPrototype(proto));
     }
   } catch {
     plain = false;
@@ -268,7 +295,7 @@ function wellFormedText(text, where, mend) {
 
 // Refuse a value that is not an array of the kind JSON writes as one.
 function checkArray(value, where) {
-  if (Object.getPrototypeOf(value) !== Array.prototype) throw invalid(`${where} must be an array`);
+  if (!isPlainArray(value)) throw invalid(`${where} must be an array`);
 }
 
 // Refuse what JSON text would write as something else, as `jsonText` does.
@@ -513,6 +540,7 @@ module.exports = {
   ownOptions,
   checkPlain,
   sendable,
+  isObjectPrototype,
   jsonText,
   MAX_DEPTH,
   ownValue,
