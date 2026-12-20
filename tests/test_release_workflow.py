@@ -1469,6 +1469,56 @@ def test_a_failed_guest_build_keeps_the_python_layers_it_made(wf: dict[str, Any]
         )
 
 
+# A cache's bytes were made by whatever run saved it, on any ref whose caches a tag can read, and
+# no step of the tag's own run checks them. So a tag restores no cache that feeds a file it builds,
+# signs, attests, or publishes. A cache that feeds nothing shipped is named here with its reason.
+CACHES_THAT_FEED_NOTHING_SHIPPED: dict[tuple[str, str], str] = {}
+OFF_ON_A_TAG = "needs.plan-lane.outputs.is_tag != 'true'"
+
+
+def test_a_tag_restores_no_cache_that_feeds_a_shipped_file(wf: dict[str, Any]) -> None:
+    restores = []
+    for name, j in wf["jobs"].items():
+        for step in j.get("steps", []):
+            uses = str(step.get("uses", ""))
+            given = step.get("with") or {}
+            where = (name, str(step.get("name", uses)))
+            if uses.startswith(("actions/cache@", "actions/cache/restore@")):
+                restores.append(where)
+                if where in CACHES_THAT_FEED_NOTHING_SHIPPED:
+                    continue
+                # One condition joined by `&&` alone, so no other clause can let a tag through.
+                condition = str(step.get("if", ""))
+                assert OFF_ON_A_TAG in condition and "||" not in condition, where
+                assert "plan-lane" in needs(wf, name), where
+            elif uses.startswith("actions/cache/save@"):
+                # A tag restores none, so a cache a tag saved would be read by no run.
+                condition = str(step.get("if", ""))
+                assert OFF_ON_A_TAG in condition and "||" not in condition, where
+            elif uses.startswith("astral-sh/setup-uv@"):
+                assert str(given.get("enable-cache")).lower() == "false", where
+            elif uses.startswith("actions/setup-node@"):
+                assert str(given.get("package-manager-cache")).lower() == "false", where
+            else:
+                # A setup action that keeps a cache of its own would need a line above.
+                assert not re.match(r"[^/]+/(setup-|rust-cache|cache)", uses), where
+    assert restores == [("build-guests-linux", "Restore Python 28-step layer cache")]
+
+
+def test_the_release_reads_no_cache_the_other_workflows_write(wf: dict[str, Any]) -> None:
+    """CI and the set's cache save the Python set and cargo's files under names of their own. A
+    release job restores only the Python layers' name, so it never reads what they wrote."""
+    step = next(
+        s
+        for s in job(wf, "build-guests-linux")["steps"]
+        if s.get("name") == "Restore Python 28-step layer cache"
+    )
+    names = [step["with"]["key"], *step["with"]["restore-keys"].splitlines()]
+    assert all(n.startswith("wasiverse-py-layers-") for n in names)
+    for other in (CI_WORKFLOW, WORKFLOW.with_name("set-cache.yml")):
+        assert "wasiverse-py-layers-" not in other.read_text(encoding="utf-8"), other.name
+
+
 def _npm_setup(j: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The job's Node step and the guard step right after it."""
     steps = j["steps"]
