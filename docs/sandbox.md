@@ -110,7 +110,7 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - A stop at a limit, a cancel, or a trap throws away the writes not yet handed over. It leaves what your provider already has, such as an emptied file or a new empty one. The record names each file whose writes were thrown away.
 - Setting a file's times succeeds where `stat` finds the file, and changes nothing, since a provider keeps no times. Reading a link asks `stat`, and fails with EINVAL where the path exists, since a provider serves no links.
 - An error your code raises or throws that names an errno, EIO among them, is the program's answer. The errnos are the 23 that `Errno` names, EBADF and ELOOP among them, the same in Python and Node. Any other error is a fault, and the program gets EIO.
-- `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing. In Python, returning an `Errno` is the same as raising it. Any other value they return is ignored.
+- `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing. Returning an `Errno` is the same as raising or throwing it, in Python and in Node. Any other value they return is ignored.
 
 A provider's `stat` answers `"dir"` for every folder its paths imply. A provider over a flat store, such as an object store with a key `/d/x.txt` and no key `/d`, must still answer `/d` as a folder. Otherwise a program's `..` out of `/d` and a `chdir` into it fail.
 

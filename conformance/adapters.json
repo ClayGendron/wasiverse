@@ -815,6 +815,27 @@
           ]
         ]
       }
+    },
+    {
+      "id": "a_write_that_returns_an_errno_fails_with_it",
+      "files": {
+        "/a.txt": "old"
+      },
+      "write_returns": {
+        "errno": "ENOSPC"
+      },
+      "code": "import errno\nf = open('/w/a.txt', 'r+')\nf.write('new')\ntry:\n    f.close()\nexcept OSError as e:\n    print('close', errno.errorcode[e.errno])\nprint(open('/w/a.txt').read())\n",
+      "expect": {
+        "stdout": "close ENOSPC\nold\n",
+        "tree": {
+          "files": {
+            "/a.txt": "old"
+          },
+          "dirs": [
+            "/"
+          ]
+        }
+      }
     }
   ]
 }

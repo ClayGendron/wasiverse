@@ -97,8 +97,11 @@ class Tree {
     this.asked(["write", p, Buffer.from(data).toString("latin1")]);
     if (this.folders.has(p)) throw fail("EISDIR");
     if (!this.folders.has(parentOf(p))) throw fail("ENOENT");
+    const answer = this.writeReturns;
+    // A case may have each write answer an errno, which keeps nothing.
+    if (answer && typeof answer === "object") return Errno[answer.errno];
     this.fileBytes.set(p, Buffer.from(data));
-    return this.writeReturns;
+    return answer;
   }
 
   mkdir(p) {

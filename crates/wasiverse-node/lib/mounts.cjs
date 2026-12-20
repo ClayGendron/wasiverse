@@ -9,6 +9,7 @@ const {
   describeError,
   namedErrno,
   FAULT,
+  Errno,
 } = require("./errors.cjs");
 
 // Files held in memory, by path, with empty folders. A caller makes one to mount files from
@@ -183,6 +184,17 @@ function checkedStatAt(pathKey) {
   };
 }
 
+// The functions that change what a provider holds. Each returns nothing, and a returned `Errno`
+// is that error, as in Python. Any other value they return is ignored.
+const CHANGING = new Set(["write", "mkdir", "remove", "rmdir", "rename"]);
+
+function answered(name, value) {
+  if (CHANGING.has(name) && typeof value === "string" && Object.hasOwn(Errno, value)) {
+    throw fsErr(`${name} returned ${value}`, value);
+  }
+  return value;
+}
+
 // The folder that holds `pathKey`, a path of the mount.
 function parentOf(pathKey) {
   const at = pathKey.lastIndexOf("/");
@@ -267,7 +279,7 @@ class PathMountAdapter {
   // Call the provider's method `name`, and check its answer, in a sync run.
   _ask(name, args, check = (v) => v) {
     try {
-      return check(this.h[name](...args));
+      return check(answered(name, this.h[name](...args)));
     } catch (err) {
       throw namedFault(name, err);
     }
@@ -275,7 +287,7 @@ class PathMountAdapter {
 
   async _askAsync(name, args, check = (v) => v) {
     try {
-      return check(await this.h[name](...args));
+      return check(answered(name, await this.h[name](...args)));
     } catch (err) {
       throw namedFault(name, err);
     }
