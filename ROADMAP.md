@@ -360,14 +360,14 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A caller's own throw while its options are read carries a code
 
-- **Today.** A throwing getter, a Proxy trap, or a `dirs` iterator passes its own error through with no wasiverse code. A Proxy that lies about its prototype passes the plainness check.
-- **Wanted.** Each is refused with `ERR_WASIVERSE_INVALID` in words that name the option, and the page says a Proxy is read by its traps.
-- **Where.** `crates/wasiverse-node/index.cjs` (`checkPlain`, `sendable`), `crates/wasiverse-node/lib/mounts.cjs:MemorySource`.
+- **Today.** A throwing getter, a Proxy trap, or a `dirs` iterator passes its own error through with no wasiverse code. A Proxy that lies about its prototype passes the plainness check. One with a million keys takes 4.4 seconds to refuse. The walk that writes the options reads an array's length at each step, as does the walk that writes a tool's result. A Proxy array whose length grows ran 20 seconds to 2.4 GiB, then threw `Invalid array length` with no code.
+- **Wanted.** Each is refused with `ERR_WASIVERSE_INVALID` in words that name the option, and the page says a Proxy is read by its traps. Each walk reads an array's length once.
+- **Where.** `crates/wasiverse-node/lib/errors.cjs` (`checkPlain`, `jsonText`), `crates/wasiverse-node/lib/tools.cjs:toWire`, `crates/wasiverse-node/lib/mounts.cjs:MemorySource`.
 
 ### A tool's arguments and results cross whole and safe
 
-- **Today.** A key named `__proto__` anywhere in a tool's arguments fails the call. `constructor` and `prototype` pass, so a merge that follows `constructor.prototype` is not protected. A tool that returns `2 ** 60` gives the program 1152921504606847000, not 1152921504606846976, though JavaScript held the exact value.
-- **Wanted.** A decision on both keys, with a comment that claims no more than the code does. A number past 2^53 crosses exactly, or is refused.
+- **Today.** A key named `__proto__` anywhere in a tool's arguments fails the call. `constructor` and `prototype` pass, so a merge that follows `constructor.prototype` is not protected. A tool that returns `2 ** 60` gives the program 1152921504606847000, not 1152921504606846976, though JavaScript held the exact value. A change to `BigInt.prototype.toString` changes the digits a result sends.
+- **Wanted.** A decision on both keys, with a comment that claims no more than the code does. A number past 2^53 crosses exactly, or is refused. A `BigInt` is written by a function kept when the library loads.
 - **Where.** `crates/wasiverse-node/lib/tools.cjs`.
 
 ### A Node `MemorySource` reads its input once
@@ -393,6 +393,60 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Today.** A panic in the addon is turned into an error, and Rust's default message still goes to the host's standard error. No version check ties the JavaScript to the addon it loads. `index.d.ts` types a handle request as `Record<string, unknown>`.
 - **Wanted.** A panic hook that keeps the message for the error alone. The package refuses an addon of another version by name. A union of the request kinds, with one type per field, as the page states them.
 - **Where.** `crates/wasiverse-node/src/lib.rs`, `crates/wasiverse-node/index.cjs` (the native loader), `crates/wasiverse-node/index.d.ts` (`HandleFileProvider`).
+
+### A cut after a write past the buffer does not move the whole file
+
+- **Today.** A file cut below a quarter of its buffer gives room back. A one-byte write past the buffer's end, then a cut to just under a quarter, moves the whole file each time. On a 16 MiB file, 200 such pairs allocated 9.6 GB in 283 ms. The comment above the rule says no program can do this. The time and file-call limits bound it.
+- **Wanted.** No pair of a write and a cut moves the whole file each time, or the comment claims no more than the rule does.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._dispatchLocal` (the cut).
+
+### A lone surrogate in a tool's or a mount's name is refused when it is made
+
+- **Today.** `tool()` takes a name or a description that holds a lone surrogate, and `new Mount` takes such a path. Each is refused only when a run starts, as `options.tools[0].name holds a lone surrogate`. A program's name that holds one shows U+FFFD in its refusal.
+- **Wanted.** Each is refused when it is made, in words that name it, as a memory source's names are.
+- **Where.** `crates/wasiverse-node/lib/tools.cjs:Tool`, `crates/wasiverse-node/lib/mounts.cjs:Mount`, `crates/wasiverse-node/index.cjs:checkName`.
+
+### `args` is read once, by index
+
+- **Today.** `checkArgs` calls the array's own `every` and `findIndex`, and copies it through its own iterator. A subclass of `Array` that overrides them can let a lone surrogate through as U+FFFD, or send other arguments than the ones checked.
+- **Wanted.** The arguments are copied by index once, and that copy is checked and sent.
+- **Where.** `crates/wasiverse-node/index.cjs:checkArgs`.
+
+### A handle provider's counts are held to the request
+
+- **Today.** A `Written` answer larger than the write is no fault. `2n ** 53n` reaches the program as 0, and `2 ** 53 - 1` gives `OSError` with errno 0. A number of 2^53 or more is a fault that says `invalid type: floating point ..., expected u64`, and does not say to answer with a `BigInt`.
+- **Wanted.** A `Written` larger than the write is the mount's fault. The fault for a number past 2^53 - 1 says to use a `BigInt`.
+- **Where.** `crates/wasiverse-node/src/events.rs` (the reply's numbers), `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs` (where `Written` is used).
+
+### A buffer a provider detaches later is named in the fault
+
+- **Today.** A path provider that detaches the buffer its `read` returned, or the one `write` handed it, gives the program `EIO` on that file. The fault stays with the file, and does not say why.
+- **Wanted.** The adapter keeps no buffer a provider can detach, or the fault names the detached buffer.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter`.
+
+### A signal aborted inside a blocking run is seen
+
+- **Today.** In a blocking `run` or turn, a signal aborted while one of your functions runs, such as a tool or a host call, is not seen, even after the function returns. The result says `stopped: null`, and a session goes on.
+- **Wanted.** The run stops as cancelled once the function returns, and the page says when a blocking run sees a signal.
+- **Where.** `crates/wasiverse-node/index.cjs:driveSync`, `docs/node.md`.
+
+### A memory source reads a `Map` by functions kept when the library loads
+
+- **Today.** `new MemorySource(map)` calls `Map.prototype.entries` as it is at the call, and steps its iterator by the iterator's own `next`. A program that patched `entries` to throw gets its own error, with no code. A patched `entries`, or a patched `next`, can give other files.
+- **Wanted.** `entries` and the iterator's `next` are kept when the library loads, as `size` and the typed-array readers are.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:entriesOf`.
+
+### A `stdin` view shrunk after the check is refused
+
+- **Today.** `stdin` is read as a view of fixed length at the check, so a buffer that grows after cannot change what is sent. A getter in the options that shrinks a resizable buffer under it, after the check and before the text is written, leaves the view past the buffer's end, and the program reads no input, without a word.
+- **Wanted.** A `stdin` whose length changed after the check is refused, or it is copied at the check.
+- **Where.** `crates/wasiverse-node/index.cjs:optionsText`, `crates/wasiverse-node/lib/mounts.cjs:viewedBytes`.
+
+### A grant refusal names an import path entry as Node writes it
+
+- **Today.** A writable grant over the folder a read-only grant serves an import path entry from is refused with words that name `import_path[0]`, Python's spelling. The name sits between two of your paths, where Node cannot find it for sure, so Node leaves it as it came.
+- **Wanted.** The engine names the entry in words both libraries share, or each library gives the name it writes.
+- **Where.** `crates/wasiverse/src/lower.rs` (the label of a folder that serves the import path), `crates/wasiverse-core/src/grants.rs`, `crates/wasiverse-node/src/convert.rs:NODE_WORDS`.
 
 ## The Rust library
 
