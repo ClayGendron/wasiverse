@@ -548,7 +548,11 @@ fn a_turn_whose_caller_abandons_its_file_event_ends_with_the_session_at_once() {
                 assert_eq!(session.ended_reason(), None, "{code}");
             }
             session.abandon();
-            assert_eq!(session.ended_reason().as_deref(), Some(reason), "{code}");
+            assert_eq!(
+                session.ended_reason().as_ref().map(SessionEnd::as_str),
+                Some(reason),
+                "{code}"
+            );
             assert_eq!(*probe.kept.0.lock().unwrap(), log, "{code} {close_first}");
             let me = std::thread::current().id();
             assert!(
@@ -575,6 +579,6 @@ fn a_lifetime_that_passes_while_the_caller_serves_the_hand_over_keeps_what_was_h
     std::thread::sleep(Duration::from_millis(1800));
     session.answer(Answer::File(probe.serve(parked))).unwrap();
     step_to_end(&session, &probe);
-    assert_eq!(session.ended_reason().as_deref(), Some("lifetime"));
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Lifetime));
     assert_eq!(*probe.kept.0.lock().unwrap(), ["sync"]);
 }
