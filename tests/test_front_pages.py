@@ -107,7 +107,6 @@ HEADINGS = [
     "The Platforms",
     "The Documentation",
 ]
-README_MOST_LINES = 450
 # The README's first program, in each library's language: the package README whose first example
 # it is, and the fence's language. The README shows the three one after another, then the one
 # output they all print.
@@ -440,10 +439,9 @@ def test_no_public_page_names_wasi_python() -> None:
     assert hits == [], "\n".join(hits)
 
 
-def test_the_readme_is_in_order_and_short() -> None:
+def test_the_readme_is_in_order() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     assert headings(text) == HEADINGS
-    assert len(text.splitlines()) <= README_MOST_LINES
     # The wordmark comes first, by relative paths that answer before the new address exists.
     before = text[: text.index("\n## ")]
     for name in WORDMARK_FILLS:

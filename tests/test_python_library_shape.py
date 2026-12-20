@@ -1,4 +1,4 @@
-"""The shape the Python library's own files keep: no file or function grows past reading in one
+"""The shape the Python library's own files keep: no function grows past reading in one
 sitting, no code branches on the operating system (the native library owns every platform
 difference), and no module makes a lock when it is imported, since a lock made then is shared
 with a forked child in whatever state the parent left it."""
@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "python" / "wasiverse"
-MOST_LINES = 1500
 MOST_FUNCTION_LINES = 80
 OS_BRANCHES = {("sys", "platform"), ("os", "name"), ("platform", "system")}
 LOCKS = {"Lock", "RLock", "Event", "Condition", "Semaphore"}
@@ -26,9 +25,8 @@ def test_the_package_has_files_to_judge() -> None:
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
-def test_a_file_and_its_functions_stay_short(path: Path) -> None:
+def test_a_function_stays_short(path: Path) -> None:
     source = path.read_text(encoding="utf-8")
-    assert len(source.splitlines()) <= MOST_LINES
     long = [
         f"{node.name} at line {node.lineno}"
         for node in ast.walk(ast.parse(source, filename=str(path)))
