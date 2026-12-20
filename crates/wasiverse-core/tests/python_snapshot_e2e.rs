@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+use wasiverse_catalog::sha256_reader;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig, SessionConfig};
@@ -17,7 +18,6 @@ use wasiverse_core::snapshot::Snapshot;
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest};
 use wasiverse_core::wasi_p1::{Determinism, MemFs, MountBackend, MountSpec, ZipFs};
-use wasiverse_manifest::sha256_reader;
 
 fn artifact_paths() -> Option<(PathBuf, PathBuf)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;

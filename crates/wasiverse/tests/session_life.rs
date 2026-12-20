@@ -14,7 +14,7 @@ use wasiverse::{
     Answer, Cache, Error, Event, Next, OnHostCall, OnOutput, Session, SessionOptions, TurnOptions,
     Wasiverse, WasiverseOptions,
 };
-use wasiverse_manifest::sha256_hex;
+use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of a session's life share, in Rust and Node: its turn `d`
 /// sends the rest of its code through the host door, `s` sleeps until the turn is cancelled,

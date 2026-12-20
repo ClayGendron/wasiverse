@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use wasiverse::Wasiverse;
 use wasiverse::internal::{CacheConfig, check_unattested_cache_dir};
-use wasiverse_manifest::CatalogManifest;
+use wasiverse_catalog::CatalogManifest;
 
 /// Pop the next argument value for flag `name`, returning an error message if missing.
 pub fn next_val(args: &[String], idx: &mut usize, name: &str) -> Result<String, String> {

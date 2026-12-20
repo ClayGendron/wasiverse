@@ -19,7 +19,7 @@ import pytest
 
 from tests_wasiverse._fixtures import GUESTS_DIR, REPO_ROOT
 
-MANIFEST = REPO_ROOT / "crates" / "wasiverse-manifest" / "artifacts.toml"
+MANIFEST = REPO_ROOT / "crates" / "wasiverse-catalog" / "artifacts.toml"
 EXE = ".exe" if sys.platform == "win32" else ""
 
 # Variables a run of the command or the library reads: each check starts without them, so the

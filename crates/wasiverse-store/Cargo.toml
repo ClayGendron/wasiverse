@@ -18,7 +18,7 @@ default = ["download"]
 download = ["dep:ureq", "dep:zstd"]
 
 [dependencies]
-wasiverse-manifest = { version = "0.1.0", path = "../wasiverse-manifest" }
+wasiverse-catalog = { version = "0.1.0", path = "../wasiverse-catalog" }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 ureq = { workspace = true, optional = true }

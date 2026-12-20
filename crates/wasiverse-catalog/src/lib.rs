@@ -620,7 +620,7 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                 std::fs::read_to_string(&ws).expect("read workspace manifests/artifacts.toml");
             assert_eq!(
                 ws_text, EMBEDDED_MANIFEST_TOML,
-                "crates/wasiverse-manifest/artifacts.toml is out of sync with manifests/artifacts.toml"
+                "crates/wasiverse-catalog/artifacts.toml is out of sync with manifests/artifacts.toml"
             );
         }
     }

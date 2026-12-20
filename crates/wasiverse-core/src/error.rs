@@ -2,7 +2,7 @@
 //! Core error taxonomy and guest termination classifications for wasiverse.
 
 use thiserror::Error;
-use wasiverse_manifest::ManifestError;
+use wasiverse_catalog::ManifestError;
 use wasiverse_wasi_p1::Errno;
 
 /// How a guest execution terminated.

@@ -10,7 +10,7 @@ use crate::download::{
 };
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use wasiverse_manifest::{
+use wasiverse_catalog::{
     ArtifactFile, CatalogManifest, ProgramEntry, current_host_platform, sha256_reader,
 };
 

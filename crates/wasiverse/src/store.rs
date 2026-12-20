@@ -49,7 +49,7 @@ impl PrecompiledCache for EngineCache<'_> {
         guest_path: Option<&Path>,
         bytes: Vec<u8>,
     ) -> Result<PathBuf, String> {
-        let platform = wasiverse_manifest::current_host_platform();
+        let platform = wasiverse_catalog::current_host_platform();
         let cwasm = program
             .precompiled_for(platform, cpu_profile)
             .ok_or_else(|| {

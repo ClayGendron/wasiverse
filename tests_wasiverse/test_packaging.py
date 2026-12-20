@@ -35,8 +35,8 @@ from tests_wasiverse.first_examples import stage
 
 PUBLISHED = (
     "wasiverse",
+    "wasiverse-catalog",
     "wasiverse-core",
-    "wasiverse-manifest",
     "wasiverse-store",
     "wasiverse-wasi-p1",
 )

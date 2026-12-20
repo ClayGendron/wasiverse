@@ -529,8 +529,8 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 name = "embedder-check"
 version = "0.1.0"
 dependencies = [
+ "wasiverse-catalog",
  "wasiverse-core",
- "wasiverse-manifest",
  "wasiverse-wasi-p1",
  "wat",
 ]
@@ -1606,13 +1606,23 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "wasiverse-catalog",
  "wasiverse-core",
- "wasiverse-manifest",
  "wasiverse-store",
  "wasiverse-wasi-p1",
  "wat",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "wasiverse-catalog"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -1628,7 +1638,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
- "wasiverse-manifest",
+ "wasiverse-catalog",
  "wasiverse-wasi-p1",
  "wasmtime",
  "wat",
@@ -1643,16 +1653,6 @@ dependencies = [
  "wasiverse-core",
  "wasiverse-wasi-p1",
  "wat",
-]
-
-[[package]]
-name = "wasiverse-manifest"
-version = "0.1.0"
-dependencies = [
- "serde",
- "sha2",
- "thiserror",
- "toml",
 ]
 
 [[package]]
@@ -1683,7 +1683,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "ureq",
- "wasiverse-manifest",
+ "wasiverse-catalog",
  "zstd",
 ]
 
@@ -1695,8 +1695,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "wasiverse",
+ "wasiverse-catalog",
  "wasiverse-core",
- "wasiverse-manifest",
  "wasiverse-store",
  "wasiverse-wasi-p1",
  "wat",

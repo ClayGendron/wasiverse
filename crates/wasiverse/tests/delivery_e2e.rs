@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use tempfile::TempDir;
+use wasiverse_catalog::{current_host_platform, sha256_hex};
 use wasiverse_core::config::PoolConfig;
 use wasiverse_core::{SandboxEngine, host_target_triple};
-use wasiverse_manifest::{current_host_platform, sha256_hex};
 
 fn cli_bin() -> &'static str {
     env!("CARGO_BIN_EXE_wasiverse")
@@ -825,7 +825,7 @@ fn run_catalog_program_allows_host_door_and_returns_no_host() {
     )
     "#;
     let wasm = wat::parse_str(wat).expect("valid door WAT");
-    let sha = wasiverse_manifest::sha256_hex(&wasm);
+    let sha = wasiverse_catalog::sha256_hex(&wasm);
     let tmp = TempDir::new().unwrap();
     let store_dir = tmp.path().join("store");
     let guest_dir = store_dir.join("wasiverse-v0.1.0-test").join("doorprog");
@@ -952,12 +952,12 @@ fn cli_stdlib_mounts_enforce_readonly_defaults_and_avoid_grant_collisions() {
     )
     "#;
     let wasm = wat::parse_str(wat).expect("valid preopen probe WAT");
-    let wasm_sha = wasiverse_manifest::sha256_hex(&wasm);
+    let wasm_sha = wasiverse_catalog::sha256_hex(&wasm);
     // Minimal valid empty ZIP archive (End of Central Directory record, 22 bytes).
     let empty_zip: [u8; 22] = [
         0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
-    let zip_sha = wasiverse_manifest::sha256_hex(&empty_zip);
+    let zip_sha = wasiverse_catalog::sha256_hex(&empty_zip);
 
     let tmp = TempDir::new().unwrap();
     let store_dir = tmp.path().join("store");

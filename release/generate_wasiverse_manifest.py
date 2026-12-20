@@ -3,7 +3,7 @@
 Reads the canonical catalog metadata from a template `manifests/artifacts.toml`, hashes every
 staged guest binary, stdlib/notice archive, and 6-platform precompiled `.cwasm.zst` + `.cwasm.json`
 record produced by Stage 1, and writes identical pinned TOML to `manifests/artifacts.toml` and any
-requested mirror paths (such as `crates/wasiverse-manifest/artifacts.toml`).
+requested mirror paths (such as `crates/wasiverse-catalog/artifacts.toml`).
 """
 
 from __future__ import annotations

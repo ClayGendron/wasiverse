@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use wasiverse_manifest::sha256_hex;
+use wasiverse_catalog::sha256_hex;
 
 /// The file's first line, which names the file's kind.
 pub const SNAPSHOT_MAGIC: &[u8] = b"wasiverse snapshot\n";

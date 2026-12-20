@@ -76,8 +76,8 @@ def _all_true() -> dict[str, bool]:
         (
             "manual_and_example_file",
             [
-                "crates/wasiverse-manifest/manuals/jq.txt",
-                "crates/wasiverse-manifest/manuals/examples/people.csv",
+                "crates/wasiverse-catalog/manuals/jq.txt",
+                "crates/wasiverse-catalog/manuals/examples/people.csv",
             ],
             _expected(
                 rust_core=True,
@@ -117,7 +117,7 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "manifest_crate_fanout",
-            ["crates/wasiverse-manifest/src/lib.rs"],
+            ["crates/wasiverse-catalog/src/lib.rs"],
             _expected(
                 rust_core=True,
                 cli=True,

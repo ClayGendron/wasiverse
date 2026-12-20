@@ -353,7 +353,7 @@ def crates_case(
             data = release.data[first] if held == "same" else b"another build"
             server.held[release.crates[first]] = reg.Held(data)
         if fault:
-            server.faults["wasiverse-manifest"] = fault
+            server.faults["wasiverse-catalog"] = fault
         code = crates.publish(
             tmp, sums, meta, api=server.url, upload=crates._put_like_cargo(server.url, release),
             out=lines.append,
@@ -375,8 +375,8 @@ def test_crates_are_published_in_order_and_read_back(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("fault", "needle"),
     [
-        ("digest", "crates.io gives wasiverse-manifest 0.1.0 the checksum"),
-        ("missing", "crates.io, asked for wasiverse-manifest 0.1.0, answered 404"),
+        ("digest", "crates.io gives wasiverse-catalog 0.1.0 the checksum"),
+        ("missing", "crates.io, asked for wasiverse-catalog 0.1.0, answered 404"),
     ],
 )
 def test_crates_read_back_fails_naming_the_crate(tmp_path: Path, fault: str, needle: str) -> None:
@@ -389,10 +389,10 @@ def test_crates_skip_the_same_bytes_and_stop_on_others(tmp_path: Path) -> None:
     (tmp_path / "same").mkdir()
     (tmp_path / "other").mkdir()
     code, lines, uploads, _ = crates_case(tmp_path / "same", held="same")
-    assert code == 0 and "wasiverse-manifest" not in uploads, lines
+    assert code == 0 and "wasiverse-catalog" not in uploads, lines
     code, lines, uploads, _ = crates_case(tmp_path / "other", held="other")
     assert code == 1 and uploads == []
-    assert lines[-1].startswith("FAIL: wasiverse-manifest-0.1.0.crate is on"), lines
+    assert lines[-1].startswith("FAIL: wasiverse-catalog-0.1.0.crate is on"), lines
     assert sha256(b"another build") in lines[-1]
 
 
@@ -401,7 +401,7 @@ def test_each_crate_is_read_by_its_exact_name(tmp_path: Path) -> None:
     meta = metadata()
     names = [crates.tarball_name(c, v) for c, v in crates.crate_set(meta)]
     assert names == [
-        "wasiverse-manifest-0.1.0.crate",
+        "wasiverse-catalog-0.1.0.crate",
         "wasiverse-store-0.1.0.crate",
         "wasiverse-wasi-p1-0.1.0.crate",
         "wasiverse-core-0.1.0.crate",

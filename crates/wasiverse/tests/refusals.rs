@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{Entrypoint, Error, Grant, Mount, MountSource, Root};
 use wasiverse::{RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
-use wasiverse_manifest::sha256_hex;
+use wasiverse_catalog::sha256_hex;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

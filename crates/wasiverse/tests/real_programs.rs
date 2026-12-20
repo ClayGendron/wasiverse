@@ -14,7 +14,7 @@ use wasiverse::{
     Cache, Completed, Error, Grant, RunOptions, SessionOptions, TurnOptions, Wasiverse,
     WasiverseOptions,
 };
-use wasiverse_manifest::{CatalogManifest, sha256_hex};
+use wasiverse_catalog::{CatalogManifest, sha256_hex};
 use wasiverse_store::ArtifactStore;
 use wasiverse_store::download::DownloadSource;
 

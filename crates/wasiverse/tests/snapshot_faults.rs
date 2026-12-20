@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use tempfile::TempDir;
 use wasiverse::{Cache, Error, SessionOptions, Snapshot, TurnOptions, Wasiverse, WasiverseOptions};
-use wasiverse_manifest::sha256_hex;
+use wasiverse_catalog::sha256_hex;
 
 /// The process counts snapshots in one counter, so the checks that make snapshots take turns.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

@@ -16,12 +16,12 @@ use crate::snapshot::Snapshot;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
+#[cfg(feature = "download")]
+use wasiverse_catalog::CatalogManifest;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, PoolConfig};
 use wasiverse_core::grants::GrantJudgeContext;
-#[cfg(feature = "download")]
-use wasiverse_manifest::CatalogManifest;
 use wasiverse_store::ArtifactStore;
 use wasiverse_wasi_p1::FileRecord;
 

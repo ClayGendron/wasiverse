@@ -23,7 +23,7 @@ from tests_wasiverse.manual_examples import (
     read_manual,
 )
 
-MANIFEST = REPO_ROOT / "crates" / "wasiverse-manifest" / "artifacts.toml"
+MANIFEST = REPO_ROOT / "crates" / "wasiverse-catalog" / "artifacts.toml"
 EXPECTED = Path(__file__).resolve().parent / "expected" / "first_examples.json"
 
 # The Python set's files as this tree stages them, by their release asset names. The catalog says

@@ -22,7 +22,7 @@ os-fs = ["wasiverse-wasi-p1/os-fs"]
 all-arch = ["wasmtime/all-arch"]
 
 [dependencies]
-wasiverse-manifest = { version = "0.1.0", path = "../wasiverse-manifest" }
+wasiverse-catalog = { version = "0.1.0", path = "../wasiverse-catalog" }
 wasiverse-wasi-p1 = { version = "0.1.0", path = "../wasiverse-wasi-p1" }
 wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "gc", "gc-drc", "async"] }
 thiserror = { workspace = true }

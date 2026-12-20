@@ -124,7 +124,7 @@ pub fn cmd_download(args: &[String]) -> u8 {
 
 fn run_download(
     opts: DownloadOpts,
-    manifest: wasiverse_manifest::CatalogManifest,
+    manifest: wasiverse_catalog::CatalogManifest,
     is_custom_manifest: bool,
 ) -> u8 {
     let csv = opts.programs.join(",");

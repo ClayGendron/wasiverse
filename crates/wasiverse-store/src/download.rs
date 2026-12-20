@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use wasiverse_manifest::ArtifactFile;
+use wasiverse_catalog::ArtifactFile;
 
 /// The environment variable that names a mirror for every download.
 pub const BASE_URL_ENV: &str = "WASIVERSE_BASE_URL";

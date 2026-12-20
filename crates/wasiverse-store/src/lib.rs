@@ -10,7 +10,7 @@ pub mod download;
 pub mod store;
 
 pub use store::{ArtifactStore, DownloadedFile, PrecompiledCache};
-pub use wasiverse_manifest::*;
+pub use wasiverse_catalog::*;
 
 /// Why the store could not find, fetch or check a program's files.
 #[derive(Debug, thiserror::Error)]

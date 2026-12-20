@@ -16,7 +16,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use wasiverse_manifest::{current_host_platform, sha256_hex, verify_bytes_sha256};
+use wasiverse_catalog::{current_host_platform, sha256_hex, verify_bytes_sha256};
 use wasmtime::{Engine, Module};
 
 /// Default byte budget for the process-private in-memory arbitrary `.wasm` LRU cache (128 MiB).

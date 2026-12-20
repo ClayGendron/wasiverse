@@ -17,10 +17,10 @@ use crate::tools::{Gate, Tool};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
-use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 use wasiverse_store::{ArtifactStore, CatalogError};
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 

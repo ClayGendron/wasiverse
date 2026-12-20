@@ -5,6 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
+use wasiverse_catalog::{
+    ArtifactFile, CatalogManifest, ExecModel, ProgramEntry, current_host_platform, sha256_hex,
+};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{
@@ -21,9 +24,6 @@ use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest, Step, StepPhase};
 use wasiverse_core::wasi_p1::{
     FileStat, FileType, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
-};
-use wasiverse_manifest::{
-    ArtifactFile, CatalogManifest, ExecModel, ProgramEntry, current_host_platform, sha256_hex,
 };
 
 fn test_engine(ticker: EpochTicker) -> SandboxEngine {
@@ -1803,7 +1803,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
             .unwrap();
     let wasm_path = tmp.path().join("guest.wasm");
     std::fs::write(&wasm_path, &start_wasm).unwrap();
-    let start_hash = wasiverse_manifest::sha256_hex(&start_wasm);
+    let start_hash = wasiverse_catalog::sha256_hex(&start_wasm);
 
     // 1. Populate guarded disk cache from the real start-function module.
     {
@@ -1914,9 +1914,9 @@ fn windows_cache_guard_refuses_world_writable_directory() {
 /// The pin of a program's portable precompiled module for this host, as a download reads it from
 /// the catalog.
 fn pin_of(
-    program: &wasiverse_manifest::ProgramEntry,
+    program: &wasiverse_catalog::ProgramEntry,
 ) -> wasiverse_core::cache::PinnedPrecompiled<'_> {
-    let platform = wasiverse_manifest::current_host_platform();
+    let platform = wasiverse_catalog::current_host_platform();
     let cwasm = program
         .precompiled_for(platform, "portable")
         .expect("a pinned precompiled module for this host");

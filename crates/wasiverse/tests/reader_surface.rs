@@ -288,7 +288,7 @@ size_bytes = {size}
 sha256 = "{sha}"
 "#,
         size = module.len(),
-        sha = wasiverse_manifest::sha256_hex(&module),
+        sha = wasiverse_catalog::sha256_hex(&module),
     );
     let dir = store.join("v0.1.0").join("toy");
     std::fs::create_dir_all(&dir).unwrap();

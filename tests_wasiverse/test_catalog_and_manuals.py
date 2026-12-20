@@ -256,7 +256,7 @@ def test_the_catalog_is_parsed_once_across_runs_catalog_and_manual_calls(
 def test_the_packaged_manifest_crate_carries_every_manual_and_fixture() -> None:
     crate = manual_examples.MANUALS_DIR.parent
     listed = subprocess.run(
-        ["cargo", "package", "-p", "wasiverse-manifest", "--list", "--allow-dirty", "--offline"],
+        ["cargo", "package", "-p", "wasiverse-catalog", "--list", "--allow-dirty", "--offline"],
         cwd=crate,
         capture_output=True,
         text=True,

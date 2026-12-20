@@ -509,7 +509,7 @@ def test_the_published_fields_name_the_new_addresses() -> None:
         "Issues": f"{REPO}/issues",
     }
 
-    for catalog_file in ("manifests/artifacts.toml", "crates/wasiverse-manifest/artifacts.toml"):
+    for catalog_file in ("manifests/artifacts.toml", "crates/wasiverse-catalog/artifacts.toml"):
         doc = tomllib.loads((ROOT / catalog_file).read_text(encoding="utf-8"))
         assert doc["base_url"] == f"{REPO}/releases/download", catalog_file
 

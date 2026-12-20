@@ -28,7 +28,7 @@ fn load_forbidden_embedders(root: &Path) -> Vec<String> {
 
 /// The folder of files the manuals' examples read: every file under it is scanned, whatever its
 /// extension, because the files ship in the published crate beside the manuals.
-const MANUAL_EXAMPLES: &str = "crates/wasiverse-manifest/manuals/examples";
+const MANUAL_EXAMPLES: &str = "crates/wasiverse-catalog/manuals/examples";
 
 fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -197,7 +197,7 @@ fn rust_workspace_is_embedder_neutral_and_citation_free() {
     assert!(
         files
             .iter()
-            .any(|f| f.ends_with("crates/wasiverse-manifest/manuals/jq.txt")),
+            .any(|f| f.ends_with("crates/wasiverse-catalog/manuals/jq.txt")),
         "the scan must read the manuals"
     );
     let violations = scan_violations(&root, &files, &forbidden);
@@ -214,7 +214,7 @@ fn a_name_planted_in_a_manual_or_an_example_file_fails_the_scan() {
     let forbidden = load_forbidden_embedders(&root);
     let planted = &forbidden[0];
     let tree = tempfile::tempdir().expect("temporary tree");
-    let manuals = tree.path().join("crates/wasiverse-manifest/manuals");
+    let manuals = tree.path().join("crates/wasiverse-catalog/manuals");
     fs::create_dir_all(manuals.join("examples/data")).unwrap();
     fs::write(
         manuals.join("demo.txt"),

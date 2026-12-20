@@ -772,7 +772,7 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
         "release/catalog_without_precompiled.py incoming/stage1-manifest/artifacts.toml"
         " build/guest-pins.toml",
         "cp build/guest-pins.toml manifests/artifacts.toml",
-        "cp build/guest-pins.toml crates/wasiverse-manifest/artifacts.toml",
+        "cp build/guest-pins.toml crates/wasiverse-catalog/artifacts.toml",
         # the wheel carries the command it publishes with
         "cargo build --release --locked -p wasiverse",
         "release/pack_wheel.py build/wheels/wasiverse-*.whl target/release/wasiverse",
@@ -919,7 +919,7 @@ def test_a_lane_without_stage_1_refuses_pins_its_named_releases_did_not_publish(
     )
     for flag in ("--signer-workflow", "--deny-self-hosted-runners", "--repo"):
         assert flag in script
-    for manifest in ("manifests/artifacts.toml", "crates/wasiverse-manifest/artifacts.toml"):
+    for manifest in ("manifests/artifacts.toml", "crates/wasiverse-catalog/artifacts.toml"):
         assert f"--manifest {manifest}" in script
     assert runners["permissions"] == {"contents": "read", "attestations": "read"}
 

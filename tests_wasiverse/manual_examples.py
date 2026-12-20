@@ -1,4 +1,4 @@
-"""Read the program manuals in the manifest crate, check their shape, and run their examples.
+"""Read the program manuals in the catalog crate, check their shape, and run their examples.
 
 A manual is plain text in seven sections, each headed by its name in capitals on its own line.
 Its EXAMPLES section holds examples laid out so that they can be run:
@@ -36,10 +36,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-MANUALS_DIR = REPO_ROOT / "crates" / "wasiverse-manifest" / "manuals"
+MANUALS_DIR = REPO_ROOT / "crates" / "wasiverse-catalog" / "manuals"
 FIXTURES_DIR = MANUALS_DIR / "examples"
 MANIFEST_PATH = REPO_ROOT / "manifests" / "artifacts.toml"
-CRATE_MANIFEST_PATH = REPO_ROOT / "crates" / "wasiverse-manifest" / "artifacts.toml"
+CRATE_MANIFEST_PATH = REPO_ROOT / "crates" / "wasiverse-catalog" / "artifacts.toml"
 SECTIONS = ("NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "DIFFERENCES", "EXIT STATUS", "EXAMPLES")
 MAX_BYTES = 8192
 MIN_EXAMPLES = 2

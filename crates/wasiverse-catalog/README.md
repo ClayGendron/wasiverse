@@ -1,4 +1,4 @@
-# wasiverse-manifest
+# wasiverse-catalog
 
 The catalog of programs wasiverse runs: each program's files, their pinned SHA-256 digests and sizes, and its manual, compiled into the crate.
 

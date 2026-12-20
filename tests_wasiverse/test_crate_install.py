@@ -23,7 +23,7 @@ from tests_wasiverse._install import (
 
 SLOW_ENV = "WASIVERSE_SLOW"
 PUBLISHED = (
-    "wasiverse-manifest",
+    "wasiverse-catalog",
     "wasiverse-store",
     "wasiverse-wasi-p1",
     "wasiverse-core",

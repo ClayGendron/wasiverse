@@ -12,13 +12,13 @@ use crate::error::{Error, Feature, KnownNames, PrepareStep, SnapshotUse};
 use crate::snapshot::Snapshot;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+use wasiverse_catalog::{CatalogManifest, ExecModel, ProgramEntry};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::StoreState;
 use wasiverse_core::wasmtime::InstancePre;
-use wasiverse_manifest::{CatalogManifest, ExecModel, ProgramEntry};
 use wasiverse_store::{ArtifactStore, DownloadedFile};
 use wasiverse_wasi_p1::{
     DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
@@ -388,7 +388,7 @@ fn verified_guest(
 
 /// The file a session of the program opens: Python's snapshot binary, whose `turn` export runs a
 /// turn, or another program's reactor file.
-fn session_guest_file(entry: &ProgramEntry) -> Option<&wasiverse_manifest::ArtifactFile> {
+fn session_guest_file(entry: &ProgramEntry) -> Option<&wasiverse_catalog::ArtifactFile> {
     if entry.name == "python" {
         entry.file_by_role("snapshot")
     } else {

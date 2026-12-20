@@ -6,7 +6,7 @@ use crate::args::{format_bytes, load_manifest, next_val};
 use crate::output::{self, errln};
 use serde_json::json;
 use std::path::PathBuf;
-use wasiverse_manifest::{CatalogManifest, ExecModel};
+use wasiverse_catalog::{CatalogManifest, ExecModel};
 
 const CATALOG_USAGE: &str = "Usage: wasiverse catalog [--json] [--catalog <path>]";
 const MANUAL_USAGE: &str = "Usage: wasiverse manual <name>";

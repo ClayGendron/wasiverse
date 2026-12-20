@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
-use wasiverse_manifest::sha256_hex;
+use wasiverse_catalog::sha256_hex;
 
 const SUBCOMMANDS: [&str; 7] = [
     "catalog", "manual", "download", "run", "compile", "verify", "packages",

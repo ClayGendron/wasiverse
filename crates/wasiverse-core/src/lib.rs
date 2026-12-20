@@ -5,7 +5,7 @@
 //! link a single Wasmtime runtime, signal handler, Rayon pool, and `EpochTicker` without pulling
 //! Tokio, `wasmtime-wasi`, `pyo3`, or `napi`.
 
-pub use wasiverse_manifest as manifest;
+pub use wasiverse_catalog as manifest;
 pub use wasiverse_wasi_p1 as wasi_p1;
 pub use wasmtime;
 
@@ -38,7 +38,7 @@ use crate::step::{HostReply, HostRequest, RunOutput, StepMachine, StoreState, dr
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use wasiverse_manifest::sha256_hex;
+use wasiverse_catalog::sha256_hex;
 use wasiverse_wasi_p1::register_wasi_p1;
 use wasmtime::{Config, Engine, InstancePre, Linker, Module};
 

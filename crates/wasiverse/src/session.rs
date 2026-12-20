@@ -13,6 +13,7 @@ use crate::snapshot::Snapshot;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
     Closing, SessionMachine, SessionPhase, SharedMachine, ShutdownDone, ShutdownOutcome,
@@ -20,7 +21,6 @@ use wasiverse_core::session::{
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
-use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 
 /// A catalog program kept alive across turns, opened by [`crate::Wasiverse::open_session`].
 ///

@@ -687,7 +687,7 @@ jobs:
           # download gate and the run of the macOS command load a precompiled module.
           python3 -I release/catalog_without_precompiled.py incoming/stage1-manifest/artifacts.toml build/guest-pins.toml
           cp build/guest-pins.toml manifests/artifacts.toml
-          cp build/guest-pins.toml crates/wasiverse-manifest/artifacts.toml
+          cp build/guest-pins.toml crates/wasiverse-catalog/artifacts.toml
           for f in incoming/guests/*; do
             base="$(basename "$f")"
             case "$base" in
@@ -825,8 +825,8 @@ jobs:
           actual="$(sha256sum incoming/stage1-manifest/artifacts.toml | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_MANIFEST_SHA" ] || { echo "ERROR: stage1 artifacts.toml SHA-256 mismatch" >&2; exit 1; }
           cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml
-          cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-manifest/artifacts.toml
-          touch -d "@${SOURCE_DATE_EPOCH}" manifests/artifacts.toml crates/wasiverse-manifest/artifacts.toml 2>/dev/null || true
+          cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-catalog/artifacts.toml
+          touch -d "@${SOURCE_DATE_EPOCH}" manifests/artifacts.toml crates/wasiverse-catalog/artifacts.toml 2>/dev/null || true
       - name: Verify embedded artifacts.toml carries pinned .cwasm entries when Stage 1 is skipped
         if: needs.stage1-manifest-and-attest.result != 'success' && vars.ENABLE_WASIVERSE_PUBLISH == 'true'
         shell: bash
@@ -879,9 +879,9 @@ jobs:
             done
             releases+=(--release "${tag}=${dir}")
           done < <(py release/committed_pins.py tags --manifest manifests/artifacts.toml \
-            --manifest crates/wasiverse-manifest/artifacts.toml)
+            --manifest crates/wasiverse-catalog/artifacts.toml)
           py release/committed_pins.py check --manifest manifests/artifacts.toml \
-            --manifest crates/wasiverse-manifest/artifacts.toml "${releases[@]}"
+            --manifest crates/wasiverse-catalog/artifacts.toml "${releases[@]}"
       - name: Build the command, the Node addon, the wheel without the command, and their notices
         shell: bash
         env:
@@ -968,7 +968,7 @@ jobs:
           command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
           mkdir -p dist/crates
           cargo package \
-            -p wasiverse-manifest \
+            -p wasiverse-catalog \
             -p wasiverse-store \
             -p wasiverse-wasi-p1 \
             -p wasiverse-core \
@@ -2454,8 +2454,8 @@ jobs:
             m_sha="$(sha256sum incoming/stage1-manifest/artifacts.toml | awk '{print $1}')"
             [ "$m_sha" = "$EXPECTED_MANIFEST_SHA" ] || { echo "ERROR: stage1 artifacts.toml mismatch" >&2; exit 1; }
             cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml
-            cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-manifest/artifacts.toml
-            touch -d "@${SOURCE_DATE_EPOCH}" manifests/artifacts.toml crates/wasiverse-manifest/artifacts.toml 2>/dev/null || true
+            cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-catalog/artifacts.toml
+            touch -d "@${SOURCE_DATE_EPOCH}" manifests/artifacts.toml crates/wasiverse-catalog/artifacts.toml 2>/dev/null || true
           fi
           python3 -I release/crates_release.py publish --dir release-assets --sums release-assets/SHA256SUMS
           python3 -I release/crates_release.py readback --dir release-assets --sums release-assets/SHA256SUMS

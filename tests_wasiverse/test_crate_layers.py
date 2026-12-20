@@ -79,7 +79,7 @@ def test_the_catalogs_store_is_what_downloads() -> None:
 # still reaches past it, into the crates below, each use is listed here by the file that makes
 # it. The list may only shrink: a new use fails, and so does a use that is gone but still listed,
 # so the list always shows how far the line still is.
-LOWER_CRATES = ("wasiverse_core", "wasiverse_store", "wasiverse_manifest", "wasiverse_wasi_p1")
+LOWER_CRATES = ("wasiverse_core", "wasiverse_store", "wasiverse_catalog", "wasiverse_wasi_p1")
 CLIENTS = {
     "the Python binding": "crates/wasiverse-py",
     "the Node binding": "crates/wasiverse-node",
@@ -94,7 +94,7 @@ STILL_REACHING_PAST: dict[str, dict[str, list[str]]] = {
             "crates/wasiverse/src/cli/compile.rs",
             "crates/wasiverse/src/cli/run.rs",
         ],
-        "wasiverse_manifest": [
+        "wasiverse_catalog": [
             "crates/wasiverse/src/cli/args.rs",
             "crates/wasiverse/src/cli/catalog.rs",
             "crates/wasiverse/src/cli/compile.rs",

@@ -27,7 +27,7 @@ path = "src/bin/snapshot_driver.rs"
 [dependencies]
 wasiverse = { path = "../wasiverse", default-features = false, features = ["cranelift", "pooling", "cache", "os-fs"] }
 wasiverse-store = { path = "../wasiverse-store", default-features = false }
-wasiverse-manifest = { path = "../wasiverse-manifest" }
+wasiverse-catalog = { path = "../wasiverse-catalog" }
 wasiverse-core = { path = "../wasiverse-core" }
 wasiverse-wasi-p1 = { path = "../wasiverse-wasi-p1", features = ["os-fs"] }
 serde = { workspace = true }

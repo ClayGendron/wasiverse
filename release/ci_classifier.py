@@ -27,7 +27,7 @@ TRACK_KEYS: tuple[str, ...] = (
 CORE_FANOUT_PREFIXES: tuple[str, ...] = (
     "crates/wasiverse-core/",
     "crates/wasiverse-wasi-p1/",
-    "crates/wasiverse-manifest/",
+    "crates/wasiverse-catalog/",
     "crates/wasiverse-store/",
     "examples/embedder_check/",
 )
@@ -49,7 +49,7 @@ PYTHON_PREFIXES: tuple[str, ...] = (
 
 # The program manuals, their example files and the runner of those examples: a change to any of
 # them must run the examples, which the guest job does for the utilities.
-MANUAL_PREFIXES: tuple[str, ...] = ("crates/wasiverse-manifest/manuals/",)
+MANUAL_PREFIXES: tuple[str, ...] = ("crates/wasiverse-catalog/manuals/",)
 MANUAL_EXACT: frozenset[str] = frozenset({"tests_wasiverse/manual_examples.py"})
 
 # wasi-python's front pages wait in their folder until it is broken off: pages alone.

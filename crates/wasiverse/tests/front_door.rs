@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use wasiverse::{Cache, Catalog, Error, RunOptions, Wasiverse, WasiverseOptions};
-use wasiverse_manifest::CatalogManifest;
+use wasiverse_catalog::CatalogManifest;
 use wasiverse_store::download::DownloadSource;
 
 fn front_door(store: &Path) -> Wasiverse {
@@ -311,7 +311,7 @@ size_bytes = {}
 sha256 = "{}"
 "#,
         wasm.len(),
-        wasiverse_manifest::sha256_hex(&wasm)
+        wasiverse_catalog::sha256_hex(&wasm)
     );
     Catalog::from_toml_str(&toml).unwrap()
 }
@@ -441,7 +441,7 @@ fn the_counters_include_the_tool_threads_running() {
 fn a_catalog_is_read_from_text_or_a_file_and_says_why_it_cannot_be() {
     use std::error::Error as _;
     let folder = TempDir::new().unwrap();
-    let toml = include_str!("../../wasiverse-manifest/artifacts.toml");
+    let toml = include_str!("../../wasiverse-catalog/artifacts.toml");
     let path = folder.path().join("catalog.toml");
     std::fs::write(&path, toml).unwrap();
     assert_eq!(

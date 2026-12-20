@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use wasiverse_catalog::CatalogManifest;
 use wasiverse_core::error::CoreError;
-use wasiverse_manifest::CatalogManifest;
 
 use crate::front_door::{Stats, Wasiverse};
 use crate::{Catalog, EngineError, Error};
@@ -28,14 +28,14 @@ pub fn catalog(manifest: CatalogManifest) -> Catalog {
 
 /// The built-in catalog as the TOML the crate was built with.
 pub fn built_in_catalog_toml() -> &'static str {
-    wasiverse_manifest::EMBEDDED_MANIFEST_TOML
+    wasiverse_catalog::EMBEDDED_MANIFEST_TOML
 }
 
 /// The manual built into the crate under the file name `file`, such as `jq.txt`, or `None` when
 /// no manual has that file name. A catalog names the file of each of its manuals;
 /// [`Wasiverse::manual`] finds one by a program's name.
 pub fn manual_text(file: &str) -> Option<&'static str> {
-    wasiverse_manifest::manual_text(file)
+    wasiverse_catalog::manual_text(file)
 }
 
 /// The catalog `text` writes as TOML, checked as the built-in one is, for a binding that
