@@ -705,9 +705,15 @@ impl ModuleCache {
     }
 
     /// Verify all `.cwasm` entries in the configured cache directory against their `.blake3`
-    /// records and file stamps. An entry whose bytes match its record and whose `source=` names
-    /// the entry's program, but whose `file=` stamp names another file (as in a copied cache
-    /// folder), is listed in `copied` rather than counted as verified, matching `open_entry`.
+    /// records and file stamps. An entry whose bytes match its record and whose `source=` is a
+    /// valid 64-character lowercase hex digest matching the entry's file name prefix, but whose
+    /// `file=` stamp names another file (as in a copied cache folder), is listed in `copied`
+    /// rather than counted as verified, matching `open_entry`.
+    ///
+    /// Because cache verification does not have each program's original `.wasm` SHA-256 digest on
+    /// hand, it can check only the 32-character prefix carried in the entry's file name, not the
+    /// trailing 32 hex characters of `source=`. A run compares the full 64-character `source=`
+    /// digest against the program it is loading.
     pub fn verify_cache_integrity(&self) -> Result<CacheVerifyReport, CoreError> {
         let Some(dir) = self.config.dir.as_deref() else {
             return Ok(CacheVerifyReport::default());
@@ -754,7 +760,14 @@ impl ModuleCache {
                 report.corrupted.push((name, msg));
                 continue;
             };
-            let short_source = &source[..source.len().min(32)];
+            if !is_sha256_hex(source) {
+                let msg = format!(
+                    "record for '{name}' has invalid source program digest (source={source})"
+                );
+                report.corrupted.push((name, msg));
+                continue;
+            }
+            let short_source = &source[..32];
             if let Some((prefix, _)) = name.split_once("-wt")
                 && prefix != short_source
             {
@@ -798,15 +811,24 @@ impl ModuleCache {
 }
 
 /// Summary returned by `ModuleCache::verify_cache_integrity`.
+///
+/// Verification checks each entry's `.blake3` digest, file stamp, and that `source=` is 64
+/// lowercase hex digits whose 32-character prefix matches the entry's file name; it cannot check
+/// the trailing 32 hex digits against a program's full `.wasm` SHA-256 without the program file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CacheVerifyReport {
     pub total_files: usize,
     pub verified_with_sidecar: usize,
     /// Entries whose bytes match their record's digest but whose `file=` stamp names another file.
-    /// A default run refuses these; they are used only when the caller trusts copies.
+    /// A default run compiles these again; they are used only when the caller trusts copies.
     pub copied: Vec<String>,
     pub missing_sidecar: usize,
     pub corrupted: Vec<(String, String)>,
+}
+
+/// Whether `s` is a 64-character lowercase hexadecimal SHA-256 digest.
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Read a cache entry's `.blake3` record through the verified-file open, so links, extra hard
@@ -1392,6 +1414,43 @@ mod tests {
             "{:?}",
             other_source.corrupted
         );
+
+        // Crafted `source=` values that are not 64 lowercase hex digits — including a multi-byte
+        // UTF-8 character across byte 32, a 32-character prefix alone, and uppercase hex — are
+        // reported as corrupted without panicking.
+        let prefix = name.split_once("-wt").unwrap().0;
+        let multibyte = format!("{}é{}", "a".repeat(31), "b".repeat(31));
+        let uppercase = format!("{}{}", prefix.to_ascii_uppercase(), "0".repeat(32));
+        for (label, bad_source) in [
+            ("multibyte-source", multibyte.as_str()),
+            ("short-source", prefix),
+            ("upper-source", uppercase.as_str()),
+        ] {
+            let bad_dir = filled.copy(label);
+            let replaced = record(&bad_dir)
+                .split_whitespace()
+                .map(|tok| {
+                    if tok.starts_with("source=") {
+                        format!("source={bad_source}")
+                    } else {
+                        tok.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            write_record(&bad_dir, &format!("{replaced}\n"));
+            let got = cache(&filled.engine, &bad_dir, false)
+                .verify_cache_integrity()
+                .unwrap();
+            assert_eq!(got.verified_with_sidecar, 0, "{label}: {got:?}");
+            assert!(got.copied.is_empty(), "{label}: {got:?}");
+            assert_eq!(got.corrupted.len(), 1, "{label}: {got:?}");
+            assert!(
+                got.corrupted[0].1.contains("invalid source"),
+                "{label}: {:?}",
+                got.corrupted
+            );
+        }
 
         // Symlinked or loose-mode sidecar is reported as corrupted, not missing or verified.
         #[cfg(unix)]

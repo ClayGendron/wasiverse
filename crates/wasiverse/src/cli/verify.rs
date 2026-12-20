@@ -11,8 +11,8 @@ const VERIFY_USAGE: &str = "Usage: wasiverse verify [--programs <csv> | --all] [
 
 Checks staged program files against the catalog, and with --cache checks compiled cache entries
 against their records. An entry whose bytes match its record but whose stamp names another file is
-listed under copied, not counted as verified: a default run refuses it, and it is used only when
-the caller trusts copies. Exit status is 0 when no entry is corrupted or missing a record (even
+listed under copied, not counted as verified: a default run compiles it again, and it is used only
+when the caller trusts copies. Exit status is 0 when no entry is corrupted or missing a record (even
 when copies are listed), and 1 otherwise.";
 use std::path::PathBuf;
 use wasiverse::internal::{ArtifactStore, PoolConfig, SandboxEngine};
@@ -212,7 +212,7 @@ fn emit_verify_output(
                 )?;
             } else {
                 outln!(
-                    "ok: cache ({} files, {} verified with sidecar, {} copied; used only when the caller trusts copies)",
+                    "ok: cache ({} files, {} verified with sidecar, {} copied; a default run compiles these again and uses them only when the caller trusts copies)",
                     c["total_files"],
                     c["verified_with_sidecar"],
                     copied.len()

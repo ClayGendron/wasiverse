@@ -1351,6 +1351,10 @@ fn verify_cache_tells_a_copy_from_an_entry_written_in_place() {
         "{stdout_copied}"
     );
     assert!(stdout_copied.contains("1 copied"), "{stdout_copied}");
+    assert!(
+        stdout_copied.contains("compiles these again"),
+        "{stdout_copied}"
+    );
     assert!(stdout_copied.contains("trusts copies"), "{stdout_copied}");
     assert!(stdout_copied.contains(&entry_name), "{stdout_copied}");
 
@@ -1373,11 +1377,43 @@ fn verify_cache_tells_a_copy_from_an_entry_written_in_place() {
         "{rep}"
     );
 
+    // Crafted record whose `source=` has a multi-byte character across byte 32 exits 1 as
+    // corrupted rather than panicking.
+    let crafted = demo.tmp.path().join("cache-crafted-source");
+    copy_cache(&in_place, &crafted, &[&entry_name, &record_name]);
+    let rec_path = crafted.join(&record_name);
+    let rec_text = std::fs::read_to_string(&rec_path).unwrap();
+    let multibyte = format!("source={}é{}", "a".repeat(31), "b".repeat(31));
+    let rewritten = rec_text
+        .split_whitespace()
+        .map(|tok| {
+            if tok.starts_with("source=") {
+                multibyte.as_str()
+            } else {
+                tok
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    std::fs::write(&rec_path, format!("{rewritten}\n")).unwrap();
+    let out = verify(&crafted, &["--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let rep: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rep["ok"], false, "{rep}");
+    assert_eq!(rep["cache"]["verified_with_sidecar"], 0, "{rep}");
+    assert_eq!(rep["cache"]["copied"], serde_json::json!([]), "{rep}");
+    assert_eq!(
+        rep["cache"]["corrupted"].as_array().unwrap().len(),
+        1,
+        "{rep}"
+    );
+
     // Help mentions copied entries and when they are used.
     let help = cmd().args(["verify", "--help"]).output().unwrap();
     assert_eq!(help.status.code(), Some(0));
     let help_text = text(&help.stdout);
     assert!(help_text.contains("copied"), "{help_text}");
+    assert!(help_text.contains("compiles it again"), "{help_text}");
     assert!(help_text.contains("trusts copies"), "{help_text}");
 }
 

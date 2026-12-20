@@ -563,6 +563,12 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ## Security hardening
 
+### Remaining caller-path opens set `O_NOCTTY`
+
+- **Today.** `HostDirFs` in `wasiverse-wasi-p1` and `wasiverse-core`'s host opens set `O_NOCTTY`, while seven opens of caller-supplied paths outside those crates still use plain `std::fs::read`, `std::fs::read_to_string`, or `File::open`.
+- **Wanted.** Every remaining caller-path open sets `O_NOCTTY` on Unix too.
+- **Where.** `crates/wasiverse/src/cli/run.rs` and `crates/wasiverse/src/cli/compile.rs` (`--wasm`), `crates/wasiverse/src/lower.rs` (Zip mount source), `crates/wasiverse/src/cli/args.rs` and `crates/wasiverse/src/catalog.rs` (`--catalog`, `Catalog::from_file`), `crates/wasiverse-py/src/lib.rs` (catalog file), `crates/wasiverse-store/src/download.rs` (`DownloadFrom::Folder`).
+
 ### Store files are read as they were checked
 
 - **Today.** The standard library is checked when a run starts and then read through the checked handle. A rename over it is not seen, but bytes written in place, or through a hard link, are read as changed. Listing a program's packages checks the file and then opens it again by path, so a rename between the two lists another archive's packages. The store is trusted, so neither is a hole in the model.
