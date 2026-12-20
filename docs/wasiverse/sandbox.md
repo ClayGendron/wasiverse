@@ -59,7 +59,7 @@ A grant's first path is the folder on your machine, its `host_path`. The second 
 
 A read-only grant is a promise that the program cannot change those files. Two grants can break that promise when they name the same files. Say you grant `data` read-only at `/data`, and the folder that holds `data` writable at `/work`. The program cannot write `/data/sales.csv`. It can write `/work/data/sales.csv`, which is the same file. wasiverse refuses such a pair before the run starts. A read-only grant may not be the folder of a writable grant, or a folder inside it. Two grants may not share a `sandbox_path` either.
 
-A symbolic link inside a granted folder cannot lead out of it. A symbolic link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant. The program sees `PermissionError`. A hard link is the file it names, wherever else that file is linked. A grant serves it as it serves any other file in the folder.
+A symbolic link inside a granted folder cannot lead out of it. A symbolic link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant. The program sees `PermissionError`. Inside the grant, a `..` climbs out of a folder only, as on Linux. After a file it is `NotADirectoryError`, and after a missing name `FileNotFoundError`. A hard link is the file it names, wherever else that file is linked. A grant serves it as it serves any other file in the folder.
 
 ## The Working Directory
 
