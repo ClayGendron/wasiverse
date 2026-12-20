@@ -910,12 +910,13 @@ impl SessionMachine {
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
         if self.close_requested {
-            // The program met no stop if it ran its turn to its end or quit, so the close is
-            // answered as one that came just after: its writes are handed over, whichever side
-            // won. A turn the close or anything else stopped closed its handles as it ended.
+            // The program met no stop if it ran its turn to its end, quit, or exited, so the
+            // close is answered as one that came just after: its writes are handed over, and an
+            // exit or a quit ends the session as it would have. A turn the close or anything else
+            // stopped closed its handles as it ended.
             match finished.fatal_reason.as_deref() {
                 None => return (finished.output, Some(self.begin_shutdown("closed"))),
-                Some("quit") => {}
+                Some("quit" | "exit") => {}
                 Some(_) => {
                     self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
                     return (finished.output, None);

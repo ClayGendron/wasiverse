@@ -5,13 +5,15 @@
 //! runs, throws them away. The record of a turn that returns names them.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
-use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{
-    Errno, FsError, FsReply, FsRequest, HandleFileProvider, Mount, MountSource, SessionOptions,
-    TurnOptions, Wasiverse,
+    Answer, Errno, Event, FsError, FsReply, FsRequest, HandleFileProvider, Mount, MountSource,
+    Next, Session, SessionOptions, TurnOptions, Wasiverse,
 };
+use wasiverse::{Cache, WasiverseOptions};
 use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of the Node library share. Its turn opens `/work/out.txt`,
@@ -238,4 +240,170 @@ fn a_dropped_session_is_closed_and_hands_its_open_files_writes_over() {
     session.run("n", TurnOptions::default()).unwrap();
     drop(session);
     assert_eq!(*kept.0.lock().unwrap(), ["sync", "close keeps=true"]);
+}
+
+/// A `Kept` mount that notes the thread of each call and the most calls it held at once, and
+/// can be slowed on a write.
+#[derive(Default)]
+struct Probe {
+    kept: Kept,
+    threads: Mutex<Vec<std::thread::ThreadId>>,
+    active: AtomicUsize,
+    most: AtomicUsize,
+    slow_write: Mutex<Option<Duration>>,
+}
+
+impl HandleFileProvider for Probe {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let now = self.active.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        self.most.fetch_max(now, AtomicOrdering::SeqCst);
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        if matches!(request, FsRequest::Write { .. })
+            && let Some(slow) = *self.slow_write.lock().unwrap()
+        {
+            std::thread::sleep(slow);
+        }
+        let reply = self.kept.serve(request);
+        self.active.fetch_sub(1, AtomicOrdering::SeqCst);
+        reply
+    }
+}
+
+fn probe_session(probe: Arc<Probe>) -> (TempDir, Wasiverse, Arc<Session>) {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = Arc::new(
+        wv.open_session(
+            "scribe",
+            SessionOptions {
+                mounts: vec![Mount {
+                    sandbox_path: "/work".to_string(),
+                    writable: true,
+                    source: MountSource::Provider(probe),
+                }],
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    (store, wv, session)
+}
+
+/// Step a turn of `code` by hand, answering each file event from `probe`, until one whose
+/// method is `park`, which is handed back unanswered.
+fn step_until_parked(session: &Session, probe: &Probe, code: &str, park: &str) -> FsRequest {
+    session.start(code, TurnOptions::default()).unwrap();
+    loop {
+        match session.step().unwrap() {
+            Next::Event(Event::File { request, .. }) if request.method_name() == park => {
+                return request;
+            }
+            Next::Event(Event::File { request, .. }) => {
+                session.answer(Answer::File(probe.serve(request))).unwrap();
+            }
+            Next::Event(_) => {}
+            Next::Done(_) => panic!("the turn ended before it asked for {park}"),
+        }
+    }
+}
+
+/// Step the turn on, answering each file event from `probe`, until it ends. Gives the error
+/// that ended it, if one did.
+fn step_to_end(session: &Session, probe: &Probe) -> Option<String> {
+    loop {
+        match session.step() {
+            Ok(Next::Event(Event::File { request, .. })) => {
+                session.answer(Answer::File(probe.serve(request))).unwrap();
+            }
+            Ok(Next::Event(_)) => {}
+            Ok(Next::Done(_)) => return None,
+            Err(e) => return Some(e.to_string()),
+        }
+    }
+}
+
+#[test]
+fn a_close_of_a_turn_parked_on_its_caller_ends_it_at_the_callers_answer() {
+    // The caller holds the turn's file event. A close only records itself: the caller's answer
+    // is used, and the turn ends on the caller's thread, with each file call after it served by
+    // the caller. So a program that had ended itself hands its writes over, and one still
+    // running is stopped.
+    let rows: [(&str, &str, &[&str], &str, &str); 6] = [
+        ("z", "write", &["close keeps=false"], "closed", "skipped"),
+        (
+            "n",
+            "sync",
+            &["sync", "close keeps=true"],
+            "closed",
+            "finished",
+        ),
+        (
+            "q",
+            "sync",
+            &["sync", "close keeps=true"],
+            "quit",
+            "finished",
+        ),
+        (
+            "s",
+            "sync",
+            &["sync", "close keeps=true"],
+            "quit",
+            "finished",
+        ),
+        ("x", "close", &["close keeps=true"], "exit", "skipped"),
+        ("t", "close", &["close keeps=false"], "closed", "skipped"),
+    ];
+    for (code, park, log, reason, outcome) in rows {
+        let probe = Arc::new(Probe::default());
+        let (_store, _wv, session) = probe_session(probe.clone());
+        let parked = step_until_parked(&session, &probe, code, park);
+        session.close();
+        assert_eq!(session.ended_reason(), None, "{code}");
+        session.answer(Answer::File(probe.serve(parked))).unwrap();
+        step_to_end(&session, &probe);
+        assert_eq!(*probe.kept.0.lock().unwrap(), log, "{code}");
+        assert_eq!(session.ended_reason().as_deref(), Some(reason), "{code}");
+        assert_eq!(session.shutdown_outcome(), Some(outcome), "{code}");
+        let me = std::thread::current().id();
+        assert!(
+            probe.threads.lock().unwrap().iter().all(|t| *t == me),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_close_while_the_caller_serves_a_parked_write_leaves_the_mount_to_the_caller() {
+    // Another thread closes while this one is inside the provider for the parked write. The
+    // provider is never called from two threads at once, nor from the closing thread, and the
+    // answer this thread gives is used.
+    let probe = Arc::new(Probe::default());
+    *probe.slow_write.lock().unwrap() = Some(Duration::from_millis(600));
+    let (_store, _wv, session) = probe_session(probe.clone());
+    let parked = step_until_parked(&session, &probe, "z", "write");
+    let closer = Arc::clone(&session);
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let at = Instant::now();
+        closer.close();
+        at.elapsed()
+    });
+    let answered = session.answer(Answer::File(probe.serve(parked)));
+    let took = closing.join().unwrap();
+    assert!(answered.is_ok(), "{answered:?}");
+    assert!(
+        took < Duration::from_millis(300),
+        "the close waited {took:?}"
+    );
+    let ended = step_to_end(&session, &probe);
+    assert!(ended.is_some_and(|e| e.contains("closed")));
+    assert_eq!(probe.most.load(AtomicOrdering::SeqCst), 1);
+    let me = std::thread::current().id();
+    assert!(probe.threads.lock().unwrap().iter().all(|t| *t == me));
+    assert_eq!(*probe.kept.0.lock().unwrap(), ["close keeps=false"]);
+    assert_eq!(session.ended_reason().as_deref(), Some("closed"));
 }
