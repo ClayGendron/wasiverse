@@ -583,3 +583,125 @@ def test_the_folders_and_variables_are_read_whole() -> None:
     assert default_folders()[("Linux", "store")] == "~/.local/share/wasiverse/store"
     assert {"WASIVERSE_STORE", "WASIVERSE_CACHE", "WASIVERSE_INSTALL_DIR"} <= variables_read()
     assert not any(name.endswith("_RUNTIME") for name in variables_read())
+
+
+# ---------------------------------------------------------------------------------------------
+# The defaults, and the protocol's numbers
+
+CRATES = REPO_ROOT / "crates"
+
+# Each row of the sandbox page's limits tables, and the constant that holds its default.
+SANDBOX_DEFAULTS = {
+    "Time": ("wasiverse-core/src/config.rs", "DEFAULT_DEADLINE_S"),
+    "Memory": ("wasiverse-core/src/config.rs", "DEFAULT_MEMORY_BYTES"),
+    "Output": ("wasiverse-wasi-p1/src/output.rs", "DEFAULT_OUTPUT_BYTES"),
+    "File calls": ("wasiverse-wasi-p1/src/types.rs", "DEFAULT_MAX_FILE_CALLS"),
+    "Open files": ("wasiverse-wasi-p1/src/types.rs", "DEFAULT_MAX_OPEN_FILES"),
+    "Tool requests": ("wasiverse/src/options.rs", "DEFAULT_TOOL_CALLS"),
+    "Bytes of all tool requests": ("wasiverse/src/options.rs", "DEFAULT_TOOL_REQUEST_BYTES"),
+    "Bytes in one tool request": ("wasiverse/src/tools/host.rs", "REQUEST_BYTES"),
+    "Bytes in one tool answer": ("wasiverse/src/tools/host.rs", "RESPONSE_BYTES"),
+    "A session's idle time": ("wasiverse-core/src/config.rs", "DEFAULT_SESSION_IDLE_S"),
+}
+
+# Each option of the Python page's table that has a default the engine holds.
+PYTHON_DEFAULTS = {
+    "timeout_s": "Time",
+    "max_memory_bytes": "Memory",
+    "max_output_bytes": "Output",
+    "max_file_calls": "File calls",
+    "max_open_files": "Open files",
+    "max_tool_requests": "Tool requests",
+    "max_tool_request_bytes": "Bytes of all tool requests",
+}
+
+# Each number the protocol page states, the constant that holds it, and the words around it.
+PROTOCOL_NUMBERS = [
+    ("wasiverse/src/tools/host.rs", "REQUEST_BYTES", "At most {}, judged from its length"),
+    ("wasiverse/src/tools/host.rs", "RESPONSE_BYTES", "or an answer over {}"),
+    ("wasiverse/src/tools/host.rs", "MESSAGE_CHARS", "A message is at most {} characters"),
+    (
+        "wasiverse/src/tools/host.rs",
+        "RECORD_OUTCOMES",
+        "`max_output_bytes` decoded bytes and {} records",
+    ),
+    ("wasiverse/src/tools/json.rs", "ECHO_CHARS", "is cut to {} characters first"),
+    ("wasiverse/src/tools/json.rs", "NESTING", "Nested at most {} levels"),
+    ("wasiverse/src/tools/schema.rs", "VALIDATION_STEPS", "A limit of {} steps per frame"),
+    ("wasiverse/src/tools/schema.rs", "SAME_VALUE_CHAIN", "passes at most {} schema nodes"),
+    ("wasiverse/src/tools/mod.rs", "PROTOCOL_VERSION", "The protocol's version is `{}`"),
+    ("wasiverse/src/options.rs", "DEFAULT_TOOL_CALLS", "used up ({} by default)"),
+]
+
+
+def constant(path: str, name: str) -> float:
+    """The value of a numeric constant, written as Rust writes it."""
+    text = (CRATES / path).read_text(encoding="utf-8")
+    m = re.search(rf"const {name}: \w+ = ([^;]+);", text)
+    assert m, f"{path} has no {name}"
+    expr = m[1].replace("_", "")
+    assert re.fullmatch(r"[0-9.\s*<()+-]+", expr), expr
+    return float(eval(expr))  # noqa: S307 - digits and operators alone, checked above
+
+
+UNITS = {"GiB": 1 << 30, "MiB": 1 << 20, "KiB": 1 << 10, "seconds": 1, "": 1}
+
+
+def amount(cell: str) -> float | None:
+    """The number a cell states, in bytes or seconds, or `None` for a cell with none."""
+    m = re.match(r"`?([0-9][0-9,.]*)`?\s*(GiB|MiB|KiB|seconds)?", cell.strip())
+    if not m:
+        return None
+    return float(m[1].replace(",", "")) * UNITS[m[2] or ""]
+
+
+def written(value: float) -> str:
+    """A number as a page writes it: a size in MiB, or a count with commas."""
+    if value >= 1 << 20 and value % (1 << 20) == 0:
+        return f"{int(value) >> 20} MiB"
+    return f"{int(value):,}"
+
+
+def defaults_findings(sandbox: str, python: str) -> list[str]:
+    """Each way the defaults on the sandbox and Python pages and the code disagree."""
+    found: list[str] = []
+    rows = {r[0]: r for r in table_rows(section(sandbox, "Limits"))}
+    for label, (path, name) in SANDBOX_DEFAULTS.items():
+        want = constant(path, name)
+        row = rows.get(label)
+        if row is None:
+            found.append(f"the limits table has no row for {label}")
+        elif amount(row[-1]) != want:
+            found.append(f"{label}: the page says {row[-1]}, and {name} is {want:g}")
+    options = {spans(r[0])[0]: r for r in table_rows(section(python, "Options of a Run"))}
+    for option, label in PYTHON_DEFAULTS.items():
+        path, name = SANDBOX_DEFAULTS[label]
+        row = options.get(option)
+        if row is None or amount(row[-1]) != constant(path, name):
+            found.append(f"{option}: the Python page's default is not {name}")
+    return found
+
+
+def protocol_findings(text: str) -> list[str]:
+    """Each number of the protocol page that its constant does not hold."""
+    flat = " ".join(text.split())
+    found = []
+    for path, name, words in PROTOCOL_NUMBERS:
+        if words.format(written(constant(path, name))) not in flat:
+            found.append(f"{name} is not stated as: {words.format(written(constant(path, name)))}")
+    return found
+
+
+def test_the_defaults_on_the_pages_are_the_codes() -> None:
+    assert defaults_findings(page("sandbox.md"), page("python.md")) == []
+
+
+def test_the_protocol_page_states_the_codes_numbers() -> None:
+    assert protocol_findings(page("tool-protocol.md")) == []
+
+
+def test_a_wrong_default_and_number_are_found() -> None:
+    sandbox = page("sandbox.md").replace("| 10,000 |", "| 20,000 |", 1)
+    assert any(f.startswith("File calls:") for f in defaults_findings(sandbox, page("python.md")))
+    protocol = page("tool-protocol.md").replace("4,096 characters", "4,000 characters")
+    assert any("MESSAGE_CHARS" in f for f in protocol_findings(protocol))
