@@ -1044,3 +1044,53 @@ fn a_cancel_during_a_turns_hand_over_ends_the_turn_and_the_session_cancelled() {
         );
     }
 }
+
+#[test]
+fn an_abandon_of_a_finished_turn_whose_close_panics_ends_with_its_shutdown_skipped() {
+    // The turn has ended and hands its files over. The caller gives up the sync of `a`, so the
+    // program's shutdown is not to run, and the mount panics as `a` is closed with no commit.
+    // The panic leaves the abandon, the mount is called no more, and the session still ends
+    // as an abandon ends it, its shutdown skipped. Dropping it then calls the mount no more.
+    let ledger = Arc::new(Ledger {
+        panic_at: Some("close a"),
+        poison: true,
+        ..Ledger::default()
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(ledger.clone()),
+                "/work",
+            )];
+            opts
+        })
+        .unwrap();
+    session.start("n", TurnOptions::default()).unwrap();
+    loop {
+        match session.step().unwrap() {
+            Next::Event(Event::File { request, .. }) if Ledger::call(&request) == "sync a" => {
+                break;
+            }
+            Next::Event(Event::File { request, .. }) => {
+                session.answer(Answer::File(ledger.serve(request))).unwrap();
+            }
+            Next::Event(_) => {}
+            Next::Done(_) => panic!("the turn ended before sync a"),
+        }
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.abandon()));
+    assert_eq!(
+        ledger.entries(),
+        ["write a", "write b", "close a keeps=false"]
+    );
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+    drop(session);
+    assert_eq!(
+        ledger.entries(),
+        ["write a", "write b", "close a keeps=false"]
+    );
+}

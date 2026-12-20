@@ -949,6 +949,9 @@ impl Session {
     /// by [`Session::shutdown_host`].
     fn shut_down(&self, work: ShutdownWork) {
         let reason = work.reason().clone();
+        // A panic in a close made for a shutdown that runs none of the program leaves that
+        // shutdown skipped, as it would be had nothing panicked.
+        let runs = work.runs_the_program();
         let mut host = self.shutdown_host();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(&mut host)));
         let done = match &ran {
@@ -958,7 +961,11 @@ impl Session {
             },
             Err(_) => ShutdownDone {
                 reason,
-                outcome: CoreShutdown::Trapped("the host panicked".to_string()),
+                outcome: if runs {
+                    CoreShutdown::Trapped("the host panicked".to_string())
+                } else {
+                    CoreShutdown::Skipped
+                },
             },
         };
         let mut slot = self.slot();

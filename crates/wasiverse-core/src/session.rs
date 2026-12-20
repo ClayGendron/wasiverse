@@ -1104,6 +1104,11 @@ impl ShutdownWork {
         &self.reason
     }
 
+    /// Whether this shutdown runs any of the program, and not only closes its open files.
+    pub fn runs_the_program(&self) -> bool {
+        self.live.is_some() && self.unrun.is_none() && !self.timeout.is_zero()
+    }
+
     /// Run the program's shutdown, forwarding its host requests to `host_handler`, and free the
     /// session's store after it.
     pub fn run<F>(self, host_handler: &mut F) -> ShutdownDone
