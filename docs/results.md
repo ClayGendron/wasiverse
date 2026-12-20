@@ -21,7 +21,7 @@ A run, or a turn of a session, returns a `Completed`. A program that fails still
 | `displays` | `displays` | `displays` | With `results` on, each other display, in the order Python sent it |
 | `displays_truncated` | `displaysTruncated` | `displays_truncated` | Whether a display was cut, refused, or not kept for want of room |
 
-None is `None` in Python and Rust, and `null` in Node and Bun. Rust's `Completed` also has `peak_memory_bytes`, the most memory the program held.
+None is `None` in Python and Rust, and `null` in Node and Bun.
 
 A program stopped at a limit has no exit code. A program that exits, with any status, has no `stopped`. Exactly one of the two is set.
 
@@ -55,14 +55,31 @@ A turn on a session that has ended fails with `SESSION_ENDED`. The error carries
 | `closed` | You closed it |
 | `idle` | No turn ran for the idle limit, 15 minutes by default |
 | `lifetime` | The session was open for its lifetime. A turn running then is stopped with `timeout`, and the session's reason is `lifetime` |
-| A `stopped` value, such as `timeout`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it |
+| A `stopped` value, such as `timeout`, `out of fuel`, `cancelled`, or `stack overflow` | A turn was stopped, and the session ended with it |
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |
 | `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd` |
 
-A turn whose code raises an error does not end the session. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
+### Which Turns End a Session
 
-A program that ends its own session, with `quit` or `exit`, keeps the writes of each file it left open, as a turn that returns does. Only a stopped turn throws them away, and the file record names them. [Keep a Session](sessions.md#when-a-session-ends) says what each end means for your code.
+A turn ends its session when it is stopped, for any reason. That covers its time, fuel, and file-call limits, a cancel, and a trap such as `stack overflow` or `memory limit exceeded`. The session's reason is then the turn's `stopped` value. A turn also ends its session when its program quits or exits, as the table says.
+
+Every other turn leaves the session open. A turn whose code raises an error does not end the session, `MemoryError` included. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
+
+### When a Session Ends
+
+A session that ends frees its interpreter's memory. What else happens depends on how it ends.
+
+- **A close.** Call `close()`, or leave a `with` block. The program's own shutdown runs then, such as Python's exit handlers. It runs for a session closed before its first turn too, so the exit handlers a snapshot registered run. A close that comes while a turn is running stops the turn and skips the shutdown.
+- **The shutdown calls none of your code but your mounts.** A close can come at any time and on any thread, as when the process exits. So the shutdown calls none of your tools, gates, or host functions. A tool call it makes raises `ToolDenied`, and a host call fails. What it writes to a writable mount still reaches your mount.
+- **The shutdown's writes.** A shutdown that finishes hands over the writes of the files still open. So does one that exits, as an exit handler that calls `os._exit` does. A shutdown that hits its time limit or traps throws those writes away. No record names them, because a close returns no result. What the shutdown prints is dropped for the same reason.
+- **How the shutdown went.** `shutdown_outcome` is `finished`, `stopped`, or `skipped`, or none before the end. In Node and Bun it is `shutdownOutcome`. `skipped` means the shutdown did not run. That is so after a close during a turn, at the idle limit or the lifetime, and when the program refuses its shutdown.
+- **The thread your mount runs on.** Your mount runs on the thread that closes the session. That may be the garbage collector's thread, or the process's exit. In Python the GIL is held then. In Node and Bun, a session that garbage collection or the process's exit closes cannot call your JavaScript. Its file calls to a mount you serve fail with `ENOSYS`, so the mount gets none of its writes.
+- **The idle limit and the lifetime.** A timer ends the session at its idle limit or its lifetime in every library, with no call from you. Its memory goes back then. Its program's shutdown does not run, and none of your code is called.
+- **A turn's open files.** A turn that ends hands the writes of each file still open to the mount you serve, whether its code finishes, raises an error, or exits, as `os._exit` does. A program that ends its session with `quit` hands them over at the shutdown. A turn that is stopped throws them away, and its record names them, refused at `"exit"` with cause `"stopped"`. A file an open created or emptied is already at your mount, empty, since the open wrote it at once.
+- **Files left open on a handle mount.** A file the program holds open on a mount you serve is closed, without saving, when you close the session, when a turn is stopped, and when the program exits. Your mount is called for it on the thread that closes the session or runs the turn. A session that ends at its idle limit or its lifetime, that is dropped without a close, or whose snapshot fails, calls none of your code. Its writes reached your mount at the end of the turn that made them. A mount that serves handles gets no `close` for the files left open. Free what it holds for them once the session ends.
+
+[Keep a Session](sessions.md#handle-an-ended-session) shows how to plan for each end. [Mounts](sandbox.md#mounts) gives the rules of a mount.
 
 ## Errors in Every Library
 
@@ -94,6 +111,10 @@ In Python, an argument of the wrong type raises `TypeError`. Python's `ToolError
 
 ### A Signal Handler of Your Own
 
-A run fails with `RUNTIME`, and runs no program code, when your process puts its own handler on a fault signal such as `SIGSEGV` after wasiverse's engine started. A second WebAssembly engine made in the process after that does the same, since it installs handlers of its own. The error names the signal. A fault in a program would reach that handler and could end or hang your process.
+A run fails with `RUNTIME`, and runs no program code, when your process puts its own handler on a fault signal such as `SIGSEGV` or `SIGILL` after wasiverse's engine started. `faulthandler.enable()`, `signal.signal`, and crash reporters do that. A second WebAssembly engine made in the process after that does the same, since it installs handlers of its own, as the `wasmtime` package does when its engine is made. The error names the signal. A fault in a program would reach that handler and could end or hang your process, so wasiverse runs no more program code.
 
-The engine starts at the first call that reads the catalog or runs a program, or at `Wasiverse::new` in Rust. Install your handler before then, and make any other engine before then. The engine then passes your handler every fault that is not a program's. [When a Run Fails](when-a-run-fails.md) shows the remedy in Python.
+An engine of the same Wasmtime that wasiverse uses, made by a Rust program that depends on both, shares wasiverse's handler and stops no run, as [the Rust page](rust.md#install) says.
+
+The engine starts at the first call that reads the catalog or runs a program, such as `wasiverse.catalog()`, or at `Wasiverse::new` in Rust. Install your handler before then, as pytest does with faulthandler, and leave it in place. Make any other engine before then, or run it in another process. The engine then passes your handler every fault that is not a program's. A handler installed later stops every run while it is in place.
+
+The check is made each time program code is about to run. A handler that another thread replaces while program code runs is not seen until the next step, and a fault before then reaches it.

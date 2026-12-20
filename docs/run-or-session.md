@@ -133,8 +133,6 @@ A snapshot holds a copy of the session's memory in your process for as long as y
 
 A limit stops a program where it stands. Fuel is the limit here. A step that loops forever runs out of fuel, and each way recovers from that differently.
 
-A turn can set its own fuel limit in any session. A turn that sets none takes the session's `max_fuel=`, and a session opened without one gives its turns no limit. A turn's `max_fuel=None` lifts the session's limit for that turn.
-
 ```python
 SPIN = "while True: pass"
 LIMIT = 50_000_000

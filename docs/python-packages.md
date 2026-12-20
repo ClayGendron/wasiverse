@@ -47,7 +47,8 @@ Only `python` has a package listing. Asking another program raises `NotSupported
 The Python program is upstream CPython, and most code runs unchanged. A few things work differently in the sandbox.
 
 - **One thread.** Starting a thread raises `RuntimeError`. A library that would use several threads for speed uses one.
-- **No processes or sockets.** Starting a process or opening a socket raises `OSError`, and a `urllib` request raises `URLError`.
+- **No processes or sockets.** Starting a process or opening a socket raises `OSError`, and a `urllib` request raises `URLError`. Loading compiled code at run time and mapping memory raise `OSError` too. A module that needs them may be missing.
+- **Only the compiled packages built in.** A package with compiled code must be one of the built-in packages. A pure-Python package in a granted folder can be imported.
 - **32-bit integers by default.** WebAssembly here is a 32-bit platform, and NumPy's default integer is 32-bit. Pass `dtype="int64"` where a sum may grow large.
 - **Only the files you grant.** A file outside the grants does not exist for the program.
 - **A writable folder for Matplotlib.** Matplotlib keeps its settings and a cache of its fonts in a folder it can write. Without a writable one, `import matplotlib` raises `OSError`. Pass `root=True`, which gives the program a private writable `/` with an empty `/tmp`. Or grant a writable folder and name it in `MPLCONFIGDIR`, as `env={"MPLCONFIGDIR": "/mpl"}` with a grant at `/mpl`. A snapshot that imports Matplotlib needs a writable folder when it is made, as `make_snapshot("python", packages=True, root=True)`. A run that starts from that snapshot imports Matplotlib without one.

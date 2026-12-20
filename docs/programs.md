@@ -28,12 +28,7 @@ Three programs, `python`, `js`, and `perl`, keep an interpreter alive across cal
 
 `python` is CPython 3.15.2 with its standard library and 90 packages. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. Use it for data work, calculation, charts, and documents. It starts from a snapshot, the program's memory saved after the interpreter has started. Each run begins there and skips the start-up work.
 
-It differs from CPython on your machine in four ways.
-
-- It has one thread. Starting a thread raises `RuntimeError`.
-- Processes, sockets, loading compiled code at run time, and mapping memory raise `OSError`. A module that needs them may be missing.
-- NumPy's default integer is 32-bit.
-- Only the compiled packages built in are available. A pure-Python package in a granted folder can be imported.
+It differs from CPython on your machine in a few ways, such as one thread and no sockets. [How Python Differs Here](python-packages.md#how-python-differs-here) lists them.
 
 [The Python Program](python-packages.md) covers the packages and how to add your own code.
 
@@ -133,7 +128,7 @@ A program loads the files beside it by its own language's rule, through any gran
 | `perl` | `use FindBin; use lib $FindBin::Bin; use Helper;` | `/work/Helper.pm` |
 | `jq -f` | `import "helper" as h {search: "./"};` | `/work/helper.jq` |
 
-**JavaScript.** A relative import works as it does in Node. It resolves from the file that holds it. A bare name such as `lodash` fails with `Cannot find module`, because there is no npm and no `node_modules` to look in. Only the built-in modules answer to a bare name. The rules in full:
+**JavaScript.** A relative import works as it does in Node. It resolves from the file that holds it. A bare name such as `lodash` fails with `Cannot find module`, because there is no npm and no `node_modules` to look in. Only the built-in modules answer to a bare name. These are the rules in full.
 
 - A name that begins with `./`, `../`, or `/`, or is `.` or `..` alone, is a path.
 - Code given with `-e` resolves from the working directory.
@@ -145,7 +140,7 @@ A program loads the files beside it by its own language's rule, through any gran
 
 **Perl.** `-I <folder>`, `PERL5LIB`, and `use lib` with a path name a folder. `-I.`, `use lib '.'`, `require "./x.pl"`, and `do "./x.pl"` mean the working directory, and they need `cwd`.
 
-**jq.** jq looks for a module only in the folders it is told to search. An import's `search` key names one, and `-L` names more. Without either, jq falls back to a folder under `HOME`. Pass `-L` or the `search` key to be sure which folder it reads. The rules in full:
+**jq.** jq looks for a module only in the folders it is told to search. An import's `search` key names one, and `-L` names more. Without either, jq falls back to a folder under `HOME`. Pass `-L` or the `search` key to be sure which folder it reads. These are the rules in full.
 
 - The `search` key resolves from the file that holds the import, or from the working directory in a filter given on the command line.
 - `-L <folder>` adds a folder that every import searches after its `search` key.

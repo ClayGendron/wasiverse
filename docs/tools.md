@@ -1,6 +1,6 @@
 # Offer Tools
 
-A program in the sandbox cannot reach your database, your services, or the network. Often that is exactly what you want. Sometimes a program needs one of them, for one purpose, under your rules. A tool is how you give it that.
+A program in the sandbox cannot reach your database, your services, or the network. Sometimes a program needs one of them, for one purpose, under your rules. A tool is how you give it that.
 
 A tool is a function in your application that a program can call by name. The program calls it like any function in its own language. The call leaves the sandbox, your function runs in your application, and its return value comes back to the program. Nothing else crosses.
 
@@ -84,6 +84,8 @@ reminded billing@cedar.example
 
 Five tool calls ran in one program. The model wrote the loop, the check for overdue invoices, and the handling of a denial. Your gate decided which reminder went out.
 
+[Node and Bun](node.md#tools) and [Rust](rust.md#tools) offer a tool from its name, its description, its schema, and your function.
+
 ## Making a Tool
 
 In Python, `@tool` turns a function into a tool. It reads three things from the function.
@@ -125,7 +127,7 @@ def send_reminder(email: str, amount: int) -> str:
     """
 ```
 
-`list_invoices` has no return type in its stub. A return type appears only when wasiverse can write it as JSON Schema. A bare `dict` names no types for its keys and values. `list[dict]` holds one and is left out. Write `list[dict[str, int]]`, and the stub shows it.
+`list_invoices` has no return type in its stub. A return type appears only when wasiverse can write it as JSON Schema. A bare `dict` names no types for its keys and values. So `list[dict]` gets no return type in the stub. Write `list[dict[str, int]]`, and the stub shows it.
 
 `@tool` also takes four labels, `read_only`, `destructive`, `idempotent`, and `open_world`, which describe the tool to the program. They are labels only, and they grant nothing.
 
@@ -163,11 +165,13 @@ A gate is your function that sees every tool call before the tool runs. It recei
 - Return `False` to deny it.
 - Raise `ToolDenied` with a message to deny it and tell the program why.
 
-A gate that raises any other exception denies the call. A broken gate fails closed. An exception in your tool never shows the program your stack trace. The program sees only a message you chose to raise.
+A gate that raises any other exception denies the call. A broken gate fails closed. An exception in your tool never shows the program your stack trace. The program sees only a message you chose to raise. Any other exception reaches the program as the tool's name and `failed (internal error)`.
 
 The gate is where your policy lives. It can allow reads and hold writes, limit amounts, check a user's permissions, or ask a person. The tools stay simple, and the rules stay in one place.
 
 A session that is closing calls no tool. A close can come at a time and on a thread you did not pick, so each call the program's exit handlers make raises `ToolDenied`, and your gate is not asked.
+
+`gate` is an option of a run in [Node and Bun](node.md#options-of-a-run) and a field of [`RunOptions`](rust.md#fields-of-runoptions) in Rust.
 
 ## The Call Record
 
@@ -192,11 +196,15 @@ The first request is the program asking which tools exist, which `from host impo
 
 [Build an Agent Loop](agent-loop.md#when-the-gate-denies-a-call) shows how to tell the model about a call the gate denied.
 
+The record is `tools` on the result in [Node and Bun](node.md#types-of-a-result) and in [Rust](rust.md#results).
+
 ## Limit Tools
 
 Give a tool a time limit with `@tool(timeout_s=...)`, and limit a run's tool requests with `max_tool_requests` and `max_tool_request_bytes`. A program past a limit gets an exception, not a stop. It can carry on without the tool. [Limits](sandbox.md#limits) lists each tool limit and its default.
 
 A call also times out when the run's time limit is near. A timeout answers the program and leaves your function running. A tool's timeout counts from the start of the call and covers its gate too. A call the gate holds past it is answered as timed out, and the tool does not run. Give a tool that can hang a timeout, and make it stop when it is cancelled. [Security Model](security.md#what-the-sandbox-does-not-guard) says how many calls may be left running. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`.
+
+Node and Bun name these limits among [the options of a run](node.md#options-of-a-run), and Rust among [the fields of `RunOptions`](rust.md#fields-of-runoptions).
 
 ## Answer Host Calls Yourself
 
@@ -204,7 +212,7 @@ A program of your own may use the same import without the tool protocol. Pass `o
 
 ## In Other Languages
 
-Code in the JavaScript and Perl programs calls tools too, with the same checks, the same gate, and the same record. [Calling Tools From a Program](programs.md#calling-tools-from-a-program) shows the line in each language. Node, Bun, and Rust offer tools in their own style, as the [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages show.
+Code in the JavaScript and Perl programs calls tools too, with the same checks, the same gate, and the same record. [Calling Tools From a Program](programs.md#calling-tools-from-a-program) shows the line in each language. Node, Bun, and Rust offer tools in their own style, as the [Python](python.md#tools), [Node and Bun](node.md#tools), and [Rust](rust.md#tools) pages show.
 
 ## In One Line
 

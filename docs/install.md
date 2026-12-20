@@ -30,7 +30,7 @@ uv tool install wasiverse
 pipx install wasiverse
 ```
 
-The wheel needs Python 3.11 or later. It puts the `wasiverse` command on your path, and `python -m wasiverse` runs the same command. The library is `import wasiverse`. [Python](python.md) is its guide.
+The wheel needs Python 3.11 or later. It puts the `wasiverse` command on your path, and `python -m wasiverse` runs the same command. The library is `import wasiverse`. [Python](python.md) is its reference, and [Your First Run in Python](first-run.md) is the place to start.
 
 ## Node and Bun
 
@@ -41,7 +41,7 @@ npx wasiverse run jq -n '[1,2]|add'
 
 The package needs Node 22 or later, or Bun 1.2 or later. npm installs one platform package beside `wasiverse`, chosen by your operating system, processor, and C library. It holds the native addon and the command. No install script runs.
 
-Under Bun, run the command with `bunx --bun wasiverse`. Without `--bun`, Bun hands the command to Node when Node is installed. The library is `import { Wasiverse } from "wasiverse"`. [Node and Bun](node.md) is its guide.
+Under Bun, run the command with `bunx --bun wasiverse`. Without `--bun`, Bun hands the command to Node when Node is installed. The library is `import { Wasiverse } from "wasiverse"`. [Node and Bun](node.md) is its reference, and [Your First Run in Node and Bun](first-run-node.md) is the place to start.
 
 ## Rust
 
@@ -51,7 +51,7 @@ cargo install wasiverse
 
 This builds the command from source with Rust 1.97 or later. `cargo binstall wasiverse` downloads the release's prebuilt archive instead. binstall checks no attestation, the signed record GitHub keeps of which build made each release file. To check one by hand, follow the steps under [Release Archives](#release-archives).
 
-As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to leave out the command. [Rust](rust.md) is its guide.
+As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to leave out the command. [Rust](rust.md) is its reference, and [Your First Run in Rust](first-run-rust.md) is the place to start.
 
 ## Install Script
 
@@ -172,17 +172,17 @@ wasiverse.download("jq")
 done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 ```
 
-- `wasiverse download jq python` fetches programs ahead of time. `wasiverse download` alone lists the catalog, the list of programs built into each package.
+- `wasiverse download jq python` fetches programs ahead of time. `wasiverse catalog` lists the catalog, the list of programs built into each package.
 - `--no-download` turns first-run fetching off. A missing program then exits with status 3 and says how to get it.
 
 [Environment Variables](store.md#environment-variables) lists the variables that turn fetching off, name a mirror, and name another store.
 
 ## Without a Network
 
-Copy the release's files for a program into a folder on the offline machine, then install them from there. The command reads them by name, checks every pin, and opens no connection.
+Copy the release's files for a program into a folder on the offline machine, then install them from there. A program's files are the release's assets named for it, such as `jq.wasm.zst` and `jq-notices.zip` for jq. The files of `utils` start with `wasiverse-utils`. Copy every asset whose name starts with the program's name, or copy them all. The command reads only the files the program needs, by name, checks every pin, and opens no connection.
 
 ```sh
 wasiverse download --from ./release-files jq
 ```
 
-In Python, `wasiverse.download("jq", from_dir="./release-files")` does the same. [Run in Production](production.md) covers the store and the cache on a server.
+In Python, `wasiverse.download("jq", from_dir="./release-files")` does the same. [The Store and the Cache](store.md) says where each is kept.

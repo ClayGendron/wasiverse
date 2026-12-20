@@ -2,9 +2,9 @@
 
 You called `run`, and something went wrong. Either a result came back that is not what you wanted, or the call raised an exception instead of returning. These are two different kinds of failure, and they mean different things.
 
-When the program fails, the call still succeeds. wasiverse started the program, the program ran and ended badly, and the result tells you how. When the call raises, the program never ran, or a session can no longer take a turn. This page shows how to read a result, lists every way a run stops with what to do about each, and ends with how to choose limits for production.
+When the program fails, the call still succeeds. wasiverse started the program, the program ran and ended badly, and the result tells you how. When the call raises, the program never ran, or a session can no longer take a turn. This page shows how to read a result, lists every way a run stops with what to do about each, and every error a call raises. [Set Limits](limits.md) shows how to choose limits.
 
-The examples are in Python. The [Node and Bun](node.md) and [Rust](rust.md) libraries return the same result and raise the same errors under their own names.
+The examples are in Python. The [Node and Bun](node.md#errors) and [Rust](rust.md#errors) libraries return the same result and raise the same errors under their own names.
 
 ## Read the Result First
 
@@ -43,6 +43,8 @@ exit=0 stopped=None truncated=('stdout',) []
 Read the fields in that order. The first run worked. The second program raised an error and exited with status 1, and its standard error holds the traceback. The third program never finished. wasiverse stopped it at the fuel limit, and it has no exit code. The fourth program finished, but you hold only the first 10 bytes of what it printed.
 
 A result is a success only when `stopped` is `None`, `exit_code` is `0`, and `truncated` is empty. Check all three. A run that writes to a mount or a grant has one more field to read. `files.refused` lists each write that did not reach its folder, even one made as the program exited, as [the file record](sandbox.md#the-file-record) says.
+
+The result has the same fields in [Node and Bun](node.md#types-of-a-result) and [Rust](rust.md#results), under the names [The Result](results.md#the-result) gives.
 
 ## The Program Exited With an Error
 
@@ -129,7 +131,7 @@ abort        exit=None stopped='wasm `unreachable` instruction executed'
 tiny memory  exit=None stopped='memory limit exceeded'
 ```
 
-Every value `stopped` can hold is in this table.
+This table gives what to do about each common value. [Every Value of `stopped`](results.md#every-value-of-stopped) lists them all.
 
 | `stopped` | What stopped the program | What to do |
 |---|---|---|
@@ -141,9 +143,9 @@ Every value `stopped` can hold is in this table.
 | `"stack overflow"` | The program's call stack ran out, as in deep recursion | Tell the model to recurse less deeply |
 | ``"wasm `unreachable` instruction executed"`` | The program gave up on itself, as `os.abort()` or a failed C assertion does | Read `stderr`. The program may have said why before it stopped |
 | `"uncaught exception"` | A WebAssembly file of your own, run with `run_wasm`, threw a WebAssembly exception that nothing caught | Fix the file |
-| Any other text | Another trap, named by Wasmtime's message | Read the message. The program reached a state WebAssembly refuses |
+| `"wasm trap: "` and a description, or other text | Another trap, or the engine stopped the run for another reason | Read the message. The program reached a state WebAssembly refuses, or broke a rule of the sandbox |
 
-[Results and Errors](results.md#every-value-of-stopped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`.
+[Results and Errors](results.md#every-value-of-stopped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`. A run, or a turn, stopped for any of these reasons ends its session too.
 
 A run you cancel with `run_async` ends differently. Cancel its task, and the `await` raises `asyncio.CancelledError` instead of returning a result.
 
@@ -226,7 +228,7 @@ These failures reach you only through the program. If it catches them, the run e
 | A symbolic link that leads out of a grant | `PermissionError` | Grant the folder the link points into, or remove the link |
 | More files open at once than `max_open_files` | `OSError` with error number 33 | Tell the model to close files it has finished with |
 | A socket | `OSError` with error number 58, and `URLError` from `urllib` | Offer a [tool](tools.md) that fetches what the program needs |
-| A tool call failed, or passed `max_tool_requests` | A kind of `ToolError`, such as `ToolDenied` or `ToolBudgetExceeded` | Read `done.tools` for each call's outcome. [Offer Tools](tools.md) lists each kind |
+| A tool call failed, or passed `max_tool_requests` | A kind of `ToolError`, such as `ToolDenied` or `ToolBudgetExceeded` | Read `done.tools` for each call's outcome. [Kinds of Failure](tool-protocol.md#kinds-of-failure) lists each kind |
 
 ## The Call Raised an Error
 
@@ -273,17 +275,19 @@ snapshot -> SnapshotFailed (open file)
 | `NotDownloaded` | The program is in the catalog and not in the store, or its files do not match their pins | Run `wasiverse.download(name)` first. Its message names the command |
 | `DownloadFailed` | A download could not reach a program's file, or could not write it to the store. Its message names the file and the reason | Check the network, the mirror, or the folder, and the room in the store. Then download again |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing | Use `run` for that program. Only `python`, `js`, and `perl` have sessions |
-| `SessionEnded` | A turn on a session that has ended. Its `reason` says why | Open a new session, from a snapshot if you have one. The reasons are listed below |
+| `SessionEnded` | A turn on a session that has ended. Its `reason` says why | Open a new session, from a snapshot if you have one. [Why a Session Ends](results.md#why-a-session-ends) lists the reasons |
 | `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made, from a tool or another thread | Wait for the turn or the snapshot to return. A session does one thing at a time |
 | `SnapshotFailed` | A snapshot could not be made. Its `reason` says why, such as `no turn`, `open file`, `exit`, `timeout`, or `out of fuel` | For `no turn`, run one turn of the session before the snapshot. For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files have changed | Make the snapshot again with the program you run |
 | `ValueError` | A grant whose folder does not exist, a sandbox path that is not absolute, a `cwd` that no grant serves, or a limit out of range, such as `max_memory_bytes` over 4 GiB | Fix the call |
 | `TypeError` | An argument of the wrong type, such as a string where the arguments should be a list | Fix the call |
-| `RuntimeError` naming a signal | Your process put its own handler on a signal such as `SIGSEGV` or `SIGILL` after wasiverse's engine started, as `faulthandler.enable()`, `signal.signal`, and crash reporters do. A second WebAssembly engine in the process does it too, such as the `wasmtime` package, when its own engine is made. An engine of the same Wasmtime that wasiverse uses, made by a Rust program that depends on both, shares wasiverse's handler and stops no run. The engine starts at the first call that reads the catalog or runs a program, such as `wasiverse.catalog()`. A fault in a program would reach that handler and could end or hang your process, so wasiverse runs no more program code. The check is made each time program code is about to run. A handler that another thread replaces while program code runs is not seen until the next step, and a fault before then reaches it | Install your handler before the engine starts, as pytest does with faulthandler, and leave it in place. Make another engine before your first wasiverse call, or run it in another process. The engine then passes it every fault that is not a program's. A handler installed later stops every run while it is in place |
+| `RuntimeError` naming a signal | Your process set a handler for a fault signal, as `faulthandler.enable()` does, after wasiverse's engine started, or made a second WebAssembly engine after it | Set the handler, or make the other engine, before the first wasiverse call, or run the other engine in another process. [A Signal Handler of Your Own](results.md#a-signal-handler-of-your-own) says why |
 
 `SessionEnded` carries the reason the session ended, and `session.ended_reason` holds the same reason, or `None` while the session is open. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. In Python, `closed` follows a call of `close()` or the end of a `with` block, and `idle` and `lifetime` follow `idle_timeout_s` and `lifetime_s`.
 
 A turn whose code raises an error does not end the session. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
+
+[Node and Bun](node.md#errors) and [Rust](rust.md#errors) raise the same errors, by the codes [Errors in Every Library](results.md#errors-in-every-library) gives.
 
 ## In One Line
 

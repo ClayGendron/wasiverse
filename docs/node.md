@@ -75,7 +75,7 @@ process.stdout.write(done.stdout);
 
 ## Mounts
 
-A mount is a folder whose files come from your code. `new Mount(source, sandboxPath)` serves one at the path where the program sees it. A path source is an object with three functions.
+A mount is a folder whose files come from your code. `new Mount(source, sandboxPath)` serves one at the path where the program sees it. Its `source` is the mount's provider. A provider that serves by path is an object with three functions.
 
 - `stat(path)` returns a `Stat`, such as `{ kind, size }`, where `kind` is `"file"` or `"dir"`.
 - `list(path)` returns the folder's entries, each `{ name, kind }`.
@@ -119,7 +119,9 @@ q2.txt revenue 3606
 
 A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes or syncs the file. Those to a file still open reach it when the program exits or a session's turn ends. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
 
-Two other sources need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
+Two other providers need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
+
+A handle provider gets each request in the form Rust's [`FsRequest`](https://docs.rs/wasiverse/latest/wasiverse/enum.FsRequest.html) takes in JSON. The request is an object with one key, the operation's name, such as `Open`, `ReadAt`, `Write`, `Close`, `StatPath`, or `ReaddirPage`. Its value holds the operation's fields by their Rust names, such as `{ ReadAt: { mount_id, handle, offset, max_bytes } }`. The function returns the matching [`FsReply`](https://docs.rs/wasiverse/latest/wasiverse/enum.FsReply.html) in the same form, such as `{ Opened: { handle, stat } }`. It may return a promise in `runAsync`. To fail a request, throw an `Error` whose `code` names an errno, such as `"ENOENT"`. Any other error reaches the program as `EIO`, and the file record counts it as a fault. The handle form is for code that keeps its own file table. A provider by path suits most code.
 
 ## Tools
 
@@ -242,7 +244,7 @@ HELLO
 
 `snapshot.save(path)` writes a snapshot to a file, and `Snapshot.load(path)` reads it back.
 
-A session ends for the reasons [Why a Session Ends](results.md#why-a-session-ends) lists, and [When a Session Ends](sessions.md#when-a-session-ends) shows how to plan for them. `session.close()` never waits. It stops a running turn and skips the program's shutdown, and a turn that was waiting on a tool or a gate rejects with `ERR_WASIVERSE_SESSION_ENDED`.
+A session ends for the reasons [Why a Session Ends](results.md#why-a-session-ends) lists, and [Handle an Ended Session](sessions.md#handle-an-ended-session) shows how to plan for them. `session.close()` does not wait for a running turn. It stops that turn and skips the program's shutdown. A turn that was waiting on a tool or a gate rejects with `ERR_WASIVERSE_SESSION_ENDED`. A session with no turn running runs its shutdown at the close, as [Options of a Session](#options-of-a-session) says.
 
 A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
 
@@ -288,7 +290,7 @@ An empty `entrypoint` is refused before the file is read. A catalog program star
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, and the default cache of compiled code, as [The Store and the Cache](store.md#the-store) says. `Wasiverse` holds a store and a cache of your choosing, and offers every function above as a method.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, and the default compile cache, as [The Store and the Cache](store.md#the-store) says. `Wasiverse` holds a store and a cache of your choosing, and offers every function above as a method.
 
 ```js
 import { Wasiverse } from "wasiverse";
@@ -304,7 +306,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled `Wasiverse` keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
+`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled `Wasiverse` keeps 16 slots ready, each for a run of at most 1 GiB. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 
@@ -396,7 +398,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `maxMemoryBytes` if smaller | yes | yes |
 | `tools` | Tools the program may call | none | yes | yes |
 | `gate` | Your function that sees each tool call first, as a `ToolCall` | none | yes | yes |
-| `maxToolRequests` | Tool-call limit | 1,000 | yes | yes |
+| `maxToolRequests` | Limit on tool requests | 1,000 | yes | yes |
 | `maxToolRequestBytes` | Limit on the bytes of all tool requests in a run | 16 MiB | yes | yes |
 | `onHostCall` | Your function that answers each host call. It takes the request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none | yes | yes |
 | `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB | yes | yes |
@@ -432,7 +434,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 | `lifetimeMs` | How long the session may live from its opening, or `null` for no limit | none |
 | `shutdownTimeoutMs` | How long the program's own shutdown may take at a close. It takes no `null` | 5,000 |
 
-The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](sessions.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. A session that garbage collection or the process's exit closes still runs its shutdown, but cannot call your JavaScript, so its file calls to a mount you serve fail with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls.
+The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. Garbage collection or the process's exit may close a session. Its shutdown still runs. It cannot call your JavaScript, so each file call to a mount you serve fails with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls.
 
 ### Options of a Turn
 
@@ -446,7 +448,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `maxOutputBytes` | Bytes kept of each output stream | the session's |
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `onOutput` | Receives each piece of output as it is written | none |
-| `signal` | An `AbortSignal` that stops the turn | none |
+| `signal` | An `AbortSignal` that stops the turn. A cancelled turn ends the session, as any stopped turn does | none |
 
 ### Options of a Store
 
@@ -457,7 +459,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `store` | The folder of [the store](store.md#the-store) | `$WASIVERSE_STORE`, or your platform's folder |
 | `cacheDir` | The folder of [the cache](store.md#the-cache) of compiled programs | the default cache |
 | `disableCache` | Keep no compiled programs | `false` |
-| `pooling` | Keep instances ready in a pool, each of at most 1 GiB, for many runs at once | `false` |
+| `pooling` | Keep 16 slots ready, each for a run of at most 1 GiB | `false` |
 
 ### Types of a Result
 
@@ -481,7 +483,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `MemorySource` | `new MemorySource(files, dirs)` serves files from memory. `files` maps each path to its content, a `Buffer`, a `Uint8Array`, or a string, and `dirs` lists the empty folders |
 | `FileProvider` | A folder your code serves by path. `stat(path)` returns a `Stat`, `list(path)` returns the folder's entries, each a `PathListEntry`, and `read(path)` returns the file's bytes |
 | `WritableFileProvider` | A `FileProvider` that also keeps the program's writes, with `write(path, data)`, `mkdir(path)`, `remove(path)`, `rmdir(path)`, and `rename(oldPath, newPath)` |
-| `HandleFileProvider` | `handle(request)` answers every file call by open handle, for code that keeps its own file table. Each request is an object as the engine writes it |
+| `HandleFileProvider` | `handle(request)` answers every file call by open handle, for code that keeps its own file table. Each request and its answer take the JSON form of the Rust crate's, as [Mounts](#mounts) says |
 | `Stat` | What `stat` returns. `kind` is `"file"` or `"dir"`, a file when left out. `size` is the file's size, `atimeNs`, `mtimeNs`, and `ctimeNs` its times in nanoseconds, and `inode` and `nlink` its number and its count of links |
 | `PathListEntry` | One entry of a folder. `name` is its name, and `kind` is `"file"` or `"dir"`, a file when left out |
 
@@ -499,7 +501,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 
 | Type | What it holds |
 |---|---|
-| `Session` | `run(code, options)` runs a turn, and `runAsync(code, options)` runs one without blocking. `snapshot()` keeps the session's memory. `close()` and `session[Symbol.dispose]()` end it. `program` names the program, `endedReason` says why the session ended, or is `null` while it lives, and `shutdownOutcome` says how the program's shutdown went, `"finished"`, `"stopped"`, or `"skipped"`, or is `null` before the end |
+| `Session` | `run(code, options)` runs a turn, and `runAsync(code, options)` runs one without blocking. `snapshot()` saves the session's memory. `close()` and `session[Symbol.dispose]()` end it. `program` names the program, `endedReason` says why the session ended, or is `null` while it lives, and `shutdownOutcome` says how the program's shutdown went, `"finished"`, `"stopped"`, or `"skipped"`, or is `null` before the end |
 | `Snapshot` | A session's memory. `origin` is its `SnapshotOrigin`, and `memory` the program's memory as a `Buffer`. `save(path)` writes it to a file with owner-only permissions, and `Snapshot.load(path)` reads it back. `check()` checks that the program that made it is still in the store with the same files |
 | `SnapshotOrigin` | Where a snapshot came from. `program` made it, and `madeFrom` is `"session"` for a session's memory between turns or `"code"` for code run once. `code` and `codeSha256` are that code, and `codeFuelUsed` the instructions it ran. `memoryBytes` and `memorySha256` describe the memory. `home`, `sandboxPaths`, and `envNames` are the program's home folder, the paths of its folders, and the names of its environment variables. `wasmSha256` and `librarySha256` name the program's files, and `wasiverseVersion` the engine. `madeAt` is when, and `parentMemorySha256` names the snapshot it started from, or is `null` |
 | `SnapshotFrom` | What `makeSnapshot` takes, `{ code }` to run, or `{ packages }` to import, a list of names or `null` for every package |

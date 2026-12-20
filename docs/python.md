@@ -1,14 +1,10 @@
 # Python
 
-The `wasiverse` package runs the catalog's programs from Python. The catalog is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers.
+The `wasiverse` package runs the catalog's programs from Python. The catalog is the list of programs built into the package. Each section covers one part of the package with an example that runs, and the tables at the end list every name it offers. [Your First Run in Python](first-run.md) is the place to start.
 
 ## Install
 
-```sh
-pip install wasiverse
-```
-
-The wheel needs Python 3.11 or later and is built for Linux, macOS, and Windows. It also puts the `wasiverse` command on your path. Importing `wasiverse` starts no engine, the part that compiles and runs programs. The engine starts on the first call that needs it.
+`pip install wasiverse` installs the package, as [Install](install.md#python) shows. The wheel needs Python 3.11 or later and is built for Linux, macOS, and Windows. It also puts the `wasiverse` command on your path. Importing `wasiverse` starts no engine, the part that compiles and runs programs. The engine starts on the first call that needs it.
 
 ## Download, Then Run
 
@@ -72,6 +68,8 @@ exit 0
 ```
 
 To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `stopped` set to `"cancelled"`. The program sees a cancel at its next check, so one more tool call or output callback may reach your code after you set the event. When your own provider, tool, or callback sets it, wasiverse asks your code for nothing more in that run. It only tells a provider to close what the program still held open, without saving.
+
+When the main thread ends, wasiverse stops each async run or session turn still running, so the process can exit. One awaited on another thread is stopped too. CPython's executors take no new work once the main thread ends. For the same reason a session turn started after that is stopped at once, and a new async run fails to start. A call that is not async is not stopped.
 
 ## Grants and Limits
 
@@ -149,7 +147,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. The program's other writes reach `write` when it closes the file, and those to a file still open reach it when the program exits, with any status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
+A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. Other writes reach `write` when the program closes the file. Writes to a file still open reach it when the program exits, whatever its status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
 
 ## Tools
 
@@ -215,11 +213,11 @@ with wasiverse.open_session("python", snapshot=snapshot) as session:
 np.int64(245)
 ```
 
-A session ends when you close it, after `idle_timeout_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_timeout_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended_reason` holds the reason. A timer ends a session at its idle limit or its lifetime, with no call from you, and its program's shutdown does not run. A turn or a snapshot asked while a turn is running, or while a snapshot is being made, raises `SessionBusy`. `close()` from another thread cancels a running turn, and the session ends `closed`. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. A session still open when a pytest run ends is closed with its shutdown skipped, and quietly, because pytest turns faulthandler off as it ends. Close each session in the test that opens it. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. [Keep a Session](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_timeout_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_timeout_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended_reason` holds the reason. A timer ends a session at its idle limit or its lifetime, with no call from you, and its program's shutdown does not run. A turn or a snapshot asked while a turn is running, or while a snapshot is being made, raises `SessionBusy`. `close()` from another thread cancels a running turn, and the session ends `closed`. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions in Tests](sessions.md#sessions-in-tests) says how a pytest run ends the sessions still open. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. [Keep a Session](sessions.md) shows the pattern of one session per conversation.
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, as [The Store and the Cache](store.md) lists. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, as [The Store and the Cache](store.md) lists. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps 16 slots ready, each for a run of at most 1 GiB, and a seventeenth run at the same moment raises `PoolExhausted`.
 
 ```python
 # keep this application's programs in its own folder
@@ -263,7 +261,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `run_wasm(wasm, args=(), **options)` | Runs a WebAssembly file of your own, from its bytes or a path |
 | `run_wasm_async(wasm, args=(), **options)` | The same, without blocking |
 | `open_session(program, **options)` | Opens a session |
-| `make_snapshot(program, code=None, packages=None, **options)` | Runs code, or imports the packages named, in a new session and returns its `Snapshot`. Its timeout is 600 seconds by default |
+| `make_snapshot(program, code=None, packages=None, **options)` | Runs code, or imports the packages named, or every package with `packages=True`, in a new session and returns its `Snapshot`. Its timeout is 600 seconds by default |
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program, as `Program` |
 | `manual(name)` | Returns a program's manual |
@@ -316,26 +314,26 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `figures` | Return each Matplotlib figure as a PNG display | `False` |
 | `determinism` | A `Determinism` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
-| `entrypoint` | Where a WebAssembly file of your own starts, in `run_wasm`. `"command"` calls `_start`, `"reactor"` calls its `run` export, and any other name calls the export of that name | `"command"` |
+| `entrypoint` | Where a WebAssembly file of your own starts, in `run_wasm`. `"command"` calls `_start`, `"reactor"` calls `_initialize`, if it has one, and then its `run` export, and any other name calls the export of that name | `"command"` |
 | `allow_host_call` | Let a WebAssembly file of your own that imports the host call start with no `on_host_call`, in `run_wasm` | `False` |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [Keep a Session](sessions.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. Close each session yourself, on a thread you choose, if a mount must not be called there. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
 ### Types
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, and `displays_truncated`, true when a display was cut or refused for want of room |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, and `displays_truncated`, true when a display was cut or refused for want of room. `tools` is `None` when the run served no tools |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `source`, the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"paths"` or `"handles"` by how the provider answers |
 | `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended_reason` |
 | `Snapshot` | `save(path)`, `Snapshot.load(path)`, `check()`, which raises `SnapshotMismatch` unless the program that made it is in the store with the same files, and `origin`, a `SnapshotOrigin` |
-| `SnapshotOrigin` | Where a snapshot came from. `program` names the program that made it, and `wasiverse_version` the version that made it. `code`, `code_sha256`, and `code_fuel_used` are the code it ran and the fuel that code used. `made_from` says whether it was made from `"code"` or another snapshot, whose memory digest is `parent_memory_sha256`. `memory_bytes` and `memory_sha256` measure its memory. `wasm_sha256` and `library_sha256` are the digests of the program's files. `home`, `sandbox_paths`, and `env_names` are the folder, the paths, and the variable names it was made with, and `made_at` is when |
+| `SnapshotOrigin` | Where a snapshot came from. `program` names the program that made it, and `wasiverse_version` the version that made it. `code`, `code_sha256`, and `code_fuel_used` are the code it ran and the fuel that code used. `made_from` is `"session"` for a session's memory taken between turns, or `"code"` for code run once by `make_snapshot`. `parent_memory_sha256` names the snapshot the session started from, or is `None`. `memory_bytes` and `memory_sha256` measure its memory. `wasm_sha256` and `library_sha256` are the digests of the program's files. `home`, `sandbox_paths`, and `env_names` are the folder, the paths, and the variable names it was made with, and `made_at` is when |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports` |
 | `DownloadedFile` | `program`, `role`, `path`, `sha256`, and `size_bytes`, one file `download` checked |
 | `OutputChunk` | `stream`, `data`, and `truncated` |
-| `Display` | `data`, a dictionary of the display's forms by media type, `truncated`, `stdout_at`, and `stderr_at` |
+| `Display` | `data`, a dictionary of the display's forms by MIME type, `truncated`, `stdout_at`, and `stderr_at` |
 | `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
 | `FileProvider` | The methods of a provider that serves a mount by path, `stat`, `list`, and `read` |
 | `WritableFileProvider` | The methods a writable provider adds, `write`, `mkdir`, `remove`, `rmdir`, and `rename` |

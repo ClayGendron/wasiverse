@@ -2,7 +2,7 @@
 
 A service that runs a model's code has a life with five parts. You build it, you deploy it, it starts, it answers requests, and it shuts down. wasiverse asks something of you at each one. This page follows one service through all five.
 
-The service answers questions about a sales table. A model writes pandas code for each question, and the service runs that code in Python and sends back what it printed. The examples are in Python. The [Node and Bun](node.md) and [Rust](rust.md) pages show the same calls in those languages.
+The service answers questions about a sales table. A model writes pandas code for each question, and the service runs that code in Python and sends back what it printed. The examples are in Python. Each section links the same calls in [Node and Bun](node.md#reference) and [Rust](rust.md#reference) where they differ.
 
 ## Install the Programs When You Build
 
@@ -17,7 +17,7 @@ export WASIVERSE_CACHE=/srv/agent/cache
 wasiverse download python
 ```
 
-`download` checks every file against the SHA-256 its release pins before it keeps the file. A build machine with no network can install from a folder that holds the release's files. The command reads them by name, checks the same pins, and opens no connection.
+`download` checks every file against the SHA-256 its release pins before it keeps the file. A build machine with no network can install from a folder that holds the release's files. [Without a Network](install.md#without-a-network) says which files to copy. The command reads them by name, checks the same pins, and opens no connection.
 
 ```sh
 # the same install, from files you copied in
@@ -28,23 +28,9 @@ In Python, `wasiverse.download("python", from_dir="./release-files")` does the s
 
 The libraries never download during a run. The command does, the first time it runs a program, unless `WASIVERSE_NO_DOWNLOAD=1` is set. Set it in the service's environment if anything there runs the command. A missing program then fails at once with exit status 3.
 
-### Two Folders
+### The Store and the Cache
 
-wasiverse uses two folders on your machine. The service needs both, with the same paths it had at build time.
-
-- **The store** holds the programs as they were downloaded. `download` writes it. A run only reads it, and a store the service cannot write works.
-- **The cache** holds each program translated to your processor's machine code. `download` puts the translation there when the release carries one for your platform. Otherwise the first run in a process translates the program and writes the cache.
-
-Each has a default, and an environment variable that names another.
-
-| | Variable | Linux | macOS | Windows |
-|---|---|---|---|---|
-| Store | `WASIVERSE_STORE` | `~/.local/share/wasiverse/store` | `~/Library/Application Support/wasiverse/store` | `%LOCALAPPDATA%\wasiverse\store` |
-| Cache | `WASIVERSE_CACHE` | `~/.cache/wasiverse` | `~/Library/Caches/wasiverse` | `%LOCALAPPDATA%\wasiverse\cache` |
-
-On Linux, `XDG_DATA_HOME` and `XDG_CACHE_HOME` move the defaults as they move other programs' folders. `Wasiverse(store=..., cache_dir=...)` names both folders in code instead.
-
-The cache must be private. Its files are machine code that your process loads and runs. Anyone who could write them could run code as your service. wasiverse loads the cache only when the folder belongs to the user the process runs as and no other user has any access to it. On Linux and macOS, that is mode `0700` with no access control list. Each folder above it must also be closed to writes by other users. wasiverse makes a new cache folder that way itself.
+The service needs the store and the cache at the same paths it had at build time, and the cache must be private. [The Store and the Cache](store.md#the-store) gives each folder's default and the variable that names another. [A Private Cache](store.md#a-private-cache) gives the cache's rule on each platform.
 
 A cache that fails the check is not used. wasiverse warns, and each process translates every program again in memory at its first run.
 
@@ -146,6 +132,8 @@ A snapshot belongs to the program files that made it. After you download a new r
 
 `save` writes the file readable by its owner alone. A snapshot is a program's memory, and the program runs from it as it is. Treat the file as you treat your service's code, and let only your build write it. Each session or run started from a Python snapshot reseeds the `random` module and NumPy's global generator. A generator object the snapshot already holds, such as one made by `random.Random()`, repeats its numbers in every copy.
 
+Node and Bun and Rust make, save, and load a snapshot as [Node and Bun](node.md#sessions-and-snapshots) and [Rust](rust.md#sessions-and-snapshots) show.
+
 ## Start the Service
 
 `import wasiverse` starts nothing. The engine, the part that runs programs, starts at the first call that needs it, and it belongs to the process that started it.
@@ -183,6 +171,8 @@ None out of fuel
 ```
 
 The second program never ends on its own. It stops at the ten billionth instruction, on any machine, and the result says so.
+
+Node and Bun name these limits among [the options of a run](node.md#options-of-a-run), and Rust among [the fields of `RunOptions`](rust.md#fields-of-runoptions).
 
 ## What to Log
 
@@ -266,9 +256,17 @@ Measure what a request really uses before you set the limit. The command's `--js
 wasiverse run --json --no-download python -c "import pandas; print(pandas.__version__)"
 ```
 
+Node and Bun run without blocking with `runAsync`, as [Download, Then Run](node.md#download-then-run) shows. Rust is blocking, as [Install](rust.md#install) says.
+
 ## Shut Down
 
-A session holds its program's memory until it ends. Close each conversation's session when the conversation ends. When the process exits, wasiverse closes every session still open. When the main thread ends, wasiverse stops each async run or session turn still running, so the process can exit. One awaited on another thread is stopped too, because CPython takes no more work on its executors from then on. For the same reason a session turn started after that is stopped at once, and a new async run fails to start. A call that is not async is not stopped. A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. That shutdown may run at the process's exit, on a thread you did not pick, so it calls none of your tools, gates, or host functions. It still calls your mounts there, with the GIL held. Garbage collection may also close a session you no longer hold, on whatever thread it runs. If a mount of yours must not be called at exit or from garbage collection, close each session yourself, on a thread you choose. A session that its idle limit or its lifetime ends calls none of your code, so a mount that serves handles gets no `close` for the files its program left open, as [Sessions and Snapshots](sessions.md#when-a-session-ends) says. `stats()` counts the sessions still open.
+A session holds its program's memory until it ends. Shut down in three steps.
+
+1. **Close each conversation's session when the conversation ends.** When the process exits, wasiverse closes every session still open. `stats()` counts the sessions still open.
+2. **Close sessions yourself, on a thread you choose, if a mount of yours must not be called at exit or from garbage collection.** A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. [When a Session Ends](results.md#when-a-session-ends) says what the shutdown may call, and on which thread.
+3. **Free what a mount that serves handles holds once its session ends.** A session ended by its idle limit or its lifetime calls none of your code. Such a mount gets no `close` for the files left open.
+
+To stop a run, cancel it, as the end of this section shows. In Python, the end of the main thread stops async calls too, as [Without Blocking](python.md#without-blocking) says.
 
 ```python
 # one session per conversation, closed when each ends

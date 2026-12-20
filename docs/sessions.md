@@ -32,7 +32,9 @@ with wasiverse.open_session("python") as session:
 
 A turn returns the same result as a run, with its output, its exit code, and the fuel it used. In Python, a turn that ends in a bare expression prints its value, as the interactive interpreter does. A turn whose code raises an error exits with code 1, and the session carries on with its memory intact.
 
-A turn can take its own time, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn stopped at a limit ends the session, as [When a Session Ends](#when-a-session-ends) explains.
+A turn can take its own time, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn that is stopped, at a limit, by a cancel, or by a trap, ends the session, as [Handle an Ended Session](#handle-an-ended-session) explains.
+
+[Node and Bun](node.md#sessions-and-snapshots) and [Rust](rust.md#sessions-and-snapshots) open a session and run a turn the same way.
 
 
 ## JavaScript and Perl
@@ -138,6 +140,8 @@ snapshot.save("sales.snapshot")
 
 [Run in Production](production.md) covers where to keep snapshots and the store when you deploy.
 
+A snapshot is made, saved, and loaded the same way in [Node and Bun](node.md#sessions-and-snapshots) and [Rust](rust.md#sessions-and-snapshots).
+
 ## One Session per Conversation
 
 Put the pieces together for an agent that serves many conversations.
@@ -192,20 +196,17 @@ Alice's second turn uses `by_region` from her first. Bob's session never sees it
 
 [Build an Agent Loop](agent-loop.md) adds the model's side. It shows the message sent back after each turn, and what to do when a turn fails.
 
-## When a Session Ends
+## Handle an Ended Session
 
-A session holds its interpreter's memory until it ends. It ends for one of these reasons.
+A session holds its interpreter's memory until it ends. It ends when you close it, when it sits idle, when it reaches its lifetime, and when a turn is stopped. A turn stopped at a limit, by a cancel, or by a trap ends the session. A turn whose code only raises an error does not. [When a Session Ends](results.md#when-a-session-ends) gives every rule.
 
-- **You close it.** Call `close()`, or leave a `with` block. The program's own shutdown runs then, such as Python's exit handlers. A close that comes while a turn is running stops the turn and skips the shutdown. A close can come at a time and on a thread you did not pick, as when the process exits, so the shutdown calls none of your tools, gates, or host functions. A tool call it makes raises `ToolDenied`, a host call fails, and what it writes to a writable mount still reaches your mount. A shutdown that exits, as an exit handler that calls `os._exit` does, hands over the writes of the files still open. A shutdown stopped at its time limit, or one that traps, throws them away, as a stopped turn does, and no record names them, since a close returns nothing. Your mount is called on the thread that closes the session, which may be the garbage collector's or the process's exit, in Python with the GIL held. If it must not be called there, close each session yourself, on a thread you choose. What the shutdown prints is dropped, since a close returns nothing. In Node, a session that garbage collection or the process's exit closes cannot call your JavaScript, so a mount you serve gets none of its writes.
-- **It sits idle.** A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off. A timer ends the session at its idle limit in every library, with no call from you, and its memory goes back then. Its program's shutdown does not run.
-- **It reaches its lifetime.** A session has no lifetime limit unless you set one. A turn still running at the lifetime is stopped there for time.
-- **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error, `MemoryError` included, does not end the session.
+Plan for the end in three steps.
 
-A turn that ends hands the writes of each file still open to the mount you serve, whether its code finishes, raises an error, or exits, as `os._exit` does. A turn that is stopped throws them away, and its record names them, refused at `"exit"` with cause `"stopped"`. A file an open created or emptied is already at your mount, empty, since the open wrote it at once. [Mounts](sandbox.md#mounts) gives the rules.
+1. **Check the session before a turn.** `session.ended_reason` is `None` while the session is open, and names the reason once it has ended. A turn on an ended session raises `SessionEnded`, which gives the reason.
+2. **Start again from a snapshot.** An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it, as [Snapshots](#snapshots) shows.
+3. **Close each session yourself.** Call `close()`, or leave a `with` block, when the conversation ends. Do it on a thread you choose if a mount you serve must not be called on the garbage collector's thread or at the process's exit.
 
-A file the program holds open on a mount you serve is closed, without saving, when you close the session, when a turn is stopped, and when the program exits. Your mount is called for it on the thread that closes the session or runs the turn. A session that ends at its idle limit or its lifetime, that is dropped without a close, or whose snapshot fails, calls none of your code. Its writes reached your mount at the end of the turn that made them. A mount that serves handles gets no `close` for the files left open, so free what it holds for them once the session ends.
-
-The session records why it ended. A turn on an ended session raises `SessionEnded`, which gives the reason.
+A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off. A session has no lifetime limit unless you set one.
 
 ```python
 import time
@@ -226,7 +227,11 @@ except wasiverse.SessionEnded as error:
 the session has ended: idle
 ```
 
-An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. The [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages give each library's names for a session's calls and limits.
+[Why a Session Ends](results.md#why-a-session-ends) lists every reason. The [Python](python.md#sessions-and-snapshots), [Node and Bun](node.md#sessions-and-snapshots), and [Rust](rust.md#sessions-and-snapshots) pages give each library's names for a session's calls and limits.
+
+### Sessions in Tests
+
+Close each session in the test that opens it. When a pytest run ends, each session still open is closed and its shutdown skipped. Nothing is printed, because pytest has turned faulthandler off.
 
 ## In One Line
 

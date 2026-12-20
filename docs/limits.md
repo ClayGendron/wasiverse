@@ -1,6 +1,6 @@
 # Set Limits
 
-Every run stops at limits. Each limit has a default, which [Limits](sandbox.md#limits) lists. This page shows how to choose your own for code a model wrote, how to measure what your work needs, and how to make a run repeatable. The examples are in Python. Node, Bun, and Rust take the same limits under their own names, as [The Same Names in Every Library](sandbox.md#the-same-names-in-every-library) lists.
+Every run stops at limits. Each limit has a default, which [Limits](sandbox.md#limits) lists. This page shows how to choose your own for code a model wrote, how to measure what your work needs, and how to make a run repeatable. The examples are in Python. Node, Bun, and Rust take the same limits under their own names, as [The Same Names in Every Library](sandbox.md#the-same-names-in-every-library) lists. Each section ends with links to the same step in Node and Bun and in Rust.
 
 ## A Starting Set
 
@@ -10,7 +10,7 @@ A model's code is untrusted code. It may loop forever, print a gigabyte, or ask 
 |---|---|---|
 | `timeout_s` | 10 | A person is waiting. It also catches a program that waits, which fuel does not count. The default is 60 seconds |
 | `max_fuel` | 10 billion | Fuel has no default. A time limit alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 5 billion |
-| `max_memory_bytes` | 256 MiB | It keeps the run in a ready slot, and sets the memory plan in [Run in Production](production.md#planning-memory). The default is 1 GiB |
+| `max_memory_bytes` | 256 MiB | At 1 GiB or less, a run fits a pooled slot. This limit is also the number you plan memory with, as [Planning Memory](production.md#planning-memory) shows. The default is 1 GiB |
 | `max_output_bytes` | 64 KiB | Output goes back to a model and into your logs. The default is 16 MiB |
 | `max_tool_requests` | What one answer needs | Each tool call does work in your application. The default is 1,000 |
 | `idle_timeout_s` | Your conversation's timeout | An idle session holds its memory. The default is 900 seconds |
@@ -18,6 +18,8 @@ A model's code is untrusted code. It may loop forever, print a gigabyte, or ask 
 Do not pass `None` for memory or output. `max_memory_bytes=None` sets no memory limit, and `max_output_bytes=None` keeps all of a program's output in your process. `timeout_s=None` turns the time limit off, and `idle_timeout_s=None` turns off a session's idle limit.
 
 Keep the limits in one dictionary and pass it to every call. [Run in Production](production.md#limits-for-untrusted-code) shows such a dictionary stop a loop that never ends.
+
+Node and Bun name each limit among [the options of a run](node.md#options-of-a-run), and Rust among [the fields of `RunOptions`](rust.md#fields-of-runoptions).
 
 ## Measure a Workload
 
@@ -61,11 +63,15 @@ wasiverse run --json python -c "data = bytearray(100 << 20)"
 
 Set `max_memory_bytes` above the peak of your largest task. To check a value from Python, run your largest task under it and confirm that the program exits 0 with no `MemoryError` on standard error.
 
+`fuelUsed` in [Node and Bun](node.md#types-of-a-result) and `fuel_used` in [Rust](rust.md#results) give the same count.
+
 ## Limits in a Session
 
 A session's turns take their limits from the session unless a turn names its own. A turn can set its own fuel limit in any session. A turn that sets none takes the session's `max_fuel`, and a session opened without one gives its turns no limit. A turn's `max_fuel=None` lifts the session's limit for that turn.
 
-Choose a session's limits with one more fact in mind. A turn stopped at its time limit, its fuel, or its file calls ends the whole session, and the session's memory with it. A limit that is too tight on a session costs more than one turn. [A Run or a Session](run-or-session.md#when-a-turn-is-stopped) shows what each way of running steps loses to a stop.
+Choose a session's limits with one more fact in mind. A turn that is stopped, at a limit, by a cancel, or by a trap, ends the whole session, and the session's memory with it. A limit that is too tight on a session costs more than one turn. [A Run or a Session](run-or-session.md#when-a-turn-is-stopped) shows what each way of running steps loses to a stop.
+
+A turn's own limits are [the options of a turn](node.md#options-of-a-turn) in Node and Bun, and [the fields of `TurnOptions`](rust.md#fields-of-turnoptions) in Rust.
 
 ## Make a Run Repeatable
 
@@ -88,6 +94,8 @@ True
 ```
 
 A run with the same seed and the same input then behaves the same way. With the command, `--seed <64 hex digits>` or `--virtual-clock` does the same. [The Security Model](security.md) says what a seed fixes in a fork of a snapshot.
+
+Node and Bun export `deterministic(seed)`, as [its functions](node.md#functions) say. Rust has `Determinism::deterministic(seed)`, beside [the fields of `RunOptions`](rust.md#fields-of-runoptions).
 
 ## In One Line
 

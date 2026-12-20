@@ -44,7 +44,7 @@ With no cache, each process compiles each program at its first use.
 
 ### A Private Cache
 
-The cache must be private. Its files are machine code that your process loads and runs. Anyone who could write them could run code as your process. wasiverse loads the cache only when the folder belongs to the user the process runs as and no other user has any access to it. On Linux and macOS, that is mode `0700` with no access control list. Each folder above it must also be closed to writes by other users. wasiverse makes a new cache folder that way itself.
+The cache must be private. Its files are machine code that your process loads and runs. Anyone who could write them could run code as your process. wasiverse loads the cache only from a folder that belongs to the user the process runs as and that no other user can write. On Linux and macOS no other user may read it either. Its mode is `0700`, with no access control list, and each folder above it is closed to writes by other users. On Windows its access list may let only that user, SYSTEM, and the Administrators group write it, and each folder above it must be a real folder, not a link. Another user may read it. wasiverse makes a new cache folder that way itself.
 
 A cache that fails the check is not used. Each process then compiles every program again in memory, at its first run, and one warning says so.
 
@@ -55,11 +55,11 @@ A cache that fails the check is not used. Each process then compiles every progr
 | Rust | Each message passes to the function you give `Wasiverse::on_cache_warning` |
 | The command | One line on standard error that names the folder |
 
-A container built as one user and run as another meets this warning. Download as the user the process runs as. [Run in Production](production.md#two-folders) shows the check in Python.
+A container built as one user and run as another meets this warning. Download as the user the process runs as. [Run in Production](production.md#the-store-and-the-cache) shows the check in Python.
 
 ### The System Cache
 
-The command's `--system-cache` uses a cache that an administrator fills and others may read. It is `/usr/local/share/wasiverse/cache` on Linux and macOS, and `%ProgramData%\wasiverse\cache` on Windows. On Linux and macOS, it must belong to root, and no other user may write it.
+The command's `--system-cache` uses a cache that an administrator fills and others may read. It is `/usr/local/share/wasiverse/cache` on Linux and macOS, and `%ProgramData%\wasiverse\cache` on Windows. On Linux and macOS, it must belong to root, and no other user may write it. On Windows it may belong to SYSTEM or the Administrators group, and only they and the user may write it.
 
 ## Environment Variables
 

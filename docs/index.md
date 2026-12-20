@@ -6,6 +6,8 @@ WebAssembly is an instruction format built to run code that no one has checked, 
 
 An agent that can write code can answer more than one that can only call a fixed list of functions. It can load a spreadsheet, join it to a CSV, fit a model, and chart the result, in one program. Running that code on your own machine gives it everything your user account can reach. wasiverse runs it where it can reach only what you hand it.
 
+A program can call functions of your application by name, and a gate of yours sees each call first. An interpreter can stay alive across an agent's steps, and a snapshot starts each conversation already loaded. Every library and the command share one store of programs, checked against pinned digests.
+
 ## Install
 
 ```sh
@@ -95,8 +97,8 @@ Each prints the same table.
 
 The pages come in four kinds. Pick the one that fits what you came to do.
 
-- **Learn by doing.** [Your First Run](first-run.md) runs a program with a folder and a limit. [Build an Agent Loop](agent-loop.md) puts a model, a session, and tools together. Each is written for Python, Node and Bun, and Rust.
-- **Do a task.** [Give a Program Files](files.md), [Set Limits](limits.md), [Offer Tools](tools.md), [Keep a Session](sessions.md), [Get Values and Figures Back](values-and-figures.md), [When a Run Fails](when-a-run-fails.md), and [Run in Production](production.md).
+- **Learn by doing.** Your First Run runs a program with a folder and a limit, in [Python](first-run.md), [Node and Bun](first-run-node.md), or [Rust](first-run-rust.md). Build an Agent Loop puts a model, a session, and tools together, in [Python](agent-loop.md), [Node and Bun](agent-loop-node.md), or [Rust](agent-loop-rust.md).
+- **Do a task.** The guides show each task in Python and link each step to the same names in Node and Bun and in Rust. [Give a Program Files](files.md), [Set Limits](limits.md), [Offer Tools](tools.md), [Keep a Session](sessions.md), [Get Values and Figures Back](values-and-figures.md), [When a Run Fails](when-a-run-fails.md), and [Run in Production](production.md).
 - **Look up a name.** [Python](python.md), [Node and Bun](node.md), [Rust](rust.md), and [The Command](cli.md) list each library's names. [Programs](programs.md) describes Python, JavaScript, Perl, jq, awk, sed, SQLite, ripgrep, and sixteen POSIX utilities, each the tool you know. [Grants and Limits](sandbox.md), [Results and Errors](results.md), [The Store and the Cache](store.md), [The Python Program](python-packages.md), and [Tool Protocol](tool-protocol.md) give the rules every library shares.
 - **Understand why.** [How It Works](how-it-works.md) follows one run from your code into the sandbox and back, and explains why the limits are exact. [A Run or a Session](run-or-session.md) weighs the ways to run an agent's steps. [Security Model](security.md) says what the sandbox guards and how.
 

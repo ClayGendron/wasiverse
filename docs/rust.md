@@ -78,7 +78,7 @@ WEST
 
 A `Grant` gives a program a folder from your machine. `Grant::read_only(host_path, sandbox_path)` grants it read-only, and `Grant::writable` lets the program write in it. A relative host path is read from the folder your process runs in.
 
-Every limit is a field of `RunOptions`. A limit set to `None` has no limit. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
+Every limit is a field of `RunOptions`. A limit set to `None` has no limit, apart from `max_staged_bytes`, where `None` takes the default. A session's `timeout` and a turn's limits are `Option<Option<_>>`, as [their tables](#fields-of-sessionoptions) say. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
 
 ```rust
 use std::time::Duration;
@@ -161,7 +161,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount keeps the program's writes for as long as the run or the session. A run that is stopped keeps none of them.
+A writable mount keeps the program's writes for as long as the run or the session. A stop throws away the writes not yet handed over, as [Mounts](sandbox.md#mounts) says.
 
 ## Tools
 
@@ -311,9 +311,9 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle_timeout` with no turn, or after `lifetime`. [Why a session ends](results.md#why-a-session-ends) lists every reason, and [When a Session Ends](sessions.md#when-a-session-ends) shows how to handle one. In Rust, a turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`.
+A session ends when you close it, after `idle_timeout` with no turn, or after `lifetime`. [Why a session ends](results.md#why-a-session-ends) lists every reason, and [Handle an Ended Session](sessions.md#handle-an-ended-session) shows how to plan for one. In Rust, a turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`.
 
-A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. Close each session yourself, on a thread you choose, if a provider must not be called where the session is dropped. What the shutdown prints is dropped.
+A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. What the shutdown prints is dropped.
 
 `TurnOptions` gives one turn its own limits, as [its table](#fields-of-turnoptions) lists. [One session per conversation](sessions.md#one-session-per-conversation) shows the pattern an agent uses.
 
@@ -431,7 +431,7 @@ fn main() -> Result<(), wasiverse::Error> {
 | `Error::SessionEnded` | `SESSION_ENDED` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `Error::SessionBusy` | `SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
 | `Error::SnapshotMismatch` | `SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
-| `Error::SnapshotFailed` | `SNAPSHOT_FAILED` | A snapshot could not be made, because a file was left open or the code failed |
+| `Error::SnapshotFailed` | `SNAPSHOT_FAILED` | A snapshot could not be made, because a file was left open, the code failed, or no turn of the session has returned yet |
 | `Error::Invalid` | `INVALID` | An option out of range, or one the program cannot take |
 | `Error::InvalidState` | `INVALID_STATE` | A call at the wrong moment, such as a step before the last event was answered, or a step of a run that has ended |
 | `Error::InvalidGrant` | `INVALID_GRANT` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
@@ -516,7 +516,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `max_open_files` | Limit on files open at once | 1,024 |
 | `tools` | Tools the program may call | none |
 | `gate` | Allows or denies each tool call | none |
-| `max_tool_requests` | Tool-call limit | 1,000 |
+| `max_tool_requests` | Limit on tool requests | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
 | `results` | `Results::Values` or `Results::Figures`, for the `python` program | `Results::Off` |
 | `on_host_call` | An `OnHostCall`, your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
@@ -547,7 +547,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `on_host_call`, `max_host_call_bytes` | As in `RunOptions` | none, 1 MiB |
 | `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `max_memory_bytes` and 64 MiB |
 | `tools`, `gate` | Tools the program may call in every turn, and the gate that sees each call | none |
-| `max_tool_requests` | Tool-call limit of a turn | 1,000 |
+| `max_tool_requests` | Limit on a turn's tool requests | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of a turn's tool requests | 16 MiB |
 | `idle_timeout` | How long the session may go with no turn before it ends. `None` for no limit | 15 minutes |
 | `lifetime` | How long the session may live from its opening. `None` for no limit | none |
@@ -566,7 +566,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `max_output_bytes` | Bytes kept of each output stream of this turn | the session's |
 | `output_keep` | Keep the head or the tail of long output | the head |
 | `on_output` | Receives the turn's output as it is written | none |
-| `cancel` | A `CancelHandle` that stops the turn. The session lives on | none |
+| `cancel` | A `CancelHandle` that stops the turn. A cancelled turn ends the session, as any stopped turn does | none |
 
 Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None)` lifts it for this turn. `.timeout(d)` and `.no_timeout()` set the pair for time, `.max_fuel(n)` and `.no_max_fuel()` for fuel, and `.max_output_bytes(n)` and `.no_max_output_bytes()` for output. A turn may set its own fuel limit whether or not the session has one.
 
@@ -601,7 +601,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 
 | Type | What it holds |
 |---|---|
-| `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps instances ready in a pool, each of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach |
+| `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps 16 slots ready, each for a run of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach |
 | `Cache` | Where compiled programs are kept. `Cache::Default` is `$WASIVERSE_CACHE` or your platform's folder, `Cache::Folder(path)` is a folder of yours, and `Cache::Off` compiles each program at its first use in the process |
 | `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
 | `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |

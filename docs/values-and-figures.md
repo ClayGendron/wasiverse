@@ -1,6 +1,6 @@
 # Get Values and Figures Back
 
-A model often wants to see a result, not only printed text. The Python program can return the value of its last expression, each display it shows, and each Matplotlib figure as a PNG. This page shows how, in Python. Node, Bun, and Rust take the same options under their own names.
+A model often wants to see a result, not only printed text. The Python program can return the value of its last expression, each display it shows, and each Matplotlib figure as a PNG. This page shows how, in Python. Node, Bun, and Rust take the same options under their own names, as [In Node, Bun, and Rust](#in-node-bun-and-rust) shows.
 
 ## Get the Last Value
 
@@ -49,7 +49,7 @@ The displays share the room `max_output_bytes` gives, and `done.displays_truncat
 
 ## In Node, Bun, and Rust
 
-In Node and Bun, the options are `results: true` and `figures: true`, and the result has `value`, `displays`, and `displaysTruncated`, as [Node and Bun](node.md) shows. In Rust, `results` is `Results::Values` or `Results::Figures`, as [Rust](rust.md) shows. A figure's PNG there is `DisplayData::Bytes`.
+In Node and Bun, the options are `results: true` and `figures: true`, and the result has `value`, `displays`, and `displaysTruncated`, as [Results and Figures](node.md#results-and-figures) shows. In Rust, `results` is `Results::Values` or `Results::Figures`, as [Results](rust.md#results) shows. A figure's PNG there is `DisplayData::Bytes`.
 
 ## In One Line
 
