@@ -67,33 +67,29 @@ pub fn resolve_cache_config(
     })
 }
 
-/// Verify whether an unembedded manifest is permitted to ingest `.cwasm` into `cache_dir`.
-///
-/// Custom `--catalog` files cannot populate any computable default user cache or the default
-/// system guarded `.cwasm` cache unless explicitly authorized for an isolated non-overlapping
-/// test `--cache-dir` verified by OS file identity. Only a build made for tests can authorize it.
-#[cfg(feature = "unattested-test-manifest")]
+/// Whether a catalog of the caller's own may put the compiled modules it pins into the cache, by
+/// the command's options: only when the switch asks, never into the system cache, and only into a
+/// cache folder named outright. The front door then checks that folder is none of the defaults.
+/// Only a build made for tests has the switch.
+#[cfg(feature = "test-switches")]
 pub fn custom_manifest_allows_cwasm(
     explicit_cache: Option<&Path>,
     system_cache: bool,
-    allow_unattested_test_manifest: bool,
+    allow_test_catalog_modules: bool,
 ) -> Result<bool, String> {
-    if !allow_unattested_test_manifest {
+    if !allow_test_catalog_modules {
         return Ok(false);
     }
     if system_cache {
         return Err(
-            "--allow-unattested-test-manifest cannot be combined with --system-cache".to_string(),
+            "--allow-test-catalog-modules cannot be combined with --system-cache".to_string(),
         );
     }
-    let Some(cache_path) = explicit_cache else {
+    if explicit_cache.is_none() {
         return Err(
-            "--allow-unattested-test-manifest requires an explicit non-default --cache-dir"
-                .to_string(),
+            "--allow-test-catalog-modules requires an explicit non-default --cache-dir".to_string(),
         );
-    };
-    wasiverse::internal::check_unattested_cache_dir(cache_path)
-        .map_err(|e| format!("--allow-unattested-test-manifest refused: {e}"))?;
+    }
     Ok(true)
 }
 

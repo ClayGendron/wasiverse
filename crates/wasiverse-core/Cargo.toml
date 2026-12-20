@@ -23,7 +23,7 @@ all-arch = ["wasmtime/all-arch"]
 # For tests alone, never for a build that ships: lets a compiled module that a catalog other
 # than the built-in one pins be installed into a compile cache, which the engine then loads as
 # native code. Without it only the built-in catalog's pins are installed.
-unattested-test-manifest = []
+test-switches = []
 
 [dependencies]
 wasiverse-catalog = { workspace = true }

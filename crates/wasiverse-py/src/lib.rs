@@ -121,11 +121,11 @@ fn native_download_programs(
 /// the compiled modules it pins into an explicit cache folder of the caller's own. A cache entry
 /// does not record who put it there, and the engine loads it as native code, so a build that
 /// ships has no such function.
-#[cfg(feature = "unattested-test-manifest")]
+#[cfg(feature = "test-switches")]
 #[pyfunction]
 #[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, from_dir=None, catalog=None))]
 #[allow(clippy::too_many_arguments)]
-fn native_download_unattested_for_test(
+fn native_download_test_catalog_modules(
     py: Python<'_>,
     programs: Vec<String>,
     store_dir: Option<String>,
@@ -154,26 +154,25 @@ fn native_download_unattested_for_test(
 
 /// Whether a catalog of the caller's own may install the compiled modules it pins: only in a
 /// build made for tests, when the call asks for it, into an explicit cache folder of its own.
-#[cfg(feature = "unattested-test-manifest")]
+#[cfg(feature = "test-switches")]
 fn custom_catalog_installs(
-    unattested: bool,
+    test_catalog_modules: bool,
     disable_cache: bool,
     cache_dir: Option<&str>,
 ) -> PyResult<bool> {
-    if !unattested || disable_cache {
+    if !test_catalog_modules || disable_cache {
         return Ok(false);
     }
-    let Some(explicit_cache) = cache_dir else {
+    if cache_dir.is_none() {
         return Err(PyValueError::new_err(
-            "allow_unattested_test_manifest requires an explicit non-default cache_dir",
+            "native_download_test_catalog_modules needs a cache_dir of the caller's own, \
+             not a default one",
         ));
-    };
-    wasiverse::internal::check_unattested_cache_dir(std::path::Path::new(explicit_cache))
-        .map_err(|e| PyValueError::new_err(format!("allow_unattested_test_manifest: {e}")))?;
+    }
     Ok(true)
 }
 
-#[cfg(not(feature = "unattested-test-manifest"))]
+#[cfg(not(feature = "test-switches"))]
 fn custom_catalog_installs(_: bool, _: bool, _: Option<&str>) -> PyResult<bool> {
     Ok(false)
 }
@@ -190,7 +189,7 @@ fn download_programs(
     manifest_path: Option<String>,
     from_dir: Option<String>,
     catalog: Option<String>,
-    unattested: bool,
+    test_catalog_modules: bool,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
     use wasiverse::internal::{CacheConfig, PoolConfig};
@@ -230,7 +229,7 @@ fn download_programs(
     };
 
     let allow_cwasm = if is_custom_manifest {
-        custom_catalog_installs(unattested, disable_cache, cache_dir.as_deref())?
+        custom_catalog_installs(test_catalog_modules, disable_cache, cache_dir.as_deref())?
     } else {
         !disable_cache
     };
@@ -255,11 +254,11 @@ fn download_programs(
         let door = wasiverse::internal::from_parts(store, pool_cfg, cache_cfg).map_err(engine)?;
         // The front door decides whether a download installs compiled modules, as every
         // download does; a catalog of the caller's own is let in only where it allowed one.
-        #[cfg(feature = "unattested-test-manifest")]
+        #[cfg(feature = "test-switches")]
         let door = {
             let mut door = door;
             if is_custom_manifest && allow_cwasm {
-                wasiverse::internal::allow_unattested_test_manifest(&mut door).map_err(engine)?;
+                wasiverse::internal::allow_test_catalog_modules(&mut door).map_err(engine)?;
             }
             door
         };
@@ -347,8 +346,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
-    #[cfg(feature = "unattested-test-manifest")]
-    m.add_function(wrap_pyfunction!(native_download_unattested_for_test, m)?)?;
+    #[cfg(feature = "test-switches")]
+    m.add_function(wrap_pyfunction!(native_download_test_catalog_modules, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

@@ -463,12 +463,14 @@ impl Drop for SnapshotDirGuard {
     }
 }
 
-/// Verify that an explicit test cache directory for an unattested custom manifest does not target
-/// or overlap any computable default user cache or the default system guarded `.cwasm` cache.
-pub fn check_unattested_cache_dir(cache_path: &Path) -> Result<(), CoreError> {
+/// Check that the cache folder a test lets a catalog other than the built-in one fill is none of
+/// the default caches, the user's or the system's, and neither holds nor lies inside one. Only a
+/// build with the feature `test-switches`, made for tests, has it.
+#[cfg(feature = "test-switches")]
+pub fn check_test_catalog_cache_dir(cache_path: &Path) -> Result<(), CoreError> {
     let walked_target = walk_host_path(cache_path, true, true).map_err(|e| {
         CoreError::InvalidGrant(format!(
-            "cannot resolve cache_dir '{}' for an unattested catalog: {e}",
+            "cannot resolve the cache folder '{}' for a test catalog's modules: {e}",
             cache_path.display()
         ))
     })?;
@@ -487,7 +489,7 @@ pub fn check_unattested_cache_dir(cache_path: &Path) -> Result<(), CoreError> {
         };
         if paths_overlap(&walked_target, &walked_prot) {
             return Err(CoreError::InvalidGrant(format!(
-                "an unattested catalog cannot use or overlap the protected cache folder '{}'",
+                "a test catalog's modules cannot go into a folder that is or overlaps the default cache folder '{}'",
                 prot.display()
             )));
         }

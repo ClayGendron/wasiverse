@@ -117,7 +117,7 @@ impl LoopbackServer {
     }
 
     // Only the tests of a build made for tests count requests twice.
-    #[cfg_attr(not(feature = "unattested-test-manifest"), allow(dead_code))]
+    #[cfg_attr(not(feature = "test-switches"), allow(dead_code))]
     fn reset_hits(&self) {
         self.hits.store(0, Ordering::Release);
     }
@@ -327,7 +327,7 @@ fn a_catalog_of_the_callers_own_installs_no_compiled_module() {
 
 /// In a build made for tests, a catalog of the caller's own may fill a cache folder of the
 /// caller's own, so the tests can check the precompiled path end to end.
-#[cfg(feature = "unattested-test-manifest")]
+#[cfg(feature = "test-switches")]
 #[test]
 fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath() {
     let fx = build_demo_fixture();
@@ -347,7 +347,7 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
     let cache_tmp = TempDir::new().unwrap();
     let cache_dir = cache_tmp.path().join("guarded-cache");
 
-    // Explicit non-default test cache with --allow-unattested-test-manifest ingests .cwasm + .blake3.
+    // Explicit non-default test cache with --allow-test-catalog-modules ingests .cwasm + .blake3.
     let dl = Command::new(cli_bin())
         .args([
             "download",
@@ -355,7 +355,7 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "demo",
             "--catalog",
             fx.manifest_path.to_str().unwrap(),
-            "--allow-unattested-test-manifest",
+            "--allow-test-catalog-modules",
             "--store",
             store_tmp.path().to_str().unwrap(),
             "--cache-dir",
@@ -420,7 +420,7 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "demo",
             "--catalog",
             fx.manifest_path.to_str().unwrap(),
-            "--allow-unattested-test-manifest",
+            "--allow-test-catalog-modules",
             "--store",
             store_tmp.path().to_str().unwrap(),
             "--cache-dir",
@@ -680,9 +680,9 @@ fn arbitrary_wasm_stays_out_of_disk_cache_and_enforces_imports_and_grants() {
     assert_eq!(meta["engine_compat_hash"].as_str().unwrap().len(), 16);
 }
 
-#[cfg(feature = "unattested-test-manifest")]
+#[cfg(feature = "test-switches")]
 #[test]
-fn unattested_manifest_rejects_default_cache_aliases_and_missing_sidecar_fails_verify() {
+fn a_test_catalog_refuses_default_cache_aliases_and_a_missing_record_fails_verify() {
     let fixture = build_demo_fixture();
     let platform = current_host_platform();
     let mut routes = BTreeMap::new();
@@ -743,7 +743,7 @@ fn unattested_manifest_rejects_default_cache_aliases_and_missing_sidecar_fails_v
             store_dir.to_str().unwrap(),
             "--cache-dir",
             cache_arg,
-            "--allow-unattested-test-manifest",
+            "--allow-test-catalog-modules",
         ]);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);

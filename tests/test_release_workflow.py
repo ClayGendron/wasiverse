@@ -1853,7 +1853,7 @@ def test_actionlint_and_shellcheck_pass() -> None:
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-TEST_FEATURE = "unattested-test-manifest"
+TEST_FEATURE = "test-switches"
 # The jobs that build something only to test it, and never pack or publish what they build.
 TEST_BUILDS = ("test-built-guests", "test-hosted")
 
@@ -1879,9 +1879,9 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
     hosted = scripts(job(wf, "test-hosted"))
     assert in_order(
         hosted,
-        '"$binary" download python --allow-unattested-test-manifest',
-        "unknown option '--allow-unattested-test-manifest' for download",
-        "native_download_unattested_for_test",
+        '"$binary" download python --allow-test-catalog-modules',
+        "unknown option '--allow-test-catalog-modules' for download",
+        "native_download_test_catalog_modules",
         'py release/no_test_feature.py "$binary" incoming/packed/*.whl "$platform_tgz"',
         "cargo test --workspace --locked",
         f"cargo test --locked -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e",

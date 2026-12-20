@@ -1,16 +1,16 @@
-"""Check that shipped binaries were built without the feature made for tests.
+"""Check that shipped binaries were built without the test switches.
 
     python3 -I release/no_test_feature.py <file>...
 
-A build with the cargo feature `unattested-test-manifest` lets a catalog of the caller's own put
-compiled code into a compile cache. Every name that feature adds holds the word "unattested",
-and a build without it holds that word nowhere. So each binary is read for the word.
+A build with the cargo feature `test-switches` has switches made for tests alone, such as the
+one that lets a catalog of the caller's own put compiled code into a compile cache. Each switch
+has a name a build without the feature holds nowhere, so each binary is read for every name.
 
 Each file is one of three kinds. A wheel (`.whl`) is read for each extension module it holds. An
 npm package (`.tgz`) is read for each `.node` addon it holds. Any other file is read whole, as the
 packed command. A wheel or package that holds no binary to read fails, since nothing was checked.
 
-Prints one line per binary read. Exits 1 when a binary holds the word or a package holds no
+Prints one line per binary read. Exits 1 when a binary holds a name or a package holds no
 binary, and 2 when a file cannot be read. Standard library only, and Python 3.9 or later.
 """
 
@@ -21,7 +21,9 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-WORD = b"unattested"
+# The name of each test switch, as a build with the feature holds it: the command's option, and
+# the Python extension's download.
+NAMES = (b"test-catalog-modules", b"test_catalog_modules")
 # The members of a wheel that are code the interpreter loads.
 EXTENSIONS = (".so", ".pyd", ".dylib", ".dll")
 
@@ -63,10 +65,11 @@ def check(paths: list[Path]) -> tuple[list[str], list[str]]:
         if not found:
             failed.append(f"{path} holds no binary to check")
         for label, data in found:
-            if WORD in data.lower():
-                failed.append(f"{label} holds '{WORD.decode()}': it was built with a test feature")
+            held = [name.decode() for name in NAMES if name in data]
+            if held:
+                failed.append(f"{label} holds {', '.join(held)}: it was built with test switches")
             else:
-                passed.append(f"{label}: built without the test feature")
+                passed.append(f"{label}: built without the test switches")
     return passed, failed
 
 

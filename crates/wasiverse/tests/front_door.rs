@@ -529,7 +529,7 @@ fn the_default_store_folder_is_the_front_doors_to_say() {
 /// download given the cache. The program then runs as itself. Only a build made for tests
 /// installs another catalog's pins.
 #[test]
-#[cfg(all(feature = "download", not(feature = "unattested-test-manifest")))]
+#[cfg(all(feature = "download", not(feature = "test-switches")))]
 fn a_caller_past_the_front_door_installs_no_module_another_catalog_pins() {
     use wasiverse_core::cache::{ModuleCache, PinnedPrecompiled};
     use wasiverse_store::{PrecompiledCache, ProgramEntry};

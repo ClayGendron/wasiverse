@@ -731,7 +731,7 @@ jobs:
           # catalog the tests write put compiled code into a cache folder of their own, which
           # the wheels the release ships cannot do. Features named here replace the package's
           # own, so the extension's is named too.
-          (cd python && ../build/maturin-venv/bin/maturin build --release --locked --features extension-module,unattested-test-manifest -o ../build/wheels)
+          (cd python && ../build/maturin-venv/bin/maturin build --release --locked --features extension-module,test-switches -o ../build/wheels)
           # The wheel carries its command, as every wheel the release publishes does.
           cargo build --release --locked -p wasiverse
           python3 -I release/pack_wheel.py build/wheels/wasiverse-*.whl target/release/wasiverse
@@ -1605,11 +1605,11 @@ jobs:
           # command reads from an empty folder, so it makes no request whatever it does.
           mkdir -p build/no-files
           status=0
-          "$binary" download python --allow-unattested-test-manifest --from build/no-files \
+          "$binary" download python --allow-test-catalog-modules --from build/no-files \
             --store build/no-store > /dev/null 2> build/refused.txt || status=$?
           [ "$status" = 2 ] || { echo "ERROR: the packed command took the test switch ($status)" >&2; exit 1; }
-          grep -F "unknown option '--allow-unattested-test-manifest' for download" build/refused.txt
-          "$vbin/python" -c 'from wasiverse import _native; assert not hasattr(_native, "native_download_unattested_for_test")'
+          grep -F "unknown option '--allow-test-catalog-modules' for download" build/refused.txt
+          "$vbin/python" -c 'from wasiverse import _native; assert not hasattr(_native, "native_download_test_catalog_modules")'
 
           # The root and this row's platform package from their packed files; the other
           # platforms' packages are optional and left out.
@@ -1713,7 +1713,7 @@ jobs:
           set -euo pipefail
           cargo test --workspace --locked
           # The command's tests of a catalog that fills a cache need a build made for tests.
-          cargo test --locked -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
+          cargo test --locked -p wasiverse --features test-switches --lib --test delivery_e2e
           cargo test --manifest-path examples/embedder_check/Cargo.toml --locked
       - name: Windows - a run whose reader has gone prints nothing and exits 1
         if: runner.os == 'Windows'

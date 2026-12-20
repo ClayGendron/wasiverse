@@ -54,7 +54,7 @@ all-arch = ["wasiverse-core/all-arch"]
 # For tests alone, never for a build that ships: lets a catalog of the caller's own put the
 # compiled modules it pins into a cache folder of the caller's, which the engine then loads as
 # native code. Without it only the built-in catalog installs compiled modules.
-unattested-test-manifest = ["download", "wasiverse-core/unattested-test-manifest"]
+test-switches = ["download", "wasiverse-core/test-switches"]
 
 [dependencies]
 # The library grants host folders to a run, so it always needs the engine's host file system.

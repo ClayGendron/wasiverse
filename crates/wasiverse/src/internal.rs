@@ -6,7 +6,7 @@
 //! Nothing here installs into a compile cache a module that the engine did not compile and the
 //! built-in catalog does not pin. The engine's cache installs only the built-in catalog's pins,
 //! and it loads an entry only as the program the record beside it names, a record it writes
-//! itself. A build with the feature `unattested-test-manifest`, made for tests, also installs
+//! itself. A build with the feature `test-switches`, made for tests, also installs
 //! another catalog's pins, into a cache folder of the caller's own. Neither build guards against
 //! code that writes the cache folder's files itself: whoever may write the folder as its owner
 //! may put any module there.
@@ -26,8 +26,6 @@ pub use crate::store::{default_store, system_cache_folder};
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
-#[cfg(feature = "unattested-test-manifest")]
-pub use wasiverse_core::grants::check_unattested_cache_dir;
 pub use wasiverse_store::ArtifactStore;
 
 /// A catalog a caller parsed itself, from the form it was given.
@@ -201,9 +199,9 @@ pub mod listing {
 /// Let a catalog other than the built-in one put the compiled modules it pins into `wv`'s
 /// cache, for tests; the cache must be a folder of the caller's own. Only a build made for
 /// tests has it.
-#[cfg(feature = "unattested-test-manifest")]
-pub fn allow_unattested_test_manifest(wv: &mut Wasiverse) -> Result<(), Error> {
-    wv.allow_unattested_test_manifest()
+#[cfg(feature = "test-switches")]
+pub fn allow_test_catalog_modules(wv: &mut Wasiverse) -> Result<(), Error> {
+    wv.allow_test_catalog_modules()
 }
 
 /// A `Wasiverse` over `store`, with an engine made from `pool` and `cache` as the command and the

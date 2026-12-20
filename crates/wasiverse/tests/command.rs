@@ -258,13 +258,13 @@ fn no_help_text_names_the_switch_that_only_tests_use() {
     );
     for out in shown {
         let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
-        assert!(!all.contains("unattested"), "{all}");
+        assert!(!all.contains("test-catalog"), "{all}");
     }
 }
 
 /// A catalog of the caller's own may put compiled code into a cache only in a build made for
 /// tests. The command a release ships is not one, so it does not know the switch at all.
-#[cfg(not(feature = "unattested-test-manifest"))]
+#[cfg(not(feature = "test-switches"))]
 #[test]
 fn the_released_command_does_not_know_the_switch_that_lets_a_catalog_fill_a_cache() {
     let tmp = TempDir::new().unwrap();
@@ -274,7 +274,7 @@ fn the_released_command_does_not_know_the_switch_that_lets_a_catalog_fill_a_cach
     let out = cmd()
         .args(["download", "python", "--catalog"])
         .arg(&catalog)
-        .arg("--allow-unattested-test-manifest")
+        .arg("--allow-test-catalog-modules")
         .arg("--cache-dir")
         .arg(&cache)
         .arg("--store")
@@ -287,7 +287,7 @@ fn the_released_command_does_not_know_the_switch_that_lets_a_catalog_fill_a_cach
     let err = text(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(
-        err.contains("unknown option '--allow-unattested-test-manifest' for download"),
+        err.contains("unknown option '--allow-test-catalog-modules' for download"),
         "{err}"
     );
     assert!(!cache.exists(), "nothing may be put in the cache");

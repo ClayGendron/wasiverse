@@ -18,7 +18,7 @@ from tests._fixtures import REPO_ROOT
 
 SCRIPT = REPO_ROOT / "release" / "no_test_feature.py"
 CLEAN = b"\x7fELF built for users: --cache-dir, download, run"
-MARKED = b"\x7fELF unknown option --allow-unattested-test-manifest for download"
+MARKED = b"\x7fELF unknown option --allow-test-catalog-modules for download"
 
 
 def script() -> ModuleType:
@@ -63,9 +63,9 @@ def test_binaries_built_without_the_feature_pass_and_each_is_named(
     code, out, err = run(capsys, command, whl, tgz)
     assert (code, err) == (0, "")
     assert out.splitlines() == [
-        f"{command.name}: built without the test feature",
-        "w.whl!wasiverse/_native.abi3.so: built without the test feature",
-        "n.tgz!package/wasiverse.node: built without the test feature",
+        f"{command.name}: built without the test switches",
+        "w.whl!wasiverse/_native.abi3.so: built without the test switches",
+        "n.tgz!package/wasiverse.node: built without the test switches",
     ]
 
 
@@ -81,11 +81,13 @@ def test_a_binary_that_holds_the_features_word_fails_by_name(
         path = wheel(tmp_path / "w.whl", {"wasiverse/_native.pyd": MARKED})
         label = "w.whl!wasiverse/_native.pyd"
     else:
-        path = package(tmp_path / "n.tgz", {"package/wasiverse.node": MARKED.upper()})
+        path = package(
+            tmp_path / "n.tgz", {"package/wasiverse.node": b"native_download_test_catalog_modules"}
+        )
         label = "n.tgz!package/wasiverse.node"
     code, _, err = run(capsys, path)
     assert code == 1
-    assert f"ERROR: {label} holds 'unattested'" in err
+    assert f"ERROR: {label} holds test" in err and "built with test switches" in err
 
 
 @pytest.mark.parametrize("kind", ["wheel", "npm package"])

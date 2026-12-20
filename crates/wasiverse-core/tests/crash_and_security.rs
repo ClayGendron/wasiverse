@@ -793,7 +793,7 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
         host_cwasm,
     );
     // Only a build made for tests installs a pin the built-in catalog does not hold.
-    if cfg!(not(feature = "unattested-test-manifest")) {
+    if cfg!(not(feature = "test-switches")) {
         assert!(
             matches!(installed, Err(CoreError::UnverifiedModule(ref m)) if m.contains("built-in catalog")),
             "{installed:?}"
@@ -1977,7 +1977,9 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
 
 #[test]
 fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
-    use wasiverse_core::grants::{check_unattested_cache_dir, paths_overlap};
+    #[cfg(feature = "test-switches")]
+    use wasiverse_core::grants::check_test_catalog_cache_dir;
+    use wasiverse_core::grants::paths_overlap;
     use wasiverse_core::platform::{default_cache_dir, walk_host_path};
 
     let tmp = TempDir::new().unwrap();
@@ -1996,8 +1998,9 @@ fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
         "root path {} must carry its OS identity",
         root_path.display()
     );
+    #[cfg(feature = "test-switches")]
     assert!(
-        check_unattested_cache_dir(root_path).is_err(),
+        check_test_catalog_cache_dir(root_path).is_err(),
         "filesystem root overlaps every protected cache and must be refused"
     );
 
@@ -2021,11 +2024,15 @@ fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
             && let Some(leaf) = def_cache.file_name()
         {
             let via_dotdot = sibling.join("..").join(leaf);
+            #[cfg(feature = "test-switches")]
             assert!(
-                check_unattested_cache_dir(&via_dotdot).is_err(),
-                "unattested cache traversal via '..' ({}) must be refused",
+                check_test_catalog_cache_dir(&via_dotdot).is_err(),
+                "a test catalog's cache reached through '..' ({}) must be refused",
                 via_dotdot.display()
             );
+            let walked = walk_host_path(&via_dotdot, true, true).unwrap();
+            let walked_default = walk_host_path(&def_cache, true, true).unwrap();
+            assert!(paths_overlap(&walked, &walked_default));
             let _ = std::fs::remove_dir(&sibling);
         }
     }

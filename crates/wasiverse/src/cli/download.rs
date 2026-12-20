@@ -3,7 +3,7 @@
 //! each file against its pinned SHA-256, and put it in the store. A program already in place is
 //! checked and left alone, with no request made.
 
-#[cfg(feature = "unattested-test-manifest")]
+#[cfg(feature = "test-switches")]
 use crate::args::custom_manifest_allows_cwasm;
 use crate::args::{
     load_manifest, next_val, resolve_cache_config, resolve_selected_programs, resolve_store_dir,
@@ -35,8 +35,8 @@ struct DownloadOpts {
     manifest: Option<PathBuf>,
     /// Only a build made for tests knows the switch: a cache entry does not record who put it
     /// there, and the engine loads it as native code.
-    #[cfg(feature = "unattested-test-manifest")]
-    allow_unattested_test_manifest: bool,
+    #[cfg(feature = "test-switches")]
+    allow_test_catalog_modules: bool,
     json: bool,
     help: bool,
 }
@@ -53,8 +53,8 @@ fn parse_download_args(args: &[String]) -> Result<DownloadOpts, String> {
         base_url: None,
         from: None,
         manifest: None,
-        #[cfg(feature = "unattested-test-manifest")]
-        allow_unattested_test_manifest: false,
+        #[cfg(feature = "test-switches")]
+        allow_test_catalog_modules: false,
         json: false,
         help: false,
     };
@@ -65,8 +65,8 @@ fn parse_download_args(args: &[String]) -> Result<DownloadOpts, String> {
             "--all" => opts.all = true,
             "--system-cache" => opts.system_cache = true,
             "--compile" => opts.compile = true,
-            #[cfg(feature = "unattested-test-manifest")]
-            "--allow-unattested-test-manifest" => opts.allow_unattested_test_manifest = true,
+            #[cfg(feature = "test-switches")]
+            "--allow-test-catalog-modules" => opts.allow_test_catalog_modules = true,
             "--json" => opts.json = true,
             "--programs" => {
                 let csv = next_val(args, &mut idx, "--programs")?;
@@ -132,8 +132,7 @@ pub fn cmd_download(args: &[String]) -> u8 {
 fn run_download(
     opts: DownloadOpts,
     manifest: wasiverse_catalog::CatalogManifest,
-    #[cfg_attr(not(feature = "unattested-test-manifest"), allow(unused_variables))]
-    is_custom_manifest: bool,
+    #[cfg_attr(not(feature = "test-switches"), allow(unused_variables))] is_custom_manifest: bool,
 ) -> u8 {
     let csv = opts.programs.join(",");
     let named = (!opts.programs.is_empty()).then_some(csv.as_str());
@@ -146,12 +145,12 @@ fn run_download(
     };
     // A catalog of the caller's own installs no compiled module. In a build made for tests, the
     // switch lets it install into a cache folder of the caller's own.
-    #[cfg(feature = "unattested-test-manifest")]
+    #[cfg(feature = "test-switches")]
     let allow_cwasm = if is_custom_manifest {
         match custom_manifest_allows_cwasm(
             opts.cache_dir.as_deref(),
             opts.system_cache,
-            opts.allow_unattested_test_manifest,
+            opts.allow_test_catalog_modules,
         ) {
             Ok(v) => v,
             Err(e) => {
@@ -188,14 +187,14 @@ fn run_download(
     };
     // Wasiverse decides whether a download installs compiled modules; a catalog of the
     // caller's own is let in only for a cache folder of its own, as the options checked above.
-    #[cfg(feature = "unattested-test-manifest")]
+    #[cfg(feature = "test-switches")]
     let wv = {
         let mut wv = wv;
         if is_custom_manifest
             && allow_cwasm
-            && let Err(e) = wasiverse::internal::allow_unattested_test_manifest(&mut wv)
+            && let Err(e) = wasiverse::internal::allow_test_catalog_modules(&mut wv)
         {
-            errln!("error: --allow-unattested-test-manifest refused: {e}");
+            errln!("error: --allow-test-catalog-modules refused: {e}");
             return 2;
         }
         wv
