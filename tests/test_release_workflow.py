@@ -648,6 +648,8 @@ def test_a_tag_packs_an_unsigned_command_for_windows_alone_and_only_when_told(
 def test_the_release_notes_say_when_the_windows_command_is_unsigned(
     wf: dict[str, Any], tmp_path: Path
 ) -> None:
+    from tests.test_install_page import verify_faults
+
     release = job(wf, "publish-github-release")
     step = next(s for s in release["steps"] if "build/release-notes.md" in s.get("run", ""))
     assert step["env"]["SIGN_WINDOWS"] == "${{ needs.plan-lane.outputs.sign_windows }}"
@@ -672,6 +674,8 @@ def test_the_release_notes_say_when_the_windows_command_is_unsigned(
             " --signer-workflow o/r/.github/workflows/release.yml"
             " --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners"
         ) in notes
+        # And so is every other verify line the notes hold, by the pages' own check.
+        assert verify_faults(notes, "o/r", "wasiverse-v0.1.0") == [], notes
         assert ("The Windows command is not signed." in notes) is said, (signs, runners)
         built = runners == "true"
         assert ("built for Linux with glibc, macOS, and Windows" in notes) is built, runners
