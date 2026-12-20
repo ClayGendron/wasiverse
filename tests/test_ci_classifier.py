@@ -40,14 +40,22 @@ def _all_true() -> dict[str, bool]:
     ("label", "paths", "expected"),
     [
         ("empty_diff", [], _expected()),
-        ("readme_only", ["README.md"], _expected()),
-        ("front_pages", ["README.md", "SECURITY.md"], _expected()),
-        # The site's pages are read by the page checks, which run in the Python job.
+        # The README's examples are run by the Python job and, with Node, by the conformance job.
+        ("readme_only", ["README.md"], _expected(python_binding=True, conformance=True)),
+        (
+            "front_pages",
+            ["README.md", "SECURITY.md"],
+            _expected(python_binding=True, conformance=True),
+        ),
+        ("policy_only", ["SECURITY.md"], _expected()),
+        # The site's pages are read by the page checks. Those that run Python run in the Python
+        # job, and those that run Node run in the conformance job, which builds the addon.
         (
             "site_pages",
             ["docs/index.md", "docs/assets/wasiverse-dark.svg"],
-            _expected(python_binding=True),
+            _expected(python_binding=True, conformance=True),
         ),
+        ("node_page", ["docs/node.md"], _expected(python_binding=True, conformance=True)),
         (
             "wasi_pythons_front_pages",
             ["wasi-python/README.md", "wasi-python/SECURITY.md", "wasi-python/mkdocs.yml"],
@@ -309,21 +317,21 @@ def test_parse_name_status_renames_classify_both_sides() -> None:
     )
 
 
-def test_front_pages_moved_into_their_folder_run_no_track() -> None:
-    """wasi-python's README and policy moving into their folder is a change to pages alone."""
-    parsed = CLF.parse_name_status_lines(
-        [
-            "R100\tREADME.md\twasi-python/README.md",
-            "R100\tSECURITY.md\twasi-python/SECURITY.md",
-        ]
-    )
-    assert "wasi-python/README.md" in parsed
-    assert CLF.classify_paths(parsed) == _expected()
+def test_a_page_moved_out_of_the_root_is_a_change_to_the_roots_page() -> None:
+    """A rename names both ends. The policy page moving into wasi-python's folder runs no track.
+    The README moving there changes the root's README, whose examples two jobs run."""
+    policy = CLF.parse_name_status_lines(["R100\tSECURITY.md\twasi-python/SECURITY.md"])
+    assert "wasi-python/SECURITY.md" in policy
+    assert CLF.classify_paths(policy) == _expected()
+    readme = CLF.parse_name_status_lines(["R100\tREADME.md\twasi-python/README.md"])
+    assert "wasi-python/README.md" in readme
+    assert CLF.classify_paths(readme) == _expected(python_binding=True, conformance=True)
 
 
 def test_the_front_page_checks_run_in_the_job_with_no_condition() -> None:
-    """A change to the front pages alone runs no track, so the checks that hold them run in the
-    lint job, which every pull request runs and which builds nothing they need."""
+    """The checks that hold the front pages' words and links run in the lint job, which every
+    pull request runs and which builds nothing they need: a change to the policy page alone
+    runs no track at all."""
     ci = (REPO_ROOT / ".github" / "workflows" / "wasiverse-ci.yml").read_text(encoding="utf-8")
     job = ci[ci.index("\n  lint-and-hygiene:\n") :]
     job = job[: job.index("\n\n  ")]
@@ -412,4 +420,6 @@ def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
         text=True,
         check=True,
     )
-    assert json.loads(proc.stdout) == _expected(cli=True, python_binding=True)
+    # The command's track comes from the file's old place, and the conformance track from its
+    # new one, a page of the site.
+    assert json.loads(proc.stdout) == _expected(cli=True, python_binding=True, conformance=True)

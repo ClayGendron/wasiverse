@@ -56,8 +56,11 @@ MANUAL_EXACT: frozenset[str] = frozenset({"tests/manual_examples.py"})
 # released separately: a change to them runs none of wasiverse's tracks.
 DOCS_TOP_DIRS: frozenset[str] = frozenset({"context", "wasi-python"})
 
-# The site's pages: the page checks read them, and those run in the Python job.
+# The site's pages and the root README: the page checks read them and run their examples. Those
+# that run Python run in the Python job. Those that run Node run in the conformance job, which
+# builds the addon.
 SITE_PREFIXES: tuple[str, ...] = ("docs/",)
+SITE_EXACT: frozenset[str] = frozenset({"README.md"})
 
 DOCS_EXACT: frozenset[str] = frozenset(
     {
@@ -177,8 +180,9 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path.startswith("guests/"):
             tracks["guests"] = True
             continue
-        if path.startswith(SITE_PREFIXES):
+        if path in SITE_EXACT or path.startswith(SITE_PREFIXES):
             tracks["python_binding"] = True
+            tracks["conformance"] = True
             continue
         if _is_docs_only(path):
             continue
