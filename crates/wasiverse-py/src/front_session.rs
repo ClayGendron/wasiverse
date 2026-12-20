@@ -362,6 +362,16 @@ impl NativeDoorSession {
         })
     }
 
+    /// Give up the event the last step handed this thread, which it will never answer: the turn
+    /// ends here, and the session with it. Python's lock is released, and taken again by each
+    /// call of the caller's mounts that the turn's end makes.
+    fn abandon(&self, py: Python<'_>) -> PyResult<()> {
+        self.with(py, |s| {
+            s.abandon();
+            Ok(())
+        })
+    }
+
     /// Let go of the session without running anything in it: a forked child's copy of a
     /// parent's session. The copy is never dropped, so nothing of it runs in the child.
     fn forget(&self) {

@@ -43,7 +43,9 @@ def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any, dispatch
         if os.getpid() != owner_pid:
             native.forget()
         else:
-            native.close()
+            # No turn of the session can be under way, so one left waiting gives up its event.
+            # It ends here, before the bytes staged for the program's open files are let go of.
+            native.abandon()
             if tool_loop is not None:
                 tool_loop.close()
             dispatcher.end()
@@ -468,10 +470,12 @@ class Session:
         exc: BaseException,
     ) -> None:
         """End a turn that raised `exc`, and the session with it; an error of wasiverse's, such
-        as the end of a session another thread closed, is raised as the library's own."""
+        as the end of a session another thread closed, is raised as the library's own. A turn's
+        event is always either answered or abandoned by the thread that holds it, and the driver
+        that raised answers it no more, so this thread gives it up."""
         self._turn_ended(turn)
         try:
-            turn[0].close()
+            turn[0].abandon()
             self._let_go_of(turn[0])
         except Exception:
             self._close_tool_loop()
