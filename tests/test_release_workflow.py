@@ -1274,7 +1274,7 @@ def test_the_download_gate_expands_an_empty_list_on_old_and_new_bash(wf: dict[st
     name = guarded or plain
     shells = {path for path in ("/bin/bash", shutil.which("bash")) if path and Path(path).is_file()}
     if not shells:
-        pytest.skip("bash is not on this host")
+        pytest.skip("bash is not on PATH")
     for bash in sorted(shells):
         for items, want in (("", "0;"), ('A="x y" B=2', "2;A=x y;B=2;")):
             script = f"set -euo pipefail\n{name}=({items})\nset -- {expansion}\n"
