@@ -738,8 +738,7 @@ wizer_initialize(void)
     run_private(PREIMPORT);
     /* Then what the imports left behind is frozen out of the collector's way, so a program runs
      * without the collector walking it; run() undoes the freeze before it finalizes, so the
-     * snapshot finalizes as CPython does, at about
-     * 28 M fuel a call. The reference is taken here,
+     * snapshot finalizes as CPython does, at about 28 M fuel a call. The reference is taken here,
      * before the freeze and before any guest code, so a program cannot replace what run calls.
      * run() reseeds random and numpy.random from WASI entropy on every call, for whichever of
      * them a program has imported. */
@@ -926,7 +925,8 @@ low_byte(PyObject *value)
 }
 
 /* The bootstrap's result read with no guest code run: an int is its low byte; an exact 2-tuple
- * (status, quit) is the status's low byte, plus 256 when quit is True itself; anything else is 1. */
+ * (status, quit) is the status's low byte, plus 256 when quit is True itself; anything else is
+ * 1. */
 static int
 turn_status(PyObject *result)
 {
@@ -1068,10 +1068,10 @@ reactor_turn_input(int32_t ptr, int32_t len)
     return 0;
 }
 
-/* A session's end: Python's normal shutdown, once, in an instance
- * whose last turn returned. gc.unfreeze() first, so a snapshot's frozen heap is finalized as
- * CPython's own (the memo's section 8, P10b and P12). Returns 0, or 120 when finalization
- * reported an error, as run does; -1 for a refusal, which runs no Python. */
+/* A session's end: Python's normal shutdown, once, in an instance whose last turn returned.
+ * gc.unfreeze() first, so a snapshot's frozen heap is finalized as CPython's own heap is.
+ * Returns 0, or 120 when finalization reported an error, as run does; -1 for a refusal, which
+ * runs no Python. */
 __attribute__((export_name("shutdown")))
 int
 reactor_shutdown(void)

@@ -1,18 +1,18 @@
 # Carried patches
 
-A change to a pinned project's source that cannot be a recipe file is carried here as a patch,
-as the constitution's §4.1 allows: reviewed, recorded in `MANIFEST` by its hash, named in
-`CHANGELOG.md`, matched by an upstream pull request drafted for the owner to send, and deleted
-once an upstream release carries the fix (specification 020).
+A change to a pinned project's source that cannot be a recipe file is carried here as a patch.
+Each one is reviewed, recorded in `MANIFEST` by its hash, named in `CHANGELOG.md`, and matched
+by an upstream pull request drafted for the owner to send. It is deleted once an upstream release
+carries the fix.
 
 ## Layout
 
 - `<top>/NNNN-<slug>.patch`: `<top>` is the pinned tarball's top folder, the name the tree has
   under `build/` (`numpy-2.5.4`). `NNNN` is four digits, unique in the folder, and sets the
   order. A unified diff in `git diff` form, paths relative to the tree's top.
-- Its pull request: `context/upstream/patches/<top>/NNNN-<slug>.md`, the same name, with six
-  header lines (`Project`, `Against`, `Status`, `Title`, `Files`, `Why we carry it`) and the
-  text for the upstream maintainers.
+- Its pull request: a draft kept outside the repository under the same `<top>/NNNN-<slug>`
+  name, as a `.md` file with six header lines (`Project`, `Against`, `Status`, `Title`, `Files`,
+  `Why we carry it`) and the text for the upstream maintainers.
 
 `scripts/steps/apply_patches.sh` applies a tree's patches right after its step unpacks it, and
 the judge applies them the same way to check that each tree is its tarball plus exactly these.
@@ -38,6 +38,6 @@ The notices in `LICENSES/` are the projects' own and do not change.
 
 ## The life of a patch
 
-Drafted with its pull request; reviewed with the specification that needs it; carried; sent by
+Drafted with its pull request; reviewed with the change that needs it; carried; sent by
 the owner (the agent prepares the change rebased onto upstream in a scratch clone when asked);
 merged; released upstream; then deleted here, with the pin moved to the release that carries it.

@@ -1,4 +1,4 @@
-"""Native comparison for the spike's step 7: the kernels of its fixtures/bench_guest.py
+"""Native comparison for the guest benchmark: the kernels of fixtures/bench_guest.py
 (git show e007a58:fixtures/bench_guest.py), on this machine's CPython and pip's numpy.
     uv run --with numpy python scripts/bench_native.py"""
 import time, sys, numpy as np

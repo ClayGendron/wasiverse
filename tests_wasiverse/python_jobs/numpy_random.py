@@ -1,5 +1,5 @@
-"""Golden job: numpy.random, both APIs, seeded. The spike's `Generator.poisson` trapped on a
-symbol clash that only a static link creates; this job pins that down against native.
+"""Golden job: numpy.random, both APIs, seeded. `Generator.poisson` once trapped on a symbol
+clash that only a static link creates; this job pins that down against native.
 Usage: numpy_random.py <data dir> <out dir> (both unused). Integer draws name int64, because the
 platform's default integer is 32-bit (a documented difference, checked on its own)."""
 

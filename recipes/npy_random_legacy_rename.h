@@ -1,4 +1,4 @@
-/* Rename header for numpy's legacy random module (spike s12), injected with -include into every TU.
+/* Rename header for numpy's legacy random module, injected with -include into every TU.
  * numpy builds src/distributions/distributions.c twice: once into libnpyrandom (RAND_INT_TYPE = int64_t) and once into
  * mtrand with -DNP_RANDOM_LEGACY=1 (RAND_INT_TYPE = long, 32-bit on wasm32). As shared objects they never meet; in one
  * static python.wasm the linker keeps one copy and Generator.poisson traps with 'indirect call type mismatch'.

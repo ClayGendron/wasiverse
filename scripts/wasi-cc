@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compiler/linker wrapper for the meson cross builds: numpy, pandas, matplotlib and scipy (spike s12).
+# Compiler/linker wrapper for the meson cross builds: numpy, pandas, matplotlib and scipy.
 # Compile steps: run wasi-sdk clang for wasm32-wasip1 with -fPIC dropped (the objects are linked statically into python.wasm).
 # Link steps that meson emits for an extension module (`-shared -o X.so`): instead of a shared object (wasi-libc has no
 # dlopen), write X.so as a static archive of the module's own objects and X.so.deps listing the archives it links with.

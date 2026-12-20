@@ -50,6 +50,7 @@ fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             collect_source_files(root, &path, out);
         } else if in_examples
+            || path.extension().is_none()
             || matches!(
                 path.extension().and_then(|e| e.to_str()),
                 Some(
@@ -74,6 +75,14 @@ fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
                         | "pm"
                         | "rb"
                         | "conf"
+                        | "md"
+                        | "ini"
+                        | "sql"
+                        | "sed"
+                        | "jq"
+                        | "awk"
+                        | "list"
+                        | "entitlements"
                 )
             )
         {
@@ -141,14 +150,31 @@ fn names_an_audit(lower: &str) -> bool {
     })
 }
 
-/// A specification cited across a line break: a line that ends in "spec", and the next comment
-/// line that starts with its number.
-fn continues_a_spec_citation(before: &str, line: &str) -> bool {
-    let ended = before.trim_end().to_lowercase();
-    let body = line.trim_start_matches([' ', '\t', '#', '*', '/', ';']);
-    (ended.ends_with(" spec") || ended.ends_with("(spec"))
-        && body.len() >= 3
-        && body.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+/// A line's words without the marks that start a comment in any of the scanned languages: `#`,
+/// `//`, `/*`, ` * `, `;`, `--`, `%`, `<!--`, and a patch's `+`.
+fn comment_body(line: &str) -> &str {
+    line.trim_start_matches([' ', '\t', '#', '*', '/', ';', '-', '%', '!', '<', '+'])
+}
+
+/// A citation that a line break cuts in two, in any comment style: the end of one line and the
+/// start of the next read as one cite what neither line cites alone.
+fn split_citation(before: &str, line: &str, reads_context_folder: bool) -> Option<&'static str> {
+    if before.trim().is_empty() {
+        return None;
+    }
+    let joined = format!("{} {}", comment_body(before).trim_end(), comment_body(line));
+    contains_archive_citation(&joined, reads_context_folder)
+        .filter(|_| contains_archive_citation(before, reads_context_folder).is_none())
+}
+
+/// A word of `words` standing alone: not part of a longer word ("memory", "memoize").
+fn names_a_word(lower: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| {
+        lower.match_indices(word).any(|(at, _)| {
+            let after = lower[at + word.len()..].chars().next();
+            starts_word(lower, at) && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+    })
 }
 
 fn contains_archive_citation(line: &str, reads_context_folder: bool) -> Option<&'static str> {
@@ -162,6 +188,17 @@ fn contains_archive_citation(line: &str, reads_context_folder: bool) -> Option<&
     if lower.contains("milestone") {
         return Some("milestone citation");
     }
+    // A working note cited as a source: "the memo's section 8", "spike s12", "the spike's step 7".
+    // A load spike is not one.
+    if names_a_word(&lower, &["memo", "memo's", "memos"])
+        || names_a_word(&lower, &["spike's"])
+        || lower.match_indices("spike s").any(|(at, _)| {
+            starts_word(&lower, at)
+                && lower[at + "spike s".len()..].starts_with(|c: char| c.is_ascii_digit())
+        })
+    {
+        return Some("working note citation");
+    }
     if names_a_finding_number(line) || names_an_audit(&lower) {
         return Some("review finding or audit citation");
     }
@@ -172,6 +209,11 @@ fn contains_archive_citation(line: &str, reads_context_folder: bool) -> Option<&
         let mut rest = lower.as_str();
         while let Some(idx) = rest.find(prefix) {
             let after = &rest[idx + prefix.len()..];
+            // "preview 1" holds "review 1", and is no citation.
+            if !starts_word(rest, idx) {
+                rest = after;
+                continue;
+            }
             let min_digits = if prefix == "finding " || prefix == "review " {
                 1
             } else {
@@ -232,8 +274,12 @@ const SCANNED_DIRS: [&str; 12] = [
     ".github",
 ];
 
-/// The older product's own release workflow: wasiverse's checks read none of its files.
-const NOT_SCANNED: [&str; 1] = [".github/workflows/wasi-python-release.yml"];
+/// Files the scan does not read: the older product's own release workflow, which wasiverse's
+/// checks never read, and the list of names the scan looks for, which holds each of them.
+const NOT_SCANNED: [&str; 2] = [
+    ".github/workflows/wasi-python-release.yml",
+    "crates/embedders.list",
+];
 
 /// Files that read and write the `context/` folder as data. A `context/` path there names a file
 /// the code opens, not a document a comment cites.
@@ -285,12 +331,13 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
                     ));
                 }
             }
+            let in_patch = |l: &str| !is_patch || (l.starts_with('+') && !l.starts_with("+++"));
             if let Some(reason) = contains_archive_citation(line, reads_context_folder) {
                 violations.push(format!("{shown}:{line_no}: {reason}"));
-            } else if continues_a_spec_citation(before, line) {
-                violations.push(format!(
-                    "{shown}:{line_no}: numbered specification/review citation across two lines"
-                ));
+            } else if let Some(reason) =
+                split_citation(before, line, reads_context_folder).filter(|_| in_patch(before))
+            {
+                violations.push(format!("{shown}:{line_no}: {reason}, across two lines"));
             }
         }
     }
@@ -416,4 +463,78 @@ fn a_name_planted_in_a_manual_or_an_example_file_fails_the_scan() {
             .iter()
             .any(|v| v.contains("examples/data/rows.csv:1"))
     );
+}
+
+#[test]
+fn a_citation_split_across_lines_or_in_any_file_kind_fails_the_scan() {
+    let tree = tempfile::tempdir().expect("temporary tree");
+    let planted = [
+        ("scripts/wasi-demo", "#!/bin/sh\n# Its wrapper (spike s12)."),
+        (
+            "scripts/demo_bench.py",
+            "\"\"\"Timings for the spike's step 7.\"\"\"",
+        ),
+        (
+            "recipes/patches/README.md",
+            "A patch is carried as the rules allow (specification 020).",
+        ),
+        (
+            "recipes/demo_main.c",
+            "/* Finalized as CPython's own (the memo's section 8). */",
+        ),
+        (
+            "guests/demo/build.sh",
+            "# The flags, as Decision\n# 6 says.",
+        ),
+        (
+            "crates/demo/src/lib.rs",
+            "// Kept as the spec\n// 031 says.",
+        ),
+        (
+            "tests_wasiverse/suites/plans/demo.ini",
+            "; A plan kept since round\n; 2.",
+        ),
+        (
+            "scripts/demo_doc.py",
+            "\"\"\"Kept since phase\n3 of the work.\"\"\"",
+        ),
+        ("guests/demo/q.sql", "-- As the review finding\n-- 4 says."),
+        ("guests/demo/notes.md", "<!-- as question\n4 asked -->"),
+        (
+            "recipes/demo_rename.h",
+            "/* Renamed, as\n * the memo's section 8 says. */",
+        ),
+    ];
+    for (rel, text) in planted {
+        let path = tree.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("{text}\n")).unwrap();
+    }
+    // Words that look like a citation, alone or across a line break, and are not one.
+    let clean = [
+        "memory = memoize(f)",
+        "# a load spike in the run",
+        "# the decision",
+        "# job reads the plan",
+        "# a round",
+        "# trip of 3 bytes",
+    ];
+    fs::write(
+        tree.path().join("scripts/clean_more.py"),
+        clean.join("\n") + "\n",
+    )
+    .unwrap();
+    let files = collect_scanned_files(tree.path());
+    assert_eq!(files.len(), planted.len() + 1, "{files:?}");
+    let violations = scan_violations(tree.path(), &files, &[]);
+    for (rel, text) in planted {
+        let line = text.lines().count();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.starts_with(&format!("{rel}:{line}:"))),
+            "{rel} not found in {violations:?}"
+        );
+    }
+    assert_eq!(violations.len(), planted.len(), "{violations:?}");
 }
