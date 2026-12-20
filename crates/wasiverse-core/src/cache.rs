@@ -200,7 +200,7 @@ pub struct PinnedPrecompiled<'a> {
 }
 
 /// Refuse a precompiled module's pin that the built-in catalog does not hold.
-#[cfg(not(feature = "unattested-test-manifest"))]
+#[cfg(not(feature = "test-switches"))]
 fn built_in_catalog_pins(pin: &PinnedPrecompiled<'_>) -> Result<(), CoreError> {
     let manifest = wasiverse_catalog::CatalogManifest::embedded()?;
     let platform = current_host_platform();
@@ -310,28 +310,34 @@ impl ModuleCache {
                 format!("{why}; compiling the program afresh"),
             )
         };
+        // An entry with no record of its program, such as one written before records named
+        // it, is a miss: the program is compiled again, which writes both, and nothing is said.
+        let unrecorded = || {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the entry has no record of its program",
+            )
+        };
         let mut record = String::new();
         match open_verified_cache_file(resolved_dir, &format!("{filename}.blake3"), allow_system) {
             Ok(mut f) => {
                 f.read_to_string(&mut record)?;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(refused(
-                    "it has no record of the program it was compiled from",
-                ));
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(unrecorded()),
             Err(e) => return Err(e),
         }
         let says = |key: &str| {
             record
                 .split_whitespace()
                 .find_map(|tok| tok.strip_prefix(key))
-                .unwrap_or("")
         };
-        if says("source=") != program_sha256 {
+        let Some(source) = says("source=") else {
+            return Err(unrecorded());
+        };
+        if source != program_sha256 {
             return Err(refused("it was compiled from another program"));
         }
-        if says("file=") != file_stamp(&file)? {
+        if says("file=") != Some(file_stamp(&file)?.as_str()) {
             return Err(refused("it is not the file its record was written with"));
         }
         Ok(file)
@@ -345,14 +351,14 @@ impl ModuleCache {
     /// The engine runs an installed module as native code it did not compile, so the pin must be
     /// one the built-in catalog holds: the same program, and the same module for this platform
     /// and CPU profile. Any other pin is refused, whoever made it. Only a build with the feature
-    /// `unattested-test-manifest`, made for tests, installs the pins of another catalog.
+    /// `test-switches`, made for tests, installs the pins of another catalog.
     pub fn install_pinned_precompiled(
         &self,
         pin: &PinnedPrecompiled<'_>,
         guest_path: Option<&Path>,
         cwasm_bytes: Vec<u8>,
     ) -> Result<PathBuf, CoreError> {
-        #[cfg(not(feature = "unattested-test-manifest"))]
+        #[cfg(not(feature = "test-switches"))]
         built_in_catalog_pins(pin)?;
         if let Some(expected_compat) = pin.engine_compat_hash
             && !expected_compat.is_empty()

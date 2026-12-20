@@ -502,6 +502,43 @@ fn a_module_compiled_from_another_program_under_this_ones_name_is_not_run() {
     run(1);
 }
 
+/// An entry written before records named their program, or with no record at all, is compiled
+/// again without a word: the run says nothing, and the entry it writes in its place has a record.
+#[test]
+fn an_entry_with_no_record_of_its_program_is_compiled_again_quietly() {
+    let demo = Demo::new();
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+    let got = demo
+        .cmd("download", &["demo", "--from", folder.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    let cache = demo.tmp.path().join("cache");
+    let run = |want_compiled: u64| {
+        let out = demo.cmd("run", &["--json", "demo"]).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["exit_code"], 0, "{v}");
+        assert_eq!(v["stats"]["compiled"], want_compiled, "{v}");
+        assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+    };
+    run(1);
+    let record = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".cwasm.blake3"))
+        .unwrap();
+    let body = std::fs::read_to_string(&record).unwrap();
+    let old: Vec<&str> = body.split_whitespace().take(2).collect();
+    std::fs::write(&record, format!("{}\n", old.join(" "))).unwrap();
+    run(1);
+    run(0);
+    std::fs::remove_file(&record).unwrap();
+    run(1);
+    run(0);
+}
+
 /// A compiled module is loaded as code, so the cache folder must be its owner's alone. One that
 /// others may read or write is not used, and the command says so once on each call, in one
 /// line, while the run itself goes on.
