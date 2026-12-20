@@ -16,6 +16,9 @@ function fail(code, message = code) {
   return Object.assign(new Error(message), { code });
 }
 
+// The provider's methods that change what it holds.
+const CHANGING = ["write", "mkdir", "remove", "rmdir", "rename"];
+
 function parentOf(p) {
   const at = p.lastIndexOf("/");
   return at <= 0 ? "/" : p.slice(0, at);
@@ -27,6 +30,7 @@ class Tree {
   constructor(c, files, controller) {
     this.fileBytes = new Map(Object.entries(files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
     this.denied = new Set(c.denied || []);
+    this.refusesChanges = new Set(c.refuses_changes || []);
     this.raises = c.raises || {};
     this.folders = new Set(["/"]);
     for (const p of this.fileBytes.keys()) {
@@ -40,7 +44,8 @@ class Tree {
   }
 
   // Log the call, and throw the trouble the case sets for its path: EACCES for a denied path,
-  // or the error it raises: one whose code is the errno it names, or a `TypeError`.
+  // EACCES for a change to a path whose changes it refuses, or the error it raises: one whose
+  // code is the errno it names, or a `TypeError`.
   asked(entry) {
     this.log.push(entry);
     if (this.cancelOn && entry[0] === this.cancelOn[0] && entry[1] === this.cancelOn[1]) {
@@ -48,6 +53,7 @@ class Tree {
     }
     const trouble = this.raises[entry[1]];
     if (trouble) throw trouble[0] === "TypeError" ? new TypeError(trouble[1]) : fail(trouble[0], trouble[1]);
+    if (CHANGING.includes(entry[0]) && this.refusesChanges.has(entry[1])) throw fail("EACCES");
     if (this.denied.has(entry[1])) throw fail("EACCES");
   }
 

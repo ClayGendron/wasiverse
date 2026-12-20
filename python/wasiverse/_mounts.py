@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno as _host_errno
 import hashlib
 import inspect
+from collections.abc import Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -93,6 +94,92 @@ def _check_virtual_path(raw: str) -> str | None:
     if "\\" in raw or ":" in raw or "\x00" in raw:
         return None
     return _normalize_mount_path(raw)
+
+
+def _parent(path: str) -> str:
+    """The folder that holds `path`, a path of the mount."""
+    at = path.rfind("/")
+    return "/" if at <= 0 else path[:at]
+
+
+# A call that changes what a provider holds first checks what Linux checks, with the provider's
+# `stat` and `list`, so a call Linux refuses reaches no method that changes anything. Each check
+# yields the lookups it needs, `("stat", path)` or `("list", path)`, is sent each answer as
+# `(value, errno)`, and returns the errno that refuses the call, or None.
+_Lookups = Generator[tuple[str, str], tuple[Any, Errno | None], Errno | None]
+
+
+def _parent_is_folder(path: str) -> _Lookups:
+    """The folder that holds `path` is one: a missing one is ENOENT, and a file ENOTDIR."""
+    parent = _parent(path)
+    if parent == "/":
+        return None
+    st, err = yield ("stat", parent)
+    if err is not None:
+        return err
+    return None if st["kind"] == "dir" else Errno.ENOTDIR
+
+
+def _missing(path: str) -> _Lookups:
+    """The answer for a path `stat` found missing: its folder's, or ENOENT."""
+    err = yield from _parent_is_folder(path)
+    return Errno.ENOENT if err is None else err
+
+
+def _check_mkdir(path: str) -> _Lookups:
+    _, err = yield ("stat", path)
+    if err is None:
+        return Errno.EEXIST
+    if err != Errno.ENOENT:
+        return err
+    return (yield from _parent_is_folder(path))
+
+
+def _check_remove(path: str, folder: bool) -> _Lookups:
+    """A `remove` takes a file, and a folder is EISDIR. An `rmdir` takes an empty folder, a
+    file is ENOTDIR, and a folder that holds anything ENOTEMPTY."""
+    st, err = yield ("stat", path)
+    if err == Errno.ENOENT:
+        return (yield from _missing(path))
+    if err is not None:
+        return err
+    if not folder:
+        return Errno.EISDIR if st["kind"] == "dir" else None
+    if st["kind"] != "dir":
+        return Errno.ENOTDIR
+    entries, err = yield ("list", path)
+    if err is not None:
+        return err
+    return Errno.ENOTEMPTY if entries else None
+
+
+def _check_rename(src: str, dst: str) -> _Lookups:
+    """A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto one that
+    holds anything ENOTEMPTY. A folder into itself the file layer refuses before this."""
+    st, err = yield ("stat", src)
+    if err == Errno.ENOENT:
+        return (yield from _missing(src))
+    if err is not None:
+        return err
+    if dst == src:
+        return None
+    dst_st, err = yield ("stat", dst)
+    if err == Errno.ENOENT:
+        # The folder that holds the source is one, since the source is in it.
+        return None if _parent(dst) == _parent(src) else (yield from _parent_is_folder(dst))
+    if err is not None:
+        return err
+    if st["kind"] != "dir" and dst_st["kind"] == "dir":
+        return Errno.EISDIR
+    if st["kind"] == "dir" and dst_st["kind"] != "dir":
+        return Errno.ENOTDIR
+    if dst_st["kind"] == "dir":
+        entries, err = yield ("list", dst)
+        if err is not None:
+            return err
+        if entries:
+            return Errno.ENOTEMPTY
+    return None
 
 
 def _path_ino(path: str) -> int:
@@ -433,6 +520,38 @@ class _PathMountAdapter:
         self._inos[src] = _path_ino(f"{src}\x00{self._renames}")
         self._inos.update(moved)
 
+    def _lookups_sync(self, checks: _Lookups) -> Errno | None:
+        """Make the lookups `checks` asks for, and give its answer."""
+        try:
+            ask = next(checks)
+            while True:
+                method, path = ask
+                if method == "stat":
+                    ok, res = self._call_sync("stat", path, self.provider.stat, path)
+                    ask = checks.send(self._parse_stat_result(path, ok, res))
+                else:
+                    ok, res = self._call_sync("list", path, self.provider.list, path)
+                    ask = checks.send(self._parse_list_result(path, ok, res))
+        except StopIteration as done:
+            answer: Errno | None = done.value
+            return answer
+
+    async def _lookups_async(self, checks: _Lookups) -> Errno | None:
+        """Make the lookups `checks` asks for, and give its answer."""
+        try:
+            ask = next(checks)
+            while True:
+                method, path = ask
+                if method == "stat":
+                    ok, res = await self._call_async("stat", path, self.provider.stat, path)
+                    ask = checks.send(self._parse_stat_result(path, ok, res))
+                else:
+                    ok, res = await self._call_async("list", path, self.provider.list, path)
+                    ask = checks.send(self._parse_list_result(path, ok, res))
+        except StopIteration as done:
+            answer: Errno | None = done.value
+            return answer
+
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         self._failed = None
         return self._as_answered(self._answer_sync(seq, req))
@@ -581,16 +700,17 @@ class _PathMountAdapter:
         want_write = req["access"] in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
             return _err_reply(seq, Errno.EPERM)
-        if want_dir or (create and excl) or (trunc and not create):
+        if want_dir or (create and excl) or trunc:
             ok, res = self._call_sync("stat", path, self.provider.stat, path)
             st, err = self._parse_stat_result(path, ok, res)
-            if create and excl:
-                if err is None:
-                    return _err_reply(seq, Errno.EEXIST)
-                if err != Errno.ENOENT:
-                    return _err_reply(seq, err)
+            if err == Errno.ENOENT and create and (excl or trunc):
+                perr = self._lookups_sync(_parent_is_folder(path))
+                if perr is not None:
+                    return _err_reply(seq, perr)
             elif err is not None:
                 return _err_reply(seq, err)
+            elif create and excl:
+                return _err_reply(seq, Errno.EEXIST)
             else:
                 assert st is not None
                 if st["kind"] == "dir":
@@ -620,6 +740,9 @@ class _PathMountAdapter:
         rok, rres = self._call_sync("read", path, self.provider.read, path)
         data, rerr = self._parse_read_result(path, rok, rres)
         if rerr == Errno.ENOENT and create:
+            perr = self._lookups_sync(_parent_is_folder(path))
+            if perr is not None:
+                return _err_reply(seq, perr)
             wok, wres = self._call_sync("write", path, self.provider.write, path, b"")
             werr = self._parse_write_result("write", (path,), "open", wok, wres)
             if werr is not None:
@@ -646,16 +769,17 @@ class _PathMountAdapter:
         want_write = req["access"] in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
             return _err_reply(seq, Errno.EPERM)
-        if want_dir or (create and excl) or (trunc and not create):
+        if want_dir or (create and excl) or trunc:
             ok, res = await self._call_async("stat", path, self.provider.stat, path)
             st, err = self._parse_stat_result(path, ok, res)
-            if create and excl:
-                if err is None:
-                    return _err_reply(seq, Errno.EEXIST)
-                if err != Errno.ENOENT:
-                    return _err_reply(seq, err)
+            if err == Errno.ENOENT and create and (excl or trunc):
+                perr = await self._lookups_async(_parent_is_folder(path))
+                if perr is not None:
+                    return _err_reply(seq, perr)
             elif err is not None:
                 return _err_reply(seq, err)
+            elif create and excl:
+                return _err_reply(seq, Errno.EEXIST)
             else:
                 assert st is not None
                 if st["kind"] == "dir":
@@ -685,6 +809,9 @@ class _PathMountAdapter:
         rok, rres = await self._call_async("read", path, self.provider.read, path)
         data, rerr = self._parse_read_result(path, rok, rres)
         if rerr == Errno.ENOENT and create:
+            perr = await self._lookups_async(_parent_is_folder(path))
+            if perr is not None:
+                return _err_reply(seq, perr)
             wok, wres = await self._call_async("write", path, self.provider.write, path, b"")
             werr = self._parse_write_result("write", (path,), "open", wok, wres)
             if werr is not None:
@@ -909,6 +1036,11 @@ class _PathMountAdapter:
             dst = _check_virtual_path(req["new_path"])
             if src is None or dst is None:
                 return _err_reply(seq, Errno.EINVAL)
+            refused = self._lookups_sync(_check_rename(src, dst))
+            if refused is not None:
+                return _err_reply(seq, refused)
+            if src == dst:
+                return {"seq": seq, "kind": "fs", "reply": "unit"}
             fn = self.provider.rename
             ok, res = self._call_sync("rename", src, fn, src, dst)
             err = self._parse_write_result("rename", (src, dst), "call", ok, res)
@@ -919,6 +1051,10 @@ class _PathMountAdapter:
             path = _check_virtual_path(req["path"])
             if path is None:
                 return _err_reply(seq, Errno.EINVAL)
+            checks = _check_mkdir(path) if op == "mkdir" else _check_remove(path, op == "rmdir")
+            refused = self._lookups_sync(checks)
+            if refused is not None:
+                return _err_reply(seq, refused)
             fn = getattr(self.provider, method)
             ok, res = self._call_sync(method, path, fn, path)
             err = self._parse_write_result(method, (path,), "call", ok, res)
@@ -936,6 +1072,11 @@ class _PathMountAdapter:
             dst = _check_virtual_path(req["new_path"])
             if src is None or dst is None:
                 return _err_reply(seq, Errno.EINVAL)
+            refused = await self._lookups_async(_check_rename(src, dst))
+            if refused is not None:
+                return _err_reply(seq, refused)
+            if src == dst:
+                return {"seq": seq, "kind": "fs", "reply": "unit"}
             fn = self.provider.rename
             ok, res = await self._call_async("rename", src, fn, src, dst)
             err = self._parse_write_result("rename", (src, dst), "call", ok, res)
@@ -946,6 +1087,10 @@ class _PathMountAdapter:
             path = _check_virtual_path(req["path"])
             if path is None:
                 return _err_reply(seq, Errno.EINVAL)
+            checks = _check_mkdir(path) if op == "mkdir" else _check_remove(path, op == "rmdir")
+            refused = await self._lookups_async(checks)
+            if refused is not None:
+                return _err_reply(seq, refused)
             fn = getattr(self.provider, method)
             ok, res = await self._call_async(method, path, fn, path)
             err = self._parse_write_result(method, (path,), "call", ok, res)

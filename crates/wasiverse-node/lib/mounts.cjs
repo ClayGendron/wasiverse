@@ -183,6 +183,12 @@ function checkedStatAt(pathKey) {
   };
 }
 
+// The folder that holds `pathKey`, a path of the mount.
+function parentOf(pathKey) {
+  const at = pathKey.lastIndexOf("/");
+  return at <= 0 ? "/" : pathKey.slice(0, at);
+}
+
 function checkedList(items) {
   for (const entry of items || []) isDirKind(entry);
   return items || [];
@@ -228,6 +234,34 @@ class PathMountAdapter {
     this.renames += 1;
     this.inodes.set(oldPath, pathIno(`${oldPath}\0${this.renames}`));
     for (const [p, ino] of moved) this.inodes.set(p, ino);
+  }
+
+  // A call that changes what a provider holds first checks what Linux checks, with the
+  // provider's `stat` and `list`, so a call Linux refuses reaches no function that changes
+  // anything. These steps make those lookups, as Python's adapter does.
+
+  // The folder that holds `pathKey` is one: a missing one is ENOENT, and a file ENOTDIR.
+  *_parentIsFolder(pathKey) {
+    const parent = parentOf(pathKey);
+    if (parent === "/") return;
+    const st = yield ["stat", [parent], checkedStatAt(parent)];
+    if (!isDirKind(st)) throw fsErr("not a directory", "ENOTDIR");
+  }
+
+  // The stat of `pathKey`, or null where it is missing.
+  *_statOrMissing(pathKey) {
+    try {
+      return yield ["stat", [pathKey], checkedStatAt(pathKey)];
+    } catch (err) {
+      if (mapJsErrno(err) === "NoEnt") return null;
+      throw err;
+    }
+  }
+
+  // The answer for a path `stat` found missing: its folder's, or ENOENT.
+  *_missing(pathKey) {
+    yield* this._parentIsFolder(pathKey);
+    throw fsErr("missing", "ENOENT");
   }
 
   // Call the provider's method `name`, and check its answer, in a sync run.
@@ -443,21 +477,51 @@ class PathMountAdapter {
     }
     if (kind === "Mkdir") {
       this._requireWritable("mkdir");
-      yield ["mkdir", [normMountPath(p.path)]];
+      const pathKey = normMountPath(p.path);
+      if ((yield* this._statOrMissing(pathKey)) !== null) throw fsErr("file exists", "EEXIST");
+      yield* this._parentIsFolder(pathKey);
+      yield ["mkdir", [pathKey]];
       return "Unit";
     }
+    // A `remove` takes a file, and a folder is EISDIR. An `rmdir` takes an empty folder, a file
+    // is ENOTDIR, and a folder that holds anything ENOTEMPTY.
     if (kind === "Remove" || kind === "Rmdir") {
       const method = kind === "Remove" ? "remove" : "rmdir";
       this._requireWritable(method);
       const pathKey = normMountPath(p.path);
+      const st = yield* this._statOrMissing(pathKey);
+      if (st === null) yield* this._missing(pathKey);
+      if (kind === "Remove" && isDirKind(st)) throw fsErr("is a directory", "EISDIR");
+      if (kind === "Rmdir") {
+        if (!isDirKind(st)) throw fsErr("not a directory", "ENOTDIR");
+        const items = yield ["list", [pathKey], checkedList];
+        if (items.length) throw fsErr("folder not empty", "ENOTEMPTY");
+      }
       yield [method, [pathKey]];
       this._markRemoved(pathKey);
       return "Unit";
     }
+    // A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto one that
+    // holds anything ENOTEMPTY. A folder into itself the file layer refuses before this.
     if (kind === "Rename") {
       this._requireWritable("rename");
       const oldPath = normMountPath(p.old_path);
       const newPath = normMountPath(p.new_path);
+      const src = yield* this._statOrMissing(oldPath);
+      if (src === null) yield* this._missing(oldPath);
+      if (newPath === oldPath) return "Unit";
+      const dst = yield* this._statOrMissing(newPath);
+      if (dst === null) {
+        // The folder that holds the source is one, since the source is in it.
+        if (parentOf(newPath) !== parentOf(oldPath)) yield* this._parentIsFolder(newPath);
+      } else if (!isDirKind(src) && isDirKind(dst)) {
+        throw fsErr("is a directory", "EISDIR");
+      } else if (isDirKind(src) && !isDirKind(dst)) {
+        throw fsErr("not a directory", "ENOTDIR");
+      } else if (isDirKind(dst)) {
+        const items = yield ["list", [newPath], checkedList];
+        if (items.length) throw fsErr("folder not empty", "ENOTEMPTY");
+      }
       yield ["rename", [oldPath, newPath]];
       this._markRenamed(oldPath, newPath);
       return "Unit";
@@ -500,15 +564,17 @@ class PathMountAdapter {
     const wantDir = Boolean(p.folder_only || flags.directory);
     const wantWrite = p.access === "WriteOnly" || p.access === "ReadWrite" || create || truncate;
     if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
-    if (wantDir || exclusive || (truncate && !create)) {
+    if (wantDir || exclusive || truncate) {
       let st = null;
       try {
         st = yield ["stat", [pathKey], checkedStatAt(pathKey)];
       } catch (err) {
-        if (!exclusive || mapJsErrno(err) !== "NoEnt") throw err;
+        if (!(create && (exclusive || truncate)) || mapJsErrno(err) !== "NoEnt") throw err;
       }
-      if (exclusive) {
-        if (st !== null) throw fsErr("file exists", "EEXIST");
+      if (st === null) {
+        yield* this._parentIsFolder(pathKey);
+      } else if (exclusive) {
+        throw fsErr("file exists", "EEXIST");
       } else if (isDirKind(st)) {
         if (wantWrite) throw fsErr("is a directory", "EISDIR");
         return this._registerOpened(pathKey, st, Buffer.alloc(0), p.fd_flags, false);
@@ -522,7 +588,10 @@ class PathMountAdapter {
       buf = yield ["read", [pathKey], toBuffer];
     } catch (err) {
       const errno = mapJsErrno(err);
-      if (errno === "NoEnt" && create) return yield* this._openEmpty(pathKey, p.fd_flags);
+      if (errno === "NoEnt" && create) {
+        yield* this._parentIsFolder(pathKey);
+        return yield* this._openEmpty(pathKey, p.fd_flags);
+      }
       if (errno === "IsDir" && !wantWrite) {
         return this._registerOpened(pathKey, { kind: "dir" }, Buffer.alloc(0), p.fd_flags, false);
       }

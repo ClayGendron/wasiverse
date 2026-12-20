@@ -659,17 +659,18 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT
   );
 
-  // An open with O_CREAT and O_TRUNC asks no stat. It writes the empty file at the open, and
+  // An open with O_CREAT and O_TRUNC asks `stat` of the file alone, since a folder there is
+  // EISDIR and its own folder is the mount's root. It writes the empty file at the open, and
   // the program's bytes at the close.
-  let statCalled = false;
+  const statted = [];
   const written = [];
   const writeWasm = loadWasm("write_and_trap");
-  const eaccesMount = new Mount(
+  const servedMount = new Mount(
     {
       stat: async (p) => {
         if (p === "/") return { kind: "dir", size: 0 };
-        statCalled = true;
-        throw Object.assign(new Error("access denied"), { code: "EACCES" });
+        statted.push(p);
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
       },
       list: async () => [],
       read: async () => Buffer.alloc(0),
@@ -680,8 +681,8 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     "/",
     { writable: true }
   );
-  await runWasmAsync(writeWasm, ["prog"], { mounts: [eaccesMount] });
-  assert.equal(statCalled, false, "an open that empties the file asks no stat");
+  await runWasmAsync(writeWasm, ["prog"], { mounts: [servedMount] });
+  assert.deepEqual(statted, ["/out.txt"], "an open that empties the file asks stat of it alone");
   assert.deepEqual(written, [
     ["/out.txt", ""],
     ["/out.txt", "AAABBB"],

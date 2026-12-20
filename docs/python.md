@@ -149,7 +149,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. An open that creates or empties a file writes the empty file at once. The program's other writes reach `write` when it closes the file, and those to a file still open reach it when the program exits, with any status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
+A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. Each call first asks `stat`, and `list` where a folder must be empty, as [Mounts](sandbox.md#mounts) lists. An open that creates or empties a file writes the empty file at once. The program's other writes reach `write` when it closes the file, and those to a file still open reach it when the program exits, with any status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
 
 ## Tools
 

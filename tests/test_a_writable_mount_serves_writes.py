@@ -80,12 +80,14 @@ step("pandas", pandas_round_trip)
 
 
 def test_a_writable_mount_serves_writes(artifacts_ready: Path) -> None:
-    """`"w"`, a write and a close make two `write`s (`b""` at open, the bytes at close);
-    `open(p, "w").close()` one; `"x"` one `stat` and one `write(b"")`, and the file exists while
-    it is open; `"a"` one `read` and one `write` of the old bytes then the new; `"r+"` with no
-    write one `read`; a write, an `fsync` and a close one content `write`; `mkdir`, `remove`,
-    `rmdir` and `rename` one call each; pandas round-trips a CSV with two writes; the record
-    counts the program's file calls, and nothing is refused."""
+    """`"w"`, a write and a close make one `stat` and two `write`s (`b""` at open, the bytes at
+    close); `open(p, "w").close()` one `stat` and one `write`; `"x"` one `stat` and one
+    `write(b"")`, and the file exists while it is open; `"a"` one `read` and one `write` of the
+    old bytes then the new; `"r+"` with no write one `read`; a write, an `fsync` and a close one
+    content `write`; `mkdir`, `remove`, `rmdir` and `rename` one call each, after the `stat` of
+    each path and the `list` of the folder `rmdir` empties, which find nothing Linux refuses;
+    pandas round-trips a CSV with two writes; the record counts the program's file calls, and
+    nothing is refused."""
     provider = MemoryProvider()
     done = wasiverse.run(
         "python",
@@ -96,18 +98,18 @@ def test_a_writable_mount_serves_writes(artifacts_ready: Path) -> None:
     assert (done.exit_code, done.stopped, done.stderr) == (0, None, b""), done
     steps = [json.loads(line) for line in done.stdout.decode().splitlines()]
     assert steps[:-1] == [
-        ["w, a write and a close", None, {"write": 2}],
-        ["w then close", None, {"write": 1}],
+        ["w, a write and a close", None, {"stat": 1, "write": 2}],
+        ["w then close", None, {"stat": 1, "write": 1}],
         ["x", None, {"stat": 1, "write": 1}],
         ["exists while open", True, {"stat": 1}],
         ["close the x", None, {}],
         ["a on an existing file", None, {"read": 1, "write": 1}],
         ["r+ with no write", "b\nmore", {"read": 1}],
-        ["a write, an fsync and a close", None, {"write": 2}],
-        ["mkdir", None, {"mkdir": 1}],
-        ["remove", None, {"remove": 1}],
-        ["rmdir", None, {"rmdir": 1}],
-        ["rename", None, {"rename": 1}],
+        ["a write, an fsync and a close", None, {"stat": 1, "write": 2}],
+        ["mkdir", None, {"stat": 1, "mkdir": 1}],
+        ["remove", None, {"stat": 1, "remove": 1}],
+        ["rmdir", None, {"stat": 1, "list": 1, "rmdir": 1}],
+        ["rename", None, {"stat": 2, "rename": 1}],
     ], done.stdout
     assert steps[-1][:2] == ["pandas", {"a": [1, 2], "b": ["x", "y"]}], steps[-1]
     assert steps[-1][2].get("write") == 2, steps[-1]  # b"" at open, the CSV at close

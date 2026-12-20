@@ -15,9 +15,10 @@ link, which errors are answers and which are faults, the cut on a fault's reason
 the record, a cancel set inside a provider call, a path whose last part is `.`, a name with a
 colon, every errno a provider may raise, what a `write` returns, a root that `stat` calls a
 file, the inode a rename keeps, a listing of a removed folder, a truncating open beside another
-open file, and a read-only mount. The program's output, the calls each provider was asked in
-their order, the providers' trees after the run, and the run's file record must be the same in
-both, and the same each way it runs.
+open file, a read-only mount, and the creates, mkdirs, removes, and renames Linux refuses, which
+reach no method that changes anything. The program's output, the calls each provider was asked
+in their order, the providers' trees after the run, and the run's file record must be the same
+in both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -57,6 +58,10 @@ ADDON = REPO_ROOT / "crates" / "wasiverse-node" / "wasiverse.node"
 CASES: list[dict[str, Any]] = json.loads(CASES_PATH.read_text(encoding="utf-8"))["cases"]
 
 
+# The provider's methods that change what it holds. A case's `changes` are the calls to them.
+CHANGING = ("write", "mkdir", "remove", "rmdir", "rename")
+
+
 def _parent(path: str) -> str:
     at = path.rfind("/")
     return "/" if at <= 0 else path[:at]
@@ -71,6 +76,7 @@ class Tree:
     ) -> None:
         self.files = {p: text.encode("latin-1") for p, text in files.items()}
         self.denied = set(case.get("denied", []))
+        self.refuses_changes = set(case.get("refuses_changes", []))
         self.raises: dict[str, list[str]] = case.get("raises", {})
         self.dirs = {"/"}
         for p in self.files:
@@ -86,7 +92,8 @@ class Tree:
 
     def _asked(self, *entry: str) -> Errno | None:
         """Log the call, and give the trouble the case sets for its path: EACCES for a denied
-        path, or the error it raises: an `OSError` of the errno it names, or a `TypeError`."""
+        path, EACCES for a change to a path whose changes it refuses, or the error it raises: an
+        `OSError` of the errno it names, or a `TypeError`."""
         self.log.append(list(entry))
         if self.cancel_on is not None and list(entry[:2]) == self.cancel_on:
             self.cancel.set()
@@ -100,6 +107,8 @@ class Tree:
                 # This host has no number for it, and a returned errno is the same answer.
                 return Errno[kind]
             raise OSError(number, message)
+        if entry[0] in CHANGING and path in self.refuses_changes:
+            return Errno.EACCES
         return Errno.EACCES if path in self.denied else None
 
     def _children(self, path: str) -> list[tuple[str, str]]:
@@ -303,7 +312,12 @@ def test_python_and_node_serve_a_path_mount_alike(case: dict[str, Any], mode: st
     python = python_row(case["id"], mode)
     assert python["stderr"] == "", python["stderr"]
     for key, want in case.get("expect", {}).items():
-        got = len(python[key[: -len("_count")]]) if key.endswith("_count") else python[key]
+        if key == "changes":
+            got = [call for call in python["asked"] if call[0] in CHANGING]
+        elif key.endswith("_count"):
+            got = len(python[key[: -len("_count")]])
+        else:
+            got = python[key]
         assert got == want, (key, got)
     assert python == python_row(case["id"], "sync")
     assert python == nodes[(mode, case["id"])]
@@ -313,7 +327,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 24
+    assert len(ids) == len(set(ids)) == 28
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

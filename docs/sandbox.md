@@ -94,8 +94,14 @@ A mount is a folder whose files come from your code instead of your disk. You wr
 
 A provider that serves a mount by path answers the same calls in Python and in Node, in the same order:
 
-- An open reads the file with `read` alone. A folder open, an open that must create a new file, and an open that empties a file that must exist ask `stat` first.
+- An open reads the file with `read` alone. A folder open, an open that must create a new file, and an open that empties a file ask `stat` of it first.
 - An open that creates a file or empties it writes the empty file at once, with `write` and no bytes. The program finds the file by its path, and sees it emptied, as on a disk.
+- A call that Linux refuses reaches no method that changes anything, `write`, `mkdir`, `remove`, `rmdir`, or `rename`, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where emptiness counts. A file's folder is asked about only when it is not the mount's root, and only when the file is not there.
+  - An open that creates a file asks `stat` of its folder. A missing folder is ENOENT, and a file there is ENOTDIR. An open that empties a folder is EISDIR.
+  - `mkdir` asks `stat` of the path, and of its folder where the path is missing. A path that is there is EEXIST.
+  - `remove` asks `stat` of the path. A folder is EISDIR, and a missing path is ENOENT, or ENOTDIR where its folder is a file.
+  - `rmdir` asks `stat` of the path and `list` of it. A file is ENOTDIR, and a folder that holds anything ENOTEMPTY.
+  - `rename` asks `stat` of both paths. Where the new one is missing, it asks `stat` of its folder, unless that is the old one's folder too. A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto a folder asks `list` of it, which must be empty or the rename is ENOTEMPTY. A rename onto itself does nothing and calls no `rename`.
 - The program's other writes to a file are held in your process's memory. They reach `write` when the program closes the file or syncs it. Those to a file still open reach it when the program exits, with any status, or when a session's turn ends.
 - A file renamed while open takes its writes to its new name. A file removed while open is not written back. A folder removed while open lists as missing, with ENOENT, and your provider is not asked.
 - Each open of a file holds its own copy of the file's bytes, as they were at the open. A write through one open file is not seen through another, even after an open that empties the file, until the file is opened again. Each open file hands its writes over at its own close, so the last close decides what the file holds.
