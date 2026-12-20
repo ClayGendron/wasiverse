@@ -288,10 +288,13 @@ snapshot -> SnapshotFailed (open file)
 | `closed` | You called `close()`, or left the `with` block |
 | `idle` | No turn ran for `idle_timeout_s` seconds |
 | `lifetime` | The session was open for `lifetime_s` seconds. A turn running then is stopped with `timeout`, and the session's reason is `lifetime` |
-| A `stopped` value, such as `timeout`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it |
+| A value of `stopped`, such as `timeout`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value |
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |
-| `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd` |
+| `error` | A turn failed with an error of wasiverse's or of your own code's, which the call raised, and the program could not go on |
+| `forked` | The process was forked, and the forked copy closed its copy of the session without running any of it |
+| `snapshot error` | The program was stopped while a snapshot was being made, and could not go on |
+| The program's line, such as `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd`, and ran no code |
 
 A turn whose code raises an error does not end the session. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
 

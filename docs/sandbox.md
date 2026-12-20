@@ -148,7 +148,22 @@ Every result has `files`, the record of what the program's file calls did. It me
 
 - `calls` counts the program's file calls to its root, its grants, and its mounts, by the name of each call, such as `open`, `read_at`, `write`, and `stat_path`. These are the calls `max_file_calls` limits. Calls to the program's own files, such as Python's library, are not counted.
 - `faults` lists each call your code answered wrongly. A provider that raised an error that names no errno, or gave an answer of the wrong kind, made a fault. Each has the call, the path in the sandbox, and the reason. The reason names the error's type and the first line of its message, as in `TypeError: boom`. For a mount served by path, it begins with the name of the provider's method that failed, as in `read: TypeError: boom`.
-- `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` is where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the run or the end of the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, a `"limit"`, or `"stopped"`. A write a stop threw away is refused at `"exit"`, with cause `"stopped"` and the errno ECANCELED.
+- `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` says where it was refused, and `cause` says why. A write a stop threw away is refused at `"end"`, with cause `"stopped"` and the errno ECANCELED.
+
+| `at` | Where the write was refused |
+|---|---|
+| `"call"` | At the program's own call, such as a write or a rename |
+| `"close"` | At a close of the file, which hands its writes over |
+| `"sync"` | At a sync of the file, which hands its writes over |
+| `"end"` | At the end of the run or the turn, which hands over the writes of each file still open, or throws them away at a stop |
+
+| `cause` | Why the write was refused |
+|---|---|
+| `"read-only"` | The grant or the mount is read-only |
+| `"denied"` | The folder or your provider said no, or had no room |
+| `"fault"` | Your code that serves the mount failed, or gave an answer of the wrong kind |
+| `"limit"` | A limit of the run's. It is either limit, the bytes a mount may hold for its open files or the file calls a run or a turn may make |
+| `"stopped"` | A stop threw the write away |
 
 At the program's own call, a write counts as refused when the folder is read-only, says no, or has no room, or when your code fails. An answer such as "exists" or "not found" is the program's to handle, and is not a refusal. Writes handed over at a close, a sync, or the end are refused whatever the error, because the program may never learn of it.
 
@@ -293,11 +308,17 @@ A stopped program has no exit code. Python returns `None`, Node and Bun return `
 | `"out of file calls"` | The file-call limit was reached |
 | `"cancelled"` | You cancelled the run |
 | `"memory limit exceeded"` | The program could not go on after the memory limit refused it more |
+| `"uncaught exception"` | A WebAssembly exception that nothing caught |
+| A trap's text | A trap stopped the program. The table below gives the common ones |
+
+Any other value of `stopped` is a trap's text, in the engine's words. Rust gives it as `StopReason::Trap`, with the text.
+
+| A trap's text | Why the program stopped |
+|---|---|
 | `"stack overflow"` | The program used up its stack, as in runaway recursion |
 | `"out of bounds memory access"` | The program read or wrote outside its own memory |
 | `"integer divide by zero"` | The program divided an integer by zero |
 | ``"wasm `unreachable` instruction executed"`` | The program reached code its compiler marked as never reached, as `abort()` does |
-| `"uncaught exception"` | A WebAssembly exception that nothing caught |
 | `"wasm trap: "` and a description | Any other WebAssembly trap, in Wasmtime's words |
 | Other text | The engine stopped the run for another reason, such as a WebAssembly file that breaks WASI's rules. The text is the error's first line |
 

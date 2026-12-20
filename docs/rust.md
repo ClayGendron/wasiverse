@@ -542,6 +542,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
 | `HandleFileProvider` | Your code that serves a mount, by open handle, through `serve` |
 | `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
+| `StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, `RefusedCause` | Why a program was stopped, why a session ended, how its shutdown went, and where and why a write was refused. Each case's `as_str()` is the word Python and Node give, and so is its `Display`. A trap's case carries its text. Each is `#[non_exhaustive]`, so a `match` on one has a `_` arm |
 | `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
 | `Run` | `step`, `answer`, `finish`, `cancel_handle`, `running_calls`, the tool calls left running, and `wait_limit`, how long you may wait on a gate or a tool before you answer `Answer::Timeout` |
 | `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` with the `program` and the `wasiverse_version` that made it |

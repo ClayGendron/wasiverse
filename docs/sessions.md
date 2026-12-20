@@ -215,7 +215,7 @@ A session holds its interpreter's memory until it ends. It ends for one of these
 - **It reaches its lifetime.** A session has no lifetime limit unless you set one. A turn still running at the lifetime is stopped there for time.
 - **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error, `MemoryError` included, does not end the session.
 
-A file the program leaves open on a mount you serve holds its writes in your process. Each ending hands them to your mount, or throws them away. A turn that is stopped throws them away, and its record names them, refused at `"exit"` with cause `"stopped"`. A turn a close stops returns no record, and nor does a shutdown that does not finish, which throws away what it wrote. A file an open created or emptied is already at your mount, empty, since the open wrote it at once. [Mounts](sandbox.md#mounts) gives the rules.
+A file the program leaves open on a mount you serve holds its writes in your process. Each ending hands them to your mount, or throws them away. A turn that is stopped throws them away, and its record names them, refused at `"end"` with cause `"stopped"`. A turn a close stops returns no record, and nor does a shutdown that does not finish, which throws away what it wrote. A file an open created or emptied is already at your mount, empty, since the open wrote it at once. [Mounts](sandbox.md#mounts) gives the rules.
 
 | Ending | The writes of a file still open | Where your mount is called |
 |---|---|---|
@@ -228,6 +228,14 @@ A file the program leaves open on a mount you serve holds its writes in your pro
 | The lifetime while the program runs | Thrown away, as at any stop | The thread that runs the turn |
 | The lifetime once the program has finished its turn, as your code serves its hand-over | What your code served is kept, and the rest is not handed over | The thread that runs the turn |
 | A snapshot that fails | None is held, since a snapshot is refused while a file is open | Not called |
+
+`shutdown_outcome` says how the program's own shutdown went once the session ended. Node names it `shutdownOutcome`. It is `None` in Python, `null` in Node, and `None` in Rust until the session has ended.
+
+| `shutdown_outcome` | How the shutdown went |
+|---|---|
+| `"finished"` | It returned, or ended with the program's own exit. The writes of each file left open were handed over |
+| `"stopped"` | It trapped, or ran past `shutdown_timeout` or its fuel. The writes of each file left open were thrown away |
+| `"skipped"` | It did not run. The close gave it no time, the program has none or refused it, or the session ended at a limit, a stop, its idle limit, its lifetime, or a failed snapshot |
 
 A session that its idle limit or its lifetime ends between turns calls none of your code, so a mount that serves handles gets no `close` for the files left open. Free what it holds for them once the session ends. A close may call your mount on a thread you did not pick, the garbage collector's or the process's exit, in Python with the GIL held. If it must not be called there, close each session yourself, on a thread you choose. A shutdown calls your mount as a blocking run does, so in Python a method that is `async def` cannot be awaited there, and gets none of the shutdown's writes. In Node, a shutdown that runs off JavaScript's thread, after `runAsync` or at garbage collection or the process's exit, cannot call your JavaScript, so your mount gets none of its writes. In both, the writes of a turn that was not stopped reached your mount as the turn ended. A close and the program's own ending can land together. A close that lands as the program exits or quits ends the session as the exit or the quit does, and the writes are handed over.
 
