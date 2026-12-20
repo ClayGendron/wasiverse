@@ -10,6 +10,7 @@ pins the catalog to the built programs is on, the examples run against that cata
 
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 from pathlib import Path
@@ -162,3 +163,205 @@ def test_each_member_the_types_table_lists_is_public_on_that_type() -> None:
         name: sorted(set(re.findall(r"`(\w+)`", listed)) - _members(name)) for name, listed in rows
     }
     assert {name: gone for name, gone in missing.items() if gone} == {}
+
+
+# The crate's public names, read from its source, and the page's reference tables, read from the
+# page. Each name the crate offers is in a table, and each name a table gives is the crate's.
+LIB = CRATE_SOURCES / "lib.rs"
+# The file layer's crate, whose types `lib.rs` names again.
+P1_SOURCES = REPO_ROOT / "crates" / "wasiverse-wasi-p1" / "src"
+# Attributes and then a public item at the head of a line: a `use` list, a module, or an item.
+PUBLIC_ITEM = re.compile(
+    r"^((?:#\[[^\n]*\]\n)*)pub (use|mod|struct|enum|trait|type|const|static|fn) ([^;{(<=:]+)",
+    re.M,
+)
+# A comment, or a string or character literal, each found whole from its start.
+LITERALS = re.compile(
+    r'r(#*)"[\s\S]*?"\1|b?"(?:\\[\s\S]|[^"\\])*"|b?\'(?:\\(?:u\{\w+\}|[\s\S])|[^\'\\])\''
+    r"|//[^\n]*|/\*[\s\S]*?\*/"
+)
+# A heading and the table rows under it, up to the next heading.
+SECTION = re.compile(r"^#+ (.*)\n((?:(?!#).*\n?)*)", re.M)
+OWN_TABLES = re.compile(r"^(Methods|Fields) of `(\w+)`$")
+
+
+def _code_lines(source: str) -> str:
+    """The source with comments, string and character literals, and blank lines gone, so braces
+    balance."""
+
+    def blank(token: re.Match[str]) -> str:
+        return {"'": "' '", "/": ""}.get(token[0][0], '""')
+
+    source = LITERALS.sub(blank, source)
+    return "".join(line + "\n" for line in source.splitlines() if line.strip())
+
+
+def _module_names(path: Path) -> tuple[set[str], set[str]]:
+    """The public names a module's file offers, not hidden from the docs: every name its `pub use`
+    lists give, and every item it declares. Also the modules among them."""
+    names: set[str] = set()
+    modules: set[str] = set()
+    source = _code_lines(path.read_text(encoding="utf-8"))
+    for item in PUBLIC_ITEM.finditer(source):
+        attrs, kind, rest = item.groups()
+        if "doc(hidden)" in attrs:
+            continue
+        if kind != "use":
+            names.add(rest.split()[0])
+            if kind == "mod":
+                modules.add(rest.split()[0])
+            continue
+        listed = source[item.start(3) :].split(";", 1)[0]
+        listed = listed.split("{", 1)[1].split("}", 1)[0] if "{" in listed else listed
+        names |= {part.split("::")[-1].split(" as ")[-1].strip() for part in listed.split(",")}
+    return names - {""}, modules
+
+
+def crate_names() -> set[str]:
+    """Every public name of the crate the docs show: each name at its root, and each of its
+    public modules' names as `module::Name`, written at the root alone when the root offers it
+    too."""
+    names, modules = _module_names(LIB)
+    found = names - modules
+    for module in modules:
+        path = CRATE_SOURCES / f"{module}.rs"
+        inner, _ = _module_names(path if path.exists() else CRATE_SOURCES / module / "mod.rs")
+        found |= {name if name in names else f"{module}::{name}" for name in inner}
+    return found
+
+
+@functools.cache
+def _sources() -> tuple[str, ...]:
+    """The code of every source file of the crate and its file layer."""
+    paths = [*CRATE_SOURCES.rglob("*.rs"), *P1_SOURCES.rglob("*.rs")]
+    return tuple(_code_lines(path.read_text(encoding="utf-8")) for path in paths)
+
+
+def _bodies(type_name: str, heads: str) -> list[str]:
+    """The bodies of the `{ ... }` blocks of the crate and its file layer that open with `heads`,
+    a pattern that names `type_name`."""
+    head = re.compile(rf"^(?:{heads.format(name=type_name)})[^{{;]*\{{", re.M)
+    found = []
+    for source in _sources():
+        for start in head.finditer(source):
+            depth, at = 1, start.end()
+            while depth:
+                depth += {"{": 1, "}": -1}.get(source[at], 0)
+                at += 1
+            found.append(source[start.end() : at])
+    return found
+
+
+def _shown(body: str, pattern: str) -> set[str]:
+    """The names `pattern` finds at the body's first level, not hidden from the docs."""
+    found = re.findall(rf"^((?:    #\[[^\n]*\]\n)*)    {pattern}", body, re.M)
+    return {name for attrs, name in found if "doc(hidden)" not in attrs}
+
+
+def public_fields(type_name: str) -> set[str]:
+    """The public fields of the struct `type_name`, not hidden from the docs."""
+    bodies = _bodies(type_name, r"pub struct {name}\b")
+    return {name for body in bodies for name in _shown(body, r"pub (\w+):")}
+
+
+def public_methods(type_name: str) -> set[str]:
+    """The public methods of `type_name`'s own `impl` blocks, not hidden from the docs."""
+    bodies = _bodies(type_name, r"impl(?:<[^>]*>)? {name}\b")
+    return {name for body in bodies for name in _shown(body, r"pub fn (\w+)")}
+
+
+def _member_names(type_name: str) -> set[str]:
+    """What a path may name under `type_name`: its methods and fields, a trait's methods, and an
+    enum's variants."""
+    variants = {
+        name
+        for body in _bodies(type_name, r"pub enum {name}\b")
+        for name in _shown(body, r"([A-Z]\w*)\b")
+    }
+    trait_fns = {
+        name
+        for body in _bodies(type_name, r"pub trait {name}\b")
+        for name in _shown(body, r"fn (\w+)")
+    }
+    return public_fields(type_name) | public_methods(type_name) | variants | trait_fns
+
+
+def page_tables(text: str) -> dict[str, list[list[str]]]:
+    """The names in the first cell of each table row on the page, by the heading above the
+    table. A header row and its rule are left out."""
+    found: dict[str, list[list[str]]] = {}
+    for heading, body in SECTION.findall(text):
+        rows = [line for line in body.splitlines() if line.startswith("|")]
+        cells = [row.split("|")[1] for row in rows[2:]]
+        if cells:
+            found.setdefault(heading.strip(), []).extend(re.findall(r"`([^`]+)`", c) for c in cells)
+    return found
+
+
+def _named(token: str) -> str:
+    """The path a table's cell names, without the arguments a method shows."""
+    return token.split("(", 1)[0].strip()
+
+
+def _paths(text: str) -> list[str]:
+    """Every path the first cells of the page's tables name, but for the tables of one type's
+    own methods or fields, which name the type in their heading."""
+    found = []
+    for heading, rows in page_tables(text).items():
+        own = OWN_TABLES.match(heading)
+        found += [own[2]] if own else [_named(token) for row in rows for token in row]
+    return found
+
+
+def unnamed(text: str) -> list[str]:
+    """The crate's public names that no table names, as itself or as the head of a path such as
+    `Error::Invalid`."""
+    named = set()
+    for path in _paths(text):
+        parts = path.split("::")
+        named |= {"::".join(parts[: i + 1]) for i in range(len(parts))}
+    return sorted(crate_names() - named)
+
+
+def unknown(text: str) -> list[str]:
+    """The paths the tables name that are not a public name of the crate, or a variant, method,
+    or field of one."""
+    names = crate_names()
+    found = []
+    for path in _paths(text):
+        parts = path.split("::")
+        head = next((i for i in range(len(parts), 0, -1) if "::".join(parts[:i]) in names), 0)
+        if head == 0 or len(parts) - head > 1:
+            found.append(path)
+        elif head < len(parts) and parts[-1] not in _member_names(parts[head - 1]):
+            found.append(path)
+    return found
+
+
+def test_the_reference_tables_name_every_public_name_of_the_crate() -> None:
+    assert unnamed(PAGE.read_text(encoding="utf-8")) == []
+
+
+def test_every_name_in_a_reference_table_is_the_crates() -> None:
+    assert unknown(PAGE.read_text(encoding="utf-8")) == []
+
+
+def test_a_wrong_or_missing_name_in_a_table_is_caught() -> None:
+    text = PAGE.read_text(encoding="utf-8")
+    assert unknown(text.replace("`Error::SessionBusy`", "`Error::SessionTaken`")) == [
+        "Error::SessionTaken"
+    ]
+    assert unknown(text.replace("| `Catalog` |", "| `Catalogue` |")) == ["Catalogue"]
+    assert "Catalog" in unnamed(text.replace("| `Catalog` |", "| `Catalogue` |"))
+
+
+def test_the_methods_table_names_every_public_method_of_wasiverse() -> None:
+    rows = page_tables(PAGE.read_text(encoding="utf-8"))["Methods of `Wasiverse`"]
+    shown = {re.sub(r"^Wasiverse::", "", _named(token)) for row in rows for token in row}
+    assert shown == public_methods("Wasiverse")
+
+
+@pytest.mark.parametrize("options", ["RunOptions", "SessionOptions", "TurnOptions"])
+def test_each_options_table_names_every_public_field(options: str) -> None:
+    rows = page_tables(PAGE.read_text(encoding="utf-8")).get(f"Fields of `{options}`", [])
+    assert {token for row in rows for token in row} == public_fields(options)

@@ -501,8 +501,8 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `env` | The program's environment | empty |
 | `grants` | Folders of your machine, as `Grant` | none |
 | `mounts` | Folders served from memory, a zip, or your code, as `Mount` | none |
-| `root` | A writable folder the program sees as `/`, as [The Sandbox](sandbox.md#a-folder-as) explains | none |
-| `cwd` | The folder the program starts in | `/` |
+| `root` | A writable folder the program sees as `/`, as [Grants and Limits](sandbox.md#a-folder-as) explains | none |
+| `cwd` | The folder the program starts in. A grant or a mount must serve it | `/` |
 | `timeout` | Time limit | 60 seconds |
 | `max_fuel` | Compute limit, in instructions | none |
 | `max_memory_bytes` | Memory limit | 1 GiB |
@@ -516,6 +516,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
 | `results` | `Results::Values` or `Results::Figures`, for the `python` program | `Results::Off` |
 | `on_host_call` | An `OnHostCall`, your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
+| `allow_host_call` | Lets a WebAssembly file of your own that imports the host call start with no `on_host_call` and no `tools`. Its calls are then told there is no host. Without it, such a file is refused before it starts. A catalog program's entry decides this for it | `false` |
 | `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |
 | `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `max_memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
@@ -527,28 +528,114 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 
 `opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `Determinism::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 
-`SessionOptions` has the same fields, apart from `stdin`, `output_keep`, `on_output`, `cancel`, and `entrypoint`, and three of its own, `idle_timeout`, `lifetime`, and `shutdown_timeout`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [Sessions and Snapshots](sessions.md#when-a-session-ends) says. It still calls your mounts' providers, on the thread that closes or drops the session. Close each session yourself, on a thread you choose, if a provider must not be called where the session is dropped. What the shutdown prints is dropped. Its `timeout` is an `Option<Option<Duration>>`, as a turn's is. `None` names no time limit and takes the default, which is 60 seconds for each turn and 600 seconds for `make_snapshot`. `Some(None)` lifts it. `TurnOptions` has `stdin`, `timeout`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`.
+### Fields of `SessionOptions`
+
+| Field | What it does | Default |
+|---|---|---|
+| `env`, `grants`, `mounts`, `root`, `cwd`, `import_path`, `local_imports`, `determinism` | As in `RunOptions`, for the whole session | as in `RunOptions` |
+| `results` | `Results::Values` or `Results::Figures`, for each turn of the `python` program | `Results::Off` |
+| `max_memory_bytes` | Memory limit | 1 GiB |
+| `timeout` | Each turn's time limit, and the limit on `make_snapshot`. It is an `Option<Option<Duration>>`. `None` takes the default, and `Some(None)` lifts it | 60 seconds a turn, 600 seconds for `make_snapshot` |
+| `max_fuel` | Each turn's compute limit, in instructions | none |
+| `max_output_bytes` | Bytes kept of each output stream of a turn | 16 MiB |
+| `max_file_calls` | File-call limit of a turn | 10,000 |
+| `max_open_files` | Limit on files open at once | 1,024 |
+| `on_host_call`, `max_host_call_bytes` | As in `RunOptions` | none, 1 MiB |
+| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `max_memory_bytes` and 64 MiB |
+| `tools`, `gate` | Tools the program may call in every turn, and the gate that sees each call | none |
+| `max_tool_requests` | Tool-call limit of a turn | 1,000 |
+| `max_tool_request_bytes` | Limit on the bytes of a turn's tool requests | 16 MiB |
+| `idle_timeout` | How long the session may go with no turn before it ends. `None` for no limit | 15 minutes |
+| `lifetime` | How long the session may live from its opening. `None` for no limit | none |
+| `shutdown_timeout` | How long the program's own shutdown may take at a close | 5 seconds |
+| `snapshot` | A `Snapshot` to start from. The session is a fork of the session that made it | none |
+
+`staged_bytes_limit()`, `turn_timeout()`, and `snapshot_timeout()` give those limits with their defaults worked out.
+
+The shutdown that `shutdown_timeout` bounds calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. Close each session yourself, on a thread you choose, if a provider must not be called where the session is dropped. What the shutdown prints is dropped.
+
+### Fields of `TurnOptions`
+
+| Field | What it does | Default |
+|---|---|---|
+| `stdin` | Bytes the turn reads on standard input | empty |
+| `timeout` | This turn's time limit | the session's |
+| `max_fuel` | This turn's compute limit | the session's |
+| `max_output_bytes` | Bytes kept of each output stream of this turn | the session's |
+| `output_keep` | Keep the head or the tail of long output | the head |
+| `on_output` | Receives the turn's output as it is written | none |
+| `cancel` | A `CancelHandle` that stops the turn. The session lives on | none |
+
+Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None)` lifts it for this turn. `.timeout(d)` and `.no_timeout()` set the pair for time, `.max_fuel(n)` and `.no_max_fuel()` for fuel, and `.max_output_bytes(n)` and `.no_max_output_bytes()` for output. A turn may set its own fuel limit whether or not the session has one.
+
+### Stepping a Run
+
+| Name | What it is |
+|---|---|
+| `Wasiverse::start`, `Wasiverse::start_wasm` | Begin a run as `run` and `run_wasm` do, and return it as a `Run` |
+| `Run` | A run in progress. It owns all it needs, so it may move between threads |
+| `Run::step` | Runs the program until it asks for something your code answers, or until it ends. It returns a `Next` |
+| `Run::answer` | Answers the event the last step returned |
+| `Run::finish` | Runs to the end, answering each event from the callbacks in the options |
+| `Run::cancel_handle` | A `CancelHandle` that stops this run from another thread |
+| `Run::running_calls` | The run's `tools::RunningCalls` |
+| `Run::wait_limit` | How long you may wait on the gate or the tool the last step handed out before you answer `Answer::Timeout`. `None` when nothing bounds it |
+| `Next::Event`, `Next::Done` | What a step came to: an `Event` for your code, or the run's `Completed` |
+| `Event::HostCall` | The program sent a raw request. Answer with `Answer::HostCall` |
+| `Event::Gate` | A tool call that passed its checks waits for the gate. Answer with `Answer::Gate` |
+| `Event::Tool` | A tool call the gate allowed, or that has no gate, waits for its tool. Answer with `Answer::Tool`, or with `Answer::Timeout` or `Answer::Cancelled` once you stop waiting for it |
+| `Event::File` | A file operation, an `FsRequest`, under a mount your code serves, named by its `sandbox_path`. Answer with `Answer::File` |
+| `Event::Output` | Output as it was written, when the options set `on_output`. It needs no answer |
+| `Answer::HostCall` | The bytes the program reads back, or `None` to tell it the host failed |
+| `Answer::File` | The result of a file operation, an `FsReply` or an `FsError` |
+| `Answer::Gate` | The gate's verdict. `Ok(true)` allows the call, `Ok(false)` refuses it, and `Error::ToolDenied` or `Error::ToolError` refuses it with that message |
+| `Answer::Tool` | The tool's result. `Error::ToolError` fails the call with its message, `Error::ToolDenied` refuses it, and any other error answers "(internal error)" |
+| `Answer::Timeout` | The call ran out of time. The program is answered `timeout` |
+| `Answer::Cancelled` | The call was cancelled. The program is answered `cancelled` |
+| `Answer::Ended` | The call ended with an outcome of your own: `kind`, one of the protocol's kinds of failure, the `message` the program reads, the `fault` the record keeps, and whether the tool was `abandoned`, left running |
+| `Session::start`, `Session::step`, `Session::answer` | The same for a session's turn. `start` begins the turn, and `step` and `answer` go on as a run's do |
 
 ### Types
 
 | Type | What it holds |
 |---|---|
+| `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps instances ready in a pool, each of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach |
+| `Cache` | Where compiled programs are kept: `Cache::Default`, `$WASIVERSE_CACHE` or your platform's folder, `Cache::Folder(path)`, or `Cache::Off`, which compiles each program at its first use in the process |
 | `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
+| `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
+| `DownloadedFile` | A file a download fetched, or found in place, and checked against its pin: `program`, `role`, `path`, `sha256`, and `size_bytes` |
 | `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
+| `MountSource` | `Memory(map)`, files by their path in the mount, `Zip(path)`, the files of a zip archive, read-only, or `Provider(provider)`, your own `HandleFileProvider` |
+| `Root` | `Root::Private`, a new private folder removed when the run or the session ends, or `Root::Folder(path)`, a folder of yours, writable |
 | `HandleFileProvider` | Your code that serves a mount, by open handle, through `serve` |
+| `FsRequest`, `FsReply`, `FsError`, `Errno`, `AccessMode`, `OpenFlags`, `FdFlags`, `OpenedHandle`, `WriteTarget`, `TimeSpec`, `FileStat`, `FileType`, `DirEntry`, `DirPage` | What a `HandleFileProvider` reads and answers. `FsRequest` is one file operation, and `FsReply` its answer. `FsError::errno(e)` answers with an `Errno`, such as `Errno::NoEnt`, as a file system would. `FsError::fault(e, reason)` marks an answer your code got wrong. The others are the parts of a request and of its reply |
 | `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
-| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
-| `Run` | `step`, `answer`, `finish`, `cancel_handle`, `running_calls`, the tool calls left running, and `wait_limit`, how long you may wait on a gate or a tool before you answer `Answer::Timeout` |
-| `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` with the `program` and the `wasiverse_version` that made it |
+| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `request_close`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
+| `Snapshot` | `save`, `Snapshot::load`, `Snapshot::load_with_max_bytes`, `memory`, and `origin`, a `SnapshotOrigin` |
+| `SnapshotOrigin` | Where a snapshot came from: the `program` and the exact files that made it, the `code` it ran, its `code_fuel_used`, its `memory_bytes`, and the `wasiverse_version` that made it. A start from it is refused unless the program and its files are the same |
+| `SnapshotFrom` | What `make_snapshot` makes a snapshot from: `Code(code)`, `Packages(names)`, Python's packages by distribution name, or `AllPackages`. A `&str` is code |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
 | `Stats` | The process's counters, such as `compiled`, `loaded_from_cache`, and `sessions_open` |
 | `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
-| `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
-| `Determinism` | `seed`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans` |
-| `StoreError` | What went wrong in the store. Its `source` is the reason behind it |
-| `OutputChunk` | `stream`, `data`, and `truncated`, one piece of output that `on_output` receives |
+| `tools::ToolBuilder` | What `Tool::builder` returns. `timeout`, `output_schema`, `validates_input`, `read_only`, `destructive`, `idempotent`, and `open_world` set it, and `build` makes the `Tool` |
+| `tools::ToolFn`, `tools::GateFn` | The closures a `Tool` and a `Gate` hold |
+| `tools::RunningCalls` | The tool calls a run, or a session across its turns, answered without waiting for and that have not ended. `count()` says how many. A caller that answers a call `Answer::Timeout` or `Answer::Cancelled` calls `ended()` when it does end. While four are running, the next call is refused before its gate or its tool is asked |
+| `tools::PROTOCOL_VERSION` | The version of the tool protocol the crate speaks, 1 |
 | `tools::Value` | A value a tool takes or returns |
+| `results::Results` | What a run or a session keeps of Python's results: `Off`, `Values`, or `Figures` |
 | `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |
+| `Determinism` | `seed`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans` |
+| `Entrypoint` | Where a WebAssembly file of your own starts: `Command`, its `_start` export, `Reactor`, its `_initialize` and then its `run` export, or `Export(name)`, an export that takes no arguments. A catalog program refuses any but `Command` |
+| `CancelHandle` | Stops a run or a turn from another thread. One handle may be given to many runs, and `cancel()` stops each that is running and each that starts after |
+| `OnOutput`, `OnHostCall` | The functions `on_output` and `on_host_call` hold, made with `OnOutput::new(f)` and `OnHostCall::new(f)` |
+| `OutputChunk` | `stream`, `data`, and `truncated`, one piece of output that `on_output` receives |
+| `OutputStream`, `OutputKeep` | `OutputStream::Stdout` or `Stderr`, the stream an `OutputChunk` or `truncated` names. `OutputKeep::Head` or `Tail`, the bytes of a long stream that are kept |
+| `StoreError` | What went wrong in the store. Its `source` is the reason behind it |
+| `EngineError`, `EngineErrorKind` | What `Error::Engine` holds. `kind()` gives its `EngineErrorKind`: `DisallowedImport`, `PoolExhausted`, `Protocol`, `Io`, `Config`, or `Other` |
+| `Feature`, `SnapshotUse` | What `Error::NotSupported` says the program lacks: `Sessions`, `Snapshots`, or `Packages`, with the programs that have it. `SnapshotUse` says what a snapshot was wanted for, `StartSession`, `StartRun`, or `Snapshot` |
+| `SnapshotOutput` | What the code that was to make a snapshot wrote before `Error::SnapshotFailed`: `stdout`, `stderr`, `exit_code`, and `stopped` |
+
+[docs.rs](https://docs.rs/wasiverse) holds the crate's full list of items, with the documentation of each.
