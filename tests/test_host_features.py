@@ -98,6 +98,38 @@ def set_without_local_imports(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
+def store_without_local_imports(
+    set_without_local_imports: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """The store above, in force, with a catalog of the test's own that pins its MANIFEST and
+    SHA256SUMS as they now are. A run checks every file it reads against its pin, so the set
+    passes that check as a set built without `local-imports` would, and only what it names is
+    left to refuse."""
+    import copy
+
+    from wasiverse import _artifacts
+
+    release = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text())["release_tag"]
+    folder = set_without_local_imports / release / "python"
+    cat = _artifacts._catalog()
+    programs = copy.deepcopy(cat.programs)
+    by_name: dict[str, dict[str, object]] = {}
+    for entry in programs:
+        if entry["name"] == "python":
+            for item in entry["files"]:
+                if item["role"] in ("manifest", "checksums"):
+                    held = (folder / Path(str(item["local_path"])).name).read_bytes()
+                    item["sha256"] = hashlib.sha256(held).hexdigest()
+                    item["size_bytes"] = len(held)
+        for name in [entry["name"], *entry.get("aliases", [])]:
+            by_name[str(name)] = entry
+    pinned = cat._replace(by_name=by_name, programs=programs)
+    monkeypatch.setattr(_artifacts, "_catalog", lambda: pinned)
+    monkeypatch.setenv("WASIVERSE_STORE", str(set_without_local_imports))
+    return set_without_local_imports
+
+
+@pytest.fixture
 def loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record each module the process loads for a run, and let the load go on. A run through
     the front door has loaded its module once it has started, and a session once it is open; a
@@ -147,11 +179,9 @@ ENTRIES = ["run", "run_async", "Session"]
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_local_imports_on_a_set_that_does_not_name_it_is_refused_before_any_work(
     entry: str,
-    set_without_local_imports: Path,
+    store_without_local_imports: Path,
     loads: list[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("WASIVERSE_STORE", str(set_without_local_imports))
     provider = SyncProvider(FILES)
     before = wasiverse.stats()
     with pytest.raises(NotDownloaded, match=r"MANIFEST does not name local-imports"):
@@ -168,11 +198,9 @@ def test_local_imports_on_a_set_that_does_not_name_it_is_refused_before_any_work
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_the_same_set_runs_with_the_switch_off(
     entry: str,
-    set_without_local_imports: Path,
+    store_without_local_imports: Path,
     loads: list[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("WASIVERSE_STORE", str(set_without_local_imports))
     provider = SyncProvider(FILES)
     done = _entries(provider)[entry]()
     assert (done.exit_code, done.stdout) == (0, b"abc\n"), done.stderr
