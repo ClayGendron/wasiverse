@@ -293,6 +293,18 @@ async fn named_folder<T: WasiHostAccess>(
     ctx: &DirContext,
     resolved: &ResolvedPath,
 ) -> WasmtimeResult<Result<(), Errno>> {
+    is_folder(caller, ctx, resolved, true).await
+}
+
+/// Whether the path's last name is a folder, looked at through a last link when `follow` is
+/// set: a folder is `Ok`, anything else `ENOTDIR`, and a name that is not there gives its
+/// lookup's own error.
+async fn is_folder<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    resolved: &ResolvedPath,
+    follow: bool,
+) -> WasmtimeResult<Result<(), Errno>> {
     // The descriptor's own folder is one, and costs the file system no call to say so.
     if resolved.rel == ctx.dir_rel {
         return Ok(Ok(()));
@@ -300,7 +312,7 @@ async fn named_folder<T: WasiHostAccess>(
     let req = FsRequest::StatPath {
         mount_id: ctx.mount_id,
         path: resolved.rel.clone(),
-        follow_symlinks: true,
+        follow_symlinks: follow,
     };
     let paths = vec![resolved.guest_abs.clone()];
     let reply = dispatch_fs(caller, ctx.mount_idx, req, paths, false).await?;
@@ -770,7 +782,17 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_UNLINK_FILE) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if resolved.rel.is_empty() || resolved.trailing_slash {
+    // A path that names a folder is never one to unlink: a folder there is EISDIR, anything
+    // else ENOTDIR, and a missing name ENOENT. A last `.` looks through a link to the folder
+    // it names, but a last `/` alone looks at the name itself, so a link there is ENOTDIR.
+    if resolved.trailing_slash {
+        let e = match is_folder(caller, &ctx, &resolved, resolved.last_is_dot).await? {
+            Ok(()) => Errno::IsDir,
+            Err(e) => e,
+        };
+        return Ok(e.as_i32());
+    }
+    if resolved.rel.is_empty() {
         return Ok(Errno::IsDir.as_i32());
     }
     if blocks_nested_mount(&resolved.guest_abs, &ctx.nested_mounts) {

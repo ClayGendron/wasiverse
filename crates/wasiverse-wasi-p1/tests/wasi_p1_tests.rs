@@ -3779,7 +3779,7 @@ const DOT_ROWS: &[DotRow] = &[
     ("mkdir", &["new/."], Errno::NoEnt),
     ("mkdir", &["f/."], Errno::NotDir),
     ("mkdir", &["d/."], Errno::Exist),
-    ("unlink", &["f/."], Errno::IsDir),
+    ("unlink", &["f/."], Errno::NotDir),
     ("rmdir", &["d/."], Errno::Inval),
     ("rmdir", &["f/."], Errno::NotDir),
     ("rmdir", &["new/."], Errno::NoEnt),
@@ -3982,7 +3982,8 @@ fn assert_tree_unchanged(fs: &Arc<dyn HandleFs>) {
     }
 }
 
-/// A memory tree with the file `f`, the folder `d`, and the links `ld`, `lf`, and `out`.
+/// A memory tree with the file `f`, the folder `d`, the links `ld`, `lf`, and `out`, and `dang`,
+/// a link to a name that is not there.
 fn memfs_dot_tree() -> Arc<dyn HandleFs> {
     let fs = MemFs::new(true, 1024 * 1024);
     fs.add_file_bytes("f", b"x".to_vec());
@@ -3991,6 +3992,7 @@ fn memfs_dot_tree() -> Arc<dyn HandleFs> {
     fs.symlink("d", "ld").unwrap();
     fs.symlink("f", "lf").unwrap();
     fs.symlink("../outside", "out").unwrap();
+    fs.symlink("nothere", "dang").unwrap();
     fs
 }
 
@@ -4052,6 +4054,100 @@ fn a_path_whose_last_part_is_dot_names_a_folder_on_a_host_folder() {
                 .next()
                 .is_none()
         );
+    }
+    assert_tree_unchanged(&fs);
+}
+
+/// Each path call on a last part a Linux host answers by a rule of its own, in `/w` over a file
+/// `f` and an empty folder `d`, where `new` is not there.
+const LAST_PART_ROWS: &[DotRow] = &[
+    // Unlink never removes a folder. A last `/` asks for one, so a folder there is EISDIR, any
+    // other name ENOTDIR, and a missing name ENOENT. A last `.` first looks through the name as
+    // a folder, so a file there is ENOTDIR and a missing name ENOENT.
+    ("unlink", &["f/"], Errno::NotDir),
+    ("unlink", &["f//"], Errno::NotDir),
+    ("unlink", &["d/"], Errno::IsDir),
+    ("unlink", &["new/"], Errno::NoEnt),
+    ("unlink", &["f/."], Errno::NotDir),
+    ("unlink", &["f/./"], Errno::NotDir),
+    ("unlink", &["new/."], Errno::NoEnt),
+    ("unlink", &["d/."], Errno::IsDir),
+    ("unlink", &["."], Errno::IsDir),
+];
+
+/// The same over the links `ld` to `d`, `lf` to `f`, and `dang` to a name that is not there.
+const LINK_LAST_PART_ROWS: &[DotRow] = &[
+    // A last `/` alone does not make unlink look through a link: the link is no folder, so it
+    // is ENOTDIR wherever it points. A last `.` looks through it.
+    ("unlink", &["ld/"], Errno::NotDir),
+    ("unlink", &["lf/"], Errno::NotDir),
+    ("unlink", &["dang/"], Errno::NotDir),
+    ("unlink", &["ld/."], Errno::IsDir),
+    ("unlink", &["lf/."], Errno::NotDir),
+    ("unlink", &["dang/."], Errno::NoEnt),
+];
+
+/// Check that the rows left the links and what they point to as they were.
+fn assert_links_unchanged(fs: &Arc<dyn HandleFs>) {
+    for link in ["ld", "lf", "dang"] {
+        let st = fs.stat_path(link, false).unwrap();
+        assert_eq!(st.file_type, FileType::SymbolicLink, "{link}");
+    }
+    assert_tree_unchanged(fs);
+}
+
+#[test]
+fn a_last_part_is_answered_as_a_linux_host_answers_it_on_memfs() {
+    let fs = memfs_dot_tree();
+    assert_rows(
+        LAST_PART_ROWS,
+        errnos_on_an_inline_mount(&fs, &calls_of(LAST_PART_ROWS)),
+    );
+    assert_rows(
+        LINK_LAST_PART_ROWS,
+        errnos_on_an_inline_mount(&fs, &calls_of(LINK_LAST_PART_ROWS)),
+    );
+    assert_links_unchanged(&fs);
+}
+
+#[test]
+fn a_last_part_is_answered_as_a_linux_host_answers_it_on_a_served_mount() {
+    let fs = memfs_dot_tree();
+    assert_rows(
+        LAST_PART_ROWS,
+        errnos_on_a_served_mount(&fs, &calls_of(LAST_PART_ROWS)),
+    );
+    assert_rows(
+        LINK_LAST_PART_ROWS,
+        errnos_on_a_served_mount(&fs, &calls_of(LINK_LAST_PART_ROWS)),
+    );
+    assert_links_unchanged(&fs);
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn a_last_part_is_answered_as_a_linux_host_answers_it_on_a_host_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("f"), b"x").unwrap();
+    std::fs::create_dir(tmp.path().join("d")).unwrap();
+    let fs = HostDirFs::open_ambient(tmp.path(), true)
+        .unwrap()
+        .into_arc();
+    assert_rows(
+        LAST_PART_ROWS,
+        errnos_on_an_inline_mount(&fs, &calls_of(LAST_PART_ROWS)),
+    );
+    // Links need no privilege on Unix alone.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("d", tmp.path().join("ld")).unwrap();
+        std::os::unix::fs::symlink("f", tmp.path().join("lf")).unwrap();
+        std::os::unix::fs::symlink("nothere", tmp.path().join("dang")).unwrap();
+        assert_rows(
+            LINK_LAST_PART_ROWS,
+            errnos_on_an_inline_mount(&fs, &calls_of(LINK_LAST_PART_ROWS)),
+        );
+        assert_links_unchanged(&fs);
     }
     assert_tree_unchanged(&fs);
 }

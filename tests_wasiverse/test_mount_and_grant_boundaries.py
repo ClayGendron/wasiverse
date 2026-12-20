@@ -259,3 +259,89 @@ def test_a_missing_name_with_a_trailing_slash_is_no_such_file(
     lines = done.stdout.decode().splitlines()
     assert lines[-1] == "['sub'] []", done
     assert [line.split()[2] for line in lines[:-1]] == ["ENOENT"] * 8, done
+
+
+class _Tree:
+    """A writable source by path with the file `/f` and the empty folder `/d`."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {"/f": b"x"}
+        self.dirs: set[str] = {"/", "/d"}
+
+    def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
+        if path in self.dirs:
+            return wasiverse.Stat("dir")
+        if path in self.files:
+            return wasiverse.Stat("file", len(self.files[path]))
+        return wasiverse.Errno.ENOENT
+
+    def list(self, path: str) -> list[tuple[str, str]] | wasiverse.Errno:
+        if path not in self.dirs:
+            return wasiverse.Errno.ENOTDIR if path in self.files else wasiverse.Errno.ENOENT
+        base = path.rstrip("/") + "/"
+        return [
+            (name[len(base) :], kind)
+            for kind, names in (("dir", self.dirs), ("file", self.files))
+            for name in sorted(names)
+            if name != path and name.startswith(base) and "/" not in name[len(base) :]
+        ]
+
+    def read(self, path: str) -> bytes | wasiverse.Errno:
+        return self.files.get(path, wasiverse.Errno.ENOENT)
+
+    def write(self, path: str, data: bytes) -> None:
+        self.files[path] = bytes(data)
+
+    def mkdir(self, path: str) -> None:
+        self.dirs.add(path)
+
+    def remove(self, path: str) -> None:
+        self.files.pop(path, None)
+
+    def rmdir(self, path: str) -> None:
+        self.dirs.discard(path)
+
+    def rename(self, old_path: str, new_path: str) -> None:
+        self.files[new_path] = self.files.pop(old_path)
+
+
+ANSWERS = r"""
+import errno, os, sys
+for row in sys.argv[1:]:
+    call, *paths = row.split(",")
+    try:
+        getattr(os, call)(*paths)
+        print("OK")
+    except OSError as e:
+        print(errno.errorcode[e.errno])
+"""
+
+
+def _answers(where: str, tmp_path: Path, rows: list[str]) -> list[str]:
+    """What each of `rows`, an `os` call and its paths, answers in a program, on a writable
+    grant or a writable mount served by path, either at `/w` over a file `f` and an empty
+    folder `d`. No row changes the tree."""
+    if where == "grant":
+        (tmp_path / "f").write_bytes(b"x")
+        (tmp_path / "d").mkdir()
+        options: dict[str, Any] = {"grants": [wasiverse.Grant(tmp_path, "/w", writable=True)]}
+    else:
+        source = _Tree()
+        options = {"mounts": [wasiverse.Mount(source, "/w", writable=True)]}
+    done = wasiverse.run("python", ["-c", ANSWERS, *rows], **options)
+    assert done.exit_code == 0, done
+    if where == "grant":
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["d", "f"]
+    else:
+        assert (source.files, source.dirs) == ({"/f": b"x"}, {"/", "/d"})
+    return done.stdout.decode().split()
+
+
+@pytest.mark.parametrize("where", ["grant", "source"])
+def test_unlink_of_a_path_that_names_a_folder_answers_as_on_linux(
+    artifacts_ready: Path, tmp_path: Path, where: str
+) -> None:
+    """A last `/` or `.` asks for a folder, which unlink never removes: a folder there is
+    EISDIR, a file ENOTDIR, and a missing name ENOENT."""
+    rows = ["unlink,/w/f/", "unlink,/w/f/.", "unlink,/w/d/", "unlink,/w/new/"]
+    assert _answers(where, tmp_path, rows) == ["ENOTDIR", "ENOTDIR", "EISDIR", "ENOENT"]
