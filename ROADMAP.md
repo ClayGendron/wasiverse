@@ -424,12 +424,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** `entries` and the iterator's `next` are kept when the library loads, as `size` and the typed-array readers are.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:entriesOf`.
 
-### A `stdin` view shrunk or detached after the check is refused
-
-- **Today.** `stdin` is read as a view of fixed length at the check, so a buffer that grows after cannot change what is sent. A getter in the options that shrinks a resizable buffer under it, or detaches it by a transfer, after the check and before the text is written, leaves the view with no bytes to read. The program reads no input, without a word.
-- **Wanted.** A `stdin` whose length changed, or whose view was detached, after the check is refused, or it is copied at the check.
-- **Where.** `crates/wasiverse-node/index.cjs:optionsText`, `crates/wasiverse-node/lib/mounts.cjs:viewedBytes`.
-
 ### A grant refusal names an import path entry as Node writes it
 
 - **Today.** A writable grant over the folder a read-only grant serves an import path entry from is refused with words that name `import_path[0]`, Python's spelling. The name sits between two of your paths, where Node cannot find it for sure, so Node leaves it as it came.

@@ -7,6 +7,8 @@ const {
   invalid,
   checkPlain,
   toBuffer,
+  copyOfRange,
+  viewRange,
   isWhole,
   wholeBuffer,
   mapJsErrno,
@@ -83,8 +85,6 @@ const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype);
 const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
 const typedArrayName = getter(TYPED_ARRAY, Symbol.toStringTag);
 const viewBuffer = getter(TYPED_ARRAY, "buffer");
-const viewOffset = getter(TYPED_ARRAY, "byteOffset");
-const viewLength = getter(TYPED_ARRAY, "byteLength");
 // Throws for a view with no bytes to read: one whose memory was detached, or one past the end of
 // a resizable buffer that shrank, whose length and offset otherwise read as 0.
 const viewAt = TYPED_ARRAY.at;
@@ -121,28 +121,50 @@ function refusedKind(value, kind) {
   return claims ? `an object that only claims to be a ${kind}` : named;
 }
 
-// The bytes of `data`, a Uint8Array of any realm, a Buffer among them, as a Buffer over the same
-// memory whose length is fixed now, so that a buffer that grows after cannot change what was
-// counted. Any other value, a Proxy over a Uint8Array among them, is refused by what it is. A
-// view with no bytes to read is refused, never read as empty: one whose memory was detached, or
-// one past the end of a resizable buffer that shrank. `what` names `data` in a refusal.
-function viewedBytes(data, what) {
+// Whether `buffer` was detached. Only an ArrayBuffer can shrink; any other buffer whose bytes
+// cannot be read was detached.
+function wasDetached(buffer) {
+  try {
+    return bufferDetached ? bufferDetached.call(buffer) : true;
+  } catch {
+    return true;
+  }
+}
+
+// Where the bytes of `data`, a Uint8Array of any realm, a Buffer among them, lie, read once, so
+// that a buffer that grows after cannot change what was counted. Any other value, a Proxy over a
+// Uint8Array among them, is refused by what it is. A view with no bytes to read is refused, never
+// read as empty: one whose memory was detached, or one past the end of a resizable buffer that
+// shrank. `what` names `data` in a refusal.
+function viewedRange(data, what) {
   if (typedArrayName.call(data) !== "Uint8Array") {
     throw invalid(`${what} must be a Buffer, a Uint8Array, or a string, not ${refusedKind(data, "Uint8Array")}`);
   }
   try {
     viewAt.call(data, 0);
   } catch {
-    let detached = true;
-    try {
-      detached = bufferDetached ? bufferDetached.call(viewBuffer.call(data)) : true;
-    } catch {
-      // Only an ArrayBuffer can shrink; any other buffer that fails the read was detached.
-    }
-    const why = detached ? "whose memory was detached" : "whose memory shrank below it";
+    const why = wasDetached(viewBuffer.call(data)) ? "whose memory was detached" : "whose memory shrank below it";
     throw invalid(`${what} is a Uint8Array ${why}, which has no bytes to read`);
   }
-  return Buffer.from(viewBuffer.call(data), viewOffset.call(data), viewLength.call(data));
+  return viewRange(data);
+}
+
+// The bytes of a range `viewedRange` read, copied exactly as long as it was counted. Memory that
+// was detached, or that shrank below the range, since it was read is refused, never read as fewer
+// bytes.
+function rangeBytes(range, what) {
+  try {
+    return copyOfRange(range);
+  } catch (err) {
+    if (!(err instanceof TypeError || err instanceof RangeError)) throw err;
+    const why = wasDetached(range.buffer) ? "was detached" : "shrank below it";
+    throw invalid(`${what} is a Uint8Array whose memory ${why} after it was read, which leaves no bytes to send`);
+  }
+}
+
+// The bytes of `data`, read as `viewedRange` reads them, copied now.
+function viewedBytes(data, what) {
+  return rangeBytes(viewedRange(data, what), what);
 }
 
 // A file's bytes, copied: text as UTF-8, or a Uint8Array of any realm, a Buffer among them, read
@@ -155,7 +177,7 @@ function fileBytes(key, data) {
     }
     return Buffer.from(data, "utf8");
   }
-  return Buffer.from(viewedBytes(data, `a MemorySource's file ${quoted(key)}`));
+  return viewedBytes(data, `a MemorySource's file ${quoted(key)}`);
 }
 
 // What a value is, as a refusal names it.
@@ -1543,8 +1565,8 @@ function checkSendable(sent, what, limit = sendableChars()) {
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
 // share the run's bound on its writable mounts, which the library resolves and the caller sets
-// on the budget before the run starts. What the memory mounts send, with `stdin`, the bytes of
-// the input sent beside them, is checked against `limit` characters before any text is built,
+// on the budget before the run starts. What the memory mounts send, with `stdin`, the input sent
+// beside them, is checked against `limit` characters before any text is built,
 // and refused as what `what` would send. The memory files are left out of `native` until
 // `writeFiles` is called, so the rest of the options can be measured first; `fileChars` is what
 // they will add to the text.
@@ -1594,6 +1616,7 @@ module.exports = {
   sendableChars,
   OTHER_OPTIONS_ROOM,
   base64Chars,
-  viewedBytes,
+  viewedRange,
+  rangeBytes,
   useNative,
 };
