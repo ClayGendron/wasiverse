@@ -7,7 +7,13 @@ use crate::args::{
 use crate::output::{self, errln, outln};
 use serde_json::json;
 
-const VERIFY_USAGE: &str = "Usage: wasiverse verify [--programs <csv> | --all] [--store <path>] [--cache-dir <path>] [--system-cache] [--cache] [--catalog <path>] [--json]";
+const VERIFY_USAGE: &str = "Usage: wasiverse verify [--programs <csv> | --all] [--store <path>] [--cache-dir <path>] [--system-cache] [--cache] [--catalog <path>] [--json]
+
+Checks staged program files against the catalog, and with --cache checks compiled cache entries
+against their records. An entry whose bytes match its record but whose stamp names another file is
+listed under copied, not counted as verified: a default run refuses it, and it is used only when
+the caller trusts copies. Exit status is 0 when no entry is corrupted or missing a record (even
+when copies are listed), and 1 otherwise.";
 use std::path::PathBuf;
 use wasiverse::internal::{ArtifactStore, PoolConfig, SandboxEngine};
 
@@ -153,11 +159,14 @@ fn verify_cache(opts: &VerifyOpts) -> Result<(serde_json::Value, bool), String> 
         .module_cache()
         .verify_cache_integrity()
         .map_err(|e| format!("cache integrity check failed: {e}"))?;
+    // A copied cache whose digests match is a supported setup when the caller trusts copies, so
+    // exit status stays 0 while copied entries are listed on their own and never counted verified.
     let clean = rep.corrupted.is_empty() && rep.missing_sidecar == 0;
     let val = json!({
         "ok": clean,
         "total_files": rep.total_files,
         "verified_with_sidecar": rep.verified_with_sidecar,
+        "copied": rep.copied,
         "missing_sidecar": rep.missing_sidecar,
         "corrupted": rep.corrupted.iter().map(|(f, msg)| json!({"file": f, "error": msg})).collect::<Vec<_>>(),
     });
@@ -194,11 +203,24 @@ fn emit_verify_output(
     }
     if let Some(c) = cache_report {
         if c["ok"].as_bool() == Some(true) {
-            outln!(
-                "ok: cache ({} files, {} verified with sidecar)",
-                c["total_files"],
-                c["verified_with_sidecar"]
-            )?;
+            let copied = c["copied"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if copied.is_empty() {
+                outln!(
+                    "ok: cache ({} files, {} verified with sidecar, 0 copied)",
+                    c["total_files"],
+                    c["verified_with_sidecar"]
+                )?;
+            } else {
+                outln!(
+                    "ok: cache ({} files, {} verified with sidecar, {} copied; used only when the caller trusts copies)",
+                    c["total_files"],
+                    c["verified_with_sidecar"],
+                    copied.len()
+                )?;
+                for entry in copied {
+                    outln!("  copy: {}", entry.as_str().unwrap_or(""))?;
+                }
+            }
         } else {
             errln!("FAIL: cache integrity check found corruption: {c}");
         }

@@ -498,6 +498,7 @@ pub fn create_held_lock(path: &Path, mark: &str) -> io::Result<File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        options.custom_flags(posix::create_open_flags());
     }
     let mut file = options.open(path)?;
     let held = match file.try_lock() {
@@ -511,6 +512,28 @@ pub fn create_held_lock(path: &Path, mark: &str) -> io::Result<File> {
         return Err(e);
     }
     Ok(file)
+}
+
+/// Open a caller-supplied file read-only, setting `O_NOCTTY` on Unix so a terminal device cannot
+/// become the controlling terminal.
+pub fn open_readonly_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        posix::open_readonly_file(path)
+    }
+    #[cfg(not(unix))]
+    {
+        File::open(path)
+    }
+}
+
+/// Read all bytes of a caller-supplied file via [`open_readonly_file`].
+pub fn read_file_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = open_readonly_file(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(unix)]

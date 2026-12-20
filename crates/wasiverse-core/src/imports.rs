@@ -136,7 +136,7 @@ pub fn wasm_has_start_section(wasm_bytes: &[u8]) -> bool {
 pub fn wasm_file_has_start_section(path: &std::path::Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
 
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Ok(mut file) = crate::platform::open_readonly_file(path) else {
         return true;
     };
     let Ok(file_len) = file.metadata().map(|m| m.len()) else {

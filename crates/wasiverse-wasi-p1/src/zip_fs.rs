@@ -8,7 +8,6 @@ use crate::fs::{
 use crate::state::DEFAULT_MAX_STAGED_BYTES;
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
 use std::io::{Cursor, Read, Seek};
 use std::ops::Bound;
 use std::path::Path;
@@ -285,8 +284,8 @@ impl ZipFs {
         member_name: &str,
         budget: StagedByteBudget,
     ) -> Result<Self, FsError> {
-        let file =
-            File::open(outer_zip_path).map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
+        let file = crate::open_readonly_host_file(outer_zip_path)
+            .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
         Self::from_inner_member_of(file, member_name, budget)
     }
 
