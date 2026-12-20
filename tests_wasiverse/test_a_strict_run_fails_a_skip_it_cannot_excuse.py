@@ -144,3 +144,18 @@ def test_every_run_of_the_suite_loads_the_strict_plugin() -> None:
 
     assert conftest.pytest_runtest_makereport is _skips.pytest_runtest_makereport
     assert conftest.pytest_make_collect_report is _skips.pytest_make_collect_report
+
+
+def test_the_strict_run_names_a_skip_by_its_own_message(tmp_path: Path) -> None:
+    (tmp_path / "test_checks.py").write_text(CHECKS, encoding="utf-8")
+    clean = {k: v for k, v in os.environ.items() if k not in (_skips.STRICT, *SWITCHES)}
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        + ["-p", "tests_wasiverse._skips", "-k", "guest_the_job_may_lack", str(tmp_path)],
+        cwd=tmp_path,
+        env={**clean, "PYTHONPATH": str(REPO_ROOT), _skips.STRICT: "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "skipped: the js guest is not built; WASIVERSE_STRICT_SKIPS is 1" in done.stdout

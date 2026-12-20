@@ -101,7 +101,8 @@ def pytest_runtest_makereport(
     report = yield
     if strict() and report.skipped and not hasattr(report, "wasxfail"):
         skip = call.excinfo.value if call.excinfo is not None else None
-        why = refusal(skip, _reason(report.longrepr))
+        # A skip's own message, since the report puts a subclass's name before it.
+        why = refusal(skip, getattr(skip, "msg", None) or _reason(report.longrepr))
         if why is not None:
             report.outcome = "failed"
             report.longrepr = why
