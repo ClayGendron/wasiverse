@@ -92,8 +92,7 @@ pub trait HandleFileProvider: Send + Sync {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>;
 }
 
-/// A folder the program sees as `/`. Named `root` as Python and Node name it; a plainer name,
-/// such as `scratch`, is the owner's to choose.
+/// The folder the program sees as `/`: a new private folder, or a folder of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Root {
     /// A new private folder, readable only by the current user, removed when the run or the
