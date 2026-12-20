@@ -1,6 +1,6 @@
 # Rust
 
-The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the list of programs built into the crate. This page goes from adding it to tools, sessions, and results, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
+The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the list of programs built into the crate. Each section below covers one part of the crate in the order a caller meets it, with an example that runs. The tables at the end list every public name. [Your First Run in Rust](first-run-rust.md) is the place to start.
 
 ## Install
 
@@ -9,8 +9,6 @@ cargo add wasiverse
 ```
 
 The crate builds with Rust 1.97 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled programs on disk for the next process.
-
-A program may make Wasmtime engines of its own beside wasiverse's, before or after its first call, when they use the same Wasmtime as wasiverse. On macOS, set `Config::macos_use_mach_ports(false)` on each, as wasiverse does. Wasmtime panics when two engines in one process catch faults in different ways.
 
 ```toml
 [dependencies.wasiverse]
@@ -23,7 +21,7 @@ The crate is blocking and needs no async runtime. In async code, run a call on y
 
 ## Download, Then Run
 
-Every call is a method on a `Wasiverse`, which holds the store, the folder where wasiverse keeps programs, and the engine that runs them. `Wasiverse::new()` uses the default store, `$WASIVERSE_STORE` or your platform's folder for it.
+Every call is a method on a `Wasiverse`, which holds [the store](store.md#the-store) and the engine that runs its programs. `Wasiverse::new()` uses the default store, `$WASIVERSE_STORE` or your platform's folder for it.
 
 A program is downloaded once and kept in the store. `download` fetches programs, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` never downloads.
 
@@ -47,7 +45,7 @@ fn main() -> Result<(), wasiverse::Error> {
 3
 ```
 
-`run` takes the program's name, its arguments, and a `RunOptions`. It returns a `Completed`, the result of a finished run, with `exit_code`, `stdout`, `stderr`, `stopped`, and `fuel_used`. A program that is not downloaded returns `Error::NotDownloaded`, whose message is "jq is not downloaded; run 'wasiverse download jq' first".
+`run` takes the program's name, its arguments, and a `RunOptions`. It returns a `Completed`, [the result](results.md#the-result) of a finished run, with `exit_code`, `stdout`, `stderr`, `stopped`, and `fuel_used`. A program that is not downloaded returns `Error::NotDownloaded`, whose message is "jq is not downloaded; run 'wasiverse download jq' first".
 
 ## Standard Input
 
@@ -116,7 +114,7 @@ fn main() -> Result<(), wasiverse::Error> {
 Some(0) None
 ```
 
-`cwd` names the folder the program starts in, and it must be a folder that a grant or a mount serves. A run whose `cwd` is not one returns `Error::InvalidGrant`. [The Sandbox](sandbox.md) shows what a program sees at each limit.
+`cwd` names the folder the program starts in, and it must be a folder that a grant or a mount serves. A run whose `cwd` is not one returns `Error::InvalidGrant`. [Grants and Limits](sandbox.md#limits) shows what a program sees at each limit.
 
 ## Mounts
 
@@ -271,7 +269,7 @@ sent
 held 1200 - reminders over 1,000 need a person to approve them
 ```
 
-The result's `tools` records every call and what became of it. `max_tool_requests` and `max_tool_request_bytes` limit a run's calls and the bytes of its requests. [Tools](tools.md) covers the record and the pattern of one program that calls several tools.
+The result's `tools` records every call and what became of it. `max_tool_requests` and `max_tool_request_bytes` limit a run's calls and the bytes of its requests. [Offer Tools](tools.md#the-call-record) covers the record.
 
 ## Sessions and Snapshots
 
@@ -311,7 +309,11 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle_timeout` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A timer ends a session at its idle time or its lifetime, with no call from you, and its memory goes back then. A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread waits for a running step to return. `session.request_close()` asks for the same close and returns at once. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().timeout(d)` gives one turn its own time limit, and `.no_timeout()` lifts it for that turn. `max_fuel` and `max_output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_timeout` with no turn, or after `lifetime`. [Why a session ends](results.md#why-a-session-ends) lists every reason, and [When a Session Ends](sessions.md#when-a-session-ends) shows how to handle one. In Rust, a turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`.
+
+A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. Close each session yourself, on a thread you choose, if a provider must not be called where the session is dropped. What the shutdown prints is dropped.
+
+`TurnOptions` gives one turn its own limits, as [its table](#fields-of-turnoptions) lists. [One session per conversation](sessions.md#one-session-per-conversation) shows the pattern an agent uses.
 
 ## Results
 
@@ -392,7 +394,7 @@ Results are for the `python` program, and `run_wasm` refuses them. A session tak
 
 ## A Store of Your Own
 
-`Wasiverse::new()` uses the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalog, and a compile cache of your choosing.
+`Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalog, and a compile cache of your choosing.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
@@ -414,7 +416,7 @@ fn main() -> Result<(), wasiverse::Error> {
 3
 ```
 
-[Running in Production](production.md) covers where to put the store and the cache when you deploy.
+[Run in Production](production.md) covers where to put the store and the cache when you deploy.
 
 ## Errors
 
@@ -433,12 +435,12 @@ fn main() -> Result<(), wasiverse::Error> {
 | `Error::InvalidGrant` | `INVALID_GRANT` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
 | `Error::Prepare` | `NOT_DOWNLOADED`, `INVALID_GRANT`, or `RUNTIME` | A program in the store could not be prepared to run. A missing or changed file is `NOT_DOWNLOADED`, and a path reserved for Python's library is `INVALID_GRANT` |
 | `Error::Store` | `NOT_DOWNLOADED` or `RUNTIME` | The store could not check a program's files, or a catalog could not be read. A file missing or changed is `NOT_DOWNLOADED`. It holds a `StoreError`, whose `source` is the reason behind it |
-| `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a WebAssembly file, set a limit, or read a file. It is also `RUNTIME` when your process put its own handler on a signal such as `SIGSEGV` after the engine started, which is at `Wasiverse::new`. A fault in a program could then end or hang the process, so no program code runs. Install your handler before that, and the engine passes it every fault that is not a program's |
+| `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a WebAssembly file, set a limit, or read a file. It is also `RUNTIME` when a handler for a fault signal such as `SIGSEGV` was set after the first wasiverse call, or a second WebAssembly engine was made in the process after it. Every later run then fails with an error that names the signal. Set the handler or make the engine first |
 | `Error::Io` | `RUNTIME` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
 
 `Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns, with the codes `TOOL_ERROR` and `TOOL_DENIED`. The program receives them, and the call does not fail.
 
-`e.code()` gives each error its code, the same in every library. A file that is missing from the store or does not match its pin is `NOT_DOWNLOADED`, whether `Error::NotDownloaded`, `Error::Prepare`, or `Error::Store` carries it.
+`e.code()` gives each error its code, the same in every library, as [errors in every library](results.md#errors-in-every-library) lists. A file that is missing from the store or does not match its pin is `NOT_DOWNLOADED`, whether `Error::NotDownloaded`, `Error::Prepare`, or `Error::Store` carries it.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
@@ -460,11 +462,11 @@ NOT_DOWNLOADED
 
 `Error` is marked `#[non_exhaustive]`, and a `match` on it needs a last arm for the rest. Its message is a sentence. A `main` that returns it prints the message and the variant's name.
 
-A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [Results and Errors](results.md#every-value-of-stopped) lists every value of `stopped`.
+A program that fails still returns a `Completed`, as [the result](results.md#the-result) describes.
 
 ## Stepping a Run by Hand
 
-`Wasiverse::start` begins a run and returns a `Run`. `Run::step` runs the program until it finishes or needs an answer from you, such as a tool call or a file operation on a mount, and `Run::answer` gives the answer. The library's own `run` is built on these, and so are the Python and Node libraries. Most callers never need them.
+`Wasiverse::start` begins a run and returns a `Run`. `Run::step` runs the program until it finishes or needs an answer from you, such as a tool call or a file operation on a mount, and `Run::answer` gives the answer. The library's own `run` is built on these, and so are the Python and Node libraries. Most callers never need them. [Stepping a Run](#stepping-a-run) lists each name.
 
 ## Reference
 
@@ -551,8 +553,6 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `snapshot` | A `Snapshot` to start from. The session is a fork of the session that made it | none |
 
 `staged_bytes_limit()`, `turn_timeout()`, and `snapshot_timeout()` give those limits with their defaults worked out.
-
-The shutdown that `shutdown_timeout` bounds calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. Close each session yourself, on a thread you choose, if a provider must not be called where the session is dropped. What the shutdown prints is dropped.
 
 ### Fields of `TurnOptions`
 
