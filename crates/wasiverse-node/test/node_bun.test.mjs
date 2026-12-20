@@ -2433,6 +2433,180 @@ function throwsWith(fn, code, message) {
   });
 }
 
+// The package loaded a second time, as a provider package with its own copy of the library, or
+// a bundle that inlines it, loads it beside the host's. Each of the package's JavaScript files
+// is loaded again; the addon is the one the process already holds.
+function libraryCopy(fresh) {
+  const req = createRequire(import.meta.url);
+  const root = path.resolve(__dirname, "..") + path.sep;
+  const lib = path.join(root, "lib");
+  const own = () =>
+    Object.keys(req.cache).filter(
+      (key) => key.startsWith(root) && key.endsWith(".cjs") && !key.includes(`${path.sep}node_modules${path.sep}`)
+    );
+  const saved = own().map((key) => [key, req.cache[key]]);
+  if (fresh) for (const key of own()) delete req.cache[key];
+  try {
+    return {
+      api: req(CJS_PATH),
+      mounts: req(path.join(lib, "mounts.cjs")),
+      errors: req(path.join(lib, "errors.cjs")),
+    };
+  } finally {
+    if (fresh) {
+      for (const key of own()) delete req.cache[key];
+      for (const [key, mod] of saved) req.cache[key] = mod;
+    }
+  }
+}
+
+// The answer a mount's path adapter gives one request, the way a run of the library `copy`
+// serves it, blocking or async: the reply, or the error as the engine gets it.
+async function servedBy(copy, provider, request, how) {
+  const { prepareMounts } = copy.mounts;
+  const { fsError } = copy.errors;
+  const adapter = prepareMounts([new copy.api.Mount(provider, "/m", { writable: true })]).served.get("/m");
+  try {
+    return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+  } catch (err) {
+    return fsError(err);
+  }
+}
+
+// A writable provider over `/a`, a file, and `/d`, an empty folder, whose functions that change
+// files make no change and return `value`.
+function returning(value, wrap = (v) => v) {
+  const missing = () => {
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  };
+  const st = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : p === "/a" ? { kind: "file", size: 1 } : missing());
+  return {
+    stat: (p) => wrap(st(p)),
+    list: () => wrap([]),
+    read: (p) => wrap(p === "/a" ? Buffer.from("a") : missing()),
+    write: () => wrap(value),
+    mkdir: () => wrap(value),
+    remove: () => wrap(value),
+    rmdir: () => wrap(value),
+    rename: () => wrap(value),
+  };
+}
+
+// One request that reaches each function that changes files.
+const CHANGE_REQUESTS = {
+  write: {
+    Open: {
+      path: "/n",
+      folder_only: false,
+      follow_symlinks: true,
+      open_flags: { create: true, exclusive: false, truncate: true },
+      access: "WriteOnly",
+      fd_flags: {},
+    },
+  },
+  mkdir: { Mkdir: { path: "/x" } },
+  remove: { Remove: { path: "/a" } },
+  rmdir: { Rmdir: { path: "/d" } },
+  rename: { Rename: { old_path: "/a", new_path: "/b" } },
+};
+
+testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_value_from_a_change_a_fault", async () => {
+  const here = libraryCopy(false);
+  const copy = libraryCopy(true);
+  const other = copy.api;
+  assert.notEqual(other.Errno, Errno, "the second copy is a copy of its own");
+  assert.notEqual(other.Errno.EACCES, Errno.EACCES);
+  assert.equal(Errno.EACCES, Errno.EACCES);
+  const clone = structuredClone(Errno.EACCES);
+  // Each value a provider might hand back for an errno, or by mistake, and what the program
+  // gets: an errno from either copy is that errno, and any other value is a fault, never a
+  // success, from every function that changes files.
+  const cases = [
+    ["this copy's Errno", Errno.EACCES, "Acces", false],
+    ["the other copy's Errno", other.Errno.EACCES, "Acces", false],
+    ["a structured clone", clone, "Io", true, "whose name is EACCES"],
+    ["a JSON copy", JSON.parse(JSON.stringify(Errno.EACCES)), "Io", true, 'the text "EACCES"'],
+    ["a look-alike", { name: "ENOENT" }, "Io", true, "whose name is ENOENT"],
+    ["an error returned", Object.assign(new Error("gone"), { code: "ENOENT" }), "Io", true, "whose code is ENOENT"],
+    ["an Errno's prototype", Object.create(Errno.prototype), "Io", true, "an object of type Errno"],
+    ["a number", 5, "Io", true, "the number 5"],
+    ["true", true, "Io", true, "the boolean true"],
+    ["text", "done", "Io", true, 'the text "done"'],
+    ["an object", { ok: true }, "Io", true, "an object of type Object"],
+  ];
+  for (const how of ["sync", "async"]) {
+    for (const [method, request] of Object.entries(CHANGE_REQUESTS)) {
+      for (const [lib, apiName] of [[here, "this copy"], [copy, "the other copy"]]) {
+        for (const [label, value, errno, isFault, said] of cases) {
+          const wrap = how === "async" ? (v) => Promise.resolve(v) : (v) => v;
+          const got = await servedBy(lib, returning(value, wrap), request, how);
+          const where = `${how} ${method} ${label} in ${apiName}`;
+          assert.equal(got.errno, errno, `${where}: ${JSON.stringify(got)}`);
+          assert.equal(got.is_fault, isFault, where);
+          if (isFault) {
+            assert.ok(got.message.startsWith(`${method}: returned `), `${where}: ${got.message}`);
+            assert.ok(got.message.includes(said), `${where}: ${got.message}`);
+          }
+          if (isFault && said.startsWith("whose")) {
+            assert.ok(got.message.includes("throw an error whose code is"), `${where}: ${got.message}`);
+          }
+        }
+        // Nothing, `undefined` or `null`, is the change made, as Python's `None` is.
+        for (const nothing of [undefined, null]) {
+          const got = await servedBy(lib, returning(nothing), request, how);
+          assert.ok(got.reply !== undefined, `${how} ${method} ${nothing}: ${JSON.stringify(got)}`);
+        }
+      }
+    }
+    // From `stat`, `list`, and `read`, the other copy's errno is that errno, and a look-alike a
+    // fault that says what it looks like.
+    const lookups = [
+      ["stat", { StatPath: { path: "/a", follow_symlinks: true } }],
+      ["list", CHANGE_REQUESTS.rmdir],
+      ["read", { Open: { ...CHANGE_REQUESTS.write.Open, path: "/a", open_flags: {}, access: "ReadOnly" } }],
+    ];
+    for (const [method, request] of lookups) {
+      const provider = returning(undefined);
+      provider[method] = () => other.Errno.ENOENT;
+      assert.deepEqual(await servedBy(here, provider, request, how), {
+        errno: "NoEnt",
+        message: `${method} returned ENOENT`,
+        is_fault: false,
+      });
+      provider[method] = () => clone;
+      const got = await servedBy(here, provider, request, how);
+      assert.equal(got.is_fault, true, method);
+      assert.ok(got.message.includes("whose name is EACCES, which is not an Errno"), got.message);
+    }
+  }
+  // A thrown error whose code is either copy's errno is that errno.
+  const thrower = returning(undefined);
+  thrower.mkdir = () => {
+    throw Object.assign(new Error("no"), { code: other.Errno.EPERM });
+  };
+  assert.equal((await servedBy(here, thrower, CHANGE_REQUESTS.mkdir, "sync")).errno, "Perm");
+
+  // A whole run: the other copy's errno from `write` refuses the program's create, as this
+  // copy's does, and a structured clone is a fault, in `runWasm` and `runWasmAsync`.
+  const writeWasm = loadWasm("write_and_trap");
+  for (const [value, cause] of [
+    [other.Errno.EACCES, "denied"],
+    [clone, "fault"],
+  ]) {
+    for (const runner of [runWasm, runWasmAsync]) {
+      const store = returning(value);
+      store.stat = (p) => {
+        if (p === "/") return { kind: "dir" };
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      };
+      const done = await runner(writeWasm, ["prog"], { mounts: [new Mount(store, "/", { writable: true })] });
+      assert.equal(done.files.refused.length, 1, JSON.stringify(done.files));
+      assert.equal(done.files.refused[0].cause, cause);
+      assert.equal(done.files.faults.length, cause === "fault" ? 1 : 0);
+    }
+  }
+});
+
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);

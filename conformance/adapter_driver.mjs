@@ -45,6 +45,9 @@ class Tree {
     this.cancelOn = c.cancel_on;
     this.controller = controller;
     this.writeReturns = c.write_returns;
+    // The value each function that changes files returns in place of nothing, by function and
+    // path, once it has made its change.
+    this.changeReturns = c.change_returns || {};
     this.rootIsFile = Boolean(c.root_is_file);
     // The time each `stat` gives, in nanoseconds, a BigInt since it is past 2^53.
     this.time = c.mtime_ns === undefined ? {} : { mtimeNs: BigInt(c.mtime_ns) };
@@ -120,7 +123,7 @@ class Tree {
     // A case may have each write answer an errno, which keeps nothing.
     if (answer && typeof answer === "object") return Errno[answer.errno];
     this.fileBytes.set(p, Buffer.from(data));
-    return answer;
+    return this.returned("write", p, answer);
   }
 
   mkdir(p) {
@@ -128,12 +131,14 @@ class Tree {
     if (this.folders.has(p) || this.fileBytes.has(p)) throw fail("EEXIST");
     if (!this.folders.has(parentOf(p))) throw fail("ENOENT");
     this.folders.add(p);
+    return this.returned("mkdir", p);
   }
 
   remove(p) {
     this.asked(["remove", p]);
     if (this.folders.has(p)) throw fail("EISDIR");
     if (!this.fileBytes.delete(p)) throw fail("ENOENT");
+    return this.returned("remove", p);
   }
 
   rmdir(p) {
@@ -142,6 +147,7 @@ class Tree {
     if (!this.folders.has(p)) throw fail("ENOENT");
     if (this.children(p).length) throw fail("ENOTEMPTY");
     this.folders.delete(p);
+    return this.returned("rmdir", p);
   }
 
   rename(a, b) {
@@ -150,11 +156,18 @@ class Tree {
       const moved = (q) => (q === a || q.startsWith(`${a}/`) ? b + q.slice(a.length) : q);
       this.folders = new Set([...this.folders].map(moved));
       this.fileBytes = new Map([...this.fileBytes].map(([q, data]) => [moved(q), data]));
-      return;
+      return this.returned("rename", a);
     }
     if (!this.fileBytes.has(a)) throw fail("ENOENT");
     this.fileBytes.set(b, this.fileBytes.get(a));
     this.fileBytes.delete(a);
+    return this.returned("rename", a);
+  }
+
+  // What the function `method` returns for `p` once it has made its change.
+  returned(method, p, otherwise = undefined) {
+    const key = `${method} ${p}`;
+    return Object.hasOwn(this.changeReturns, key) ? this.changeReturns[key] : otherwise;
   }
 
   tree() {

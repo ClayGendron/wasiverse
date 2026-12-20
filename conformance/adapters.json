@@ -400,22 +400,32 @@
       }
     },
     {
-      "id": "a_write_that_returns_a_value_is_kept",
-      "files": {},
-      "write_returns": 5,
-      "code": "open('/w/a.txt', 'w').write('kept')\nprint(open('/w/a.txt').read())\n",
+      "id": "a_method_that_changes_files_and_returns_a_value_is_a_fault",
+      "files": {
+        "/a.txt": "a",
+        "/b.txt": "b",
+        "/f.txt": "f"
+      },
+      "faults_by_place": true,
+      "change_returns": {
+        "mkdir /m": 5,
+        "mkdir /n": null,
+        "remove /a.txt": "EACCES",
+        "rmdir /e": {
+          "name": "EACCES"
+        },
+        "rename /b.txt": true,
+        "write /d.txt": {
+          "code": "ENOENT"
+        },
+        "write /f.txt": [
+          1
+        ]
+      },
+      "code": "import os\ndef t(name, f):\n    try:\n        f()\n        print(name, 'ok')\n    except OSError as e:\n        print(name, e.errno)\nos.mkdir('/w/e')\nt('mkdir', lambda: os.mkdir('/w/m'))\nt('mkdir null', lambda: os.mkdir('/w/n'))\nt('remove', lambda: os.remove('/w/a.txt'))\nt('rmdir', lambda: os.rmdir('/w/e'))\nt('rename', lambda: os.rename('/w/b.txt', '/w/c.txt'))\nt('create', lambda: open('/w/d.txt', 'w').close())\nf = open('/w/f.txt', 'r+')\nf.write('x')\nt('close', f.close)\n",
       "expect": {
-        "stdout": "kept\n",
-        "faults": [],
-        "refused": [],
-        "tree": {
-          "files": {
-            "/a.txt": "kept"
-          },
-          "dirs": [
-            "/"
-          ]
-        }
+        "stdout": "mkdir 29\nmkdir null ok\nremove 29\nrmdir 29\nrename 29\ncreate 29\nclose 29\n",
+        "faults_count": 6
       }
     },
     {

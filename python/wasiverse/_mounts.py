@@ -406,10 +406,15 @@ class _PathMountAdapter:
     ) -> Errno | None:
         if not ok:
             return res if type(res) is Errno else Errno.EIO
-        # A returned `Errno` is that error. Any other value means nothing and is ignored, as
-        # Node ignores what a function returns, since the change was made.
+        # A returned `Errno` is that error, and `None` the change made. Any other value is the
+        # provider's fault, never a success, so the program is not told of a change the provider
+        # may not have made, as in Node.
         if type(res) is Errno:
             return res
+        if res is not None:
+            reason = f"bad answer: {type(res).__name__}, where it returns None or an Errno"
+            self._fault(method, reason)
+            return Errno.EIO
         return None
 
     def _parse_list_result(

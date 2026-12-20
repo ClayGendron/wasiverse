@@ -283,15 +283,21 @@ const ERRNO_NAMES = {
   EXDEV: "Xdev",
 };
 
-// Each errno a mount's code may give a file call. Each is one frozen value, compared by identity,
-// so no text a provider returns, such as a file's, is ever taken for an errno. Its string form is
-// its name, so a thrown error may carry it as its `code`, as Node's own file errors carry the
-// name: `throw Object.assign(new Error(m), { code: Errno.ENOENT })`. Only the library makes one.
+// The key under which each errno holds its name. It is the same symbol in every copy of the
+// library a process loads, so an errno one copy made is an errno to every other copy, while a
+// structured clone or a JSON copy, which drop it, is not one.
+const ERRNO_BRAND = Symbol.for("wasiverse.errno");
+
+// Each errno a mount's code may give a file call. Each is one frozen value, so no text a provider
+// returns, such as a file's, is ever taken for an errno. Its string form is its name, so a thrown
+// error may carry it as its `code`, as Node's own file errors carry the name:
+// `throw Object.assign(new Error(m), { code: Errno.ENOENT })`. Only the library makes one.
 const MAKING = Symbol("making an Errno");
 class Errno {
   constructor(making, name) {
     if (making !== MAKING) throw invalid("an Errno is one of the library's, such as Errno.ENOENT");
     this.name = name;
+    Object.defineProperty(this, ERRNO_BRAND, { value: name });
     Object.freeze(this);
   }
 
@@ -309,9 +315,23 @@ for (const name of Object.keys(ERRNO_NAMES)) {
 Object.freeze(Errno.prototype);
 Object.freeze(Errno);
 
-// Whether a value a provider returned is one of the library's errnos.
+// The name of the errno a value a provider returned is, or undefined when it is none. The value
+// is an errno when it holds the brand as its own, with a name the library knows, whichever copy
+// of the library made it. Reading the brand never throws, and never reads a prototype.
+function errnoName(value) {
+  if (value === null || typeof value !== "object") return undefined;
+  let name;
+  try {
+    name = Object.getOwnPropertyDescriptor(value, ERRNO_BRAND)?.value;
+  } catch {
+    return undefined;
+  }
+  return typeof name === "string" && Object.hasOwn(ERRNO_NAMES, name) ? name : undefined;
+}
+
+// Whether a value a provider returned is an errno.
 function isErrno(value) {
-  return value instanceof Errno && Errno[value.name] === value;
+  return errnoName(value) !== undefined;
 }
 
 // The library's name for the errno an error names in `code`, or undefined when it names none
@@ -403,6 +423,7 @@ module.exports = {
   ERROR_CODES,
   Errno,
   isErrno,
+  errnoName,
   invalid,
   normalizeError,
   errorMessageOf,

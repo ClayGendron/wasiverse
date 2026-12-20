@@ -13,7 +13,7 @@ const {
   madeHere,
   codeOf,
   FAULT,
-  isErrno,
+  errnoName,
   Errno,
   ownOptions,
   refuseUnknown,
@@ -540,20 +540,75 @@ function checkedStatAt(pathKey) {
 
 // A provider's answer, read and checked. An exception the reading raises is the mount's fault.
 function readAnswer(name, value, check) {
-  const out = answered(name, value);
   try {
-    return check(out);
+    return check(answered(name, value));
   } catch (err) {
     throw readingFault(err, `${name}: `);
   }
 }
 
-// A returned `Errno` is that error, from every function, as in Python. An `Errno` is a value of
-// its own, so a string a provider returns is always data, never an errno. The functions that
-// change what a provider holds return nothing, and any other value they return is ignored.
+// A returned `Errno` is that error, from every function, as in Python, whichever copy of the
+// library made it. An `Errno` is a value of its own, so a string `read` returns is always data,
+// never an errno. A function that changes what a provider holds returns nothing, `undefined` or
+// `null`, as Python's returns `None`, and any other value is the mount's fault, never a success:
+// the program is not told of a change the provider may not have made.
 function answered(name, value) {
-  if (isErrno(value)) throw fsErr(`${name} returned ${value.name}`, value.name);
+  const errno = errnoName(value);
+  if (errno !== undefined) throw fsErr(`${name} returned ${errno}`, errno);
+  const like = lookalikeErrno(value, CHANGING_METHODS.includes(name));
+  if (like !== undefined) {
+    throw providerFault(
+      `${name}: returned ${like}, which is not an Errno: return one of the library's Errno, or ` +
+        `throw an error whose code is the errno's name`
+    );
+  }
+  if (CHANGING_METHODS.includes(name) && value !== undefined && value !== null) {
+    throw providerFault(`${name}: returned ${described(value)}, where it returns nothing or an Errno`);
+  }
   return value;
+}
+
+// What a value that reads as an errno but is not one is, as a fault names it: an object whose
+// own `name` or `code` is an errno's name, such as a structured clone of an `Errno`, an error
+// returned rather than thrown, or, from a function that changes files, an errno's name as text.
+// Undefined for any other value. Reading the value never throws.
+function lookalikeErrno(value, nameIsText) {
+  try {
+    if (typeof value === "string") {
+      return nameIsText && Object.hasOwn(Errno, value) ? `the text ${JSON.stringify(value)}` : undefined;
+    }
+    if (value === null || typeof value !== "object") return undefined;
+    for (const key of ["name", "code"]) {
+      const named = Object.getOwnPropertyDescriptor(value, key)?.value;
+      if (typeof named === "string" && Object.hasOwn(Errno, named)) {
+        return `${described(value)} whose ${key} is ${named}`;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+// A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
+function described(value) {
+  switch (typeof value) {
+    case "string":
+      return `the text ${JSON.stringify(value.length > 40 ? `${value.slice(0, 40)}...` : value)}`;
+    case "number":
+    case "bigint":
+    case "boolean":
+      return `the ${typeof value} ${String(value)}`;
+    case "object":
+      return value === null ? "null" : `an object of type ${kindOf(value)}`;
+    default:
+      return `a ${typeof value}`;
+  }
+}
+
+// A fault of the provider's, whose message is the reason the record keeps.
+function providerFault(reason) {
+  return Object.assign(fsErr(reason, "EIO"), { [FAULT]: true });
 }
 
 // The folder that holds `pathKey`, a path of the mount.

@@ -9,17 +9,17 @@ whose provider is async, and an async run whose provider is not. Python's async 
 by cancelling its task, which gives no result, so a case that cancels runs blocking in Python.
 
 A case names the adapter's rule it holds: the handle table, an open with truncate, a created
-file, a rename or a removal of an open file, the bound on staged bytes, when a write reaches the
-provider, a staged file that keeps what the provider was given and reads zeros where it grew,
-what a stop leaves behind, a failed lookup at a create, setting times and reading a
-link, which errors are answers and which are faults, the cut on a fault's reason, the caps on
-the record, a cancel set inside a provider call, a path whose last part is `.`, a name with a
-colon, every errno a provider may raise, what a `write` returns, a root that `stat` calls a
-file, the inode a rename keeps, a listing of a removed folder, a truncating open beside another
-open file, a read-only mount, the creates, mkdirs, removes, and renames Linux refuses, which
-reach no method that changes anything, an open that asks for a folder, what a stat gives and
-what the adapter makes, an errno a lookup returns, and an emptying open whose lookup is
-refused. The program's output, the calls each provider was asked in their order, the
+file, a rename or a removal of an open file, the bound on staged bytes, when a write reaches
+the provider, a staged file that keeps what the provider was given and reads zeros where it
+grew, what a stop leaves behind, a failed lookup at a create, setting times and reading a link,
+which errors are answers and which are faults, the cut on a fault's reason, the caps on the
+record, a cancel set inside a provider call, a path whose last part is `.`, a name with a
+colon, every errno a provider may raise, what a method that changes files returns, a root that
+`stat` calls a file, the inode a rename keeps, a listing of a removed folder, a truncating open
+beside another open file, a read-only mount, the creates, mkdirs, removes, and renames Linux
+refuses, which reach no method that changes anything, an open that asks for a folder, what a
+stat gives and what the adapter makes, an errno a lookup returns, and an emptying open whose
+lookup is refused. The program's output, the calls each provider was asked in their order, the
 providers' trees after the run, and the run's file record must be the same in both, and the
 same each way it runs.
 
@@ -95,6 +95,9 @@ class Tree:
         self.cancel_on: list[str] | None = case.get("cancel_on")
         self.cancel = cancel
         self.write_returns: Any = case.get("write_returns")
+        # The value each method that changes files returns in place of nothing, by method and
+        # path, once it has made its change.
+        self.change_returns: dict[str, Any] = case.get("change_returns", {})
         self.root_is_file: bool = case.get("root_is_file", False)
         # The time each `stat` gives, in nanoseconds; digits in the case, since it is past 2^53.
         self.mtime_ns = int(case.get("mtime_ns", "0"))
@@ -187,9 +190,9 @@ class Tree:
         if isinstance(self.write_returns, dict):
             return Errno[self.write_returns["errno"]]
         self.files[path] = bytes(data)
-        return self.write_returns
+        return self.change_returns.get(f"write {path}", self.write_returns)
 
-    def mkdir(self, path: str) -> Errno | None:
+    def mkdir(self, path: str) -> Any:
         trouble = self._asked("mkdir", path)
         if trouble is not None:
             return trouble
@@ -198,9 +201,9 @@ class Tree:
         if _parent(path) not in self.dirs:
             return Errno.ENOENT
         self.dirs.add(path)
-        return None
+        return self.change_returns.get(f"mkdir {path}")
 
-    def remove(self, path: str) -> Errno | None:
+    def remove(self, path: str) -> Any:
         trouble = self._asked("remove", path)
         if trouble is not None:
             return trouble
@@ -208,9 +211,9 @@ class Tree:
             return Errno.EISDIR
         if self.files.pop(path, None) is None:
             return Errno.ENOENT
-        return None
+        return self.change_returns.get(f"remove {path}")
 
-    def rmdir(self, path: str) -> Errno | None:
+    def rmdir(self, path: str) -> Any:
         trouble = self._asked("rmdir", path)
         if trouble is not None:
             return trouble
@@ -221,9 +224,9 @@ class Tree:
         if self._children(path):
             return Errno.ENOTEMPTY
         self.dirs.discard(path)
-        return None
+        return self.change_returns.get(f"rmdir {path}")
 
-    def rename(self, old_path: str, new_path: str) -> Errno | None:
+    def rename(self, old_path: str, new_path: str) -> Any:
         trouble = self._asked("rename", old_path, new_path)
         if trouble is not None:
             return trouble
@@ -235,11 +238,11 @@ class Tree:
 
             self.dirs = {moved(d) for d in self.dirs}
             self.files = {moved(p): data for p, data in self.files.items()}
-            return None
+            return self.change_returns.get(f"rename {old_path}")
         if old_path not in self.files:
             return Errno.ENOENT
         self.files[new_path] = self.files.pop(old_path)
-        return None
+        return self.change_returns.get(f"rename {old_path}")
 
     def tree(self) -> dict[str, Any]:
         files = {p: data.decode("latin-1") for p, data in sorted(self.files.items())}
@@ -261,16 +264,16 @@ class AsyncTree(Tree):
     async def write(self, path: str, data: bytes) -> Any:
         return Tree.write(self, path, data)
 
-    async def mkdir(self, path: str) -> Errno | None:  # type: ignore[override]
+    async def mkdir(self, path: str) -> Any:
         return Tree.mkdir(self, path)
 
-    async def remove(self, path: str) -> Errno | None:  # type: ignore[override]
+    async def remove(self, path: str) -> Any:
         return Tree.remove(self, path)
 
-    async def rmdir(self, path: str) -> Errno | None:  # type: ignore[override]
+    async def rmdir(self, path: str) -> Any:
         return Tree.rmdir(self, path)
 
-    async def rename(self, old_path: str, new_path: str) -> Errno | None:  # type: ignore[override]
+    async def rename(self, old_path: str, new_path: str) -> Any:
         return Tree.rename(self, old_path, new_path)
 
 

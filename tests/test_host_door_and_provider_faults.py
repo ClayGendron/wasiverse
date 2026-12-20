@@ -554,20 +554,20 @@ def test_a_provider_that_raises_to_stop_stops_the_caller(error: type[BaseExcepti
 # Wrong answers from the write half, each given at each point a write reaches the provider: when a
 # file is opened for writing, when a written file is closed, at a call that is not a write, and
 # for a file still open when the program exits. A coroutine in a run that blocks never ran, so
-# the change was not made.
+# the change was not made. A value that is neither None nor an `Errno` is no answer either,
+# whatever the method did, so the program is never told of a change that may not have been made.
+NOT_NOTHING = "where it returns None or an Errno"
 WRONG_WRITE_ANSWERS: dict[str, tuple[Callable[[], Any], str]] = {
     "a coroutine": (lambda: _coroutine(), "bad answer: coroutine"),
     "a nameless exception": (lambda: _raising(_Nameless("x"))(), "_Nameless: x"),
-}
-
-# Values the write half returns after it made the change. None of them is an `Errno`, so each
-# means nothing, as what a Node function returns means nothing.
-IGNORED_WRITE_ANSWERS: dict[str, Callable[[], Any]] = {
-    "a fake Errno 0": lambda: _FakeErrno(0),
-    "a fake Errno past i32": lambda: _FakeErrno(2**32 + 8),
-    "0": lambda: 0,
-    "a str": lambda: "ok",
-    "True": lambda: True,
+    "a fake Errno 0": (lambda: _FakeErrno(0), f"bad answer: _FakeErrno, {NOT_NOTHING}"),
+    "a fake Errno past i32": (
+        lambda: _FakeErrno(2**32 + 8),
+        f"bad answer: _FakeErrno, {NOT_NOTHING}",
+    ),
+    "0": (lambda: 0, f"bad answer: int, {NOT_NOTHING}"),
+    "a str": (lambda: "ok", f"bad answer: str, {NOT_NOTHING}"),
+    "True": (lambda: True, f"bad answer: bool, {NOT_NOTHING}"),
 }
 
 WRITE_EACH = r"""
@@ -655,38 +655,6 @@ def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> Non
             assert got == f"{method}: {error}", (name, path, faults)
     assert len(faults) == 4 * len(names)
     assert [str(w.message) for w in caught] == []
-
-
-@pytest.mark.usefixtures("artifacts_ready")
-def test_a_value_a_write_returns_that_is_no_errno_is_ignored() -> None:
-    """A value other than None or an `Errno` from the write half is ignored at each point a write
-    reaches the provider: every call is answered, nothing is refused, and no fault is recorded."""
-    provider = MemoryProvider()
-    names = list(IGNORED_WRITE_ANSWERS)
-    for i, name in enumerate(names):
-        make = IGNORED_WRITE_ANSWERS[name]
-
-        def after(path: str, data: bytes = b"", make: Callable[[], Any] = make) -> Any:
-            provider.files[path] = bytes(data)
-            return make()
-
-        def made(path: str, make: Callable[[], Any] = make) -> Any:
-            return make()
-
-        for point in ("open", "close", "exit"):
-            provider.answers[("write", f"/{point}{i}")] = after
-        provider.answers[("mkdir", f"/call{i}")] = made
-    done = wasiverse.run(
-        "python",
-        ["-c", WRITE_EACH, str(len(names))],
-        mounts=[Mount(provider, "/w", writable=True)],
-    )
-    assert (done.exit_code, done.stopped, done.stderr) == (0, None, b""), done.stderr[-1500:]
-    out = json.loads(done.stdout)
-    assert out == dict.fromkeys(out, "answered") and len(out) == 3 * len(names), out
-    assert (done.files.refused, done.files.refused_total, done.files.faults) == ((), 0, ())
-    for i in range(len(names)):
-        assert (provider.files[f"/close{i}"], provider.files[f"/exit{i}"]) == (b"x", b"x")
 
 
 # Two files opened for writing and written, then left open while the run is stopped from outside.
