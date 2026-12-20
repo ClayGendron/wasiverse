@@ -251,8 +251,10 @@ function jsonText(value, where, mend = false, depth = 0) {
     case "number":
       if (!Number.isFinite(value)) throw invalid(`${where} must be a finite number`);
       return JSON.stringify(value);
-    case "string":
-      return JSON.stringify(wellFormedText(value, where, mend));
+    case "string": {
+      const text = wellFormedText(value, where, mend);
+      return joining(() => JSON.stringify(text));
+    }
     case "object": {
       if (value === null) return "null";
       if (depth >= MAX_DEPTH) {
@@ -263,9 +265,10 @@ function jsonText(value, where, mend = false, depth = 0) {
         const items = [];
         for (let i = 0; i < value.length; i++) {
           const item = Object.hasOwn(value, i) ? value[i] : undefined;
-          items.push(jsonText(item, `${where}[${i}]`, mend, depth + 1));
+          const at = joining(() => `${where}[${i}]`);
+          items.push(jsonText(item, at, mend, depth + 1));
         }
-        return `[${items.join(",")}]`;
+        return joining(() => `[${items.join(",")}]`);
       }
       checkPlain(value, where);
       const fields = [];
@@ -275,10 +278,11 @@ function jsonText(value, where, mend = false, depth = 0) {
         if (!mend && !key.isWellFormed()) {
           throw invalid(`${where} has a key with a lone surrogate, which is not text`);
         }
-        const name = JSON.stringify(mend ? key.toWellFormed() : key);
-        fields.push(`${name}:${jsonText(item, `${where}.${key}`, mend, depth + 1)}`);
+        const at = joining(() => `${where}.${key}`);
+        const text = jsonText(item, at, mend, depth + 1);
+        fields.push(joining(() => `${JSON.stringify(mend ? key.toWellFormed() : key)}:${text}`));
       }
-      return `{${fields.join(",")}}`;
+      return joining(() => `{${fields.join(",")}}`);
     }
     default:
       throw invalid(`${where} cannot be sent`);
@@ -298,14 +302,30 @@ function checkArray(value, where) {
   if (!isPlainArray(value)) throw invalid(`${where} must be an array`);
 }
 
-// What `build` returns, or, when the text it builds is longer than one JavaScript string may
+// The runtime's own refusals of a string past the longest, met while the library joined text.
+// A RangeError the caller's code throws, from a getter read on the way, is never among them, so
+// it comes back as the caller threw it.
+const OVERLONG = new WeakSet();
+
+// What `join` returns. It joins text the library already holds and reads no value of the
+// caller's, so a RangeError from it is the runtime's refusal of a string too long.
+function joining(join) {
+  try {
+    return join();
+  } catch (err) {
+    if (err instanceof RangeError) OVERLONG.add(err);
+    throw err;
+  }
+}
+
+// What `build` returns, or, when the text it joins is longer than one JavaScript string may
 // hold, a refusal with a code that says which text was too long. The runtime's own error for it
-// has no code, and is kept as the cause.
+// has no code, and is kept as the cause. Any other error, the caller's own among them, passes.
 function withinOneString(build, what) {
   try {
     return build();
   } catch (err) {
-    if (!(err instanceof RangeError) || err.code !== undefined) throw err;
+    if (!OVERLONG.has(err)) throw err;
     throw Object.assign(invalid(`${what} is too long for one JavaScript string`, RangeError), { cause: err });
   }
 }
@@ -555,6 +575,7 @@ module.exports = {
   isObjectPrototype,
   jsonText,
   withinOneString,
+  joining,
   MAX_DEPTH,
   ownValue,
   hasTestSwitches,

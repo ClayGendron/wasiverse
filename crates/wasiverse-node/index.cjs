@@ -20,6 +20,7 @@ const {
   checkPlain,
   jsonText,
   withinOneString,
+  joining,
   ownValue,
   hasTestSwitches,
   refuseUnknown,
@@ -378,7 +379,10 @@ function jsonOf(native) {
 function optionsText(native, what, { mounts, stdin }) {
   const most = (testSendableChars ?? sendableChars()) + OTHER_OPTIONS_ROOM;
   const piece = (key, value) =>
-    withinOneString(() => `${JSON.stringify(key)}:${jsonText(value, `options.${key}`)}`, `options.${key} of ${what}`);
+    withinOneString(() => {
+      const text = jsonText(value, `options.${key}`);
+      return joining(() => `${JSON.stringify(key)}:${text}`);
+    }, `options.${key} of ${what}`);
   const pieces = new Map();
   for (const key of Object.keys(native)) {
     if (native[key] !== undefined) pieces.set(key, piece(key, native[key]));
@@ -402,7 +406,7 @@ function optionsText(native, what, { mounts, stdin }) {
     pieces.set("mounts", piece("mounts", native.mounts));
   }
   if (stdin !== undefined) pieces.set("stdinB64", piece("stdinB64", stdin.toString("base64")));
-  return withinOneString(() => `{${[...pieces.values()].join(",")}}`, `the options of ${what}`);
+  return withinOneString(() => joining(() => `{${[...pieces.values()].join(",")}}`), `the options of ${what}`);
 }
 
 // The output callback, which receives each piece of output as `{ stream, data, truncated }`.

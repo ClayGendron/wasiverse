@@ -5944,6 +5944,31 @@ testCase("the_other_options_count_toward_the_one_string_sent", () => {
   }
 });
 
+// The runtime refuses a string past the longest with a `RangeError` of no code. Met while the
+// library joins text, it becomes a refusal with a code that names the text, the runtime's error
+// kept as its cause. A `RangeError` the caller's own code throws, from a getter the library reads
+// on the way, is the caller's own, and comes back as it was thrown.
+testCase("only_text_too_long_for_one_string_is_refused_as_too_long", () => {
+  const { errors } = libraryCopy(false);
+  const runtime = new RangeError("Invalid string length");
+  assert.throws(
+    () => errors.withinOneString(() => errors.joining(() => { throw runtime; }), "the options of a run"),
+    (err) => {
+      assert.ok(err instanceof RangeError);
+      assert.equal(err.code, ERROR_CODES.INVALID);
+      assert.equal(err.message, "the options of a run is too long for one JavaScript string");
+      assert.equal(err.cause, runtime);
+      return true;
+    }
+  );
+  const mine = new RangeError("mine");
+  assert.throws(() => errors.withinOneString(() => { throw mine; }, "the options of a run"), (err) => err === mine);
+  const throwing = { type: "object", get properties() { throw mine; } };
+  for (const schemas of [{ inputSchema: throwing }, { inputSchema: { type: "object" }, outputSchema: throwing }]) {
+    assert.throws(() => tool({ name: "t", description: "T.", fn: () => 1, ...schemas }), (err) => err === mine);
+  }
+});
+
 // The memory mounts of a run or a session hold at most `maxStagedBytes` together: their starting
 // files, read-only or writable, and the program's writes. The program, shared with the Python
 // and Rust checks, sets the sizes of files in `/m` from a script and writes each errno as a byte.
