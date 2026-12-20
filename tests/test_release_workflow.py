@@ -1754,35 +1754,153 @@ def test_a_failed_guest_build_keeps_the_python_layers_it_made(wf: dict[str, Any]
 # signs, attests, or publishes. A cache that feeds nothing shipped is named here with its reason.
 CACHES_THAT_FEED_NOTHING_SHIPPED: dict[tuple[str, str], str] = {}
 OFF_ON_A_TAG = "needs.plan-lane.outputs.is_tag != 'true'"
+# The actions read for a cache of their own and found to keep none. Any other action is refused
+# until it is read and named here or given a rule below.
+KEEPS_NO_CACHE = ("actions/checkout", "actions/upload-artifact", "actions/attest")
+KEEPS_NO_CACHE += ("astral-sh/attest-action",)
+# Bytes from another run or from a cache, reached from a script: a cache tool, a wrapper that
+# serves the compiler's output from one, or a download of another run's files.
+CACHE_IN_A_SCRIPT = re.compile(
+    r"\bsccache\b|RUSTC_WRAPPER|SCCACHE_|rust-cache|actions/cache|ACTIONS_CACHE_URL"
+    r"|\bgh\s+cache\b|\bgh\s+run\s+download\b|\bgh\s+api\b[^\n]*actions/(?:caches|artifacts)"
+)
+CACHE_IN_AN_ENV = re.compile(r"^(?:RUSTC_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|SCCACHE_\w*)$")
+
+
+def walked_steps(
+    root: Path, steps: list[dict[str, Any]], where: str, seen: tuple[str, ...] = ()
+) -> list[tuple[str, dict[str, Any], bool]]:
+    """Each step, whether it is a local action whose own steps were read, and after such a step
+    the steps of its action file, walked the same way."""
+    import yaml
+
+    found = []
+    for step in steps:
+        uses = str(step.get("uses", ""))
+        folder = root / uses
+        files = [folder / n for n in ("action.yml", "action.yaml") if (folder / n).is_file()]
+        if not uses.startswith("./") or not files or uses in seen:
+            found.append((where, step, False))
+            continue
+        runs = (yaml.safe_load(files[0].read_text(encoding="utf-8")) or {}).get("runs", {})
+        read = runs.get("using") == "composite"
+        found.append((where, step, read))
+        if read:
+            found += walked_steps(root, runs.get("steps", []), f"{where} > {uses}", (*seen, uses))
+    return found
+
+
+def cache_faults(wf: dict[str, Any], root: Path = REPO_ROOT) -> tuple[list[str], list[str]]:
+    """Every way a step could feed a tag's run bytes another run made, and the restores found."""
+    faults: list[str] = []
+    restores: list[str] = []
+
+    def envs(where: str, env: Any) -> None:
+        for key, value in (env or {}).items():
+            if CACHE_IN_AN_ENV.match(str(key)) or "sccache" in str(value):
+                faults.append(f"{where}: env {key} serves the build from a cache")
+
+    envs("the workflow", wf.get("env"))
+    for name, j in wf["jobs"].items():
+        if "uses" in j:
+            faults.append(f"{name}: calls another workflow, whose steps are not read here")
+        envs(name, j.get("env"))
+        for where, step, read in walked_steps(root, list(j.get("steps", [])), name):
+            uses = str(step.get("uses", ""))
+            given = step.get("with") or {}
+            label = f"{where}: {step.get('name', uses or 'a run step')}"
+            envs(label, step.get("env"))
+            if CACHE_IN_A_SCRIPT.search(str(step.get("run", ""))):
+                faults.append(f"{label}: its script reaches a cache or another run's files")
+            action = uses.split("@", 1)[0]
+            condition = str(step.get("if", ""))
+            # One condition joined by `&&` alone, so no other clause can let a tag through.
+            off_on_a_tag = OFF_ON_A_TAG in condition and "||" not in condition
+            if not uses:
+                continue
+            if action in ("actions/cache", "actions/cache/restore"):
+                restores.append(label)
+                if (name, str(step.get("name", uses))) in CACHES_THAT_FEED_NOTHING_SHIPPED:
+                    continue
+                if not off_on_a_tag or "plan-lane" not in needs(wf, name):
+                    faults.append(f"{label}: restores a cache on a tag")
+            elif action == "actions/cache/save":
+                # A tag restores none, so a cache a tag saved would be read by no run.
+                if not off_on_a_tag:
+                    faults.append(f"{label}: saves a cache on a tag")
+            elif action == "astral-sh/setup-uv":
+                if str(given.get("enable-cache")).lower() != "false":
+                    faults.append(f"{label}: uv's own cache is on")
+            elif action == "actions/setup-node":
+                if str(given.get("package-manager-cache")).lower() != "false":
+                    faults.append(f"{label}: Node's own cache is on")
+            elif action == "actions/download-artifact":
+                # Without these the download reads this run's uploads alone.
+                taken = {"run-id", "github-token", "repository"} & set(given)
+                if taken:
+                    faults.append(f"{label}: downloads from another run ({sorted(taken)})")
+            elif uses.startswith("./"):
+                if not read:
+                    faults.append(f"{label}: a local action whose steps are not read here")
+            elif action not in KEEPS_NO_CACHE:
+                faults.append(f"{label}: {action} is an action not read for a cache")
+    return faults, restores
 
 
 def test_a_tag_restores_no_cache_that_feeds_a_shipped_file(wf: dict[str, Any]) -> None:
-    restores = []
-    for name, j in wf["jobs"].items():
-        for step in j.get("steps", []):
-            uses = str(step.get("uses", ""))
-            given = step.get("with") or {}
-            where = (name, str(step.get("name", uses)))
-            if uses.startswith(("actions/cache@", "actions/cache/restore@")):
-                restores.append(where)
-                if where in CACHES_THAT_FEED_NOTHING_SHIPPED:
-                    continue
-                # One condition joined by `&&` alone, so no other clause can let a tag through.
-                condition = str(step.get("if", ""))
-                assert OFF_ON_A_TAG in condition and "||" not in condition, where
-                assert "plan-lane" in needs(wf, name), where
-            elif uses.startswith("actions/cache/save@"):
-                # A tag restores none, so a cache a tag saved would be read by no run.
-                condition = str(step.get("if", ""))
-                assert OFF_ON_A_TAG in condition and "||" not in condition, where
-            elif uses.startswith("astral-sh/setup-uv@"):
-                assert str(given.get("enable-cache")).lower() == "false", where
-            elif uses.startswith("actions/setup-node@"):
-                assert str(given.get("package-manager-cache")).lower() == "false", where
-            else:
-                # A setup action that keeps a cache of its own would need a line above.
-                assert not re.match(r"[^/]+/(setup-|rust-cache|cache)", uses), where
-    assert restores == [("build-guests-linux", "Restore Python 28-step layer cache")]
+    faults, restores = cache_faults(wf)
+    assert faults == []
+    assert restores == ["build-guests-linux: Restore Python 28-step layer cache"]
+
+
+def test_the_cache_check_finds_each_way_around_it(wf: dict[str, Any], tmp_path: Path) -> None:
+    pin = "@" + "0" * 40
+
+    def planted(*steps: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
+        built = dict(job(wf, "build-guests-linux"))
+        built["steps"] = [*built["steps"], *steps]
+        if env:
+            built["env"] = {**built.get("env", {}), **env}
+        return {**wf, "jobs": {**wf["jobs"], "build-guests-linux": built}}
+
+    download = {"uses": f"actions/download-artifact{pin}", "with": {"name": "packed-x"}}
+    restore = {"uses": f"actions/cache/restore{pin}", "with": {"key": "k", "path": "p"}}
+    local = tmp_path / ".github" / "actions" / "layers"
+    local.mkdir(parents=True)
+    composite = {"runs": {"using": "composite", "steps": [restore]}}
+    import yaml
+
+    (local / "action.yml").write_text(yaml.safe_dump(composite), encoding="utf-8")
+    changes = {
+        "sccache's action": planted({"uses": f"mozilla-actions/sccache-action{pin}"}),
+        "rust-cache": planted({"uses": f"Swatinem/rust-cache{pin}"}),
+        "another setup action": planted({"uses": f"actions/setup-python{pin}"}),
+        "a wrapper in the job's env": planted({"run": "true"}, env={"RUSTC_WRAPPER": "sccache"}),
+        "sccache's settings": planted({"run": "true", "env": {"SCCACHE_GHA_ENABLED": "true"}}),
+        "sccache in a script": planted({"run": "sccache --start-server"}),
+        "gh cache": planted({"run": "gh cache list"}),
+        "gh run download": planted({"run": "gh run download 1 -n layers"}),
+        "the cache action's service": planted({"run": "npx actions/cache restore"}),
+        "another run's files": planted({**download, "with": {"name": "x", "run-id": "123"}}),
+        "a token for another run": planted(
+            {**download, "with": {"name": "x", "github-token": "${{ github.token }}"}}
+        ),
+        "a local action that restores": planted({"uses": "./.github/actions/layers"}),
+        "a local action not found": planted({"uses": "./.github/actions/absent"}),
+        "a restore on a tag": planted(restore),
+        "another workflow": {
+            **wf,
+            "jobs": {**wf["jobs"], "x": {"uses": "./.github/workflows/x.yml"}},
+        },
+    }
+    for change, changed in changes.items():
+        faults, _ = cache_faults(changed, tmp_path)
+        assert faults, change
+    # A local action whose steps keep no cache is read and passes.
+    composite["runs"]["steps"] = [{"run": "true", "shell": "bash"}]
+    (local / "action.yml").write_text(yaml.safe_dump(composite), encoding="utf-8")
+    faults, _ = cache_faults(planted({"uses": "./.github/actions/layers"}), tmp_path)
+    assert faults == []
 
 
 def test_the_release_reads_no_cache_the_other_workflows_write(wf: dict[str, Any]) -> None:
