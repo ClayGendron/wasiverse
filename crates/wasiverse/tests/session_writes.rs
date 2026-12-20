@@ -131,11 +131,17 @@ fn turn(code: &str, opts: TurnOptions) -> (Option<u8>, bool, Vec<String>, Vec<St
 
 #[test]
 fn a_turn_that_ends_itself_hands_its_open_files_writes_over() {
-    for (code, exit_code) in [("x", 3), ("q", 7), ("s", 7)] {
+    // An exit closes the files. A quit hands their writes over in the turn, by a sync, before
+    // any shutdown runs, and the shutdown's close keeps what came after.
+    for (code, exit_code, kept) in [
+        ("x", 3, &["close keeps=true"][..]),
+        ("q", 7, &["sync", "close keeps=true"][..]),
+        ("s", 7, &["sync", "close keeps=true"][..]),
+    ] {
         let (exit, stopped, causes, log) = turn(code, TurnOptions::default());
         assert_eq!((exit, stopped), (Some(exit_code), false), "{code}");
         assert_eq!(causes, Vec::<String>::new(), "{code}");
-        assert_eq!(log, ["close keeps=true"], "{code}");
+        assert_eq!(log, kept, "{code}");
     }
 }
 

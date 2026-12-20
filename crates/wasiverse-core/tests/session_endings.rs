@@ -293,6 +293,48 @@ fn a_close_whose_shutdown_does_not_finish_throws_an_open_files_writes_away() {
 }
 
 #[test]
+fn a_quit_hands_the_turns_writes_over_before_its_shutdown_runs() {
+    // The turn's own writes reach the mount in the turn, whatever the shutdown then does. A
+    // shutdown that runs past its limit is stopped, and the close throws away only what came
+    // after the turn. One that exits has finished, as one that returns has.
+    let declared = r#"(func (export "shutdown") (result i32)"#;
+    let hangs = format!("{declared} (loop $spin (br $spin))");
+    let shutdowns = [
+        ("q", declared.to_string(), "close keeps=true", true),
+        ("s", declared.to_string(), "close keeps=true", true),
+        ("q", hangs, "close keeps=false", false),
+    ];
+    for (code, shutdown, close, finished) in shutdowns {
+        let wasm = wat::parse_str(scribe_text().replacen(declared, &shutdown, 1)).unwrap();
+        let sandbox = sandbox(EpochTicker::new(Duration::from_millis(5)));
+        let kept = RefCell::new(Kept::default());
+        let mut m = open_program(
+            &wasm,
+            &sandbox,
+            &kept,
+            SessionConfig {
+                shutdown_timeout: Duration::from_millis(200),
+                ..SessionConfig::default()
+            },
+        );
+        let done = m
+            .run_turn(turn(code), |seq, req| kept.borrow_mut().answer(seq, req))
+            .unwrap();
+        assert_eq!(done.termination.exit_code(), Some(7), "{code}");
+        assert!(done.file_record.refused.is_empty(), "{code}");
+        assert_eq!(m.ended(), Some("quit"), "{code}");
+        let outcome = m.shutdown_outcome().unwrap();
+        assert_eq!(
+            *outcome == ShutdownOutcome::Clean,
+            finished,
+            "{code}: {outcome:?}"
+        );
+        drop(m);
+        assert_eq!(kept.into_inner().log, ["sync", close], "{code}");
+    }
+}
+
+#[test]
 fn a_close_of_an_open_session_runs_its_shutdown_and_hands_the_writes_over() {
     let sandbox = sandbox(EpochTicker::manual());
     let kept = RefCell::new(Kept::default());
