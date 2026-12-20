@@ -4033,8 +4033,10 @@ testCase("a_memory_source_keeps_every_name_it_takes", () => {
   ).rows;
   const wasm = loadWasm("read_named");
   for (const row of rows) {
-    const entries = Object.entries(row.files);
-    const dirs = row.dirs;
+    // A row marked `escaped` spells its names and texts as JSON escapes.
+    const spelt = (text) => (row.escaped ? JSON.parse(`"${text}"`) : text);
+    const entries = Object.entries(row.files).map(([key, text]) => [spelt(key), spelt(text)]);
+    const dirs = row.dirs.map(spelt);
     for (const files of [Object.fromEntries(entries), new Map(entries)]) {
       const given = `${row.id} as ${files instanceof Map ? "a Map" : "an object"}`;
       if (row.refused !== undefined) {
@@ -4058,11 +4060,14 @@ testCase("a_memory_source_keeps_every_name_it_takes", () => {
       const kept = Object.fromEntries(
         Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
       );
-      assert.deepEqual(kept, row.keeps.files, given);
-      assert.deepEqual([...source.dirs], row.keeps.dirs, given);
+      const keeps = Object.fromEntries(
+        Object.entries(row.keeps.files).map(([key, text]) => [spelt(key), spelt(text)])
+      );
+      assert.deepEqual(kept, keeps, given);
+      assert.deepEqual([...source.dirs], row.keeps.dirs.map(spelt), given);
       for (const [name, text] of Object.entries(row.opens ?? {})) {
-        const done = runWasm(wasm, ["read", name], { mounts: mounts() });
-        assert.deepEqual([done.exitCode, done.stdout.toString("utf8")], [0, text], given);
+        const done = runWasm(wasm, ["read", spelt(name)], { mounts: mounts() });
+        assert.deepEqual([done.exitCode, done.stdout.toString("utf8")], [0, spelt(text)], given);
       }
     }
   }
@@ -4155,6 +4160,40 @@ testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", (
     ERROR_CODES.INVALID,
     "a MemorySource's folder must be a string, not number"
   );
+});
+
+// Odd names and texts are each taken or refused with the library's coded error when the source
+// is made, and a run with the ones taken sends them, never failing as options that are not JSON.
+testCase("odd_names_and_texts_are_taken_or_refused_by_name", () => {
+  const odd = [
+    "\ud800", "\ud800a", "a\ud800", "\udc00", "a\udfff", "\0", "a\0b", "/", "\\", "..", "",
+    "x".repeat(65536), "123", "0", "__proto__", "constructor", "toString", "valueOf", "a\u2028b",
+  ];
+  const wasm = loadWasm("read_named");
+  const taken = [];
+  for (const key of odd) {
+    for (const text of odd) {
+      let source;
+      try {
+        source = new MemorySource(new Map([[key, text]]));
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.INVALID, JSON.stringify(key).slice(0, 40));
+        assert.ok(err.message.startsWith("a MemorySource's "), err.message.slice(0, 80));
+        assert.ok(err.message.isWellFormed(), err.message.slice(0, 80));
+        continue;
+      }
+      if (taken.some(([k]) => k === key)) continue;
+      taken.push([key, text, source]);
+    }
+  }
+  assert.deepEqual(
+    taken.map(([key]) => key),
+    ["123", "0", "__proto__", "constructor", "toString", "valueOf", "a\u2028b"]
+  );
+  for (const [key, text, source] of taken) {
+    const done = runWasm(wasm, ["read", key], { mounts: [new Mount(source, "/m")] });
+    assert.deepEqual([done.exitCode, done.stdout.toString("utf8")], [0, text], key);
+  }
 });
 
 // The memory mounts of a run or a session hold at most `maxStagedBytes` together: their starting

@@ -35,10 +35,15 @@ READ_NAMED = bytes(
 )
 
 
+def _spelt(row: dict[str, Any], text: str) -> str:
+    """A row's text as a caller gives it: a row marked `escaped` spells it as JSON escapes."""
+    return str(json.loads(f'"{text}"')) if row.get("escaped") else text
+
+
 @pytest.mark.parametrize("row", ROWS, ids=[r["id"] for r in ROWS])
 def test_each_row_holds_or_is_refused_by_name(row: dict[str, Any]) -> None:
-    files = {key: text for key, text in row["files"].items()}
-    dirs = [d for d in row["dirs"]]
+    files = {_spelt(row, key): _spelt(row, text) for key, text in row["files"].items()}
+    dirs = [_spelt(row, d) for d in row["dirs"]]
     if "refused" in row:
         with pytest.raises(ValueError) as info:
             MemorySource(files, dirs=dirs)
@@ -51,11 +56,15 @@ def test_each_row_holds_or_is_refused_by_name(row: dict[str, Any]) -> None:
         assert str(info.value) == row["refused_at_start"]
         return
     keeps = row["keeps"]
-    assert dict(source.files) == {k: v.encode() for k, v in keeps["files"].items()}
-    assert source.dirs == tuple(keeps["dirs"])
+    assert dict(source.files) == {
+        _spelt(row, k): _spelt(row, v).encode() for k, v in keeps["files"].items()
+    }
+    assert source.dirs == tuple(_spelt(row, d) for d in keeps["dirs"])
     for name, text in row.get("opens", {}).items():
-        done = wasiverse.run_wasm(READ_NAMED, ["read", name], mounts=[Mount(source, row["at"])])
-        assert (done.exit_code, done.stdout) == (0, text.encode()), name[:40]
+        done = wasiverse.run_wasm(
+            READ_NAMED, ["read", _spelt(row, name)], mounts=[Mount(source, row["at"])]
+        )
+        assert (done.exit_code, done.stdout) == (0, _spelt(row, text).encode()), name[:40]
 
 
 def test_content_is_bytes_or_text_and_anything_else_is_refused_by_name() -> None:
@@ -89,3 +98,62 @@ def test_a_mount_serves_the_names_in_their_normal_form(artifacts_ready: Any) -> 
     done = wasiverse.run("python", ["-c", code], mounts=[Mount(source, "/m")])
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.decode().splitlines() == ["['empty', 'sub', 'top.txt'] []", "t i"]
+
+
+ODD = [
+    "\ud800",
+    "\ud800a",
+    "a\ud800",
+    "\udc00",
+    "a\udfff",
+    "\0",
+    "a\0b",
+    "/",
+    "\\",
+    "..",
+    "",
+    "x" * 65536,
+    "123",
+    "0",
+    "__proto__",
+    "constructor",
+    "toString",
+    "valueOf",
+    "a\u2028b",
+]
+
+
+def test_odd_names_and_texts_are_taken_or_refused_by_name() -> None:
+    """Each is taken, or refused when the source is made with words that can be printed, and a
+    run with the ones taken sends them, never failing to encode them."""
+    taken: dict[str, tuple[str, MemorySource]] = {}
+    for key in ODD:
+        for text in ODD:
+            try:
+                source = MemorySource({key: text})
+            except ValueError as err:
+                assert str(err).startswith("a MemorySource's "), str(err)[:80]
+                str(err).encode("utf-8")
+                continue
+            taken.setdefault(key, (text, source))
+    assert list(taken) == [
+        "123",
+        "0",
+        "__proto__",
+        "constructor",
+        "toString",
+        "valueOf",
+        "a\u2028b",
+    ]
+    for key, (text, source) in taken.items():
+        done = wasiverse.run_wasm(READ_NAMED, ["read", key], mounts=[Mount(source, "/m")])
+        assert (done.exit_code, done.stdout) == (0, text.encode()), key
+    for folder in ODD:
+        try:
+            made = MemorySource({}, dirs=[folder])
+        except ValueError as err:
+            assert str(err).startswith("a MemorySource's folder "), str(err)[:80]
+            str(err).encode("utf-8")
+            continue
+        done = wasiverse.run_wasm(READ_NAMED, ["read", folder], mounts=[Mount(made, "/m")])
+        assert done.exit_code != 0, folder

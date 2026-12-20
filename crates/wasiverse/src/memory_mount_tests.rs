@@ -59,6 +59,10 @@ fn each_row_holds_or_is_refused_by_name() {
     let wasm = read_named();
     for row in doc["rows"].as_array().unwrap() {
         let id = row["id"].as_str().unwrap();
+        // A row spelt with escapes holds a lone surrogate, which a Rust string cannot hold.
+        if row.get("escaped").is_some() {
+            continue;
+        }
         let files = row_files(row);
         let held = memory_names(&files);
         let at = row["at"].as_str().unwrap_or("/m");

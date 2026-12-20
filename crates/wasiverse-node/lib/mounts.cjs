@@ -45,7 +45,8 @@ function memoryName(key, folder) {
   if (folder && name.endsWith("/")) name = name.slice(0, -1);
   let reason = null;
   const parts = name.split("/");
-  if (!name) reason = "is empty";
+  if (!name.isWellFormed()) reason = "holds a lone surrogate, which is not text";
+  else if (!name) reason = "is empty";
   else if (!folder && name.endsWith("/")) reason = "ends in a slash, which names a folder";
   else if (/[\0\\:]/.test(name)) reason = "holds a NUL, a backslash, or a colon";
   else if (parts.includes("")) reason = "has an empty part";
@@ -137,8 +138,15 @@ class MemorySource {
     const keys = new Map();
     for (const [key, data] of entries) {
       let bytes;
-      if (typeof data === "string") bytes = Buffer.from(data, "utf8");
-      else if (data instanceof Uint8Array) bytes = Buffer.from(data);
+      if (typeof data === "string") {
+        // UTF-8 cannot hold a lone surrogate, which Buffer would change to U+FFFD with no word.
+        if (!data.isWellFormed()) {
+          throw invalid(
+            `a MemorySource's file ${quoted(key)} is text with a lone surrogate, which UTF-8 cannot hold`
+          );
+        }
+        bytes = Buffer.from(data, "utf8");
+      } else if (data instanceof Uint8Array) bytes = Buffer.from(data);
       else {
         throw invalid(
           `a MemorySource's file ${quoted(key)} must be a Buffer, a Uint8Array, or a string, not ${kindOf(data)}`

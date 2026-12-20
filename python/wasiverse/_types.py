@@ -14,6 +14,7 @@ import json
 import math
 import operator
 import os
+import re
 import types
 from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -209,8 +210,9 @@ class MemorySource:
     to text, kept as UTF-8, and `dirs` names empty folders. A path may begin with one `/`, and a
     folder may end with one. A name the mount would lose is refused here, with `ValueError`: an
     empty one, one with an empty, `.`, or `..` part, a file's that ends in `/`, one with a NUL, a
-    backslash, or a colon, one with a part longer than a program can open, two that name one
-    file, and a file that another name makes a folder.
+    backslash, or a colon, one with a part longer than a program can open, one with a lone
+    surrogate, two that name one file, and a file that another name makes a folder. Text with a
+    lone surrogate, which UTF-8 cannot hold, is refused too.
     A name whose whole path is longer than a program can open is refused when a run or a
     session starts with it mounted.
     The source copies what it is given, so a change to it after never reaches a mount. A
@@ -232,7 +234,13 @@ class MemorySource:
             if not isinstance(path, str):
                 raise TypeError(f"a MemorySource's path must be a str, not {type(path).__name__}")
             if isinstance(data, str):
-                held = data.encode("utf-8")
+                try:
+                    held = data.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ValueError(
+                        f"a MemorySource's file {_quoted(path)} is text with a lone surrogate, "
+                        f"which UTF-8 cannot hold"
+                    ) from None
             elif isinstance(data, (bytes, bytearray, memoryview)):
                 held = bytes(data)
             else:
@@ -284,9 +292,15 @@ class MemorySource:
         return f"MemorySource({len(self._files)} files, {len(self._dirs)} folders)"
 
 
+# A surrogate that JSON's text kept as it is, which can only be a lone one.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def _quoted(name: str) -> str:
-    """A name as a memory source's refusals give it, the same in each library."""
-    return json.dumps(name, ensure_ascii=False)
+    """A name as a memory source's refusals give it, the same in each library: as JSON spells
+    it, with a lone surrogate escaped, so the words can be printed."""
+    spelt = json.dumps(name, ensure_ascii=False)
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", spelt)
 
 
 def _memory_name(key: str, *, folder: bool) -> str:
@@ -299,7 +313,9 @@ def _memory_name(key: str, *, folder: bool) -> str:
     if folder and name.endswith("/"):
         name = name[:-1]
     reason = None
-    if not name:
+    if _LONE_SURROGATE.search(name):
+        reason = "holds a lone surrogate, which is not text"
+    elif not name:
         reason = "is empty"
     elif not folder and name.endswith("/"):
         reason = "ends in a slash, which names a folder"
