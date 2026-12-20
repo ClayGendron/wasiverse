@@ -7,10 +7,11 @@ MANIFEST, under the name its notice takes, and each library linked in that no pa
 names. A package's notice opens with a part `==== <name> <version> ====`, the version the
 MANIFEST lists, so a notice left from another build is found. Each Rust crate the set links has
 an `x-rust-crate <crate> <version> <component>` line in the MANIFEST, and a part in that
-component's notice whose label starts with the crate's name and version. Some notices must
-also carry the licences of code their package vendors or adapts, because compiling to bytecode
-drops the comments that held them; `VENDORED` names words each such notice must hold. tqdm's
-licence asks that its source travel with the program, so the notices carry its pinned wheel too.
+component's notice whose label starts with the crate's name and version. Every set links Rust,
+so every MANIFEST lists at least one crate. Some notices must also carry the licences of code
+their package vendors or adapts, because compiling to bytecode drops the comments that held them;
+`VENDORED` names words each such notice must hold. tqdm's licence asks that its source travel
+with the program, so the notices carry its pinned wheel too.
 
 Every other program ships a notices zip packed by `guests/common/pack_notices.py`: the runtime's
 notices under `runtime/`, the program's own under `<program>/`, a notice folder for each Rust
@@ -157,9 +158,9 @@ def python_notice_errors(found: Mapping[str, bytes], manifest: str) -> list[str]
 def _crate_errors(found: Mapping[str, bytes], manifest: str) -> list[str]:
     """Each crate the set links, as its MANIFEST lists it, against the notice it names."""
     crates, errors = _lines(manifest, "x-rust-crate", 4)
-    links_rust = any(line.split()[:1] == ["x-rust"] for line in manifest.splitlines())
-    if links_rust and not crates and not errors:
-        errors.append("the MANIFEST lists no crate, though the set links Rust (x-rust)")
+    # Every set links Rust's standard library, so a list of no crate is a list the build lost.
+    if not crates and not errors:
+        errors.append("the MANIFEST lists no crate, though every set links Rust")
     for crate, version, component in crates:
         body = found.get(f"{component}.txt")
         if body is None:

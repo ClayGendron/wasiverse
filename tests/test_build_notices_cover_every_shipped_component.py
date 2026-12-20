@@ -32,9 +32,11 @@ if str(SCRIPTS) not in sys.path:
 
 from buildcheck import notices  # noqa: E402
 
-# A MANIFEST of three packages, one of them named as its pin names it.
+# A MANIFEST of four packages, two of them named as their pins name them, and the one crate
+# the set links into Rust's own notice. Every set links Rust, so every MANIFEST lists a crate.
 MANIFEST = (
     "python 3.15.2\npackage numpy 2.5.4\npackage sqlite-autoconf 3540100\npackage tqdm 4.70.1\n"
+    "package rust-std 1.100.0\nx-rust 1.100.0 panic=unwind\nx-rust-crate cfg-if 1.0.4 rust\n"
 )
 
 
@@ -50,14 +52,15 @@ def _wheel() -> bytes:
 
 
 # Each package's notice opens with a part naming the package and the version the set ships.
-VERSIONS = {"numpy": "2.5.4", "sqlite": "3540100", "tqdm": "4.70.1"}
+VERSIONS = {"numpy": "2.5.4", "sqlite": "3540100", "tqdm": "4.70.1", "rust": "1.100.0"}
 
 
 def _python_notices() -> dict[str, bytes]:
     found = {
         f"{name}.txt": _part(f"{name} LICENSE", "Permission is granted.")
-        for name in ("cpython", "numpy", "sqlite", "tqdm", "wasi-libc", "llvm-runtimes")
+        for name in ("cpython", "numpy", "sqlite", "tqdm", "rust", "wasi-libc", "llvm-runtimes")
     }
+    found["rust.txt"] += _part("cfg-if 1.0.4 LICENSE-MIT", "MIT")
     for name, version in VERSIONS.items():
         found[f"{name}.txt"] = _part(f"{name} {version}", "Its notices.") + found[f"{name}.txt"]
     for name, words in notices.VENDORED.items():
@@ -139,28 +142,21 @@ def test_a_notice_for_another_version_than_the_set_ships_is_named() -> None:
         ("python 3.15.2\n", "the MANIFEST lists no package"),
         (
             MANIFEST + "package scipy 1.18.1 extra\n",
-            "MANIFEST line 5 is no package line: 'package scipy 1.18.1 extra'",
+            "MANIFEST line 8 is no package line: 'package scipy 1.18.1 extra'",
         ),
-        (MANIFEST + "package scipy\n", "MANIFEST line 5 is no package line: 'package scipy'"),
+        (MANIFEST + "package scipy\n", "MANIFEST line 8 is no package line: 'package scipy'"),
     ],
 )
 def test_a_package_list_that_is_empty_or_unread_is_named(manifest: str, error: str) -> None:
     assert error in notices.python_notice_errors(_python_notices(), manifest)
 
 
-# A set with Rust: rust-std's notice, and two crates the build linked, each into one package.
-RUST_MANIFEST = (
-    MANIFEST
-    + "package rust-std 1.100.0\npackage pydantic-core 2.50.4\nx-rust 1.100.0 panic=unwind\n"
-    + "x-rust-crate cfg-if 1.0.4 rust\nx-rust-crate ahash 0.8.12 pydantic-core\n"
-)
+# A set with a package of Rust, which links a crate into that package's notice.
+RUST_MANIFEST = MANIFEST + "package pydantic-core 2.50.4\nx-rust-crate ahash 0.8.12 pydantic-core\n"
 
 
 def _rust_notices() -> dict[str, bytes]:
     found = _python_notices()
-    found["rust.txt"] = _part("rust 1.100.0", "Its notices.") + _part(
-        "cfg-if 1.0.4 LICENSE-MIT", "MIT"
-    )
     found["pydantic-core.txt"] = (
         _part("pydantic-core 2.50.4", "Its notices.")
         + _part("pydantic-core LICENSE", "MIT")
@@ -180,12 +176,15 @@ def test_each_crate_a_python_package_links_has_its_part_in_that_packages_notice(
     ]
 
 
-def test_a_set_with_rust_that_lists_no_crate_is_named() -> None:
+@pytest.mark.parametrize("dropped", [("x-rust-crate",), ("x-rust-crate", "x-rust ")])
+def test_a_set_that_lists_no_crate_is_named(dropped: tuple[str, ...]) -> None:
+    """Every set links Rust's standard library, so a MANIFEST that lists no crate was written
+    by a build that left the crates out, whether or not it kept its `x-rust` line."""
     manifest = "".join(
-        line + "\n" for line in RUST_MANIFEST.splitlines() if not line.startswith("x-rust-crate")
+        line + "\n" for line in RUST_MANIFEST.splitlines() if not line.startswith(dropped)
     )
     assert notices.python_notice_errors(_rust_notices(), manifest) == [
-        "the MANIFEST lists no crate, though the set links Rust (x-rust)"
+        "the MANIFEST lists no crate, though every set links Rust"
     ]
     bad = RUST_MANIFEST + "x-rust-crate ahash 0.8.12\n"
     assert notices.python_notice_errors(_rust_notices(), bad) == [
