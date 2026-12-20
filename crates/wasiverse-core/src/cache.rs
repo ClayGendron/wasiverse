@@ -199,6 +199,29 @@ pub struct PinnedPrecompiled<'a> {
     pub engine_compat_hash: Option<&'a str>,
 }
 
+/// Refuse a precompiled module's pin that the built-in catalog does not hold.
+#[cfg(not(feature = "unattested-test-manifest"))]
+fn built_in_catalog_pins(pin: &PinnedPrecompiled<'_>) -> Result<(), CoreError> {
+    let manifest = wasiverse_catalog::CatalogManifest::embedded()?;
+    let platform = current_host_platform();
+    let held = manifest.programs.iter().any(|program| {
+        program
+            .primary_guest_file()
+            .is_some_and(|guest| guest.sha256 == pin.program_sha256)
+            && program
+                .precompiled_for(platform, pin.cpu_profile)
+                .is_some_and(|cwasm| cwasm.sha256 == pin.sha256)
+    });
+    if held {
+        return Ok(());
+    }
+    Err(CoreError::UnverifiedModule(format!(
+        "the built-in catalog pins no compiled program '{}' with SHA-256 {} for '{}'; \
+         only its own are installed",
+        pin.asset_name, pin.sha256, pin.program
+    )))
+}
+
 /// Process-local compiled module cache backed by guarded file-backed `.cwasm` mapping.
 pub struct ModuleCache {
     engine_hash: String,
@@ -318,12 +341,19 @@ impl ModuleCache {
     /// install it. `guest_path` is the program's module in the store, read to learn whether it
     /// has a start section; when it is absent or does not match its pin, the module is treated as
     /// having one, which keeps its fuel bound.
+    ///
+    /// The engine runs an installed module as native code it did not compile, so the pin must be
+    /// one the built-in catalog holds: the same program, and the same module for this platform
+    /// and CPU profile. Any other pin is refused, whoever made it. Only a build with the feature
+    /// `unattested-test-manifest`, made for tests, installs the pins of another catalog.
     pub fn install_pinned_precompiled(
         &self,
         pin: &PinnedPrecompiled<'_>,
         guest_path: Option<&Path>,
         cwasm_bytes: Vec<u8>,
     ) -> Result<PathBuf, CoreError> {
+        #[cfg(not(feature = "unattested-test-manifest"))]
+        built_in_catalog_pins(pin)?;
         if let Some(expected_compat) = pin.engine_compat_hash
             && !expected_compat.is_empty()
             && expected_compat != self.engine_compat_hash()

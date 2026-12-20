@@ -787,10 +787,20 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
             manual_sha256: Default::default(),
         }],
     };
-    sandbox
-        .module_cache()
-        .install_pinned_precompiled(&pin_of(&manifest.programs[0]), None, host_cwasm)
-        .unwrap();
+    let installed = sandbox.module_cache().install_pinned_precompiled(
+        &pin_of(&manifest.programs[0]),
+        None,
+        host_cwasm,
+    );
+    // Only a build made for tests installs a pin the built-in catalog does not hold.
+    if cfg!(not(feature = "unattested-test-manifest")) {
+        assert!(
+            matches!(installed, Err(CoreError::UnverifiedModule(ref m)) if m.contains("built-in catalog")),
+            "{installed:?}"
+        );
+        return;
+    }
+    installed.unwrap();
     // Hash-only cache load takes no `.wasm` bytes (compilation is impossible) and avoids racing
     // against process-wide `compiled` increments from parallel tests in the same test binary.
     let before = wasiverse_core::process::process().stats.snapshot();

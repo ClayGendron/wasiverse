@@ -85,3 +85,16 @@ pub use wasiverse_wasi_p1::{
 /// ```
 #[cfg(doctest)]
 struct ARecordIsReadOnly;
+
+/// The engine's compile cache, as a download installs into it, is the crate's own: no caller
+/// can hand it to a download.
+///
+/// ```compile_fail,E0425
+/// let _ = wasiverse::internal::EngineCache;
+/// ```
+///
+/// ```compile_fail,E0425
+/// let _ = wasiverse::internal::precompiled_cache;
+/// ```
+#[cfg(doctest)]
+struct TheEngineCacheIsTheCratesOwn;

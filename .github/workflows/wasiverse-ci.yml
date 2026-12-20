@@ -223,6 +223,7 @@ jobs:
           cargo clippy -p wasiverse --all-targets --features unattested-test-manifest -- -D warnings
           cargo test --workspace -- --skip python_snapshot_runs_session_snapshot_and_door_end_to_end
           cargo test -p wasiverse --features unattested-test-manifest --lib --test delivery_e2e
+          cargo test -p wasiverse-core --features unattested-test-manifest --test crash_and_security
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
           cargo test --release -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
           core_pkg_list="$(cargo package -p wasiverse-core --locked --no-verify --list)"

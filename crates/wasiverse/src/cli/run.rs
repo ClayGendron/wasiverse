@@ -497,17 +497,8 @@ fn first_run_download(
         return Err("downloads are turned off".to_string());
     }
     let store = internal::store(wv);
-    let cache = internal::precompiled_cache(wv);
-    let engine_cache = cache.map(internal::EngineCache);
-    let (count, bytes) = store
-        .files_to_fetch(
-            name,
-            engine_cache
-                .as_ref()
-                .map(|c| c as &dyn wasiverse_store::PrecompiledCache),
-            &opts.cpu_profile,
-        )
-        .map_err(|e| e.to_string())?;
+    let (count, bytes) =
+        internal::files_to_fetch(wv, name, &opts.cpu_profile).map_err(|e| e.to_string())?;
     let (base, _) = wasiverse_store::download::effective_base_url(None, &store.manifest().base_url);
     let host = wasiverse_store::download::url_host(&base);
     let files = if count == 1 { "file" } else { "files" };
