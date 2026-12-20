@@ -4106,6 +4106,12 @@ const LAST_PART_ROWS: &[DotRow] = &[
     // or no folder.
     ("link", &["d/", "f/"], Errno::Exist),
     ("link", &["new/", "f/"], Errno::NoEnt),
+    // A folder never removes itself through its own `.`, so rmdir is EINVAL, at the mount's
+    // own root as anywhere else.
+    ("rmdir", &["."], Errno::Inval),
+    ("rmdir", &["./"], Errno::Inval),
+    ("rmdir", &["./."], Errno::Inval),
+    ("rmdir", &["d/./"], Errno::Inval),
 ];
 
 /// The same over the links `ld` to `d`, `lf` to `f`, and `dang` to a name that is not there.

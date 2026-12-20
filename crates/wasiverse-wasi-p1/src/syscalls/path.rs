@@ -873,17 +873,17 @@ async fn handle_path_remove_directory<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_REMOVE_DIRECTORY) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if resolved.rel.is_empty() || blocks_nested_mount(&resolved.guest_abs, &ctx.nested_mounts) {
-        return Ok(Errno::Busy.as_i32());
-    }
     // A folder cannot remove itself through its own `.`, which the path joined without it
-    // would otherwise remove.
+    // would otherwise remove. This holds at the mount's own root as anywhere else.
     if resolved.last_is_dot {
         let e = match named_folder(caller, &ctx, &resolved).await? {
             Ok(()) => Errno::Inval,
             Err(e) => e,
         };
         return Ok(e.as_i32());
+    }
+    if resolved.rel.is_empty() || blocks_nested_mount(&resolved.guest_abs, &ctx.nested_mounts) {
+        return Ok(Errno::Busy.as_i32());
     }
     let removed_rel = resolved.rel.clone();
     let req = FsRequest::Rmdir {

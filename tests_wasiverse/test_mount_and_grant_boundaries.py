@@ -373,3 +373,13 @@ def test_a_new_name_that_names_a_folder_is_never_made_by_link_or_symlink(
         "ENOTDIR",
         "EPERM",
     ]
+
+
+@pytest.mark.parametrize("where", ["grant", "source"])
+def test_rmdir_of_a_folder_through_its_own_dot_is_einval_at_the_mount_root_too(
+    artifacts_ready: Path, tmp_path: Path, where: str
+) -> None:
+    """A folder never removes itself through its own `.`, at the mount's own root as anywhere
+    else."""
+    rows = ["rmdir,/w/.", "rmdir,/w/d/."]
+    assert _answers(where, tmp_path, rows) == ["EINVAL", "EINVAL"]
