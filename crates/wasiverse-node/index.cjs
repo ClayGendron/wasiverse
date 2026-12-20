@@ -38,7 +38,8 @@ const {
   sendableChars,
   OTHER_OPTIONS_ROOM,
   base64Chars,
-  viewedBytes,
+  viewedRange,
+  rangeBytes,
   useNative,
 } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -231,15 +232,20 @@ function checkText(value, name) {
   return value;
 }
 
-// The input's bytes, or `undefined` when left out: text as UTF-8, or a Uint8Array read as a
-// memory file's is. Text that holds a lone surrogate is no text, and is refused, never sent as
-// U+FFFD. The bytes are sent as base64 only once their length has been checked against what one
-// string may hold.
+// The input, or `undefined` when left out: its `length` in bytes, and `bytes()`, which gives them.
+// Text is UTF-8, and text that holds a lone surrogate is no text, and is refused, never sent as
+// U+FFFD. A Uint8Array is read as a memory file's is: its length is counted now, and the bytes
+// sent are that range of its memory alone, copied only once their length has been checked
+// against what one string may hold, so a large input is refused before any copy is made.
 function stdinOf(stdin) {
   if (stdin === undefined) return undefined;
-  if (typeof stdin !== "string") return viewedBytes(stdin, "stdin");
+  if (typeof stdin !== "string") {
+    const range = viewedRange(stdin, "stdin");
+    return { length: range.length, bytes: () => rangeBytes(range, "stdin") };
+  }
   if (!stdin.isWellFormed()) throw invalid("stdin holds a lone surrogate, which is not text");
-  return Buffer.from(stdin, "utf8");
+  const bytes = Buffer.from(stdin, "utf8");
+  return { length: bytes.length, bytes: () => bytes };
 }
 
 function checkOutputKeep(value) {
@@ -405,7 +411,7 @@ function optionsText(native, what, { mounts, stdin }) {
     mounts.writeFiles();
     pieces.set("mounts", piece("mounts", native.mounts));
   }
-  if (stdin !== undefined) pieces.set("stdinB64", piece("stdinB64", stdin.toString("base64")));
+  if (stdin !== undefined) pieces.set("stdinB64", piece("stdinB64", stdin.bytes().toString("base64")));
   return withinOneString(() => joining(() => `{${[...pieces.values()].join(",")}}`), `the options of ${what}`);
 }
 

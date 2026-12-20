@@ -166,12 +166,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Where.** `crates/wasiverse-core/src/cache.rs:open_entry`.
 - **Why it waits.** It needs a design for where the key lives and how an image carries it.
 
-### `wasiverse verify --cache` says where a copy came from
-
-- **Today.** `verify --cache` checks each entry's folder and file, and that its bytes hash to the digest in the record beside it. It never compares the record's stamp with the file. So a poisoned copied folder is reported as `"ok": true`, though a default run refuses it.
-- **Wanted.** The command compares the stamp as a run does. An entry with a stale stamp is counted and listed on its own, as a copy that is used only when the caller trusts copies. A decision on whether such an entry sets exit status 1.
-- **Where.** `crates/wasiverse/src/cli/verify.rs` (`verify_cache`, `CacheVerifyReport`), `crates/wasiverse-core/src/cache.rs:open_entry`.
-
 ### The Windows cache stamp on a network share
 
 - **Today.** On Windows the stamp holds the file index, the creation time, the size, and the last-write time. A share whose index changes between opens makes the stamp stale at every start. Then every start compiles, about 24 to 38 seconds for Python, with a warning that wrongly says the file is a copy.
@@ -430,12 +424,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** `entries` and the iterator's `next` are kept when the library loads, as `size` and the typed-array readers are.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:entriesOf`.
 
-### A `stdin` view shrunk or detached after the check is refused
-
-- **Today.** `stdin` is read as a view of fixed length at the check, so a buffer that grows after cannot change what is sent. A getter in the options that shrinks a resizable buffer under it, or detaches it by a transfer, after the check and before the text is written, leaves the view with no bytes to read. The program reads no input, without a word.
-- **Wanted.** A `stdin` whose length changed, or whose view was detached, after the check is refused, or it is copied at the check.
-- **Where.** `crates/wasiverse-node/index.cjs:optionsText`, `crates/wasiverse-node/lib/mounts.cjs:viewedBytes`.
-
 ### A grant refusal names an import path entry as Node writes it
 
 - **Today.** A writable grant over the folder a read-only grant serves an import path entry from is refused with words that name `import_path[0]`, Python's spelling. The name sits between two of your paths, where Node cannot find it for sure, so Node leaves it as it came.
@@ -536,9 +524,33 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A time limit in a turn's hand-over stops the turn
 
-- **Today.** In Node's `runAsync`, a time limit that lands while an async provider serves a finished turn's hand-over, or a one-shot run's closes at its exit, cuts the call short after the grace, and that mount is called no more. The hand-over goes on with the other mounts while the cut-off call is still pending, so their syncs and committing closes overlap it. The turn returns with `stopped` null.
+- **Today.** In Node's `runAsync`, a time limit that lands while an async provider serves a finished turn's hand-over, or a one-shot run's closes at its exit, cuts the call short only when it does not settle within the grace, and that mount is then called no more. The hand-over goes on with the other mounts while the cut-off call is still pending, so their syncs and committing closes overlap it. The turn returns with `stopped` null. The session goes on, and every later call to that mount fails, in later turns and at `close()`, where it gets no close.
 - **Wanted.** The turn is stopped `timeout`, as a cancel in the hand-over stops it `cancelled`. Each file still open is closed with `commit` false.
 - **Where.** `crates/wasiverse-node/index.cjs:serveAsync`, `crates/wasiverse-core/src/session.rs:SessionMachine`.
+
+### The shutdown word says `stopped` exactly when a write was thrown away
+
+- **Today.** A cancel that comes after a quit's shutdown has made its last close says `stopped`, though every file was handed over. A Python `run_async` leave at a shutdown close says `finished`, though the later files were closed with `commit` false.
+- **Wanted.** `stopped` exactly when a file was closed without a commit.
+- **Where.** `crates/wasiverse-core/src/session.rs:ShutdownWork::run`.
+
+### A cancel in a quit's shutdown names its files in the record
+
+- **Today.** The turn's record names no file after a cancel in a quit's shutdown, though the files still open were closed with `commit` false. A cancel in the hand-over names them.
+- **Wanted.** Each such file is named as refused at `end`, with the cause `stopped`.
+- **Where.** `crates/wasiverse-core/src/session.rs:cancelled_in_shutdown`.
+
+### A stop's graces share one deadline
+
+- **Today.** In Node each mount whose call does not settle adds its own second, so two such mounts take two seconds.
+- **Wanted.** One deadline for all the closes a stop makes, or a page sentence that says the graces add up.
+- **Where.** `crates/wasiverse-node/index.cjs:settlesInGrace`, `docs/sessions.md`.
+
+### A file event does not copy the provider table
+
+- **Today.** Each file event a Rust caller steps copies every mount's path and provider into the guard it holds.
+- **Wanted.** The guard holds the shared table and one address.
+- **Where.** `crates/wasiverse/src/drive.rs:HostSide::on_request`, `crates/wasiverse/src/lower.rs:ProviderTable`.
 
 ### An idle or lifetime ending lets go of staged bytes at once
 
@@ -593,11 +605,11 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ## Security hardening
 
-### Host opens set `O_NOCTTY`
+### Remaining caller-path opens set `O_NOCTTY`
 
-- **Today.** Opens in a granted host folder do not set `O_NOCTTY`.
-- **Wanted.** Every host open sets it.
-- **Where.** `crates/wasiverse-wasi-p1/src/os_fs.rs:HostDirFs`.
+- **Today.** `HostDirFs` in `wasiverse-wasi-p1` and `wasiverse-core`'s host opens set `O_NOCTTY`, while seven opens of caller-supplied paths outside those crates still use plain `std::fs::read`, `std::fs::read_to_string`, or `File::open`.
+- **Wanted.** Every remaining caller-path open sets `O_NOCTTY` on Unix too.
+- **Where.** `crates/wasiverse/src/cli/run.rs` and `crates/wasiverse/src/cli/compile.rs` (`--wasm`), `crates/wasiverse/src/lower.rs` (Zip mount source), `crates/wasiverse/src/cli/args.rs` and `crates/wasiverse/src/catalog.rs` (`--catalog`, `Catalog::from_file`), `crates/wasiverse-py/src/lib.rs` (catalog file), `crates/wasiverse-store/src/download.rs` (`DownloadFrom::Folder`).
 
 ### Store files are read as they were checked
 

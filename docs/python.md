@@ -243,7 +243,7 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `DownloadFailed` | A download could not reach a program's file, or could not write it to the store |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
 | `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
-| `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
+| `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made. Once a close is under way, the session raises `SessionEnded` instead |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
 | `SnapshotFailed` | A snapshot could not be made, because a file was left open, the code failed, or no turn of the session has returned yet |
 | `PoolExhausted` | A run of a `Wasiverse` made with `pooling=True` while every slot of its pool is in use |

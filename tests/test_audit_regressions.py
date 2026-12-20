@@ -6,6 +6,7 @@ import asyncio
 import shutil
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
@@ -21,6 +22,7 @@ from tests._fixtures import (
     require_built_guest,
 )
 from tests._stored_modules import run_wasm_both
+from tests.test_grants_and_mounts import _RenamingHandles
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -413,6 +415,96 @@ def test_a_close_from_another_thread_ends_a_turns_wait_on_a_tool(turn: str) -> N
     assert sess.ended_reason == "closed"
     [answer] = ended
     assert isinstance(answer, wasiverse.SessionEnded) or answer.stopped == "cancelled", answer
+
+
+class _HeldClose(_RenamingHandles):
+    """A writable mount by open handle whose close of a file waits until the test lets go,
+    after it says it was asked. A close's hand-over of a turn closes the files the turn left
+    open, on the closer's thread, so this holds the close while it runs the turn."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked = threading.Event()
+        self.release = threading.Event()
+
+    def close(self, handle: int, **kw: Any) -> None:
+        self.asked.set()
+        self.release.wait(30)
+        super().close(handle, **kw)
+
+
+@pytest.mark.parametrize("turn", ["sync turn", "async turn, sync tool", "async turn, async tool"])
+def test_a_turn_whose_tool_call_a_close_took_over_is_told_the_session_ended(
+    turn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A close from a second thread takes over a turn that waits on a tool: it answers the call
+    itself and runs the turn to its end, held here in its close of a file the turn left open.
+    The turn's own wait sees the close only then, so its answer comes while the close runs the
+    turn: it is told the session ended, never that a step is in flight, and the call is left to
+    finish."""
+    _skip_without_python()
+    from wasiverse import _door_tools
+
+    entered = threading.Event()
+    release = threading.Event()
+    mount = _HeldClose()
+
+    def held_sync() -> int:
+        """Wait until the test lets go."""
+        entered.set()
+        release.wait(30)
+        return 1
+
+    async def held_async() -> int:
+        """Wait until the test lets go."""
+        entered.set()
+        for _ in range(3000):  # a backstop of thirty seconds, in slices
+            if release.is_set():
+                break
+            await asyncio.sleep(0.01)
+        return 1
+
+    seen = _door_tools.DoorTools._is_cancelled
+    monkeypatch.setattr(
+        _door_tools.DoorTools, "_is_cancelled", lambda self: mount.asked.is_set() and seen(self)
+    )
+    held = tool(name="held")(held_async if turn.endswith("async tool") else held_sync)
+    before = wasiverse.stats()["tool_calls_left_running"]
+    sess = wasiverse.open_session(
+        "python", tools=[held], mounts=[wasiverse.Mount(mount, "/m", writable=True)], timeout_s=None
+    )
+    code = "f = open('/m/out', 'w')\n" + HELD_CALL
+    closer = threading.Thread(target=lambda: entered.wait(30) and sess.close(), daemon=True)
+    closer.start()
+    ended: list[object] = []
+    try:
+        try:
+            if turn == "sync turn":
+                ended.append(sess.run(code))
+            else:
+                ended.append(asyncio.run(sess.run_async(code)))
+        except wasiverse.SessionEnded as e:
+            ended.append(e)
+        # The close held the turn in the mount while the turn's own answer came.
+        close_held_the_turn = mount.asked.is_set() and closer.is_alive()
+        left = wasiverse.stats()["tool_calls_left_running"]
+    finally:
+        mount.release.set()
+        release.set()
+        closer.join(30)
+    assert close_held_the_turn, ended
+    [answer] = ended
+    assert isinstance(answer, wasiverse.SessionEnded) and answer.reason == "closed", answer
+    # The close answered the call and left it running, and it is counted until it ends.
+    # An async tool runs on the turn's own loop, which `asyncio.run` ends with the turn: its call is
+    # cancelled there, and has ended already.
+    assert left == before + (0 if turn.endswith("async tool") else 1)
+    for _ in range(3000):
+        if wasiverse.stats()["tool_calls_left_running"] == before:
+            break
+        threading.Event().wait(0.01)
+    assert wasiverse.stats()["tool_calls_left_running"] == before
+    assert sess.ended_reason == "closed"
 
 
 def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:

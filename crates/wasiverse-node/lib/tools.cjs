@@ -12,6 +12,7 @@ const {
   refuseUnknown,
   checkSwitch,
   fromBase64,
+  copyOfView,
 } = require("./errors.cjs");
 
 // A tool's failure the program reads as the tool's own error, with this message.
@@ -187,7 +188,7 @@ function toWire(value) {
   };
   const walkObject = (v, depth) => {
     if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
-      const b64 = Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64");
+      const b64 = copyOfView(v).toString("base64");
       return `{"$bytes":${JSON.stringify(b64)}}`;
     }
     if (Array.isArray(v)) {

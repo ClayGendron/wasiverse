@@ -3044,6 +3044,11 @@ testCase("data_shaped_like_a_tag_stays_data_both_ways", async () => {
   assert.match(asBytes.tools.outcomes[0].fault, /would read as bytes/);
   const asBig = runWasm(wasm, ["tags"], { stdin: call, tools: [returns({ $bigint: "1,\"x\":1" })] });
   assert.deepEqual(answers(asBig)[0].value, { $bigint: "1,\"x\":1" });
+  // A tool's answer reads this realm's views as bytes; another realm's is not among them.
+  for (const view of viewsOfHiInALargerBuffer().slice(0, 2)) {
+    const viewed = runWasm(wasm, ["tags"], { stdin: call, tools: [returns(view)] });
+    assert.deepEqual(answers(viewed)[0].value, { $bytes: "aGk=" });
+  }
   const big = runWasm(wasm, ["tags"], { stdin: call, tools: [returns({ n: 2n ** 70n })] });
   assert.deepEqual(answers(big)[0].value, { n: 1180591620717411303424 });
 });
@@ -5718,6 +5723,9 @@ testCase("a_memory_files_content_is_read_by_what_it_is", () => {
   assert.equal(new MemorySource({ a: other }).files.a.toString(), "hi");
   const inner = new Uint8Array([0, 104, 105, 0]).subarray(1, 3);
   assert.equal(new MemorySource({ a: inner }).files.a.toString(), "hi");
+  for (const view of viewsOfHiInALargerBuffer()) {
+    assert.equal(new MemorySource({ a: view }).files.a.toString(), "hi");
+  }
   for (const view of [shrunkView(false), shrunkView(true)]) {
     throwsWith(
       () => new MemorySource({ a: view }),
@@ -5736,6 +5744,21 @@ function shrunkView(tracking) {
   return view;
 }
 
+// Views of "hi" at 1 into a buffer that can grow: one tracking the buffer's length, which ends
+// 2 bytes on, and two fixed at 2 bytes in a buffer that holds more, one of them from another
+// realm. Each is to be read as those 2 bytes alone.
+function viewsOfHiInALargerBuffer() {
+  const fill = (memory) => new Uint8Array(memory).set([33, 104, 105]);
+  const tracked = new ArrayBuffer(3, { maxByteLength: 3000 });
+  const larger = new ArrayBuffer(8, { maxByteLength: 3000 });
+  fill(tracked);
+  fill(larger);
+  const otherRealm = vm.runInNewContext(
+    "const m = new ArrayBuffer(8, { maxByteLength: 3000 }); new Uint8Array(m).set([33, 104, 105]); new Uint8Array(m, 1, 2)"
+  );
+  return [new Uint8Array(tracked, 1), new Uint8Array(larger, 1, 2), otherRealm];
+}
+
 // `stdin` is text, or a Uint8Array of any realm, a Buffer among them, read as a memory file's
 // content is: an object that only claims to be a Uint8Array is refused by what it is, and a view
 // with no bytes to read is refused, never sent as no input. A view is read at the length it had
@@ -5745,6 +5768,7 @@ testCase("stdin_is_read_by_what_it_is", () => {
   const echoed = (stdin, options = {}) => runWasm(wasm, ["prog"], { stdin, ...options }).stdout.toString().split(":")[1];
   assert.equal(echoed(vm.runInNewContext("new Uint8Array([104, 105])")), "hi");
   assert.equal(echoed(new Uint8Array([0, 104, 105, 0]).subarray(1, 3)), "hi");
+  for (const view of viewsOfHiInALargerBuffer()) assert.equal(echoed(view), "hi");
   const claims = "stdin must be a Buffer, a Uint8Array, or a string, not an object that only claims to be a Uint8Array";
   for (const stand of [new Proxy(new Uint8Array(4), {}), new Proxy(Buffer.from("ab"), {}), Object.create(Uint8Array.prototype)]) {
     throwsWith(() => echoed(stand), ERROR_CODES.INVALID, claims);
@@ -5765,6 +5789,26 @@ testCase("stdin_is_read_by_what_it_is", () => {
     },
   };
   assert.equal(echoed(new Uint8Array(memory), { env }), "hi!");
+  // Memory that shrinks below the view, or is moved away, after the view was read would leave
+  // fewer bytes than were counted, and is refused, never sent as fewer.
+  const changes = [
+    [(m) => m.resize(1), "shrank below it"],
+    [(m) => structuredClone(m, { transfer: [m] }), "was detached"],
+  ];
+  for (const [change, why] of changes) {
+    const changed = new ArrayBuffer(3, { maxByteLength: 3000 });
+    const after = {
+      get CHANGE() {
+        change(changed);
+        return "x";
+      },
+    };
+    throwsWith(
+      () => echoed(new Uint8Array(changed, 0, 3), { env: after }),
+      ERROR_CODES.INVALID,
+      `stdin is a Uint8Array whose memory ${why} after it was read, which leaves no bytes to send`
+    );
+  }
 });
 
 // A MemorySource not made by its constructor holds nothing, and is refused with the library's

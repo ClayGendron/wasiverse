@@ -108,12 +108,43 @@ function fromBase64(text) {
   return wholeBuffer(Buffer.from(text, "base64"));
 }
 
+// The engine's own readers of a view, which no property of the view can change.
+const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype);
+const typedGetter = (key) => Object.getOwnPropertyDescriptor(TYPED_ARRAY, key).get;
+const viewBuffer = typedGetter("buffer");
+const viewOffset = typedGetter("byteOffset");
+const viewLength = typedGetter("byteLength");
+const setBytes = TYPED_ARRAY.set;
+const Bytes = Uint8Array;
+
+// Where the bytes of a view of any realm lie: its buffer, offset, and length, each read once.
+function viewRange(view) {
+  return { buffer: viewBuffer.call(view), offset: viewOffset.call(view), length: viewLength.call(view) };
+}
+
+// The bytes of a range `viewRange` read, copied into memory of their own exactly as long. Only
+// that range is copied, so the copy holds no more and no less, whatever the buffer did since and
+// whatever a runtime makes of a view over a buffer that can grow: a longer source cannot be set
+// into the copy. Throws a TypeError where the buffer was detached, and a RangeError where it
+// shrank below the range.
+function copyOfRange({ buffer, offset, length }) {
+  const source = new Bytes(buffer, offset, length);
+  const out = Buffer.alloc(length);
+  setBytes.call(out, source);
+  return out;
+}
+
+// The bytes a view of any realm shows now, copied as `copyOfRange` copies them.
+function copyOfView(view) {
+  return copyOfRange(viewRange(view));
+}
+
 function toBuffer(input) {
   if (Buffer.isBuffer(input)) return input;
   if (input instanceof Uint8Array) {
     // A view whose memory was moved away, by a transfer, has no bytes to read.
     try {
-      return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+      return copyOfView(input);
     } catch {
       throw invalid("a Uint8Array whose memory was detached has no bytes to read");
     }
@@ -568,6 +599,9 @@ module.exports = {
   fsError,
   FAULT,
   toBuffer,
+  copyOfView,
+  copyOfRange,
+  viewRange,
   isWhole,
   wholeBuffer,
   fromBase64,

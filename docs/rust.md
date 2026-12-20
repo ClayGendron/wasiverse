@@ -484,7 +484,7 @@ fn main() -> Result<(), wasiverse::Error> {
 | `Error::DownloadFailed` | `DOWNLOAD_FAILED` | A download could not reach a program's file, or could not write it to the store. It holds the program's name and the reason, which names the file |
 | `Error::NotSupported` | `NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `Error::SessionEnded` | `SESSION_ENDED` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
-| `Error::SessionBusy` | `SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
+| `Error::SessionBusy` | `SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made. Once a close is under way, the session returns `Error::SessionEnded` instead |
 | `Error::SnapshotMismatch` | `SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `Error::SnapshotFailed` | `SNAPSHOT_FAILED` | A snapshot could not be made, because a file was left open, the code failed, or no turn of the session has returned yet |
 | `Error::Invalid` | `INVALID` | An option out of range, or one the program cannot take |

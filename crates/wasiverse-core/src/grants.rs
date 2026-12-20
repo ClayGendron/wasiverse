@@ -667,17 +667,23 @@ mod private_root_tests {
         refused(&grant(base.path(), true), &ctx, words);
         refused(&grant(&temp, true), &ctx, words);
         refused(&grant(&temp.join("roots"), true), &ctx, words);
+        // A name not made yet is compared without case on every system, since whether the
+        // folder it will be made in ignores case cannot be known from the name alone.
         refused(&grant(&base.path().join("TEMP"), true), &ctx, words);
         assert!(!temp.exists(), "a refused root was made");
         // Read-only, the folder itself is refused, by any spelling.
         std::fs::create_dir_all(temp.join("roots")).expect("the folder");
         refused(&grant(&temp.join("roots"), false), &ctx, words);
         refused(&grant(&temp.join("roots").join("."), false), &ctx, words);
-        refused(
-            &grant(&base.path().join("TEMP").join("ROOTS"), false),
-            &ctx,
-            words,
-        );
+        let other_case = base.path().join("TEMP").join("ROOTS");
+        if other_case.exists() {
+            // Where the file system ignores case, another case spells the same folder.
+            refused(&grant(&other_case, false), &ctx, words);
+        } else {
+            // Where it heeds case, another case names another folder, which may be granted.
+            std::fs::create_dir_all(&other_case).expect("a folder");
+            judge_host_grants(&[grant(&other_case, false)], &ctx).expect("another folder");
+        }
         // Read-only, a folder above it is a caller's choice to show all it holds.
         judge_host_grants(&[grant(base.path(), false)], &ctx).expect("granted");
         judge_host_grants(&[grant(&temp, false)], &ctx).expect("granted");
@@ -728,11 +734,15 @@ mod private_root_tests {
             refused(&grant(&other, writable), &ctx, words);
             refused(&grant(&other.join("tmp"), writable), &ctx, words);
         }
-        refused(
-            &grant(&temp.join("WASIVERSE-ROOT-1-2-0"), false),
-            &ctx,
-            words,
-        );
+        let other_case = temp.join("WASIVERSE-ROOT-1-2-0");
+        if !other_case.exists() {
+            // Where the file system heeds case, another case names another folder. A name there
+            // is still read without case, since a folder that ignores case can sit on a system
+            // that heeds it, so a folder so named is refused as a root.
+            std::fs::create_dir(&other_case).expect("a folder");
+        }
+        refused(&grant(&other_case, false), &ctx, words);
+        refused(&grant(&other.join("tmp").join(".."), false), &ctx, words);
         refused(&grant(&temp.join("wasiverse-root-new"), true), &ctx, words);
         assert!(
             !temp.join("wasiverse-root-new").exists(),

@@ -436,9 +436,13 @@ impl Session {
         Error::SessionEnded { reason }
     }
 
-    /// The error a refusal of the slot is answered with.
+    /// The error a refusal of the slot is answered with. Once a close is asked for, the session
+    /// takes no call but its own turn's, so a call it would refuse as busy is refused as the ended
+    /// session it is becoming: no wait would let it in. A thread whose parked turn a close from
+    /// another thread took over, and answered, is told so when it answers.
     fn refused(&self, refusal: Refusal) -> Error {
         match refusal {
+            Refusal::Busy(_) if self.machine.with(|m| m.close_requested()) => self.ended_error(),
             Refusal::Busy(message) => Error::SessionBusy {
                 message: message.to_string(),
             },
