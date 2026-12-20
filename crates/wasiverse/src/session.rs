@@ -262,7 +262,7 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
         local_imports: opts.local_imports,
         results: opts.results,
     };
-    let judge = wv.judge(python.judge(&opts.grants));
+    let python_judge = python.judge(&opts.grants);
     let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
         deadline: opts.turn_timeout(),
@@ -279,6 +279,7 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
     let (mounts, providers) = lower::mounts(&opts.mounts, staged_bytes)?;
     let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
     let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
+    let judge = wv.judge(python_judge, scratch.as_ref());
     let mut grants: Vec<_> = root_grant.into_iter().collect();
     grants.extend(lower::grants(&opts.grants));
     let cfg = SessionConfig {

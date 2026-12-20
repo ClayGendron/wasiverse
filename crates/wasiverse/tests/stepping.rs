@@ -583,6 +583,75 @@ fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
     }
 }
 
+#[test]
+fn no_grant_or_root_may_hold_the_folder_where_private_roots_are_made() {
+    // The store is kept out of the temporary folder, so no refusal here is the store's.
+    let store = tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.path().to_path_buf()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
+    let program = fixture("exit_code.wat");
+    let temp = std::env::temp_dir();
+    let above = temp.parent().unwrap().to_path_buf();
+    let grant = |host: &std::path::Path, writable| RunOptions {
+        grants: vec![Grant {
+            host_path: host.to_path_buf(),
+            sandbox_path: "/t".into(),
+            writable,
+        }],
+        ..RunOptions::default()
+    };
+    let refusals = [
+        grant(&temp, true),
+        grant(&temp, false),
+        grant(&above, false),
+        RunOptions {
+            root: Some(Root::Folder(temp.clone())),
+            ..RunOptions::default()
+        },
+    ];
+    for opts in refusals {
+        let refused = wv.run_wasm(&program, &["exit"], opts).unwrap_err();
+        assert!(
+            matches!(refused, wasiverse::Error::InvalidGrant { .. }),
+            "{refused:?}"
+        );
+        assert!(
+            refused
+                .to_string()
+                .contains("the folder where private roots are made"),
+            "{refused}"
+        );
+    }
+    // A folder inside the temporary folder is still a grant like any other.
+    let inside = tempfile::TempDir::new().unwrap();
+    wv.run_wasm(&program, &["exit"], grant(inside.path(), true))
+        .unwrap();
+    // Another process's private root, or a folder in it, is that run's alone, even read-only.
+    // It is made by hand, so the checks that count this process's roots are not disturbed.
+    let other = tempfile::Builder::new()
+        .prefix("wasiverse-root-elsewhere-")
+        .tempdir()
+        .unwrap();
+    std::fs::create_dir(other.path().join("tmp")).unwrap();
+    for host in [other.path().to_path_buf(), other.path().join("tmp")] {
+        for writable in [false, true] {
+            let refused = wv
+                .run_wasm(&program, &["exit"], grant(&host, writable))
+                .unwrap_err();
+            assert!(
+                refused
+                    .to_string()
+                    .contains("is or is inside a private root"),
+                "{refused}"
+            );
+        }
+    }
+}
+
 /// Exits 1 from `_start`, 2 from `_initialize` and `run` as a reactor, 3 from `third`.
 const ENTRIES: &str = r#"(module
   (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))

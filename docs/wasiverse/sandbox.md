@@ -80,6 +80,8 @@ A program's `/` holds only the folders you grant or mount. A program that writes
 - `True` makes a new private folder, readable only by your user, with an empty `tmp`. It is removed when the run or the session ends. It is made in your system's temporary folder, under a name that starts with `wasiverse-root-`. A process that is killed cannot remove its folders, and no other process removes them for it.
 - A path uses that folder of yours, writable.
 
+No grant may be your system's temporary folder or a folder above it, read-only or writable, and no root may be either. Such a grant would show the program every other run's private root. Nor may a grant be another run's private root or a folder inside one. Any other folder inside the temporary folder may be granted as usual.
+
 Grants and mounts sit on top of the root at their own paths. The root is checked as a writable grant is. A read-only grant of a folder inside it is refused, because the program could change that folder through `/`. In Python and Node the option is `root`, `True` or a path. In Rust it is `root: Some(Root::Private)` or `Some(Root::Folder(path))`.
 
 ## Mounts

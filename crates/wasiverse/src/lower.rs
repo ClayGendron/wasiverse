@@ -19,7 +19,7 @@ use std::sync::Arc;
 use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
-use wasiverse_core::grants::GrantJudgeContext;
+use wasiverse_core::grants::{GrantJudgeContext, PrivateRoots};
 use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 
@@ -114,10 +114,20 @@ impl Scratch {
         &self.path
     }
 
+    /// Where private roots are made: the system's temporary folder, under names that start
+    /// with [`ROOT_PREFIX`]. `own` is the root of the call being judged, if it has one.
+    pub(crate) fn place(own: Option<&Scratch>) -> PrivateRoots {
+        PrivateRoots {
+            folder: std::env::temp_dir(),
+            name_prefix: ROOT_PREFIX.to_string(),
+            own: own.map(|s| s.path.clone()),
+        }
+    }
+
     fn new() -> Result<Self, Error> {
         let mut attempt = 0u32;
         let path = loop {
-            let path = std::env::temp_dir().join(scratch_name(attempt));
+            let path = Self::place(None).folder.join(scratch_name(attempt));
             match wasiverse_core::platform::create_private_dir(&path) {
                 Ok(()) => break path,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
@@ -138,13 +148,16 @@ impl Scratch {
     }
 }
 
+/// The start of every private root's name.
+const ROOT_PREFIX: &str = "wasiverse-root-";
+
 /// A folder name no other run is using: the process, 64 random bits from a freshly keyed hasher,
 /// and the attempt.
 fn scratch_name(attempt: u32) -> String {
     use std::hash::BuildHasher;
     let random = std::collections::hash_map::RandomState::new().hash_one(attempt);
     format!(
-        "wasiverse-root-{}-{random:016x}-{attempt}",
+        "{ROOT_PREFIX}{}-{random:016x}-{attempt}",
         std::process::id()
     )
 }

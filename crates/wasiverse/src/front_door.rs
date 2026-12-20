@@ -285,8 +285,14 @@ impl Wasiverse {
     }
 
     /// The judge of a run's grants: `base`, with the store, the default store, and the caller's
-    /// protected folders kept from writable grants.
-    pub(crate) fn judge(&self, mut base: GrantJudgeContext) -> GrantJudgeContext {
+    /// protected folders kept from writable grants, and other runs' private roots kept from
+    /// every grant. `own` is the call's own private root.
+    pub(crate) fn judge(
+        &self,
+        mut base: GrantJudgeContext,
+        own: Option<&crate::lower::Scratch>,
+    ) -> GrantJudgeContext {
+        base.private_roots = Some(crate::lower::Scratch::place(own));
         let store = self.store.root().to_path_buf();
         let default = wasiverse_core::platform::default_artifacts_dir();
         for dir in std::iter::once(store).chain(default) {
@@ -451,9 +457,10 @@ impl Wasiverse {
         python.check_store(&self.store, &entry)?;
         let mut guest_args = python.run_args();
         guest_args.extend(argv);
-        let judge = self.judge(python.judge(&opts.grants));
+        let python_judge = python.judge(&opts.grants);
         let engine = self.engine_for(&opts.determinism)?;
         let mut started = Started::new(opts, guest_args)?;
+        let judge = self.judge(python_judge, started.scratch.as_ref());
         let prepared = program::prepare_run_judged(
             engine,
             &self.store,
@@ -512,7 +519,7 @@ impl Wasiverse {
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
         let pre = engine.prepare_arbitrary_wasm(wasm, links_door)?;
-        let judge = self.judge(GrantJudgeContext::default());
+        let judge = self.judge(GrantJudgeContext::default(), started.scratch.as_ref());
         let (mounts, guard) = engine.prepare_host_grants(&started.grants, &judge)?;
         started.cfg.mounts.extend(mounts);
         started.into_run(engine, pre, Some(guard))
