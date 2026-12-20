@@ -44,6 +44,40 @@ EXAMPLES = {
     "errors": (),
 }
 
+# Each tutorial page, with the folder of its examples, each example by its file's name in the
+# page's order, and the programs they run. A tutorial's examples build on each other, so they
+# run one after another in one module, as a reader's script holds them.
+LESSONS = {
+    "first-run-node.md": (
+        "first_run_node",
+        ("download", "first_line", "folders", "refused", "fuel", "check"),
+        ("python",),
+    ),
+    "agent-loop-node.md": (
+        "agent_loop_node",
+        (
+            "tool",
+            "prompt",
+            "model",
+            "session",
+            "reply",
+            "first_turn",
+            "raise",
+            "limit",
+            "ended",
+            "restart",
+            "denied",
+            "record",
+            "close",
+        ),
+        ("python",),
+    ),
+}
+
+# The line the lesson's module prints after each example, so that each example's output is
+# read apart from the next one's.
+LESSON_MARK = "--- the end of one example ---"
+
 # The files the grants example reads, under the folder it runs in.
 GRANTED = {"data/sales.csv": "region,amount\neast,165\nwest,80\n"}
 
@@ -168,3 +202,74 @@ def test_each_example_prints_what_the_page_says(name: str, surface: str, tmp_pat
         assert server.hits == 0
     if name == "grants_and_limits":
         assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"
+
+
+def lesson_source(page: str, name: str) -> str:
+    folder = LESSONS[page][0]
+    return (PACKAGE / "test" / folder / f"{name}.mjs").read_text(encoding="utf-8")
+
+
+def lesson_outputs(page: str) -> list[str]:
+    """The output each JavaScript block on a tutorial page shows, or the empty text for a block
+    that no output block follows, which must print nothing."""
+    text = (DOCS_DIR / page).read_text(encoding="utf-8")
+    return [out or "" for _, out in code_with_output(text, "js")]
+
+
+@pytest.mark.parametrize("page", list(LESSONS))
+def test_every_javascript_block_on_a_tutorial_is_a_tested_file(page: str) -> None:
+    folder, names, _ = LESSONS[page]
+    text = (DOCS_DIR / page).read_text(encoding="utf-8")
+    shown = [code for lang, code in blocks(text) if lang == "js"]
+    files = sorted(p.stem for p in (PACKAGE / "test" / folder).glob("*.mjs"))
+    assert files == sorted(names), f"each file under {folder}/ is one of the lesson's"
+    assert shown == [lesson_source(page, name) for name in names]
+
+
+@pytest.mark.parametrize("page", list(LESSONS))
+def test_each_tutorial_example_keeps_the_pages_voice(page: str) -> None:
+    for name in LESSONS[page][1]:
+        lines = lesson_source(page, name).splitlines()
+        comments = [line.strip() for line in lines if line.strip().startswith("//")]
+        assert all(len(line) < 90 for line in lines), name
+        assert len(comments) <= 2, name
+        for c in comments:
+            assert c[3:4].islower() and not c.endswith("."), (name, c)
+
+
+@pytest.mark.parametrize("surface", ["node", "bun"])
+@pytest.mark.parametrize("page", list(LESSONS))
+def test_each_tutorial_prints_what_its_page_says(page: str, surface: str, tmp_path: Path) -> None:
+    """The lesson's examples run in order as one module, in an empty folder, and each prints
+    the output its page shows after it."""
+    exe = runtime(surface)
+    _, names, programs = LESSONS[page]
+    require_programs(programs)
+    catalog = catalog_for_built(tmp_path)
+    store = store_of(tmp_path, programs, catalog)
+    work = tmp_path / "work"
+    (work / "node_modules").mkdir(parents=True)
+    (work / "node_modules" / "wasiverse").symlink_to(PACKAGE, target_is_directory=True)
+    mark = f"console.log({LESSON_MARK!r});\n"
+    (work / "lesson.mjs").write_text(
+        "".join(lesson_source(page, name) + mark for name in names), encoding="utf-8"
+    )
+    argv = [exe, str(RUNNER), str(work / "lesson.mjs")]
+    if catalog is not None:
+        argv.append(str(catalog))
+    with serving() as server:
+        env = clean_env(
+            WASIVERSE_BASE_URL=server.url,
+            WASIVERSE_STORE=str(store),
+            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
+        )
+        done = subprocess.run(
+            argv, env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
+        )
+        assert done.returncode == 0, done.stderr.decode()
+        printed = done.stdout.decode().split(LESSON_MARK + "\n")
+        assert printed[-1] == "", "the module prints nothing after its last example"
+        assert len(printed[:-1]) == len(names)
+        for name, got, shown in zip(names, printed[:-1], lesson_outputs(page), strict=True):
+            assert masked(got) == masked(shown), name
+        assert server.hits == 0
