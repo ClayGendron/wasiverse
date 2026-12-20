@@ -211,7 +211,11 @@ fn apply_limit_flag(
             if !secs.is_finite() || secs <= 0.0 {
                 return Err("--timeout-s must be finite and positive".to_string());
             }
-            opts.deadline = Some(Duration::from_secs_f64(secs));
+            // A number past what a duration holds is refused, not turned into a crash.
+            opts.deadline = Some(
+                Duration::try_from_secs_f64(secs)
+                    .map_err(|_| "--timeout-s is too long to hold".to_string())?,
+            );
         }
         "--max-fuel" => {
             let fuel: u64 = next_val(args, idx, "--max-fuel")?
