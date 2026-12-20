@@ -711,7 +711,7 @@ fn check_mount(
 
 /// Refuse a memory mount whose names would lose a file, and memory mounts whose starting files
 /// hold more than `staged_bytes` together. The engine holds each memory mount's files in the
-/// host's memory, read-only or writable, in one budget for the run or the session that the
+/// host's memory, read-only or writable, under one limit for the run or the session, which the
 /// program's writes to them share, so their starting files count against it. Taking them past
 /// it would leave a writable mount no room for any write, with no word to the caller.
 fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Error> {
