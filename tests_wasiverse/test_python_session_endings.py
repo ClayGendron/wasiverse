@@ -679,6 +679,52 @@ def test_a_shutdown_at_process_exit_still_writes_to_a_mount(
     assert "/late.txt b'late'" in log.read_text().splitlines(), log.read_text()
 
 
+AT_EXIT_SAYING = r"""
+import sys
+import wasiverse
+
+folder = sys.argv[1]
+SAY = (
+    "import atexit, sys\n"
+    "def h():\n"
+    "    print('said at exit', flush=True)\n"
+    "    sys.stderr.write('said at exit\\n')\n"
+    "    sys.stderr.flush()\n"
+    "    with open(PATH, 'w') as f:\n"
+    "        f.write('ran')\n"
+    "atexit.register(h)\n"
+)
+grant = [wasiverse.Grant(folder, "/g", writable=True)]
+s = wasiverse.open_session("python", grants=grant, shutdown_timeout_s=60)
+s.run(SAY.replace("PATH", repr("/g/closed.txt")))
+print("close gave", s.close())
+t = wasiverse.open_session("python", grants=grant, shutdown_timeout_s=60)
+t.run(SAY.replace("PATH", repr("/g/exited.txt")))
+print("exiting")
+"""
+
+
+def test_what_a_shutdown_prints_is_dropped(artifacts_ready: Path, tmp_path: Path) -> None:
+    """A close returns nothing, and a session has no output callback, so what the program's exit
+    handlers print has nowhere to go: it is dropped, at a close and at the process's exit, and
+    never reaches the host's own streams. The handlers still run to their end."""
+    done = subprocess.run(
+        [sys.executable, "-c", AT_EXIT_SAYING, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+        timeout=300,
+        cwd=REPO_ROOT,
+        env={**os.environ},
+    )
+    assert done.returncode == 0, (done.returncode, done.stderr[-1500:])
+    assert done.stdout.splitlines() == ["close gave None", "exiting"], done.stdout
+    assert "said at exit" not in done.stderr, done.stderr
+    assert (tmp_path / "closed.txt").read_text() == "ran"
+    assert (tmp_path / "exited.txt").read_text() == "ran"
+
+
 LEFT_OPEN_UNDER_PYTEST = r"""
 import wasiverse
 
