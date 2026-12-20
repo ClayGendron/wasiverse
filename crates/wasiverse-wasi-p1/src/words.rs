@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! The words of a refused write, and the one way an enum of words is given its words.
 
+use core::fmt;
+use core::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Give an enum of words its `as_str`, its `Display`, and `ALL`, every case that is a word, in
@@ -78,6 +80,61 @@ words!(RefusedCause {
     Limit => "limit",
     Stopped => "stopped",
 });
+
+/// Text that is none of the words of the enum it was parsed as, such as `"bogus"` parsed as a
+/// [`RefusedAt`]. Only the library makes one, so it may gain a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnknownWord {
+    /// The name of the enum whose words were read, such as `RefusedAt`.
+    pub set: &'static str,
+    /// The text that is none of them.
+    pub word: String,
+}
+
+impl fmt::Display for UnknownWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} is not a word of {}", self.word, self.set)
+    }
+}
+
+impl std::error::Error for UnknownWord {}
+
+/// The case of `all` whose word is `word`, or the refusal that names `set`. The front door's
+/// enums of words parse through it too, which is why it is public.
+#[doc(hidden)]
+pub fn parse_word<T: Clone>(
+    set: &'static str,
+    all: &[T],
+    word_of: fn(&T) -> &str,
+    word: &str,
+) -> Result<T, UnknownWord> {
+    all.iter()
+        .find(|case| word_of(case) == word)
+        .cloned()
+        .ok_or_else(|| UnknownWord {
+            set,
+            word: word.to_string(),
+        })
+}
+
+/// Each word gives back its case, and any other text is refused.
+impl FromStr for RefusedAt {
+    type Err = UnknownWord;
+
+    fn from_str(word: &str) -> Result<Self, UnknownWord> {
+        parse_word("RefusedAt", Self::ALL, Self::as_str, word)
+    }
+}
+
+/// Each word gives back its case, and any other text is refused.
+impl FromStr for RefusedCause {
+    type Err = UnknownWord;
+
+    fn from_str(word: &str) -> Result<Self, UnknownWord> {
+        parse_word("RefusedCause", Self::ALL, Self::as_str, word)
+    }
+}
 
 /// A word of `T` as its text, and back.
 macro_rules! word_serde {

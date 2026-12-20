@@ -500,6 +500,7 @@ wasiverse::RefusedAt = wasiverse_wasi_p1::RefusedAt
     Close
     Sync
     End
+    impl FromStr for RefusedAt
 wasiverse::RefusedCause = wasiverse_wasi_p1::RefusedCause
   #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
   #[non_exhaustive]
@@ -509,6 +510,7 @@ wasiverse::RefusedCause = wasiverse_wasi_p1::RefusedCause
     Fault
     Limit
     Stopped
+    impl FromStr for RefusedCause
 wasiverse::RefusedWrite = wasiverse_wasi_p1::RefusedWrite
   #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
   #[non_exhaustive]
@@ -604,6 +606,7 @@ wasiverse::SessionEnd
     Forked
     SnapshotError
     #[non_exhaustive] CwdNotEntered { line: String }
+    impl FromStr for SessionEnd
 wasiverse::SessionOptions
   #[derive(Debug, Clone)]
   #[non_exhaustive]
@@ -645,6 +648,7 @@ wasiverse::ShutdownOutcome
     Finished
     Stopped
     Skipped
+    impl FromStr for ShutdownOutcome
 wasiverse::Snapshot
   #[derive(Debug, Clone)]
   pub struct Snapshot
@@ -720,6 +724,7 @@ wasiverse::StopReason
     MemoryLimitExceeded
     UncaughtException
     #[non_exhaustive] Trap { message: String }
+    impl FromStr for StopReason
 wasiverse::StoreError
   #[derive(Debug)]
   pub struct StoreError(_)
@@ -792,6 +797,14 @@ wasiverse::TurnOptions
     pub fn no_max_output_bytes(mut self) -> Self
     pub fn no_timeout(mut self) -> Self
     pub fn timeout(mut self, limit: Duration) -> Self
+wasiverse::UnknownWord = wasiverse_wasi_p1::UnknownWord
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  #[non_exhaustive]
+  pub struct UnknownWord
+    pub set: &'static str
+    pub word: String
+    impl fmt::Display for UnknownWord
+    impl std::error::Error for UnknownWord
 wasiverse::Wasiverse
   pub struct Wasiverse
     (private fields)

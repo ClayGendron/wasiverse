@@ -45,5 +45,5 @@ pub use types::{
     MAX_PATH_BYTES, MAX_RECORDED_FAULTS, MAX_RECORDED_REFUSALS, MAX_SUBSCRIPTIONS,
     PREAD_CHUNK_BYTES, RefusedWrite, WasiExit,
 };
-pub use words::{RefusedAt, RefusedCause};
+pub use words::{RefusedAt, RefusedCause, UnknownWord, parse_word};
 pub use zip_fs::ZipFs;

@@ -2,8 +2,10 @@
 //! The words that tell a caller how a run, a turn, a session, and its shutdown ended. Python
 //! and Node give each case as the word [`as_str`](StopReason::as_str) gives.
 
+use std::str::FromStr;
 use wasiverse_core::error::Termination;
 use wasiverse_core::session::{SessionEnd as CoreEnd, ShutdownOutcome as CoreShutdown};
+use wasiverse_wasi_p1::{UnknownWord, parse_word};
 
 /// Why the program was stopped, as [`crate::Completed::stopped`] gives it. A program that exits,
 /// with any status, was not stopped.
@@ -40,6 +42,18 @@ wasiverse_wasi_p1::words!(StopReason {
     MemoryLimitExceeded => "memory limit exceeded",
     UncaughtException => "uncaught exception",
 }, StopReason::Trap { message, .. } => message);
+
+/// Each fixed word gives back its case. A trap's text is refused, though `as_str` gives it: it
+/// can be any text, even a word, and a later release may give a trap a case of its own. So an
+/// `Ok` is always the very case that gave the word, and a stored word is read back with
+/// `match word.parse()`, where an `Err` means the text of a trap.
+impl FromStr for StopReason {
+    type Err = UnknownWord;
+
+    fn from_str(word: &str) -> Result<Self, UnknownWord> {
+        parse_word("StopReason", Self::ALL, Self::as_str, word)
+    }
+}
 
 impl StopReason {
     /// Why `termination` stopped the program, or `None` when the program exited.
@@ -106,6 +120,22 @@ wasiverse_wasi_p1::words!(SessionEnd {
     SnapshotError => "snapshot error",
 }, SessionEnd::Stopped(stop) => stop.as_str(), SessionEnd::CwdNotEntered { line, .. } => line);
 
+/// Each fixed word gives back its case, and so does each fixed word of [`StopReason`], as
+/// `Stopped` with that stop. A trap's text and the line of a working directory not entered are
+/// refused, though `as_str` gives them, for the reason [`StopReason`]'s parse gives. So an `Ok`
+/// is always the very case that gave the word.
+impl FromStr for SessionEnd {
+    type Err = UnknownWord;
+
+    fn from_str(word: &str) -> Result<Self, UnknownWord> {
+        parse_word("SessionEnd", Self::ALL, Self::as_str, word).or_else(|refused| {
+            StopReason::from_str(word)
+                .map(Self::Stopped)
+                .map_err(|_| refused)
+        })
+    }
+}
+
 // A function of the crate's and not a `From` impl, so the core's type stays out of the public
 // API.
 impl SessionEnd {
@@ -147,6 +177,15 @@ wasiverse_wasi_p1::words!(ShutdownOutcome {
     Stopped => "stopped",
     Skipped => "skipped",
 });
+
+/// Each word gives back its case, and any other text is refused.
+impl FromStr for ShutdownOutcome {
+    type Err = UnknownWord;
+
+    fn from_str(word: &str) -> Result<Self, UnknownWord> {
+        parse_word("ShutdownOutcome", Self::ALL, Self::as_str, word)
+    }
+}
 
 // A function of the crate's for the same reason as `SessionEnd::from`.
 impl ShutdownOutcome {

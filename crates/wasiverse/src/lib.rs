@@ -62,7 +62,7 @@ pub use snapshot::{DownloadedFile, Snapshot, SnapshotOrigin};
 pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_wasi_p1::{
     Errno, FileFault, FileRecord, FsError, FsReply, FsRequest, RefusedAt, RefusedCause,
-    RefusedWrite,
+    RefusedWrite, UnknownWord,
 };
 // The parts of a file request and of its reply, which a `HandleFileProvider` reads and writes.
 // Each is this crate's promise as much as a type defined here.
