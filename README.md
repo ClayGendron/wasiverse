@@ -118,6 +118,8 @@ Remaining examples on this page will be written in Python, but are also supporte
 | `rg` | ripgrep, a fast text search | 16.0.0 | 1.2 MiB |
 | `sed` | FreeBSD's sed | 14.2.0 | 133.6 KiB |
 
+The Download column counts the program's own files. A first download also fetches the program compiled for your platform, and `wasiverse catalog` shows the whole size for your machine.
+
 ### Python, With the Scientific Stack
 
 Python is the largest program in wasiverse. It is CPython 3.15 with 90 packages built in. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. The rest include seaborn, plotly, SymPy, NetworkX, pydantic, and readers and writers for Excel, Word, PowerPoint, and PDF.

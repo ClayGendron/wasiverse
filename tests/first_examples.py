@@ -83,6 +83,13 @@ def asset_names(program: str) -> list[str]:
     raise KeyError(program)
 
 
+NOTICES_ZIP = "build/artifacts/python-notices.zip"
+PACK_NOTICES = (
+    "uv run --no-project python -I release/pack_python_notices.py "
+    f"build/artifacts/LICENSES {NOTICES_ZIP}"
+)
+
+
 def missing_files(program: str) -> list[str]:
     """The files of `program` this tree has not built or staged: empty when it can be run."""
     if program == "python":
@@ -104,7 +111,11 @@ def require_programs(programs: Iterable[str]) -> None:
     switches = [REQUIRE_TREE_SET] if missing.get("python") else []
     if any(files for program, files in missing.items() if program != "python"):
         switches.append(REQUIRE_BUILT_GUESTS)
-    absent(f"not built or staged: {', '.join(shown)}", *switches)
+    why = f"not built or staged: {', '.join(shown)}"
+    if NOTICES_ZIP in shown:
+        # A build of the Python set leaves the notices as a folder, which one command packs.
+        why += f" (pack the notices with `{PACK_NOTICES}`)"
+    absent(why, *switches)
 
 
 def _local_paths(program: str) -> dict[str, str]:
