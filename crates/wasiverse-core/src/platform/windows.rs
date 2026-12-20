@@ -612,7 +612,7 @@ pub fn on_fixed_drive(folder: &Path) -> bool {
 
 /// Open the lock file at `path` to read, if it is a plain file and not a link, and the file
 /// opened is the one that was checked.
-pub fn open_own_lock_file(path: &Path) -> io::Result<File> {
+fn open_own_lock_file(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     let refused = || {
         io::Error::new(
@@ -638,36 +638,86 @@ pub fn open_own_lock_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Whether `path` is a real folder, not a reparse point, owned by this user, that no one else
-/// may change.
-#[allow(unsafe_code)]
-pub fn is_own_private_dir(path: &Path) -> bool {
-    let wide = wide_null(path);
-    // SAFETY: `wide` is NUL-terminated UTF-16; the returned handle is checked before it is
-    // wrapped.
-    let raw = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            READ_CONTROL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
-        )
-    };
-    if raw == INVALID_HANDLE_VALUE {
-        return false;
+/// A folder of this user's alone, held open from the moment it is checked. The handle does not
+/// share the right to delete, so the folder cannot be renamed, moved, or removed while it is
+/// held, and its path names the folder that was checked for as long as the handle is open.
+pub struct OwnPrivateDir {
+    _handle: OwnedHandle,
+    path: PathBuf,
+}
+
+impl OwnPrivateDir {
+    /// Open the folder at `path`, which must be a real folder, not a reparse point, owned by
+    /// this user, that no one else may change.
+    #[allow(unsafe_code)]
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let refused = || {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a folder of this user's alone",
+            )
+        };
+        let wide = wide_null(path);
+        // SAFETY: `wide` is NUL-terminated UTF-16; the returned handle is checked before it is
+        // wrapped.
+        let raw = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a newly opened valid handle.
+        let owned = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+        let handle = owned.as_raw_handle() as HANDLE;
+        let info = query_handle_info(handle)?;
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+        {
+            return Err(refused());
+        }
+        verify_handle_security(handle, false).map_err(|_| refused())?;
+        Ok(Self {
+            _handle: owned,
+            path: path.to_path_buf(),
+        })
     }
-    // SAFETY: `raw` is a newly opened valid handle.
-    let owned = unsafe { OwnedHandle::from_raw_handle(raw as _) };
-    let handle = owned.as_raw_handle() as HANDLE;
-    let Ok(info) = query_handle_info(handle) else {
-        return false;
-    };
-    (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0
-        && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
-        && verify_handle_security(handle, false).is_ok()
+
+    /// Open the lock file `name` in the folder to read, if it is a plain file and not a link.
+    pub fn open_lock(&self, name: &str) -> io::Result<File> {
+        open_own_lock_file(&self.path.join(name))
+    }
+
+    /// Remove the file `name` in the folder.
+    pub fn remove_file(&self, name: &str) -> io::Result<()> {
+        std::fs::remove_file(self.path.join(name))
+    }
+
+    /// Remove the folder `name` in the folder, and all it holds, never following a link or a
+    /// junction. An absent `name` is not an error. A program has no call that sets a file's
+    /// attributes, so a read-only file there is one the host made, and the removal of std
+    /// takes it as it is.
+    pub fn remove_tree(&self, name: &str) -> io::Result<()> {
+        let path = self.path.join(name);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        if !meta.file_type().is_dir() || is_reparse_point(&meta) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a folder",
+            ));
+        }
+        std::fs::remove_dir_all(path)
+    }
 }
 
 /// The name the last part of `path` has on the disk: the long name, whatever spelling `path`

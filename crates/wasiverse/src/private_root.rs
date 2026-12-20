@@ -14,7 +14,9 @@
 //! ends, however it ends, so a lock that can be taken proves that no process uses the root. A
 //! process id cannot prove that, since processes in two containers may share a temporary folder
 //! and the same ids. The lock file sits beside the program's `/`, where the program cannot reach
-//! it. It is locked before `root/` is made, so a folder whose `root/` is there has been locked.
+//! it. It is made under another name, locked, and only then given its name, so a `lock` that
+//! can be taken is never one whose maker is still at work. It is removed only once `root/` is
+//! gone, so a removal that stops part way is finished by a later sweep.
 
 use crate::Error;
 use crate::options::invalid;
@@ -22,13 +24,15 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use wasiverse_core::grants::PrivateRoots;
 use wasiverse_core::platform::{
-    create_held_lock, create_private_dir, is_own_private_dir, lock_mark, take_free_lock,
+    OwnPrivateDir, create_held_lock, create_private_dir, lock_mark, take_free_lock,
 };
 
 /// The start of every private root's folder name.
 const NAME_PREFIX: &str = "wasiverse-root-";
 /// The lock file's name in a root's folder.
 const LOCK: &str = "lock";
+/// The lock file's name while it is made, before it is locked.
+const NEW_LOCK: &str = "lock-new";
 /// The program's `/` in a root's folder.
 const ROOT: &str = "root";
 
@@ -95,7 +99,7 @@ impl Scratch {
         };
         // A root whose lock cannot be taken is still made. It has no lock file, so no sweep
         // ever removes it.
-        let lock = mark.and_then(|mark| create_held_lock(&folder.join(LOCK), mark).ok());
+        let lock = mark.and_then(|mark| make_lock(&folder, mark));
         let scratch = Self {
             path: folder.join(ROOT),
             folder,
@@ -109,6 +113,20 @@ impl Scratch {
         std::fs::create_dir_all(scratch.path.join("tmp")).map_err(inner)?;
         Ok(scratch)
     }
+}
+
+/// Make the lock file in `folder`, lock it, and only then give it its name, so that no sweep
+/// ever finds a `lock` that is free while its maker is still at work. `None` when any step
+/// fails, and then no lock file is left.
+fn make_lock(folder: &Path, mark: &str) -> Option<File> {
+    let made = folder.join(NEW_LOCK);
+    let lock = create_held_lock(&made, mark).ok()?;
+    if std::fs::rename(&made, folder.join(LOCK)).is_err() {
+        drop(lock);
+        let _ = std::fs::remove_file(&made);
+        return None;
+    }
+    Some(lock)
 }
 
 /// A folder name no other run is using: the process, 64 random bits from a freshly keyed hasher,
@@ -139,25 +157,28 @@ fn is_folder_name(name: &str) -> bool {
 impl Drop for Scratch {
     /// The folder is removed by the process that made it. A forked copy leaves it: the folder
     /// is its parent's and may still be in use there. The root goes first, while the lock is
-    /// held, so no sweep starts on it; the lock and the folder go after the lock is let go. What
-    /// cannot be removed, such as a folder the host made read-only, is left without a lock file.
+    /// held, so no sweep starts on it. The lock file and the folder go only once the root is
+    /// gone: what cannot be removed keeps its lock file, now free, so a later sweep tries again.
     fn drop(&mut self) {
         if std::process::id() != self.made_in {
             return;
         }
-        let _ = std::fs::remove_dir_all(&self.path);
-        if self.lock.take().is_some() {
-            let _ = std::fs::remove_file(self.folder.join(LOCK));
+        let removed = OwnPrivateDir::open(&self.folder).and_then(|dir| dir.remove_tree(ROOT));
+        let had_lock = self.lock.take().is_some();
+        if removed.is_ok() {
+            if had_lock {
+                let _ = std::fs::remove_file(self.folder.join(LOCK));
+            }
+            let _ = std::fs::remove_dir(&self.folder);
         }
-        let _ = std::fs::remove_dir(&self.folder);
     }
 }
 
 /// Remove some of the private roots in `temp` that no process uses any more. A root is removed
-/// only when all of these hold: its folder has a private root's name, is a real folder of this
-/// user's that no one else may open, and holds a `root/` folder that is not a link; and its lock
-/// file is a plain file of this user's, carries `mark`, and its lock can be taken. Anything
-/// else is left as it is, which is the safe side. Errors leave the folder too.
+/// only when its folder has a private root's name and is a real folder of this user's that no
+/// one else may open, and its lock file is a plain file of this user's, not a link, that
+/// carries `mark`, and whose lock can be taken. Anything else is left as it is, which is the
+/// safe side. Errors leave the folder too.
 fn sweep(temp: &Path, mark: &str) -> usize {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return 0;
@@ -175,38 +196,46 @@ fn sweep(temp: &Path, mark: &str) -> usize {
         if removed == SWEEP_REMOVES {
             break;
         }
-        if remove_if_left(&temp.join(name), mark) {
+        if Left::claim(&temp.join(name), mark).is_some_and(Left::remove) {
             removed += 1;
         }
     }
     removed
 }
 
-/// Remove the private root in `folder` if no process uses it. Returns whether it was removed.
-fn remove_if_left(folder: &Path, mark: &str) -> bool {
-    let root = folder.join(ROOT);
-    let is_real_dir =
-        |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir());
-    // A folder without `root/` may be one being made, whose lock is not yet taken.
-    if !is_own_private_dir(folder) || !is_real_dir(&root) {
-        return false;
+/// A private root no process uses, held by its lock and by its folder's handle until it is
+/// removed.
+struct Left {
+    path: PathBuf,
+    folder: OwnPrivateDir,
+    lock: File,
+}
+
+impl Left {
+    /// Claim the private root in `path` if no process uses it.
+    fn claim(path: &Path, mark: &str) -> Option<Self> {
+        let folder = OwnPrivateDir::open(path).ok()?;
+        let lock = take_free_lock(&folder, LOCK, mark)?;
+        Some(Self {
+            path: path.to_path_buf(),
+            folder,
+            lock,
+        })
     }
-    let Some(lock) = take_free_lock(&folder.join(LOCK), mark) else {
-        return false;
-    };
-    // Its maker may have removed `root/` and let the lock go a moment ago. It then removes
-    // the rest itself.
-    if !is_real_dir(&root) {
-        return false;
+
+    /// Remove the root, then its lock file and its folder. The lock file stays when the root
+    /// cannot be removed whole, so a later sweep tries again. Returns whether all of it went.
+    fn remove(self) -> bool {
+        let Self { path, folder, lock } = self;
+        if folder.remove_tree(ROOT).is_err() {
+            return false;
+        }
+        drop(lock);
+        let _ = folder.remove_file(LOCK);
+        drop(folder);
+        let _ = std::fs::remove_dir(&path);
+        true
     }
-    let removed = std::fs::remove_dir_all(&root).is_ok();
-    // A root that cannot be removed whole, as when it holds a folder the host made read-only,
-    // loses its lock file all the same, as it does at the end of its own call, so that no later
-    // sweep pays for it again.
-    drop(lock);
-    let _ = std::fs::remove_file(folder.join(LOCK));
-    let _ = std::fs::remove_dir(folder);
-    removed
 }
 
 #[cfg(test)]
@@ -215,6 +244,13 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     const MARK: &str = "this boot";
+
+    /// One test at a time: a process another test starts holds, from its fork to its exec, a copy
+    /// of every descriptor open in this process, and with it every lock, for a moment.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// Make a root in `temp` as a process does, then leave it as a killed process would: its
     /// files stay, and its lock is let go.
@@ -248,6 +284,7 @@ mod tests {
 
     #[test]
     fn a_root_has_its_lock_beside_the_programs_slash() {
+        let _serial = serial();
         let temp = tempfile::tempdir().expect("a folder");
         let scratch = Scratch::new_in(temp.path(), Some(MARK)).expect("a private root");
         assert_eq!(scratch.path(), scratch.folder.join(ROOT));
@@ -276,6 +313,7 @@ mod tests {
 
     #[test]
     fn a_root_where_no_lock_is_trusted_has_no_lock_file_and_is_never_swept() {
+        let _serial = serial();
         let temp = tempfile::tempdir().expect("a folder");
         let mut scratch = Scratch::new_in(temp.path(), None).expect("a private root");
         assert!(scratch.lock.is_none());
@@ -289,6 +327,7 @@ mod tests {
 
     #[test]
     fn a_left_root_is_swept_and_one_in_use_is_not() {
+        let _serial = serial();
         let temp = tempfile::tempdir().expect("a folder");
         let left = left_root(temp.path());
         let live = Scratch::new_in(temp.path(), Some(MARK)).expect("a private root");
@@ -306,6 +345,7 @@ mod tests {
 
     #[test]
     fn a_sweep_removes_at_most_two_left_roots() {
+        let _serial = serial();
         let temp = tempfile::tempdir().expect("a folder");
         for _ in 0..3 {
             left_root(temp.path());
@@ -318,6 +358,7 @@ mod tests {
 
     #[test]
     fn a_folder_that_only_looks_like_a_left_root_is_left_as_it_is() {
+        let _serial = serial();
         let temp = tempfile::tempdir().expect("a folder");
         // No lock file.
         let no_lock = left_root(temp.path());
@@ -325,9 +366,9 @@ mod tests {
         // A lock made under another boot, or on another machine.
         let other_boot = left_root(temp.path());
         std::fs::write(other_boot.join(LOCK), b"another boot").expect("written");
-        // No `root/` folder, as when its maker is between its lock and its root.
-        let no_root = left_root(temp.path());
-        std::fs::remove_dir_all(no_root.join(ROOT)).expect("removed");
+        // A lock file not yet given its name, as when its maker was killed before it locked it.
+        let unnamed = left_root(temp.path());
+        std::fs::rename(unnamed.join(LOCK), unnamed.join(super::NEW_LOCK)).expect("renamed");
         // A name no root is given.
         let named = left_root(temp.path());
         std::fs::rename(&named, temp.path().join("wasiverse-root-1-2-3")).expect("renamed");
@@ -362,10 +403,12 @@ mod tests {
         assert_eq!(sweep(temp.path(), MARK), 0);
         assert_eq!(roots_in(temp.path()), before);
         assert!(no_lock.join(ROOT).is_dir() && other_boot.join(ROOT).is_dir());
+        assert!(unnamed.join(ROOT).is_dir());
     }
 
     #[test]
     fn a_root_is_removed_where_it_was_made_and_kept_in_any_other_process() {
+        let _serial = serial();
         let temp = tempfile::tempdir().expect("a folder");
         let own = Scratch::new_in(temp.path(), Some(MARK)).expect("a private root");
         let folder = own.folder.clone();
@@ -400,7 +443,79 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_that_stopped_after_the_root_went_is_finished_by_a_later_sweep() {
+        let _serial = serial();
+        let temp = tempfile::tempdir().expect("a folder");
+        let left = left_root(temp.path());
+        std::fs::remove_dir_all(left.join(ROOT)).expect("removed");
+        assert!(left.join(LOCK).is_file());
+        assert_eq!(sweep(temp.path(), MARK), 1);
+        assert!(!left.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_left_root_holding_folders_shut_to_their_owner_is_removed_whole() {
+        let _serial = serial();
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().expect("a folder");
+        let left = left_root(temp.path());
+        let shut = left.join(ROOT).join("tmp").join("shut");
+        let read_only = left.join(ROOT).join("read-only");
+        std::fs::create_dir_all(shut.join("inner")).expect("a folder");
+        std::fs::write(shut.join("inner").join("file"), b"x").expect("a file");
+        std::fs::create_dir_all(read_only.join("deep")).expect("a folder");
+        std::fs::write(read_only.join("file"), b"x").expect("a file");
+        std::fs::write(read_only.join("deep").join("file"), b"x").expect("a file");
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set");
+        };
+        mode(&read_only.join("deep"), 0o555);
+        mode(&read_only, 0o555);
+        mode(&shut.join("inner"), 0o000);
+        mode(&shut, 0o000);
+        let removed = sweep(temp.path(), MARK);
+        if left.exists() {
+            for (path, m) in [(&shut, 0o700), (&read_only, 0o700)] {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(m));
+            }
+        }
+        assert_eq!(removed, 1);
+        assert!(!left.exists(), "a root with shut folders was left");
+    }
+
+    /// Set or clear the flag that keeps a file from being removed, even by its owner.
+    #[cfg(target_vendor = "apple")]
+    fn pin(path: &Path, on: bool) {
+        let status = std::process::Command::new("chflags")
+            .arg(if on { "uchg" } else { "nouchg" })
+            .arg(path)
+            .status()
+            .expect("chflags");
+        assert!(status.success());
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_root_its_maker_cannot_remove_keeps_its_lock_file_for_a_later_sweep() {
+        let _serial = serial();
+        let temp = tempfile::tempdir().expect("a folder");
+        let scratch = Scratch::new_in(temp.path(), Some(MARK)).expect("a private root");
+        let folder = scratch.folder.clone();
+        let pinned = scratch.path().join("tmp").join("pinned");
+        std::fs::write(&pinned, b"x").expect("a file");
+        pin(&pinned, true);
+        drop(scratch);
+        let kept = folder.join(LOCK).is_file();
+        pin(&pinned, false);
+        assert!(kept, "the lock file went with the root still there");
+        assert_eq!(sweep(temp.path(), MARK), 1);
+        assert!(!folder.exists());
+    }
+
+    #[test]
     fn only_the_names_roots_are_given_are_roots_names() {
+        let _serial = serial();
         let made = super::folder_name(3);
         assert!(is_folder_name(&made), "{made}");
         for name in [
@@ -426,6 +541,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     #[test]
     fn this_machine_marks_its_locks_with_its_boot() {
+        let _serial = serial();
         let mark = wasiverse_core::platform::lock_mark(&std::env::temp_dir());
         assert!(mark.as_deref().is_some_and(|m| !m.is_empty()), "{mark:?}");
         assert_eq!(mark, wasiverse_core::platform::lock_mark(Path::new("/")));

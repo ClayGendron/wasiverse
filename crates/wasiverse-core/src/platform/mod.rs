@@ -434,42 +434,23 @@ pub fn create_held_lock(path: &Path, mark: &str) -> io::Result<File> {
     Ok(file)
 }
 
-/// Take the lock of the lock file at `path` when no process holds it and it can be trusted: a
-/// plain file of this user's, not a link, that carries `mark`. `None` when the lock is held,
-/// when its state cannot be read, or when the file is not one this user's lock would be.
-pub fn take_free_lock(path: &Path, mark: &str) -> Option<File> {
+#[cfg(unix)]
+pub use posix::OwnPrivateDir;
+#[cfg(windows)]
+pub use windows::OwnPrivateDir;
+
+/// Take the lock of the lock file `name` in `folder` when no process holds it and it can be
+/// trusted: a plain file of this user's, not a link, that carries `mark`. `None` when the lock
+/// is held, when its state cannot be read, or when the file is not one this user's lock would
+/// be.
+#[cfg(any(unix, windows))]
+pub fn take_free_lock(folder: &OwnPrivateDir, name: &str, mark: &str) -> Option<File> {
     use std::io::Read;
-    #[cfg(unix)]
-    let mut file = posix::open_own_lock_file(path).ok()?;
-    #[cfg(windows)]
-    let mut file = windows::open_own_lock_file(path).ok()?;
-    #[cfg(not(any(unix, windows)))]
-    let mut file: File = {
-        let _ = path;
-        return None;
-    };
+    let mut file = folder.open_lock(name).ok()?;
     file.try_lock().ok()?;
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
     (text == mark).then_some(file)
-}
-
-/// Whether `path` is a folder this user made for itself alone: a real folder, not a link, owned
-/// by this user, that no one else may open or change.
-pub fn is_own_private_dir(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        posix::is_own_private_dir(path)
-    }
-    #[cfg(windows)]
-    {
-        windows::is_own_private_dir(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        false
-    }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]

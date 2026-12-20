@@ -2,10 +2,10 @@
 //! non-TOCTOU `openat` verification, and atomic private writes.
 
 use crate::platform::{FileIdentity, WalkedPath};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -859,35 +859,282 @@ pub fn boot_id() -> Option<String> {
     None
 }
 
-/// Open the lock file at `path` to read, if it is a plain file of this user's with one name,
-/// and the file opened is the one that was checked.
-pub fn open_own_lock_file(path: &Path) -> io::Result<File> {
-    let refused = || {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "not a lock file of this user's",
-        )
-    };
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.file_type().is_file() || meta.uid() != current_euid() || meta.nlink() != 1 {
-        return Err(refused());
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    let opened = file.metadata()?;
-    if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
-        return Err(refused());
-    }
-    Ok(file)
+/// A folder of this user's alone, held open by descriptor from the moment it is checked, so that
+/// every step taken in it is taken in the folder that was checked, whatever its path comes to
+/// name in the meantime.
+pub struct OwnPrivateDir {
+    fd: OwnedFd,
 }
 
-/// Whether `path` is a real folder owned by this user and closed to everyone else.
-pub fn is_own_private_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| {
-        meta.file_type().is_dir() && meta.uid() == current_euid() && meta.mode() & 0o777 == 0o700
-    })
+impl OwnPrivateDir {
+    /// Open the folder at `path`, which must be a real folder, not a link, owned by this user,
+    /// that no one else may open.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let fd = open_dir_nofollow(path)?;
+        let st = fstat_fd(fd.as_raw_fd())?;
+        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+        if !is_dir || st.st_uid != current_euid() || (st.st_mode & 0o777) != 0o700 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a folder of this user's alone",
+            ));
+        }
+        Ok(Self { fd })
+    }
+
+    /// Open the lock file `name` in the folder to read: a plain file of this user's alone, with
+    /// one name, not a link. A FIFO in its place is refused, not waited on.
+    pub fn open_lock(&self, name: &str) -> io::Result<File> {
+        openat_verified_regular_file(&self.fd, name, false, false)
+    }
+
+    /// Remove the file `name` in the folder.
+    pub fn remove_file(&self, name: &str) -> io::Result<()> {
+        unlink_at(self.fd.as_raw_fd(), &c_name(name)?, 0)
+    }
+
+    /// Remove the folder `name` in the folder, and all it holds. A link is removed, never
+    /// followed. A folder of this user's that does not let its owner list, enter, or change it
+    /// is first given those rights back. Nothing there is in use, so the work is done one
+    /// folder at a time with one descriptor open, going back up by `..` and checking each
+    /// step's identity. An absent `name` is not an error. On an error what is left stays.
+    pub fn remove_tree(&self, name: &str) -> io::Result<()> {
+        let top = c_name(name)?;
+        let st = match stat_at(self.fd.as_raw_fd(), &top) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        if !is_dir_stat(&st) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a folder",
+            ));
+        }
+        /// A folder on the way down: who it is, its name in its parent, and the folders in it
+        /// still to remove.
+        struct Level {
+            id: (u64, u64),
+            name: CString,
+            folders: Vec<CString>,
+        }
+        let mut current = open_subdir(self.fd.as_raw_fd(), &top, &st)?;
+        let mut stack = vec![Level {
+            id: stat_id(&st),
+            name: top,
+            folders: clear_files(&current)?,
+        }];
+        loop {
+            let level = stack.last_mut().expect("a level");
+            if let Some(child) = level.folders.pop() {
+                let st = match stat_at(current.as_raw_fd(), &child) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    other => other?,
+                };
+                if !is_dir_stat(&st) {
+                    unlink_at(current.as_raw_fd(), &child, 0)?;
+                    continue;
+                }
+                let next = open_subdir(current.as_raw_fd(), &child, &st)?;
+                let folders = clear_files(&next)?;
+                current = next;
+                stack.push(Level {
+                    id: stat_id(&st),
+                    name: child,
+                    folders,
+                });
+                continue;
+            }
+            let done = stack.pop().expect("a level");
+            let parent = match stack.last() {
+                Some(up) => {
+                    let parent = open_at(
+                        current.as_raw_fd(),
+                        c"..",
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                    )?;
+                    if stat_id(&fstat_fd(parent.as_raw_fd())?) != up.id {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "a folder was moved while it was being removed",
+                        ));
+                    }
+                    parent
+                }
+                None => self.fd.try_clone()?,
+            };
+            unlink_at(parent.as_raw_fd(), &done.name, libc::AT_REMOVEDIR)?;
+            if stack.is_empty() {
+                return Ok(());
+            }
+            current = parent;
+        }
+    }
+}
+
+fn c_name(name: &str) -> io::Result<CString> {
+    if name.is_empty() || name.contains('/') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a name"));
+    }
+    CString::new(name).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "not a name"))
+}
+
+fn is_dir_stat(st: &libc::stat) -> bool {
+    (st.st_mode & libc::S_IFMT) == libc::S_IFDIR
+}
+
+#[allow(clippy::unnecessary_cast)]
+fn stat_id(st: &libc::stat) -> (u64, u64) {
+    (st.st_dev as u64, st.st_ino as u64)
+}
+
+#[allow(unsafe_code)]
+fn stat_at(dir: i32, name: &CStr) -> io::Result<libc::stat> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `dir` is an open folder, `name` is NUL-terminated, and `st` is a valid out-pointer.
+    if unsafe {
+        libc::fstatat(
+            dir,
+            name.as_ptr(),
+            st.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` succeeded, so `st` is initialized.
+    Ok(unsafe { st.assume_init() })
+}
+
+#[allow(unsafe_code)]
+fn open_at(dir: i32, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
+    // SAFETY: `dir` is an open folder and `name` is NUL-terminated.
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a newly opened descriptor owned by no one else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[allow(unsafe_code)]
+fn unlink_at(dir: i32, name: &CStr, flags: i32) -> io::Result<()> {
+    // SAFETY: `dir` is an open folder and `name` is NUL-terminated.
+    if unsafe { libc::unlinkat(dir, name.as_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Open the folder `name` in `dir`, which `st` describes, without following a link, after giving
+/// its owner back the right to list, enter, and change it when this user owns it and lacks one.
+/// The folder opened must be the one `st` describes.
+fn open_subdir(dir: i32, name: &CStr, st: &libc::stat) -> io::Result<OwnedFd> {
+    if st.st_uid == current_euid() && (st.st_mode & 0o700) != 0o700 {
+        give_owner_rights(dir, name, st)?;
+    }
+    let fd = open_at(
+        dir,
+        name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+    )?;
+    if stat_id(&fstat_fd(fd.as_raw_fd())?) != stat_id(st) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "a folder changed while it was being removed",
+        ));
+    }
+    Ok(fd)
+}
+
+/// Add the owner's read, write, and search rights to the folder `name` in `dir`, never through a
+/// link: macOS changes a link itself when asked not to follow it.
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+fn give_owner_rights(dir: i32, name: &CStr, st: &libc::stat) -> io::Result<()> {
+    let mode = (st.st_mode & 0o7777) | 0o700;
+    // SAFETY: `dir` is an open folder and `name` is NUL-terminated.
+    if unsafe { libc::fchmodat(dir, name.as_ptr(), mode, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Add the owner's read, write, and search rights to the folder `name` in `dir`, never through a
+/// link. Linux will not change a mode through a descriptor opened without following, so the
+/// folder is opened as a path alone, checked, and changed through its entry in `/proc`, which
+/// names that very folder.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn give_owner_rights(dir: i32, name: &CStr, st: &libc::stat) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let held = open_at(
+        dir,
+        name,
+        libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+    )?;
+    if stat_id(&fstat_fd(held.as_raw_fd())?) != stat_id(st) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "a folder changed while it was being removed",
+        ));
+    }
+    let mode = (st.st_mode & 0o7777) | 0o700;
+    std::fs::set_permissions(
+        format!("/proc/self/fd/{}", held.as_raw_fd()),
+        std::fs::Permissions::from_mode(mode),
+    )
+}
+
+/// No way is known here to change a mode without following a link, so the folder is left.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn give_owner_rights(dir: i32, name: &CStr, st: &libc::stat) -> io::Result<()> {
+    let _ = (dir, name, st);
+    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+}
+
+/// Remove every entry of the folder `dir` that is not a folder, and return the names of those
+/// that are.
+#[allow(unsafe_code)]
+fn clear_files(dir: &OwnedFd) -> io::Result<Vec<CString>> {
+    let listed = dir.try_clone()?;
+    let raw = listed.into_raw_fd();
+    // SAFETY: `raw` is an open folder descriptor whose ownership passes to the stream.
+    let stream = unsafe { libc::fdopendir(raw) };
+    if stream.is_null() {
+        let e = io::Error::last_os_error();
+        // SAFETY: `fdopendir` failed, so `raw` is still ours to close.
+        unsafe { libc::close(raw) };
+        return Err(e);
+    }
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: `stream` is an open directory stream.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: `entry` points at a valid entry whose name is NUL-terminated, until the next
+        // `readdir` on the stream.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name != c"." && name != c".." {
+            names.push(name.to_owned());
+        }
+    }
+    // SAFETY: `stream` is open, and closing it closes `raw`.
+    unsafe { libc::closedir(stream) };
+    let mut folders = Vec::new();
+    for name in names {
+        let st = match stat_at(dir.as_raw_fd(), &name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        if is_dir_stat(&st) {
+            folders.push(name);
+        } else {
+            unlink_at(dir.as_raw_fd(), &name, 0)?;
+        }
+    }
+    Ok(folders)
 }
 
 #[cfg(test)]
@@ -928,9 +1175,62 @@ mod keeps_locks_tests {
         assert!(apple_fs_keeps_locks(true, "hfs"));
         assert!(!apple_fs_keeps_locks(false, "apfs"));
         for name in [
-            "nfs", "smbfs", "macfuse", "osxfuse", "webdav", "devfs", "msdos", "",
+            "nfs", "smbfs", "macfuse", "osxfuse", "webdav", "msdos", "autofs", "",
         ] {
             assert!(!apple_fs_keeps_locks(true, name), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod own_private_dir_tests {
+    use super::OwnPrivateDir;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[allow(unsafe_code)]
+    fn fifo(path: &std::path::Path) {
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a path");
+        // SAFETY: `c` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+
+    #[test]
+    fn a_lock_that_is_a_fifo_or_a_link_is_refused_without_waiting_on_it() {
+        let base = tempfile::tempdir().expect("a folder");
+        let folder = base.path().join("held");
+        std::fs::create_dir(&folder).expect("a folder");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("set");
+        let held = OwnPrivateDir::open(&folder).expect("held");
+        fifo(&folder.join("lock"));
+        assert!(held.open_lock("lock").is_err());
+        std::fs::write(base.path().join("real"), b"mark").expect("a file");
+        std::os::unix::fs::symlink(base.path().join("real"), folder.join("link")).expect("a link");
+        assert!(held.open_lock("link").is_err());
+    }
+
+    #[test]
+    fn a_held_folder_keeps_its_identity_when_its_path_is_pointed_elsewhere() {
+        let base = tempfile::tempdir().expect("a folder");
+        let folder = base.path().join("held");
+        let other = base.path().join("other");
+        for f in [&folder, &other] {
+            std::fs::create_dir_all(f.join("root")).expect("a folder");
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o700)).expect("set");
+        }
+        std::fs::write(other.join("root").join("kept"), b"kept").expect("a file");
+        let held = OwnPrivateDir::open(&folder).expect("held");
+        // The path is now a link to another folder; the held folder is still the one removed in.
+        std::fs::rename(&folder, base.path().join("moved")).expect("moved");
+        std::os::unix::fs::symlink(&other, &folder).expect("a link");
+        held.remove_tree("root").expect("removed");
+        assert!(!base.path().join("moved").join("root").exists());
+        assert_eq!(
+            std::fs::read(other.join("root").join("kept")).expect("kept"),
+            b"kept"
+        );
+        // A folder that is a link, or open to others, is not held.
+        assert!(OwnPrivateDir::open(&folder).is_err());
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).expect("set");
+        assert!(OwnPrivateDir::open(&other).is_err());
     }
 }
