@@ -5238,6 +5238,35 @@ testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", (
   );
 });
 
+// A file's content is text, or a Uint8Array of any realm, a Buffer among them, read by what it
+// is: a view whose memory was detached is refused, as stdin refuses one, never kept as an empty
+// file, and an object that only claims to be a Uint8Array, such as a Proxy over one, is refused
+// by the library's coded error, never met as a bare TypeError.
+testCase("a_memory_files_content_is_read_by_what_it_is", () => {
+  const detached = () => {
+    const view = new Uint8Array(8);
+    structuredClone(view.buffer, { transfer: [view.buffer] });
+    return view;
+  };
+  throwsWith(
+    () => new MemorySource({ a: detached() }),
+    ERROR_CODES.INVALID,
+    "a MemorySource's file \"a\" is a Uint8Array whose memory was detached, which has no bytes to read"
+  );
+  for (const stand of [new Proxy(new Uint8Array(4), {}), new Proxy(Buffer.from("ab"), {})]) {
+    throwsWith(
+      () => new MemorySource({ a: stand }),
+      ERROR_CODES.INVALID,
+      "a MemorySource's file \"a\" must be a Buffer, a Uint8Array, or a string, not an object that " +
+        "only claims to be a Uint8Array"
+    );
+  }
+  const other = vm.runInNewContext("new Uint8Array([104, 105])");
+  assert.equal(new MemorySource({ a: other }).files.a.toString(), "hi");
+  const inner = new Uint8Array([0, 104, 105, 0]).subarray(1, 3);
+  assert.equal(new MemorySource({ a: inner }).files.a.toString(), "hi");
+});
+
 // A MemorySource not made by its constructor holds nothing, and is refused with the library's
 // coded error wherever it is used, never met as a bare TypeError.
 testCase("a_memory_source_not_made_by_its_constructor_is_refused", () => {

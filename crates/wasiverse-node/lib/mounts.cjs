@@ -76,7 +76,12 @@ function memoryName(key, folder) {
 
 // The engine's own readers of what a value is, which look at the value itself, as no property
 // or prototype of it can say otherwise, and which see a value from another realm as what it is.
+const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype);
 const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
+const typedArrayName = getter(TYPED_ARRAY, Symbol.toStringTag);
+const viewBuffer = getter(TYPED_ARRAY, "buffer");
+const viewOffset = getter(TYPED_ARRAY, "byteOffset");
+const viewLength = getter(TYPED_ARRAY, "byteLength");
 const mapSize = getter(Map.prototype, "size");
 
 // Whether `value` holds a Map's entries: a Map of any realm, or of a subclass. A Proxy over a Map,
@@ -107,6 +112,33 @@ function refusedKind(value, kind) {
   const named = value !== null && typeof value === "object" ? kindOfObject(value) : kindOf(value);
   const claims = named === kind || (kind === "Uint8Array" && named === "Buffer");
   return claims ? `an object that only claims to be a ${kind}` : named;
+}
+
+// A file's bytes, copied: text as UTF-8, or a Uint8Array of any realm, a Buffer among them. A
+// view whose memory was detached is refused, never kept as an empty file.
+function fileBytes(key, data) {
+  if (typeof data === "string") {
+    // UTF-8 cannot hold a lone surrogate, which Buffer would change to U+FFFD with no word.
+    if (!data.isWellFormed()) {
+      throw invalid(`a MemorySource's file ${quoted(key)} is text with a lone surrogate, which UTF-8 cannot hold`);
+    }
+    return Buffer.from(data, "utf8");
+  }
+  if (typedArrayName.call(data) !== "Uint8Array") {
+    throw invalid(
+      `a MemorySource's file ${quoted(key)} must be a Buffer, a Uint8Array, or a string, not ` +
+        refusedKind(data, "Uint8Array")
+    );
+  }
+  let view;
+  try {
+    view = Buffer.from(viewBuffer.call(data), viewOffset.call(data), viewLength.call(data));
+  } catch {
+    throw invalid(
+      `a MemorySource's file ${quoted(key)} is a Uint8Array whose memory was detached, which has no bytes to read`
+    );
+  }
+  return Buffer.from(view);
 }
 
 // What a value is, as a refusal names it.
@@ -180,21 +212,7 @@ class MemorySource {
     const kept = new Map();
     const keys = new Map();
     for (const [key, data] of entries) {
-      let bytes;
-      if (typeof data === "string") {
-        // UTF-8 cannot hold a lone surrogate, which Buffer would change to U+FFFD with no word.
-        if (!data.isWellFormed()) {
-          throw invalid(
-            `a MemorySource's file ${quoted(key)} is text with a lone surrogate, which UTF-8 cannot hold`
-          );
-        }
-        bytes = Buffer.from(data, "utf8");
-      } else if (data instanceof Uint8Array) bytes = Buffer.from(data);
-      else {
-        throw invalid(
-          `a MemorySource's file ${quoted(key)} must be a Buffer, a Uint8Array, or a string, not ${kindOf(data)}`
-        );
-      }
+      const bytes = fileBytes(key, data);
       const name = memoryName(key, false);
       if (keys.has(name)) {
         throw invalid(
