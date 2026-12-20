@@ -115,7 +115,8 @@ export interface Determinism {
   canonicalizeNans?: boolean;
 }
 
-export interface PathStat {
+/** What a path provider's `stat` returns, as Python's `Stat`. */
+export interface Stat {
   /** `"file"` or `"dir"`, as Python names them; a file when left out. */
   kind?: "file" | "dir";
   size?: number;
@@ -141,14 +142,18 @@ export interface MemorySource {
 
 /** A mount served by path: the handlers the program's file calls reach. */
 export interface FileProvider {
-  stat(path: string): PathStat | Promise<PathStat>;
+  stat(path: string): Stat | Promise<Stat>;
   list(path: string): PathListEntry[] | Promise<PathListEntry[]>;
   read(path: string): Buffer | Uint8Array | string | Promise<Buffer | Uint8Array | string>;
-  write?(path: string, data: Buffer): void | Promise<void>;
-  mkdir?(path: string): void | Promise<void>;
-  remove?(path: string): void | Promise<void>;
-  rmdir?(path: string): void | Promise<void>;
-  rename?(oldPath: string, newPath: string): void | Promise<void>;
+}
+
+/** A writable mount served by path: a `FileProvider` that also keeps the program's writes. */
+export interface WritableFileProvider extends FileProvider {
+  write(path: string, data: Buffer): void | Promise<void>;
+  mkdir(path: string): void | Promise<void>;
+  remove(path: string): void | Promise<void>;
+  rmdir(path: string): void | Promise<void>;
+  rename(oldPath: string, newPath: string): void | Promise<void>;
 }
 
 /** A mount served by open handle: one function answers each file request as the engine writes it. */
@@ -159,11 +164,11 @@ export interface HandleFileProvider {
 /** A folder a program sees at `sandboxPath`, whose files `source` serves. */
 export declare class Mount {
   constructor(
-    source: MemorySource | FileProvider | HandleFileProvider,
+    source: MemorySource | FileProvider | WritableFileProvider | HandleFileProvider,
     sandboxPath: string,
     options?: { writable?: boolean }
   );
-  readonly source: MemorySource | FileProvider | HandleFileProvider;
+  readonly source: MemorySource | FileProvider | WritableFileProvider | HandleFileProvider;
   readonly sandboxPath: string;
   readonly writable: boolean;
   readonly kind: "memory" | "paths" | "handles";

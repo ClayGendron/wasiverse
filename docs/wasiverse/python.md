@@ -318,6 +318,8 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `OutputChunk` | `stream`, `data`, and `truncated` |
 | `Display` | `data`, a dictionary of the display's forms by media type, `truncated`, `stdout_at`, and `stderr_at` |
 | `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
+| `FileProvider`, `WritableFileProvider` | The methods of a provider that serves a mount by path, read-only and writable |
+| `HandleFileProvider` | The methods of a provider that serves a mount by open handle |
 | `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
 | `Wasiverse` | A store, with every function above as a method |
 

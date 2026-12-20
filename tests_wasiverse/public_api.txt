@@ -75,7 +75,7 @@ exports:
   class WritableFileProvider
     def mkdir(path)
     def remove(path)
-    def rename(src, dst)
+    def rename(old_path, new_path)
     def rmdir(path)
     def write(path, data)
   def catalog()

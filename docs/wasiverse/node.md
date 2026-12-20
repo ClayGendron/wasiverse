@@ -431,8 +431,8 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 | Source | What it serves |
 |---|---|
 | `{ files, dirs }` | Files from memory, by path, and empty folders |
-| `{ stat, list, read }` | Files your code serves by path. A stat's `kind` is `"file"` or `"dir"` |
-| `{ handle(request) }` | Every file call, answered by your code |
+| `{ stat, list, read }` | Files your code serves by path, a `FileProvider`. A `Stat`'s `kind` is `"file"` or `"dir"`. A `WritableFileProvider` adds `write`, `mkdir`, `remove`, `rmdir`, and `rename` |
+| `{ handle(request) }` | Every file call, answered by your code, a `HandleFileProvider` |
 
 ### Types
 
