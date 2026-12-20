@@ -736,7 +736,136 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_res
 }
 
-/// This boot of this kernel: a lock seen held under it is held, wherever its file lives.
+/// Whether `folder` is on a filesystem this kernel keeps itself, on a disk or in memory, whose
+/// file locks it keeps for every process. An unknown filesystem is not trusted.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(unsafe_code)]
+pub fn keeps_locks(folder: &Path) -> bool {
+    let Ok(cpath) = CString::new(folder.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut st = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `cpath` is NUL-terminated and `st` is a valid out-pointer for one `statfs`.
+    if unsafe { libc::statfs(cpath.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `statfs` succeeded and filled `st`.
+    let st = unsafe { st.assume_init() };
+    // A filesystem's magic number is 32 bits, whatever the width of the field that holds it.
+    #[allow(clippy::unnecessary_cast)]
+    let magic = (st.f_type as u64) & 0xffff_ffff;
+    linux_fs_keeps_locks(magic)
+}
+
+/// Whether the Linux filesystem with magic number `magic` keeps file locks in this kernel for
+/// every process. Each listed here is on a local disk or in memory and leaves `flock` to the
+/// kernel's own lock table, so a lock one process holds is seen held by every other process
+/// under the same kernel. Overlay is listed because what a program writes lands in its upper
+/// layer, which must be a local filesystem, and its locks are kept on the overlay's own files by
+/// this kernel. A filesystem that keeps its own locks, such as NFS, SMB, Ceph, 9P, or FUSE, is
+/// left out, as is every one not known.
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
+fn linux_fs_keeps_locks(magic: u64) -> bool {
+    const TMPFS: u64 = 0x0102_1994;
+    const RAMFS: u64 = 0x8584_58f6;
+    const EXT2_3_4: u64 = 0xef53;
+    const XFS: u64 = 0x5846_5342;
+    const BTRFS: u64 = 0x9123_683e;
+    const F2FS: u64 = 0xf2f5_2010;
+    const ZFS: u64 = 0x2fc1_2fc1;
+    const OVERLAY: u64 = 0x794c_7630;
+    matches!(
+        magic,
+        TMPFS | RAMFS | EXT2_3_4 | XFS | BTRFS | F2FS | ZFS | OVERLAY
+    )
+}
+
+/// Whether `folder` is on a filesystem this kernel keeps itself, on a disk, whose file locks it
+/// keeps for every process. An unknown filesystem is not trusted.
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+pub fn keeps_locks(folder: &Path) -> bool {
+    let Ok(cpath) = CString::new(folder.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut st = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `cpath` is NUL-terminated and `st` is a valid out-pointer for one `statfs`.
+    if unsafe { libc::statfs(cpath.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `statfs` succeeded and filled `st`.
+    let st = unsafe { st.assume_init() };
+    let name: Vec<u8> = st
+        .f_fstypename
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    let local = st.f_flags & (libc::MNT_LOCAL as u32) != 0;
+    apple_fs_keeps_locks(local, &String::from_utf8_lossy(&name))
+}
+
+/// Whether a macOS filesystem of type `name`, `local` or not, keeps file locks in this kernel for
+/// every process. A local mark alone is not enough, since a filesystem served by a program may
+/// claim it, so only APFS and HFS+ are trusted.
+#[cfg(any(test, target_vendor = "apple"))]
+fn apple_fs_keeps_locks(local: bool, name: &str) -> bool {
+    local && matches!(name, "apfs" | "hfs")
+}
+
+/// No filesystem is known here to keep its locks, so none is trusted.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+pub fn keeps_locks(folder: &Path) -> bool {
+    let _ = folder;
+    false
+}
+
+#[cfg(test)]
+mod keeps_locks_tests {
+    use super::{apple_fs_keeps_locks, linux_fs_keeps_locks};
+
+    #[test]
+    fn only_local_filesystems_known_to_keep_locks_are_trusted() {
+        for magic in [
+            0x0102_1994,
+            0x8584_58f6,
+            0xef53,
+            0x5846_5342,
+            0x9123_683e,
+            0xf2f5_2010,
+            0x2fc1_2fc1,
+            0x794c_7630,
+        ] {
+            assert!(linux_fs_keeps_locks(magic), "{magic:#x}");
+        }
+        // NFS, SMB, CIFS, SMB2, FUSE, 9P, Ceph, AFS, Lustre, proc, and one never seen.
+        for magic in [
+            0x6969,
+            0x517b,
+            0xff53_4d42,
+            0xfe53_4d42,
+            0x6573_5546,
+            0x0102_1997,
+            0x00c3_6400,
+            0x5346_414f,
+            0x0bd0_0bd0,
+            0x9fa0,
+            0x1234_5678,
+        ] {
+            assert!(!linux_fs_keeps_locks(magic), "{magic:#x}");
+        }
+        assert!(apple_fs_keeps_locks(true, "apfs"));
+        assert!(apple_fs_keeps_locks(true, "hfs"));
+        assert!(!apple_fs_keeps_locks(false, "apfs"));
+        for name in [
+            "nfs", "smbfs", "macfuse", "osxfuse", "webdav", "devfs", "msdos", "",
+        ] {
+            assert!(!apple_fs_keeps_locks(true, name), "{name}");
+        }
+    }
+}
+
+/// This boot of this kernel, which keeps the locks of every process under it.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn boot_id() -> Option<String> {
     let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
@@ -744,7 +873,7 @@ pub fn boot_id() -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-/// This boot of this kernel: a lock seen held under it is held, wherever its file lives.
+/// This boot of this kernel, which keeps the locks of every process under it.
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub fn boot_id() -> Option<String> {
