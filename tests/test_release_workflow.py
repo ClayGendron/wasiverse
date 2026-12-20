@@ -313,11 +313,13 @@ def workspace_version() -> str:
 
 class PlanRepo:
     """A made-up repository holding what the plan step reads: a commit on main, one beside it,
-    and a rehearsal commit beside it whose workspace version has a hyphen."""
+    and beside that a rehearsal commit for each suffix, whose workspace version has a hyphen."""
 
     # The plan reads the workspace's version and, for a lane that builds Python and the host
     # files, the suites' shard list.
     READS = ("tests/suites/shards.py", "tests/suites/shards.toml")
+    # The forms a rehearsal's version takes after its hyphen: each is a rehearsal.
+    REHEARSALS = ("rc.1", "alpha", "1", "x")
 
     def __init__(self, path: Path, version: str) -> None:
         self.path = path
@@ -325,12 +327,17 @@ class PlanRepo:
         for rel in self.READS:
             (path / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO_ROOT / rel, path / rel)
+        # A runner lane checks the committed catalogs. These commits stand for catalogs that pin
+        # a precompiled module for every platform, so the lane is decided by its tag alone.
+        (path / "release").mkdir()
+        (path / "release" / "committed_pins.py").write_text("", encoding="utf-8")
         self.git("init", "-q", "-b", "main")
         self.on_main = self.commit(version, "on main")
         self.git("update-ref", "refs/remotes/origin/main", self.on_main)
         self.git("switch", "-q", "-c", "beside")
         self.off_main = self.commit(version, "beside main")
-        self.rehearsal = self.commit(f"{version}-rc.1", "a rehearsal")
+        self.rehearsals = {s: self.commit(f"{version}-{s}", s) for s in self.REHEARSALS}
+        self.rehearsal = self.rehearsals["rc.1"]
 
     def git(self, *args: str) -> str:
         done = subprocess.run(
@@ -356,17 +363,125 @@ class PlanRepo:
         return self.path
 
 
-# The jobs that publish or read back what was published. Each needs the plan to say the run is
-# not a rehearsal, so a prerelease tag cannot reach one even if the plan let it through.
-PUBLISH_ONLY_JOBS = (
-    "publish-github-release",
-    "publish-pypi",
-    "verify-pypi",
-    "publish-npm",
-    "publish-crates",
-    "post-publish-assets",
-    "post-publish-confirm",
-)
+def stand_in_curl(folder: Path) -> tuple[str, Path]:
+    """A PATH whose `curl` asks no host: it writes down each address and answers 404, as a
+    registry does for a version it has never held."""
+    folder.mkdir()
+    asked = folder / "asked"
+    curl = folder / "curl"
+    curl.write_text(f'#!/bin/sh\necho "$*" >> "{asked}"\nprintf 404\n', encoding="utf-8")
+    curl.chmod(0o755)
+    path = os.pathsep.join((str(folder), str(Path(sys.executable).parent), os.environ["PATH"]))
+    return path, asked
+
+
+# The jobs that sign or attest a rehearsal on purpose, each with its reason. Any other job that
+# holds a write permission, names an environment, or reads a secret publishes, so it must check
+# that the run is not a rehearsal.
+SIGN_A_REHEARSAL: dict[str, str] = {
+    "stage1-manifest-and-attest": "attests the programs, so a rehearsal shows attesting works",
+    "stage2-attest-and-verify": "attests and verifies the host files, as the release will",
+    "sign-macos": "signs and notarizes the macOS command, so a rehearsal shows the keys work",
+    "sign-windows": "signs the Windows command, so a rehearsal shows the service works",
+}
+NOT_A_REHEARSAL = "needs.plan-lane.outputs.prerelease == 'false'"
+
+
+def holds_power(j: dict[str, Any]) -> list[str]:
+    """What a job holds that a run of a rehearsal must not use: a write permission, an
+    environment, or a secret other than the run's own token."""
+    held = []
+    permissions = j.get("permissions", {})
+    if isinstance(permissions, str):
+        if permissions != "read-all":
+            held.append(f"permissions {permissions}")
+    else:
+        held += [f"{k}: write" for k, v in permissions.items() if str(v) == "write"]
+    if j.get("environment"):
+        held.append("an environment")
+    secrets = set(re.findall(r"secrets\.(\w+)", str(j))) - {"GITHUB_TOKEN"}
+    held += [f"secrets.{s}" for s in sorted(secrets)]
+    return held
+
+
+def publishing_jobs(wf: dict[str, Any]) -> set[str]:
+    """The jobs that hold a power and are not named to sign a rehearsal, and every job after one
+    of them, which reads back what it published."""
+    found = {n for n, j in wf["jobs"].items() if holds_power(j) and n not in SIGN_A_REHEARSAL}
+    while True:
+        after = {n for n in wf["jobs"] if set(needs(wf, n)) & found} - found
+        if not after:
+            return found
+        found |= after
+
+
+def rehearsal_faults(wf: dict[str, Any]) -> list[str]:
+    faults = []
+    if wf.get("permissions") != {}:
+        faults.append(f"the workflow grants {wf.get('permissions')!r} to every job")
+    for name in sorted(publishing_jobs(wf)):
+        condition = str(job(wf, name).get("if", "")).strip()
+        if condition.startswith("${{") and condition.endswith("}}"):
+            condition = condition[3:-2].strip()
+        clauses = [c.strip() for c in condition.split("&&")]
+        # One clause of a condition joined by `&&` alone, so no other clause can let it through.
+        if NOT_A_REHEARSAL not in clauses or "||" in condition:
+            faults.append(f"{name} holds {holds_power(job(wf, name))} and runs on a rehearsal")
+        if "plan-lane" not in needs(wf, name):
+            faults.append(f"{name} does not need plan-lane")
+    for name in SIGN_A_REHEARSAL:
+        if name not in wf["jobs"] or not holds_power(job(wf, name)):
+            faults.append(f"{name} is named to sign a rehearsal and holds nothing")
+    return faults
+
+
+def test_every_job_that_could_publish_refuses_a_rehearsal(wf: dict[str, Any]) -> None:
+    assert rehearsal_faults(wf) == []
+    assert publishing_jobs(wf)
+
+
+def test_the_rehearsal_check_finds_a_new_job_that_could_publish(wf: dict[str, Any]) -> None:
+    plain = {"needs": ["plan-lane"], "if": "needs.plan-lane.outputs.is_tag == 'true'"}
+    powers = [{"permissions": {scope: "write"}} for scope in WRITE_SCOPES]
+    powers += [{"permissions": "write-all"}, {"environment": "somewhere"}]
+    powers += [{"steps": [{"env": {"T": "${{ secrets.A_TOKEN }}"}, "run": "true"}]}]
+    for power in powers:
+        changed = {**wf, "jobs": {**wf["jobs"], "publish-extra": {**plain, **power}}}
+        assert rehearsal_faults(changed), power
+        # The same job checking for a rehearsal passes, and loses it to an `||`.
+        checked = {**plain, **power, "if": f"{plain['if']} && {NOT_A_REHEARSAL}"}
+        changed["jobs"]["publish-extra"] = checked
+        assert rehearsal_faults(changed) == [], power
+        changed["jobs"]["publish-extra"] = {**checked, "if": f"{checked['if']} || always()"}
+        assert rehearsal_faults(changed), power
+    # A job after a publishing one reads back what it published, so it checks too.
+    reader = {"needs": ["plan-lane", "publish-github-release"], "if": "always()"}
+    assert rehearsal_faults({**wf, "jobs": {**wf["jobs"], "read-extra": reader}})
+    assert rehearsal_faults({**wf, "permissions": {"contents": "write"}})
+
+
+WRITE_SCOPES = ("contents", "id-token", "packages", "attestations", "pages")
+PUBLISH_VARIABLE = "vars.ENABLE_WASIVERSE_PUBLISH"
+
+
+def test_the_plan_reads_all_of_main_and_the_one_publish_switch(wf: dict[str, Any]) -> None:
+    """The ancestry check needs main's history: a shallow checkout holds no `origin/main`, and
+    would refuse every real tag, which only the real tag would show."""
+    plan = job(wf, "plan-lane")
+    checkout = [s for s in plan["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkout) == 1 and checkout[0]["with"]["fetch-depth"] == 0
+    step = next(s for s in plan["steps"] if s.get("id") == "plan")
+    assert step["env"]["PUBLISH_ENABLED"] == f"${{{{ {PUBLISH_VARIABLE} }}}}"
+    # Publishing is switched by that one variable: no other has PUBLISH in its name, and the
+    # only variable a job's condition reads is it, compared to 'true'.
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert {v for v in re.findall(r"vars\.(\w+)", text) if "PUBLISH" in v} == {
+        PUBLISH_VARIABLE.removeprefix("vars.")
+    }
+    for name, j in wf["jobs"].items():
+        condition = str(j.get("if", ""))
+        for read in re.findall(r"vars\.\w+[^&|)]*", condition):
+            assert read.strip() == f"{PUBLISH_VARIABLE} == 'true'", (name, read)
 
 
 def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
@@ -374,33 +489,50 @@ def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
 ) -> None:
     plan = job(wf, "plan-lane")
     assert plan["outputs"]["prerelease"] == "${{ steps.plan.outputs.prerelease }}"
-    for name in PUBLISH_ONLY_JOBS:
-        condition = job(wf, name)["if"]
-        assert "needs.plan-lane.outputs.prerelease == 'false'" in condition, name
-        assert "||" not in condition and "plan-lane" in needs(wf, name), name
     step = next(s for s in plan["steps"] if s.get("id") == "plan")
     version = workspace_version()
     repo = PlanRepo(tmp_path / "repo", version)
+    path, asked = stand_in_curl(tmp_path / "bin")
     real = f"refs/tags/wasiverse-v{version}"
-    rehearsal = f"refs/tags/wasiverse-v{version}-rc.1"
     guest = "refs/tags/sec-guest-awk-1"
-    on, off, rc = repo.on_main, repo.off_main, repo.rehearsal
+    runner = "refs/tags/sec-runner-1"
+    on, off = repo.on_main, repo.off_main
+    ancestor = "must be an ancestor of origin/main"
+    mismatch = "disagrees with workspace version"
     # (ref, commit, publishing on) -> the plan's `prerelease`, or the refusal's words.
-    cases = {
-        (real, on, False): "false",
-        (real, on, True): "false",
-        (real, off, False): "must be an ancestor of origin/main",
-        (real, off, True): "must be an ancestor of origin/main",
-        (rehearsal, rc, False): "true",
-        (rehearsal, rc, True): "never publishes",
-        (guest, on, False): "false",
-        (guest, off, False): "must be an ancestor of origin/main",
-        (guest, off, True): "must be an ancestor of origin/main",
-        ("refs/heads/dev", off, True): "false",
-    }
+    cases: dict[tuple[str, str, bool], str] = {}
+    for publishing in (False, True):
+        cases |= {
+            (real, on, publishing): "false",
+            (real, off, publishing): ancestor,
+            (guest, on, publishing): "false",
+            (guest, off, publishing): ancestor,
+            (runner, on, publishing): "false",
+            (runner, off, publishing): ancestor,
+            ("refs/heads/dev", off, publishing): "false",
+            ("refs/tags/release-v1", on, publishing): "unrecognized release tag",
+        }
+        for suffix, sha in repo.rehearsals.items():
+            want = "never publishes" if publishing else "true"
+            cases[(f"{real}-{suffix}", sha, publishing)] = want
+            # A rehearsal's tag on a commit of the release's version is not its version.
+            cases[(f"{real}-{suffix}", on, publishing)] = mismatch
+        # Tags that look like the release's but are not its version, each refused.
+        for tag in (
+            f"wasiverse-v{version}-",
+            f"wasiverse-v{version}+build",
+            f"wasiverse-v{version}.post1",
+            f"wasiverse-v{version}rc1",
+            f"wasiverse-v{version}_rc1",
+            f"wasiverse-v-{version}",
+            "wasiverse-vX",
+            "wasiverse-v",
+        ):
+            cases[(f"refs/tags/{tag}", on, publishing)] = mismatch
     for i, ((ref, sha, publishing), want) in enumerate(cases.items()):
         output = tmp_path / f"output-{i}"
         env = {
+            "PATH": path,
             "EVENT_REF": ref,
             "GITHUB_SHA": sha,
             "INPUT_LANE": "full",
@@ -409,6 +541,7 @@ def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
             "WINDOWS_SERVICE": "none",
             "GITHUB_OUTPUT": str(output),
         }
+        asked.unlink(missing_ok=True)
         done = run_bash(step["run"], repo.at(sha), env)
         case = (ref, sha == on, publishing)
         if want in ("true", "false"):
@@ -418,6 +551,9 @@ def test_a_release_tag_is_on_main_and_a_rehearsal_tag_never_publishes(
         else:
             assert done.returncode != 0 and want in done.stderr, (case, done.stderr)
             assert not output.exists() or "prerelease=" not in output.read_text("utf-8"), case
+        # Only a runner tag on main with publishing on asks the registries, and only after its
+        # commit is found on main.
+        assert asked.exists() is (ref == runner and sha == on and publishing), case
 
 
 def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_path: Path) -> None:
