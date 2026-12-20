@@ -49,15 +49,9 @@ impl Kept {
         };
         let result = match fs_req {
             FsRequest::Open { folder_only, .. } => Ok(FsReply::Opened(if folder_only {
-                OpenedHandle {
-                    handle: FOLDER,
-                    stat: FileStat::directory(2, 0),
-                }
+                OpenedHandle::new(FOLDER, FileStat::directory(2, 0))
             } else {
-                OpenedHandle {
-                    handle: FILE,
-                    stat: FileStat::regular(1, 0, 0),
-                }
+                OpenedHandle::new(FILE, FileStat::regular(1, 0, 0))
             })),
             FsRequest::StatHandle { handle, .. } if handle == FOLDER => {
                 Ok(FsReply::Stat(FileStat::directory(2, 0)))

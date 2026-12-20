@@ -250,14 +250,11 @@ fn a_provider_is_given_no_path_with_a_colon_a_backslash_or_a_nul() {
         ))
         .unwrap();
         let log = Arc::new(StatLog::default());
-        let opts = RunOptions {
-            mounts: vec![Mount {
-                sandbox_path: "/work".to_string(),
-                writable: false,
-                source: MountSource::Provider(log.clone()),
-            }],
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.mounts = vec![Mount::read_only(
+            MountSource::Provider(log.clone()),
+            "/work",
+        )];
         let done = wv.run_wasm(&program, &["stat"], opts).unwrap();
         // EINVAL is 28, where the provider's ENOENT would be 44.
         assert_eq!((name, done.exit_code), (name, Some(28)), "{done:?}");
@@ -301,14 +298,8 @@ fn a_provider_is_given_no_link_target_with_a_colon_a_backslash_or_a_nul() {
         ))
         .unwrap();
         let log = Arc::new(LinkLog::default());
-        let opts = RunOptions {
-            mounts: vec![Mount {
-                sandbox_path: "/work".to_string(),
-                writable: true,
-                source: MountSource::Provider(log.clone()),
-            }],
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.mounts = vec![Mount::writable(MountSource::Provider(log.clone()), "/work")];
         let done = wv.run_wasm(&program, &["link"], opts).unwrap();
         // EINVAL is 28, where the provider's ENOSYS would be 52.
         assert_eq!((name, done.exit_code), (name, Some(28)), "{done:?}");
@@ -769,10 +760,10 @@ impl HandleFileProvider for KeepsRequests {
             .unwrap()
             .push(serde_json::to_value(&request).unwrap());
         match request {
-            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle {
-                handle: 1,
-                stat: wasiverse::FileStat::regular(1, 0, 0),
-            })),
+            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle::new(
+                1,
+                wasiverse::FileStat::regular(1, 0, 0),
+            ))),
             FsRequest::StatHandle { .. } => {
                 Ok(FsReply::Stat(wasiverse::FileStat::regular(1, 0, 0)))
             }
@@ -808,14 +799,11 @@ fn a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_more() {
     let wv = front_door();
     for close in [true, false] {
         let provider = Arc::new(KeepsRequests(Mutex::new(Vec::new())));
-        let opts = RunOptions {
-            mounts: vec![Mount {
-                sandbox_path: "/work".to_string(),
-                writable: true,
-                source: MountSource::Provider(provider.clone()),
-            }],
-            ..RunOptions::default()
-        };
+        let mut opts = RunOptions::default();
+        opts.mounts = vec![Mount::writable(
+            MountSource::Provider(provider.clone()),
+            "/work",
+        )];
         let done = wv.run_wasm(&write_then(close), &["w"], opts).unwrap();
         assert_eq!(done.exit_code, Some(0));
         let requests = provider.0.lock().unwrap();
@@ -832,14 +820,11 @@ fn a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_more() {
 fn an_open_names_a_folder_by_one_field() {
     let wv = front_door();
     let provider = Arc::new(KeepsRequests(Mutex::new(Vec::new())));
-    let opts = RunOptions {
-        mounts: vec![Mount {
-            sandbox_path: "/work".to_string(),
-            writable: true,
-            source: MountSource::Provider(provider.clone()),
-        }],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![Mount::writable(
+        MountSource::Provider(provider.clone()),
+        "/work",
+    )];
     wv.run_wasm(&write_then(true), &["w"], opts).unwrap();
     let requests = provider.0.lock().unwrap();
     let opens = field_names(&requests, "Open");

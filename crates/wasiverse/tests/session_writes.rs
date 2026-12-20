@@ -190,20 +190,17 @@ fn a_close_during_a_turn_stops_it_and_throws_its_open_files_writes_away() {
     let kept = Arc::new(Kept::default());
     let (wrote, written) = std::sync::mpsc::channel();
     let session = Arc::new(
-        wv.open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(Arc::new(Watched {
-                        kept: kept.clone(),
-                        wrote: Mutex::new(Some(wrote)),
-                    })),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        wv.open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(Arc::new(Watched {
+                    kept: kept.clone(),
+                    wrote: Mutex::new(Some(wrote)),
+                })),
+                "/work",
+            )];
+            opts
+        })
         .unwrap(),
     );
     let running = Arc::clone(&session);
@@ -284,17 +281,14 @@ fn a_dropped_session_is_closed_and_hands_its_open_files_writes_over() {
     let wv = front_door(store.path());
     let kept = Arc::new(Kept::default());
     let session = wv
-        .open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(kept.clone()),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        .open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(kept.clone()),
+                "/work",
+            )];
+            opts
+        })
         .unwrap();
     session.run("n", TurnOptions::default()).unwrap();
     drop(session);
@@ -335,17 +329,11 @@ fn probe_session(probe: Arc<Probe>) -> (TempDir, Wasiverse, Arc<Session>) {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let session = Arc::new(
-        wv.open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(probe),
-                }],
-                ..SessionOptions::default()
-            },
-        )
+        wv.open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(MountSource::Provider(probe), "/work")];
+            opts
+        })
         .unwrap(),
     );
     (store, wv, session)
