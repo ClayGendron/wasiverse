@@ -16,7 +16,7 @@ exports:
   class HandleFileProvider
     def close(handle, kw:commit=True)
     def mkdir(path)
-    def open(path, kw:folder_only, kw:follow_symlinks, kw:create, kw:directory, kw:exclusive, kw:truncate, kw:access, kw:append)
+    def open(path, kw:folder_only, kw:follow_symlinks, kw:create, kw:exclusive, kw:truncate, kw:access, kw:append)
     def read_at(handle, offset, max_bytes)
     def readdir_page(handle, cursor=None, max_entries=256)
     def remove(path)

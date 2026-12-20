@@ -361,7 +361,7 @@ impl HandleFs for ZipFs {
                 stored_range,
                 ..
             } => {
-                if folder_only || open_flags.directory {
+                if folder_only {
                     return Err(FsError::errno(Errno::NotDir));
                 }
                 if let Some((start, end)) = *stored_range {

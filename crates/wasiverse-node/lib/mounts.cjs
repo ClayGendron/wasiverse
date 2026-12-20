@@ -664,7 +664,7 @@ class PathMountAdapter {
     const create = Boolean(flags.create);
     const exclusive = create && Boolean(flags.exclusive);
     const truncate = Boolean(flags.truncate);
-    const wantDir = Boolean(p.folder_only || flags.directory);
+    const wantDir = Boolean(p.folder_only);
     const wantWrite = p.access === "WriteOnly" || p.access === "ReadWrite" || create || truncate;
     if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
     if (wantDir || exclusive || truncate) {

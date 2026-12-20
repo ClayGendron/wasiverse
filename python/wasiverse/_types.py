@@ -146,7 +146,6 @@ class HandleFileProvider(Protocol):
         folder_only: bool,
         follow_symlinks: bool,
         create: bool,
-        directory: bool,
         exclusive: bool,
         truncate: bool,
         access: str,

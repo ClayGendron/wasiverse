@@ -721,7 +721,7 @@ class _PathMountAdapter:
         if path is None:
             return _err_reply(seq, Errno.EINVAL)
         create, excl, trunc = bool(req["create"]), bool(req["exclusive"]), bool(req["truncate"])
-        want_dir = bool(req["folder_only"] or req["directory"])
+        want_dir = bool(req["folder_only"])
         append = bool(req["append"])
         want_write = req["access"] in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
@@ -790,7 +790,7 @@ class _PathMountAdapter:
         if path is None:
             return _err_reply(seq, Errno.EINVAL)
         create, excl, trunc = bool(req["create"]), bool(req["exclusive"]), bool(req["truncate"])
-        want_dir = bool(req["folder_only"] or req["directory"])
+        want_dir = bool(req["folder_only"])
         append = bool(req["append"])
         want_write = req["access"] in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
@@ -1168,7 +1168,6 @@ class _HandleMountAdapter:
                     folder_only=bool(req["folder_only"]),
                     follow_symlinks=bool(req["follow_symlinks"]),
                     create=bool(req["create"]),
-                    directory=bool(req["directory"]),
                     exclusive=bool(req["exclusive"]),
                     truncate=bool(req["truncate"]),
                     access=str(req["access"]),

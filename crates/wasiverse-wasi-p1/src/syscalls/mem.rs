@@ -270,7 +270,6 @@ pub(crate) fn open_flags_from_bits(bits: u16) -> Result<OpenFlags, Errno> {
     }
     Ok(OpenFlags {
         create: (bits & oflags::CREAT) != 0,
-        directory: (bits & oflags::DIRECTORY) != 0,
         exclusive: (bits & oflags::EXCL) != 0,
         truncate: (bits & oflags::TRUNC) != 0,
     })

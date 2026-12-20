@@ -148,7 +148,6 @@ class _SimpleHandleProvider:
         folder_only: bool,
         follow_symlinks: bool,
         create: bool,
-        directory: bool,
         exclusive: bool,
         truncate: bool,
         access: str,
@@ -389,6 +388,46 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
     assert hdone.stdout.strip() == b"handle-hello"
     assert bytes(hprov.files["/written.bin"]) == b"handle-hello!"
     assert "/written.bin" in hprov.commits
+
+
+class _OpensKept(_SimpleHandleProvider):
+    """The same provider, which keeps the names of the keywords each open is given."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opened: list[tuple[str, dict[str, Any]]] = []
+
+    def open(self, path: str, **kw: Any) -> tuple[int, wasiverse.Stat] | wasiverse.Errno:  # type: ignore[override]
+        self.opened.append((path, kw))
+        return super().open(path, **kw)
+
+
+def test_a_handle_providers_open_names_a_folder_by_one_keyword(artifacts_ready: Path) -> None:
+    """`folder_only` is the one keyword that asks for a folder, set by `O_DIRECTORY` and by a
+    path that ends in `/` alike."""
+    prov = _OpensKept()
+    code = (
+        "import os\n"
+        "os.close(os.open('/hm', os.O_RDONLY | os.O_DIRECTORY))\n"
+        "print(sorted(os.listdir('/hm/')))\n"
+        "print(open('/hm/data.bin', 'rb').read())\n"
+    )
+    done = wasiverse.run("python", ["-c", code], mounts=[wasiverse.Mount(prov, "/hm")])
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert prov.opened, done
+    for path, kw in prov.opened:
+        assert sorted(kw) == [
+            "access",
+            "append",
+            "create",
+            "exclusive",
+            "folder_only",
+            "follow_symlinks",
+            "truncate",
+        ], (path, kw)
+    folders = [kw["folder_only"] for path, kw in prov.opened if path == "/"]
+    assert len(folders) >= 2 and all(folders), prov.opened
+    assert [kw["folder_only"] for path, kw in prov.opened if path == "/data.bin"] == [False]
 
 
 def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(

@@ -223,7 +223,7 @@ impl HandleFs for HostDirFs {
                             }
                         }
                         Err(e) if e.kind() == ErrorKind::NotFound => {
-                            if !open_flags.create || folder_only || open_flags.directory {
+                            if !open_flags.create || folder_only {
                                 return Err(FsError::errno(Errno::NoEnt));
                             }
                         }
@@ -236,14 +236,14 @@ impl HandleFs for HostDirFs {
                 }
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                if !open_flags.create || folder_only || open_flags.directory {
+                if !open_flags.create || folder_only {
                     return Err(FsError::errno(Errno::NoEnt));
                 }
             }
             Err(e) => return Err(io_error_to_fs_error(e)),
         }
 
-        if folder_only || open_flags.directory {
+        if folder_only {
             return Err(FsError::errno(Errno::NotDir));
         }
 

@@ -747,6 +747,28 @@ testCase("a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_mo
   }
 });
 
+// An open names a folder by one field, `folder_only`, which is set by `O_DIRECTORY` and by a
+// path that ends in `/` alike.
+testCase("an_open_names_a_folder_by_one_field", async () => {
+  const writeWasm = loadWasm("write_and_trap");
+  const requests = [];
+  runWasm(writeWasm, ["prog"], { mounts: [keepingHandles(requests)] });
+  const opens = requests.filter((r) => r.Open).map((r) => r.Open);
+  assert.ok(opens.length > 0, JSON.stringify(requests));
+  for (const open of opens) {
+    const names = [];
+    for (const [key, value] of Object.entries(open)) {
+      names.push(key);
+      if (value && typeof value === "object") names.push(...Object.keys(value).map((k) => `${key}.${k}`));
+    }
+    assert.deepEqual(
+      names.filter((n) => n.includes("folder") || n.includes("director")),
+      ["folder_only"],
+      JSON.stringify(open)
+    );
+  }
+});
+
 // Every number in a mount's answer is a count from 0 to 2^64 - 1. A whole number up to
 // 2^53 - 1 and a BigInt up to 2^64 - 1 are read exactly. Any other value, a fraction, a whole
 // number past 2^53 - 1, a negative, a string, a BigInt out of range, a function, or a symbol, is

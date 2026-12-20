@@ -833,6 +833,31 @@ fn a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_more() {
 }
 
 #[test]
+fn an_open_names_a_folder_by_one_field() {
+    let wv = front_door();
+    let provider = Arc::new(KeepsRequests(Mutex::new(Vec::new())));
+    let opts = RunOptions {
+        mounts: vec![Mount {
+            sandbox_path: "/work".to_string(),
+            writable: true,
+            source: MountSource::Provider(provider.clone()),
+        }],
+        ..RunOptions::default()
+    };
+    wv.run_wasm(&write_then(true), &["w"], opts).unwrap();
+    let requests = provider.0.lock().unwrap();
+    let opens = field_names(&requests, "Open");
+    assert!(!opens.is_empty(), "{requests:?}");
+    for names in opens {
+        let folder: Vec<_> = names
+            .iter()
+            .filter(|n| n.contains("folder") || n.contains("director"))
+            .collect();
+        assert_eq!(folder, ["folder_only"], "{names:?}");
+    }
+}
+
+#[test]
 fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
     let store = tempfile::TempDir::new().unwrap();
     let kept = tempfile::TempDir::new().unwrap();

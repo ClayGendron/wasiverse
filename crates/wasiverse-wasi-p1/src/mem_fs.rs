@@ -352,7 +352,7 @@ impl MemFsInner {
                     if !is_last || !open_flags.create {
                         return Err(Errno::NoEnt);
                     }
-                    if folder_only || open_flags.directory {
+                    if folder_only {
                         return Err(Errno::NoEnt);
                     }
                     let now = now_ns();
@@ -571,7 +571,7 @@ impl HandleFs for MemFs {
                     false
                 }
                 NodeKind::ReadOnlyHostFile(_) => {
-                    if folder_only || open_flags.directory {
+                    if folder_only {
                         return Err(FsError::errno(Errno::NotDir));
                     }
                     if access.allows_write() || open_flags.truncate || fd_flags.append {
@@ -580,7 +580,7 @@ impl HandleFs for MemFs {
                     false
                 }
                 NodeKind::MemoryFile(_) => {
-                    if folder_only || open_flags.directory {
+                    if folder_only {
                         return Err(FsError::errno(Errno::NotDir));
                     }
                     access.allows_write() || fd_flags.append

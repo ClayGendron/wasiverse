@@ -35,7 +35,6 @@ fn populate_fs_request(py: Python<'_>, d: &Bound<'_, PyDict>, req: FsRequest) ->
             d.set_item("folder_only", folder_only)?;
             d.set_item("follow_symlinks", follow_symlinks)?;
             d.set_item("create", open_flags.create)?;
-            d.set_item("directory", open_flags.directory)?;
             d.set_item("exclusive", open_flags.exclusive)?;
             d.set_item("truncate", open_flags.truncate)?;
             d.set_item(

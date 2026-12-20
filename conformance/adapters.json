@@ -863,6 +863,17 @@
       "expect": {
         "stdout": "stat colon EINVAL\nstat backslash EINVAL\ncreate colon EINVAL\nmkdir colon EINVAL\nremove backslash EINVAL\nrename onto colon EINVAL\nstat plain ENOENT\n"
       }
+    },
+    {
+      "id": "an_open_that_asks_for_a_folder_finds_a_folder_alone",
+      "files": {
+        "/a.txt": "a",
+        "/d/x.txt": "x"
+      },
+      "code": "import os, stat\nout = {}\nfor name, path in [('file', '/w/a.txt'), ('dir', '/w/d'), ('missing', '/w/n')]:\n    try:\n        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)\n        out[name] = stat.S_ISDIR(os.fstat(fd).st_mode)\n        os.close(fd)\n    except OSError as e:\n        out[name] = e.errno\nprint(out)\n",
+      "expect": {
+        "stdout": "{'file': 54, 'dir': True, 'missing': 44}\n"
+      }
     }
   ]
 }

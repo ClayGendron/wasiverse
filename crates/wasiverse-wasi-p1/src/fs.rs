@@ -41,8 +41,6 @@ impl AccessMode {
 pub struct OpenFlags {
     /// Make the file when it is not there.
     pub create: bool,
-    /// The path must be a folder.
-    pub directory: bool,
     /// With `create`, fail when the file is already there.
     pub exclusive: bool,
     /// Empty the file as it opens.
@@ -211,8 +209,8 @@ pub trait HandleFs: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FsRequest {
-    /// Open `path`. `folder_only` asks for a folder, and `follow_symlinks` whether a link at
-    /// its end is followed.
+    /// Open `path`. `folder_only` asks for a folder, as `O_DIRECTORY` or a last `/` does, and
+    /// `follow_symlinks` whether a link at its end is followed.
     Open {
         mount_id: MountId,
         path: String,

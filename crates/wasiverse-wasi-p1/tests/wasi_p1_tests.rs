@@ -1778,10 +1778,7 @@ fn host_dir_fs_mutations_symlinks_and_readdir() {
             "dir_a",
             true,
             true,
-            wasiverse_wasi_p1::OpenFlags {
-                directory: true,
-                ..Default::default()
-            },
+            wasiverse_wasi_p1::OpenFlags::default(),
             wasiverse_wasi_p1::AccessMode::ReadOnly,
             Default::default(),
         )
@@ -2939,10 +2936,7 @@ fn host_dir_fs_supports_dir_set_times_link_follow_and_colon_on_unix() {
             "subdir",
             true,
             true,
-            OpenFlags {
-                directory: true,
-                ..OpenFlags::default()
-            },
+            OpenFlags::default(),
             AccessMode::ReadOnly,
             FdFlags::default(),
         )

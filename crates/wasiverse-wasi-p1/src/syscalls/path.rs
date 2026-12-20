@@ -16,7 +16,7 @@ use crate::path::{
     ResolvedPath, check_rename_descendant_length, crosses_nested_mount, resolve_guest_path,
 };
 use crate::state::{DirStreamState, FdEntry, MountBackend};
-use crate::types::{Errno, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES, lookupflags, rights};
+use crate::types::{Errno, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES, lookupflags, oflags, rights};
 use std::collections::VecDeque;
 use wasmtime::{Caller, Linker, Memory, Result as WasmtimeResult};
 
@@ -638,7 +638,8 @@ async fn handle_path_open<T: WasiHostAccess>(
         Err(e) => return Ok(e.as_i32()),
     };
 
-    let folder_only = open_flags.directory || resolved.trailing_slash;
+    // `O_DIRECTORY` and a last `/` ask the same thing, so the request names it once.
+    let folder_only = (args.oflags_raw & oflags::DIRECTORY) != 0 || resolved.trailing_slash;
     // A last `/` or `.` makes a link the path's folder rather than its last part, so the link
     // is followed even when the program asked for none, as stat does. The file system still
     // follows no link out of its mount or grant.
@@ -1363,10 +1364,7 @@ async fn check_rename_tree_lengths<T: WasiHostAccess>(
             path: cur_rel.clone(),
             folder_only: true,
             follow_symlinks: false,
-            open_flags: OpenFlags {
-                directory: true,
-                ..OpenFlags::default()
-            },
+            open_flags: OpenFlags::default(),
             access: AccessMode::ReadOnly,
             fd_flags: FdFlags::default(),
         };
