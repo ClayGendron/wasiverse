@@ -307,8 +307,10 @@ def run_bash(script: str, cwd: Path, env: dict[str, str]) -> subprocess.Complete
 
 
 def workspace_version() -> str:
+    """The release version without any rehearsal suffix, for tests that build both a real release
+    commit and rehearsal commits beside it."""
     cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    return str(cargo["workspace"]["package"]["version"])
+    return str(cargo["workspace"]["package"]["version"]).partition("-")[0]
 
 
 class PlanRepo:
