@@ -2,6 +2,7 @@
 
 const { constants: bufferConstants } = require("node:buffer");
 const crypto = require("node:crypto");
+const { isPromise } = require("node:util").types;
 const {
   invalid,
   checkPlain,
@@ -331,7 +332,8 @@ class HandleAdapter {
   }
 
   // A blocking run cannot wait for a promise, so one is that call's fault, as a path provider's
-  // is, and its rejection is caught here, so it never fires as an unhandled one. A returned
+  // is, and its rejection is caught here, so it never fires as an unhandled one. Any other
+  // thenable is a fault too, and its `then` is never called. A returned
   // `Errno`, from any copy of the library, is that error, as from a path provider's function.
   dispatchSync(req) {
     const { request, answer } = requestFor(req, Object.prototype);
@@ -349,11 +351,7 @@ class HandleAdapter {
       throw readingFault(err, "handle: ");
     }
     if (then) {
-      try {
-        Reflect.apply(then, reply, [undefined, () => {}]);
-      } catch {
-        // A `then` that throws has no rejection to catch.
-      }
+      catchIfPromise(reply, then);
       throw providerFault("handle: returned a promise, and a blocking run cannot wait for one: use runAsync");
     }
     return handleReply(req, answered("handle", reply));
@@ -478,6 +476,19 @@ function thenOf(reply) {
     return typeof then === "function" ? then : null;
   } catch (err) {
     throw badAnswer(`its then cannot be read: ${describeError(err)}`);
+  }
+}
+
+// Catch the rejection of `value`, a reply a blocking call cannot wait for, when it is a promise,
+// so it never fires as an unhandled one, which ends a host process that has no handler for it.
+// `then` is the one its reply gave. Any other thenable's `then` is never called: calling it may
+// start the work it stands for, after the program was told EIO.
+function catchIfPromise(value, then) {
+  if (!isPromise(value)) return;
+  try {
+    Reflect.apply(then, value, [undefined, () => {}]);
+  } catch {
+    // A `then` that throws has no rejection to catch.
   }
 }
 
@@ -954,7 +965,8 @@ class PathMountAdapter {
   // Call the provider's method `name`, and check its answer, in a blocking run, a session's
   // blocking turn, or a session's close, none of which can wait for a promise. A promise from any
   // method is the mount's fault for that call, and its rejection is caught here, so it never
-  // fires as an unhandled one, which ends a host process that has no handler for it.
+  // fires as an unhandled one, which ends a host process that has no handler for it. Any other
+  // thenable is a fault too, and its `then` is never called.
   _ask(name, args, check = (v) => v) {
     let value;
     try {
@@ -969,11 +981,7 @@ class PathMountAdapter {
       throw readingFault(err, `${name}: `);
     }
     if (then) {
-      try {
-        Reflect.apply(then, value, [undefined, () => {}]);
-      } catch {
-        // A `then` that throws has no rejection to catch.
-      }
+      catchIfPromise(value, then);
       throw providerFault(`${name}: returned a promise, and a blocking run cannot wait for one: use runAsync`);
     }
     return readAnswer(name, value, check);

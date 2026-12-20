@@ -3492,6 +3492,46 @@ testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_valu
   }
 });
 
+// A blocking call reads a returned thenable's `then` once and calls nothing: a thenable that is no
+// promise may start its work when its `then` is called, as a query builder does, and the program
+// has been told EIO by then. Each method of a path provider, and a handle provider, is held.
+testCase("a_blocking_call_never_calls_a_thenable_s_then", async () => {
+  let calls = 0;
+  let reads = 0;
+  const lazy = () => ({
+    get then() {
+      reads += 1;
+      return () => {
+        calls += 1;
+      };
+    },
+  });
+  const requests = {
+    stat: { StatPath: { path: "/a", follow_symlinks: true } },
+    list: CHANGE_REQUESTS.rmdir,
+    read: { Open: { ...CHANGE_REQUESTS.write.Open, path: "/a", open_flags: {}, access: "ReadOnly" } },
+    ...CHANGE_REQUESTS,
+  };
+  for (const [method, request] of Object.entries(requests)) {
+    const provider = returning(undefined);
+    provider[method] = lazy;
+    const before = reads;
+    const got = await servedBy(libraryCopy(false), provider, request, "sync");
+    assert.deepEqual(got, {
+      errno: "Io",
+      message: `${method}: returned a promise, and a blocking run cannot wait for one: use runAsync`,
+      is_fault: true,
+    });
+    assert.equal(reads - before, 1, method);
+  }
+  const adapter = libraryCopy(false).mounts.prepareMounts([new Mount({ handle: lazy }, "/h")]).served.get("/h");
+  assert.throws(
+    () => adapter.dispatchSync({ StatPath: { path: "a", follow_symlinks: true } }),
+    (err) => err.message === "handle: returned a promise, and a blocking run cannot wait for one: use runAsync"
+  );
+  assert.equal(calls, 0, "no thenable's then was called");
+});
+
 // A change whose function returns a value, as `map.set`, `set.add`, and `map.delete` do in an
 // arrow function's body, is a fault whose reason says what came, that the change may stand, and
 // what to return. The change stands in the provider's store, as the reason says.
