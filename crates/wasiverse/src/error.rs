@@ -45,7 +45,9 @@ pub enum Error {
     SnapshotMismatch { reason: String },
     /// A snapshot could not be made: a file was left open, or the code that was to make it
     /// failed. `reason` names which; `completed` is what the code wrote, and `None` when the
-    /// snapshot was refused with no code run for it.
+    /// snapshot was refused with no code run for it. Here the reason `exit` means the snapshot's
+    /// code, or the program as it got ready, ended with a status other than 0, and not the
+    /// session's ending [`SessionEnd::Exit`](crate::SessionEnd::Exit).
     #[non_exhaustive]
     SnapshotFailed {
         reason: String,
