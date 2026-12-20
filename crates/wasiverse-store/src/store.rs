@@ -118,6 +118,7 @@ impl ArtifactStore {
     /// Check one file of `program` in the store against its pin, and keep the handle the check
     /// read, at its start. What is read through it is the file that was checked, even when
     /// another file takes its name after the check.
+    #[doc(hidden)]
     pub fn open_verified(
         &self,
         program: &ProgramEntry,
@@ -138,6 +139,7 @@ impl ArtifactStore {
 
     /// The bytes of one file of `program` in the store, read once and checked against its pin.
     /// At most one byte more than the pinned size is read.
+    #[doc(hidden)]
     pub fn read_verified(
         &self,
         program: &ProgramEntry,

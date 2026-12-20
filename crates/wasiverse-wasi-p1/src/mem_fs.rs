@@ -497,6 +497,7 @@ impl MemFs {
 
     /// Mount a host file already open, read-only, as [`MemFs::add_readonly_host_file`] does. It
     /// is read through this handle alone, so it stays the file that was opened.
+    #[doc(hidden)]
     pub fn add_readonly_host_handle(&self, path: &str, file: File) -> std::io::Result<()> {
         let meta = file.metadata()?;
         let size = meta.len();

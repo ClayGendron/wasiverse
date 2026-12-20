@@ -292,6 +292,7 @@ impl ZipFs {
 
     /// Read a nested ZIP member from the outer archive `outer`, already open, with a shared
     /// `StagedByteBudget`.
+    #[doc(hidden)]
     pub fn from_inner_member_of<R: Read + Seek>(
         outer: R,
         member_name: &str,

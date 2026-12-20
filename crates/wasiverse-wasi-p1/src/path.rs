@@ -172,6 +172,7 @@ pub fn resolve_guest_path(
 /// A name part that ends in a dot or a space names the file without them. `.` and `..` are not
 /// names, so they pass. The rule is the same on every host, so a program sees one behaviour
 /// wherever it runs.
+#[doc(hidden)]
 pub fn check_host_name_parts(path: &str) -> Result<(), Errno> {
     if path.contains([':', '\\', '\0']) {
         return Err(Errno::Inval);
