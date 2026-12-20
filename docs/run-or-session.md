@@ -184,7 +184,7 @@ The same holds in a session you keep for a conversation. Take `session.snapshot(
 - **A session** suits a conversation whose steps build on one another. The load is paid once. Every turn's work carries forward, mistakes included, and a stopped turn loses it all.
 - **A fork per step** suits many independent tasks over the same loaded data, such as one question each from many users. Each starts loaded and clean, and none can change another.
 
-The ways combine. An agent that serves many conversations takes one snapshot at start and opens one fork per conversation. Each conversation then keeps its own state as a session, and starts loaded. [Sessions and Snapshots](sessions.md) shows that pattern.
+The ways combine. An agent that serves many conversations takes one snapshot at start and opens one fork per conversation. Each conversation then keeps its own state as a session, and starts loaded. [Keep a Session](sessions.md) shows that pattern.
 
 ## In One Line
 

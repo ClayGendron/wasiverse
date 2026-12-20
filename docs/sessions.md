@@ -1,4 +1,4 @@
-# Sessions and Snapshots
+# Keep a Session
 
 This page shows how to keep a program's memory across the steps of an agent, and how to start each conversation already loaded. A session keeps one interpreter alive across calls. Each call is a turn, one piece of code run in the session. A turn sees every variable, import, and function that earlier turns left in memory.
 
@@ -136,7 +136,7 @@ snapshot = wasiverse.make_snapshot("python", setup)
 snapshot.save("sales.snapshot")
 ```
 
-[Running in Production](production.md) covers where to keep snapshots and the store when you deploy.
+[Run in Production](production.md) covers where to keep snapshots and the store when you deploy.
 
 ## One Session per Conversation
 

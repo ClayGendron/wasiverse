@@ -2,7 +2,7 @@
 
 An agent loop is a conversation in which the model writes code and your application runs it. The model sends a piece of code. You run it in the sandbox and send back what it printed. The model reads that and sends the next piece. The loop goes on until the model has its answer.
 
-This page builds one loop from start to end, for one conversation about overdue invoices. It uses the pieces from [Tools](tools.md) and [Sessions and Snapshots](sessions.md), and adds the part those pages leave out, which is the model's side. The examples are in Python. The [Node and Bun](node.md) and [Rust](rust.md) libraries make the same calls under their own names, apart from `stubs`, which only the Python library has.
+This page builds one loop from start to end, for one conversation about overdue invoices. It uses the pieces from [Offer Tools](tools.md) and [Keep a Session](sessions.md), and adds the part those pages leave out, which is the model's side. The examples are in Python. The [Node and Bun](node.md) and [Rust](rust.md) libraries make the same calls under their own names, apart from `stubs`, which only the Python library has.
 
 ## The Loop in Five Steps
 
@@ -327,7 +327,7 @@ Keep one session for as long as the conversation lasts. Open a new one in four c
 - **The model asks to start over.** A fresh interpreter is the simplest clean slate.
 - **The session holds memory you need back.** A session keeps its interpreter's memory until it ends.
 
-A session with no turn for 15 minutes ends on its own. Set `idle_timeout_s` when you open the session to change that. When every conversation loads the same data first, load it once and start each session from a snapshot, as [Sessions and Snapshots](sessions.md) shows.
+A session with no turn for 15 minutes ends on its own. Set `idle_timeout_s` when you open the session to change that. When every conversation loads the same data first, load it once and start each session from a snapshot, as [Keep a Session](sessions.md) shows.
 
 ## Closing
 
@@ -342,7 +342,7 @@ print(session.ended_reason)
 closed
 ```
 
-A `with` block closes the session for you. A loop that serves many conversations keeps each session in a dictionary by conversation, as [Sessions and Snapshots](sessions.md) shows, and closes each one when its conversation ends.
+A `with` block closes the session for you. A loop that serves many conversations keeps each session in a dictionary by conversation, as [Keep a Session](sessions.md) shows, and closes each one when its conversation ends.
 
 [When a Run Fails](when-a-run-fails.md) lists every way a turn can stop. [A Run or a Session](run-or-session.md) weighs a session against a fresh run for each piece of code.
 

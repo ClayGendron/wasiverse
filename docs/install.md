@@ -173,9 +173,9 @@ done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 ```
 
 - `wasiverse download jq python` fetches programs ahead of time. `wasiverse download` alone lists the catalog, the list of programs built into each package.
-- `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, turns first-run fetching off. A missing program then exits with status 3 and says how to get it.
-- `WASIVERSE_BASE_URL` names a mirror for every download. It must be `https://`, or `http://` on a loopback address.
-- `WASIVERSE_STORE` names another store. The command and every library share one store.
+- `--no-download` turns first-run fetching off. A missing program then exits with status 3 and says how to get it.
+
+[Environment Variables](store.md#environment-variables) lists the variables that turn fetching off, name a mirror, and name another store.
 
 ## Without a Network
 
@@ -185,4 +185,4 @@ Copy the release's files for a program into a folder on the offline machine, the
 wasiverse download --from ./release-files jq
 ```
 
-In Python, `wasiverse.download("jq", from_dir="./release-files")` does the same. [Running in Production](production.md) covers the store and the cache on a server.
+In Python, `wasiverse.download("jq", from_dir="./release-files")` does the same. [Run in Production](production.md) covers the store and the cache on a server.

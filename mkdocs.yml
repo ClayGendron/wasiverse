@@ -57,19 +57,19 @@ nav:
       - Install: install.md
       - Give a Program Files: files.md
       - Set Limits: limits.md
-      - Tools: tools.md
-      - Sessions and Snapshots: sessions.md
+      - Offer Tools: tools.md
+      - Keep a Session: sessions.md
       - Get Values and Figures Back: values-and-figures.md
       - When a Run Fails: when-a-run-fails.md
-      - Running in Production: production.md
+      - Run in Production: production.md
   - Reference:
       - Python: python.md
       - Node and Bun: node.md
       - Rust: rust.md
       - The Command: cli.md
       - Programs: programs.md
-      - Python and Its Packages: python-packages.md
-      - The Sandbox: sandbox.md
+      - The Python Program: python-packages.md
+      - Grants and Limits: sandbox.md
       - Results and Errors: results.md
       - The Store and the Cache: store.md
       - Tool Protocol: tool-protocol.md

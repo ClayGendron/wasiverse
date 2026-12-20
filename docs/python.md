@@ -1,6 +1,6 @@
 # Python
 
-The `wasiverse` package runs the catalog's programs from Python. The catalog is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
+The `wasiverse` package runs the catalog's programs from Python. The catalog is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers.
 
 ## Install
 
@@ -100,7 +100,7 @@ limits = {"timeout_s": 10, "max_fuel": 5_000_000_000, "max_memory_bytes": 256 <<
 done = run("python", ["-c", "print(sum(range(10)))"], **limits)
 ```
 
-`cwd` names the folder the program starts in. It must be a folder that a grant or a mount serves. [The Sandbox](sandbox.md) shows what a program sees at each limit.
+`cwd` names the folder the program starts in. It must be a folder that a grant or a mount serves. [Grants and Limits](sandbox.md) shows what a program sees at each limit.
 
 ## Mounts
 
@@ -193,7 +193,7 @@ print(done.stdout.decode(), end="")
 2 overdue, 1500 owed
 ```
 
-Code in the JavaScript and Perl programs calls the same tools. [Tools](tools.md) covers the gate, the record, the errors a program sees, and the pattern of one program that calls several tools.
+Code in the JavaScript and Perl programs calls the same tools. [Offer Tools](tools.md) covers the gate, the record, the errors a program sees, and the pattern of one program that calls several tools.
 
 ## Sessions and Snapshots
 
@@ -215,11 +215,11 @@ with wasiverse.open_session("python", snapshot=snapshot) as session:
 np.int64(245)
 ```
 
-A session ends when you close it, after `idle_timeout_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_timeout_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended_reason` holds the reason. A timer ends a session at its idle limit or its lifetime, with no call from you, and its program's shutdown does not run. A turn or a snapshot asked while a turn is running, or while a snapshot is being made, raises `SessionBusy`. `close()` from another thread cancels a running turn, and the session ends `closed`. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. A session still open when a pytest run ends is closed with its shutdown skipped, and quietly, because pytest turns faulthandler off as it ends. Close each session in the test that opens it. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_timeout_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_timeout_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended_reason` holds the reason. A timer ends a session at its idle limit or its lifetime, with no call from you, and its program's shutdown does not run. A turn or a snapshot asked while a turn is running, or while a snapshot is being made, raises `SessionBusy`. `close()` from another thread cancels a running turn, and the session ends `closed`. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. A session still open when a pytest run ends is closed with its shutdown skipped, and quietly, because pytest turns faulthandler off as it ends. Close each session in the test that opens it. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. [Keep a Session](sessions.md) shows the pattern of one session per conversation.
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, as [The Store and the Cache](store.md) lists. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
 
 ```python
 # keep this application's programs in its own folder
@@ -228,7 +228,7 @@ wv.download("python")
 done = wv.run("python", ["-c", "print('hello')"])
 ```
 
-[Running in Production](production.md) covers where to put the store and the cache when you deploy.
+[Run in Production](production.md) covers where to put the store and the cache when you deploy.
 
 ## Errors
 
@@ -293,7 +293,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `grants` | Folders of your machine, as `Grant` | none |
 | `mounts` | Folders served by your code, as `Mount` | none |
 | `cwd` | The folder the program starts in | `/` |
-| `root` | A writable folder the program sees as `/`, `True` for a private one, as [The Sandbox](sandbox.md#a-folder-as) explains | `False` |
+| `root` | A writable folder the program sees as `/`, `True` for a private one, as [Grants and Limits](sandbox.md#a-folder-as) explains | `False` |
 | `timeout_s` | Time limit, in seconds | 60 |
 | `max_fuel` | Compute limit, in instructions | none |
 | `max_memory_bytes` | Memory limit | 1 GiB |
@@ -319,7 +319,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `entrypoint` | Where a WebAssembly file of your own starts, in `run_wasm`. `"command"` calls `_start`, `"reactor"` calls its `run` export, and any other name calls the export of that name | `"command"` |
 | `allow_host_call` | Let a WebAssembly file of your own that imports the host call start with no `on_host_call`, in `run_wasm` | `False` |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [Sessions and Snapshots](sessions.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. Close each session yourself, on a thread you choose, if a mount must not be called there. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [Keep a Session](sessions.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. Close each session yourself, on a thread you choose, if a mount must not be called there. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
 ### Types
 

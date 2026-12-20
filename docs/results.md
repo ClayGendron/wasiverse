@@ -15,7 +15,7 @@ A run, or a turn of a session, returns a `Completed`. A program that fails still
 | `fuel_used` | `fuelUsed` | `fuel_used` | The instructions the program used, or none when a stop came in the middle of a count |
 | `truncated` | `truncated` | `truncated` | The streams cut at the output limit |
 | `files` | `files` | `files` | [The file record](sandbox.md#the-file-record), the file calls the program made under your mounts |
-| `tools` | `tools` | `tools` | The tool record, when the run served tools, as [Tools](tools.md#the-call-record) shows |
+| `tools` | `tools` | `tools` | The tool record, when the run served tools, as [Offer Tools](tools.md#the-call-record) shows |
 | `snapshot_memory_sha256` | `snapshotMemorySha256` | `snapshot_memory_sha256` | The digest of the snapshot the run started from, or none |
 | `value` | `value` | `value` | With `results` on, the value of Python's last expression, or none |
 | `displays` | `displays` | `displays` | With `results` on, each other display, in the order Python sent it |
@@ -62,7 +62,7 @@ A turn on a session that has ended fails with `SESSION_ENDED`. The error carries
 
 A turn whose code raises an error does not end the session. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
 
-A program that ends its own session, with `quit` or `exit`, keeps the writes of each file it left open, as a turn that returns does. Only a stopped turn throws them away, and the file record names them. [Sessions and Snapshots](sessions.md#when-a-session-ends) says what each end means for your code.
+A program that ends its own session, with `quit` or `exit`, keeps the writes of each file it left open, as a turn that returns does. Only a stopped turn throws them away, and the file record names them. [Keep a Session](sessions.md#when-a-session-ends) says what each end means for your code.
 
 ## Errors in Every Library
 

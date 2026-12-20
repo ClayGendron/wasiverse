@@ -25,7 +25,7 @@ No writable grant may reach the store. One that does is refused before the progr
 
 ## The Cache
 
-The first run of a program in a process compiles it to machine code. The cache keeps what was compiled, so a later process loads it instead. `download` puts a compiled program there when the release carries one for your platform. A release carries them for Linux, macOS, and Windows on x86-64 and aarch64.
+The first run of a program in a process compiles it to machine code. The cache keeps what was compiled, so a later process loads it instead. `download` puts a compiled program there when the release carries one for your platform. A release carries them for Linux, macOS, and Windows on x86-64 and aarch64. On another platform, `wasiverse download --compile` compiles each program into the cache at download time, so the first run compiles nothing.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
@@ -55,7 +55,7 @@ A cache that fails the check is not used. Each process then compiles every progr
 | Rust | Each message passes to the function you give `Wasiverse::on_cache_warning` |
 | The command | One line on standard error that names the folder |
 
-A container built as one user and run as another meets this warning. Download as the user the process runs as. [Running in Production](production.md#two-folders) shows the check in Python.
+A container built as one user and run as another meets this warning. Download as the user the process runs as. [Run in Production](production.md#two-folders) shows the check in Python.
 
 ### The System Cache
 

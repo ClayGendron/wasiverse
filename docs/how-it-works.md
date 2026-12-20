@@ -16,7 +16,7 @@ WebAssembly is an instruction format. Like your processor's machine code, it is 
 
 A compiler can target WebAssembly the way it targets a processor. Each program in wasiverse is C, C++, or Rust source compiled to one `.wasm` file. Python is CPython's C source compiled together with the native parts of NumPy, pandas, SciPy, and its other packages.
 
-wasiverse runs these files with Wasmtime, a WebAssembly runtime. Wasmtime translates a program into your processor's machine code before it runs. Each release has already made that translation for the platforms wasiverse ships for, and a download brings it with the program. On any other platform, the first run makes the translation and keeps it in a cache for later runs. [Programs](programs.md#compiled-ahead-of-time) says more. Wasmtime runs inside your application's process. There is no second operating system, no container, and no service to call.
+wasiverse runs these files with Wasmtime, a WebAssembly runtime. Wasmtime translates a program into your processor's machine code before it runs. Each release has already made that translation for the platforms wasiverse ships for, and a download brings it with the program. On any other platform, the first run makes the translation and keeps it in a cache for later runs. [Compiled Ahead of Time](#compiled-ahead-of-time) says more. Wasmtime runs inside your application's process. There is no second operating system, no container, and no service to call.
 
 Three rules of WebAssembly do the work of containing a program.
 
@@ -62,7 +62,7 @@ Follow `tools.send_reminder(email, 300)` from a program, a call to a tool that s
 5. wasiverse calls your function with the checked arguments.
 6. The return value goes back to the program as JSON, and `send_reminder` returns `"sent"`.
 
-A failure at any step comes back to the program as an exception it can catch. [Tools](tools.md) shows one.
+A failure at any step comes back to the program as an exception it can catch. [Offer Tools](tools.md) shows one.
 
 ### One Program, Many Calls
 
@@ -76,7 +76,7 @@ WASI has calls for sending and receiving on a network socket. wasiverse answers 
 
 A program that tries to connect sees an error from its own language. Python's `socket` module raises `OSError`, and `urllib` raises `URLError`. Nothing leaves your machine.
 
-When a program needs data from the network, give it a tool. A tool is a function in your application that the program can call by name. It runs with your code's rules, and you see every call. [Tools](tools.md) explains how.
+When a program needs data from the network, give it a tool. A tool is a function in your application that the program can call by name. It runs with your code's rules, and you see every call. [Offer Tools](tools.md) explains how.
 
 ## Why the Limits Are Exact
 
@@ -100,7 +100,15 @@ Either way, the program ends and your call returns a result. The result holds th
 
 CPython does a good deal of work before the first line of your code runs. wasiverse does that work once, when the Python program is built, and saves the program's memory as it stands afterward. That saved memory is a snapshot. Each run of Python starts from the snapshot, with the interpreter already up.
 
-You can take snapshots of your own. A session keeps one interpreter alive across calls, and its snapshot lets a new session start with your imports and data already loaded. [Sessions and Snapshots](sessions.md) shows how.
+You can take snapshots of your own. A session keeps one interpreter alive across calls, and its snapshot lets a new session start with your imports and data already loaded. [Keep a Session](sessions.md) shows how.
+
+## Compiled Ahead of Time
+
+Each release compiles every program to native code for six platforms, Linux, macOS, and Windows, each on x86-64 and aarch64. The compiled programs are pinned in the catalog beside the programs. On those platforms, a download includes the compiled program, and the first run compiles nothing. On another platform, which only the Rust crate and `cargo install` reach, the first run compiles the program and keeps the result in a private cache. `wasiverse download --compile` does that work at download time instead.
+
+## Why Programs Are Downloaded
+
+A program's files are not part of any package. The packages for Python, Node, and Rust hold no program. Every library and the command share one copy of each program, in the store. Each file is pinned by its SHA-256 in the package you installed, so a download is checked before it is kept. A run only reads the store and never downloads. [The Store and the Cache](store.md) says where the files are kept.
 
 ## In One Line
 

@@ -1,4 +1,4 @@
-# Python and Its Packages
+# The Python Program
 
 The `python` program is CPython 3.15 with 90 packages built in. A model can write the data analysis, statistics, charts, and document handling it would write on your laptop, and the code runs in the sandbox as it is.
 
@@ -59,7 +59,3 @@ A pure-Python module or package of yours can be imported from a granted folder n
 ## Values and Figures
 
 With `results=True`, a run returns the value of the program's last expression and each display it shows. With `figures=True` as well, each Matplotlib figure arrives as a PNG. [Get Values and Figures Back](values-and-figures.md) shows both.
-
-## In One Line
-
-Python in wasiverse is CPython with its scientific and document packages compiled in, a fixed set you can list for a model, and room for pure-Python code of your own.

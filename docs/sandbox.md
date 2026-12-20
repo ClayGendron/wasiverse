@@ -1,4 +1,4 @@
-# The Sandbox
+# Grants and Limits
 
 A program in wasiverse starts with nothing. It has no files, no network, and no way to start another program. You give it the folders it may use, and you set the limits it stops at. This page covers each of those, and what a program sees when it reaches one.
 
@@ -272,7 +272,3 @@ The names differ, and so do some units. A time limit of ten seconds is `timeout_
 | A folder as `/` | `root` | `root` | `root` | `--root` | none |
 
 In Rust, each limit is an `Option`, and `None` means no limit.
-
-## In One Line
-
-A program sees only the folders you grant, never the network, and stops at the limits you set, and each refusal reaches it as an ordinary error or reaches you as the reason it stopped.

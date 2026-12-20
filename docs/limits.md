@@ -10,14 +10,14 @@ A model's code is untrusted code. It may loop forever, print a gigabyte, or ask 
 |---|---|---|
 | `timeout_s` | 10 | A person is waiting. The default is 60 seconds |
 | `max_fuel` | 10 billion | Fuel has no default. A time limit alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 5 billion |
-| `max_memory_bytes` | 256 MiB | It keeps the run in a ready slot, and sets the memory plan in [Running in Production](production.md#planning-memory). The default is 1 GiB |
+| `max_memory_bytes` | 256 MiB | It keeps the run in a ready slot, and sets the memory plan in [Run in Production](production.md#planning-memory). The default is 1 GiB |
 | `max_output_bytes` | 64 KiB | Output goes back to a model and into your logs. The default is 16 MiB |
 | `max_tool_requests` | What one answer needs | Each tool call does work in your application. The default is 1,000 |
 | `idle_timeout_s` | Your conversation's timeout | An idle session holds its memory. The default is 900 seconds |
 
 Do not pass `None` for memory or output. `max_memory_bytes=None` sets no memory limit, and `max_output_bytes=None` keeps all of a program's output in your process. `timeout_s=None` turns the time limit off, and `idle_timeout_s=None` turns off a session's idle limit.
 
-Keep the limits in one dictionary and pass it to every call. [Running in Production](production.md#limits-for-untrusted-code) shows such a dictionary stop a loop that never ends.
+Keep the limits in one dictionary and pass it to every call. [Run in Production](production.md#limits-for-untrusted-code) shows such a dictionary stop a loop that never ends.
 
 ## Measure a Workload
 

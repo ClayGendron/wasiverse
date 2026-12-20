@@ -1,4 +1,4 @@
-# Running in Production
+# Run in Production
 
 A service that runs a model's code has a life with five parts. You build it, you deploy it, it starts, it answers requests, and it shuts down. wasiverse asks something of you at each one. This page follows one service through all five.
 

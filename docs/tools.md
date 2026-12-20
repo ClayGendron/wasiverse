@@ -1,4 +1,4 @@
-# Tools
+# Offer Tools
 
 A program in the sandbox cannot reach your database, your services, or the network. Often that is exactly what you want. Sometimes a program needs one of them, for one purpose, under your rules. A tool is how you give it that.
 

@@ -226,7 +226,7 @@ These failures reach you only through the program. If it catches them, the run e
 | A symbolic link that leads out of a grant | `PermissionError` | Grant the folder the link points into, or remove the link |
 | More files open at once than `max_open_files` | `OSError` with error number 33 | Tell the model to close files it has finished with |
 | A socket | `OSError` with error number 58, and `URLError` from `urllib` | Offer a [tool](tools.md) that fetches what the program needs |
-| A tool call failed, or passed `max_tool_requests` | A kind of `ToolError`, such as `ToolDenied` or `ToolBudgetExceeded` | Read `done.tools` for each call's outcome. [Tools](tools.md) lists each kind |
+| A tool call failed, or passed `max_tool_requests` | A kind of `ToolError`, such as `ToolDenied` or `ToolBudgetExceeded` | Read `done.tools` for each call's outcome. [Offer Tools](tools.md) lists each kind |
 
 ## The Call Raised an Error
 
@@ -281,17 +281,7 @@ snapshot -> SnapshotFailed (open file)
 | `TypeError` | An argument of the wrong type, such as a string where the arguments should be a list | Fix the call |
 | `RuntimeError` naming a signal | Your process put its own handler on a signal such as `SIGSEGV` or `SIGILL` after wasiverse's engine started, as `faulthandler.enable()`, `signal.signal`, and crash reporters do. A second WebAssembly engine in the process does it too, such as the `wasmtime` package, when its own engine is made. An engine of the same Wasmtime that wasiverse uses, made by a Rust program that depends on both, shares wasiverse's handler and stops no run. The engine starts at the first call that reads the catalog or runs a program, such as `wasiverse.catalog()`. A fault in a program would reach that handler and could end or hang your process, so wasiverse runs no more program code. The check is made each time program code is about to run. A handler that another thread replaces while program code runs is not seen until the next step, and a fault before then reaches it | Install your handler before the engine starts, as pytest does with faulthandler, and leave it in place. Make another engine before your first wasiverse call, or run it in another process. The engine then passes it every fault that is not a program's. A handler installed later stops every run while it is in place |
 
-`SessionEnded` carries the reason the session ended, and `session.ended_reason` holds the same reason, or `None` while the session is open.
-
-| `reason` | Why the session ended |
-|---|---|
-| `closed` | You called `close()`, or left the `with` block |
-| `idle` | No turn ran for `idle_timeout_s` seconds |
-| `lifetime` | The session was open for `lifetime_s` seconds. A turn running then is stopped with `timeout`, and the session's reason is `lifetime` |
-| A `stopped` value, such as `timeout`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it |
-| `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
-| `exit` | The program exited at once, as `os._exit()` in Python does |
-| `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd` |
+`SessionEnded` carries the reason the session ended, and `session.ended_reason` holds the same reason, or `None` while the session is open. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. In Python, `closed` follows a call of `close()` or the end of a `with` block, and `idle` and `lifetime` follow `idle_timeout_s` and `lifetime_s`.
 
 A turn whose code raises an error does not end the session. A Python turn that calls `sys.exit(3)` does not end it either. That turn returns exit status 3, and the next turn runs as usual.
 

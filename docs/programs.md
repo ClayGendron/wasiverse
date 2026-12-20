@@ -35,7 +35,7 @@ It differs from CPython on your machine in four ways.
 - NumPy's default integer is 32-bit.
 - Only the compiled packages built in are available. A pure-Python package in a granted folder can be imported.
 
-[Python and Its Packages](python-packages.md) covers the packages and how to add your own code.
+[The Python Program](python-packages.md) covers the packages and how to add your own code.
 
 ## JavaScript
 
@@ -169,7 +169,7 @@ The tools object has a few names of its own, such as `help` and `call`. A tool m
 - In JavaScript the object keeps `help`, `call`, `then`, `toJSON`, and the names every object has.
 - In Perl the package keeps `help`, `call`, and its other subs, which `manual("perl")` lists.
 
-Python, Node, Bun, and Rust can each offer tools, in their own style. [Tools](tools.md) shows how, and the [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages list the names.
+Python, Node, Bun, and Rust can each offer tools, in their own style. [Offer Tools](tools.md) shows how, and the [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages list the names.
 
 ## Manuals
 
@@ -186,11 +186,3 @@ Every example in a manual is run in the project's checks, against files in a fix
 ```
 
 The `$` line is a shell command, and a leading `printf '...' |` gives the standard input. The lines after it are the exact standard output, and the bracket line is the exit status. A program that writes without end, such as `yes`, ends with `[stopped after N bytes]` instead.
-
-## Compiled Ahead of Time
-
-Each release compiles every program to native code for six platforms, Linux, macOS, and Windows, each on x86-64 and aarch64. The compiled programs are pinned in the catalog beside the programs. On those platforms, a download includes the compiled program, and the first run compiles nothing. On another platform, which only the Rust crate and `cargo install` reach, the first run compiles the program and keeps the result in a private cache. `wasiverse download --compile` does that work at download time instead.
-
-## In One Line
-
-Nine command-line programs, each the tool you know compiled to WebAssembly, each with the same sandbox, and three of them with sessions and tools.

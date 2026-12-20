@@ -1,6 +1,6 @@
 # Tool Protocol
 
-This page describes the bytes a program and wasiverse exchange when the program calls a tool. You need it only to serve tools from your own WebAssembly runtime, or to write the calling side for a program of your own. When you pass tools to a wasiverse library, the library speaks this protocol for you. [Tools](tools.md) explains tools without the bytes.
+This page describes the bytes a program and wasiverse exchange when the program calls a tool. You need it only to serve tools from your own WebAssembly runtime, or to write the calling side for a program of your own. When you pass tools to a wasiverse library, the library speaks this protocol for you. [Offer Tools](tools.md) explains tools without the bytes.
 
 ## One Import, Two Layers
 
@@ -158,7 +158,3 @@ A runtime that is not wasiverse supplies the import itself. It is `wasiverse_hos
 5. Answer -2 if your side fails.
 
 The import treats frames as opaque bytes. To serve tools, read and write them by the rules on this page.
-
-## In One Line
-
-One compact JSON object per call each way, version 1, two operations (`list` and `call`) and a third (`display`) when results are asked for, nine kinds of failure, strict rules for a request, and a small JSON Schema subset, all fixed by the version.
