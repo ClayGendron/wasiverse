@@ -2272,6 +2272,9 @@ jobs:
           REPO: ${{ github.repository }}
           TAG: ${{ needs.plan-lane.outputs.release_tag }}
           VERSION: ${{ needs.plan-lane.outputs.release_version }}
+          LANE: ${{ needs.plan-lane.outputs.lane }}
+          TARGET_GUEST: ${{ needs.plan-lane.outputs.target_guest }}
+          PRERELEASE: ${{ needs.plan-lane.outputs.prerelease }}
           EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
           BUILD_RUNNERS: ${{ needs.plan-lane.outputs.build_runners }}
           SIGN_WINDOWS: ${{ needs.plan-lane.outputs.sign_windows }}
@@ -2284,26 +2287,63 @@ jobs:
           # repository's latest tag, which belongs to the other product here.
           mkdir -p build
           {
-            echo "wasiverse ${VERSION}"
+            is_rehearsal="false"
+            if [ "${PRERELEASE:-false}" = "true" ] || [[ "$VERSION" == *-* ]] || [[ "${TAG:-}" == wasiverse-v*-* ]]; then
+              is_rehearsal="true"
+            fi
+            kind="release"
+            if [ "$is_rehearsal" = "true" ]; then
+              kind="rehearsal"
+              echo "wasiverse ${VERSION} (rehearsal, not a public release)"
+              echo
+              echo "This is a release rehearsal for tag ${TAG}, not a public release. Nothing is published to PyPI, npm, or crates.io."
+            else
+              echo "wasiverse ${VERSION}"
+            fi
+            case "${LANE:-full}" in
+              class_a_runner)
+                echo
+                echo "This security ${kind} rebuilds the command, libraries, and packages for tag ${TAG}. No program is rebuilt, and no install script or package manifest is attached."
+                ;;
+              class_b_guest|class_c_python)
+                echo
+                target_desc="a single program"
+                if [ -n "${TARGET_GUEST:-}" ]; then
+                  target_desc="the ${TARGET_GUEST} program"
+                fi
+                pub_tail=", and nothing is published to PyPI, npm, or crates.io"
+                if [ "$is_rehearsal" = "true" ]; then
+                  pub_tail=""
+                fi
+                echo "This security ${kind} rebuilds ${target_desc} for tag ${TAG}. No command, library, or package is attached${pub_tail}."
+                ;;
+            esac
             echo
-            echo "Every file of this release is listed with its SHA-256 in SHA256SUMS, and each has"
-            echo "a GitHub attestation from this release's workflow at its tag:"
+            echo "Every file of this ${kind} is listed with its SHA-256 in SHA256SUMS, and each has"
+            echo "a GitHub attestation from this workflow at its tag:"
             echo "gh attestation verify <file> --repo ${REPO} --signer-workflow ${REPO}/.github/workflows/release.yml --source-ref refs/tags/${TAG} --deny-self-hosted-runners"
             if [ "$BUILD_RUNNERS" = "true" ]; then
               echo
-              echo "This release is built for Linux with glibc, macOS, and Windows, each on x86-64 and arm64."
+              echo "This ${kind} is built for Linux with glibc 2.28 or later, macOS, and Windows, each on x86-64 and aarch64. No prebuilt file serves another Linux C library or a mobile system."
               echo
-              echo "Known in this release:"
-              echo "- A snapshot that imports Matplotlib needs a writable folder when it is made, such as root=True."
+              echo "Known in this ${kind}:"
+              echo "- Importing Matplotlib needs a writable folder, such as root=True or a writable grant named in MPLCONFIGDIR. A snapshot that imports Matplotlib needs one when it is made, and runs from that snapshot do not."
               echo "- A backslash in a file name is refused on every system, so a program behaves the same on each."
               echo "- With a virtual clock and file details not normalized, setting a file's time to now stamps the host's real time."
               echo "- A signal handler for a fault that is set after the first wasiverse call, or a second WebAssembly engine made after it, makes every later run fail with an error that names the signal. Set the handler or make the engine first."
-              echo "- With the open-file limit set to 128, a folder tree 256 levels deep cannot be walked."
-              echo "- With a grant at /tmp, HOME is /tmp itself."
-            fi
-            if [ "$BUILD_RUNNERS" = "true" ] && [ "$SIGN_WINDOWS" = "false" ]; then
+              echo "- Compiling a WebAssembly file of your own is not stopped by a time limit, a memory limit, or a cancel. The compile limits guard against known shapes and do not bound every compile, so compile untrusted files in a process capped from outside. A program from a catalog of your own is compiled with no compile limit."
+              echo "- In the Python program, with a grant at or under /tmp and no HOME in env, HOME is /tmp itself."
               echo
-              echo "The Windows command is not signed. Windows may warn about it or block it."
+              if [ "$SIGN_WINDOWS" = "false" ]; then
+                echo "The macOS command is signed and notarized. The Linux command is not signed. The Windows command is not signed. Windows may warn about it or block it. On Windows, the wheel's native module and the npm addon are not signed."
+              elif [ "$SIGN_WINDOWS" = "true" ]; then
+                echo "The macOS command is signed and notarized. The Windows command is signed. The Linux command is not signed. On Windows, the wheel's native module and the npm addon are not signed."
+              else
+                echo "The macOS command is signed and notarized. The Linux command is not signed. On Windows, the wheel's native module and the npm addon are not signed."
+              fi
+              if [ "${LANE:-full}" != "class_a_runner" ]; then
+                echo "No Homebrew tap serves the attached formula yet."
+              fi
             fi
           } > build/release-notes.md
           python3 -I release/github_release.py upload --repo "$REPO" --tag "$TAG" \
