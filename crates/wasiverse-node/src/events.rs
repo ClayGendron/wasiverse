@@ -148,6 +148,32 @@ fn refusal(e: &Value) -> Error {
     }
 }
 
+/// `v` with each whole number JavaScript holds exactly as an integer. The bridge reads a number
+/// past 32 bits as a float, which no integer field of a file reply takes, so an inode number or
+/// a size past 4 GiB would fail as a malformed reply.
+fn whole_numbers(v: Value) -> Value {
+    match v {
+        Value::Number(n) => match n.as_f64() {
+            Some(f)
+                if !n.is_i64()
+                    && !n.is_u64()
+                    && f.fract() == 0.0
+                    && f.abs() <= MAX_JS_SAFE_INTEGER as f64 =>
+            {
+                Value::from(f as i64)
+            }
+            _ => Value::Number(n),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(whole_numbers).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, whole_numbers(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// JavaScript's answer to the event that waits.
 pub fn answer_of(a: &Value) -> napi::Result<Answer> {
     match text(a, "kind") {
@@ -162,9 +188,9 @@ pub fn answer_of(a: &Value) -> napi::Result<Answer> {
                 })?;
                 return Ok(Answer::File(Err(e)));
             }
-            let reply: FsReply = serde_json::from_value(
+            let reply: FsReply = serde_json::from_value(whole_numbers(
                 a.get("reply").cloned().unwrap_or(Value::Null),
-            )
+            ))
             .map_err(|e| coded_error("ERR_WASIVERSE_PROTOCOL", format!("invalid fs reply: {e}")))?;
             Ok(Answer::File(Ok(reply)))
         }

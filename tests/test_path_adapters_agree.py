@@ -207,6 +207,15 @@ class Tree:
         trouble = self._asked("rename", old_path, new_path)
         if trouble is not None:
             return trouble
+        if old_path in self.dirs:
+
+            def moved(path: str) -> str:
+                inside = path == old_path or path.startswith(f"{old_path}/")
+                return new_path + path[len(old_path) :] if inside else path
+
+            self.dirs = {moved(d) for d in self.dirs}
+            self.files = {moved(p): data for p, data in self.files.items()}
+            return None
         if old_path not in self.files:
             return Errno.ENOENT
         self.files[new_path] = self.files.pop(old_path)
@@ -330,7 +339,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 29
+    assert len(ids) == len(set(ids)) == 31
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

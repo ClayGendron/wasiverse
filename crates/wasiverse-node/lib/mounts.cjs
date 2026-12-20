@@ -75,12 +75,11 @@ class HandleAdapter {
   }
 }
 
-// A path's inode number: the first four bytes of the SHA-256 of its path, little-endian, with the
-// top bit cleared and the low bit set. Python computes the same number, and the addon takes a
-// number in 31 bits.
+// A path's inode number: the low 53 bits of the SHA-256 of its path, little-endian, or 1 where
+// those are 0. A number holds an integer exactly up to 53 bits, and Python computes the same.
 function pathIno(pathKey) {
   const digest = crypto.createHash("sha256").update(pathKey, "utf8").digest();
-  return (digest.readUInt32LE(0) & 0x7fffffff) | 1;
+  return (digest[6] & 0x1f) * 2 ** 48 + digest.readUIntLE(0, 6) || 1;
 }
 
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", and a file when
@@ -216,12 +215,40 @@ class PathMountAdapter {
     // The inode numbers of the paths a rename moved a file to, and of those it left, so a file
     // keeps its number across a rename and a new file at the old path gets a new one.
     this.inodes = new Map();
-    this.renames = 0;
+    // The path that holds each of the table's numbers, so it gives no number twice.
+    this.held = new Map();
   }
 
   // The inode number of the file at `pathKey`.
   _ino(pathKey) {
-    return this.inodes.get(pathKey) || pathIno(pathKey);
+    const kept = this.inodes.get(pathKey);
+    if (kept !== undefined) return kept;
+    let ino = pathIno(pathKey);
+    if (this.held.has(ino)) {
+      // A file that moved away took this path's own number, so a file here gets one of its own.
+      ino = this._freshIno(pathKey);
+      this._holdIno(pathKey, ino);
+    }
+    return ino;
+  }
+
+  // A number for `pathKey` that the table holds for no path.
+  _freshIno(pathKey) {
+    for (let k = 1; ; k += 1) {
+      const ino = pathIno(`${pathKey}\0${k}`);
+      if (!this.held.has(ino)) return ino;
+    }
+  }
+
+  _holdIno(pathKey, ino) {
+    this.inodes.set(pathKey, ino);
+    this.held.set(ino, pathKey);
+  }
+
+  _dropIno(pathKey) {
+    const ino = this.inodes.get(pathKey);
+    this.inodes.delete(pathKey);
+    if (ino !== undefined && this.held.get(ino) === pathKey) this.held.delete(ino);
   }
 
   // Carry the inode numbers of `oldPath`, of what is under it, and of the files open there, to
@@ -240,12 +267,11 @@ class PathMountAdapter {
     }
     for (const p of [...this.inodes.keys()]) {
       if (p === oldPath || p === newPath || p.startsWith(oldPrefix) || p.startsWith(newPrefix)) {
-        this.inodes.delete(p);
+        this._dropIno(p);
       }
     }
-    this.renames += 1;
-    this.inodes.set(oldPath, pathIno(`${oldPath}\0${this.renames}`));
-    for (const [p, ino] of moved) this.inodes.set(p, ino);
+    for (const [p, ino] of moved) this._holdIno(p, ino);
+    this._holdIno(oldPath, this._freshIno(oldPath));
   }
 
   // A call that changes what a provider holds first checks what Linux checks, with the

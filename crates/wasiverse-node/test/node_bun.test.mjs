@@ -682,6 +682,28 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     { writable: true }
   );
   await runWasmAsync(writeWasm, ["prog"], { mounts: [servedMount] });
+
+  // A stat's inode number and size past 32 bits reach the program exactly, up to the largest
+  // integer a number holds, in a blocking run and an async one.
+  const statWasm = loadWasm("stat_inode");
+  const wide = new Mount(
+    {
+      stat: (p) => (p === "/" ? { kind: "dir" } : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1 }),
+      list: () => [{ name: "a", kind: "file" }],
+      read: () => Buffer.alloc(0),
+    },
+    "/"
+  );
+  for (const done of [
+    runWasm(statWasm, ["stat"], { mounts: [wide] }),
+    await runWasmAsync(statWasm, ["stat"], { mounts: [wide] }),
+  ]) {
+    assert.equal(done.exitCode, 0);
+    assert.deepEqual(
+      [done.stdout.readBigUInt64LE(0), done.stdout.readBigUInt64LE(8)],
+      [2n ** 53n - 1n, 2n ** 40n + 3n]
+    );
+  }
   assert.deepEqual(statted, ["/out.txt"], "an open that empties the file asks stat of it alone");
   assert.deepEqual(written, [
     ["/out.txt", ""],

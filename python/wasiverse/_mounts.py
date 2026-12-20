@@ -182,12 +182,16 @@ def _check_rename(src: str, dst: str) -> _Lookups:
     return None
 
 
+# An inode number's width. A JavaScript number holds an integer exactly up to 53 bits, so Node
+# computes the same numbers, and two of a mount's files share one by chance only once in 2^53.
+_INO_MASK = (1 << 53) - 1
+
+
 def _path_ino(path: str) -> int:
-    """A path's inode number: the first four bytes of the SHA-256 of its path, little-endian, with
-    the top bit cleared and the low bit set. Node computes the same number, and its addon takes
-    a number in 31 bits."""
+    """A path's inode number: the low 53 bits of the SHA-256 of its path, little-endian, or 1
+    where those are 0. Node computes the same number."""
     h = hashlib.sha256(path.encode("utf-8", "surrogatepass")).digest()
-    return (int.from_bytes(h[:4], "little") & 0x7FFFFFFF) | 1
+    return (int.from_bytes(h[:7], "little") & _INO_MASK) or 1
 
 
 def _validate_stat(val: Any, *, path: str | None = None) -> dict[str, Any] | None:
@@ -270,14 +274,40 @@ class _PathMountAdapter:
         # The inode numbers of the paths a rename moved a file to, and of those it left, so a
         # file keeps its number across a rename and a new file at the old path gets a new one.
         self._inos: dict[str, int] = {}
-        self._renames = 0
+        # The path that holds each of the table's numbers, so it gives no number twice.
+        self._held: dict[int, str] = {}
         # The first way the provider failed while one request was answered, which its error
         # reply carries to the file layer's record: the method that failed and why.
         self._failed: str | None = None
 
     def _ino(self, path: str) -> int:
         """The inode number of the file at `path`."""
-        return self._inos.get(path) or _path_ino(path)
+        ino = self._inos.get(path)
+        if ino is not None:
+            return ino
+        ino = _path_ino(path)
+        if ino in self._held:
+            # A file that moved away took this path's own number, so a file here gets one of
+            # its own.
+            ino = self._fresh_ino(path)
+            self._hold_ino(path, ino)
+        return ino
+
+    def _fresh_ino(self, path: str) -> int:
+        """A number for `path` that the table holds for no path."""
+        k = 1
+        while (ino := _path_ino(f"{path}\x00{k}")) in self._held:
+            k += 1
+        return ino
+
+    def _hold_ino(self, path: str, ino: int) -> None:
+        self._inos[path] = ino
+        self._held[ino] = path
+
+    def _drop_ino(self, path: str) -> None:
+        ino = self._inos.pop(path, None)
+        if ino is not None and self._held.get(ino) == path:
+            del self._held[ino]
 
     def _fault(self, method: str, reason: str) -> None:
         if self._failed is None:
@@ -515,10 +545,10 @@ class _PathMountAdapter:
                 moved[dst + st.path[len(src) :]] = st.ino
         for path in list(self._inos):
             if path in (src, dst) or path.startswith((src_prefix, dst_prefix)):
-                del self._inos[path]
-        self._renames += 1
-        self._inos[src] = _path_ino(f"{src}\x00{self._renames}")
-        self._inos.update(moved)
+                self._drop_ino(path)
+        for path, ino in moved.items():
+            self._hold_ino(path, ino)
+        self._hold_ino(src, self._fresh_ino(src))
 
     def _lookups_sync(self, checks: _Lookups) -> Errno | None:
         """Make the lookups `checks` asks for, and give its answer."""

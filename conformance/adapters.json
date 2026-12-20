@@ -836,6 +836,24 @@
           ]
         }
       }
+    },
+    {
+      "id": "a_path_inode_has_53_bits_the_same_in_both",
+      "files": {
+        "/a.txt": "a"
+      },
+      "code": "import os\nprint(os.stat('/w/a.txt').st_ino)\n",
+      "expect": {
+        "stdout": "1824661254240852\n"
+      }
+    },
+    {
+      "id": "the_inode_table_never_gives_two_live_files_one_number",
+      "files": {},
+      "code": "import os\nos.mkdir('/w/d')\nopen('/w/d/a', 'w').close()\nos.rename('/w/d/a', '/w/b')\nos.rename('/w/d', '/w/e')\nos.mkdir('/w/d')\nopen('/w/d/a', 'w').close()\nprint(os.path.samefile('/w/d/a', '/w/b'))\nos.mkdir('/w/q')\nopen('/w/q/x', 'w').close()\nos.rename('/w/q/x', '/w/k')\nos.rmdir('/w/q')\nos.mkdir('/w/y')\nopen('/w/y/x', 'w').close()\nos.rename('/w/y', '/w/q')\nprint(os.path.samefile('/w/q/x', '/w/k'))\ninos = [os.stat(p).st_ino for p in ('/w/b', '/w/d/a', '/w/e', '/w/k', '/w/q/x')]\nprint(len(set(inos)))\n",
+      "expect": {
+        "stdout": "False\nFalse\n5\n"
+      }
     }
   ]
 }

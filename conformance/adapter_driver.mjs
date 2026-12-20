@@ -127,6 +127,12 @@ class Tree {
 
   rename(a, b) {
     this.asked(["rename", a, b]);
+    if (this.folders.has(a)) {
+      const moved = (q) => (q === a || q.startsWith(`${a}/`) ? b + q.slice(a.length) : q);
+      this.folders = new Set([...this.folders].map(moved));
+      this.fileBytes = new Map([...this.fileBytes].map(([q, data]) => [moved(q), data]));
+      return;
+    }
     if (!this.fileBytes.has(a)) throw fail("ENOENT");
     this.fileBytes.set(b, this.fileBytes.get(a));
     this.fileBytes.delete(a);
