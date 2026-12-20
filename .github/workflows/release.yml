@@ -727,10 +727,11 @@ jobs:
           mkdir -p build/wheels build/bun
           cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
-          # This wheel is built for the tests alone and is never packed. Its test feature lets a
-          # catalog the tests write put compiled code into a cache folder of their own, which
-          # the wheels the release ships cannot do. Features named here replace the package's
-          # own, so the extension's is named too.
+          # This wheel is built for the tests alone, with the test switches, which let a catalog
+          # the tests write put compiled code into a cache folder of their own. The command is
+          # packed into it below, as into every wheel, so the tests run it as a user would, but
+          # the wheel never leaves this job: the job uploads and publishes nothing. Features
+          # named here replace the package's own, so the extension's is named too.
           (cd python && ../build/maturin-venv/bin/maturin build --release --locked --features extension-module,test-switches -o ../build/wheels)
           # The wheel carries its command, as every wheel the release publishes does.
           cargo build --release --locked -p wasiverse

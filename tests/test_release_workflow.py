@@ -1933,6 +1933,39 @@ def test_every_node_addon_a_check_runs_on_has_the_switches_and_none_that_ships_d
     )
 
 
+# What a step would use or run to send a file out of its job.
+SENDS_OUT = (
+    "actions/upload-artifact",
+    "actions/cache",
+    "gh release",
+    "gh api",
+    "npm publish",
+    "cargo publish",
+    "uv publish",
+    "twine",
+    "pypa/gh-action-pypi-publish",
+)
+
+
+def test_a_build_with_the_test_switches_never_leaves_its_job(wf: dict[str, Any]) -> None:
+    """The jobs that build with the test switches send nothing out: no step uploads, caches or
+    publishes, and the job has no outputs. So no job that needs them can be given what they
+    built, and nothing they built can be packed, signed or published."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    for name in TEST_BUILDS:
+        j = job(wf, name)
+        assert "outputs" not in j, name
+        for step in j.get("steps", []):
+            text = yaml.safe_dump(step)
+            for word in SENDS_OUT:
+                assert word not in text, (name, word)
+    for name, j in wf["jobs"].items():
+        if set(TEST_BUILDS) & set(needs(wf, name)):
+            for step in j.get("steps", []):
+                assert "needs.test-" not in yaml.safe_dump(step.get("with", {})), name
+
+
 # Folders whose files no build of wasiverse reads.
 NOT_WASIVERSE = {".git", "target", "node_modules", "build", "wasi-python", ".venv"}
 
