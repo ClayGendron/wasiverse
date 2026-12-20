@@ -162,6 +162,52 @@ def require_staged_python_set(folder: Path = TEST_ARTIFACTS_DIR) -> Path:
     return folder
 
 
+# What the one process run before the workers does. The first run of Python compiles it, and a
+# run that makes every NaN the same compiles it a second way.
+WARM_UP = """
+import wasiverse
+wasiverse.run("python", ["-c", "pass"])
+wasiverse.run("python", ["-c", "pass"], determinism=wasiverse.Determinism(canonicalize_nans=True))
+"""
+
+
+def warm_test_cache() -> None:
+    """Compile the Python program into the tests' cache, in one process, where this tree has the
+    set staged and the library installed. Workers that start on an empty cache each compile the
+    program at once, which takes them minutes, and a check's child process started in that time
+    compiles it again and runs past its limit. A cache that already holds the program costs a
+    second. Whatever goes wrong here is left for the tests to report."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("wasiverse") is None:
+        return
+    needed = ("python-snapshot.wasm", "python-stdlib.zip")
+    if not all((TEST_ARTIFACTS_DIR / name).is_file() for name in needed):
+        return
+    TEST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(TEST_CACHE_DIR, 0o700)
+    except OSError:
+        pass
+    stage_store(TEST_ARTIFACTS_DIR)
+    env = dict(os.environ)
+    env["WASIVERSE_CACHE"] = str(TEST_CACHE_DIR)
+    env["WASIVERSE_STORE"] = str(TEST_ARTIFACTS_DIR)
+    try:
+        subprocess.run(
+            [sys.executable, "-c", WARM_UP],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=900,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 @pytest.fixture
 def artifacts_ready() -> Path:
     return require_staged_python_set()
