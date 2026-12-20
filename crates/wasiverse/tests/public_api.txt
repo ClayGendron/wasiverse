@@ -44,7 +44,7 @@ wasiverse::Completed
   #[non_exhaustive]
   pub struct Completed
     pub exit_code: Option<u8>
-    pub stopped: Option<String>
+    pub stopped: Option<crate::StopReason>
     pub stdout: Vec<u8>
     pub stderr: Vec<u8>
     pub fuel_used: Option<u64>
@@ -478,6 +478,23 @@ wasiverse::Program
     pub snapshots: bool
     pub tools: bool
     pub packages: bool
+wasiverse::RefusedAt = wasiverse_wasi_p1::RefusedAt
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  #[non_exhaustive]
+  pub enum RefusedAt
+    Call
+    Close
+    Sync
+    End
+wasiverse::RefusedCause = wasiverse_wasi_p1::RefusedCause
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  #[non_exhaustive]
+  pub enum RefusedCause
+    ReadOnly
+    Denied
+    Fault
+    Limit
+    Stopped
 wasiverse::RefusedWrite = wasiverse_wasi_p1::RefusedWrite
   #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
   #[non_exhaustive]
@@ -486,8 +503,8 @@ wasiverse::RefusedWrite = wasiverse_wasi_p1::RefusedWrite
     pub method: String
     pub paths: Vec<String>
     pub errno: Errno
-    pub at: String
-    pub cause: String
+    pub at: RefusedAt
+    pub cause: RefusedCause
 wasiverse::Root
   #[derive(Debug, Clone, PartialEq, Eq)]
   #[non_exhaustive]
@@ -544,20 +561,36 @@ wasiverse::RunOptions
 wasiverse::Session
   pub struct Session
     (private fields)
+    pub fn abandon(&self)
     pub fn answer(&self, answer: Answer) -> Result<(), Error>
     pub fn close(&self)
-    pub fn ended_reason(&self) -> Option<String>
+    pub fn ended_reason(&self) -> Option<SessionEnd>
     pub fn private_root(&self) -> Option<&std::path::Path>
     pub fn program(&self) -> &str
     pub fn request_close(&self)
     pub fn run(&self, code: &str, opts: TurnOptions) -> Result<Completed, Error>
     pub fn running_calls(&self) -> crate::tools::RunningCalls
-    pub fn shutdown_outcome(&self) -> Option<&'static str>
+    pub fn shutdown_outcome(&self) -> Option<ShutdownOutcome>
     pub fn snapshot(&self) -> Result<Snapshot, Error>
     pub fn start(&self, code: &str, opts: TurnOptions) -> Result<(), Error>
     pub fn step(&self) -> Result<Next, Error>
     pub fn wait_limit(&self) -> Option<Duration>
     impl Drop for Session
+wasiverse::SessionEnd
+  #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+  #[non_exhaustive]
+  pub enum SessionEnd
+    Closed
+    Idle
+    Lifetime
+    Quit
+    Exit
+    Stopped(StopReason)
+    Error
+    Forked
+    SnapshotError
+    CwdNotEntered(String)
+    impl From<&CoreEnd> for SessionEnd
 wasiverse::SessionOptions
   #[derive(Debug, Clone)]
   #[non_exhaustive]
@@ -592,6 +625,14 @@ wasiverse::SessionOptions
     pub fn staged_bytes_limit(&self) -> usize
     pub fn turn_timeout(&self) -> Option<Duration>
     impl Default for SessionOptions
+wasiverse::ShutdownOutcome
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  #[non_exhaustive]
+  pub enum ShutdownOutcome
+    Finished
+    Stopped
+    Skipped
+    impl From<&CoreShutdown> for ShutdownOutcome
 wasiverse::Snapshot
   #[derive(Debug, Clone)]
   pub struct Snapshot
@@ -636,7 +677,7 @@ wasiverse::SnapshotOutput
     pub stdout: Vec<u8>
     pub stderr: Vec<u8>
     pub exit_code: Option<u8>
-    pub stopped: Option<String>
+    pub stopped: Option<crate::StopReason>
 wasiverse::SnapshotUse
   #[derive(Debug, Clone, Copy, PartialEq, Eq)]
   #[non_exhaustive]
@@ -656,6 +697,17 @@ wasiverse::Stats
     pub sessions_open: u64
     pub tool_threads_running: u64
     pub tool_calls_left_running: u64
+wasiverse::StopReason
+  #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+  #[non_exhaustive]
+  pub enum StopReason
+    Timeout
+    OutOfFuel
+    OutOfFileCalls
+    Cancelled
+    MemoryLimitExceeded
+    UncaughtException
+    Trap(String)
 wasiverse::StoreError
   #[derive(Debug)]
   pub struct StoreError(_)

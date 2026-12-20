@@ -483,7 +483,7 @@ fn a_turn_cancelled_before_it_starts_runs_nothing_and_ends_the_session() {
     );
     let next = s.run("three;", TurnOptions::default());
     assert!(
-        matches!(&next, Err(wasiverse::Error::SessionEnded { reason }) if reason == "cancelled"),
+        matches!(&next, Err(wasiverse::Error::SessionEnded { reason, .. }) if reason == "cancelled"),
         "{next:?}"
     );
 }

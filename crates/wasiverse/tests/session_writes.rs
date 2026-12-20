@@ -221,14 +221,10 @@ fn a_turn_stopped_before_it_starts_ends_the_session_and_closes_the_files_left_op
     // turn's own writes reached the mount by a sync as that turn ended.
     let cancel = CancelHandle::new();
     cancel.cancel();
-    let cancelled = TurnOptions {
-        cancel: Some(cancel),
-        ..TurnOptions::default()
-    };
-    let no_fuel = TurnOptions {
-        max_fuel: Some(Some(0)),
-        ..TurnOptions::default()
-    };
+    let mut cancelled = TurnOptions::default();
+    cancelled.cancel = Some(cancel);
+    let mut no_fuel = TurnOptions::default();
+    no_fuel.max_fuel = Some(Some(0));
     for (opts, stop, fuel) in [
         (cancelled, StopReason::Cancelled, None),
         (no_fuel, StopReason::OutOfFuel, Some(0)),
@@ -237,17 +233,14 @@ fn a_turn_stopped_before_it_starts_ends_the_session_and_closes_the_files_left_op
         let wv = front_door(store.path());
         let kept = Arc::new(Kept::default());
         let session = wv
-            .open_session(
-                "scribe",
-                SessionOptions {
-                    mounts: vec![Mount {
-                        sandbox_path: "/work".to_string(),
-                        writable: true,
-                        source: MountSource::Provider(kept.clone()),
-                    }],
-                    ..SessionOptions::default()
-                },
-            )
+            .open_session("scribe", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(
+                    MountSource::Provider(kept.clone()),
+                    "/work",
+                )];
+                opts
+            })
             .unwrap();
         let first = session.run("n", TurnOptions::default()).unwrap();
         assert_eq!((first.exit_code, first.stopped), (Some(0), None));
@@ -264,7 +257,7 @@ fn a_turn_stopped_before_it_starts_ends_the_session_and_closes_the_files_left_op
         assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
         let next = session.run("n", TurnOptions::default());
         assert!(
-            matches!(&next, Err(wasiverse::Error::SessionEnded { reason }) if *reason == stop.to_string()),
+            matches!(&next, Err(wasiverse::Error::SessionEnded { reason, .. }) if *reason == stop.to_string()),
             "{next:?}"
         );
         assert_eq!(
@@ -492,18 +485,12 @@ fn probe_session_living(probe: Arc<Probe>, lifetime: Duration) -> (TempDir, Wasi
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let session = wv
-        .open_session(
-            "scribe",
-            SessionOptions {
-                mounts: vec![Mount {
-                    sandbox_path: "/work".to_string(),
-                    writable: true,
-                    source: MountSource::Provider(probe),
-                }],
-                lifetime: Some(lifetime),
-                ..SessionOptions::default()
-            },
-        )
+        .open_session("scribe", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(MountSource::Provider(probe), "/work")];
+            opts.lifetime = Some(lifetime);
+            opts
+        })
         .unwrap();
     (store, wv, session)
 }

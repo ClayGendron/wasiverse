@@ -88,6 +88,11 @@ fn the_file_types_may_be_shared() {
     shared::<FileRecord>();
     shared::<FileFault>();
     shared::<RefusedWrite>();
+    shared::<wasiverse::RefusedAt>();
+    shared::<wasiverse::RefusedCause>();
+    shared::<wasiverse::StopReason>();
+    shared::<wasiverse::SessionEnd>();
+    shared::<wasiverse::ShutdownOutcome>();
     shared::<AccessMode>();
     shared::<DirEntry>();
     shared::<DirPage>();
