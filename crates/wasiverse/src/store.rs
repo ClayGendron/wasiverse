@@ -4,8 +4,8 @@
 
 use crate::error::Error;
 use std::path::{Path, PathBuf};
-use wasiverse_catalog::{ArtifactStore, PrecompiledCache, ProgramEntry};
 use wasiverse_core::cache::{ModuleCache, PinnedPrecompiled};
+use wasiverse_store::{ArtifactStore, PrecompiledCache, ProgramEntry};
 
 /// The default store: `$WASIVERSE_STORE`, else the platform's folder, with the built-in
 /// catalog.
@@ -16,7 +16,7 @@ pub fn default_store() -> Result<ArtifactStore, Error> {
 /// The store's folder when none is named: `$WASIVERSE_STORE`, else the platform's folder.
 pub fn default_store_folder() -> Result<PathBuf, Error> {
     wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
-        Error::from(wasiverse_catalog::CatalogError::Artifact(
+        Error::from(wasiverse_store::CatalogError::Artifact(
             "cannot find the default store folder; set $WASIVERSE_STORE or name a store folder"
                 .to_string(),
         ))

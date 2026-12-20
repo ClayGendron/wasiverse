@@ -12,7 +12,6 @@ use crate::error::{Error, Feature, KnownNames, PrepareStep, SnapshotUse};
 use crate::snapshot::Snapshot;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
-use wasiverse_catalog::{ArtifactStore, DownloadedFile};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
@@ -20,6 +19,7 @@ use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::StoreState;
 use wasiverse_core::wasmtime::InstancePre;
 use wasiverse_manifest::{CatalogManifest, ExecModel, ProgramEntry};
+use wasiverse_store::{ArtifactStore, DownloadedFile};
 use wasiverse_wasi_p1::{
     DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
 };

@@ -226,7 +226,7 @@ jobs:
             echo "ERROR: internal tool leaked into wasiverse-core package" >&2
             exit 1
           fi
-          cargo package -p wasiverse-manifest -p wasiverse-catalog -p wasiverse-wasi-p1 -p wasiverse --locked --no-verify --list >/dev/null
+          cargo package -p wasiverse-manifest -p wasiverse-store -p wasiverse-wasi-p1 -p wasiverse --locked --no-verify --list >/dev/null
       - name: Embedder single-engine integration check
         shell: bash
         run: |
@@ -585,7 +585,7 @@ jobs:
           set -euo pipefail
           version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')"
           rustup toolchain install "$version" --profile minimal
-          cargo "+$version" build --locked -p wasiverse -p wasiverse-core -p wasiverse-manifest -p wasiverse-catalog -p wasiverse-wasi-p1
+          cargo "+$version" build --locked -p wasiverse -p wasiverse-core -p wasiverse-manifest -p wasiverse-store -p wasiverse-wasi-p1
 
   ci-summary:
     name: Wasiverse CI summary

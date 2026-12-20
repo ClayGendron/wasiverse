@@ -72,14 +72,14 @@ def test_the_engine_and_the_system_calls_link_no_network_client(package: str) ->
 
 
 def test_the_catalogs_store_is_what_downloads() -> None:
-    assert "ureq" in linked_crates("wasiverse-catalog")
+    assert "ureq" in linked_crates("wasiverse-store")
 
 
 # The bindings and the command are to be clients of the front door, `wasiverse`, alone. Where one
 # still reaches past it, into the crates below, each use is listed here by the file that makes
 # it. The list may only shrink: a new use fails, and so does a use that is gone but still listed,
 # so the list always shows how far the line still is.
-LOWER_CRATES = ("wasiverse_core", "wasiverse_catalog", "wasiverse_manifest", "wasiverse_wasi_p1")
+LOWER_CRATES = ("wasiverse_core", "wasiverse_store", "wasiverse_manifest", "wasiverse_wasi_p1")
 CLIENTS = {
     "the Python binding": "crates/wasiverse-py",
     "the Node binding": "crates/wasiverse-node",
@@ -87,7 +87,7 @@ CLIENTS = {
 }
 STILL_REACHING_PAST: dict[str, dict[str, list[str]]] = {
     "the command": {
-        "wasiverse_catalog": [
+        "wasiverse_store": [
             "crates/wasiverse/src/cli/run.rs",
         ],
         "wasiverse_core": [

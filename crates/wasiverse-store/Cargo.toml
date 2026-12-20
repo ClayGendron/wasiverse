@@ -1,5 +1,5 @@
 [package]
-name = "wasiverse-catalog"
+name = "wasiverse-store"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-documentation = "https://docs.rs/wasiverse-catalog"
+documentation = "https://docs.rs/wasiverse-store"
 readme = "README.md"
 keywords = ["webassembly", "wasi", "sandbox", "catalog"]
 categories = ["wasm"]

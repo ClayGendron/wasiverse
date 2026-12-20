@@ -387,7 +387,7 @@ fn the_snapshot_types_name_no_lower_crates_type() {
     }
     type EngineOrigin = wasiverse_core::snapshot::SnapshotOrigin;
     type EngineSnapshot = wasiverse_core::snapshot::Snapshot;
-    type StoreFile = wasiverse_catalog::DownloadedFile;
+    type StoreFile = wasiverse_store::DownloadedFile;
     assert!(!made_from!(SnapshotOrigin, &EngineOrigin));
     assert!(!made_from!(SnapshotOrigin, EngineOrigin));
     assert!(!made_from!(Snapshot, EngineSnapshot));

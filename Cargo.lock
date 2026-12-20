@@ -1606,24 +1606,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
- "wasiverse-catalog",
  "wasiverse-core",
  "wasiverse-manifest",
+ "wasiverse-store",
  "wasiverse-wasi-p1",
  "wat",
  "zip",
- "zstd",
-]
-
-[[package]]
-name = "wasiverse-catalog"
-version = "0.1.0"
-dependencies = [
- "sha2",
- "tempfile",
- "thiserror",
- "ureq",
- "wasiverse-manifest",
  "zstd",
 ]
 
@@ -1688,6 +1676,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasiverse-store"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "ureq",
+ "wasiverse-manifest",
+ "zstd",
+]
+
+[[package]]
 name = "wasiverse-tools"
 version = "0.1.0"
 dependencies = [
@@ -1695,9 +1695,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "wasiverse",
- "wasiverse-catalog",
  "wasiverse-core",
  "wasiverse-manifest",
+ "wasiverse-store",
  "wasiverse-wasi-p1",
  "wat",
  "zstd",

@@ -16,13 +16,13 @@ use crate::snapshot::Snapshot;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
-use wasiverse_catalog::ArtifactStore;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, PoolConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 #[cfg(feature = "download")]
 use wasiverse_manifest::CatalogManifest;
+use wasiverse_store::ArtifactStore;
 use wasiverse_wasi_p1::FileRecord;
 
 use crate::{Catalog, Program};
@@ -379,7 +379,7 @@ impl Wasiverse {
         from: DownloadFrom<'_>,
         progress: &mut dyn FnMut(&str, u64, u64),
     ) -> Result<Vec<DownloadedFile>, Error> {
-        use wasiverse_catalog::download::DownloadSource;
+        use wasiverse_store::download::DownloadSource;
         let source = match from {
             DownloadFrom::Release => DownloadSource::Url(None),
             DownloadFrom::Mirror(url) => DownloadSource::Url(Some(url)),
@@ -649,9 +649,9 @@ impl Started {
 /// Wasiverse's error for a store's failure in a download of `program`: a file that could not
 /// be fetched or kept is the download's own failure; any other keeps the store's error.
 #[cfg(feature = "download")]
-fn download_failed(program: &str, e: wasiverse_catalog::CatalogError) -> Error {
+fn download_failed(program: &str, e: wasiverse_store::CatalogError) -> Error {
     match e {
-        wasiverse_catalog::CatalogError::Download(reason) => Error::DownloadFailed {
+        wasiverse_store::CatalogError::Download(reason) => Error::DownloadFailed {
             program: program.to_string(),
             reason,
         },

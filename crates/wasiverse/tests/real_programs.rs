@@ -14,9 +14,9 @@ use wasiverse::{
     Cache, Completed, Error, Grant, RunOptions, SessionOptions, TurnOptions, Wasiverse,
     WasiverseOptions,
 };
-use wasiverse_catalog::ArtifactStore;
-use wasiverse_catalog::download::DownloadSource;
 use wasiverse_manifest::{CatalogManifest, sha256_hex};
+use wasiverse_store::ArtifactStore;
+use wasiverse_store::download::DownloadSource;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -2,7 +2,7 @@
 resolver = "3"
 members = [
     "crates/wasiverse-manifest",
-    "crates/wasiverse-catalog",
+    "crates/wasiverse-store",
     "crates/wasiverse-wasi-p1",
     "crates/wasiverse-core",
     "crates/wasiverse-py",

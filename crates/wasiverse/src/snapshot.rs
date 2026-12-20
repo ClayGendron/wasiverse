@@ -152,7 +152,7 @@ pub struct DownloadedFile {
 #[cfg(feature = "download")]
 impl DownloadedFile {
     /// The store's record of a file, as this crate names it.
-    pub(crate) fn of(f: wasiverse_catalog::DownloadedFile) -> Self {
+    pub(crate) fn of(f: wasiverse_store::DownloadedFile) -> Self {
         Self {
             program: f.program,
             role: f.role,

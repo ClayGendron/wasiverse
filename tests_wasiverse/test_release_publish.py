@@ -402,7 +402,7 @@ def test_each_crate_is_read_by_its_exact_name(tmp_path: Path) -> None:
     names = [crates.tarball_name(c, v) for c, v in crates.crate_set(meta)]
     assert names == [
         "wasiverse-manifest-0.1.0.crate",
-        "wasiverse-catalog-0.1.0.crate",
+        "wasiverse-store-0.1.0.crate",
         "wasiverse-wasi-p1-0.1.0.crate",
         "wasiverse-core-0.1.0.crate",
         "wasiverse-0.1.0.crate",

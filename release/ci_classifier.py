@@ -28,7 +28,7 @@ CORE_FANOUT_PREFIXES: tuple[str, ...] = (
     "crates/wasiverse-core/",
     "crates/wasiverse-wasi-p1/",
     "crates/wasiverse-manifest/",
-    "crates/wasiverse-catalog/",
+    "crates/wasiverse-store/",
     "examples/embedder_check/",
 )
 

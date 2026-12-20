@@ -48,14 +48,14 @@ cli = ["download", "cranelift", "os-fs"]
 cranelift = ["wasiverse-core/cranelift"]
 pooling = ["wasiverse-core/pooling"]
 cache = ["wasiverse-core/cache"]
-download = ["wasiverse-catalog/download"]
+download = ["wasiverse-store/download"]
 os-fs = ["wasiverse-core/os-fs", "wasiverse-wasi-p1/os-fs"]
 all-arch = ["wasiverse-core/all-arch"]
 
 [dependencies]
 # The library grants host folders to a run, so it always needs the engine's host file system.
 wasiverse-core = { version = "0.1.0", path = "../wasiverse-core", default-features = false, features = ["os-fs"] }
-wasiverse-catalog = { version = "0.1.0", path = "../wasiverse-catalog", default-features = false }
+wasiverse-store = { version = "0.1.0", path = "../wasiverse-store", default-features = false }
 wasiverse-manifest = { version = "0.1.0", path = "../wasiverse-manifest" }
 wasiverse-wasi-p1 = { version = "0.1.0", path = "../wasiverse-wasi-p1", features = ["os-fs"] }
 serde_json.workspace = true

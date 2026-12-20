@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use wasiverse_catalog::CatalogError;
 use wasiverse_manifest::CatalogManifest;
+use wasiverse_store::CatalogError;
 
 use crate::Error;
 use crate::error::StoreError;

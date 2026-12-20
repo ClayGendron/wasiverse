@@ -15,11 +15,11 @@ use crate::front_door::{Stats, Wasiverse};
 use crate::{Catalog, EngineError, Error};
 
 pub use crate::store::{EngineCache, default_store, system_cache_folder};
-pub use wasiverse_catalog::ArtifactStore;
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 pub use wasiverse_core::grants::check_unattested_cache_dir;
+pub use wasiverse_store::ArtifactStore;
 
 /// A catalog a caller parsed itself, from the form it was given.
 pub fn catalog(manifest: CatalogManifest) -> Catalog {
@@ -62,7 +62,7 @@ pub fn store_of(root: PathBuf, catalog: Catalog) -> ArtifactStore {
 }
 
 /// What a store error is, for the bindings that name each kind with an error of their own.
-pub fn store_error(e: &crate::StoreError) -> &wasiverse_catalog::CatalogError {
+pub fn store_error(e: &crate::StoreError) -> &wasiverse_store::CatalogError {
     &e.0
 }
 

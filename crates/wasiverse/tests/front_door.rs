@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use wasiverse::{Cache, Catalog, Error, RunOptions, Wasiverse, WasiverseOptions};
-use wasiverse_catalog::download::DownloadSource;
 use wasiverse_manifest::CatalogManifest;
+use wasiverse_store::download::DownloadSource;
 
 fn front_door(store: &Path) -> Wasiverse {
     Wasiverse::with_options(WasiverseOptions {

@@ -969,7 +969,7 @@ jobs:
           mkdir -p dist/crates
           cargo package \
             -p wasiverse-manifest \
-            -p wasiverse-catalog \
+            -p wasiverse-store \
             -p wasiverse-wasi-p1 \
             -p wasiverse-core \
             -p wasiverse \
