@@ -38,12 +38,59 @@ pub fn lib_err(err: Error) -> napi::Error {
         let detail = b64_encode(detail.to_string().as_bytes());
         return napi::Error::new(Status::GenericFailure, format!("[{code} {detail}] {err}"));
     }
-    if let Error::Invalid { message } = &err
-        && let Some(message) = in_node_words(message)
-    {
+    if let Error::Invalid { message } = &err {
+        let message = in_node_words(message).unwrap_or_else(|| node_names(message));
         return coded_error(code, message);
     }
     coded_error(code, err)
+}
+
+/// The options the core names in a refusal as Python spells them, and Node's name for each. A
+/// name Python writes as a keyword, such as `local_imports=`, is one too.
+const NODE_NAMES: [(&str, &str); 8] = [
+    ("import_path", "importPath"),
+    ("local_imports", "localImports"),
+    ("max_memory_bytes", "maxMemoryBytes"),
+    ("max_wasm_bytes", "maxWasmBytes"),
+    ("max_wasm_branches", "maxWasmBranches"),
+    ("max_wasm_branch_locals", "maxWasmBranchLocals"),
+    ("max_wasm_branch_values", "maxWasmBranchValues"),
+    ("on_host_call", "onHostCall"),
+];
+
+/// `message` with each option the core names as Python spells it named as Node spells it, so
+/// every message a Node caller reads names the option it wrote. Text in single quotes is the
+/// caller's own, such as a path, and is left as it is.
+fn node_names(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut quoted = false;
+    let mut rest = message;
+    while let Some(c) = rest.chars().next() {
+        if c == '\'' {
+            quoted = !quoted;
+        }
+        let word_len = rest
+            .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            .unwrap_or(rest.len());
+        if quoted || word_len == 0 {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let word = &rest[..word_len];
+        rest = &rest[word_len..];
+        match NODE_NAMES.iter().find(|(python, _)| *python == word) {
+            Some((_, node)) => {
+                out.push_str(node);
+                // A keyword's `=` is Python's way to pass it, which Node has not.
+                if let Some(after) = rest.strip_prefix('=') {
+                    rest = after;
+                }
+            }
+            None => out.push_str(word),
+        }
+    }
+    out
 }
 
 /// The core names a limit it refuses as Python spells it. Node names the option in camel case, a
@@ -280,6 +327,45 @@ mod tests {
         );
         assert_eq!(said("Max wasm"), None);
         assert_eq!(in_node_words("max_memory_bytes cannot exceed 4 GiB"), None);
+    }
+
+    /// Every option a refusal names is named as Node spells it, and the caller's own text in
+    /// quotes is kept as it is.
+    #[test]
+    fn a_refusal_names_each_option_as_node_spells_it() {
+        let cases = [
+            (
+                "tools and on_host_call cannot be passed together",
+                "tools and onHostCall cannot be passed together",
+            ),
+            (
+                "the WebAssembly file is 120 bytes, over max_wasm_bytes (100)",
+                "the WebAssembly file is 120 bytes, over maxWasmBytes (100)",
+            ),
+            (
+                "function 0 holds 9 branch locals, over max_wasm_branch_locals (8)",
+                "function 0 holds 9 branch locals, over maxWasmBranchLocals (8)",
+            ),
+            (
+                "import_path= and local_imports= are for the Python program alone",
+                "importPath and localImports are for the Python program alone",
+            ),
+            (
+                "import_path[0] 'max_wasm_bytes/on_host_call' is not a folder",
+                "importPath[0] 'max_wasm_bytes/on_host_call' is not a folder",
+            ),
+            (
+                "max_memory_bytes cannot exceed 4 GiB (4294967296)",
+                "maxMemoryBytes cannot exceed 4 GiB (4294967296)",
+            ),
+            (
+                "a max_wasm_bytesx is no option",
+                "a max_wasm_bytesx is no option",
+            ),
+        ];
+        for (python, node) in cases {
+            assert_eq!(node_names(python), node, "{python}");
+        }
     }
 
     #[test]

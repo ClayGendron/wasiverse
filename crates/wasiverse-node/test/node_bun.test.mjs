@@ -293,14 +293,17 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
       (err) => err.code === "ERR_WASIVERSE_INVALID" && err.message.includes(words)
     );
   const started = Date.now();
-  refused(loopsAndLocals(3000, 3000), {}, "over max_wasm_branch_locals (1500000)");
-  refused(loopsAndLocals(0, 12501), {}, "over max_wasm_branches (25000)");
+  refused(loopsAndLocals(3000, 3000), {}, "over maxWasmBranchLocals (1500000)");
+  refused(loopsAndLocals(0, 12501), {}, "over maxWasmBranches (25000)");
   assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
   const small = loopsAndLocals(10, 10);
-  refused(small, { maxWasmBytes: 100 }, "over max_wasm_bytes (100)");
-  refused(small, { maxWasmBranches: 9 }, "over max_wasm_branches (9)");
-  refused(small, { maxWasmBranchLocals: 99 }, "over max_wasm_branch_locals (99)");
+  refused(small, { maxWasmBytes: 100 }, "over maxWasmBytes (100)");
+  refused(small, { maxWasmBranches: 9 }, "over maxWasmBranches (9)");
+  refused(small, { maxWasmBranchLocals: 99 }, "over maxWasmBranchLocals (99)");
   refused(small, { maxWasmBranchValues: 0 }, "maxWasmBranchValues must be positive");
+  // Every message names an option as Node spells it.
+  const t = tool({ name: "t", description: "T.", inputSchema: { type: "object" }, fn: () => 1 });
+  refused(small, { tools: [t], onHostCall: () => null }, "tools and onHostCall cannot be passed together");
   await assert.rejects(
     wv.runWasmAsync(small, ["m"], { maxWasmBranches: 9 }),
     (err) => err.code === "ERR_WASIVERSE_INVALID"
@@ -730,7 +733,7 @@ testCase("a_wrong_grant_or_limit_is_refused_by_name_before_the_module_is_compile
     [
       { maxMemoryBytes: 4 * 1024 ** 3 + 1 },
       ERROR_CODES.INVALID,
-      "max_memory_bytes cannot exceed 4 GiB (4294967296)",
+      "maxMemoryBytes cannot exceed 4 GiB (4294967296)",
     ],
   ]) {
     assert.throws(
