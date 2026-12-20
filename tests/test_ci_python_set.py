@@ -41,6 +41,12 @@ SET_PATH = "wasi-python-set"
 CONSUMERS = ("rust-core", "python-binding", "conformance")
 MISS = "steps.restore.outputs.cache-hit != 'true'"
 VERIFY_RUN = f'uv run --no-project python -I release/set_key.py verify {SET_PATH} --key "$KEY"'
+# Python's notices, packed from the checked set as the release's guests job packs them, with the
+# release's python3, and held to the committed catalog's pin before any job takes them.
+PACK_RUN = (
+    f"python3 -I release/pack_python_notices.py {SET_PATH}/LICENSES {SET_PATH}/python-notices.zip"
+    " --catalog manifests/artifacts.toml"
+)
 
 
 def _load_set_key() -> ModuleType:
@@ -290,6 +296,11 @@ def set_job_problems(jobs: dict[str, list[str]]) -> list[str]:
             problems.append("the save does not run on a miss alone")
         if steps[save].get("with") != {"path": SET_PATH, "key": "${{ steps.key.outputs.key }}"}:
             problems.append("the save is not of the set under the key")
+    pack = _index(steps, lambda s: "release/pack_python_notices.py" in s_run(s))
+    if pack is None:
+        problems.append("no step packs Python's notices")
+    elif s_run(steps[pack]).strip() != PACK_RUN or set(steps[pack]) != {"name", "run"}:
+        problems.append("the pack is not the one line that packs the notices on every path")
     upload = _index(steps, lambda s: s.get("uses", "").startswith("actions/upload-artifact@"))
     if upload is None:
         problems.append("no step uploads the set")
@@ -303,10 +314,12 @@ def set_job_problems(jobs: dict[str, list[str]]) -> list[str]:
             "${{ steps.upload.outputs.artifact-id }}"
         ):
             problems.append("the job does not hand on the upload's artifact id as set-id")
-    order = [key, restore, download, build, verify, sums, save, upload]
+    # The notices are packed after the cache keeps the set, which they are not part of: the
+    # check of a restored set refuses any file the set does not list.
+    order = [key, restore, download, build, verify, sums, save, pack, upload]
     if None not in order and order != sorted(order):
         problems.append(
-            "the steps are not key, restore, download, build, verify, sums, save, upload"
+            "the steps are not key, restore, download, build, verify, sums, save, pack, upload"
         )
     return problems
 
@@ -390,7 +403,10 @@ def action_problems(text: str) -> list[str]:
         problems.append("the third step is not given the handed-on hash")
     for needed in (
         "$sum -c ../python-set-SHA256SUMS.sha256 && $sum -c SHA256SUMS",
+        "echo SHA256SUMS; echo python-notices.zip;",
         "build/artifacts holds other files than the set job's",
+        "manifests/artifacts.toml pins no python-notices.zip",
+        "not the $pin manifests/artifacts.toml pins",
     ):
         if needed not in s_run(check):
             problems.append(f"the third step does not run: {needed}")
@@ -415,9 +431,29 @@ def _action_scripts() -> tuple[str, str]:
     return s_run(steps[0]), s_run(steps[2])
 
 
+def _fake_catalog(root: Path, notices_sha256: str | None) -> None:
+    """root/manifests/artifacts.toml, pinning Python's notices at `notices_sha256` when it is
+    given, after a precompiled file whose pin must not be taken for theirs."""
+    rows = ['[[programs]]\nname = "python"\n']
+    rows.append(
+        f'[[programs.files]]\nrole = "plain"\nasset_name = "python.wasm"\nsha256 = "{"a" * 64}"\n'
+    )
+    if notices_sha256 is not None:
+        rows.append(
+            '[[programs.files]]\nrole = "notices"\nasset_name = "python-notices.zip"\n'
+            f'sha256 = "{notices_sha256}"\nsize_bytes = 7\n'
+        )
+    rows.append(
+        f'[[programs.files]]\nrole = "cwasm"\nasset_name = "x.cwasm.zst"\nsha256 = "{"b" * 64}"\n'
+    )
+    (root / "manifests").mkdir(parents=True)
+    (root / "manifests" / "artifacts.toml").write_text("\n".join(rows), encoding="utf-8")
+
+
 def _fake_set(root: Path) -> str:
-    """A small set in root/build/artifacts, with a file in a folder as LICENSES/ is; returns the
-    SHA-256 of its SHA256SUMS."""
+    """A small set in root/build/artifacts, with a file in a folder as LICENSES/ is, and the
+    notices the set job packs beside it, pinned by root's catalog; returns the SHA-256 of its
+    SHA256SUMS."""
     folder = root / "build" / "artifacts"
     (folder / "LICENSES").mkdir(parents=True)
     files = {"python.wasm": b"\0asm", "MANIFEST": b"pin x\n", "LICENSES/a.txt": b"licence\n"}
@@ -425,6 +461,8 @@ def _fake_set(root: Path) -> str:
         (folder / rel).write_bytes(data)
     sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {rel}\n" for rel, d in sorted(files.items()))
     (folder / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    (folder / "python-notices.zip").write_bytes(b"notices")
+    _fake_catalog(root, hashlib.sha256(b"notices").hexdigest())
     return hashlib.sha256(sums.encode()).hexdigest()
 
 
@@ -454,6 +492,20 @@ def test_the_actions_steps_pass_a_whole_set_and_refuse_every_broken_one(tmp_path
         ("one changed byte", lambda f: f.joinpath("python.wasm").write_bytes(b"\0asn"), "FAILED"),
         ("no SHA256SUMS", lambda f: f.joinpath("SHA256SUMS").unlink(), "no SHA256SUMS"),
         ("another file", lambda f: f.joinpath("extra").write_bytes(b""), "other files"),
+        ("no notices", lambda f: f.joinpath("python-notices.zip").unlink(), "other files"),
+        (
+            "other notices",
+            lambda f: f.joinpath("python-notices.zip").write_bytes(b"notices!"),
+            "not the " + hashlib.sha256(b"notices").hexdigest() + " manifests/artifacts.toml pins",
+        ),
+        (
+            "no pin",
+            lambda f: (
+                shutil.rmtree(f.parents[1] / "manifests"),
+                _fake_catalog(f.parents[1], None),
+            ),
+            "manifests/artifacts.toml pins no python-notices.zip",
+        ),
         ("another hash", None, "FAILED"),
     ):
         root = tmp_path / label.replace(" ", "-")

@@ -297,24 +297,8 @@ jobs:
             cp build/artifacts/python-stdlib.zip build/release-guests/python-stdlib.zip
             cp build/artifacts/MANIFEST build/release-guests/python-MANIFEST
             cp build/artifacts/SHA256SUMS build/release-guests/python-SHA256SUMS
-            python3 -I - <<'PY'
-          import sys, zipfile
-          from pathlib import Path
-          lic_dir = Path("build/artifacts/LICENSES")
-          if not lic_dir.is_dir():
-              sys.exit(f"ERROR: missing Python LICENSES directory at {lic_dir}")
-          files = [p for p in sorted(lic_dir.rglob("*")) if p.is_file()]
-          if not files:
-              sys.exit(f"ERROR: Python LICENSES directory {lic_dir} is empty")
-          out_zip = Path("build/release-guests/python-notices.zip")
-          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-              for p in files:
-                  rel = p.relative_to(lic_dir).as_posix()
-                  zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
-                  zi.external_attr = 0o644 << 16
-                  zf.writestr(zi, p.read_bytes())
-          print(f"Packed {len(files)} Python licence/source files into {out_zip}")
-          PY
+            # CI's set job packs the notices with the same script, so its tests meet these bytes.
+            python3 -I release/pack_python_notices.py build/artifacts/LICENSES build/release-guests/python-notices.zip
             # The zip about to ship, held to the rule the tests hold the set to.
             python3 -I scripts/buildcheck/notices.py python build/release-guests/python-notices.zip build/artifacts/MANIFEST
           fi

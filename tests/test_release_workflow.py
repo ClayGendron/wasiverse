@@ -1371,11 +1371,13 @@ def test_the_guests_job_packs_pythons_notices_with_its_other_files(wf: dict[str,
     assert in_order(
         built,
         "cp build/artifacts/SHA256SUMS build/release-guests/python-SHA256SUMS",
-        'lic_dir = Path("build/artifacts/LICENSES")',
-        'out_zip = Path("build/release-guests/python-notices.zip")',
+        "python3 -I release/pack_python_notices.py build/artifacts/LICENSES"
+        " build/release-guests/python-notices.zip",
         "python3 -I scripts/buildcheck/notices.py python"
         " build/release-guests/python-notices.zip build/artifacts/MANIFEST",
     )
+    # The one packer, which CI's set job runs too: no second copy of it in the job's text.
+    assert "zipfile" not in built
     assert "-source.whl" not in built
 
 

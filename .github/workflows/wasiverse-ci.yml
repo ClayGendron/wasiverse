@@ -170,6 +170,12 @@ jobs:
         with:
           path: wasi-python-set
           key: ${{ steps.key.outputs.key }}
+      # The catalog pins Python's notices, which the set holds as LICENSES/ and a release ships as
+      # one zip. They are packed here, with the release's script and its python3, and held to the
+      # catalog's pin, so a drift stops here and not in a job's tests. They are packed after the
+      # save: a restored set is checked against its own list, which the zip is not on.
+      - name: Python's notices, packed as the release packs them and held to the catalog's pin
+        run: python3 -I release/pack_python_notices.py wasi-python-set/LICENSES wasi-python-set/python-notices.zip --catalog manifests/artifacts.toml
       - name: Hand the set to the jobs that run the Python guest
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
