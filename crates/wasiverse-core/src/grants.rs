@@ -6,7 +6,8 @@
 use crate::config::HostGrant;
 use crate::error::CoreError;
 use crate::platform::{
-    FileIdentity, WalkedPath, all_computable_cache_dirs, path_identity, walk_host_path,
+    FileIdentity, WalkedPath, all_computable_cache_dirs, path_identity, real_name, real_path,
+    walk_host_path,
 };
 use crate::process::process;
 use std::collections::BTreeSet;
@@ -99,10 +100,12 @@ fn collect_protected_dirs(ctx: &GrantJudgeContext) -> Result<Vec<ProtectedDir>, 
 }
 
 /// `PrivateRoots` with its folder walked. A folder that does not exist yet is walked to the part
-/// that does, since a grant above it would still hold the roots made there later.
+/// that does, since a grant above it would still hold the roots made there later. Where the way
+/// to the folder passes a link the walk does not resolve, as a junction on Windows, the folder's
+/// real path is walked too, so that a grant spelled either way is seen.
 struct WalkedPrivateRoots<'a> {
     roots: &'a PrivateRoots,
-    walked: WalkedPath,
+    walked: Vec<WalkedPath>,
 }
 
 fn walk_private_roots(
@@ -111,18 +114,27 @@ fn walk_private_roots(
     let Some(roots) = &ctx.private_roots else {
         return Ok(None);
     };
-    let walked = walk_host_path(&roots.folder, false, true).map_err(|e| {
+    let cannot = |e: std::io::Error| {
         CoreError::InvalidGrant(format!(
             "cannot verify the folder where private roots are made ({}): {e}",
             roots.folder.display()
         ))
-    })?;
+    };
+    let mut walked = vec![walk_host_path(&roots.folder, false, true).map_err(cannot)?];
+    if let Some(real) = real_path(&roots.folder).filter(|real| *real != roots.folder) {
+        walked.push(walk_host_path(&real, false, true).map_err(cannot)?);
+    }
     Ok(Some(WalkedPrivateRoots { roots, walked }))
 }
 
-/// Refuse a grant, read-only or writable, that is the folder private roots are made in or a
-/// folder above it, or that is or is inside another run's private root. Through it the program
-/// would see, and perhaps change, what another run keeps private.
+/// Refuse a grant that would let the program reach another run's private root:
+/// - read-only or writable, the folder private roots are made in, or one that is or is inside
+///   a private root there, save the call's own;
+/// - writable, a folder above the folder private roots are made in, through which the program
+///   could change or remove them.
+///
+/// A read-only grant of a folder above is the caller's choice to show the program every file it
+/// holds, other runs' private roots among them.
 fn check_reaches_no_private_root(
     grant: &HostGrant,
     walked: &WalkedPath,
@@ -132,9 +144,17 @@ fn check_reaches_no_private_root(
         return Ok(());
     };
     let folder = &place.roots.folder;
-    if at_or_above(walked, &place.walked) {
+    let reaches = |folder_walked: &WalkedPath| {
+        if grant.writable {
+            at_or_above(walked, folder_walked)
+        } else {
+            at(walked, folder_walked)
+        }
+    };
+    if place.walked.iter().any(reaches) {
+        let how = if grant.writable { "is or holds" } else { "is" };
         return Err(CoreError::InvalidGrant(format!(
-            "grant '{}' is or holds the folder where private roots are made ({}), so the program \
+            "grant '{}' {how} the folder where private roots are made ({}), so the program \
              could reach other runs' private roots; grant a folder inside it instead",
             grant.host_path.display(),
             folder.display()
@@ -144,9 +164,10 @@ fn check_reaches_no_private_root(
         return Ok(());
     }
     let prefix = place.roots.name_prefix.to_lowercase();
-    if name_below(walked, &place.walked)
-        .is_some_and(|name| name.to_lowercase().starts_with(&prefix))
-    {
+    if place.walked.iter().any(|folder_walked| {
+        name_below(walked, folder_walked)
+            .is_some_and(|name| name.to_lowercase().starts_with(&prefix))
+    }) {
         return Err(CoreError::InvalidGrant(format!(
             "grant '{}' is or is inside a private root in {}, which is another run's alone",
             grant.host_path.display(),
@@ -154,6 +175,13 @@ fn check_reaches_no_private_root(
         )));
     }
     Ok(())
+}
+
+/// Whether `grant` is `folder` itself. Either may end in parts not made yet.
+fn at(grant: &WalkedPath, folder: &WalkedPath) -> bool {
+    let lower =
+        |parts: &[String]| -> Vec<String> { parts.iter().map(|s| s.to_lowercase()).collect() };
+    grant.chain.first() == folder.chain.first() && lower(&grant.missing) == lower(&folder.missing)
 }
 
 /// Whether `grant` is `folder` or a folder above it. Either may end in parts not made yet.
@@ -186,10 +214,11 @@ fn name_below(grant: &WalkedPath, folder: &WalkedPath) -> Option<String> {
         return None;
     }
     // The walk's existing path is the real one, links resolved, so its folders are the chain's.
+    // The name is the entry's own, not the spelling the grant used, such as a short name.
     grant.existing_path.ancestors().find_map(|entry| {
         let parent = entry.parent()?;
         (path_identity(parent).ok()? == folder_id)
-            .then(|| entry.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .then(|| real_name(entry))
             .flatten()
     })
 }
@@ -276,7 +305,13 @@ pub fn judge_host_grants_with_identities(
     ctx: &GrantJudgeContext,
 ) -> Result<(ActiveGrantGuard, Vec<FileIdentity>), CoreError> {
     let protected = collect_protected_dirs(ctx)?;
-    let private_roots = walk_private_roots(ctx)?;
+    // A call with no grant has nothing to judge, so a folder that cannot be walked stops no such
+    // call.
+    let private_roots = if grants.is_empty() {
+        None
+    } else {
+        walk_private_roots(ctx)?
+    };
     let active_snapshot_chains: Vec<(FileIdentity, Vec<FileIdentity>)> = process()
         .live_dirs
         .lock()
@@ -580,13 +615,25 @@ mod private_root_tests {
         let temp = base.path().join("temp");
         let ctx = judge(&temp.join("roots"), None);
         let words = "the folder where private roots are made";
-        for writable in [false, true] {
-            refused(&grant(base.path(), writable), &ctx, words);
-        }
+        // Writable, the folder and every folder above it are refused.
+        refused(&grant(base.path(), true), &ctx, words);
         refused(&grant(&temp, true), &ctx, words);
         refused(&grant(&temp.join("roots"), true), &ctx, words);
         refused(&grant(&base.path().join("TEMP"), true), &ctx, words);
         assert!(!temp.exists(), "a refused root was made");
+        // Read-only, the folder itself is refused, by any spelling.
+        std::fs::create_dir_all(temp.join("roots")).expect("the folder");
+        refused(&grant(&temp.join("roots"), false), &ctx, words);
+        refused(&grant(&temp.join("roots").join("."), false), &ctx, words);
+        refused(
+            &grant(&base.path().join("TEMP").join("ROOTS"), false),
+            &ctx,
+            words,
+        );
+        // Read-only, a folder above it is a caller's choice to show all it holds.
+        judge_host_grants(&[grant(base.path(), false)], &ctx).expect("granted");
+        judge_host_grants(&[grant(&temp, false)], &ctx).expect("granted");
+        std::fs::remove_dir_all(&temp).expect("removed");
         // A folder inside, or beside, may be granted, and a root there is made.
         for allowed in [
             temp.join("roots").join("inside"),
@@ -597,6 +644,26 @@ mod private_root_tests {
         }
         std::fs::create_dir(base.path().join("ro")).expect("a folder");
         judge_host_grants(&[grant(&base.path().join("ro"), false)], &ctx).expect("granted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_for_roots_that_cannot_be_walked_refuses_grants_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().expect("a folder");
+        let shut = base.path().join("shut");
+        std::fs::create_dir_all(shut.join("temp")).expect("a folder");
+        std::fs::create_dir(base.path().join("work")).expect("a folder");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).expect("shut");
+        let ctx = judge(&shut.join("temp"), None);
+        let no_grants = judge_host_grants(&[], &ctx);
+        let with_one = judge_host_grants(&[grant(&base.path().join("work"), false)], &ctx);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).expect("open");
+        no_grants.expect("a call with no grant has nothing to judge");
+        let e = with_one
+            .err()
+            .expect("a grant that cannot be judged is refused");
+        assert!(e.to_string().contains("cannot verify the folder"), "{e}");
     }
 
     #[test]

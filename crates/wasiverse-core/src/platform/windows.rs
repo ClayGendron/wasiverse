@@ -21,10 +21,10 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
-    GetDriveTypeW, GetFileInformationByHandle, GetVolumePathNameW, OPEN_EXISTING, READ_CONTROL,
-    WRITE_DAC, WRITE_OWNER,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_NAME_NORMALIZED,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    FILE_WRITE_EA, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    GetVolumePathNameW, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
@@ -668,4 +668,55 @@ pub fn is_own_private_dir(path: &Path) -> bool {
     (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0
         && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
         && verify_handle_security(handle, false).is_ok()
+}
+
+/// The name the last part of `path` has on the disk: the long name, whatever spelling `path`
+/// used. `None` when it cannot be read.
+#[allow(unsafe_code)]
+pub fn real_name(path: &Path) -> Option<String> {
+    let wide = wide_null(path);
+    // SAFETY: `wide` is NUL-terminated UTF-16; the returned handle is checked before it is
+    // wrapped.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: `raw` is a newly opened valid handle.
+    let owned = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: `owned` is an open handle, and `buf` is a writable buffer of the length given.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            owned.as_raw_handle() as HANDLE,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+    } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let full = String::from_utf16(&buf[..len]).ok()?;
+    full.rsplit('\\').next().map(str::to_string)
+}
+
+/// `path` with every junction and link on the way resolved, without the `\\?\` prefix that
+/// the walk does not take.
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    let text = real.to_str()?;
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(PathBuf::from(format!(r"\\{unc}")));
+    }
+    Some(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text)))
 }

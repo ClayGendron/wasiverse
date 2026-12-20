@@ -610,7 +610,7 @@ fn no_grant_or_root_may_hold_the_folder_where_private_roots_are_made() {
     let refusals = [
         grant(&temp, true),
         grant(&temp, false),
-        grant(&above, false),
+        grant(&above, true),
         RunOptions {
             root: Some(Root::Folder(temp.clone())),
             ..RunOptions::default()
@@ -629,6 +629,9 @@ fn no_grant_or_root_may_hold_the_folder_where_private_roots_are_made() {
             "{refused}"
         );
     }
+    // A read-only grant of a folder above it is the caller's choice to show all it holds.
+    wv.run_wasm(&program, &["exit"], grant(&above, false))
+        .unwrap();
     // A folder inside the temporary folder is still a grant like any other.
     let inside = tempfile::TempDir::new().unwrap();
     wv.run_wasm(&program, &["exit"], grant(inside.path(), true))

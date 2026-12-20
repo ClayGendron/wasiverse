@@ -354,6 +354,34 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The name `path`'s last part has on the disk, which may differ from how `path` spells it, as a
+/// Windows short name does. `None` when it cannot be read.
+pub fn real_name(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::real_name(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+}
+
+/// `path` with every link on the way resolved, where the walk would keep one as it is: a
+/// junction or other reparse point on Windows. Elsewhere the walk resolves links itself, and
+/// this is `None`.
+pub fn real_path(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        windows::real_path(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// The mark a lock file in `folder` carries, so that a later reader can tell whether it would see
 /// the lock held. A lock is kept by one kernel, and a folder shared between machines may keep
 /// each machine's locks apart. On Linux and macOS the mark is this boot of this kernel. On

@@ -207,3 +207,27 @@ def test_a_run_given_the_temporary_folder_cannot_reach_another_runs_private_root
     if got["other"][0] == "ran":
         assert got["other"][2] == "[]", got
     assert not [p for p in tmp_path.iterdir() if p.name.startswith("wasiverse-root-")]
+
+
+NO_GRANT = r"""
+import wasiverse
+done = wasiverse.run("python", ["-c", "print(1)"])
+print(done.exit_code, done.stdout.decode().strip())
+"""
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a mode that binds")
+def test_a_call_with_no_grant_runs_when_the_temporary_folder_cannot_be_walked(
+    tmp_path: Path,
+) -> None:
+    """The temporary folder is judged only for a call that has a grant or a root to judge, so a
+    temporary folder under a folder no one may enter does not stop a call with neither."""
+    shut = tmp_path / "shut"
+    (shut / "temp").mkdir(parents=True)
+    shut.chmod(0)
+    try:
+        out = run_child(NO_GRANT, env={"TMPDIR": str(shut / "temp")}, timeout=120)
+    finally:
+        shut.chmod(0o700)
+    assert out.returncode == 0, out.stderr[-1500:]
+    assert out.stdout.strip().splitlines()[-1] == "0 1", out.stdout
