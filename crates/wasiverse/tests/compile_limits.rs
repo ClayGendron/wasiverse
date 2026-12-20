@@ -35,8 +35,8 @@ fn section(id: u8, body: &[u8], out: &mut Vec<u8>) {
 }
 
 /// One `_start` with `locals` i64 locals, `loops` loops that each hold a `br_if`, then a read of
-/// each local. Each loop is two branches. The compiler's work on it grows with its branches
-/// times its locals, and with its branches squared.
+/// each local. Each loop is two branches, each after the last. The compiler's work on it grows
+/// with its branches times its locals, and with the square of its run of branches.
 fn loops_and_locals(locals: u64, loops: u64) -> Vec<u8> {
     let mut body = vec![1];
     leb(locals, &mut body);
@@ -274,6 +274,69 @@ fn function_results(results: u64, branches: usize) -> Vec<u8> {
     m
 }
 
+/// `_start` makes `params` values, then passes them through `calls` calls in a chain to function
+/// 1, which takes and returns `params` values: by `call` (kind 0), by `call_ref` (kind 1), or by
+/// `call_indirect` through a table that holds it (kind 2).
+fn call_chain(params: u64, calls: usize, kind: u8) -> Vec<u8> {
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    let mut types = vec![2];
+    types.extend(func_type(0, 0));
+    types.extend(func_type(params, params));
+    section(1, &types, &mut m);
+    section(3, b"\x02\x00\x01", &mut m);
+    section(4, b"\x01\x70\x00\x01", &mut m);
+    section(5, b"\x01\x00\x01", &mut m);
+    section(7, b"\x02\x06_start\x00\x00\x06memory\x02\x00", &mut m);
+    section(9, b"\x01\x00\x41\x00\x0b\x01\x01", &mut m);
+    let call: &[u8] = match kind {
+        0 => b"\x10\x01",
+        1 => b"\xd2\x01\x14\x01",
+        _ => b"\x41\x00\x11\x01\x00",
+    };
+    let mut start = vec![0];
+    start.extend(rep(UNKNOWN, params as usize));
+    start.extend(rep(call, calls));
+    start.extend(rep(b"\x1a", params as usize));
+    start.push(0x0b);
+    let mut callee = vec![0];
+    for i in 0..params {
+        callee.push(0x20);
+        leb(i, &mut callee);
+    }
+    callee.push(0x0b);
+    let mut code = vec![2];
+    leb(start.len() as u64, &mut code);
+    code.extend(start);
+    leb(callee.len() as u64, &mut code);
+    code.extend(callee);
+    section(10, &code, &mut m);
+    m
+}
+
+/// A module whose second function returns `results` values through one `br_table` of `entries`
+/// entries, each of which returns from the function.
+fn function_results_table(results: u64, entries: u64) -> Vec<u8> {
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    let mut types = vec![2];
+    types.extend(func_type(0, 0));
+    types.extend(func_type(0, results));
+    section(1, &types, &mut m);
+    section(3, b"\x02\x00\x01", &mut m);
+    section(5, b"\x01\x00\x01", &mut m);
+    section(7, b"\x02\x06_start\x00\x00\x06memory\x02\x00", &mut m);
+    let mut body = vec![0];
+    body.extend(rep(UNKNOWN, results as usize + 1));
+    body.push(0x0e);
+    leb(entries, &mut body);
+    body.extend(std::iter::repeat_n(0, entries as usize + 1));
+    body.push(0x0b);
+    let mut code = vec![2, 2, 0, 0x0b];
+    leb(body.len() as u64, &mut code);
+    code.extend(body);
+    section(10, &code, &mut m);
+    m
+}
+
 fn refusal(wv: &Wasiverse, wasm: &[u8], opts: RunOptions) -> String {
     match wv.run_wasm(wasm, &["m"], opts) {
         Err(Error::Invalid { message }) => message,
@@ -294,7 +357,7 @@ fn a_file_over_a_compile_limit_is_refused_before_it_is_compiled() {
     assert_eq!(
         refusal(&wv, &loops_and_locals(0, 12_501), RunOptions::default()),
         "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
-         max_wasm_function_cost (1000), mostly from 22372 branches"
+         max_wasm_function_cost (1000), mostly from 22250 branches that follow one another"
     );
     assert_eq!(
         refusal(&wv, &loops_and_locals(3_000, 3_000), RunOptions::default()),
@@ -393,8 +456,8 @@ fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
 /// Each shape here is a small file whose compile, with no limit, takes from a second to minutes
 /// and from hundreds of MiB to more than the machine holds. Each is refused at the default
 /// before it is compiled, in under a second, and the refusal names what its estimate is mostly
-/// from. They are ordered from the cheapest to compile, so a build that compiled them would
-/// fail at the first.
+/// from. The first group and the second are each ordered from the cheapest to compile, so a
+/// build that compiled them would fail at the first of each.
 #[test]
 fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompiled() {
     let wv = front_door();
@@ -537,7 +600,7 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
         (
             "10 try_table of 10,000 catches",
             module(&[], None, false, &[], &catches),
-            "branches",
+            "catch clauses",
         ),
         (
             "1,000 br_table over 1,001 depths that take a value",
@@ -563,6 +626,47 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
             "1,000 nested loops of 1,000 values",
             carried(0x03, 1_000, 1_000, true),
             "blocks that carry",
+        ),
+        (
+            "300,000 calls of a function that takes and returns nothing",
+            calls_of(b"\x10\x01", 300_000, 1, false),
+            "values passed to and returned by calls",
+        ),
+        (
+            "a function of 1,000 results and a br_table of 65,520 entries that return",
+            function_results_table(1_000, 65_520),
+            "values carried by",
+        ),
+        (
+            "30,000 ifs in a row",
+            module(
+                &[],
+                None,
+                false,
+                &[],
+                &rep(b"\x41\x00\x28\x02\x00\x04\x40\x0b", 30_000),
+            ),
+            "branches that follow one another",
+        ),
+        (
+            "1,000 call_ref in a chain, each passing and returning 1,000 values",
+            call_chain(1_000, 1_000, 1),
+            "values passed to and returned by calls",
+        ),
+        (
+            "1,000 call_indirect in a chain, each passing and returning 1,000 values",
+            call_chain(1_000, 1_000, 2),
+            "values passed to and returned by calls",
+        ),
+        (
+            "1,000 calls in a chain, each passing and returning 1,000 values",
+            call_chain(1_000, 1_000, 0),
+            "values passed to and returned by calls",
+        ),
+        (
+            "100,000 empty try_table blocks side by side",
+            module(&[], None, false, &[], &rep(b"\x1f\x40\x00\x0b", 100_000)),
+            "try_table blocks",
         ),
     ];
     for (shape, wasm, from) in shapes {
@@ -620,32 +724,38 @@ fn a_function_whose_blocks_carry_several_values_runs() {
 #[test]
 fn the_default_limit_lets_a_file_at_it_run_and_refuses_one_over() {
     let wv = front_door();
-    // Empty blocks add only to the branches squared: 22,371 of them estimate 1,000.
-    let blocks = |n: usize| module(&[], None, false, &[], &rep(b"\x02\x40\x0b", n));
+    // A run of br_if after a return counts as a run of live ones would, and the compiler skips
+    // code no path reaches, so a file at the default compiles at once: 22,249 of them estimate
+    // 1,000.
+    let dead_run = |n: usize| {
+        let mut code = vec![0x0f];
+        code.extend(rep(BR_IF, n));
+        module(&[], None, false, &[], &code)
+    };
     let done = wv
-        .run_wasm(&blocks(22_371), &["m"], RunOptions::default())
+        .run_wasm(&dead_run(22_249), &["m"], RunOptions::default())
         .unwrap();
     assert_eq!((done.stopped, done.exit_code), (None, Some(0)));
     assert_eq!(
-        refusal(&wv, &blocks(22_372), RunOptions::default()),
+        refusal(&wv, &dead_run(22_250), RunOptions::default()),
         "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
-         max_wasm_function_cost (1000), mostly from 22372 branches"
+         max_wasm_function_cost (1000), mostly from 22250 branches that follow one another"
     );
 }
 
 /// The refusal names a function by its index in the file, the functions it imports counted.
 #[test]
 fn the_refusal_names_a_function_as_the_file_numbers_it() {
-    let mut blocks = "(block)".repeat(30_000);
-    blocks.insert_str(0, "(func ");
-    blocks.push(')');
+    let mut branches = "(br_if 0 (i32.const 0))".repeat(30_000);
+    branches.insert_str(0, "(func ");
+    branches.push(')');
     let wasm = wat::parse_str(format!(
         r#"(module
           (import "wasi_snapshot_preview1" "proc_exit" (func (param i32)))
           (import "wasi_snapshot_preview1" "sched_yield" (func (result i32)))
           (memory (export "memory") 1)
           (func (export "_start"))
-          {blocks})"#
+          {branches})"#
     ))
     .unwrap();
     let refused = refusal(&front_door(), &wasm, RunOptions::default());

@@ -1609,11 +1609,12 @@ fn a_time_limit_too_short_to_hold_is_refused_as_a_usage_error() {
     }
 }
 
-/// 30,000 empty blocks in one function: an estimated compile cost over the default.
-fn many_blocks() -> Vec<u8> {
-    let blocks = "(block)".repeat(30_000);
+/// A run of 30,000 branches in one function: an estimated compile cost over the default. They
+/// follow a return, so the compiler skips them, and a compile with the limit lifted is quick.
+fn many_branches() -> Vec<u8> {
+    let branches = "(br_if 0 (i32.const 0))".repeat(30_000);
     wat::parse_str(format!(
-        r#"(module (memory (export "memory") 1) (func (export "_start") {blocks}))"#
+        r#"(module (memory (export "memory") 1) (func (export "_start") return {branches}))"#
     ))
     .unwrap()
 }
@@ -1622,7 +1623,7 @@ fn many_blocks() -> Vec<u8> {
 fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits() {
     let tmp = TempDir::new().unwrap();
     let wasm = tmp.path().join("blocks.wasm");
-    std::fs::write(&wasm, many_blocks()).unwrap();
+    std::fs::write(&wasm, many_branches()).unwrap();
     let out = tmp.path().join("blocks.cwasm");
     let compile = |limits: &[&str]| {
         cmd()

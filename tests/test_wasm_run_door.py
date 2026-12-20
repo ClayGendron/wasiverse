@@ -84,8 +84,9 @@ def test_run_wasm_allows_usr_local_lib_grant_while_python_run_reserves_it(
 
 def _blocks_and_locals(n_locals: int, n_loops: int) -> bytes:
     """One `_start` with `n_locals` i64 locals, `n_loops` loops that each hold a `br_if`, then a
-    read of each local. Each loop is two branches. The compiler's work on such a function grows
-    with its branches times its locals."""
+    read of each local. Each loop is two branches, each after the last. The compiler's work on
+    such a function grows with its branches times its locals, and with the square of its run of
+    branches."""
     from tests._stored_modules import _section as section
     from tests._stored_modules import _uleb as uleb
 
@@ -122,7 +123,8 @@ def test_a_file_over_a_compile_limit_is_refused_before_it_is_compiled() -> None:
     )
     raises_both(
         ValueError,
-        r"over max_wasm_function_cost \(1000\), mostly from 22372 branches$",
+        r"over max_wasm_function_cost \(1000\), "
+        r"mostly from 22250 branches that follow one another$",
         _blocks_and_locals(0, 12_501),
     )
     assert time.monotonic() - started < 10, "the refusal came after a compile"
