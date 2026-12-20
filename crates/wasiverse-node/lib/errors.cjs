@@ -39,8 +39,8 @@ function addDetail(err, detail) {
     ? Object.freeze({
         exitCode: detail.completed.exitCode ?? null,
         stopped: detail.completed.stopped ?? null,
-        stdout: Buffer.from(detail.completed.stdoutB64, "base64"),
-        stderr: Buffer.from(detail.completed.stderrB64, "base64"),
+        stdout: fromBase64(detail.completed.stdoutB64),
+        stderr: fromBase64(detail.completed.stderrB64),
         fuelUsed: null,
       })
     : null;
@@ -87,6 +87,27 @@ function errorMessageOf(err) {
   }
 }
 
+// Whether `b` is the whole of the memory it views, so code given it reads nothing else through
+// its `.buffer`.
+function isWhole(b) {
+  return b.byteOffset === 0 && b.buffer.byteLength === b.length;
+}
+
+// The bytes of `b` in memory of their own, exactly as long: `b` itself when it is so already.
+// Node makes a small Buffer as a slice of one pool that every part of the process shares, so a
+// Buffer handed to a caller's code as it is could show that code another caller's bytes.
+function wholeBuffer(b) {
+  if (isWhole(b)) return b;
+  const out = Buffer.alloc(b.length);
+  b.copy(out);
+  return out;
+}
+
+// Base64 text's bytes, in memory of their own.
+function fromBase64(text) {
+  return wholeBuffer(Buffer.from(text, "base64"));
+}
+
 function toBuffer(input) {
   if (Buffer.isBuffer(input)) return input;
   if (input instanceof Uint8Array) {
@@ -123,13 +144,19 @@ function normalizeU64Opt(val, name) {
 // One past the most milliseconds a duration holds, 2^64 seconds.
 const MILLIS_END = 2 ** 64 * 1000;
 
+// The shortest time the engine holds, one nanosecond, in milliseconds.
+const MILLIS_LEAST = 1e-6;
+
 // A time in milliseconds that is a finite number, above 0 or, with `zero`, not below it, and no
 // more than a duration holds, so no value can end the process as the engine converts it. `wrong`
-// is the message for a value of the wrong type or sign.
+// is the message for a value of the wrong type or sign. A time that must be above 0 is refused
+// below one nanosecond too, since the engine would round it to no time at all and refuse it in
+// its own words.
 function checkMillis(val, name, wrong, zero = false) {
   if (typeof val !== "number") throw invalid(wrong);
   if (!Number.isFinite(val) || val < 0 || (val === 0 && !zero)) throw invalid(wrong, RangeError);
   if (val >= MILLIS_END) throw invalid(`${name} is too large: ${val} milliseconds`, RangeError);
+  if (!zero && val < MILLIS_LEAST) throw invalid(`${name} is shorter than a nanosecond`, RangeError);
   return val;
 }
 
@@ -143,15 +170,51 @@ function millisOpt(val, name) {
 // key an object inherits is ever read: not one its prototype gives it, and not one a change to
 // `Object.prototype` adds to every object. Each value is read once.
 //
-// Only a plain object is read: one whose prototype is `Object.prototype` or none. A class's
-// instance or an `Object.create(base)` keeps options on its prototype that a copy of its own
-// keys would lose without a word, so it is refused, and so is a Buffer or a typed array, before a
-// single key is listed: listing the keys of 100 MB of bytes runs the process out of memory.
+// Only a plain object is read: one whose prototype is `Object.prototype`, of this realm or
+// another, or none. A class's instance or an `Object.create(base)` keeps options on its
+// prototype that a copy of its own keys would lose without a word, so it is refused, and so is a
+// Buffer or a typed array, before a single key is listed: listing the keys of 100 MB of bytes
+// runs the process out of memory.
 function own(value, what = "options") {
   checkPlain(value, what);
   const out = Object.create(null);
-  for (const key of Object.keys(value)) out[key] = value[key];
+  // A proxy's trap or a getter that throws is refused with a code, as the object it reads.
+  let reading = "its keys";
+  try {
+    for (const key of Object.keys(value)) {
+      reading = key;
+      out[key] = value[key];
+    }
+  } catch (err) {
+    throw Object.assign(invalid(`${what} cannot be read at ${reading}: ${describeError(err)}`), { cause: err });
+  }
   return out;
+}
+
+// Whether `proto` is `Object.prototype` of this realm or of another, such as a `vm` context's
+// or a worker's: an object with no prototype of its own that owns `hasOwnProperty` and
+// `isPrototypeOf`, and whose `constructor` is a function named `Object` that names it back. A
+// class's prototype has a prototype, and so does an `Object.create(base)`'s, so neither passes.
+function isObjectPrototype(proto) {
+  if (proto === Object.prototype) return true;
+  if (proto === null || typeof proto !== "object" || Object.getPrototypeOf(proto) !== null) return false;
+  const ctor = Object.getOwnPropertyDescriptor(proto, "constructor")?.value;
+  return (
+    Object.hasOwn(proto, "hasOwnProperty") &&
+    Object.hasOwn(proto, "isPrototypeOf") &&
+    typeof ctor === "function" &&
+    ctor.name === "Object" &&
+    Object.getOwnPropertyDescriptor(ctor, "prototype")?.value === proto
+  );
+}
+
+// Whether `value` is an array of this realm or another: an array whose prototype is
+// `Array.prototype` of some realm, itself an array whose prototype is that realm's
+// `Object.prototype`. A subclass's prototype is no array, so its instance does not pass.
+function isPlainArray(value) {
+  if (!Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Array.prototype || (Array.isArray(proto) && isObjectPrototype(Object.getPrototypeOf(proto)));
 }
 
 // Refuse `value` unless it is a plain object, reading no key of it. A proxy that cannot say its
@@ -163,7 +226,7 @@ function checkPlain(value, what) {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
       bytes = ArrayBuffer.isView(value);
       const proto = Object.getPrototypeOf(value);
-      plain = !bytes && (proto === Object.prototype || proto === null);
+      plain = !bytes && (proto === null || isObjectPrototype(proto));
     }
   } catch {
     plain = false;
@@ -172,37 +235,110 @@ function checkPlain(value, what) {
   if (!plain) throw invalid(`${what} must be a plain object`);
 }
 
-// Refuse what JSON text would write as something else: an object that is not plain, a number
-// that is not finite, a function, a symbol, or text that is not well-formed, which the addon
-// cannot read.
-function sendable(value, where) {
+// The deepest a value the library writes as JSON may nest: an object or an array this many
+// inside another. A deeper one is refused by name, and so is one that holds itself, which is
+// endlessly deep, so neither ends in a stack overflow with no code.
+const MAX_DEPTH = 100;
+
+// `value` as the JSON text the addon reads, written by the library's own walk. `JSON.stringify`
+// calls a `toJSON` it finds on any object or array, from any prototype, so a function put on
+// `Object.prototype` or `Array.prototype` could rewrite what the addon reads, a grant among it.
+// The walk reads each object's own keys and each array's own items, and writes each string and
+// number through `JSON.stringify` of the primitive, which reads no `toJSON`. It refuses what
+// JSON would write as something else: an object that is not plain, a number that is not finite,
+// a function, a symbol, or a BigInt. Text that is not well-formed is refused too, or, with
+// `mend`, has each lone surrogate made U+FFFD.
+function jsonText(value, where, mend = false, depth = 0) {
   switch (typeof value) {
     case "undefined":
+      return "null";
     case "boolean":
-      return;
+      return value ? "true" : "false";
     case "number":
       if (!Number.isFinite(value)) throw invalid(`${where} must be a finite number`);
-      return;
-    case "string":
-      if (!value.isWellFormed()) throw invalid(`${where} holds a lone surrogate, which is not text`);
-      return;
+      return JSON.stringify(value);
+    case "string": {
+      const text = wellFormedText(value, where, mend);
+      return joining(() => JSON.stringify(text));
+    }
     case "object": {
-      if (value === null) return;
+      if (value === null) return "null";
+      if (depth >= MAX_DEPTH) {
+        throw invalid(`${where} is nested more than ${MAX_DEPTH} deep, or holds itself`, RangeError);
+      }
       if (Array.isArray(value)) {
-        if (Object.getPrototypeOf(value) !== Array.prototype) throw invalid(`${where} must be an array`);
-        for (let i = 0; i < value.length; i++) sendable(value[i], `${where}[${i}]`);
-        return;
+        checkArray(value, where);
+        const items = [];
+        for (let i = 0; i < value.length; i++) {
+          const item = Object.hasOwn(value, i) ? value[i] : undefined;
+          const at = joining(() => `${where}[${i}]`);
+          items.push(jsonText(item, at, mend, depth + 1));
+        }
+        return joining(() => `[${items.join(",")}]`);
       }
       checkPlain(value, where);
-      for (const [key, item] of Object.entries(value)) {
-        if (!key.isWellFormed()) throw invalid(`${where} has a key with a lone surrogate, which is not text`);
-        sendable(item, `${where}.${key}`);
+      const fields = [];
+      for (const key of Object.keys(value)) {
+        const item = value[key];
+        if (item === undefined) continue;
+        if (!mend && !key.isWellFormed()) {
+          throw invalid(`${where} has a key with a lone surrogate, which is not text`);
+        }
+        const at = joining(() => `${where}.${key}`);
+        const text = jsonText(item, at, mend, depth + 1);
+        fields.push(joining(() => `${JSON.stringify(mend ? key.toWellFormed() : key)}:${text}`));
       }
-      return;
+      return joining(() => `{${fields.join(",")}}`);
     }
     default:
       throw invalid(`${where} cannot be sent`);
   }
+}
+
+// Text the addon can read: refused when it holds a lone surrogate, or with `mend`, each one made
+// U+FFFD, as a string reaches the addon in any other way.
+function wellFormedText(text, where, mend) {
+  if (text.isWellFormed()) return text;
+  if (mend) return text.toWellFormed();
+  throw invalid(`${where} holds a lone surrogate, which is not text`);
+}
+
+// Refuse a value that is not an array of the kind JSON writes as one.
+function checkArray(value, where) {
+  if (!isPlainArray(value)) throw invalid(`${where} must be an array`);
+}
+
+// The runtime's own refusals of a string past the longest, met while the library joined text.
+// A RangeError the caller's code throws, from a getter read on the way, is never among them, so
+// it comes back as the caller threw it.
+const OVERLONG = new WeakSet();
+
+// What `join` returns. It joins text the library already holds and reads no value of the
+// caller's, so a RangeError from it is the runtime's refusal of a string too long.
+function joining(join) {
+  try {
+    return join();
+  } catch (err) {
+    if (err instanceof RangeError) OVERLONG.add(err);
+    throw err;
+  }
+}
+
+// What `build` returns, or, when the text it joins is longer than one JavaScript string may
+// hold, a refusal with a code that says which text was too long. The runtime's own error for it
+// has no code, and is kept as the cause. Any other error, the caller's own among them, passes.
+function withinOneString(build, what) {
+  try {
+    return build();
+  } catch (err) {
+    if (!OVERLONG.has(err)) throw err;
+    throw Object.assign(invalid(`${what} is too long for one JavaScript string`, RangeError), { cause: err });
+  }
+}
+
+// Refuse what JSON text would write as something else, as `jsonText` does.
+function sendable(value, where) {
+  jsonText(value, where);
 }
 
 // An options object: `undefined` or `null` for none, or a plain object, as its own keys alone.
@@ -283,15 +419,21 @@ const ERRNO_NAMES = {
   EXDEV: "Xdev",
 };
 
-// Each errno a mount's code may give a file call. Each is one frozen value, compared by identity,
-// so no text a provider returns, such as a file's, is ever taken for an errno. Its string form is
-// its name, so a thrown error may carry it as its `code`, as Node's own file errors carry the
-// name: `throw Object.assign(new Error(m), { code: Errno.ENOENT })`. Only the library makes one.
+// The key under which each errno holds its name. It is the same symbol in every copy of the
+// library a process loads, so an errno one copy made is an errno to every other copy, while a
+// structured clone or a JSON copy, which drop it, is not one.
+const ERRNO_BRAND = Symbol.for("wasiverse.errno");
+
+// Each errno a mount's code may give a file call. Each is one frozen value, so no text a provider
+// returns, such as a file's, is ever taken for an errno. Its string form is its name, so a thrown
+// error may carry it as its `code`, as Node's own file errors carry the name:
+// `throw Object.assign(new Error(m), { code: Errno.ENOENT })`. Only the library makes one.
 const MAKING = Symbol("making an Errno");
 class Errno {
   constructor(making, name) {
     if (making !== MAKING) throw invalid("an Errno is one of the library's, such as Errno.ENOENT");
     this.name = name;
+    Object.defineProperty(this, ERRNO_BRAND, { value: name });
     Object.freeze(this);
   }
 
@@ -309,9 +451,23 @@ for (const name of Object.keys(ERRNO_NAMES)) {
 Object.freeze(Errno.prototype);
 Object.freeze(Errno);
 
-// Whether a value a provider returned is one of the library's errnos.
+// The name of the errno a value a provider returned is, or undefined when it is none. The value
+// is an errno when it holds the brand as its own, with a name the library knows, whichever copy
+// of the library made it. Reading the brand never throws, and never reads a prototype.
+function errnoName(value) {
+  if (value === null || typeof value !== "object") return undefined;
+  let name;
+  try {
+    name = Object.getOwnPropertyDescriptor(value, ERRNO_BRAND)?.value;
+  } catch {
+    return undefined;
+  }
+  return typeof name === "string" && Object.hasOwn(ERRNO_NAMES, name) ? name : undefined;
+}
+
+// Whether a value a provider returned is an errno.
 function isErrno(value) {
-  return value instanceof Errno && Errno[value.name] === value;
+  return errnoName(value) !== undefined;
 }
 
 // The library's name for the errno an error names in `code`, or undefined when it names none
@@ -403,6 +559,7 @@ module.exports = {
   ERROR_CODES,
   Errno,
   isErrno,
+  errnoName,
   invalid,
   normalizeError,
   errorMessageOf,
@@ -411,6 +568,9 @@ module.exports = {
   fsError,
   FAULT,
   toBuffer,
+  isWhole,
+  wholeBuffer,
+  fromBase64,
   normalizeU64Opt,
   checkMillis,
   millisOpt,
@@ -418,6 +578,11 @@ module.exports = {
   ownOptions,
   checkPlain,
   sendable,
+  isObjectPrototype,
+  jsonText,
+  withinOneString,
+  joining,
+  MAX_DEPTH,
   ownValue,
   hasTestSwitches,
   refuseUnknown,

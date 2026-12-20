@@ -229,7 +229,7 @@ impl SessionMachine {
             door,
             limiter,
             Arc::clone(&slot),
-            cancel.flag(),
+            &cancel,
             ticker.clone(),
         );
         let abandoned = Arc::clone(&state.abandoned);
@@ -597,7 +597,7 @@ impl SessionMachine {
             }
             SessionPhase::InTurn => {
                 self.close_requested = true;
-                self.cancel.cancel();
+                self.cancel.stop_for_close();
                 Closing::Recorded
             }
             SessionPhase::Snapshotting => {
@@ -618,6 +618,20 @@ impl SessionMachine {
             self.abandoned.store(true, Ordering::Release);
         }
         self.begin_close()
+    }
+
+    /// Begin a close for a caller that leaves at a moment it did not choose, with the turn it
+    /// was driving under way or just ended. During a turn this is [`Self::begin_abandon`]. An
+    /// open session ends `closed` with its shutdown skipped: the turn that ended handed its
+    /// files over before the caller left, and the shutdown would write after it. Each file the
+    /// program holds open on a served mount is still closed, uncommitted.
+    pub fn begin_leave(&mut self) -> Closing {
+        if self.phase == SessionPhase::Open && process().check_not_forked().is_ok() {
+            let mut work = self.begin_shutdown(SessionEnd::Closed);
+            work.unrun = Some(Ending::Stopped);
+            return Closing::Shutdown(work);
+        }
+        self.begin_abandon()
     }
 
     /// Move the session to [`SessionPhase::Stopping`], to end as `reason`, and hand back its
@@ -868,6 +882,24 @@ impl SessionMachine {
             // reach the mount, and its record names any that fail.
             end_open_files(&mut live.store, ending).await;
 
+            // A cancel of the caller's that came after the program ended itself, during the
+            // hand-over or before the turn's result is made, cut the hand-over short. The turn
+            // is stopped `cancelled`, as one cancelled while its program ran, and so is the
+            // session: what the caller answered stays answered, and each file still open is
+            // closed with no commit, so none is left open with writes it never handed over.
+            let (term, fuel_opt, ended_reason, ending) =
+                if ending != Ending::Stopped && live.store.data().cancel_ends_it() {
+                    end_open_files(&mut live.store, Ending::Stopped).await;
+                    (
+                        Termination::Cancelled,
+                        None,
+                        Some(SessionEnd::Stopped(Termination::Cancelled)),
+                        Ending::Stopped,
+                    )
+                } else {
+                    (term, fuel_opt, ended_reason, ending)
+                };
+
             let output = TurnOutput {
                 termination: term,
                 stdout: live.store.data().wasi.stdout_bytes(),
@@ -916,10 +948,11 @@ impl SessionMachine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
-        let (output, shutdown) = self.return_turn(finished);
+        let (mut output, shutdown) = self.return_turn(finished);
         if let Some(work) = shutdown {
             let done = work.run(host_handler);
             self.end_shutdown(done);
+            cancelled_in_shutdown(self.ended(), &mut output);
         }
         output
     }
@@ -1072,6 +1105,11 @@ impl ShutdownWork {
         &self.reason
     }
 
+    /// Whether this shutdown runs any of the program, and not only closes its open files.
+    pub fn runs_the_program(&self) -> bool {
+        self.live.is_some() && self.unrun.is_none() && !self.timeout.is_zero()
+    }
+
     /// Run the program's shutdown, forwarding its host requests to `host_handler`, and free the
     /// session's store after it.
     pub fn run<F>(self, host_handler: &mut F) -> ShutdownDone
@@ -1082,6 +1120,9 @@ impl ShutdownWork {
             Some(ending) => Some(ending),
             None => self.timeout.is_zero().then_some(Ending::ClosedUnrun),
         };
+        // A quit's shutdown runs before its turn's result is made, so the caller's own cancel
+        // there stops the turn as a cancel anywhere else in it does.
+        let quit_cancel = (self.reason == SessionEnd::Quit).then(|| self.cancel.clone());
         let outcome = match (self.live, unrun) {
             (None, _) => ShutdownOutcome::Skipped,
             (Some(live), Some(ending)) => {
@@ -1103,13 +1144,22 @@ impl ShutdownWork {
                     }
                     other => host_handler(seq, other),
                 };
-                run_shutdown(
+                let outcome = run_shutdown(
                     live,
                     &self.slot,
                     self.timeout,
                     (self.fuel, self.slice),
                     &mut waiting,
-                )
+                );
+                // The files not yet handed over when the cancel came were closed with no
+                // commit, so the shutdown was cut short, and the session ends `cancelled`.
+                if quit_cancel.is_some_and(|c| c.callers_cancel()) {
+                    return ShutdownDone {
+                        reason: SessionEnd::Stopped(Termination::Cancelled),
+                        outcome: ShutdownOutcome::Trapped("cancelled".to_string()),
+                    };
+                }
+                outcome
             }
         };
         ShutdownDone {
@@ -1137,6 +1187,17 @@ fn close_open_handles<F>(
         }),
         host_handler,
     );
+}
+
+/// Stop `output`, a quit's turn, `cancelled` when the caller's cancel came in its shutdown and
+/// the session `ended` so, since the turn's result is made only once the shutdown has run.
+pub fn cancelled_in_shutdown(ended: Option<&SessionEnd>, output: &mut TurnOutput) {
+    if ended == Some(&SessionEnd::Stopped(Termination::Cancelled))
+        && output.termination != Termination::Cancelled
+    {
+        output.termination = Termination::Cancelled;
+        output.fuel_used = None;
+    }
 }
 
 /// Whether `err` is the program's own exit, by `proc_exit`, and not a stop.
@@ -1658,14 +1719,7 @@ where
     let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
     let door = DoorState::new(config.host_door_enabled, config.max_host_call_bytes);
     let limiter = WasiverseLimiter::new(config.max_memory_bytes, max_table_elements);
-    let state = StoreState::new(
-        wasi,
-        door,
-        limiter,
-        Arc::clone(&slot),
-        cancel.flag(),
-        ticker,
-    );
+    let state = StoreState::new(wasi, door, limiter, Arc::clone(&slot), &cancel, ticker);
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limiter);
     arm_store_epoch(&mut store, config.default_deadline);

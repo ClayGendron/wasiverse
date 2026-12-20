@@ -38,12 +38,266 @@ pub fn lib_err(err: Error) -> napi::Error {
         let detail = b64_encode(detail.to_string().as_bytes());
         return napi::Error::new(Status::GenericFailure, format!("[{code} {detail}] {err}"));
     }
-    if let Error::Invalid { message } = &err
-        && let Some(message) = in_node_words(message)
-    {
+    if let Error::Invalid { message } = &err {
+        let message = in_node_words(message)
+            .or_else(|| node_names(message))
+            .unwrap_or_else(|| message.clone());
         return coded_error(code, message);
     }
+    if let Error::Store(_) = &err {
+        // A store's message may end in a path of the caller's, so only a template with no text
+        // of the caller's in it is tried.
+        let message = err.to_string();
+        if let Some(node) = node_names_whole(&message) {
+            return coded_error(code, node);
+        }
+    }
     coded_error(code, err)
+}
+
+/// Each message the engine writes with an option named as Python spells it, beside the same
+/// message as a Node caller writes the option. `{n}` stands for a number the engine writes, and
+/// `{}` for any other text, the caller's own among it. Only the words before the first `{}` and
+/// after the last are rewritten, found from the message's start and from its end, so the
+/// caller's text is never read for names, whatever quotes it holds. The first that fits is used.
+const NODE_WORDS: [(&str, &str); 22] = [
+    (
+        "tools and on_host_call cannot be passed together",
+        "tools and onHostCall cannot be passed together",
+    ),
+    (
+        "results and host cannot be used together: the displays come through the import that \
+         host hands to your function; pass one",
+        "results and onHostCall cannot be used together: the displays come through the import \
+         that onHostCall answers; pass one",
+    ),
+    (
+        "max_memory_bytes cannot exceed 4 GiB ({n})",
+        "maxMemoryBytes cannot exceed 4 GiB ({n})",
+    ),
+    (
+        "the WebAssembly file is {n} bytes, over max_wasm_bytes ({n})",
+        "the WebAssembly file is {n} bytes, over maxWasmBytes ({n})",
+    ),
+    (
+        "function {n} of the WebAssembly file has an estimated compile cost of at least {n}, \
+         over max_wasm_function_cost ({n}), mostly from {}",
+        "function {n} of the WebAssembly file has an estimated compile cost of at least {n}, \
+         over maxWasmFunctionCost ({n}), mostly from {}",
+    ),
+    (
+        "import_path= and local_imports= are for the Python program alone",
+        "importPath and localImports are for the Python program alone",
+    ),
+    (
+        "local_imports= is for the Python program alone: other programs reach the files beside \
+         them by their own rules",
+        "localImports is for the Python program alone: other programs reach the files beside \
+         them by their own rules",
+    ),
+    (
+        "import_path= is for the Python program alone, not '{}'",
+        "importPath is for the Python program alone, not '{}'",
+    ),
+    (
+        "results= is for the Python program alone, not '{}'",
+        "results is for the Python program alone, not '{}'",
+    ),
+    (
+        "results= is for the Python program alone, not a WebAssembly file of your own",
+        "results is for the Python program alone, not a WebAssembly file of your own",
+    ),
+    (
+        "allow_host_call is for a WebAssembly file of your own; a catalog program's entry says \
+         whether it may make host calls",
+        "allowHostCall is for a WebAssembly file of your own; a catalog program's entry says \
+         whether it may make host calls",
+    ),
+    (
+        "{}: pass local_imports= instead",
+        "{}: pass localImports: true instead",
+    ),
+    (
+        "{}: pass results= instead",
+        "{}: pass results: true instead",
+    ),
+    (
+        "import_path[{n}]: duplicate import_path '{}'",
+        "importPath[{n}]: duplicate importPath '{}'",
+    ),
+    // Every other refusal of an entry of the import path starts with the entry's place.
+    ("import_path[{n}]{}", "importPath[{n}]{}"),
+    (
+        "grants[{n}]: sandbox_path must be absolute, got '{}'",
+        "grants[{n}]: sandboxPath must be absolute, got '{}'",
+    ),
+    (
+        "mounts[{n}]: sandbox_path must be absolute, got '{}'",
+        "mounts[{n}]: sandboxPath must be absolute, got '{}'",
+    ),
+    (
+        "{} that max_staged_bytes allows",
+        "{} that maxStagedBytes allows",
+    ),
+    (
+        "{}; pass validates_input=True if the tool checks it",
+        "{}; pass validatesInput: true if the tool checks it",
+    ),
+    (
+        "{}; pass validates_input=True if the tool checks its own input",
+        "{}; pass validatesInput: true if the tool checks its own input",
+    ),
+    (
+        "{}; pass validates_input=True if the tool checks its own input (pattern stays refused: \
+         a regular expression run on a program's text can backtrack without end)",
+        "{}; pass validatesInput: true if the tool checks its own input (pattern stays refused: \
+         a regular expression run on a program's text can backtrack without end)",
+    ),
+    // The store's shortfall, not a wrong argument, so it comes with the store's code.
+    (
+        "program download or verification failed: the Python set's MANIFEST does not name \
+         local-imports on its x-host-features line; local_imports needs a Python set built with it",
+        "program download or verification failed: the Python set's MANIFEST does not name \
+         local-imports on its x-host-features line; localImports needs a Python set built with it",
+    ),
+];
+
+/// A part of a message's template: words, a number, or any text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part<'a> {
+    Words(&'a str),
+    Number,
+    Any,
+}
+
+/// A template's parts, in order.
+fn parts(template: &str) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while !rest.is_empty() {
+        let next = [("{n}", Part::Number), ("{}", Part::Any)]
+            .into_iter()
+            .filter_map(|(mark, part)| rest.find(mark).map(|at| (at, mark.len(), part)))
+            .min_by_key(|(at, ..)| *at);
+        let Some((at, len, part)) = next else {
+            out.push(Part::Words(rest));
+            break;
+        };
+        if at > 0 {
+            out.push(Part::Words(&rest[..at]));
+        }
+        out.push(part);
+        rest = &rest[at + len..];
+    }
+    out
+}
+
+/// A template's parts before its first `{}`, and after its last, or all of them, and none
+/// after, when it has no `{}`.
+fn ends<'p, 'a>(parts: &'p [Part<'a>]) -> (&'p [Part<'a>], &'p [Part<'a>]) {
+    let first = parts.iter().position(|p| *p == Part::Any);
+    let last = parts.iter().rposition(|p| *p == Part::Any);
+    match (first, last) {
+        (Some(first), Some(last)) => (&parts[..first], &parts[last + 1..]),
+        _ => (parts, &[]),
+    }
+}
+
+/// Where `parts`, words and numbers alone, fit `message` read forward from its start, or
+/// backward from its end: the byte where the fit stops, and its numbers in the order written.
+fn fit<'m>(parts: &[Part], message: &'m str, forward: bool) -> Option<(usize, Vec<&'m str>)> {
+    let mut at = if forward { 0 } else { message.len() };
+    let mut numbers = Vec::new();
+    let order: Box<dyn Iterator<Item = &Part>> = if forward {
+        Box::new(parts.iter())
+    } else {
+        Box::new(parts.iter().rev())
+    };
+    for part in order {
+        let (before, after) = message.split_at(at);
+        match *part {
+            Part::Words(words) if forward => {
+                after.starts_with(words).then_some(())?;
+                at += words.len();
+            }
+            Part::Words(words) => {
+                before.ends_with(words).then_some(())?;
+                at -= words.len();
+            }
+            Part::Number => {
+                let digits = if forward {
+                    after.bytes().take_while(u8::is_ascii_digit).count()
+                } else {
+                    before.bytes().rev().take_while(u8::is_ascii_digit).count()
+                };
+                if digits == 0 {
+                    return None;
+                }
+                let (from, to) = if forward {
+                    (at, at + digits)
+                } else {
+                    (at - digits, at)
+                };
+                numbers.push(&message[from..to]);
+                at = if forward { to } else { from };
+            }
+            Part::Any => return None,
+        }
+    }
+    if !forward {
+        numbers.reverse();
+    }
+    Some((at, numbers))
+}
+
+/// `parts`, words and numbers alone, written with `numbers` in order.
+fn written(parts: &[Part], numbers: &[&str], out: &mut String) {
+    let mut numbers = numbers.iter();
+    for part in parts {
+        match part {
+            Part::Words(words) => out.push_str(words),
+            Part::Number => out.push_str(numbers.next().copied().unwrap_or_default()),
+            Part::Any => {}
+        }
+    }
+}
+
+/// `message` as `node` words it, when it fits `python`: the words before the first `{}` and after
+/// the last are Node's, and the text between them is kept as it came.
+fn in_template(message: &str, python: &str, node: &str) -> Option<String> {
+    let (python, node) = (parts(python), parts(node));
+    let (head, tail) = ends(&python);
+    let (node_head, node_tail) = ends(&node);
+    let (head_end, head_numbers) = fit(head, message, true)?;
+    let (tail_start, tail_numbers) = fit(tail, message, false)?;
+    let whole = !python.contains(&Part::Any);
+    if tail_start < head_end || (whole && head_end != message.len()) {
+        return None;
+    }
+    let mut out = String::with_capacity(message.len());
+    written(node_head, &head_numbers, &mut out);
+    if !whole {
+        out.push_str(&message[head_end..tail_start]);
+        written(node_tail, &tail_numbers, &mut out);
+    }
+    Some(out)
+}
+
+/// `message` with each option the engine names as Python spells it named as Node spells it, or
+/// `None` when it names none, so every message a Node caller reads names the option it wrote.
+fn node_names(message: &str) -> Option<String> {
+    NODE_WORDS
+        .iter()
+        .find_map(|(python, node)| in_template(message, python, node))
+}
+
+/// `message` as [`node_names`] words it, when it fits a template whole, one that holds numbers
+/// at most and no other text.
+fn node_names_whole(message: &str) -> Option<String> {
+    NODE_WORDS
+        .iter()
+        .filter(|(python, _)| !python.contains("{}"))
+        .find_map(|(python, node)| in_template(message, python, node))
 }
 
 /// The core names a limit it refuses as Python spells it. Node names the option in camel case, a
@@ -271,11 +525,364 @@ mod tests {
             "lifetimeMs must be positive, or null for no limit"
         );
         assert_eq!(
-            said("max_wasm_branches").unwrap(),
-            "maxWasmBranches must be positive, or null for no limit"
+            said("max_wasm_function_cost").unwrap(),
+            "maxWasmFunctionCost must be positive, or null for no limit"
         );
         assert_eq!(said("Max wasm"), None);
         assert_eq!(in_node_words("max_memory_bytes cannot exceed 4 GiB"), None);
+    }
+
+    /// Every option a refusal names is named as Node spells it, and the caller's own text is
+    /// kept as it is, whatever names, quotes, or apostrophes it holds.
+    #[test]
+    fn a_refusal_names_each_option_as_node_spells_it() {
+        let cases = [
+            (
+                "tools and on_host_call cannot be passed together",
+                "tools and onHostCall cannot be passed together",
+            ),
+            (
+                "the WebAssembly file is 120 bytes, over max_wasm_bytes (100)",
+                "the WebAssembly file is 120 bytes, over maxWasmBytes (100)",
+            ),
+            (
+                "function 3 of the WebAssembly file has an estimated compile cost of at least 9, \
+                 over max_wasm_function_cost (8), mostly from 2000 branches",
+                "function 3 of the WebAssembly file has an estimated compile cost of at least 9, \
+                 over maxWasmFunctionCost (8), mostly from 2000 branches",
+            ),
+            (
+                "import_path= and local_imports= are for the Python program alone",
+                "importPath and localImports are for the Python program alone",
+            ),
+            (
+                "import_path[0] 'max_wasm_bytes/on_host_call' is not a folder",
+                "importPath[0] 'max_wasm_bytes/on_host_call' is not a folder",
+            ),
+            (
+                "import_path[0] '/it's/max_memory_bytes': no grant serves it",
+                "importPath[0] '/it's/max_memory_bytes': no grant serves it",
+            ),
+            (
+                "import_path[12]: duplicate import_path ''import_path[1]: duplicate import_path ''",
+                "importPath[12]: duplicate importPath ''import_path[1]: duplicate import_path ''",
+            ),
+            (
+                "grants[3]: sandbox_path must be absolute, got 'it's/sandbox_path'",
+                "grants[3]: sandboxPath must be absolute, got 'it's/sandbox_path'",
+            ),
+            (
+                "mounts[0] at '/a' that max_staged_bytes allows': its starting files hold 2 \
+                 bytes, more than the 1 that max_staged_bytes allows",
+                "mounts[0] at '/a' that max_staged_bytes allows': its starting files hold 2 \
+                 bytes, more than the 1 that maxStagedBytes allows",
+            ),
+            (
+                "max_memory_bytes cannot exceed 4 GiB (4294967296)",
+                "maxMemoryBytes cannot exceed 4 GiB (4294967296)",
+            ),
+            (
+                "max_tool: input schema: #/a: the keyword 'it's validates_input=True' is outside \
+                 the subset the runner checks; pass validates_input=True if the tool checks its \
+                 own input",
+                "max_tool: input schema: #/a: the keyword 'it's validates_input=True' is outside \
+                 the subset the runner checks; pass validatesInput: true if the tool checks its \
+                 own input",
+            ),
+        ];
+        for (python, node) in cases {
+            assert_eq!(node_names(python).as_deref(), Some(node), "{python}");
+        }
+        for kept in [
+            "a max_wasm_bytesx is no option",
+            "invalid env key 'it's max_memory_bytes='",
+            "env['it's_max_memory_bytes'] must not contain a NUL character",
+            "max_memory_bytes cannot exceed 4 GiB (4294967296) or more",
+            "import_path[x] is no place",
+            "the WebAssembly file is 120 bytes, over max_wasm_bytes (100",
+        ] {
+            assert_eq!(node_names(kept), None, "{kept}");
+        }
+    }
+
+    /// Each template and its Node words have the same holes in the same order, and the same text
+    /// from the first free hole to the last, which a message keeps as it came.
+    #[test]
+    fn each_template_keeps_its_holes() {
+        for (python, node) in NODE_WORDS {
+            let (python, node) = (parts(python), parts(node));
+            fn holes<'a>(parts: &[Part<'a>]) -> Vec<Part<'a>> {
+                parts
+                    .iter()
+                    .filter(|p| !matches!(p, Part::Words(_)))
+                    .copied()
+                    .collect()
+            }
+            assert_eq!(holes(&python), holes(&node), "{python:?}");
+            fn middle<'a>(parts: &[Part<'a>]) -> Vec<Part<'a>> {
+                let (head, tail) = ends(parts);
+                parts[head.len()..parts.len() - tail.len()].to_vec()
+            }
+            assert_eq!(middle(&python), middle(&node), "{python:?}");
+            assert_ne!(python, node, "{python:?}");
+        }
+    }
+
+    /// A module of one function that holds `blocks` empty blocks, each a branch to the compile
+    /// estimate, written byte by byte so no compiler of text is needed.
+    fn module_of_blocks(blocks: usize) -> Vec<u8> {
+        fn leb(mut n: usize, out: &mut Vec<u8>) {
+            loop {
+                let byte = (n & 0x7f) as u8;
+                n >>= 7;
+                if n == 0 {
+                    out.push(byte);
+                    return;
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        let mut body = vec![0x00];
+        for _ in 0..blocks {
+            body.extend([0x02, 0x40, 0x0b]);
+        }
+        body.push(0x0b);
+        let mut code = vec![0x01];
+        leb(body.len(), &mut code);
+        code.extend(body);
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        out.extend([
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a,
+        ]);
+        leb(code.len(), &mut out);
+        out.extend(code);
+        out
+    }
+
+    /// The words of a message that name an option as Python spells it: a name with an
+    /// underscore, a name written with `=`, or Python's `True` or `None`.
+    fn python_words(message: &str) -> Vec<&str> {
+        message
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '='))
+            .filter(|w| w.contains('_') || w.ends_with('=') || matches!(*w, "True" | "None"))
+            .collect()
+    }
+
+    /// Every template is held to the engine's own words: each is met by a real refusal the
+    /// engine writes, through the front door Node calls, and a Node caller reads it naming each
+    /// option as Node spells it. A reworded engine message, or a template with no refusal here,
+    /// fails this test. Every refusal comes before a file of a program is read, so a store that
+    /// holds nothing serves.
+    #[test]
+    fn each_template_is_the_engines_own_message_and_reads_in_node_words() {
+        use std::collections::BTreeMap;
+        use wasiverse::results::Results;
+        use wasiverse::tools::{Tool, Value as ToolValue};
+        use wasiverse::{
+            Grant, Mount, MountSource, OnHostCall, RunOptions, Wasiverse, WasiverseOptions,
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("wasiverse-node-templates-{}", std::process::id()));
+        let mut options = WasiverseOptions::default();
+        options.store = Some(dir.join("store"));
+        options.cache = wasiverse::Cache::Off;
+        let wv = Wasiverse::with_options(options).unwrap();
+        let small = module_of_blocks(1);
+        let costly = module_of_blocks(1000);
+        let host = || Some(OnHostCall::new(|_| None));
+        let tool = |schema: &str| {
+            Tool::builder("t", "T.", ToolValue::parse(schema).unwrap(), |_| {
+                Ok(ToolValue::Null)
+            })
+        };
+        let run = |program: &str, args: &[&str], set: &dyn Fn(&mut RunOptions)| {
+            let mut opts = RunOptions::default();
+            set(&mut opts);
+            wv.run(program, args, opts).expect_err("refused")
+        };
+        let wasm = |module: &[u8], set: &dyn Fn(&mut RunOptions)| {
+            let mut opts = RunOptions::default();
+            set(&mut opts);
+            wv.run_wasm(module, &["m"], opts).expect_err("refused")
+        };
+        let schema = |text: &str| tool(text).build().expect_err("refused");
+
+        // Each template's engine words, the real refusal that writes them, and the names a Node
+        // caller reads in it.
+        let rows: Vec<(&str, Error, &[&str])> = vec![
+            (
+                "tools and on_host_call cannot be passed together",
+                wasm(&small, &|o| {
+                    o.tools = vec![tool(r#"{"type": "object"}"#).build().unwrap()];
+                    o.on_host_call = host();
+                }),
+                &["onHostCall"],
+            ),
+            (
+                "results and host cannot be used together: the displays come through the import \
+                 that host hands to your function; pass one",
+                run("python", &[], &|o| {
+                    o.results = Results::Values;
+                    o.on_host_call = host();
+                }),
+                &["onHostCall"],
+            ),
+            (
+                "max_memory_bytes cannot exceed 4 GiB ({n})",
+                wasm(&small, &|o| o.max_memory_bytes = Some((4 << 30) + 1)),
+                &["maxMemoryBytes"],
+            ),
+            (
+                "the WebAssembly file is {n} bytes, over max_wasm_bytes ({n})",
+                wasm(&small, &|o| o.max_wasm_bytes = Some(10)),
+                &["maxWasmBytes"],
+            ),
+            (
+                "function {n} of the WebAssembly file has an estimated compile cost of at least \
+                 {n}, over max_wasm_function_cost ({n}), mostly from {}",
+                wasm(&costly, &|o| o.max_wasm_function_cost = Some(1)),
+                &["maxWasmFunctionCost"],
+            ),
+            // Node refuses both options as unknown for a module of the caller's own before the
+            // engine sees them, so this refusal reaches no Node caller today. It is held to the
+            // engine's words all the same, so the table never keeps a stale line.
+            (
+                "import_path= and local_imports= are for the Python program alone",
+                wasm(&small, &|o| o.local_imports = true),
+                &["importPath", "localImports"],
+            ),
+            (
+                "local_imports= is for the Python program alone: other programs reach the files \
+                 beside them by their own rules",
+                run("jq", &[], &|o| o.local_imports = true),
+                &["localImports"],
+            ),
+            (
+                "import_path= is for the Python program alone, not '{}'",
+                run("jq", &[], &|o| o.import_path = vec!["/lib".into()]),
+                &["importPath"],
+            ),
+            (
+                "results= is for the Python program alone, not '{}'",
+                run("jq", &[], &|o| o.results = Results::Values),
+                &["results"],
+            ),
+            (
+                "results= is for the Python program alone, not a WebAssembly file of your own",
+                wasm(&small, &|o| o.results = Results::Values),
+                &["results"],
+            ),
+            // Node refuses this option as unknown for a catalog program before the engine sees
+            // it, so this refusal too reaches no Node caller today.
+            (
+                "allow_host_call is for a WebAssembly file of your own; a catalog program's entry \
+                 says whether it may make host calls",
+                run("jq", &[], &|o| o.allow_host_call = true),
+                &["allowHostCall"],
+            ),
+            (
+                "{}: pass local_imports= instead",
+                run("python", &["-Xhost-local-imports"], &|_| {}),
+                &["localImports"],
+            ),
+            (
+                "{}: pass results= instead",
+                run("python", &["-Xhost-results"], &|_| {}),
+                &["results"],
+            ),
+            (
+                "import_path[{n}]: duplicate import_path '{}'",
+                run("python", &[], &|o| {
+                    o.import_path = vec!["/lib".into(), "/lib".into()];
+                    o.grants = vec![Grant::read_only(&dir, "/lib")];
+                }),
+                &["importPath"],
+            ),
+            (
+                "import_path[{n}]{}",
+                run("python", &[], &|o| o.import_path = vec!["lib".into()]),
+                &["importPath"],
+            ),
+            (
+                "grants[{n}]: sandbox_path must be absolute, got '{}'",
+                wasm(&small, &|o| o.grants = vec![Grant::read_only(&dir, "lib")]),
+                &["sandboxPath"],
+            ),
+            (
+                "mounts[{n}]: sandbox_path must be absolute, got '{}'",
+                wasm(&small, &|o| {
+                    o.mounts = vec![Mount::read_only(
+                        MountSource::Memory(BTreeMap::new()),
+                        "lib",
+                    )];
+                }),
+                &["sandboxPath"],
+            ),
+            (
+                "{} that max_staged_bytes allows",
+                wasm(&small, &|o| {
+                    let files = BTreeMap::from([("s".to_string(), b"xx".to_vec())]);
+                    o.mounts = vec![Mount::read_only(MountSource::Memory(files), "/a")];
+                    o.max_staged_bytes = Some(1);
+                }),
+                &["maxStagedBytes"],
+            ),
+            (
+                "{}; pass validates_input=True if the tool checks it",
+                schema(
+                    r#"{"type": "object", "properties": {"a": {"type": "number", "multipleOf": -1}}}"#,
+                ),
+                &["validatesInput: true"],
+            ),
+            (
+                "{}; pass validates_input=True if the tool checks its own input",
+                schema(r#"{"type": "object", "unknownWord": 1}"#),
+                &["validatesInput: true"],
+            ),
+            (
+                "{}; pass validates_input=True if the tool checks its own input (pattern stays \
+                 refused: a regular expression run on a program's text can backtrack without end)",
+                schema(
+                    r#"{"type": "object", "properties": {"a": {"type": "string", "pattern": "x"}}}"#,
+                ),
+                &["validatesInput: true"],
+            ),
+            // The store holds no Python set, so none names local imports.
+            (
+                "program download or verification failed: the Python set's MANIFEST does not \
+                 name local-imports on its x-host-features line; local_imports needs a Python set \
+                 built with it",
+                run("python", &[], &|o| o.local_imports = true),
+                &["localImports"],
+            ),
+        ];
+
+        for (i, (python, _)) in NODE_WORDS.iter().enumerate() {
+            let held = rows.iter().filter(|(row, ..)| row == python).count();
+            assert_eq!(held, 1, "template {i} has {held} rows, not one: {python}");
+        }
+        assert_eq!(rows.len(), NODE_WORDS.len(), "a row names no template");
+        for (template, err, names) in rows {
+            let engine = err.to_string();
+            let first = NODE_WORDS
+                .iter()
+                .position(|(python, node)| in_template(&engine, python, node).is_some());
+            assert_eq!(
+                first.map(|i| NODE_WORDS[i].0),
+                Some(template),
+                "the engine's own message is not its template's: {engine}"
+            );
+            let reason = lib_err(err).reason;
+            let read = reason
+                .split_once("] ")
+                .map_or(reason.as_str(), |(_, rest)| rest);
+            for name in names {
+                assert!(read.contains(name), "{read} names no {name}");
+            }
+            assert_eq!(python_words(read), Vec::<&str>::new(), "{read}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

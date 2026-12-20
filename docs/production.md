@@ -61,6 +61,12 @@ print(str(caught[0].message).split(" at ")[0])
 
 The run still works. It pays again for what the cache would have saved. A container built as one user and run as another meets this warning. Run `download` as the user the service runs as.
 
+A cache copied from another folder or another host is not used by default, even when it passes this check. A cache built into an image is usually a copy wherever the image runs, since unpacking the image makes new files. In a folder the service can write, the first start translates each program and replaces the copy, and later starts load it. In a folder it cannot write, every start translates each program again. On a busy test machine, translating Python took 38 seconds, with 107 seconds of processor time and 3.4 GB of memory. The warning says the copy was refused. If you made the cache yourself, pass `trust_copied_cache=True` to `Wasiverse()`. Node's `new Wasiverse()` takes `trustCopiedCache: true`, Rust's `WasiverseOptions` takes `trust_copied_cache`, and the command takes `--trust-copied-cache`. A compiled program is native code. With this on, a copied cache is as trusted as a program you run, so copy only a cache you made, from a place only you can write.
+
+A copy is used only when it keeps what the check asks. The folder must have mode `0700`, each file mode `0600`, and both must belong to the user the service runs as. A copied folder at `0555` or `0755` is not used, and every process translates the program in memory. A file at `0644` is translated again and, in a folder the service can write, replaced. The libraries never use a cache that belongs to another user, root included. The command uses one that belongs to root only with `--system-cache`.
+
+The first start that uses a copied file reads it whole to check it. For Python's 334 MB file that took about 0.2 seconds of processor time. The record is then written again, and later starts read nothing. From then on the copy is used as a file wasiverse wrote, by every caller of that folder, with or without the setting. In a folder the service cannot write, the record stays as it was, so every start reads the file again, and a caller without the setting does not use it.
+
 No grant may reach either folder with write access. A writable grant over the store or the cache raises `ValueError` before the program starts. Keep the folders you grant apart from both.
 
 ### Check at Start

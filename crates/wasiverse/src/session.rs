@@ -11,7 +11,6 @@ use crate::options::{SessionOptions, TurnOptions, invalid_state};
 use crate::private_root::Scratch;
 use crate::program;
 use crate::snapshot::Snapshot;
-use std::panic::AssertUnwindSafe;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -618,7 +617,7 @@ impl Session {
             Stepped::Done(finished) => (finished, turn.host),
         };
         let closed = slot.with(|m| m.close_requested());
-        let ((out, shutdown), warning) = self.machine.with_warning(|m| m.return_turn(finished));
+        let ((mut out, shutdown), warning) = self.machine.with_warning(|m| m.return_turn(finished));
         slot.turn_returned = true;
         slot.work = match shutdown {
             Some(_) => Work::Stopping(me),
@@ -630,6 +629,9 @@ impl Session {
         }
         if let Some(work) = shutdown {
             self.shut_down(work);
+            self.machine.with(|m| {
+                wasiverse_core::session::cancelled_in_shutdown(m.ended(), &mut out);
+            });
         }
         if closed {
             return Err(self.ended_error());
@@ -689,27 +691,17 @@ impl Session {
     /// Nothing else of the caller's is called: a tool or a gate is answered cancelled, and a
     /// host call fails.
     fn finish_closed(&self, turn: &mut Turn, mut event: Option<Event>) -> Stepped {
-        // The mounts that panicked here. Each call to one fails from then on without reaching
-        // it, so a mount that panics at one file's close leaves the rest to be let go of
-        // unwritten, and the panic ends neither the close nor the process.
-        let mut panicked: Vec<String> = Vec::new();
+        // A mount that panics here is marked, and each call to it fails from then on without
+        // reaching it, so a mount that panics at one file's close leaves the rest to be let go
+        // of unwritten, and the panic ends neither the close nor the process.
         loop {
             let answer = match event.take().or_else(|| turn.host.take_event()) {
                 Some(Event::Output(_)) => None,
-                Some(Event::File { mount, request }) => Some(Answer::File(
-                    match self.callbacks.providers.provider_at(&mount) {
-                        Some(_) if panicked.contains(&mount) => Err(FsError::errno(Errno::Io)),
-                        Some(provider) => {
-                            let served = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                provider.serve(request)
-                            }));
-                            served.unwrap_or_else(|_| {
-                                panicked.push(mount);
-                                Err(FsError::errno(Errno::Io))
-                            })
-                        }
-                        None => Err(FsError::errno(Errno::NoSys)),
-                    },
+                Some(Event::File { mount, request, .. }) => Some(Answer::File(
+                    self.callbacks
+                        .providers
+                        .serve_caught(&mount, request)
+                        .unwrap_or_else(|| Err(FsError::errno(Errno::NoSys))),
                 )),
                 Some(_) | None => turn.host.closed_answer(),
             };
@@ -875,13 +867,25 @@ impl Session {
         self.close_and(false, Closer::Holder);
     }
 
+    /// End the session for a caller that left its turn at a moment it did not choose: a cancel
+    /// or an interrupt that landed while the turn was under way. While the turn is under way
+    /// this is [`Session::abandon`]. Once the turn has ended, the caller never took its result,
+    /// so the session ends `closed` with its shutdown skipped, and each file still open on a
+    /// mount the caller serves is closed with no commit, here, on this thread.
+    pub(crate) fn leave(&self) {
+        self.close_and(false, Closer::Leaver);
+    }
+
     /// Close the session for `closer`.
     fn close_and(&self, wait: bool, closer: Closer) {
         let me = std::thread::current().id();
         let mut slot = self.slot();
         let worker = match &slot.work {
             Work::Idle => {
-                let closing = slot.with(|m| m.begin_close());
+                let closing = slot.with(|m| match closer {
+                    Closer::Leaver => m.begin_leave(),
+                    Closer::Other | Closer::Holder => m.begin_close(),
+                });
                 if let Closing::Shutdown(work) = closing {
                     slot.work = Work::Stopping(me);
                     drop(slot);
@@ -907,7 +911,7 @@ impl Session {
                 slot.with(|m| {
                     let _ = match closer {
                         Closer::Other => m.begin_close(),
-                        Closer::Holder => m.begin_abandon(),
+                        Closer::Holder | Closer::Leaver => m.begin_abandon(),
                     };
                 });
                 let Work::Parked(mut turn) = std::mem::replace(&mut slot.work, Work::Stepping(me))
@@ -937,6 +941,9 @@ impl Session {
     /// by [`Session::shutdown_host`].
     fn shut_down(&self, work: ShutdownWork) {
         let reason = work.reason().clone();
+        // A panic in a close made for a shutdown that runs none of the program leaves that
+        // shutdown skipped, as it would be had nothing panicked.
+        let runs = work.runs_the_program();
         let mut host = self.shutdown_host();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(&mut host)));
         let done = match &ran {
@@ -946,7 +953,11 @@ impl Session {
             },
             Err(_) => ShutdownDone {
                 reason,
-                outcome: CoreShutdown::Trapped("the host panicked".to_string()),
+                outcome: if runs {
+                    CoreShutdown::Trapped("the host panicked".to_string())
+                } else {
+                    CoreShutdown::Skipped
+                },
             },
         };
         let mut slot = self.slot();
@@ -1029,11 +1040,14 @@ fn no_turn_yet() -> Error {
 /// Who closes a session. A close from any other thread leaves a turn whose file event the
 /// caller holds to the caller, who may be inside its mount for it. The holder of the event,
 /// giving it up, abandons the turn and ends it itself; so does a drop, which leaves no thread
-/// to hold it.
+/// to hold it. A caller that leaves is the holder, whose turn may also have just ended before
+/// it could take the turn's result: then the session ends with no shutdown, since that would
+/// write after the caller left.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Closer {
     Other,
     Holder,
+    Leaver,
 }
 
 /// Ends the session as `reason` if a step, a serve, or a snapshot unwinds with its work out of

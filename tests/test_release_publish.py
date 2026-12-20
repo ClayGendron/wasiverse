@@ -2,8 +2,7 @@
 and PyPI each take the attested files in order, skip a version already held with the same bytes,
 stop on one held with other bytes, and fail at read-back, naming the package, on a wrong
 digest, a missing provenance and a missing package. Also the files the release names exactly
-(the crates' tarballs, the npm set), the 16 KB page check, the device record, the GitHub release
-made as a draft, and the pinned images."""
+(the crates' tarballs, the npm set), the GitHub release made as a draft, and the pinned images."""
 
 from __future__ import annotations
 
@@ -687,118 +686,6 @@ def test_pypi_read_back_names_a_last_listing_it_cannot_read(
     assert code == 1 and len(uploads) == 2, lines
     assert sum(line.startswith("ok: ") for line in lines) == 2, lines
     assert lines[-1].startswith("FAIL: ") and LISTING_FAULTS[kind] in lines[-1], lines
-
-
-# The 16 KB page check.
-
-
-def _link(tmp: Path, name: str, page: int, shared: bool) -> Path:
-    cc = shutil.which("cc")
-    if cc is None:
-        pytest.skip("no C compiler (cc) to link a test file with")
-    source = tmp / f"{name}.c"
-    source.write_text("int answer(void) { return 42; }\nint main(void) { return answer(); }\n")
-    out = tmp / name
-    flags = ["-shared", "-fPIC"] if shared else []
-    subprocess.run(
-        [cc, *flags, f"-Wl,-z,max-page-size={page}", "-o", str(out), str(source)], check=True
-    )
-    return out
-
-
-@pytest.mark.parametrize("shared", [False, True], ids=["binary", "shared-library"])
-def test_the_page_check_refuses_4k_and_takes_16k(tmp_path: Path, shared: bool) -> None:
-    readelf = shutil.which("llvm-readelf")
-    if readelf is None:
-        pytest.skip("llvm-readelf is not on PATH")
-    small = _link(tmp_path, "small", 4096, shared)
-    large = _link(tmp_path, "large", 16384, shared)
-    done = run_script("check_page_size", "--readelf", readelf, str(small))
-    assert done.returncode == 1
-    assert "below 0x4000" in done.stdout and str(small) in done.stdout
-    done = run_script("check_page_size", "--readelf", readelf, str(large))
-    assert done.returncode == 0, done.stdout
-
-
-def test_the_page_check_refuses_a_file_it_cannot_read(tmp_path: Path) -> None:
-    page = load("check_page_size")
-    assert page.check([tmp_path / "x"], "llvm-readelf", 0x4000, lambda _: (1, "not an ELF")) == [
-        f"{tmp_path / 'x'}: llvm-readelf could not read it: not an ELF"
-    ]
-    assert page.check([tmp_path / "x"], "r", 0x4000, lambda _: (0, "no segments\n")) == [
-        f"{tmp_path / 'x'}: no LOAD segment"
-    ]
-
-
-# The device record.
-
-SUMS = (
-    f"{'a' * 64}  wasiverse-1.0.0-aarch64-linux-android.tar.gz\n"
-    f"{'b' * 64}  wasiverse-1.0.0-aarch64-linux-android\n"
-    f"{'c' * 64}  wasiverse-native-android-aarch64-1.0.0.tgz\n"
-    f"{'d' * 64}  wasiverse-1.0.0-x86_64-unknown-linux-gnu.tar.gz\n"
-)
-
-
-def test_the_device_record_reader_prints_equal_or_different_per_file(tmp_path: Path) -> None:
-    (tmp_path / "records").mkdir()
-    (tmp_path / "records" / "wasiverse-v1.0.0.toml").write_text(
-        "dispatch_run = 42\ndevice = 'a phone'\ndate = 2026-12-20\n\n"
-        "[[file]]\nname = 'wasiverse-1.0.0-aarch64-linux-android.tar.gz'\n"
-        f"sha256 = '{'a' * 64}'\n\n"
-        f"[[file]]\nname = 'wasiverse-native-android-aarch64-1.0.0.tgz'\nsha256 = '{'e' * 64}'\n\n"
-        f"[[file]]\nname = 'wasiverse-1.0.0-old.tgz'\nsha256 = '{'f' * 64}'\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "SHA256SUMS").write_text(SUMS, encoding="utf-8")
-    summary = tmp_path / "summary.md"
-    args = ["--tag", "wasiverse-v1.0.0", "--records", str(tmp_path / "records")]
-    args += ["--sums", str(tmp_path / "SHA256SUMS"), "--summary", str(summary)]
-    done = run_script("device_record", *args)
-    assert done.returncode == 0
-    assert done.stdout.splitlines() == [
-        "device record for wasiverse-v1.0.0: dispatch run 42, a phone, 2026-12-20",
-        "wasiverse-1.0.0-aarch64-linux-android: not in the device record",
-        f"wasiverse-1.0.0-aarch64-linux-android.tar.gz: equal ({'a' * 64})",
-        f"wasiverse-native-android-aarch64-1.0.0.tgz: different (this release {'c' * 64}, "
-        f"the device ran {'e' * 64})",
-        "wasiverse-1.0.0-old.tgz: in the device record, not in this release",
-    ]
-    assert "equal" in summary.read_text(encoding="utf-8")
-
-
-def test_with_no_device_record_the_reader_says_so_and_exits_0(tmp_path: Path) -> None:
-    (tmp_path / "SHA256SUMS").write_text(SUMS, encoding="utf-8")
-    args = ["--tag", "wasiverse-v1.0.0", "--records", str(tmp_path)]
-    done = run_script("device_record", *args, "--sums", str(tmp_path / "SHA256SUMS"))
-    assert (done.returncode, done.stdout) == (0, "no device record for wasiverse-v1.0.0\n")
-    (tmp_path / "wasiverse-v1.0.0.toml").write_text("not = [toml", encoding="utf-8")
-    done = run_script("device_record", *args, "--sums", str(tmp_path / "SHA256SUMS"))
-    assert done.returncode == 0
-    assert done.stdout.startswith("the device record for wasiverse-v1.0.0 could not be read")
-
-
-@pytest.mark.parametrize(
-    ("record", "fault"),
-    [
-        (f"[file]\nname = 'x'\nsha256 = '{'a' * 64}'\n", "`file` is not a list of [[file]] tables"),
-        ("file = 'x'\n", "`file` is not a list of [[file]] tables"),
-        ("file = ['x']\n", "a `file` entry is not a table"),
-    ],
-    ids=["one-table", "a-string", "a-list-of-strings"],
-)
-def test_a_record_in_another_shape_is_named_and_exits_0(
-    tmp_path: Path, record: str, fault: str
-) -> None:
-    (tmp_path / "SHA256SUMS").write_text(SUMS, encoding="utf-8")
-    (tmp_path / "wasiverse-v1.0.0.toml").write_text(record, encoding="utf-8")
-    args = ["--tag", "wasiverse-v1.0.0", "--records", str(tmp_path)]
-    done = run_script("device_record", *args, "--sums", str(tmp_path / "SHA256SUMS"))
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == [
-        f"the device record for wasiverse-v1.0.0 could not be read: "
-        f"{tmp_path / 'wasiverse-v1.0.0.toml'}: {fault}"
-    ]
 
 
 # The GitHub release.

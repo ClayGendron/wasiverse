@@ -69,6 +69,11 @@ pub struct NativeWasiverse {
     inner: Arc<Wasiverse>,
 }
 
+/// The longest part of a name, in bytes, that a program can open: a memory source refuses a
+/// longer one when it is made.
+#[napi]
+pub const MAX_NAME_BYTES: u32 = wasiverse::internal::MAX_NAME_BYTES as u32;
+
 /// Present only in an addon built with the test switches, which a package that ships lacks.
 #[cfg(feature = "test-switches")]
 #[napi]
@@ -105,6 +110,7 @@ fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
     options.catalog = catalog;
     options.cache = cache;
     options.pooling = o.get("pooling").and_then(Value::as_bool).unwrap_or(false);
+    options.trust_copied_cache = o.get("trustCopiedCache").and_then(Value::as_bool) == Some(true);
     options.protected = match o.get("protected") {
         None | Some(Value::Null) => Vec::new(),
         Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
@@ -681,6 +687,22 @@ impl NativeRun {
     pub fn close(&self) {
         self.cancel.cancel();
         self.stepped.close();
+    }
+
+    /// Leave the run for JavaScript, whose driver threw and will answer no more. The run is
+    /// stepped to its end here: every later call is answered as cancelled without reaching
+    /// JavaScript, except a close, which `serve` answers with no commit. A run a panic ended
+    /// is gone, and no mount is called.
+    #[napi(catch_unwind)]
+    pub fn abandon(&self, env: Env, serve: JsFunction) {
+        let _ = run_or_end(&self.stepped.inner, || {
+            self.stepped.with(|run| {
+                wasiverse::internal::leave_run(run, |mount, request| {
+                    serve_by_call(&env, &serve, mount, request)
+                });
+                Ok(())
+            })
+        });
     }
 }
 

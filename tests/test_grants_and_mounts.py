@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import typing
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -530,6 +532,352 @@ def test_a_handle_mount_gives_each_file_one_inode_from_its_full_path(artifacts_r
     done = wasiverse.run("python", ["-c", code], mounts=[wasiverse.Mount(_NestedHandles(), "/m")])
     assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
     assert done.stdout == b"True\nTrue\nTrue\nTrue\n"
+
+
+class _RenamingHandles:
+    """A writable provider by handle over files in memory, whose rename moves a file and every
+    handle open on it, as a disk does."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.dirs = {"/"}
+        self.opened: dict[int, str] = {}
+        self.next = 1
+
+    def _stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
+        if path in self.dirs:
+            return wasiverse.Stat("dir")
+        if path in self.files:
+            return wasiverse.Stat("file", len(self.files[path]))
+        return wasiverse.Errno.ENOENT
+
+    def open(self, path: str, *, create: bool, truncate: bool, **_: Any) -> Any:
+        if path not in self.dirs and path not in self.files:
+            if not create:
+                return wasiverse.Errno.ENOENT
+            self.files[path] = b""
+        elif truncate and path in self.files:
+            self.files[path] = b""
+        self.opened[self.next] = path
+        self.next += 1
+        return self.next - 1, self._stat(path)
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        return self.files.get(self.opened[handle], b"")[offset : offset + max_bytes]
+
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> int:
+        path = self.opened[handle]
+        held = bytearray(self.files.get(path, b""))
+        at = len(held) if append or offset is None else offset
+        held[at : at + len(data)] = data
+        self.files[path] = bytes(held)
+        return len(data)
+
+    def stat_handle(self, handle: int) -> wasiverse.Stat | wasiverse.Errno:
+        return self._stat(self.opened[handle])
+
+    def stat_path(self, path: str, **_: Any) -> wasiverse.Stat | wasiverse.Errno:
+        return self._stat(path)
+
+    def readdir_page(self, handle: int, cursor: Any, max_entries: int) -> Any:
+        return [(p[1:], "file") for p in sorted(self.files)], None
+
+    def rename(self, old_path: str, new_path: str) -> None:
+        self.files[new_path] = self.files.pop(old_path)
+        self.opened = {h: new_path if p == old_path else p for h, p in self.opened.items()}
+
+    def close(self, handle: int, **_: Any) -> None:
+        self.opened.pop(handle, None)
+
+    def set_size(self, handle: int, size: int) -> None:
+        path = self.opened[handle]
+        self.files[path] = self.files[path][:size].ljust(size, b"\0")
+
+    def set_flags(self, handle: int, **_: Any) -> None:
+        return None
+
+    def sync(self, handle: int, **_: Any) -> None:
+        return None
+
+    def mkdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+    def remove(self, path: str) -> None:
+        self.files.pop(path, None)
+
+    def rmdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+
+def test_a_renamed_open_file_on_a_handle_mount_takes_its_new_paths_inode(
+    artifacts_ready: Path,
+) -> None:
+    """A log a program rotates by a rename, with a new empty log made at the old name, is told
+    apart from the new one by its inode number, so `WatchedFileHandler` writes the records after
+    the rotation to the new log, as on a disk and on a mount served by path."""
+    code = (
+        "import logging, logging.handlers, os\n"
+        "handler = logging.handlers.WatchedFileHandler('/m/log')\n"
+        "log = logging.getLogger('rotated')\n"
+        "log.addHandler(handler)\n"
+        "for i in range(5):\n"
+        "    log.warning('before %d', i)\n"
+        "os.rename('/m/log', '/m/log.1')\n"
+        "open('/m/log', 'w').close()\n"
+        "for i in range(3):\n"
+        "    log.warning('after %d', i)\n"
+        "handler.close()\n"
+    )
+    provider = _RenamingHandles()
+    done = wasiverse.run(
+        "python", ["-c", code], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    assert provider.files["/log"].decode().splitlines() == ["after 0", "after 1", "after 2"]
+    assert provider.files["/log.1"].decode().count("before") == 5
+    assert b"after" not in provider.files["/log.1"]
+
+
+REPLACE_OVER_AN_OPEN_FILE = (
+    "import os\n"
+    "fb = os.open('/m/b', os.O_RDONLY)\n"
+    "b0 = os.fstat(fb).st_ino\n"
+    "a0 = os.stat('/m/a').st_ino\n"
+    "os.replace('/m/a', '/m/b')\n"
+    "print(os.fstat(fb).st_ino == b0, os.stat('/m/b').st_ino == a0, a0 != b0)\n"
+    "os.close(fb)\n"
+    "fb = os.open('/m/b', os.O_RDONLY)\n"
+    "print(os.fstat(fb).st_ino == a0)\n"
+)
+
+
+def test_a_file_open_where_a_rename_lands_keeps_its_own_inode(artifacts_ready: Path) -> None:
+    """A file open at the path a rename replaces keeps its own inode number, and the path takes
+    the moved file's, on a mount served by handle as on one served by path, as on a disk."""
+    handles = _RenamingHandles()
+    handles.files.update({"/a": b"new", "/b": b"old"})
+    paths = _MemProvider({"/a": b"new", "/b": b"old"})
+    for provider in (paths, handles):
+        done = wasiverse.run(
+            "python",
+            ["-c", REPLACE_OVER_AN_OPEN_FILE],
+            mounts=[wasiverse.Mount(provider, "/m", writable=True)],
+        )
+        assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+        assert done.stdout == b"True True True\nTrue\n", (provider, done.stdout)
+
+
+def test_a_method_that_changes_files_is_typed_to_return_none_or_an_errno() -> None:
+    """A type checker refuses a provider whose change returns what its last call gave, such as
+    the count `Path.write_bytes` returns, as the adapter refuses it when it runs. A write by
+    handle returns its count."""
+    nothing = wasiverse.Errno | None
+    changes = {
+        wasiverse.WritableFileProvider: ("write", "mkdir", "remove", "rmdir", "rename"),
+        wasiverse.HandleFileProvider: (
+            "set_size",
+            "set_flags",
+            "sync",
+            "close",
+            "mkdir",
+            "remove",
+            "rmdir",
+            "rename",
+        ),
+    }
+    for protocol, names in changes.items():
+        for name in names:
+            hints = typing.get_type_hints(getattr(protocol, name))
+            assert hints["return"] == nothing | Awaitable[nothing], (protocol, name)
+    count = int | wasiverse.Errno
+    hints = typing.get_type_hints(wasiverse.HandleFileProvider.write)
+    assert hints["return"] == count | Awaitable[count]
+
+
+class _AnswersWrongly(_RenamingHandles):
+    """A provider by handle that does each call's work, then returns the value `answers` sets
+    for its method in place of its own answer, as `return self.files.pop(path)` would."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        super().__init__()
+        self.answers = answers
+        self.files.update({"/a": b"a", "/b": b"b", "/r": b"r"})
+        self.dirs.add("/e")
+
+    def _answer(self, method: str, own: Any) -> Any:
+        return self.answers.get(method, own)
+
+    def mkdir(self, path: str) -> Any:  # type: ignore[override]
+        self.dirs.add(path)
+        return self._answer("mkdir", None)
+
+    def remove(self, path: str) -> Any:
+        super().remove(path)
+        return self._answer("remove", None)
+
+    def rmdir(self, path: str) -> Any:  # type: ignore[override]
+        self.dirs.discard(path)
+        return self._answer("rmdir", None)
+
+    def rename(self, old_path: str, new_path: str) -> Any:
+        super().rename(old_path, new_path)
+        return self._answer("rename", None)
+
+    def set_size(self, handle: int, size: int) -> Any:
+        super().set_size(handle, size)
+        return self._answer("set_size", None)
+
+    def sync(self, handle: int, **_: Any) -> Any:
+        return self._answer("sync", None)
+
+    def close(self, handle: int, **_: Any) -> Any:
+        super().close(handle)
+        return self._answer("close", None)
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
+        return self._answer("read_at", super().read_at(handle, offset, max_bytes))
+
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> Any:
+        return self._answer("write", super().write(handle, data, offset=offset, append=append))
+
+    def readlink(self, req: dict[str, Any]) -> Any:
+        return self._answer("readlink", "target")
+
+
+EACH_HANDLE_CALL = (
+    "import os\n"
+    "def t(name, f):\n"
+    "    try:\n"
+    "        f()\n"
+    "        print(name, 'ok')\n"
+    "    except OSError as e:\n"
+    "        print(name, e.errno)\n"
+    "t('mkdir', lambda: os.mkdir('/m/n'))\n"
+    "t('remove', lambda: os.remove('/m/a'))\n"
+    "t('rmdir', lambda: os.rmdir('/m/e'))\n"
+    "t('rename', lambda: os.rename('/m/b', '/m/c'))\n"
+    "t('readlink', lambda: os.readlink('/m/r'))\n"
+    "fd = os.open('/m/r', os.O_RDWR)\n"
+    "t('read', lambda: os.read(fd, 10))\n"
+    "t('write', lambda: os.write(fd, b'xy'))\n"
+    "t('truncate', lambda: os.ftruncate(fd, 1))\n"
+    "t('sync', lambda: os.fsync(fd))\n"
+    "t('close', lambda: os.close(fd))\n"
+)
+CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand."
+
+
+def _change_fault(method: str, kind: str) -> str:
+    return (
+        f"{method}: returned {kind}, {CHANGE_MAY_STAND} A method that changes files returns None "
+        "or an Errno, not the value its last call gave."
+    )
+
+
+def _write_fault(what: str) -> str:
+    return (
+        f"write: returned {what}, {CHANGE_MAY_STAND} A write returns the count of bytes it wrote, "
+        "an int from 0 to the 2 it was given, or an Errno."
+    )
+
+
+@pytest.mark.parametrize(
+    ("answers", "reasons"),
+    [
+        (
+            {
+                "mkdir": False,
+                "remove": True,
+                "rmdir": 0,
+                "rename": "done",
+                "set_size": False,
+                "sync": 1,
+                "close": False,
+                "read_at": 3,
+                "readlink": None,
+                "write": True,
+            },
+            [
+                _change_fault("mkdir", "bool"),
+                _change_fault("remove", "bool"),
+                _change_fault("rmdir", "int"),
+                _change_fault("rename", "str"),
+                "readlink: returned NoneType, where it returns a str or an Errno",
+                "read_at: returned int, where it returns bytes or an Errno",
+                _write_fault("bool"),
+                _change_fault("set_size", "bool"),
+                _change_fault("sync", "int"),
+                _change_fault("close", "bool"),
+            ],
+        ),
+        (
+            {"read_at": "abc", "readlink": b"t", "write": 3},
+            [
+                "readlink: returned bytes, where it returns a str or an Errno",
+                "read_at: returned str, where it returns bytes or an Errno",
+                _write_fault("the count 3"),
+            ],
+        ),
+        ({"write": -1}, [_write_fault("the count -1")]),
+    ],
+    ids=["each_method", "more", "a_negative_count"],
+)
+def test_a_handle_providers_answer_of_the_wrong_kind_is_a_fault_that_names_it(
+    artifacts_ready: Path, answers: dict[str, Any], reasons: list[str]
+) -> None:
+    """A method that changes files returns None or an Errno, a read bytes or an Errno, `readlink`
+    a str, and `write` the count it wrote, from 0 to the bytes it was given. Any other value is
+    the provider's fault, whose reason names the method and what it returned, and the program
+    gets EIO, never a success, NUL bytes, or the target "None". The change was made."""
+    provider = _AnswersWrongly(answers)
+    done = wasiverse.run(
+        "python", ["-c", EACH_HANDLE_CALL], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    wrong = {
+        "mkdir": "mkdir",
+        "remove": "remove",
+        "rmdir": "rmdir",
+        "rename": "rename",
+        "readlink": "readlink",
+        "read_at": "read",
+        "write": "write",
+        "set_size": "truncate",
+        "sync": "sync",
+        "close": "close",
+    }
+    failing = {wrong[method] for method in answers}
+    told = [line.split(" ") for line in done.stdout.decode().splitlines()]
+    assert told == [[n, "29" if n in failing else "ok"] for n in EACH_HANDLE_WORDS], told
+    assert [f.error for f in done.files.faults] == reasons
+    if "mkdir" in answers:
+        assert "/n" in provider.dirs and "/a" not in provider.files and "/c" in provider.files
+
+
+def test_a_handle_provider_that_answers_rightly_is_answered(artifacts_ready: Path) -> None:
+    """The same calls, each answered as its method says, all pass."""
+    provider = _AnswersWrongly({})
+    done = wasiverse.run(
+        "python", ["-c", EACH_HANDLE_CALL], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    assert done.stdout.decode().split() == [w for n in EACH_HANDLE_WORDS for w in (n, "ok")]
+    assert done.files.faults == ()
+    assert provider.files["/r"] == b"r"
+
+
+EACH_HANDLE_WORDS = (
+    "mkdir",
+    "remove",
+    "rmdir",
+    "rename",
+    "readlink",
+    "read",
+    "write",
+    "truncate",
+    "sync",
+    "close",
+)
 
 
 def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(

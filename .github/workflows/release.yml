@@ -253,7 +253,7 @@ jobs:
       # A cache holds what some other run built, and no step here checks it. A tag ships what
       # it builds, so it builds every layer itself; a dispatch, which ships nothing, may reuse.
       - name: Restore Python 28-step layer cache
-        if: needs.plan-lane.outputs.build_python_guest == 'true' && needs.plan-lane.outputs.is_tag != 'true'
+        if: needs.plan-lane.outputs.build_python_guest == 'true' && needs.plan-lane.outputs.is_tag == 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/python-layer-cache
@@ -405,7 +405,7 @@ jobs:
           set="$(find build/python-layer-cache -type f | LC_ALL=C sort | sha256sum | cut -c1-16)"
           echo "set=$set" >> "$GITHUB_OUTPUT"
       - name: Save Python 28-step layer cache
-        if: ${{ !cancelled() && needs.plan-lane.outputs.build_python_guest == 'true' && needs.plan-lane.outputs.is_tag != 'true' && steps.layers-before.outputs.set != '' && steps.layers.outputs.set != steps.layers-before.outputs.set }}
+        if: ${{ !cancelled() && needs.plan-lane.outputs.build_python_guest == 'true' && needs.plan-lane.outputs.is_tag == 'false' && steps.layers-before.outputs.set != '' && steps.layers.outputs.set != steps.layers-before.outputs.set }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/python-layer-cache

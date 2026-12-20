@@ -317,10 +317,25 @@ impl ZipFs {
         Arc::new(self)
     }
 
+    /// The failure of an open that has no room to hold a compressed file of `size` bytes. The
+    /// program gets ENOMEM, since the file is not too large in itself: the room the mounts held
+    /// in memory share is used up. It is a fault, so the caller reads why in the run's record.
+    fn no_room(&self, size: u64) -> FsError {
+        FsError::fault(
+            Errno::NoMem,
+            format!(
+                "no room to hold its {size} bytes: the mounts held in memory hold {} of the {} \
+                 bytes they may",
+                self.budget.used(),
+                self.budget.limit()
+            ),
+        )
+    }
+
     fn decompress_entry(&self, entry_index: usize, expected_size: u64) -> Result<Vec<u8>, FsError> {
         let remaining = self.budget.remaining();
         if expected_size > remaining as u64 {
-            return Err(FsError::errno(Errno::Fbig));
+            return Err(self.no_room(expected_size));
         }
         let mut archive =
             ZipArchive::new(Cursor::new(self.archive_bytes.as_slice())).map_err(zip_error_to_fs)?;
@@ -336,11 +351,11 @@ impl ZipFs {
             .read_to_end(&mut out)
             .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
         if out.len() > remaining {
-            return Err(FsError::errno(Errno::Fbig));
+            return Err(self.no_room(out.len() as u64));
         }
         out.shrink_to_fit();
         if !self.budget.try_reserve(out.capacity()) {
-            return Err(FsError::errno(Errno::Fbig));
+            return Err(self.no_room(out.capacity() as u64));
         }
         Ok(out)
     }

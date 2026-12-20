@@ -40,8 +40,11 @@ class Wasiverse:
     `cache_dir`, or nowhere with `disable_cache=True`. `None` is the default for each:
     `$WASIVERSE_STORE` or the platform's folder for the store, `$WASIVERSE_CACHE` or the
     platform's cache folder for the modules. `pooling=True` keeps instances of at most 1 GiB
-    ready in a pool, and a run past the pool's size raises `PoolExhausted`. Each method takes
-    what the function of the same name takes."""
+    ready in a pool, and a run past the pool's size raises `PoolExhausted`.
+    `trust_copied_cache=True` loads compiled programs from a cache copied from another folder or
+    host; by default such a cache is not used, and each program is compiled again. A compiled
+    program is native code, so copy only a cache you made, from a place only you can write. Each
+    method takes what the function of the same name takes."""
 
     def __init__(
         self,
@@ -49,15 +52,21 @@ class Wasiverse:
         cache_dir: str | os.PathLike[str] | bool | None = None,
         disable_cache: bool = False,
         pooling: bool = False,
+        *,
+        trust_copied_cache: bool = False,
     ) -> None:
         if store is not None and not isinstance(store, (str, os.PathLike)):
             raise TypeError(f"store must be a path or None, not {type(store).__name__}")
-        for name, flag in (("disable_cache", disable_cache), ("pooling", pooling)):
+        for name, flag in (
+            ("disable_cache", disable_cache),
+            ("pooling", pooling),
+            ("trust_copied_cache", trust_copied_cache),
+        ):
             if type(flag) is not bool:
                 raise TypeError(f"{name} must be True or False, not {type(flag).__name__}")
         _artifacts.resolve_cache_dir(cache_dir)
         folder = None if store is None else os.path.abspath(os.fspath(store))
-        self._place = _run.Place(folder, cache_dir, disable_cache, pooling)
+        self._place = _run.Place(folder, cache_dir, disable_cache, pooling, trust_copied_cache)
 
     @property
     def store(self) -> str | None:
@@ -68,7 +77,8 @@ class Wasiverse:
         p = self._place
         return (
             f"Wasiverse(store={p.store!r}, cache_dir={p.cache_dir!r}, "
-            f"disable_cache={p.disable_cache!r}, pooling={p.pooling!r})"
+            f"disable_cache={p.disable_cache!r}, pooling={p.pooling!r}, "
+            f"trust_copied_cache={p.trust_copied_cache!r})"
         )
 
     def _params(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> dict[str, Any]:

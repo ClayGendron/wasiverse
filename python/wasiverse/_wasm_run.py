@@ -208,17 +208,16 @@ def run_wasm(
     output_keep: Literal["head", "tail"] = "head",
     determinism: Determinism | None = None,
     max_wasm_bytes: int | None = _UNSET,
-    max_wasm_branches: int | None = _UNSET,
-    max_wasm_branch_locals: int | None = _UNSET,
-    max_wasm_branch_values: int | None = _UNSET,
+    max_wasm_function_cost: int | None = _UNSET,
 ) -> Completed:
     """Compile and run a WebAssembly file of your own, from its bytes or a path.
 
     The file is trusted to compile. Compiling comes before the run, and the time limit, the memory
-    limit, and a cancel do not stop it. `max_wasm_bytes`, `max_wasm_branches`,
-    `max_wasm_branch_locals`, and `max_wasm_branch_values` refuse a file before it is compiled.
-    The time the compile took counts against `timeout_s`. Once compiled, the program runs under
-    every limit. The compiled module is kept in this process's memory, never on disk."""
+    limit, and a cancel do not stop it. `max_wasm_bytes` and `max_wasm_function_cost` refuse a
+    file before it is compiled. The second is an estimate of what one function costs to compile,
+    computed from its shape, whose formula may change between releases. The time the compile
+    took counts against `timeout_s`. Once compiled, the program runs under every limit. The
+    compiled module is kept in this process's memory, never on disk."""
     return _run_wasm_impl(locals())
 
 
@@ -248,9 +247,7 @@ async def run_wasm_async(
     output_keep: Literal["head", "tail"] = "head",
     determinism: Determinism | None = None,
     max_wasm_bytes: int | None = _UNSET,
-    max_wasm_branches: int | None = _UNSET,
-    max_wasm_branch_locals: int | None = _UNSET,
-    max_wasm_branch_values: int | None = _UNSET,
+    max_wasm_function_cost: int | None = _UNSET,
 ) -> Completed:
     """Run `run_wasm`'s file asynchronously: read and compile it on the executor, then drive it
     on the loop. Mount providers may be sync or async; cancelling the task ends the program."""

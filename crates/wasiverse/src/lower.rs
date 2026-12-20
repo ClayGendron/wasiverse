@@ -15,6 +15,7 @@ use crate::snapshot::Snapshot;
 use crate::tools::ToolHost;
 use crate::tools::{Gate, Tool};
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
@@ -22,7 +23,10 @@ use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_store::ArtifactStore;
-use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
+use wasiverse_wasi_p1::{
+    Errno, FsError, FsReply, FsRequest, MAX_NAME_BYTES, MAX_PATH_BYTES, MemFs, MountBackend,
+    MountSpec, StagedByteBudget, ZipFs,
+};
 
 /// The program's argument that turns on Python's local imports.
 const LOCAL_IMPORTS_FLAG: &str = "-Xhost-local-imports";
@@ -35,6 +39,11 @@ pub(crate) const PYTHON_ARGV0: &str = "/usr/local/bin/python.wasm";
 #[derive(Default, Clone)]
 pub(crate) struct ProviderTable {
     pub(crate) by_id: BTreeMap<u32, (String, Arc<dyn HandleFileProvider>)>,
+    /// The providers whose call panicked, by address, shared by every copy of the table: the
+    /// session's turns, its shutdown, and the events handed out. Nothing reaches one of them
+    /// again, at any path it is mounted at, since a provider that panicked may hold its state
+    /// half changed, and a second panic while the first unwinds would end the process.
+    panicked: Arc<std::sync::Mutex<BTreeSet<usize>>>,
 }
 
 impl ProviderTable {
@@ -42,11 +51,71 @@ impl ProviderTable {
         self.by_id.get(&id).map(|(path, _)| path.as_str())
     }
 
-    pub(crate) fn provider_at(&self, path: &str) -> Option<&Arc<dyn HandleFileProvider>> {
+    fn provider_at(&self, path: &str) -> Option<&Arc<dyn HandleFileProvider>> {
         self.by_id
             .values()
             .find(|(p, _)| p == path)
             .map(|(_, provider)| provider)
+    }
+
+    fn panicked(&self) -> std::sync::MutexGuard<'_, BTreeSet<usize>> {
+        self.panicked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The address that names the provider mounted at `path`.
+    fn address_at(&self, path: &str) -> Option<usize> {
+        self.provider_at(path)
+            .map(|provider| Arc::as_ptr(provider).cast::<()>() as usize)
+    }
+
+    /// Whether the provider mounted at `path` panicked, and is called no more.
+    pub(crate) fn called_no_more(&self, path: &str) -> bool {
+        self.address_at(path)
+            .is_some_and(|at| self.panicked().contains(&at))
+    }
+
+    /// Call the provider mounted at `path` no more, at any path.
+    pub(crate) fn mark_panicked(&self, path: &str) {
+        if let Some(at) = self.address_at(path) {
+            self.panicked().insert(at);
+        }
+    }
+
+    /// The failure of a call to the mount at `path`, whose provider panicked, made without
+    /// calling it.
+    pub(crate) fn refusal(path: &str) -> FsError {
+        FsError::fault(
+            Errno::Io,
+            format!("the provider of the mount at {path} panicked, and is called no more"),
+        )
+    }
+
+    /// Serve `request` with the mount at `path`, or `None` when no mount the caller serves is
+    /// there. A mount that panicked is not called. A panic in this call marks the mount and
+    /// goes on to the caller.
+    pub(crate) fn serve(&self, path: &str, request: FsRequest) -> Option<Result<FsReply, FsError>> {
+        let provider = self.provider_at(path)?;
+        if self.called_no_more(path) {
+            return Some(Err(Self::refusal(path)));
+        }
+        let served = std::panic::catch_unwind(AssertUnwindSafe(|| provider.serve(request)));
+        Some(served.unwrap_or_else(|panic| {
+            self.mark_panicked(path);
+            std::panic::resume_unwind(panic)
+        }))
+    }
+
+    /// [`Self::serve`], where a panic in the call is caught there: the mount is marked, and the
+    /// call fails with EIO.
+    pub(crate) fn serve_caught(
+        &self,
+        path: &str,
+        request: FsRequest,
+    ) -> Option<Result<FsReply, FsError>> {
+        std::panic::catch_unwind(AssertUnwindSafe(|| self.serve(path, request)))
+            .unwrap_or_else(|_| Some(Err(FsError::errno(Errno::Io))))
     }
 }
 
@@ -709,11 +778,12 @@ fn check_mount(
     Ok(())
 }
 
-/// Refuse a memory mount whose names would lose a file, and memory mounts whose starting files
-/// hold more than `staged_bytes` together. The engine holds each memory mount's files in the
-/// host's memory, read-only or writable, under one limit for the run or the session, which the
-/// program's writes to them share, so their starting files count against it. Taking them past
-/// it would leave a writable mount no room for any write, with no word to the caller.
+/// Refuse a memory mount whose names would lose a file, or whose paths in the sandbox are too
+/// long for a program to open, and memory mounts whose starting files hold more than
+/// `staged_bytes` together. The engine holds each memory mount's files in the host's memory,
+/// read-only or writable, under one limit for the run or the session, which the program's writes
+/// to them share, so their starting files count against it. Taking them past it would leave a
+/// writable mount no room for any write, with no word to the caller.
 fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Error> {
     let mut total = 0usize;
     for (i, m) in mounts.iter().enumerate() {
@@ -721,6 +791,22 @@ fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Erro
             continue;
         };
         memory_names(files).map_err(|why| invalid(format!("mounts[{i}]: memory {why}")))?;
+        // A path's length depends on the mount's own, so it is checked here and not with the
+        // names. A program can open no file or folder whose path is longer.
+        let at = m.sandbox_path.as_str();
+        for (key, bytes) in files {
+            let folder = key.ends_with('/') && bytes.is_empty();
+            let name = memory_name(key, folder).unwrap_or(key);
+            let len = at.trim_end_matches('/').len() + 1 + name.len();
+            if len > MAX_PATH_BYTES {
+                let kind = if folder { "folder" } else { "file" };
+                return Err(invalid(format!(
+                    "mounts[{i}] at '{at}': memory {kind} {} makes a path of {len} bytes, more \
+                     than the {MAX_PATH_BYTES} a path may hold",
+                    quoted(key)
+                )));
+            }
+        }
         let own = files
             .values()
             .map(Vec::len)
@@ -747,7 +833,8 @@ fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Erro
 /// one trailing `/`. A key whose file or folder the mount would lose is refused, in words that
 /// name it: an empty name, one with an empty, `.`, or `..` part, a file's that ends in `/`, one
 /// with a NUL, a backslash, or a colon, two keys of one file, and a file that another key makes
-/// a folder. A memory source in Python and Node holds to the same rules, in the same words.
+/// a folder, and one with a part longer than a program can open. A memory source in Python and
+/// Node holds to the same rules, in the same words.
 pub(crate) fn memory_names(
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
@@ -787,7 +874,8 @@ pub(crate) fn memory_names(
 }
 
 /// A memory mount's name for `key`, or the words that refuse it. A program cannot reach a name
-/// with a NUL or a backslash, and a colon is refused as a mount the caller serves refuses it.
+/// with a NUL or a backslash, or with a part longer than the file layer opens, and a colon is
+/// refused as a mount the caller serves refuses it.
 /// The rules a served mount keeps for Windows' device names and for a last dot or space are not
 /// kept here: a memory mount is joined onto no host folder, and a program may make such a name
 /// in one itself.
@@ -796,16 +884,19 @@ fn memory_name(key: &str, folder: bool) -> Result<&str, String> {
     if folder {
         name = name.strip_suffix('/').unwrap_or(name);
     }
+    let long = name.split('/').map(str::len).find(|&n| n > MAX_NAME_BYTES);
     let reason = if name.is_empty() {
-        "is empty"
+        "is empty".to_string()
     } else if !folder && name.ends_with('/') {
-        "ends in a slash, which names a folder"
+        "ends in a slash, which names a folder".to_string()
     } else if name.contains(['\0', '\\', ':']) {
-        "holds a NUL, a backslash, or a colon"
+        "holds a NUL, a backslash, or a colon".to_string()
     } else if name.split('/').any(str::is_empty) {
-        "has an empty part"
+        "has an empty part".to_string()
     } else if name.split('/').any(|part| part == "." || part == "..") {
-        r#"has a "." or ".." part"#
+        r#"has a "." or ".." part"#.to_string()
+    } else if let Some(n) = long {
+        format!("has a part of {n} bytes, more than the {MAX_NAME_BYTES} a part may hold")
     } else {
         return Ok(name);
     };
@@ -856,25 +947,15 @@ pub(crate) fn compile_limits(
     if opts.max_wasm_bytes == Some(0) {
         return Err(positive("max_wasm_bytes"));
     }
-    if opts.max_wasm_branches == Some(0) {
-        return Err(positive("max_wasm_branches"));
-    }
-    if opts.max_wasm_branch_locals == Some(0) {
-        return Err(positive("max_wasm_branch_locals"));
-    }
-    if opts.max_wasm_branch_values == Some(0) {
-        return Err(positive("max_wasm_branch_values"));
+    if opts.max_wasm_function_cost == Some(0) {
+        return Err(positive("max_wasm_function_cost"));
     }
     let limits = wasiverse_core::wasm_limits::WasmLimits {
         max_bytes: opts.max_wasm_bytes,
-        max_branches: opts.max_wasm_branches,
-        max_branch_locals: opts.max_wasm_branch_locals,
-        max_branch_values: opts.max_wasm_branch_values,
+        max_function_cost: opts.max_wasm_function_cost,
     };
     let size = wasiverse_core::wasm_limits::WasmLimits {
-        max_branches: None,
-        max_branch_locals: None,
-        max_branch_values: None,
+        max_function_cost: None,
         ..limits
     };
     wasiverse_core::wasm_limits::check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;
@@ -997,6 +1078,60 @@ mod memory_mount_tests;
 
 #[cfg(test)]
 mod tests {
+    /// A mount that counts its calls, and panics at each if `panics`.
+    struct Counting {
+        calls: std::sync::atomic::AtomicUsize,
+        panics: bool,
+    }
+
+    impl HandleFileProvider for Counting {
+        fn serve(&self, _request: FsRequest) -> Result<FsReply, FsError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(!self.panics, "this mount panics");
+            Ok(FsReply::Unit)
+        }
+    }
+
+    #[test]
+    fn a_mount_that_panicked_is_called_no_more_and_the_others_are_untouched() {
+        let mount = |panics| {
+            Arc::new(Counting {
+                calls: 0.into(),
+                panics,
+            })
+        };
+        let (bad, good) = (mount(true), mount(false));
+        let mut table = ProviderTable::default();
+        table.by_id.insert(1, ("/bad".into(), bad.clone()));
+        table.by_id.insert(2, ("/good".into(), good.clone()));
+        let copy = table.clone();
+        let sync = |id| FsRequest::sync(id, 1, false);
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(|| table.serve("/bad", sync(1))));
+        assert!(caught.is_err(), "the panic goes on to the caller");
+        assert!(
+            copy.called_no_more("/bad"),
+            "every copy of the table sees the mark"
+        );
+        let refused = copy.serve("/bad", sync(1)).unwrap().unwrap_err();
+        assert!(refused.message.contains("/bad panicked"), "{refused:?}");
+        // The same provider mounted at a second path is called no more there either.
+        table.by_id.insert(3, ("/again".into(), bad.clone()));
+        assert!(table.called_no_more("/again"));
+        assert!(
+            table
+                .serve_caught("/bad", FsRequest::close(1, 1, false))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(bad.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!copy.called_no_more("/good"));
+        assert!(matches!(
+            copy.serve("/good", sync(2)),
+            Some(Ok(FsReply::Unit))
+        ));
+        assert_eq!(good.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn the_folder_each_import_path_entry_reads_from_is_kept_from_writable_grants() {
         let grants = [

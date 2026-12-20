@@ -49,16 +49,16 @@ Options:
     --max-file-calls <N>       File-call limit
     --max-open-files <N>       Open-file limit
     --max-wasm-bytes <N|none>  With --wasm, the largest file compiled, bytes
-    --max-wasm-branches <N|none>  With --wasm, the most branches one function may hold
-    --max-wasm-branch-locals <N|none>  With --wasm, the most of one function's branches
-                               times its locals
-    --max-wasm-branch-values <N|none>  With --wasm, the most of one function's branches
-                               times the values its blocks carry
+    --max-wasm-function-cost <N|none>  With --wasm, the highest estimated compile cost
+                               of one function
     --seed <hex64>             Seed the program's random numbers
     --virtual-clock            Give the program a clock that only it moves
     --store <path>             The program store ($WASIVERSE_STORE)
     --cache-dir <path>         The compile cache ($WASIVERSE_CACHE)
     --system-cache             Use the system-wide compile cache
+    --trust-copied-cache       Load compiled programs from a cache copied from another folder
+                               or host. A compiled program is native code: copy only a cache
+                               you made, from a place only you can write
     --cpu-profile <profile>    portable or native
     --catalog <path>           A catalog file other than the built-in one
     --json                     Print one JSON object with the outputs and counters";
@@ -70,6 +70,7 @@ struct RunOpts {
     dir: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
     system_cache: bool,
+    trust_copied_cache: bool,
     cpu_profile: String,
     max_memory_bytes: Option<usize>,
     deadline: Option<Duration>,
@@ -79,9 +80,7 @@ struct RunOpts {
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
     max_wasm_bytes: Option<usize>,
-    max_wasm_branches: Option<u64>,
-    max_wasm_branch_locals: Option<u64>,
-    max_wasm_branch_values: Option<u64>,
+    max_wasm_function_cost: Option<u64>,
     grants: Vec<HostGrant>,
     root: Option<PathBuf>,
     cwd: Option<String>,
@@ -104,6 +103,7 @@ fn default_run_opts() -> RunOpts {
         dir: None,
         cache_dir: None,
         system_cache: false,
+        trust_copied_cache: false,
         cpu_profile: "portable".to_string(),
         max_memory_bytes: d.max_memory_bytes,
         deadline: d.timeout_s.map(Duration::from_secs_f64),
@@ -113,9 +113,7 @@ fn default_run_opts() -> RunOpts {
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
         max_wasm_bytes: RunOptions::default().max_wasm_bytes,
-        max_wasm_branches: RunOptions::default().max_wasm_branches,
-        max_wasm_branch_locals: RunOptions::default().max_wasm_branch_locals,
-        max_wasm_branch_values: RunOptions::default().max_wasm_branch_values,
+        max_wasm_function_cost: RunOptions::default().max_wasm_function_cost,
         grants: Vec::new(),
         root: None,
         cwd: None,
@@ -172,7 +170,11 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
 }
 
 /// A compile limit's value: a positive integer, or `none` for no limit.
-fn compile_limit(args: &[String], idx: &mut usize, name: &str) -> Result<Option<u64>, String> {
+pub(crate) fn compile_limit(
+    args: &[String],
+    idx: &mut usize,
+    name: &str,
+) -> Result<Option<u64>, String> {
     let value = next_val(args, idx, name)?;
     if value == "none" {
         return Ok(None);
@@ -211,11 +213,14 @@ fn apply_limit_flag(
             if !secs.is_finite() || secs <= 0.0 {
                 return Err("--timeout-s must be finite and positive".to_string());
             }
-            // A number past what a duration holds is refused, not turned into a crash.
-            opts.deadline = Some(
-                Duration::try_from_secs_f64(secs)
-                    .map_err(|_| "--timeout-s is too long to hold".to_string())?,
-            );
+            // A number past what a duration holds is refused, not turned into a crash, and one
+            // that rounds to no time at all is refused here rather than by the library.
+            let deadline = Duration::try_from_secs_f64(secs)
+                .map_err(|_| "--timeout-s is too long to hold".to_string())?;
+            if deadline.is_zero() {
+                return Err("--timeout-s is shorter than a nanosecond".to_string());
+            }
+            opts.deadline = Some(deadline);
         }
         "--max-fuel" => {
             let fuel: u64 = next_val(args, idx, "--max-fuel")?
@@ -256,14 +261,8 @@ fn apply_limit_flag(
                 .transpose()
                 .map_err(|_| "--max-wasm-bytes is too large")?;
         }
-        "--max-wasm-branches" => {
-            opts.max_wasm_branches = compile_limit(args, idx, "--max-wasm-branches")?;
-        }
-        "--max-wasm-branch-locals" => {
-            opts.max_wasm_branch_locals = compile_limit(args, idx, "--max-wasm-branch-locals")?;
-        }
-        "--max-wasm-branch-values" => {
-            opts.max_wasm_branch_values = compile_limit(args, idx, "--max-wasm-branch-values")?;
+        "--max-wasm-function-cost" => {
+            opts.max_wasm_function_cost = compile_limit(args, idx, "--max-wasm-function-cost")?;
         }
         _ => return Ok(false),
     }
@@ -286,6 +285,7 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
         match arg {
             "-h" | "--help" => opts.help = true,
             "--system-cache" => opts.system_cache = true,
+            "--trust-copied-cache" => opts.trust_copied_cache = true,
             "--virtual-clock" => opts.virtual_clock = true,
             "--json" => opts.json = true,
             "--no-download" => opts.no_download = true,
@@ -376,7 +376,8 @@ pub fn cmd_run(args: &[String]) -> u8 {
 fn front_door(opts: &RunOpts) -> Result<Wasiverse, String> {
     let (manifest, _) = load_manifest(opts.manifest.as_deref())?;
     let store_dir = resolve_store_dir(opts.dir.as_deref())?;
-    let cache_cfg = resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache)?;
+    let mut cache_cfg = resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache)?;
+    cache_cfg.trust_copied_cache = opts.trust_copied_cache;
     let mut pool_cfg = PoolConfig::on_demand();
     pool_cfg.cpu_profile = opts.cpu_profile.clone();
     let store = ArtifactStore::new(store_dir, manifest);
@@ -450,9 +451,7 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
         o.max_file_calls = opts.max_file_calls;
         o.max_open_files = opts.max_open_files;
         o.max_wasm_bytes = opts.max_wasm_bytes;
-        o.max_wasm_branches = opts.max_wasm_branches;
-        o.max_wasm_branch_locals = opts.max_wasm_branch_locals;
-        o.max_wasm_branch_values = opts.max_wasm_branch_values;
+        o.max_wasm_function_cost = opts.max_wasm_function_cost;
         o.determinism = determinism;
         o
     }

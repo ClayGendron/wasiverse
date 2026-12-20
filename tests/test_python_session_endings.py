@@ -8,6 +8,7 @@ import asyncio
 import concurrent.futures
 import gc
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -511,6 +512,7 @@ def _child(script: str, *args: str) -> list[str]:
 
 FORK = r"""
 import os
+import signal
 import wasiverse
 s = wasiverse.open_session("python", root=True)
 s.run("open('/kept.txt', 'w').write('k')")
@@ -1034,6 +1036,10 @@ class StagingHandles:
         self.log.append(("sync", path, None))
 
     def close(self, handle: int, *, commit: bool = True) -> None:
+        # A close the caller left part way may already have released the handle, and a close
+        # with no commit then comes for it again: it is done.
+        if handle not in self.staged:
+            return
         path, buf = self.staged.pop(handle)
         if path != "/":
             self.log.append(("close", path, commit))
@@ -1256,3 +1262,398 @@ def test_a_timeout_at_the_last_files_hand_over_runs_no_shutdown_and_commits_noth
     assert handles.files == {"/x.txt": b""}, handles.log
     assert stalling.files == {"/a.txt": b""}, stalling.log
     assert _staged(s) == (0, 0)
+
+
+class LeavingSource(LoggingSource):
+    """A path provider whose write of `at` with bytes, the last file a finished turn hands
+    over, makes the caller leave: `leave` is called there, and with `inside` the write then
+    waits far past any test's time. `mix` names which methods are `async def`: none, `write`,
+    or all of `stat`, `list`, `read`, and `write`."""
+
+    def __init__(self, mix: str, inside: bool) -> None:
+        super().__init__()
+        self.at = "/b.txt"
+        self.inside = inside
+        self.leave: Any = None
+        self.left_at: int | None = None
+        if mix == "all":
+            self.stat = self._async(LoggingSource.stat)  # type: ignore[method-assign]
+            self.list = self._async(LoggingSource.list)  # type: ignore[method-assign]
+            self.read = self._async(LoggingSource.read)  # type: ignore[method-assign]
+        if mix in ("write", "all"):
+            self.write = self._async_write  # type: ignore[method-assign,assignment]
+
+    def _async(self, method: Any) -> Any:
+        async def call(path: str) -> Any:
+            return method(self, path)
+
+        return call
+
+    def _leaves(self, path: str, data: bytes) -> bool:
+        if data and path == self.at and self.left_at is None:
+            self.left_at = len(self.log)
+            self.leave()
+            return True
+        return False
+
+    def write(self, path: str, data: bytes) -> None:
+        self._leaves(path, data)
+        super().write(path, data)
+
+    async def _async_write(self, path: str, data: bytes) -> None:
+        if self._leaves(path, data) and self.inside:
+            await asyncio.sleep(60)
+        LoggingSource.write(self, path, data)
+
+
+class LeavingHandles(StagingHandles):
+    """A provider by handle whose sync of `/b.txt`, the last file a finished turn hands over,
+    makes the caller leave, as `LeavingSource`'s write does. `mix` names which methods are
+    `async def`: none, `sync` and `close`, or all it serves."""
+
+    def __init__(self, mix: str, inside: bool) -> None:
+        super().__init__("")
+        self.inside = inside
+        self.leave: Any = None
+        self.left_at: int | None = None
+        if mix in ("sync and close", "all"):
+            self.sync = self._async_sync  # type: ignore[method-assign,assignment]
+            self.close = self._async_close  # type: ignore[method-assign,assignment]
+        if mix == "all":
+            for name in ("open", "write", "stat_handle", "stat_path", "read_at"):
+                setattr(self, name, self._async(getattr(StagingHandles, name)))
+
+    def _async(self, method: Any) -> Any:
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            return method(self, *args, **kwargs)
+
+        return call
+
+    def _leaves(self, handle: int) -> bool:
+        if self.staged[handle][0] == "/b.txt" and self.left_at is None:
+            self.left_at = len(self.log)
+            self.leave()
+            return True
+        return False
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        self._leaves(handle)
+        super().sync(handle, data_only=data_only)
+
+    async def _async_sync(self, handle: int, *, data_only: bool = False) -> None:
+        if self._leaves(handle) and self.inside:
+            await asyncio.sleep(60)
+        StagingHandles.sync(self, handle, data_only=data_only)
+
+    async def _async_close(self, handle: int, *, commit: bool = True) -> None:
+        StagingHandles.close(self, handle, commit=commit)
+
+
+LEAVES = {
+    f"{kind} {mix}, {where}, by {how}": (kind, mix, where == "inside its await", how)
+    for kind, mixes in (
+        ("a path provider with", ("no async def", "write async def", "all async def")),
+        (
+            "a provider by handle with",
+            ("no async def", "sync and close async def", "all async def"),
+        ),
+    )
+    for mix in mixes
+    for where in (
+        ("after it answers",) if mix == "no async def" else ("after it answers", "inside its await")
+    )
+    for how in (("a cancel", "Ctrl-C") if mix == "no async def" else ("a cancel",))
+}
+
+
+@pytest.mark.parametrize("case", list(LEAVES))
+def test_a_caller_that_leaves_at_the_last_files_hand_over_commits_nothing(
+    artifacts_ready: Path, case: str
+) -> None:
+    """The turn holds `/h/x.txt` on a blocking provider by handle, and `/w/a.txt` and
+    `/w/b.txt`. The caller leaves at the hand-over of `b`, the last: its task is cancelled, or
+    Ctrl-C lands, from inside the provider, either while the provider awaits or once it has
+    answered and the program steps on to the turn's end. Whichever await the leave finds, the
+    shutdown is skipped, nothing more is written or synced, and each file still open on a
+    provider by handle is closed once with `commit` false."""
+    kind, mix, inside, how = LEAVES[case]
+    mix = mix.removesuffix(" async def").replace("no", "none")
+    handles = StagingHandles("")
+    source: Any = LeavingSource(mix, inside) if "path" in kind else LeavingHandles(mix, inside)
+    s = wasiverse.open_session(
+        "python",
+        mounts=[
+            wasiverse.Mount(handles, "/h", writable=True),
+            wasiverse.Mount(source, "/w", writable=True),
+        ],
+    )
+    s.run("x = 1")
+    code = (
+        "import os\n"
+        "x = os.open('/h/x.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "os.write(x, b'turn wrote x')\n" + TWO_FILES_LEFT_OPEN.removeprefix("import os\n")
+    )
+    if how == "Ctrl-C":
+        source.leave = lambda: os.kill(os.getpid(), signal.SIGINT)
+        with pytest.raises(KeyboardInterrupt):
+            s.run(code)
+    else:
+
+        async def turn() -> None:
+            task = asyncio.ensure_future(s.run_async(code))
+            source.leave = task.cancel
+            await task
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(turn())
+    assert source.left_at is not None, source.log
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "skipped"), handles.log
+    assert [e for e in handles.log if e[0] == "close"] == [("close", "/x.txt", False)], handles.log
+    assert handles.files == {"/x.txt": b""}, handles.log
+    after = source.log[source.left_at :]
+    if isinstance(source, LeavingHandles):
+        assert [e for e in after if e[0] != "close"] == [("sync", "/b.txt", None)] * (not inside)
+        closes = [e for e in after if e[0] == "close"]
+        if mix == "none":
+            assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
+        assert all(commit is False for _, _, commit in closes), source.log
+        assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
+    else:
+        assert after == [("write", "/b.txt", b"turn wrote b")] * (not inside), source.log
+        assert _staged(s) == (0, 0)
+
+
+class RunLeavingHandles(StagingHandles):
+    """A provider by handle for a one-shot run whose call `at`, a `(method, path)`, makes the
+    caller leave, as `LeavingHandles` does. With `asynchronous`, its `write` and `close` are
+    `async def`, and with `inside` the call waits far past any test's time once it has left."""
+
+    def __init__(self, at: tuple[str, str], asynchronous: bool, inside: bool) -> None:
+        super().__init__("")
+        self.at = at
+        self.inside = inside
+        self.leave: Any = None
+        self.left_at: int | None = None
+        if asynchronous:
+            self.write = self._async_write  # type: ignore[method-assign,assignment]
+            self.close = self._async_close  # type: ignore[method-assign,assignment]
+
+    def _leaves(self, method: str, handle: int) -> bool:
+        if (method, self.staged[handle][0]) == self.at and self.left_at is None:
+            self.left_at = len(self.log)
+            self.leave()
+            return True
+        return False
+
+    def write(
+        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
+    ) -> int:
+        self._leaves("write", handle)
+        return super().write(handle, data, offset=offset, append=append)
+
+    def close(self, handle: int, *, commit: bool = True) -> None:
+        if handle in self.staged:
+            self._leaves("close", handle)
+        super().close(handle, commit=commit)
+
+    async def _async_write(
+        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
+    ) -> int:
+        if self._leaves("write", handle) and self.inside:
+            await asyncio.sleep(60)
+        return StagingHandles.write(self, handle, data, offset=offset, append=append)
+
+    async def _async_close(self, handle: int, *, commit: bool = True) -> None:
+        if handle in self.staged and self._leaves("close", handle) and self.inside:
+            await asyncio.sleep(60)
+        StagingHandles.close(self, handle, commit=commit)
+
+
+RUN_LEAVES = {
+    "at its exit's close of a, after a blocking provider answers": (
+        ("close", "/a.txt"),
+        False,
+        False,
+    ),
+    "at its exit's close of a, inside an async def close": (("close", "/a.txt"), True, True),
+    "at its exit's close of a, after an async def close answers": (
+        ("close", "/a.txt"),
+        True,
+        False,
+    ),
+    "at a write while the program runs, after a blocking provider answers": (
+        ("write", "/b.txt"),
+        False,
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(RUN_LEAVES))
+def test_a_run_its_caller_leaves_commits_nothing_after_and_closes_its_open_files(
+    artifacts_ready: Path, case: str
+) -> None:
+    """A one-shot `run_async` leaves `x`, `a`, and `b` open on a provider by handle at its exit,
+    which closes them in that order, each with `commit`. Its task is cancelled from inside the
+    provider. What the provider answered before is kept, nothing is written or committed after,
+    and each file still open is closed once with `commit` false, as a session's turn is."""
+    at, asynchronous, inside = RUN_LEAVES[case]
+    source = RunLeavingHandles(at, asynchronous, inside)
+    code = (
+        "import os\n"
+        "x = os.open('/w/x.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "os.write(x, b'turn wrote x')\n" + TWO_FILES_LEFT_OPEN.removeprefix("import os\n")
+    )
+
+    async def run() -> None:
+        task = asyncio.ensure_future(
+            wasiverse.run_async(
+                "python", ["-c", code], mounts=[wasiverse.Mount(source, "/w", writable=True)]
+            )
+        )
+        source.leave = task.cancel
+        await task
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run())
+    assert source.left_at is not None, source.log
+    # The call the caller left at, where the provider answered it, comes first; every call after
+    # it is a close with no commit.
+    left, after = (
+        source.log[: source.left_at + 1 - inside],
+        source.log[source.left_at + 1 - inside :],
+    )
+    assert all(method == "close" and commit is False for method, _, commit in after), source.log
+    kept = {path for method, path, commit in left if method == "close" and commit}
+    assert source.files == {
+        path: b"turn wrote " + path[1:2].encode() if path in kept else b""
+        for path in ("/x.txt", "/a.txt", "/b.txt")
+    }, source.log
+    if not asynchronous:
+        closed = [path for _, path, _ in after]
+        assert sorted(closed) == sorted({"/x.txt", "/a.txt", "/b.txt"} - kept), source.log
+        assert source.staged == {}, source.log
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["blocking", "async def"])
+def test_a_second_close_of_a_released_handle_is_no_fault(asynchronous: bool) -> None:
+    """A close the caller was inside when it left may have taken effect, and a close with
+    `commit` false may then come for the same handle. A provider that answers it with nothing
+    gets a plain answer: the adapter records no fault and raises nothing."""
+    from wasiverse import _mounts
+
+    source: Any = AsyncStagingHandles("") if asynchronous else StagingHandles("")
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(source, "/w", writable=True))
+    request = {"op": "close", "mount_id": 1, "handle": 7, "commit": False}
+    if asynchronous:
+        reply = asyncio.run(adapter.handle_async(0, request))
+    else:
+        reply = adapter.handle_sync(0, request)
+    assert reply == {"seq": 0, "kind": "fs", "reply": "unit"}, reply
+
+
+THREE_FILES_LEFT_OPEN = "import os\n" + "".join(
+    f"{n} = os.open('/w/{n}.txt', os.O_WRONLY | os.O_CREAT)\nos.write({n}, b'turn wrote {n}')\n"
+    for n in "abc"
+)
+
+
+class CancellingSource(LoggingSource):
+    """A path provider that sets `cancel` from inside its write of `/a.txt` with bytes, the first
+    of the three files a finished turn or an exit hands over, once it has kept it."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        super().__init__()
+        self.cancel = cancel
+        self.cancelled_at: int | None = None
+
+    def write(self, path: str, data: bytes) -> None:
+        super().write(path, data)
+        if data and path == "/a.txt" and self.cancelled_at is None:
+            self.cancelled_at = len(self.log)
+            self.cancel.set()
+
+
+class CancellingHandles(StagingHandles):
+    """A provider by handle that sets `cancel` from inside the hand-over's call for `/a.txt`, the
+    first of three files: its sync in a turn, its close in a run's exit, once it has answered."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        super().__init__("")
+        self.cancel = cancel
+        self.cancelled_at: int | None = None
+
+    def _cancels(self, path: str) -> None:
+        if path == "/a.txt" and self.cancelled_at is None:
+            self.cancelled_at = len(self.log)
+            self.cancel.set()
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        super().sync(handle, data_only=data_only)
+        self._cancels(self.staged[handle][0])
+
+    def close(self, handle: int, *, commit: bool = True) -> None:
+        path = self.staged[handle][0] if handle in self.staged else ""
+        super().close(handle, commit=commit)
+        if commit:
+            self._cancels(path)
+
+
+@pytest.mark.parametrize("kind", ["a path provider", "a provider by handle"])
+@pytest.mark.parametrize("call", ["a session's turn", "a one-shot run"])
+def test_a_cancel_during_the_hand_over_stops_it_and_closes_each_open_file(
+    artifacts_ready: Path, call: str, kind: str
+) -> None:
+    """The program leaves `a`, `b`, and `c` open, and its turn returns, or its run exits. The
+    caller's `cancel` is set from inside the provider's call for `a`, the first file handed
+    over. What the provider answered stays answered: `a`'s write, sync, or committing close.
+    No file call reaches the mount after it but a close with `commit` false for each file still
+    open. The call is stopped `cancelled`, and a session ends with it, its shutdown skipped."""
+    cancel = threading.Event()
+    source: Any = CancellingSource(cancel) if "path" in kind else CancellingHandles(cancel)
+    mounts = [wasiverse.Mount(source, "/w", writable=True)]
+    if call == "a one-shot run":
+        r = wasiverse.run("python", ["-c", THREE_FILES_LEFT_OPEN], mounts=mounts, cancel=cancel)
+    else:
+        s = wasiverse.open_session("python", mounts=mounts)
+        s.run("x = 1")
+        r = s.run(THREE_FILES_LEFT_OPEN, cancel=cancel)
+        assert (s.ended_reason, s.shutdown_outcome) == ("cancelled", "skipped"), source.log
+        assert _staged(s) == (0, 0)
+    assert r.stopped == "cancelled", (r, source.log)
+    assert source.cancelled_at is not None, source.log
+    after = source.log[source.cancelled_at :]
+    if isinstance(source, CancellingHandles):
+        assert after == [("close", f"/{n}.txt", False) for n in "abc"[call == "a one-shot run" :]]
+        assert source.staged == {}, source.log
+        kept = {"/a.txt": b"turn wrote a"} if call == "a one-shot run" else {}
+        assert source.files == {"/a.txt": b"", "/b.txt": b"", "/c.txt": b"", **kept}, source.log
+    else:
+        assert after == [], source.log
+        assert source.files["/a.txt"] == b"turn wrote a", source.log
+        assert source.files.get("/b.txt", b"") == source.files.get("/c.txt", b"") == b""
+
+
+class ShutdownCancellingHandles(CancellingHandles):
+    """A provider by handle that sets `cancel` only from inside the committing close of `/a.txt`,
+    which a quit's shutdown makes once the turn has synced its files."""
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        StagingHandles.sync(self, handle, data_only=data_only)
+
+
+def test_a_cancel_during_a_quits_shutdown_stops_the_turn_cancelled(artifacts_ready: Path) -> None:
+    """The turn leaves `a`, `b`, and `c` open and quits, so the program's shutdown runs before the
+    turn's result is made, and closes them. The caller's `cancel` is set from inside the
+    committing close of `a`. What the provider answered stays answered, `b` and `c` are closed
+    with `commit` false, and the turn and the session end `cancelled`, the shutdown cut short."""
+    cancel = threading.Event()
+    source = ShutdownCancellingHandles(cancel)
+    s = wasiverse.open_session("python", mounts=[wasiverse.Mount(source, "/w", writable=True)])
+    s.run("x = 1")
+    r = s.run(THREE_FILES_LEFT_OPEN + "exit(5)\n", cancel=cancel)
+    assert source.cancelled_at is not None, source.log
+    assert source.log[source.cancelled_at :] == [("close", f"/{n}.txt", False) for n in "bc"]
+    assert r.stopped == "cancelled", (r, source.log)
+    assert (s.ended_reason, s.shutdown_outcome) == ("cancelled", "stopped"), source.log
+    assert source.files == {"/a.txt": b"turn wrote a", "/b.txt": b"", "/c.txt": b""}

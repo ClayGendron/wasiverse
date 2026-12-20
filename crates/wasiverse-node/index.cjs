@@ -10,13 +10,17 @@ const {
   normalizeError,
   errorMessageOf,
   toBuffer,
+  wholeBuffer,
+  fromBase64,
   normalizeU64Opt,
   checkMillis,
   millisOpt,
   own,
   ownOptions,
   checkPlain,
-  sendable,
+  jsonText,
+  withinOneString,
+  joining,
   ownValue,
   hasTestSwitches,
   refuseUnknown,
@@ -26,7 +30,17 @@ const {
   fsError,
   describeError,
 } = require("./lib/errors.cjs");
-const { MemorySource, Mount, prepareMounts } = require("./lib/mounts.cjs");
+const {
+  MemorySource,
+  Mount,
+  prepareMounts,
+  checkSendable,
+  sendableChars,
+  OTHER_OPTIONS_ROOM,
+  base64Chars,
+  viewedBytes,
+  useNative,
+} = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
   "./lib/tools.cjs"
 );
@@ -34,12 +48,22 @@ const { nativePackageDir } = require("./lib/platform.cjs");
 
 // The key a check of this package gives a catalog file under; not part of the package's API.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
+// The key a check gives the most characters the memory files and stdin may take of the text a
+// call sends under, so that the refusal of more is checked without hundreds of MiB; not part of
+// the package's API.
+const TEST_SENDABLE_CHARS = Symbol.for("wasiverse.testSendableChars");
+// The key a check gives the grace a stopped call is awaited for under, so that a check of a
+// call that never settles is quick; not part of the package's API.
+const TEST_GRACE_MS = Symbol.for("wasiverse.testGraceMs");
 
 let cachedNative = null;
 let nativeDir = null;
 // A catalog file a check of this package names for every front door made after it, the
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
+// The most characters a check lets the memory files and stdin take, or null for the runtime's
+// own.
+let testSendableChars = null;
 
 // A catalog file a check names, or null. Only an addon built with the test switches takes one;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
@@ -50,6 +74,8 @@ function testCatalog(path) {
   }
   return path;
 }
+
+useNative(loadNative);
 
 function loadNative() {
   if (cachedNative) return cachedNative;
@@ -144,7 +170,7 @@ function deterministic(seed) {
   const big = (v) => (v === null ? null : BigInt(v));
   return {
     ...raw,
-    seed: Buffer.from(raw.seed, "hex"),
+    seed: wholeBuffer(Buffer.from(raw.seed, "hex")),
     realtimeStartNs: big(raw.realtimeStartNs),
     monotonicStartNs: big(raw.monotonicStartNs),
     tickPerCallNs: BigInt(raw.tickPerCallNs),
@@ -172,11 +198,11 @@ const KEYS = {
     ...RUN_KEYS,
     // A catalog program starts where its entry says, and has no host call of its own.
     "entrypoint", "allowHostCall",
-    "maxWasmBytes", "maxWasmBranches", "maxWasmBranchLocals", "maxWasmBranchValues",
+    "maxWasmBytes", "maxWasmFunctionCost",
   ]),
   session: new Set([...COMMON_KEYS, "snapshot", "idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]),
   turn: new Set(["stdin", "timeoutMs", "maxFuel", "maxOutputBytes", "outputKeep", "onOutput", "signal"]),
-  wasiverse: new Set(["store", "cacheDir", "disableCache", "pooling"]),
+  wasiverse: new Set(["store", "cacheDir", "disableCache", "pooling", "trustCopiedCache"]),
   download: new Set(["fromDir"]),
   determinism: new Set([
     "seed", "realtimeStartNs", "monotonicStartNs", "tickPerCallNs", "advanceOnPollSleep",
@@ -203,6 +229,17 @@ function checkText(value, name) {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") throw invalid(`${name} must be a string`);
   return value;
+}
+
+// The input's bytes, or `undefined` when left out: text as UTF-8, or a Uint8Array read as a
+// memory file's is. Text that holds a lone surrogate is no text, and is refused, never sent as
+// U+FFFD. The bytes are sent as base64 only once their length has been checked against what one
+// string may hold.
+function stdinOf(stdin) {
+  if (stdin === undefined) return undefined;
+  if (typeof stdin !== "string") return viewedBytes(stdin, "stdin");
+  if (!stdin.isWellFormed()) throw invalid("stdin holds a lone surrogate, which is not text");
+  return Buffer.from(stdin, "utf8");
 }
 
 function checkOutputKeep(value) {
@@ -246,10 +283,14 @@ function checkTexts(list, name) {
   return [...list];
 }
 
-function prepareOptions(options, kind) {
+// The options of a run, a session, or a snapshot as the addon reads them, and the caller's
+// handlers. `what` names the call in a refusal of what it would send.
+function prepareOptions(options, kind, what = kind === "session" ? "a session" : "a run") {
   const o = ownOptions(options, OPTIONS_NAMES[kind]);
   checkKeys(o, kind);
-  const mounts = prepareMounts(o.mounts);
+  // The input is read first, so that it is checked with the memory mounts it is sent beside.
+  const stdin = kind === "session" ? undefined : stdinOf(o.stdin);
+  const mounts = prepareMounts(o.mounts, { stdin, what, limit: testSendableChars ?? undefined });
   const tools = prepareTools(o.tools);
   // The run's own record, with no prototype, so `outputFailed` and the rest are read as its own.
   const handlers = Object.assign(Object.create(null), {
@@ -295,17 +336,16 @@ function prepareOptions(options, kind) {
       native.shutdownTimeoutMs = checkMillis(o.shutdownTimeoutMs, "shutdownTimeoutMs", wrong, true);
     }
   } else {
-    native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
     native.outputKeep = checkOutputKeep(o.outputKeep);
     native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = checkText(o.entrypoint, "entrypoint");
     native.allowHostCall = switchOpt(o.allowHostCall, "allowHostCall");
-    for (const key of ["maxWasmBytes", "maxWasmBranches", "maxWasmBranchLocals", "maxWasmBranchValues"]) {
+    for (const key of ["maxWasmBytes", "maxWasmFunctionCost"]) {
       if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
     }
   }
   assertNoBigInt(native, "options");
-  const text = jsonOf(native);
+  const text = optionsText(native, what, { mounts, stdin });
   mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(text));
   return { native: text, handlers };
 }
@@ -321,17 +361,52 @@ function checkEnv(env) {
   return out;
 }
 
-// Options as the JSON text the addon reads. JSON carries only an object's own keys, so the addon
-// never reads a key the caller's objects inherit. Every value has been checked and copied by
-// then; the walk refuses anything that was not, so no object of the caller's is written by its
-// own `toJSON`, and a number JSON cannot hold is never written as `null`.
+// Options as the JSON text the addon reads, written by the library's own walk: only each
+// object's own keys, and no `toJSON` of any prototype, so neither a key the caller's objects
+// inherit nor a function put on `Object.prototype` or `Array.prototype` changes what the addon
+// reads. Every value has been checked and copied by then; the walk refuses anything that was
+// not, and a number JSON cannot hold is never written as `null`.
 function jsonOf(native) {
-  sendable(native, "options");
-  try {
-    return JSON.stringify(native);
-  } catch (err) {
-    throw invalid(`options cannot be sent: ${errorMessageOf(err)}`);
+  return withinOneString(() => jsonText(native, "options"), "the options");
+}
+
+// The options as the JSON text the addon reads, as `jsonOf` writes them, with the memory files'
+// bytes and stdin, the parts that can come near the longest string, written last. The rest is
+// written first, an option at a time, and what the whole text would take is checked by lengths,
+// so a text past the longest string, whatever made it long, is refused with a code that names
+// the largest option before the large parts are built. The rest has room beside the most the
+// memory files and stdin may take, and may use more where they take less.
+function optionsText(native, what, { mounts, stdin }) {
+  const most = (testSendableChars ?? sendableChars()) + OTHER_OPTIONS_ROOM;
+  const piece = (key, value) =>
+    withinOneString(() => {
+      const text = jsonText(value, `options.${key}`);
+      return joining(() => `${JSON.stringify(key)}:${text}`);
+    }, `options.${key} of ${what}`);
+  const pieces = new Map();
+  for (const key of Object.keys(native)) {
+    if (native[key] !== undefined) pieces.set(key, piece(key, native[key]));
   }
+  // The braces, a comma between each two options, and stdin's key and quotes.
+  let rest = 2 + Math.max(0, pieces.size - 1) + (stdin === undefined ? 0 : ',"stdinB64":""'.length);
+  for (const text of pieces.values()) rest += text.length;
+  const large = (mounts?.fileChars ?? 0) + (stdin === undefined ? 0 : base64Chars(stdin.length));
+  if (rest + large > most) {
+    const [key, text] = [...pieces].reduce((a, b) => (b[1].length > a[1].length ? b : a));
+    throw invalid(
+      `${what} would send the engine ${rest + large} characters of text, more than the ${most} that ` +
+        `one JavaScript string may hold: the memory files and stdin take ${large}, and the other ` +
+        `options ${rest}, of which ${key} takes ${text.length}. Pass less in ${key}, or serve a large ` +
+        "input or file from a provider of your own.",
+      RangeError
+    );
+  }
+  if (mounts) {
+    mounts.writeFiles();
+    pieces.set("mounts", piece("mounts", native.mounts));
+  }
+  if (stdin !== undefined) pieces.set("stdinB64", piece("stdinB64", stdin.toString("base64")));
+  return withinOneString(() => joining(() => `{${[...pieces.values()].join(",")}}`), `the options of ${what}`);
 }
 
 // The output callback, which receives each piece of output as `{ stream, data, truncated }`.
@@ -343,8 +418,10 @@ function prepareTurn(options, session) {
   const o = ownOptions(options, OPTIONS_NAMES.turn);
   checkKeys(o, "turn");
   const onOutput = checkOutput(o);
+  const stdin = stdinOf(o.stdin);
+  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
+  checkSendable({ stdin: stdinChars }, "a turn", testSendableChars ?? undefined);
   const native = {
-    stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
     timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
@@ -353,7 +430,7 @@ function prepareTurn(options, session) {
   };
   assertNoBigInt(native, "options");
   const handlers = Object.assign(Object.create(null), session, { onOutput, outputFailed: false });
-  return { native: jsonOf(native), handlers };
+  return { native: optionsText(native, "a turn", { stdin }), handlers };
 }
 
 function takeSnapshot(options, what) {
@@ -374,6 +451,9 @@ function checkArgs(args) {
     throw invalid("args must be an array of strings");
   }
   if (Object.keys(list).length !== list.length) throw invalid("args must be an array of strings");
+  // A lone surrogate is no text, and would reach the program as U+FFFD without a word.
+  const bad = list.findIndex((a) => !a.isWellFormed());
+  if (bad !== -1) throw invalid(`args[${bad}] holds a lone surrogate, which is not text`);
   return [...list];
 }
 
@@ -404,7 +484,7 @@ class Display {
   constructor(raw) {
     this.data = Object.freeze(
       Object.fromEntries(
-        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "b64") ? Buffer.from(c.b64, "base64") : c.text])
+        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "b64") ? fromBase64(c.b64) : c.text])
       )
     );
     this.truncated = Object.freeze(raw.truncated);
@@ -418,8 +498,8 @@ class Completed {
   constructor(raw) {
     this.exitCode = raw.exitCode;
     this.stopped = raw.stopped;
-    this.stdout = Buffer.from(raw.stdoutB64, "base64");
-    this.stderr = Buffer.from(raw.stderrB64, "base64");
+    this.stdout = fromBase64(raw.stdoutB64);
+    this.stderr = fromBase64(raw.stderrB64);
     this.fuelUsed = raw.fuelUsed;
     this.truncated = raw.truncated;
     this.snapshotMemorySha256 = raw.snapshotMemorySha256;
@@ -482,7 +562,7 @@ function outputCallback(ev, handlers) {
   if (!cb) return null;
   const chunk = Object.freeze({
     stream: ev.stream,
-    data: Buffer.from(ev.bytesB64, "base64"),
+    data: fromBase64(ev.bytesB64),
     truncated: Boolean(ev.truncated),
   });
   return () => cb(chunk);
@@ -501,19 +581,16 @@ function faultOf(kind, message) {
   }
 }
 
-// A string with each lone surrogate made U+FFFD, as a string reaches the addon in any other way.
-function wellFormed(_key, value) {
-  return typeof value === "string" && typeof value.toWellFormed === "function" ? value.toWellFormed() : value;
-}
-
-// An answer as the JSON text the addon reads. JSON carries only what the answer holds as its own,
-// never what a change to `Object.prototype` adds, and a value it cannot carry fails the call it
-// answers.
+// An answer as the JSON text the addon reads, written by the library's own walk: only what the
+// answer holds as its own, and no `toJSON` of any prototype, so a change to `Object.prototype`
+// can neither add to an answer nor turn a denial into an allowing. Each lone surrogate is made
+// U+FFFD, as a string reaches the addon in any other way, and a value the walk cannot write
+// fails the call it answers.
 function wire(answer) {
   try {
-    return JSON.stringify(answer, wellFormed);
+    return jsonText(answer, "the answer", true);
   } catch (err) {
-    return JSON.stringify(faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`));
+    return jsonText(faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`), "the answer", true);
   }
 }
 
@@ -533,13 +610,14 @@ function serveSync(ev, handlers) {
     }
     case "raw":
       try {
-        const out = handlers.onHostCall(Buffer.from(ev.requestB64, "base64"));
+        const out = handlers.onHostCall(fromBase64(ev.requestB64));
         return dropped(out) ? rawAnswer(null) : rawAnswer(out);
       } catch {
         return rawAnswer(null);
       }
     case "file": {
       const adapter = handlers.served.get(ev.mount);
+      if (unsettled.has(adapter)) return { kind: "file", error: cutOff(ev) };
       try {
         const reply = adapter.dispatchSync(ev.request);
         if (dropped(reply)) {
@@ -570,20 +648,76 @@ function serveSync(ev, handlers) {
   }
 }
 
+// How long a mount's call that a stop cut short, or a close a stop or a leave makes, is awaited.
+// A call that has not settled by then never may, so its mount is called no more: a second call
+// beside one still in flight would ask the mount twice at once.
+const GRACE_MS = 1000;
+// The grace a check gives in its place, or null for the library's own.
+let testGraceMs = null;
+
+// The mounts a call of which did not settle within the grace. Nothing reaches one again.
+const unsettled = new WeakSet();
+
+// The answer to a call for a mount that is called no more. A close that keeps nothing is a stop
+// letting a file go, and needs no word in the record; any other call is the mount's fault.
+function cutOff(ev) {
+  const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
+  if (close !== null && typeof close === "object" && close.commit === false) {
+    return { errno: "Canceled", message: "interrupted", is_fault: false };
+  }
+  return { errno: "Io", message: `the mount at ${ev.mount} is called no more, since a call of its never settled`, is_fault: true };
+}
+
+// Wait for `pending` for at most the grace: true if it settled by then. Its rejection, then or
+// later, is caught here, so it never fires as an unhandled one.
+function settlesInGrace(pending) {
+  let timer = null;
+  const settled = pending.then(() => true, () => true);
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), testGraceMs ?? GRACE_MS);
+  });
+  return Promise.race([settled, late]).finally(() => clearTimeout(timer));
+}
+
+// Mark the mount of `ev` as called no more, and the fault its call is answered with. The fault
+// is kept for the call's record too: the engine stops the program at the stop's interrupt before
+// it records the answer.
+function leftUnsettled(adapter, ev, handlers) {
+  unsettled.add(adapter);
+  const ms = testGraceMs ?? GRACE_MS;
+  const message = `the mount at ${ev.mount} did not settle its call within ${ms} ms of the stop, and is called no more`;
+  const kind = Object.keys(ev.request ?? {})[0] ?? "call";
+  const method = kind.replace(/[A-Z]/g, (c, i) => (i === 0 ? "" : "_") + c.toLowerCase());
+  handlers.lateFaults = [...(handlers.lateFaults ?? []), { method, path: ev.mount, error: message }];
+  return { errno: "Io", message, is_fault: true };
+}
+
+// A run's or a turn's result, with each fault the library kept that its record lacks.
+function withLateFaults(result, handlers) {
+  const late = handlers.lateFaults ?? [];
+  const files = result.files;
+  if (late.length === 0 || !files) return result;
+  const missing = late.filter((f) => !files.faults.some((g) => g.error === f.error));
+  return { ...result, files: { ...files, faults: [...files.faults, ...missing] } };
+}
+
 // Wait for `work`, or for the signal or `limitMs`, whichever comes first. A result that stopped
 // carries the work still pending, which the run counts as left running until it settles.
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
 function race(work, signal, limitMs) {
-  const pending = Promise.resolve().then(work);
   // Each result is a record with no prototype, so a key a change to `Object.prototype` adds, such
   // as `stopped`, is never read as the record's own.
   const record = (fields) => Object.assign(Object.create(null), fields);
+  // A call that comes once the signal has aborted is cancelled before the caller's code is
+  // asked, so nothing reaches a mount after a cancel, and no call of it is left running beside
+  // the next.
+  if (signal?.aborted) return Promise.resolve(record({ stopped: "cancelled", pending: Promise.resolve() }));
+  const pending = Promise.resolve().then(work);
   const racers = [pending.then((value) => record({ value }))];
   let timer = null;
   let onAbort = null;
   if (signal) {
-    if (signal.aborted) return Promise.resolve(record({ stopped: "cancelled", pending }));
     racers.push(
       new Promise((resolve) => {
         onAbort = () => resolve(record({ stopped: "cancelled", pending }));
@@ -633,16 +767,29 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
     }
     case "raw":
       try {
-        const out = await race(() => handlers.onHostCall(Buffer.from(ev.requestB64, "base64")), signal, limitMs);
+        const out = await race(() => handlers.onHostCall(fromBase64(ev.requestB64)), signal, limitMs);
         return rawAnswer(out.stopped ? null : out.value);
       } catch {
         return rawAnswer(null);
       }
     case "file": {
       const adapter = handlers.served.get(ev.mount);
+      if (unsettled.has(adapter)) return { kind: "file", error: cutOff(ev) };
+      // A close that keeps nothing is how a stop lets each open file go, so it still reaches
+      // the mount once the signal has aborted, and it is awaited for the grace alone.
+      const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
+      const keepsNothing = close !== null && typeof close === "object" && close.commit === false;
       try {
+        if (keepsNothing) {
+          const pending = Promise.resolve().then(() => adapter.dispatchAsync(ev.request));
+          if (!(await settlesInGrace(pending))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
+          return { kind: "file", reply: await pending };
+        }
         const out = await race(() => adapter.dispatchAsync(ev.request), fileSignal, limitMs);
         if (out.stopped) {
+          // The stop's closes come next, and the mount is never asked twice at once, so the
+          // call the stop cut short is awaited first, for the grace at most.
+          if (!(await settlesInGrace(out.pending))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
           return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         }
         return { kind: "file", reply: out.value };
@@ -672,8 +819,11 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
   }
 }
 
-function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
+// A signal the caller's code aborts as it answers an event, the only time a blocking call lets
+// JavaScript run, stops the run before its next step, as a signal aborted before the call does.
+function driveSync(stepper, handlers, step = () => stepper.stepSync(), signal = null, cancel = null) {
   for (;;) {
+    if (signal?.aborted) cancel();
     const ev = rethrow(step);
     if (ev.kind === "done") return new Completed(ev.result);
     const answer = serveSync(ev, handlers);
@@ -702,19 +852,65 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
       } catch (err) {
         throw normalizeError(err);
       }
-      if (ev.kind === "done") return new Completed(ev.result);
+      if (ev.kind === "done") return new Completed(withLateFaults(ev.result, handlers));
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
       // An answer this package built; `pending` is read as its own, never from a prototype.
       const pending = Object.hasOwn(answer, "pending") ? answer.pending : undefined;
       const rest = Object.assign(Object.create(null), answer);
       delete rest.pending;
-      rethrow(() => answerWith(stepper, handlers, ev.kind, wire(rest)));
+      // A panic in the answer gives the turn up, and the addon asks for its closes on this
+      // thread, which cannot await there. They are kept and made one at a time, each awaited,
+      // before the error is raised, as a leave's are.
+      const closes = handlers.serveClosing ? closesLater(handlers) : null;
+      try {
+        rethrow(() => (closes ? stepper.answer(ev.kind, wire(rest), closes.serve) : stepper.answer(ev.kind, wire(rest))));
+      } catch (err) {
+        await closes?.made();
+        throw err;
+      }
       if (pending) pending.then(() => running.ended(), () => running.ended());
     }
   } finally {
     if (signal) signal.removeEventListener("abort", onAbort);
   }
+}
+
+// Leave a one-shot run whose driver threw, as a session's turn is given up: the addon steps the
+// run to its end here, every later call answered as cancelled without reaching the caller's
+// code, except a close, which is made with `commit` false. What the caller answered before is
+// kept, and nothing more is written or committed. A run a panic ended calls no mount. The
+// caller's error is the one raised, so a failure here is let go.
+function leaveRun(stepper, handlers, serve = (ev) => wire(serveSync(ev, handlers))) {
+  try {
+    stepper.abandon(serve);
+  } catch {
+    // The run had already ended.
+  }
+}
+
+// The closes of an async call's leave. The addon asks for each on the JavaScript thread, which
+// cannot await there, so each is answered at once and kept. `made` then makes them one at a
+// time, each awaited before the next, so the mount is never asked twice at once, and the
+// caller's promise settles only after the last. A close that fails is let go, since the call
+// has no result to hold it, and its rejection is caught, so it never fires as an unhandled one.
+// A close that has not settled within the grace leaves its mount called no more.
+function closesLater(handlers) {
+  const kept = [];
+  return {
+    serve(ev) {
+      kept.push(ev);
+      return wire({ kind: "file", reply: "Unit" });
+    },
+    async made() {
+      for (const ev of kept.splice(0)) {
+        const adapter = handlers.served.get(ev.mount);
+        if (unsettled.has(adapter)) continue;
+        const pending = Promise.resolve().then(() => adapter.dispatchAsync(ev.request));
+        if (!(await settlesInGrace(pending))) unsettled.add(adapter);
+      }
+    },
+  };
 }
 
 // One signal that aborts when either `a` or `b` does, and the function that stops listening.
@@ -732,6 +928,14 @@ function eitherSignal(a, b) {
       b.removeEventListener("abort", abort);
     },
   };
+}
+
+// The options as a plain object's own keys, and the signal among them. The object is checked as
+// plain before any key of it is read, so a proxy or a getter is refused with a code before it
+// runs, and each key is read once.
+function withSignal(options, what) {
+  const o = ownOptions(options, what);
+  return { o, signal: checkSignal(o.signal) };
 }
 
 function checkSignal(signal) {
@@ -817,6 +1021,7 @@ class Session {
 
   _start(code, options) {
     if (typeof code !== "string") throw invalid("run takes the code, a string");
+    if (!code.isWellFormed()) throw invalid("the code holds a lone surrogate, which is not text");
     const { native, handlers } = prepareTurn(options, this._handlers);
     rethrow(() => this._native.startTurn(code, native));
     handlers.serveClosing = (ev) => wire(serveSync(ev, handlers));
@@ -825,17 +1030,25 @@ class Session {
 
   // A quit ends the turn with the program's shutdown, and a mount the caller serves answers its
   // file calls there, as at a close.
-  // A blocking turn cannot see its signal aborted while it runs, but one aborted before it starts
-  // stops the turn before its code runs, as `runAsync` does.
+  // A blocking turn sees its signal only when it calls the caller's code: one aborted before it
+  // starts stops the turn before its code runs, as `runAsync` does, and one aborted in a call of
+  // the caller's stops it once that call returns.
   run(code, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const handlers = this._start(code, options);
-    const serve = (ev) => wire(serveSync(ev, this._handlers));
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.turn);
+    const handlers = this._start(code, o);
+    const cancel = () => this._native.cancelTurn();
+    // A quit's shutdown runs inside one step, and its file calls are the only time JavaScript
+    // runs then. A signal aborted in one is passed to the engine before the next call, so the
+    // files not yet handed over are closed with no commit and the turn ends cancelled.
+    const serve = (ev) => {
+      const answer = wire(serveSync(ev, this._handlers));
+      if (signal?.aborted) cancel();
+      return answer;
+    };
     try {
-      if (signal?.aborted) this._native.cancelTurn();
-      return driveSync(this._native, handlers, () => this._native.stepSync(serve));
+      return driveSync(this._native, handlers, () => this._native.stepSync(serve), signal, cancel);
     } catch (err) {
-      this._abandon(handlers);
+      this._abandon(handlers.serveClosing);
       throw err;
     } finally {
       this._ended();
@@ -843,15 +1056,17 @@ class Session {
   }
 
   async runAsync(code, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const handlers = this._start(code, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.turn);
+    const handlers = this._start(code, o);
     const either = eitherSignal(signal, this._closing.signal);
     try {
       // A close takes effect between file calls: one in flight is awaited, so the mount is
       // never asked twice at once.
       return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn(), signal);
     } catch (err) {
-      this._abandon(handlers);
+      const closes = closesLater(handlers);
+      this._abandon(closes.serve);
+      await closes.made();
       throw err;
     } finally {
       either.release();
@@ -862,8 +1077,8 @@ class Session {
   // A turn's event is always either answered or abandoned by the thread that holds it, and no
   // path leaves it neither. A driver that throws answers its event no more, so it is given up:
   // the turn ends here, and the session with it.
-  _abandon(handlers) {
-    this._native.abandon(handlers.serveClosing);
+  _abandon(serve) {
+    this._native.abandon(serve);
   }
 
   snapshot() {
@@ -948,6 +1163,7 @@ class Wasiverse {
             cacheDir: checkText(o.cacheDir, "cacheDir"),
             disableCache: checkSwitch(o.disableCache, "disableCache"),
             pooling: checkSwitch(o.pooling, "pooling"),
+            trustCopiedCache: checkSwitch(o.trustCopiedCache, "trustCopiedCache"),
             testCatalogPath: testCatalog(ownTestCatalog(options) ?? testCatalogPath),
             protected: protectedDirs,
           })
@@ -991,23 +1207,31 @@ class Wasiverse {
 
   // Run a downloaded catalog program by name or alias, and wait for it to end.
   // A signal aborted before the call starts stops the run before it runs anything; one aborted
+  // in a call of the caller's code stops it once that call returns, and one aborted otherwise
   // while it runs cannot be seen until it returns.
   run(program, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._start(program, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.run);
+    const { stepper, handlers } = this._start(program, args, o);
     try {
-      if (signal?.aborted) stepper.cancel();
-      return driveSync(stepper, handlers);
+      return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
+    } catch (err) {
+      leaveRun(stepper, handlers);
+      throw err;
     } finally {
       stepper.close();
     }
   }
 
   async runAsync(program, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._start(program, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.run);
+    const { stepper, handlers } = this._start(program, args, o);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
+    } catch (err) {
+      const closes = closesLater(handlers);
+      leaveRun(stepper, handlers, closes.serve);
+      await closes.made();
+      throw err;
     } finally {
       stepper.close();
     }
@@ -1016,21 +1240,28 @@ class Wasiverse {
   // Run a WebAssembly module of the caller's own; `args` is the list it sees, its name first.
   // A signal aborted before the call starts stops the run, as for `run`.
   runWasm(wasm, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._startWasm(wasm, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.wasm);
+    const { stepper, handlers } = this._startWasm(wasm, args, o);
     try {
-      if (signal?.aborted) stepper.cancel();
-      return driveSync(stepper, handlers);
+      return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
+    } catch (err) {
+      leaveRun(stepper, handlers);
+      throw err;
     } finally {
       stepper.close();
     }
   }
 
   async runWasmAsync(wasm, args, options) {
-    const signal = checkSignal(ownValue(options, "signal"));
-    const { stepper, handlers } = this._startWasm(wasm, args, options);
+    const { o, signal } = withSignal(options, OPTIONS_NAMES.wasm);
+    const { stepper, handlers } = this._startWasm(wasm, args, o);
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
+    } catch (err) {
+      const closes = closesLater(handlers);
+      leaveRun(stepper, handlers, closes.serve);
+      await closes.made();
+      throw err;
     } finally {
       stepper.close();
     }
@@ -1068,8 +1299,8 @@ class Wasiverse {
       what.packages = list === null ? null : [...list];
     }
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
-    const { native } = prepareOptions(rest, "session");
-    const whatText = jsonOf(what);
+    const { native } = prepareOptions(rest, "session", "a snapshot");
+    const whatText = withinOneString(() => jsonText(what, "makeSnapshot's source"), "makeSnapshot's source");
     return new Snapshot(
       rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),
       this
@@ -1136,6 +1367,30 @@ module.exports = {
   manual: (name) => front().manual(name),
   stats: () => front().stats(),
 };
+
+// Only an addon built with the test switches takes a limit of a check's own on the characters
+// a run sends as one string.
+Object.defineProperty(module.exports, TEST_SENDABLE_CHARS, {
+  set(chars) {
+    if (chars !== null && !hasTestSwitches(loadNative())) {
+      throw invalid("this build of wasiverse has no test switches, so it takes no test limit on the text sent");
+    }
+    testSendableChars = chars;
+  },
+  enumerable: false,
+});
+
+// Only an addon built with the test switches takes a grace of a check's own, so a check of a
+// call that never settles waits less than the library's second.
+Object.defineProperty(module.exports, TEST_GRACE_MS, {
+  set(ms) {
+    if (ms !== null && !hasTestSwitches(loadNative())) {
+      throw invalid("this build of wasiverse has no test switches, so it takes no test grace");
+    }
+    testGraceMs = ms;
+  },
+  enumerable: false,
+});
 
 Object.defineProperty(module.exports, TEST_CATALOG, {
   set(path) {

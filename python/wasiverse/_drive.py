@@ -110,9 +110,11 @@ class _Interrupt:
     to a wakeup socket by the C handler at once, is what stops the program and its tools; the
     handler then marks the call, and the loop raises `KeyboardInterrupt` once it has ended."""
 
-    def __init__(self, run: Any, answers: Answers) -> None:
+    def __init__(self, run: Any, answers: Answers, *, leaves: bool) -> None:
         self.raised = False
         self._run, self._answers = run, answers
+        # A session's caller leaves its turn at Ctrl-C, and the session ends as a leave ends it.
+        self._cancel = run.cancel_leaving if leaves else run.cancel
         self._prev: Any = signal.getsignal(signal.SIGINT)
         self._reader, writer = socket.socketpair()
         writer.setblocking(False)
@@ -125,7 +127,7 @@ class _Interrupt:
         self._watcher.start()
 
     def _stop(self) -> None:
-        self._run.cancel()
+        self._cancel()
         self._answers.cancel_tools()
 
     def _on_sigint(self, _signum: int, _frame: Any) -> None:
@@ -151,12 +153,17 @@ class _Interrupt:
         self._watcher.join(timeout=1.0)
 
 
-def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) -> dict[str, Any]:
+def drive_sync(
+    run: Any, answers: Answers, *, cancel: threading.Event | None, leaves: bool = False
+) -> dict[str, Any]:
     """Step `run` to its end on this thread. Ctrl-C and the caller's `cancel` stop the program,
-    and Ctrl-C is raised again once it has stopped."""
+    and Ctrl-C is raised again once it has stopped. With `leaves`, a session's turn, Ctrl-C is
+    the caller leaving the turn, and its owner ends the session as a leave ends it."""
     done_ev, watcher = _start_cancel_bridge(cancel, run)
     interrupt = (
-        _Interrupt(run, answers) if threading.current_thread() is threading.main_thread() else None
+        _Interrupt(run, answers, leaves=leaves)
+        if threading.current_thread() is threading.main_thread()
+        else None
     )
     try:
         while True:
@@ -210,8 +217,13 @@ async def drain(in_flight: asyncio.Future[Any], cancel: Callable[[], None] | Non
             break
 
 
-def _file_call_cancelled(run: Any) -> None:
-    """Answer the file call a cancelled task was waiting on: the call was cancelled."""
+def _given_up(run: Any, answers: Answers | None, request: dict[str, Any]) -> None:
+    """Answer a file call of a run its caller has left: the call is cancelled. With `answers`, a
+    one-shot run's, a close is still made, with no commit, so the mount lets the file go and
+    keeps none of what it was not answered for: the caller never takes the run's result, and
+    nothing is written or committed after it left."""
+    if answers is not None and request.get("op") == "close":
+        answers.dispatcher.handle_sync(0, {**request, "commit": False})
     run.answer_file(_mounts._err_reply(0, Errno.ECANCELED))
 
 
@@ -219,25 +231,33 @@ async def _stop_cancelled(
     loop: asyncio.AbstractEventLoop,
     pool: concurrent.futures.Executor,
     run: Any,
-    answer: Callable[[Any], None] | None,
+    held: dict[str, Any] | None,
+    answers: Answers | None,
 ) -> None:
-    """A task cancelled while its call waited on the caller's code. The program is told to stop
-    and stepped until it has, so the call ends `cancelled` here as it does when the cancel lands
-    during a step, whichever moment the cancel found. `answer` gives the waiting call its
-    answer first, where the wait has not given one. An event that cannot be answered here is
-    left for the call's owner to end."""
+    """A task cancelled while its call waited on the caller's code or on a step. The program is
+    told to stop and stepped until it has, so the call ends `cancelled` here as it does when the
+    cancel lands during a step, whichever moment the cancel found. `held` is the event the call
+    still holds, answered first. A file call goes by `_given_up`, its `answers` a one-shot run's;
+    without them, a session's, the first file call is left for the call's owner to end."""
     run.cancel()
     try:
-        if answer is not None:
-            answer(run)
+        event = held
         while True:
+            if event is not None:
+                kind = event["kind"]
+                if kind == "done":
+                    return
+                if kind in ("gate", "tool"):
+                    run.answer_cancelled()
+                elif kind == "raw":
+                    run.answer_raw(None)
+                elif kind == "fs":
+                    if answers is None:
+                        return
+                    _given_up(run, answers, event["request"])
             in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
             await drain(in_flight, run.cancel)
-            kind = in_flight.result()["kind"]
-            if kind in ("gate", "tool"):
-                run.answer_cancelled()
-            elif kind != "output":
-                return
+            event = in_flight.result()
     except BaseException:
         return
 
@@ -296,7 +316,13 @@ async def _drive_async(
         try:
             event = await asyncio.shield(in_flight)
         except asyncio.CancelledError:
-            await drain(in_flight, run.cancel)
+            # A session's caller leaves its turn, and its owner ends the session as a leave
+            # ends it, even when the step it waited for ends the turn.
+            await drain(in_flight, run.cancel_leaving if abandons else run.cancel)
+            # A one-shot run's step may have handed back a file call, such as a close of its
+            # exit, that the leave must still end; a session's owner ends its turn itself.
+            if not abandons and not in_flight.cancelled() and in_flight.exception() is None:
+                await _stop_cancelled(loop, pool, run, in_flight.result(), answers)
             raise
         except BaseException as exc:
             raise translate_native_error(exc) from None
@@ -316,7 +342,7 @@ async def _drive_async(
                 # could let the turn end by its own ending, which hands its files over and runs
                 # the shutdown after the caller has left.
                 if not abandons:
-                    await _stop_cancelled(loop, pool, run, _file_call_cancelled)
+                    await _stop_cancelled(loop, pool, run, event, answers)
                 raise
             run.answer_file(reply)
         elif kind in ("gate", "tool") and answers.tools is not None:
@@ -325,6 +351,6 @@ async def _drive_async(
             except asyncio.CancelledError:
                 # No file call is held, so stopping the program here ends the turn by the stop's
                 # row, which hands nothing over and runs no shutdown, and the turn ends
-                # `cancelled`.
-                await _stop_cancelled(loop, pool, run, None)
+                # `cancelled`. The wait has answered the call itself.
+                await _stop_cancelled(loop, pool, run, None, None if abandons else answers)
                 raise

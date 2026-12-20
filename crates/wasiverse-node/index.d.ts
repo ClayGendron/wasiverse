@@ -122,6 +122,8 @@ export interface WasiverseOptions {
   cacheDir?: string;
   /** Keep no compiled programs. */
   disableCache?: boolean;
+  /** Load a cache copied from another folder or host; a compiled program is native code, so copy only a cache you made. */
+  trustCopiedCache?: boolean;
   /** Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand. */
   pooling?: boolean;
 }
@@ -171,13 +173,26 @@ export interface PathListEntry {
 }
 
 /**
- * Files a mount holds in memory, by path, with empty folders. A path may begin with one `/`,
- * and a folder may end with one. A name the mount would lose is refused with
- * `ERR_WASIVERSE_INVALID`, and the bytes are copied once, when the source is made.
+ * Files a mount holds in memory, by path, with empty folders. `files` is a plain object, whose
+ * own string keys are each a file, or a `Map` whose keys are strings. `dirs` is any iterable
+ * of paths but a string. A path may begin with one `/`, and a folder may end with one. A name
+ * the mount would lose, and any other kind of argument, is refused with `ERR_WASIVERSE_INVALID`.
+ * The bytes are copied once, when the source is made. A run's options cross to the engine as
+ * text in one JavaScript string. Its memory files, their names and folders, and its stdin, the
+ * bytes as base64, may take the runtime's longest string less 1 MiB, 535,822,312 characters in
+ * Node, about 383 MiB of bytes. The other options share what is left, at least that 1 MiB. A run,
+ * a session, a snapshot, or a turn with more is refused with `ERR_WASIVERSE_INVALID` before its
+ * memory files and stdin are written as text, in words that give each part's size.
  */
 export declare class MemorySource {
-  constructor(files: Record<string, Buffer | Uint8Array | string>, dirs?: string[]);
-  /** Each file's name within the mount, with no leading `/`, and a copy of its bytes. */
+  constructor(
+    files: Record<string, Buffer | Uint8Array | string> | Map<string, Buffer | Uint8Array | string>,
+    dirs?: Iterable<string>
+  );
+  /**
+   * Each file's name within the mount, with no leading `/`, and a copy of its bytes in memory of
+   * its own.
+   */
   readonly files: Readonly<Record<string, Buffer>>;
   /** Empty folders, by name within the mount, with no leading or trailing `/`. */
   readonly dirs: readonly string[];
@@ -199,9 +214,78 @@ export interface WritableFileProvider extends FileProvider {
   rename(oldPath: string, newPath: string): void | Errno | Promise<void | Errno>;
 }
 
-/** A mount served by open handle: one function answers each file request as the engine writes it. */
+/** What an open asks for beyond reading and writing. */
+export interface OpenFlags {
+  create: boolean;
+  exclusive: boolean;
+  truncate: boolean;
+}
+
+/** How the program asked an open file to be written. */
+export interface FdFlags {
+  append: boolean;
+  dsync: boolean;
+  nonblock: boolean;
+  rsync: boolean;
+  sync: boolean;
+}
+
+/** What a request to set a file's times asks for one time: a time is always a `BigInt` of nanoseconds since 1970. */
+export type TimeSpec = "Omit" | "Now" | { TimestampNs: bigint };
+
+/**
+ * A file request a `{ handle }` mount answers, named by its one key. Each field has one type
+ * whatever its size. A time is always a `BigInt`. A handle, an offset, a size, and a length are
+ * always numbers: a handle is the number the open answered, and no request carries an offset or
+ * a size past 2^53 - 1, since the library answers such a request itself.
+ */
+export type FileRequest =
+  | {
+      Open: {
+        mount_id: number;
+        path: string;
+        folder_only: boolean;
+        follow_symlinks: boolean;
+        open_flags: OpenFlags;
+        access: "ReadOnly" | "WriteOnly" | "ReadWrite";
+        fd_flags: FdFlags;
+      };
+    }
+  | { ReadAt: { mount_id: number; handle: number; offset: number; max_bytes: number } }
+  | { Write: { mount_id: number; handle: number; target: "Append" | { At: number }; data: number[] } }
+  | { SetSize: { mount_id: number; handle: number; size: number } }
+  | { SetFlags: { mount_id: number; handle: number; fd_flags: FdFlags } }
+  | { StatHandle: { mount_id: number; handle: number } }
+  | { Sync: { mount_id: number; handle: number; data_only: boolean } }
+  | { Close: { mount_id: number; handle: number; commit: boolean } }
+  | { ReaddirPage: { mount_id: number; handle: number; cursor: string | null; max_entries: number } }
+  | { StatPath: { mount_id: number; path: string; follow_symlinks: boolean } }
+  | { Mkdir: { mount_id: number; path: string } }
+  | { Remove: { mount_id: number; path: string } }
+  | { Rmdir: { mount_id: number; path: string } }
+  | { Rename: { mount_id: number; old_path: string; new_path: string } }
+  | {
+      SetTimes: {
+        mount_id: number;
+        path: string | null;
+        handle: number | null;
+        follow_symlinks: boolean;
+        atim: TimeSpec;
+        mtim: TimeSpec;
+      };
+    }
+  | { Readlink: { mount_id: number; path: string } }
+  | { Symlink: { mount_id: number; target: string; link_path: string } }
+  | { Link: { mount_id: number; old_path: string; new_path: string; follow_symlinks: boolean } };
+
+/**
+ * A mount served by open handle: one function answers each file request as the engine writes it.
+ * A request that changes files and carries no value back, such as `Mkdir` or `Close`, is answered
+ * with nothing, `"Unit"`, or an `Errno`, and a `Write` with `{ Written: n }`, from 0 to the bytes
+ * it was given. Any other answer is a fault, and the change the function made may stand.
+ */
 export interface HandleFileProvider {
-  handle(request: Record<string, unknown>): unknown | Promise<unknown>;
+  handle(request: FileRequest): unknown | Promise<unknown>;
 }
 
 /** A folder a program sees at `sandboxPath`, whose files `source` serves. */
@@ -341,19 +425,13 @@ export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPat
    * requests are then told there is no host. */
   allowHostCall?: boolean;
   /** The largest file compiled, in bytes. Default 128 MiB. Nothing stops a compile once it
-   * starts, so these four refuse a file before it does. */
+   * starts, so these two refuse a file before it does. */
   maxWasmBytes?: number | null;
-  /** The most branches one function may hold. A branch is a place where the compiled function
-   * may jump: each block, loop, if, else, try_table, catch, br, br_if, br_on_null,
-   * br_on_non_null, br_table target, call_indirect, and table.get, and each call or throw inside
-   * a try_table that catches. Default 25,000. */
-  maxWasmBranches?: number | null;
-  /** The most of one function's branches times its locals, its parameters among them. Default
-   * 1,500,000. */
-  maxWasmBranchLocals?: number | null;
-  /** The most of one function's branches times the values its blocks carry: what each block,
-   * loop, if, and try_table takes and gives, and what each catch receives. Default 30,000,000. */
-  maxWasmBranchValues?: number | null;
+  /** The highest estimated compile cost one function may have, an estimate computed from the
+   * function's shape whose formula may change between releases. It guards against shapes known
+   * to make a compile grow far faster than the file, and does not bound a compile's time or
+   * memory. Default 1,000. */
+  maxWasmFunctionCost?: number | null;
 }
 
 export interface SessionOptions extends CommonOptions {
@@ -665,10 +743,13 @@ export type ErrnoName =
   | "EXDEV";
 
 /**
- * The errors a mount's code may give a file call. Each is one frozen value, compared by
- * identity, so a string a mount returns is always data. Return one from any method, or throw an
- * error whose `code` is one or its name; any other error is `EIO`. `EOPNOTSUPP` is read as
- * `ENOTSUP`. `String(Errno.ENOENT)` is `"ENOENT"`.
+ * The errors a mount's code may give a file call. Each is one frozen value, so a string a mount
+ * returns is always data. An errno from another copy of the library in the same process counts
+ * too, but a structured clone or a JSON copy of one does not: throw an error whose `code` is the
+ * errno's name where a value may have crossed such a copy. Return one from any method, a handle
+ * provider's `handle` among them, or throw an error whose `code` is one or its name; any other
+ * error is `EIO`.
+ * `EOPNOTSUPP` is read as `ENOTSUP`. `String(Errno.ENOENT)` is `"ENOENT"`.
  */
 export declare class Errno {
   private constructor();

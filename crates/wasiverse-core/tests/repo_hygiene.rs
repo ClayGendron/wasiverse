@@ -290,14 +290,20 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
         if path.ends_with(self_path.file_name().unwrap()) {
             continue;
         }
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
-        };
         let rel = path.strip_prefix(root).unwrap_or(path);
         let is_patch = rel.extension().and_then(|e| e.to_str()) == Some("patch");
         // A violation names its file with forward slashes on every system, so the report reads
         // the same wherever the scan runs.
         let shown = rel.to_string_lossy().replace('\\', "/");
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                violations.push(format!("{shown}: could not read file: {err}"));
+                continue;
+            }
+        };
+        // Decode lossily so a non-UTF-8 byte sequence cannot hide a citation or embedder name.
+        let content = String::from_utf8_lossy(&bytes);
         let mut prev = "";
         for (idx, line) in content.lines().enumerate() {
             let before = std::mem::replace(&mut prev, line);
@@ -527,4 +533,41 @@ fn a_citation_split_across_lines_or_in_any_file_kind_fails_the_scan() {
         );
     }
     assert_eq!(violations.len(), planted.len(), "{violations:?}");
+}
+
+#[test]
+fn a_non_utf8_file_is_scanned_and_not_skipped() {
+    let root = repo_root();
+    let forbidden = load_forbidden_embedders(&root);
+    let planted = &forbidden[0];
+    let tree = tempfile::tempdir().expect("temporary tree");
+
+    let citation_path = tree.path().join("scripts/non_utf8_citation.py");
+    fs::create_dir_all(citation_path.parent().unwrap()).unwrap();
+    fs::write(&citation_path, b"\xff\xfe\n# Fixed in round 3.\n").unwrap();
+
+    let embedder_path = tree.path().join("crates/demo/src/non_utf8_embedder.rs");
+    fs::create_dir_all(embedder_path.parent().unwrap()).unwrap();
+    let mut embedder_bytes = b"\xff\xfe\n// ".to_vec();
+    embedder_bytes.extend_from_slice(planted.as_bytes());
+    embedder_bytes.push(b'\n');
+    fs::write(&embedder_path, embedder_bytes).unwrap();
+
+    let clean_path = tree.path().join("scripts/non_utf8_clean.py");
+    fs::write(&clean_path, b"\xff\xfe\n# clean bytes\n").unwrap();
+
+    let files = collect_scanned_files(tree.path());
+    assert_eq!(files.len(), 3, "{files:?}");
+    let violations = scan_violations(tree.path(), &files, &forbidden);
+    assert_eq!(violations.len(), 2, "{violations:?}");
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.starts_with("scripts/non_utf8_citation.py:2:"))
+    );
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.starts_with("crates/demo/src/non_utf8_embedder.rs:2:"))
+    );
 }

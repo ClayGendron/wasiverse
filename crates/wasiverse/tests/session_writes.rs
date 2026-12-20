@@ -900,6 +900,71 @@ fn a_session_dropped_while_its_caller_panics_calls_no_mount() {
 }
 
 #[test]
+fn a_mount_that_panics_in_the_callers_own_loop_is_called_no_more() {
+    // A caller that steps by hand serves its mount itself, and the mount panics at the sync of
+    // `a`. The caller catches the panic outside its loop, so the panic left the event it held,
+    // and keeps the session. The mount is called no more: the turn's later calls to it, a later
+    // turn's, and the drop's closes each fail without reaching it, and the turn's record names
+    // the first such call as a fault.
+    let ledger = Arc::new(Ledger {
+        panic_at: Some("sync a"),
+        ..Ledger::default()
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(ledger.clone()),
+                "/work",
+            )];
+            opts
+        })
+        .unwrap();
+    session.start("n", TurnOptions::default()).unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loop {
+            match session.step().unwrap() {
+                Next::Event(Event::File { request, .. }) => {
+                    session.answer(Answer::File(ledger.serve(request))).unwrap();
+                }
+                Next::Event(_) => {}
+                Next::Done(_) => break,
+            }
+        }
+    }));
+    assert!(caught.is_err(), "the panic reached the caller");
+    let seen = ["write a", "write b", "sync a"];
+    assert_eq!(ledger.entries(), seen);
+    // The caller answers the call it left, and steps the turn to its end.
+    session
+        .answer(Answer::File(Err(FsError::errno(Errno::Io))))
+        .unwrap();
+    let done = loop {
+        match session.step().unwrap() {
+            Next::Event(Event::File { request, .. }) => {
+                session.answer(Answer::File(ledger.serve(request))).unwrap();
+            }
+            Next::Event(_) => {}
+            Next::Done(done) => break done,
+        }
+    };
+    assert_eq!(ledger.entries(), seen);
+    let faults: Vec<_> = done.files.faults.iter().map(|f| &f.method).collect();
+    assert_eq!(faults, ["sync"], "{:?}", done.files.faults);
+    assert!(
+        done.files.faults[0].error.contains("panicked"),
+        "{:?}",
+        done.files.faults
+    );
+    session.run("n", TurnOptions::default()).unwrap();
+    assert_eq!(ledger.entries(), seen);
+    drop(session);
+    assert_eq!(ledger.entries(), seen);
+}
+
+#[test]
 fn an_abandon_whose_close_panics_calls_that_mount_no_more_and_returns() {
     // The caller gives up `a`'s write while the program runs. The stop closes `a` with no
     // commit, and the mount panics there. The panic is caught at that call, the mount is called
@@ -939,4 +1004,204 @@ fn an_abandon_whose_close_panics_calls_that_mount_no_more_and_returns() {
     assert_eq!(ledger.entries(), ["close a keeps=false"]);
     assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
     assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+}
+
+#[test]
+fn a_caller_that_leaves_once_its_turn_has_ended_ends_the_session_with_no_shutdown() {
+    // A binding steps a turn for a caller, and the caller leaves, by a cancel or an interrupt,
+    // in the step that ends the turn: the turn handed its file over, and the caller never took
+    // its result. The session ends `closed` with the shutdown skipped, and the file still open
+    // is closed with no commit, since a shutdown would write after the caller left.
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let kept = Arc::new(Kept::default());
+    let session = wv
+        .open_session("scribe", {
+            let mut o = SessionOptions::default();
+            o.mounts = vec![Mount::writable(
+                MountSource::Provider(kept.clone()),
+                "/work",
+            )];
+            o
+        })
+        .unwrap();
+    session.run("n", TurnOptions::default()).unwrap();
+    assert_eq!(*kept.0.lock().unwrap(), ["sync"]);
+    wasiverse::internal::leave(&session);
+    assert_eq!(*kept.0.lock().unwrap(), ["sync", "close keeps=false"]);
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+}
+
+/// A mount that serves as `inner` does, and trips `cancel` once it has answered the call `at`
+/// names, as a caller's code that cancels from inside its own mount does.
+struct Trips {
+    inner: Arc<Ledger>,
+    at: &'static str,
+    cancel: CancelHandle,
+}
+
+impl HandleFileProvider for Trips {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let call = Ledger::call(&request);
+        let answer = self.inner.serve(request);
+        if call == self.at {
+            self.cancel.cancel();
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_cancel_during_a_turns_hand_over_ends_the_turn_and_the_session_cancelled() {
+    // The turn holds two files, `a` and `b`, and the caller's mount cancels the turn from inside
+    // the hand-over's call for `a`. What the mount answered stays answered. Nothing more is
+    // synced or committed: each file still open is closed with no commit. The turn is stopped
+    // `cancelled`, and the session ends with it, its shutdown skipped, whatever ending the
+    // program had made.
+    let rows: [(&str, &str, &[&str]); 3] = [
+        (
+            "n",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        (
+            "q",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        ("x", "close a", &["close b keeps=false"]),
+    ];
+    for (code, at, after) in rows {
+        let ledger = Arc::new(Ledger::default());
+        let cancel = CancelHandle::new();
+        let trips = Arc::new(Trips {
+            inner: ledger.clone(),
+            at,
+            cancel: cancel.clone(),
+        });
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let session = wv
+            .open_session("duet", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(MountSource::Provider(trips), "/work")];
+                opts
+            })
+            .unwrap();
+        let mut opts = TurnOptions::default();
+        opts.cancel = Some(cancel);
+        let done = session.run(code, opts).unwrap();
+        let entries = ledger.entries();
+        let tripped = entries.iter().position(|e| e.starts_with(at)).unwrap();
+        let row = format!("{code} at {at}: {entries:?}");
+        assert_eq!(entries[tripped + 1..], *after, "{row}");
+        assert_eq!(done.stopped, Some(StopReason::Cancelled), "{row}");
+        assert_eq!(
+            session.ended_reason(),
+            Some(SessionEnd::Stopped(StopReason::Cancelled)),
+            "{row}"
+        );
+        assert_eq!(
+            session.shutdown_outcome(),
+            Some(ShutdownOutcome::Skipped),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_cancel_during_a_quits_shutdown_ends_the_turn_and_the_session_cancelled() {
+    // The program quits, so its shutdown runs before the turn's result is made, and the
+    // caller's mount cancels the turn from inside the shutdown's committing close of `a`. What
+    // the mount answered stays answered, `b` is closed with no commit, the turn is stopped
+    // `cancelled`, and so is the session, its shutdown cut short.
+    let ledger = Arc::new(Ledger::default());
+    let cancel = CancelHandle::new();
+    let trips = Arc::new(Trips {
+        inner: ledger.clone(),
+        at: "close a",
+        cancel: cancel.clone(),
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(MountSource::Provider(trips), "/work")];
+            opts
+        })
+        .unwrap();
+    let mut opts = TurnOptions::default();
+    opts.cancel = Some(cancel);
+    let done = session.run("q", opts).unwrap();
+    assert_eq!(
+        ledger.entries(),
+        [
+            "write a",
+            "write b",
+            "sync a",
+            "sync b",
+            "close a keeps=true",
+            "close b keeps=false"
+        ]
+    );
+    assert_eq!(done.stopped, Some(StopReason::Cancelled));
+    assert_eq!(
+        session.ended_reason(),
+        Some(SessionEnd::Stopped(StopReason::Cancelled))
+    );
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Stopped));
+    session.close();
+    assert_eq!(ledger.entries().len(), 6);
+}
+
+#[test]
+fn an_abandon_of_a_finished_turn_whose_close_panics_ends_with_its_shutdown_skipped() {
+    // The turn has ended and hands its files over. The caller gives up the sync of `a`, so the
+    // program's shutdown is not to run, and the mount panics as `a` is closed with no commit.
+    // The panic leaves the abandon, the mount is called no more, and the session still ends
+    // as an abandon ends it, its shutdown skipped. Dropping it then calls the mount no more.
+    let ledger = Arc::new(Ledger {
+        panic_at: Some("close a"),
+        poison: true,
+        ..Ledger::default()
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(ledger.clone()),
+                "/work",
+            )];
+            opts
+        })
+        .unwrap();
+    session.start("n", TurnOptions::default()).unwrap();
+    loop {
+        match session.step().unwrap() {
+            Next::Event(Event::File { request, .. }) if Ledger::call(&request) == "sync a" => {
+                break;
+            }
+            Next::Event(Event::File { request, .. }) => {
+                session.answer(Answer::File(ledger.serve(request))).unwrap();
+            }
+            Next::Event(_) => {}
+            Next::Done(_) => panic!("the turn ended before sync a"),
+        }
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.abandon()));
+    assert_eq!(
+        ledger.entries(),
+        ["write a", "write b", "close a keeps=false"]
+    );
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+    drop(session);
+    assert_eq!(
+        ledger.entries(),
+        ["write a", "write b", "close a keeps=false"]
+    );
 }

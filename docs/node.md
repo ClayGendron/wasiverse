@@ -26,7 +26,7 @@ process.stdout.write(done.stdout);
 
 A program that is not downloaded throws an error whose code is `ERR_WASIVERSE_NOT_DOWNLOADED`. Its message names the command that fetches it. A download that cannot reach a file, or cannot write it to the store, throws an error whose code is `ERR_WASIVERSE_DOWNLOAD_FAILED`. Its message names the file and the reason.
 
-A program reads standard input from `stdin`, a string or a `Buffer`, and its environment from `env`.
+A program reads standard input from `stdin`, a string, a `Buffer`, or a `Uint8Array`, and its environment from `env`.
 
 ```js
 import { run } from "wasiverse";
@@ -172,7 +172,7 @@ call list_invoices ok
 
 wasiverse checks every call's arguments against the schema before your function runs. The function may return a value or a promise. A sync run such as `run` cannot wait for a promise, and the program reads the call as failed. The result's `tools` records every call the program made, including the listing of the tools.
 
-An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A value JSON cannot carry, such as `NaN`, a function, or an object that holds itself, fails the call, as an error the tool throws does. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
+An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A value JSON cannot carry, such as `NaN`, a function, an object that holds itself, or one that holds a value more than 62 levels below it, fails the call, as an error the tool throws does. The 62 levels are the most the [tool protocol](tool-protocol.md) carries, in a result as in a call's `args`. A value's own `toJSON`, or its class's, such as a `Date`'s, gives the value sent. A `toJSON` that every object or every array inherits is never called. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
 
 Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to deny the call. A call whose arguments hold a key named `__proto__` fails as a `ToolError` before your function is called, since a merge in your function could change a prototype with that key. `timeoutMs` in a tool's spec limits one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Offer Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools. [Calling Tools From a Program](programs.md#calling-tools-from-a-program) shows the call in each program that has tools.
 

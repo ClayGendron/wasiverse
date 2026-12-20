@@ -14,8 +14,9 @@ import json
 import math
 import operator
 import os
+import re
 import types
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -160,18 +161,27 @@ class FileProvider(Protocol):
     def read(self, path: str) -> Any: ...
 
 
-class WritableFileProvider(FileProvider, Protocol):
-    """Writable path-based virtual filesystem provider protocol."""
+# What a method that changes files returns: nothing, or the `Errno` it failed with, at once or
+# when awaited. Any other value is the provider's fault when it runs, so a type checker refuses
+# it too, such as the count `Path.write_bytes` returns.
+_Changed = Errno | None | Awaitable[Errno | None]
 
-    def write(self, path: str, data: bytes) -> Any: ...
-    def mkdir(self, path: str) -> Any: ...
-    def remove(self, path: str) -> Any: ...
-    def rmdir(self, path: str) -> Any: ...
-    def rename(self, old_path: str, new_path: str) -> Any: ...
+
+class WritableFileProvider(FileProvider, Protocol):
+    """Writable path-based virtual filesystem provider protocol. Each method that changes files
+    returns `None`, or an `Errno`."""
+
+    def write(self, path: str, data: bytes) -> _Changed: ...
+    def mkdir(self, path: str) -> _Changed: ...
+    def remove(self, path: str) -> _Changed: ...
+    def rmdir(self, path: str) -> _Changed: ...
+    def rename(self, old_path: str, new_path: str) -> _Changed: ...
 
 
 class HandleFileProvider(Protocol):
-    """Handle-based virtual filesystem provider protocol (9 handle ops + 5 path ops + optional)."""
+    """Handle-based virtual filesystem provider protocol (9 handle ops + 5 path ops + optional).
+    A method that changes files, or an open file's state, returns `None` or an `Errno`, and
+    `write` returns the count of bytes it wrote."""
 
     def open(
         self,
@@ -188,20 +198,22 @@ class HandleFileProvider(Protocol):
     def read_at(self, handle: int, offset: int, max_bytes: int) -> Any: ...
     def write(
         self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
-    ) -> Any: ...
-    def set_size(self, handle: int, size: int) -> Any: ...
-    def set_flags(self, handle: int, *, append: bool = False, nonblock: bool = False) -> Any: ...
+    ) -> int | Errno | Awaitable[int | Errno]: ...
+    def set_size(self, handle: int, size: int) -> _Changed: ...
+    def set_flags(
+        self, handle: int, *, append: bool = False, nonblock: bool = False
+    ) -> _Changed: ...
     def stat_handle(self, handle: int) -> Any: ...
-    def sync(self, handle: int, *, data_only: bool = False) -> Any: ...
-    def close(self, handle: int, *, commit: bool = True) -> Any: ...
+    def sync(self, handle: int, *, data_only: bool = False) -> _Changed: ...
+    def close(self, handle: int, *, commit: bool = True) -> _Changed: ...
     def readdir_page(
         self, handle: int, cursor: str | None = None, max_entries: int = 256
     ) -> Any: ...
     def stat_path(self, path: str, *, follow_symlinks: bool = True) -> Any: ...
-    def mkdir(self, path: str) -> Any: ...
-    def remove(self, path: str) -> Any: ...
-    def rmdir(self, path: str) -> Any: ...
-    def rename(self, old_path: str, new_path: str) -> Any: ...
+    def mkdir(self, path: str) -> _Changed: ...
+    def remove(self, path: str) -> _Changed: ...
+    def rmdir(self, path: str) -> _Changed: ...
+    def rename(self, old_path: str, new_path: str) -> _Changed: ...
 
 
 class MemorySource:
@@ -209,7 +221,11 @@ class MemorySource:
     to text, kept as UTF-8, and `dirs` names empty folders. A path may begin with one `/`, and a
     folder may end with one. A name the mount would lose is refused here, with `ValueError`: an
     empty one, one with an empty, `.`, or `..` part, a file's that ends in `/`, one with a NUL, a
-    backslash, or a colon, two that name one file, and a file that another name makes a folder.
+    backslash, or a colon, one with a part longer than a program can open, one with a lone
+    surrogate, two that name one file, and a file that another name makes a folder. Text with a
+    lone surrogate, which UTF-8 cannot hold, is refused too.
+    A name whose whole path is longer than a program can open is refused when a run or a
+    session starts with it mounted.
     The source copies what it is given, so a change to it after never reaches a mount. A
     writable mount keeps the program's writes for the run or the session alone."""
 
@@ -229,7 +245,13 @@ class MemorySource:
             if not isinstance(path, str):
                 raise TypeError(f"a MemorySource's path must be a str, not {type(path).__name__}")
             if isinstance(data, str):
-                held = data.encode("utf-8")
+                try:
+                    held = data.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ValueError(
+                        f"a MemorySource's file {_quoted(path)} is text with a lone surrogate, "
+                        f"which UTF-8 cannot hold"
+                    ) from None
             elif isinstance(data, (bytes, bytearray, memoryview)):
                 held = bytes(data)
             else:
@@ -281,21 +303,30 @@ class MemorySource:
         return f"MemorySource({len(self._files)} files, {len(self._dirs)} folders)"
 
 
+# A surrogate that JSON's text kept as it is, which can only be a lone one.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def _quoted(name: str) -> str:
-    """A name as a memory source's refusals give it, the same in each library."""
-    return json.dumps(name, ensure_ascii=False)
+    """A name as a memory source's refusals give it, the same in each library: as JSON spells
+    it, with a lone surrogate escaped, so the words can be printed."""
+    spelt = json.dumps(name, ensure_ascii=False)
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", spelt)
 
 
 def _memory_name(key: str, *, folder: bool) -> str:
     """A memory source's name for `key`, without its one leading `/`, or a folder's one trailing
     `/`; refused when the mount could not serve a file or folder by it. A program cannot reach
-    a name with a NUL or a backslash, and a colon is refused as a served mount refuses it."""
+    a name with a NUL or a backslash, or with a part longer than the engine opens, and a colon is
+    refused as a served mount refuses it."""
     kind = "folder" if folder else "file"
     name = key[1:] if key.startswith("/") else key
     if folder and name.endswith("/"):
         name = name[:-1]
     reason = None
-    if not name:
+    if _LONE_SURROGATE.search(name):
+        reason = "holds a lone surrogate, which is not text"
+    elif not name:
         reason = "is empty"
     elif not folder and name.endswith("/"):
         reason = "ends in a slash, which names a folder"
@@ -305,6 +336,14 @@ def _memory_name(key: str, *, folder: bool) -> str:
         reason = "has an empty part"
     elif any(part in (".", "..") for part in name.split("/")):
         reason = 'has a "." or ".." part'
+    else:
+        # The process module imports this one, so it is imported when a name is first checked.
+        from wasiverse._process import process
+
+        most = process().load_native().MAX_NAME_BYTES
+        long = next((n for n in map(len, name.encode("utf-8").split(b"/")) if n > most), None)
+        if long is not None:
+            reason = f"has a part of {long} bytes, more than the {most} a part may hold"
     if reason is not None:
         raise ValueError(f"a MemorySource's {kind} {_quoted(key)} {reason}")
     return name

@@ -347,6 +347,19 @@ impl NativeDoorSession {
         }
     }
 
+    /// Stop the turn for a caller that leaves it, by Ctrl-C or a cancelled task, as `cancel`
+    /// does, except that a turn whose program had already ended keeps its ending for `leave`.
+    fn cancel_leaving(&self) {
+        if std::process::id() != self.made_in {
+            return;
+        }
+        if let Ok(slot) = self.turn_cancel.lock()
+            && let Some(cancel) = slot.as_ref()
+        {
+            wasiverse::internal::cancel_leaving(cancel);
+        }
+    }
+
     /// Keep the live session's memory as a snapshot, between turns.
     fn snapshot(&self, py: Python<'_>) -> PyResult<NativeSnapshot> {
         let snap = self.with(py, |s| s.snapshot())?;
@@ -369,6 +382,17 @@ impl NativeDoorSession {
     fn abandon(&self, py: Python<'_>) -> PyResult<()> {
         self.with(py, |s| {
             s.abandon();
+            Ok(())
+        })
+    }
+
+    /// End the session for a caller that left its turn, by a cancel or an interrupt: the turn
+    /// is given up as `abandon` gives it up, and a turn that had just ended leaves the session
+    /// to end with no shutdown, its open files closed with no commit. Python's lock is
+    /// released, and taken again by each call of the caller's mounts the end makes.
+    fn leave(&self, py: Python<'_>) -> PyResult<()> {
+        self.with(py, |s| {
+            wasiverse::internal::leave(s);
             Ok(())
         })
     }

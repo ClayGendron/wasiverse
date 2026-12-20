@@ -248,6 +248,20 @@ class _Staging:
             self.staged_bytes = max(0, self.staged_bytes - held)
 
 
+# What a fault for a change that returned a value tells its provider: the change was made before
+# the value was read, and the program was told it failed. Most such values are what the last
+# call of the method gave, such as the count `Path.write_bytes` returns.
+_CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand."
+
+
+def _change_returned(what: str) -> str:
+    """The reason a method that changes files returned `what`, which is no answer."""
+    return (
+        f"returned {what}, {_CHANGE_MAY_STAND} A method that changes files returns None or an "
+        "Errno, not the value its last call gave."
+    )
+
+
 def _err_reply(
     seq: int, errno: Errno, *, is_fault: bool = False, message: str = ""
 ) -> dict[str, Any]:
@@ -406,10 +420,14 @@ class _PathMountAdapter:
     ) -> Errno | None:
         if not ok:
             return res if type(res) is Errno else Errno.EIO
-        # A returned `Errno` is that error. Any other value means nothing and is ignored, as
-        # Node ignores what a function returns, since the change was made.
+        # A returned `Errno` is that error, and `None` the change made. Any other value is the
+        # provider's fault, never a success, so the program is not told of a change the provider
+        # may not have made, as in Node.
         if type(res) is Errno:
             return res
+        if res is not None:
+            self._fault(method, _change_returned(type(res).__name__))
+            return Errno.EIO
         return None
 
     def _parse_list_result(
@@ -1144,6 +1162,48 @@ _HANDLE_READ_METHODS = (
 _HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "remove", "rmdir", "rename")
 
 
+# The operations whose answer carries a value. Every other one changes files, or a file's state,
+# and answers with nothing.
+_HANDLE_VALUE_OPS = (
+    "open",
+    "read_at",
+    "write",
+    "stat_handle",
+    "stat_path",
+    "readdir_page",
+    "readlink",
+)
+
+
+def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
+    """Why `res`, an answer of a handle provider's method `op` that is not an `Errno`, is the
+    provider's fault, or `None` when it is an answer. Each method's value is taken as it is and
+    never made into another: a count is not read as that many bytes, nor `None` as a link's
+    target, nor `False` as a change made."""
+    kind = type(res).__name__
+    if op == "read_at":
+        if isinstance(res, (bytes, bytearray, memoryview)):
+            return None
+        return f"returned {kind}, where it returns bytes or an Errno"
+    if op == "readlink":
+        return (
+            None if isinstance(res, str) else f"returned {kind}, where it returns a str or an Errno"
+        )
+    if op == "write":
+        given = len(req["data"])
+        if isinstance(res, int) and not isinstance(res, bool):
+            if 0 <= res <= given:
+                return None
+            kind = f"the count {int(res)}"
+        return (
+            f"returned {kind}, {_CHANGE_MAY_STAND} A write returns the count of bytes it wrote, an "
+            f"int from 0 to the {given} it was given, or an Errno."
+        )
+    if op in _HANDLE_VALUE_OPS or res is None:
+        return None
+    return _change_returned(kind)
+
+
 class _HandleMountAdapter:
     """Direct 18-operation dispatcher for a mount whose provider answers by handle."""
 
@@ -1152,9 +1212,69 @@ class _HandleMountAdapter:
         self.provider = cast("HandleFileProvider", mount.source)
         self.guest = mount.sandbox_path
         self.writable = mount.writable
-        # The path each open handle was opened at, so its stat and its folder's listing give
-        # inode numbers from full paths, the same numbers a stat by path gives.
+        # The path each open handle names, where it was opened or where a rename moved it.
         self._opened_at: dict[int, str] = {}
+        # The inode numbers of the paths a rename moved a file to, and of those it left, as the
+        # path adapter keeps them, so a file keeps its number across a rename and a new file at
+        # the old path gets a new one. Any other path's number is made from its full path, the
+        # same number a stat by path gives.
+        self._inos: dict[str, int] = {}
+        self._held: dict[int, str] = {}
+        # The number each handle keeps whose file a rename replaced, so the open file keeps its
+        # own, as on a disk, while its path takes the moved file's.
+        self._replaced: dict[int, int] = {}
+
+    def _taken(self, ino: int) -> bool:
+        """Whether a path or an open file the table holds has the number `ino`."""
+        return ino in self._held or ino in self._replaced.values()
+
+    def _ino(self, path: str) -> int:
+        """The inode number of the file at `path`."""
+        ino = self._inos.get(path)
+        if ino is not None:
+            return ino
+        ino = _path_ino(path)
+        if self._taken(ino):
+            ino = self._fresh_ino(path)
+            self._hold_ino(path, ino)
+        return ino
+
+    def _fresh_ino(self, path: str) -> int:
+        """A number for `path` that the table holds for no path and no open file."""
+        k = 1
+        while self._taken(ino := _path_ino(f"{path}\x00{k}")):
+            k += 1
+        return ino
+
+    def _hold_ino(self, path: str, ino: int) -> None:
+        self._inos[path] = ino
+        self._held[ino] = path
+
+    def _moved(self, src: str, dst: str) -> None:
+        """Carry the inode numbers of `src`, of what is under it, and of the handles open there
+        to their new paths, give `src` a new number for a file made there later, and move the
+        path each of those handles names."""
+        src_prefix = f"{src}/"
+        dst_prefix = f"{dst}/"
+        # A file open at `dst`, or under it, that the move replaces keeps the number it had.
+        for handle, at in self._opened_at.items():
+            if (at == dst or at.startswith(dst_prefix)) and handle not in self._replaced:
+                self._replaced[handle] = self._ino(at)
+        moved = {dst: self._ino(src)}
+        for path in [*self._inos, *self._opened_at.values()]:
+            if path.startswith(src_prefix):
+                moved[dst + path[len(src) :]] = self._ino(path)
+        for path in list(self._inos):
+            if path in (src, dst) or path.startswith((src_prefix, dst_prefix)):
+                ino = self._inos.pop(path)
+                if self._held.get(ino) == path:
+                    del self._held[ino]
+        for path, ino in moved.items():
+            self._hold_ino(path, ino)
+        self._hold_ino(src, self._fresh_ino(src))
+        for handle, at in self._opened_at.items():
+            if at == src or at.startswith(src_prefix):
+                self._opened_at[handle] = dst + at[len(src) :]
 
     def _invoke_op(self, req: dict[str, Any]) -> tuple[str, str, Any]:
         op: str = req["op"]
@@ -1208,6 +1328,7 @@ class _HandleMountAdapter:
         if op == "close":
             handle = int(req["handle"])
             self._opened_at.pop(handle, None)
+            self._replaced.pop(handle, None)
             return op, "", p.close(handle, commit=bool(req["commit"]))
         if op == "readdir_page":
             handle = int(req["handle"])
@@ -1233,9 +1354,16 @@ class _HandleMountAdapter:
             return op, path, Errno.ENOTSUP
         return op, path, opt_fn(req)
 
-    def _encode_result(self, seq: int, op: str, path: str, res: Any) -> dict[str, Any]:
+    def _encode_result(
+        self, seq: int, op: str, path: str, res: Any, req: dict[str, Any]
+    ) -> dict[str, Any]:
         if isinstance(res, Errno):
             return _err_reply(seq, res)
+        wrong = _wrong_handle_answer(op, res, req)
+        if wrong is not None:
+            return _err_reply(seq, Errno.EIO, is_fault=True, message=f"{op}: {wrong}")
+        if op == "rename":
+            self._moved(path, _normalize_mount_path(req["new_path"]))
         if op == "open":
             handle, stat_obj = res
             st = _validate_stat(stat_obj, path=path)
@@ -1243,7 +1371,7 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(stat_obj).__name__}"
                 )
-            st["ino"] = _path_ino(path)
+            st["ino"] = self._ino(path)
             self._opened_at[int(handle)] = path
             return {"seq": seq, "kind": "fs", "reply": "opened", "handle": int(handle), "stat": st}
         if op == "read_at":
@@ -1256,11 +1384,12 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
                 )
-            st["ino"] = _path_ino(path)
+            kept = self._replaced.get(int(req["handle"])) if op == "stat_handle" else None
+            st["ino"] = self._ino(path) if kept is None else kept
             return {"seq": seq, "kind": "fs", "reply": "stat", "stat": st}
         if op == "readdir_page":
             entries, next_cursor = res
-            norm = [(n, k, _path_ino(f"{path.rstrip('/')}/{n}")) for n, k in entries]
+            norm = [(n, k, self._ino(f"{path.rstrip('/')}/{n}")) for n, k in entries]
             return {
                 "seq": seq,
                 "kind": "fs",
@@ -1283,7 +1412,7 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
                 )
-            return self._encode_result(seq, op, path, res)
+            return self._encode_result(seq, op, path, res, req)
         except OSError as e:
             code = _oserror_to_errno(e)
             if code is not None:
@@ -1298,7 +1427,7 @@ class _HandleMountAdapter:
             op, path, res = self._invoke_op(req)
             if inspect.isawaitable(res):
                 res = await res
-            return self._encode_result(seq, op, path, res)
+            return self._encode_result(seq, op, path, res, req)
         except OSError as e:
             code = _oserror_to_errno(e)
             if code is not None:

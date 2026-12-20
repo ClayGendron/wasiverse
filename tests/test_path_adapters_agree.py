@@ -7,21 +7,24 @@ through both libraries: Python here, and Node in a child process through
 read-only, at `/r`. Each library runs each case three ways: a run that blocks, an async run
 whose provider is async, and an async run whose provider is not. Python's async run is stopped
 by cancelling its task, which gives no result, so a case that cancels runs blocking in Python.
+A case that holds what a run that blocks does runs blocking in both, each way.
 
 A case names the adapter's rule it holds: the handle table, an open with truncate, a created
-file, a rename or a removal of an open file, the bound on staged bytes, when a write reaches the
-provider, a staged file that keeps what the provider was given and reads zeros where it grew,
-what a stop leaves behind, a failed lookup at a create, setting times and reading a
-link, which errors are answers and which are faults, the cut on a fault's reason, the caps on
-the record, a cancel set inside a provider call, a path whose last part is `.`, a name with a
-colon, every errno a provider may raise, what a `write` returns, a root that `stat` calls a
-file, the inode a rename keeps, a listing of a removed folder, a truncating open beside another
-open file, a read-only mount, the creates, mkdirs, removes, and renames Linux refuses, which
-reach no method that changes anything, an open that asks for a folder, what a stat gives and
-what the adapter makes, an errno a lookup returns, and an emptying open whose lookup is
-refused. The program's output, the calls each provider was asked in their order, the
-providers' trees after the run, and the run's file record must be the same in both, and the
-same each way it runs.
+file, a rename or a removal of an open file, the bound on staged bytes, when a write reaches
+the provider, a staged file that keeps what the provider was given and reads zeros where it
+grew, what a stop leaves behind, a failed lookup at a create, setting times and reading a link,
+which errors are answers and which are faults, the cut on a fault's reason, the caps on the
+record, a cancel set inside a provider call, a path whose last part is `.`, a name with a
+colon, every errno a provider may raise, what a method that changes files returns, a root that
+`stat` calls a file, the inode a rename keeps, a listing of a removed folder, a truncating open
+beside another open file, a read-only mount, the creates, mkdirs, removes, and renames Linux
+refuses, which reach no method that changes anything, an open that asks for a folder, what a
+stat gives and what the adapter makes, an errno a lookup returns, and an emptying open whose
+lookup is refused, a promise or a coroutine in a run that blocks, the inode a renamed open file
+keeps on a path mount and on a mount served by handle, at `/h`, over the same files, and a
+handle provider's answer of the wrong kind or a stat with a key it does not take. The program's
+output, the calls each provider was asked in their order, the providers' trees after the run, and
+the run's file record must be the same in both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -95,6 +98,9 @@ class Tree:
         self.cancel_on: list[str] | None = case.get("cancel_on")
         self.cancel = cancel
         self.write_returns: Any = case.get("write_returns")
+        # The value each method that changes files returns in place of nothing, by method and
+        # path, once it has made its change.
+        self.change_returns: dict[str, Any] = case.get("change_returns", {})
         self.root_is_file: bool = case.get("root_is_file", False)
         # The time each `stat` gives, in nanoseconds; digits in the case, since it is past 2^53.
         self.mtime_ns = int(case.get("mtime_ns", "0"))
@@ -187,9 +193,9 @@ class Tree:
         if isinstance(self.write_returns, dict):
             return Errno[self.write_returns["errno"]]
         self.files[path] = bytes(data)
-        return self.write_returns
+        return self.change_returns.get(f"write {path}", self.write_returns)
 
-    def mkdir(self, path: str) -> Errno | None:
+    def mkdir(self, path: str) -> Any:
         trouble = self._asked("mkdir", path)
         if trouble is not None:
             return trouble
@@ -198,9 +204,9 @@ class Tree:
         if _parent(path) not in self.dirs:
             return Errno.ENOENT
         self.dirs.add(path)
-        return None
+        return self.change_returns.get(f"mkdir {path}")
 
-    def remove(self, path: str) -> Errno | None:
+    def remove(self, path: str) -> Any:
         trouble = self._asked("remove", path)
         if trouble is not None:
             return trouble
@@ -208,9 +214,9 @@ class Tree:
             return Errno.EISDIR
         if self.files.pop(path, None) is None:
             return Errno.ENOENT
-        return None
+        return self.change_returns.get(f"remove {path}")
 
-    def rmdir(self, path: str) -> Errno | None:
+    def rmdir(self, path: str) -> Any:
         trouble = self._asked("rmdir", path)
         if trouble is not None:
             return trouble
@@ -221,9 +227,9 @@ class Tree:
         if self._children(path):
             return Errno.ENOTEMPTY
         self.dirs.discard(path)
-        return None
+        return self.change_returns.get(f"rmdir {path}")
 
-    def rename(self, old_path: str, new_path: str) -> Errno | None:
+    def rename(self, old_path: str, new_path: str) -> Any:
         trouble = self._asked("rename", old_path, new_path)
         if trouble is not None:
             return trouble
@@ -235,11 +241,11 @@ class Tree:
 
             self.dirs = {moved(d) for d in self.dirs}
             self.files = {moved(p): data for p, data in self.files.items()}
-            return None
+            return self.change_returns.get(f"rename {old_path}")
         if old_path not in self.files:
             return Errno.ENOENT
         self.files[new_path] = self.files.pop(old_path)
-        return None
+        return self.change_returns.get(f"rename {old_path}")
 
     def tree(self) -> dict[str, Any]:
         files = {p: data.decode("latin-1") for p, data in sorted(self.files.items())}
@@ -261,16 +267,16 @@ class AsyncTree(Tree):
     async def write(self, path: str, data: bytes) -> Any:
         return Tree.write(self, path, data)
 
-    async def mkdir(self, path: str) -> Errno | None:  # type: ignore[override]
+    async def mkdir(self, path: str) -> Any:
         return Tree.mkdir(self, path)
 
-    async def remove(self, path: str) -> Errno | None:  # type: ignore[override]
+    async def remove(self, path: str) -> Any:
         return Tree.remove(self, path)
 
-    async def rmdir(self, path: str) -> Errno | None:  # type: ignore[override]
+    async def rmdir(self, path: str) -> Any:
         return Tree.rmdir(self, path)
 
-    async def rename(self, old_path: str, new_path: str) -> Errno | None:  # type: ignore[override]
+    async def rename(self, old_path: str, new_path: str) -> Any:
         return Tree.rename(self, old_path, new_path)
 
 
@@ -291,12 +297,59 @@ def _bad_answer(spec: Any) -> Any:
     return made(kind, spec.get("size", 0), mtime_ns=spec.get("mtime", 0))  # type: ignore[arg-type]
 
 
+def _never_awaited(tree: Tree, awaits: list[str]) -> None:
+    """Make each call a case names, by method and path, log itself and return a coroutine that
+    would fail, as a provider written for `run_async` does in a run that blocks. Node's driver
+    returns a promise that rejects."""
+    for method in {call.split(" ", 1)[0] for call in awaits}:
+        plain = getattr(tree, method)
+
+        def call(path: str, *rest: Any, plain: Any = plain, method: str = method) -> Any:
+            if f"{method} {path}" not in awaits:
+                return plain(path, *rest)
+            tree.log.append([method, path])
+
+            async def later() -> None:
+                raise OSError(errno.ENOSPC, "full")
+
+            return later()
+
+        setattr(tree, method, call)
+
+
 class Handles:
     """A provider that serves by handle, at `/h`, which logs each call's name and paths and
-    finds nothing, as Node's does."""
+    finds nothing, as Node's does. With `file`, it serves `/f.txt` as handle 1, and answers each
+    call whose reply carries no value with nothing."""
 
-    def __init__(self) -> None:
+    def __init__(self, file: bool = False) -> None:
         self.log: list[list[str]] = []
+        if file:
+            self.open = self._open  # type: ignore[method-assign]
+            self.stat_handle = self._stat_handle  # type: ignore[method-assign]
+            self.write = self._write  # type: ignore[method-assign]
+            for name in ("sync", "set_size", "set_flags", "close"):
+                setattr(self, name, self._nothing(name))
+
+    def _open(self, path: str, **_: Any) -> Any:
+        self.log.append(["open", path])
+        if path != "/f.txt":
+            raise OSError(errno.ENOENT, "missing")
+        return 1, Stat("file", 0)
+
+    def _stat_handle(self, handle: int) -> Any:
+        self.log.append(["stat_handle"])
+        return Stat("file", 0)
+
+    def _write(self, handle: int, data: bytes, **_: Any) -> int:
+        self.log.append(["write"])
+        return len(data)
+
+    def _nothing(self, name: str) -> Any:
+        def call(*args: Any, **_: Any) -> None:
+            self.log.append([name])
+
+        return call
 
     def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
         return self._asked("read_at")
@@ -311,6 +364,159 @@ class Handles:
         return lambda *args, **_: self._asked(name, *args)
 
 
+class HandleTree:
+    """A provider that serves by handle, at `/h`, over files in memory, as Node's driver does.
+    It returns each errno it gives, as a handle provider may. A file's size is the one the case
+    sets for it, where it sets one, but at its open for a file whose size the case sets late.
+    Once a call has done its work, it returns the value the case sets for its method and path,
+    where it sets one, in place of its own answer: Node's driver gives the same value as its
+    reply, or as a write's count."""
+
+    def __init__(self, case: dict[str, Any]) -> None:
+        self.files = {p: text.encode("latin-1") for p, text in case["handle_files"].items()}
+        self.sizes = {p: int(n) for p, n in case.get("handle_sizes", {}).items()}
+        self.late = set(case.get("handle_late_sizes", []))
+        self.dirs = {"/"}
+        for p in self.files:
+            d = _parent(p)
+            while d != "/":
+                self.dirs.add(d)
+                d = _parent(d)
+        # The path each open handle names, moved by a rename as the file it names moves.
+        self.opened: dict[int, str] = {}
+        self.next_handle = 1
+        self.returns: dict[str, Any] = case.get("handle_returns", {})
+        # The paths whose stat holds a key a stat does not take: Python's is a `Stat` subclass,
+        # and Node's names its kind as a path stat would.
+        self.extra = set(case.get("handle_stat_extra", []))
+
+    def _answer(self, method: str, path: str, own: Any) -> Any:
+        return self.returns.get(f"{method} {path}", own)
+
+    def _stat(self, path: str, *, at_open: bool = False) -> Stat | Errno:
+        if path in self.dirs:
+            return Stat("dir")
+        if path not in self.files:
+            return Errno.ENOENT
+        if path in self.extra:
+            return _StatWithAKey("file", len(self.files[path]))
+        if path in self.sizes and not (at_open and path in self.late):
+            return Stat("file", self.sizes[path])
+        return Stat("file", len(self.files[path]))
+
+    def open(
+        self,
+        path: str,
+        *,
+        folder_only: bool,
+        follow_symlinks: bool,
+        create: bool,
+        exclusive: bool,
+        truncate: bool,
+        access: str,
+        append: bool,
+    ) -> Any:
+        if path not in self.dirs and path not in self.files:
+            if not create:
+                return Errno.ENOENT
+            if _parent(path) not in self.dirs:
+                return Errno.ENOENT
+            self.files[path] = b""
+        elif create and exclusive:
+            return Errno.EEXIST
+        elif folder_only and path not in self.dirs:
+            return Errno.ENOTDIR
+        elif truncate and path in self.files:
+            self.files[path] = b""
+        handle = self.next_handle
+        self.next_handle += 1
+        self.opened[handle] = path
+        return handle, self._stat(path, at_open=True)
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
+        path = self.opened[handle]
+        return self._answer("read_at", path, self.files.get(path, b"")[offset : offset + max_bytes])
+
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> Any:
+        path = self.opened[handle]
+        held = bytearray(self.files.get(path, b""))
+        at = len(held) if append or offset is None else offset
+        held[len(held) : at] = b"\x00" * max(0, at - len(held))
+        held[at : at + len(data)] = data
+        self.files[path] = bytes(held)
+        return self._answer("write", path, len(data))
+
+    def set_size(self, handle: int, size: int) -> Any:
+        path = self.opened[handle]
+        self.files[path] = self.files.get(path, b"")[:size].ljust(size, b"\x00")
+        return self._answer("set_size", path, None)
+
+    def set_flags(self, handle: int, *, append: bool, nonblock: bool) -> None:
+        return None
+
+    def stat_handle(self, handle: int) -> Stat | Errno:
+        return self._stat(self.opened[handle])
+
+    def sync(self, handle: int, *, data_only: bool) -> Any:
+        return self._answer("sync", self.opened[handle], None)
+
+    def close(self, handle: int, *, commit: bool) -> Any:
+        return self._answer("close", self.opened.pop(handle, ""), None)
+
+    def readdir_page(
+        self, handle: int, cursor: str | None, max_entries: int
+    ) -> tuple[list[tuple[str, str]], None]:
+        path = self.opened[handle]
+        prefix = "/" if path == "/" else f"{path}/"
+        names = {
+            p[len(prefix) :]
+            for p in (*self.files, *self.dirs)
+            if p != path and p.startswith(prefix) and "/" not in p[len(prefix) :]
+        }
+        return [(n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)], None
+
+    def stat_path(self, path: str, *, follow_symlinks: bool) -> Stat | Errno:
+        return self._stat(path)
+
+    def mkdir(self, path: str) -> Any:
+        if path in self.dirs or path in self.files:
+            return Errno.EEXIST
+        if _parent(path) not in self.dirs:
+            return Errno.ENOENT
+        self.dirs.add(path)
+        return self._answer("mkdir", path, None)
+
+    def remove(self, path: str) -> Any:
+        if path in self.dirs:
+            return Errno.EISDIR
+        if self.files.pop(path, None) is None:
+            return Errno.ENOENT
+        return self._answer("remove", path, None)
+
+    def rmdir(self, path: str) -> Any:
+        if path in self.files:
+            return Errno.ENOTDIR
+        if path not in self.dirs:
+            return Errno.ENOENT
+        if any(p.startswith(f"{path}/") for p in (*self.files, *self.dirs)):
+            return Errno.ENOTEMPTY
+        self.dirs.discard(path)
+        return self._answer("rmdir", path, None)
+
+    def rename(self, old_path: str, new_path: str) -> Any:
+        if old_path not in self.files and old_path not in self.dirs:
+            return Errno.ENOENT
+
+        def moved(path: str) -> str:
+            inside = path == old_path or path.startswith(f"{old_path}/")
+            return new_path + path[len(old_path) :] if inside else path
+
+        self.files = {moved(p): data for p, data in self.files.items()}
+        self.dirs = {moved(d) for d in self.dirs}
+        self.opened = {h: moved(p) for h, p in self.opened.items()}
+        return self._answer("rename", old_path, None)
+
+
 # A run that blocks, an async run whose provider is async, and an async run whose provider is not.
 MODES = ("sync", "async", "async_sync")
 
@@ -318,16 +524,20 @@ MODES = ("sync", "async", "async_sync")
 @cache
 def python_row(case_id: str, mode: str) -> dict[str, Any]:
     case = next(c for c in CASES if c["id"] == case_id)
-    if "cancel_on" in case:
+    # A case that cancels, or one that holds what a run that blocks does, runs blocking.
+    if "cancel_on" in case or case.get("blocking"):
         mode = "sync"
     cancel = threading.Event()
     kind = AsyncTree if mode == "async" else Tree
     tree = kind(case, case["files"], cancel)
     read_only = kind(case, case.get("read_only_files", {}), cancel)
+    _never_awaited(tree, case.get("awaits", []))
     mounts = [Mount(tree, "/w", writable=True), Mount(read_only, "/r")]
-    handles = Handles()
+    handles = Handles(case.get("handle_mount") == "file")
     if case.get("handle_mount"):
         mounts.append(Mount(handles, "/h", writable=True))
+    elif "handle_files" in case:
+        mounts.append(Mount(HandleTree(case), "/h", writable=True))
     options = case.get("options", {})
     args = ["-c", case["code"]]
     if mode == "sync":
@@ -405,7 +615,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 45
+    assert len(ids) == len(set(ids)) == 54
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

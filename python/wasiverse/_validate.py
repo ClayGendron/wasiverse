@@ -276,9 +276,7 @@ _COUNTED_LIMITS = (
     "max_tool_request_bytes",
     "max_open_files",
     "max_wasm_bytes",
-    "max_wasm_branches",
-    "max_wasm_branch_locals",
-    "max_wasm_branch_values",
+    "max_wasm_function_cost",
 )
 
 

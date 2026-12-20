@@ -3,8 +3,10 @@
 //! compile. So a file over a compile limit is refused before it is compiled, and the time a
 //! compile took counts against the call's time limit.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use wasiverse::{Cache, Error, RunOptions, StopReason, Wasiverse, WasiverseOptions};
+use wasiverse_core::wasm_limits::{DEFAULT_MAX_WASM_FUNCTION_COST, WasmLimits, check_wasm_limits};
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
@@ -184,11 +186,105 @@ fn tables(count: usize, depth: u64, with_values: bool, locals: u64) -> Vec<u8> {
     module(&[], None, false, &[(locals.max(1), I32)], &code)
 }
 
+/// A value the compiler cannot know: the first word of memory.
+const UNKNOWN: &[u8] = b"\x41\x00\x28\x02\x00";
+
+/// Local `k` changed by an unknown value.
+fn change(k: u64) -> Vec<u8> {
+    let mut out = vec![0x20];
+    leb(k, &mut out);
+    out.extend_from_slice(UNKNOWN);
+    out.extend_from_slice(b"\x6a\x21");
+    leb(k, &mut out);
+    out
+}
+
+fn changes(n: u64) -> Vec<u8> {
+    (0..n).flat_map(change).collect()
+}
+
+/// `depth` nested `if`/`else`, each arm changing the first `changed` of `locals` i32 locals.
+fn nested_ifs(depth: usize, locals: u64, changed: u64) -> Vec<u8> {
+    let mut code = Vec::new();
+    for _ in 0..depth {
+        code.extend_from_slice(UNKNOWN);
+        code.extend_from_slice(b"\x04\x40");
+        code.extend(changes(changed));
+    }
+    for _ in 0..depth {
+        code.push(0x05);
+        code.extend(changes(changed));
+        code.push(0x0b);
+    }
+    code.extend(reads(locals));
+    module(&[], None, false, &[(locals, I32)], &code)
+}
+
+/// One loop of `count` bulk operations `op`, each of an unknown length, with `locals` i32 locals
+/// changed before it and read after it.
+fn bulk(op: &[u8], count: usize, locals: u64, table: bool) -> Vec<u8> {
+    let mut code = changes(locals);
+    code.extend_from_slice(b"\x03\x40");
+    code.extend(rep(op, count));
+    code.extend_from_slice(UNKNOWN);
+    code.extend_from_slice(b"\x0d\x00\x0b");
+    code.extend(reads(locals));
+    module(&[], None, table, &[(locals, I32)], &code)
+}
+
+/// `depth` nested loops of type `(params) -> (params)`; the innermost changes each of `locals`
+/// locals and branches back to every loop.
+fn nested_loops(depth: u64, params: u64, locals: u64) -> Vec<u8> {
+    let mut code = rep(UNKNOWN, params as usize);
+    code.extend(rep(b"\x03\x01", depth as usize));
+    code.extend(changes(locals));
+    for d in 0..depth {
+        code.extend_from_slice(UNKNOWN);
+        code.push(0x0d);
+        leb(d, &mut code);
+    }
+    code.extend(rep(b"\x0b", depth as usize));
+    code.extend(rep(b"\x1a", params as usize));
+    code.extend(reads(locals));
+    module(&[(params, params)], None, false, &[(locals, I32)], &code)
+}
+
+/// A module whose second function returns `results` values and holds `branches` `br_if` to its
+/// own end, each carrying all of them.
+fn function_results(results: u64, branches: usize) -> Vec<u8> {
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    let mut types = vec![2];
+    types.extend(func_type(0, 0));
+    types.extend(func_type(0, results));
+    section(1, &types, &mut m);
+    section(3, b"\x02\x00\x01", &mut m);
+    section(5, b"\x01\x00\x01", &mut m);
+    section(7, b"\x02\x06_start\x00\x00\x06memory\x02\x00", &mut m);
+    let mut body = vec![0];
+    body.extend(rep(UNKNOWN, results as usize));
+    for _ in 0..branches {
+        body.extend_from_slice(UNKNOWN);
+        body.extend_from_slice(b"\x0d\x00");
+    }
+    body.push(0x0b);
+    let mut code = vec![2, 2, 0, 0x0b];
+    leb(body.len() as u64, &mut code);
+    code.extend(body);
+    section(10, &code, &mut m);
+    m
+}
+
 fn refusal(wv: &Wasiverse, wasm: &[u8], opts: RunOptions) -> String {
     match wv.run_wasm(wasm, &["m"], opts) {
         Err(Error::Invalid { message }) => message,
         other => panic!("not refused as invalid: {other:?}"),
     }
+}
+
+fn cost_limit(max: Option<u64>) -> RunOptions {
+    let mut opts = RunOptions::default();
+    opts.max_wasm_function_cost = max;
+    opts
 }
 
 #[test]
@@ -197,13 +293,13 @@ fn a_file_over_a_compile_limit_is_refused_before_it_is_compiled() {
     let began = Instant::now();
     assert_eq!(
         refusal(&wv, &loops_and_locals(0, 12_501), RunOptions::default()),
-        "function 0 of the WebAssembly file holds at least 25001 branches, over \
-         max_wasm_branches (25000)"
+        "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
+         max_wasm_function_cost (1000), mostly from 22372 branches"
     );
     assert_eq!(
-        refusal(&wv, &loops_and_locals(1_001, 1_000), RunOptions::default()),
-        "function 0 of the WebAssembly file holds at least 1499 branches and 1001 locals, \
-         1500499 branch locals, over max_wasm_branch_locals (1500000)"
+        refusal(&wv, &loops_and_locals(3_000, 3_000), RunOptions::default()),
+        "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
+         max_wasm_function_cost (1000), mostly from 1496 branches across 3000 locals"
     );
     assert!(
         began.elapsed() < Duration::from_secs(5),
@@ -214,49 +310,24 @@ fn a_file_over_a_compile_limit_is_refused_before_it_is_compiled() {
 #[test]
 fn each_compile_limit_is_an_option_that_none_lifts() {
     let wv = front_door();
-    let small = loops_and_locals(10, 10);
-    let with = |bytes: Option<usize>, branches: Option<u64>, locals: Option<u64>| {
-        let mut opts = RunOptions::default();
+    let small = loops_and_locals(10, 1_000);
+    let with = |bytes: Option<usize>, cost: Option<u64>| {
+        let mut opts = cost_limit(cost);
         opts.max_wasm_bytes = bytes;
-        opts.max_wasm_branches = branches;
-        opts.max_wasm_branch_locals = locals;
-        opts.max_wasm_branch_values = None;
         opts
     };
     assert_eq!(
-        refusal(&wv, &small, with(Some(100), None, None)),
+        refusal(&wv, &small, with(Some(100), None)),
         format!(
             "the WebAssembly file is {} bytes, over max_wasm_bytes (100)",
             small.len()
         )
     );
-    assert!(refusal(&wv, &small, with(None, Some(9), None)).contains("max_wasm_branches (9)"));
-    assert!(
-        refusal(&wv, &small, with(None, None, Some(99))).contains("max_wasm_branch_locals (99)")
-    );
-    // Ten blocks side by side, each taking and giving two values: 10 branches, 40 values.
-    let carrying = carried(0x02, 2, 10, false);
-    let values = |max: Option<u64>| {
-        let mut opts = with(None, None, None);
-        opts.max_wasm_branch_values = max;
-        opts
-    };
-    assert!(refusal(&wv, &carrying, values(Some(399))).contains("max_wasm_branch_values (399)"));
-    assert_eq!(
-        wv.run_wasm(&carrying, &["m"], values(Some(400)))
-            .unwrap()
-            .exit_code,
-        Some(0)
-    );
-    for limit in [
-        with(Some(0), None, None),
-        with(None, Some(0), None),
-        with(None, None, Some(0)),
-        values(Some(0)),
-    ] {
+    assert!(refusal(&wv, &small, with(None, Some(1))).contains("over max_wasm_function_cost (1)"));
+    for limit in [with(Some(0), None), with(None, Some(0))] {
         assert!(refusal(&wv, &small, limit).contains("must be positive"));
     }
-    let lifted = wv.run_wasm(&small, &["m"], with(Some(small.len()), None, None));
+    let lifted = wv.run_wasm(&small, &["m"], with(Some(small.len()), None));
     assert_eq!(lifted.unwrap().exit_code, Some(0));
 }
 
@@ -295,18 +366,14 @@ fn the_time_a_compile_takes_counts_against_the_time_limit() {
 #[test]
 fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
     let wv = front_door();
-    let module = loops_and_locals(10, 11);
-    let strict = || {
-        let mut opts = RunOptions::default();
-        opts.max_wasm_branch_locals = Some(99);
-        opts
-    };
+    let module = loops_and_locals(10, 1_000);
+    let strict = || cost_limit(Some(1));
     // On a cold cache the file is over the limit and is refused uncompiled.
-    assert!(refusal(&wv, &module, strict()).contains("over max_wasm_branch_locals (99)"));
-    let mut loose = RunOptions::default();
-    loose.max_wasm_branch_locals = None;
+    assert!(refusal(&wv, &module, strict()).contains("over max_wasm_function_cost (1)"));
     assert_eq!(
-        wv.run_wasm(&module, &["m"], loose).unwrap().exit_code,
+        wv.run_wasm(&module, &["m"], cost_limit(None))
+            .unwrap()
+            .exit_code,
         Some(0)
     );
     // The limits bound compiling, not running. These bytes are compiled now, so they run from
@@ -320,13 +387,14 @@ fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
     small.max_wasm_bytes = Some(10);
     assert!(refusal(&wv, &module, small).contains("over max_wasm_bytes (10)"));
     // Another front door keeps a cache of its own, so there the file is refused again.
-    assert!(refusal(&front_door(), &module, strict()).contains("max_wasm_branch_locals (99)"));
+    assert!(refusal(&front_door(), &module, strict()).contains("max_wasm_function_cost (1)"));
 }
 
-/// Each shape here is a small file whose compile, with no limit, takes from seconds to minutes
-/// and from gigabytes to more than the machine holds. Each is refused uncompiled, by the limit
-/// it is over. They are ordered from the cheapest to compile, so a build that compiled them
-/// would fail at the first.
+/// Each shape here is a small file whose compile, with no limit, takes from a second to minutes
+/// and from hundreds of MiB to more than the machine holds. Each is refused at the default
+/// before it is compiled, in under a second, and the refusal names what its estimate is mostly
+/// from. They are ordered from the cheapest to compile, so a build that compiled them would
+/// fail at the first.
 #[test]
 fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompiled() {
     let wv = front_door();
@@ -357,51 +425,109 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
     one.push(0x0b);
     catches.extend(rep(&one, 10));
     catches.push(0x0b);
+    let mut block_results = b"\x02\x01".to_vec();
+    block_results.extend(rep(UNKNOWN, 1_000));
+    block_results.extend(rep(b"\x41\x00\x28\x02\x00\x0d\x00", 12_000));
+    block_results.push(0x0b);
+    block_results.extend(rep(b"\x1a", 1_000));
+    let mut grow = UNKNOWN.to_vec();
+    grow.extend_from_slice(b"\x40\x00\x1a");
+    let mut table_copy = b"\x41\x00\x41\x00".to_vec();
+    table_copy.extend_from_slice(UNKNOWN);
+    table_copy.extend_from_slice(b"\xfc\x0e\x00\x00");
+    let mut table_fill = b"\x41\x00\xd0\x70".to_vec();
+    table_fill.extend_from_slice(UNKNOWN);
+    table_fill.extend_from_slice(b"\xfc\x11\x00");
     let shapes: Vec<(&str, Vec<u8>, &str)> = vec![
         (
             "3,000 br_if in no block, 3,000 locals",
             module(&[], None, false, &[(3_000, I64)], &no_block),
-            "branch_locals",
+            "branches across 3000 locals",
         ),
         (
             "1,000 nested loops of 30 values",
             carried(0x03, 30, 1_000, true),
-            "branch_values",
+            "blocks that carry",
+        ),
+        (
+            "2,000 memory.grow of unknown sizes in a loop, 1,400 locals",
+            bulk(&grow, 2_000, 1_400, false),
+            "branches across 1400 locals",
+        ),
+        (
+            "1,000 table.fill of unknown lengths in a loop, 1,400 locals",
+            bulk(&table_fill, 1_000, 1_400, true),
+            "branches across 1400 locals",
+        ),
+        (
+            "2,000 nested if and else, each arm changing 1 local",
+            nested_ifs(2_000, 1, 1),
+            "nested ifs",
+        ),
+        (
+            "250 nested if and else, each arm changing 59 locals",
+            nested_ifs(250, 59, 59),
+            "nested ifs",
+        ),
+        (
+            "a block of 1,000 values and 12,000 br_if that carry them",
+            module(&[(0, 1_000)], None, false, &[], &block_results),
+            "values carried by",
+        ),
+        (
+            "a function of 1,000 results and 12,000 br_if to its end",
+            function_results(1_000, 12_000),
+            "values carried by",
+        ),
+        (
+            "1,000 nested loops, the innermost changing 749 locals",
+            nested_loops(1_000, 0, 749),
+            "locals joined where blocks end",
+        ),
+        (
+            "600 nested loops of 20 values, the innermost changing 1,249 locals",
+            nested_loops(600, 20, 1_249),
+            "locals joined where blocks end",
         ),
         (
             "10,000 nested loops of 1 value",
             carried(0x03, 1, 10_000, true),
-            "branch_values",
+            "blocks that carry",
         ),
         (
             "1,000 nested blocks of 1,000 values",
             carried(0x02, 1_000, 1_000, true),
-            "branch_values",
+            "blocks that carry",
         ),
         (
             "1,000 nested loops of 100 values",
             carried(0x03, 100, 1_000, true),
-            "branch_values",
+            "blocks that carry",
         ),
         (
             "10,000 call_indirect, 1,000 locals",
             calls_of(b"\x41\x00\x11\x00\x00", 10_000, 1_000, true),
-            "branch_locals",
+            "branches across 1000 locals",
         ),
         (
             "10,000 table.get, 1,000 locals",
             calls_of(b"\x41\x00\x25\x00\x1a", 10_000, 1_000, true),
-            "branch_locals",
+            "branches across 1000 locals",
+        ),
+        (
+            "1,000 table.copy of unknown lengths in a loop, 1,400 locals",
+            bulk(&table_copy, 1_000, 1_400, true),
+            "branches across 1400 locals",
         ),
         (
             "20,000 calls in a try_table, 5,000 locals",
             module(&[], None, false, &[(5_000, I32)], &in_try),
-            "branch_locals",
+            "branches across 5000 locals",
         ),
         (
             "1,000 br_table over 1,001 depths, 700 locals",
             tables(1_000, 1_000, false, 700),
-            "branch_locals",
+            "branches",
         ),
         (
             "one block of 30,000 br_if",
@@ -421,36 +547,38 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
         (
             "one loop of 20,000 br_if, 20,000 locals",
             loop_of_branches(20_000, 20_000),
-            "branch_locals",
+            "branches across 20000 locals",
         ),
         (
             "1,000 loops of 1,000 values side by side",
             carried(0x03, 1_000, 1_000, false),
-            "branch_values",
+            "blocks that carry",
         ),
         (
             "3,000 nested loops of 100 values",
             carried(0x03, 100, 3_000, true),
-            "branch_values",
+            "blocks that carry",
         ),
         (
             "1,000 nested loops of 1,000 values",
             carried(0x03, 1_000, 1_000, true),
-            "branch_values",
+            "blocks that carry",
         ),
     ];
-    let began = Instant::now();
-    for (shape, wasm, limit) in shapes {
+    for (shape, wasm, from) in shapes {
+        let began = Instant::now();
         let refused = refusal(&wv, &wasm, RunOptions::default());
         assert!(
-            refused.contains(&format!("over max_wasm_{limit} (")),
+            refused.contains("over max_wasm_function_cost (1000), mostly from ")
+                && refused.contains(from),
             "{shape}: {refused}"
         );
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "{shape}: the refusal took {:?}",
+            began.elapsed()
+        );
     }
-    assert!(
-        began.elapsed() < Duration::from_secs(10),
-        "a refusal came after a compile"
-    );
 }
 
 /// A function whose blocks, loops, and catches take and give several values is ordinary
@@ -487,51 +615,68 @@ fn a_function_whose_blocks_carry_several_values_runs() {
     assert_eq!((done.stopped, done.exit_code), (None, Some(18)));
 }
 
-/// Each limit by default, at it and one over. A file at a limit runs, and a file one over is
-/// refused with the limit's name and value.
+/// The default limit, at it and one over. A file at it runs, and a file one over is refused
+/// with the limit's name and value.
 #[test]
-fn each_default_limit_lets_a_file_at_it_run_and_refuses_one_over() {
+fn the_default_limit_lets_a_file_at_it_run_and_refuses_one_over() {
     let wv = front_door();
-    let empty_blocks = |n: usize| rep(b"\x02\x40\x0b", n);
-    let runs = |wasm: &[u8]| {
-        let done = wv.run_wasm(wasm, &["m"], RunOptions::default()).unwrap();
-        assert_eq!((done.stopped, done.exit_code), (None, Some(0)));
+    // Empty blocks add only to the branches squared: 22,371 of them estimate 1,000.
+    let blocks = |n: usize| module(&[], None, false, &[], &rep(b"\x02\x40\x0b", n));
+    let done = wv
+        .run_wasm(&blocks(22_371), &["m"], RunOptions::default())
+        .unwrap();
+    assert_eq!((done.stopped, done.exit_code), (None, Some(0)));
+    assert_eq!(
+        refusal(&wv, &blocks(22_372), RunOptions::default()),
+        "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
+         max_wasm_function_cost (1000), mostly from 22372 branches"
+    );
+}
+
+/// The refusal names a function by its index in the file, the functions it imports counted.
+#[test]
+fn the_refusal_names_a_function_as_the_file_numbers_it() {
+    let mut blocks = "(block)".repeat(30_000);
+    blocks.insert_str(0, "(func ");
+    blocks.push(')');
+    let wasm = wat::parse_str(format!(
+        r#"(module
+          (import "wasi_snapshot_preview1" "proc_exit" (func (param i32)))
+          (import "wasi_snapshot_preview1" "sched_yield" (func (result i32)))
+          (memory (export "memory") 1)
+          (func (export "_start"))
+          {blocks})"#
+    ))
+    .unwrap();
+    let refused = refusal(&front_door(), &wasm, RunOptions::default());
+    assert!(
+        refused.starts_with("function 3 of the WebAssembly file "),
+        "{refused}"
+    );
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+/// Every function of the programs wasiverse ships has an estimate under two thirds of the
+/// default, so each passes with at least half again as much room.
+#[test]
+#[ignore = "needs the Python set under build/artifacts; run with --ignored where it is staged"]
+fn the_programs_wasiverse_ships_pass_the_default_with_room() {
+    let staged = repo_root().join("build").join("artifacts");
+    let room = WasmLimits {
+        max_bytes: None,
+        max_function_cost: Some(DEFAULT_MAX_WASM_FUNCTION_COST * 2 / 3),
     };
-    let over = |wasm: &[u8], words: &str| {
-        let refused = refusal(&wv, wasm, RunOptions::default());
-        assert!(refused.ends_with(words), "{refused}");
-    };
-    // 25,000 branches.
-    runs(&module(&[], None, false, &[], &empty_blocks(25_000)));
-    over(
-        &module(&[], None, false, &[], &empty_blocks(25_001)),
-        "over max_wasm_branches (25000)",
-    );
-    // 1,500 branches times 1,000 locals.
-    runs(&module(
-        &[],
-        None,
-        false,
-        &[(1_000, I32)],
-        &empty_blocks(1_500),
-    ));
-    over(
-        &module(&[], None, false, &[(1_000, I32)], &empty_blocks(1_501)),
-        "over max_wasm_branch_locals (1500000)",
-    );
-    // 5,000 branches times 6,000 values: 1,000 blocks each give 6 values, and 4,000 give none.
-    let mut six = b"\x02\x01".to_vec();
-    six.extend(rep(b"\x41\x00", 6));
-    six.push(0x0b);
-    six.extend(rep(b"\x1a", 6));
-    let mut at = rep(&six, 1_000);
-    at.extend(empty_blocks(4_000));
-    runs(&module(&[(0, 6)], None, false, &[], &at));
-    at.extend(empty_blocks(1));
-    over(
-        &module(&[(0, 6)], None, false, &[], &at),
-        "over max_wasm_branch_values (30000000)",
-    );
+    for name in ["python.wasm", "python-snapshot.wasm"] {
+        let path = staged.join(name);
+        let wasm = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}: stage the Python set first", path.display()));
+        assert_eq!(check_wasm_limits(&wasm, &room), Ok(()), "{name}");
+    }
 }
 
 /// A run that times out reports the same result whether its time went to the compile or to the

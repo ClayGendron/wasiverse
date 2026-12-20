@@ -27,6 +27,28 @@ pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 pub use wasiverse_store::ArtifactStore;
+/// The longest part of a name, in bytes, that a program can open: a binding's memory source
+/// refuses a longer one when it is made.
+pub use wasiverse_wasi_p1::MAX_NAME_BYTES;
+
+/// Stop the runs `handle` was given for a caller that leaves its turn, by an interrupt or a
+/// cancelled task, before the binding ends the session with [`leave`]. The program stops, and
+/// so does the hand-over of its open files, as at a cancel; but a turn whose program had
+/// already ended keeps its ending, so the leave, not the cancel, says how the session ends.
+pub fn cancel_leaving(handle: &crate::CancelHandle) {
+    handle.leave();
+}
+
+/// Leave `run` for a caller whose code failed as it answered, as a binding's one-shot call does
+/// when its driver throws: the program is stopped and the run stepped to its end here, every
+/// later call answered as cancelled without reaching the caller, except a close, which `serve`
+/// makes with no commit.
+pub fn leave_run(
+    run: &mut crate::Run,
+    serve: impl FnMut(&str, crate::FsRequest) -> Result<crate::FsReply, crate::FsError>,
+) {
+    run.leave(serve);
+}
 
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
 /// alias it does: what a binding raises for a manual of a name it does not know.
@@ -123,6 +145,14 @@ impl EndWatch {
     pub fn wait(&self, backstop: std::time::Duration) -> Option<String> {
         self.0.wait_ended(backstop).map(|end| end.to_string())
     }
+}
+
+/// End `session` for a binding whose caller left its turn at a moment it did not choose, as a
+/// cancelled task does. While the turn is under way this is [`crate::Session::abandon`]; once
+/// the turn has ended the session ends with no shutdown, and each file still open on a served
+/// mount is closed with no commit.
+pub fn leave(session: &crate::Session) {
+    session.leave();
 }
 
 /// The handle that waits for `session`'s end.

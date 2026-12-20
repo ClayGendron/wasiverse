@@ -4,6 +4,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
+import { constants as bufferConstants } from "node:buffer";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -293,26 +295,124 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
       (err) => err.code === "ERR_WASIVERSE_INVALID" && err.message.includes(words)
     );
   const started = Date.now();
-  refused(loopsAndLocals(3000, 3000), {}, "over max_wasm_branch_locals (1500000)");
-  refused(loopsAndLocals(0, 12501), {}, "over max_wasm_branches (25000)");
+  refused(
+    loopsAndLocals(3000, 3000),
+    {},
+    "over maxWasmFunctionCost (1000), mostly from 1496 branches across 3000 locals"
+  );
+  refused(loopsAndLocals(0, 12501), {}, "over maxWasmFunctionCost (1000), mostly from 22372 branches");
   assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
-  const small = loopsAndLocals(10, 10);
-  refused(small, { maxWasmBytes: 100 }, "over max_wasm_bytes (100)");
-  refused(small, { maxWasmBranches: 9 }, "over max_wasm_branches (9)");
-  refused(small, { maxWasmBranchLocals: 99 }, "over max_wasm_branch_locals (99)");
-  refused(small, { maxWasmBranchValues: 0 }, "max_wasm_branch_values must be positive");
+  const small = loopsAndLocals(10, 1000);
+  refused(small, { maxWasmBytes: 100 }, "over maxWasmBytes (100)");
+  refused(small, { maxWasmFunctionCost: 1 }, "over maxWasmFunctionCost (1)");
+  refused(small, { maxWasmFunctionCost: 0 }, "maxWasmFunctionCost must be positive");
+  // Every message names an option as Node spells it.
+  const t = tool({ name: "t", description: "T.", inputSchema: { type: "object" }, fn: () => 1 });
+  refused(small, { tools: [t], onHostCall: () => null }, "tools and onHostCall cannot be passed together");
   await assert.rejects(
-    wv.runWasmAsync(small, ["m"], { maxWasmBranches: 9 }),
+    wv.runWasmAsync(small, ["m"], { maxWasmFunctionCost: 1 }),
     (err) => err.code === "ERR_WASIVERSE_INVALID"
   );
   assert.throws(() => wv.run("python", [], { maxWasmBytes: 1 }), /unknown option 'maxWasmBytes'/);
+  // The limits counted by branches were replaced by one estimate before any release.
+  for (const old of ["maxWasmBranches", "maxWasmBranchLocals", "maxWasmBranchValues", "maxWasmBlocks"]) {
+    assert.throws(() => wv.runWasm(small, ["m"], { [old]: 10 }), new RegExp(`unknown option '${old}'`));
+  }
   const lifted = wv.runWasm(small, ["m"], {
     maxWasmBytes: small.length,
-    maxWasmBranches: null,
-    maxWasmBranchLocals: null,
-    maxWasmBranchValues: null,
+    maxWasmFunctionCost: null,
   });
   assert.equal(lifted.exitCode, 0);
+});
+
+// Each message the engine writes with an option's name names it as Node spells it, and the
+// caller's own text in the message, a path, a key, or a schema's keyword, comes back as it was
+// given, whatever option names, quotes, or apostrophes it holds.
+testCase("a_message_names_options_as_node_spells_them_and_keeps_the_callers_text", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-names-"));
+  const plain = loadWasm("exit_code");
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD +
+      catalogEntry(dir, "python", "", false, false, "plain", plain) +
+      catalogEntry(dir, "plain", "", false, false, "plain", plain)
+  );
+  const wv = storeFront({ dir, manifestPath });
+  const python = (args, options) => () => wv.run("python", args, options);
+  const notPython = (options) => () => wv.run("plain", [], options);
+  const wasm = (options) => () => wv.runWasm(plain, ["m"], options);
+  const tmp = os.tmpdir();
+  const withSchema = (name, inputSchema) => ({
+    tools: [tool({ name, description: "T.", inputSchema, fn: () => 1 })],
+  });
+  const own = "the runner checks; pass validatesInput: true if the tool checks its own input";
+  for (const [refused, message] of [
+    [python([], { importPath: ["/it's/max_memory_bytes"] }), "importPath[0] '/it's/max_memory_bytes': no grant serves it"],
+    [python([], { importPath: ["it's/import_path"] }), "importPath[0]: must be absolute, got 'it's/import_path'"],
+    [
+      python([], { importPath: ["/lib/a'b", "/lib/a'b"], grants: [{ hostPath: tmp, sandboxPath: "/lib" }] }),
+      "importPath[1]: duplicate importPath '/lib/a'b'",
+    ],
+    [
+      python(["-Xhost-local-imports"], {}),
+      "argv may not begin with -Xhost-local-imports: pass localImports: true instead",
+    ],
+    [python(["-Xhost-results"], {}), "argv may not pass -Xhost-results before the program: pass results: true instead"],
+    [
+      python([], { results: true, onHostCall: () => null }),
+      "results and onHostCall cannot be used together: the displays come through the import that " +
+        "onHostCall answers; pass one",
+    ],
+    [wasm({ results: true }), "results is for the Python program alone, not a WebAssembly file of your own"],
+    [notPython({ importPath: ["/lib"] }), "importPath is for the Python program alone, not 'plain'"],
+    [
+      notPython({ localImports: true }),
+      "localImports is for the Python program alone: other programs reach the files beside them by their own rules",
+    ],
+    [notPython({ results: true }), "results is for the Python program alone, not 'plain'"],
+    [
+      wasm({ grants: [{ hostPath: tmp, sandboxPath: "it's/max_memory_bytes" }] }),
+      "grants[0]: sandboxPath must be absolute, got 'it's/max_memory_bytes'",
+    ],
+    [
+      wasm({ mounts: [new Mount(new MemorySource({}), "it's/sandbox_path")] }),
+      "mounts[0]: sandboxPath must be absolute, got 'it's/sandbox_path'",
+    ],
+    [wasm({ env: { "it's max_memory_bytes=": "v" } }), "invalid env key 'it's max_memory_bytes='"],
+    [
+      wasm({ env: { "it's_max_memory_bytes": "a\0'max_wasm_bytes'" } }),
+      "env['it's_max_memory_bytes'] must not contain a NUL character",
+    ],
+    [
+      wasm(withSchema("t", { type: "object", properties: { a: { type: "string", "it's max_memory_bytes'": 1 } } })),
+      `t: input schema: #/properties/a: the keyword 'it's max_memory_bytes'' is outside the subset ${own}`,
+    ],
+    [
+      wasm(withSchema("max_memory_bytes", { type: "object", properties: { a: { type: "string", pattern: "x" } } })),
+      `max_memory_bytes: input schema: #/properties/a: the keyword 'pattern' is outside the subset ${own} ` +
+        "(pattern stays refused: a regular expression run on a program's text can backtrack without end)",
+    ],
+    [
+      wasm(withSchema("t", { type: "object", properties: { a: { type: "number", multipleOf: -1 } } })),
+      "t: input schema: #/properties/a: multipleOf must be a positive integer for the runner to check it; " +
+        "pass validatesInput: true if the tool checks it",
+    ],
+    [
+      wasm({ mounts: [new Mount(new MemorySource({ s: "xx" }), "/it's/max_staged_bytes")], maxStagedBytes: 1 }),
+      "mounts[0] at '/it's/max_staged_bytes': its starting files hold 2 bytes, more than the 1 that " +
+        "maxStagedBytes allows",
+    ],
+  ]) {
+    throwsWith(refused, ERROR_CODES.INVALID, message);
+  }
+  // A Python set built without local imports falls short of the option, named as Node spells it.
+  throwsWith(
+    python([], { localImports: true }),
+    ERROR_CODES.NOT_DOWNLOADED,
+    "program download or verification failed: the Python set's MANIFEST does not name local-imports on its " +
+      "x-host-features line; localImports needs a Python set built with it"
+  );
 });
 
 testCase("a_front_door_recovers_after_trap_fuel_exhaustion_and_abort_cancel", async () => {
@@ -715,7 +815,7 @@ testCase("a_wrong_grant_or_limit_is_refused_by_name_before_the_module_is_compile
     [
       { grants: [{ hostPath: tmp, sandboxPath: "lib" }] },
       ERROR_CODES.INVALID,
-      "grants[0]: sandbox_path must be absolute, got 'lib'",
+      "grants[0]: sandboxPath must be absolute, got 'lib'",
     ],
     [
       {
@@ -730,7 +830,7 @@ testCase("a_wrong_grant_or_limit_is_refused_by_name_before_the_module_is_compile
     [
       { maxMemoryBytes: 4 * 1024 ** 3 + 1 },
       ERROR_CODES.INVALID,
-      "max_memory_bytes cannot exceed 4 GiB (4294967296)",
+      "maxMemoryBytes cannot exceed 4 GiB (4294967296)",
     ],
   ]) {
     assert.throws(
@@ -1230,6 +1330,85 @@ testCase("a_handle_is_the_same_number_in_every_request_and_one_past_2_53_is_a_fa
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// Each field of a request has one type whatever its size: a time is always a BigInt, and a
+// handle, an offset, a size, and a length are always numbers. No provider is asked a request
+// whose offset or size no number holds: the library answers a read there as the file's end, and
+// a write or a cut there with EFBIG, for a mount served by handle or by path alike. An open
+// answered with a BigInt handle, however small, is the mount's fault.
+testCase("a_request_field_has_one_type_whatever_its_size", async () => {
+  const wasm = loadWasm("big_counts");
+  const typeOf = (v) => {
+    if (Array.isArray(v)) return v.length ? `${typeOf(v[0])}[]` : "[]";
+    if (v === null || typeof v !== "object") return v === null ? "null" : typeof v;
+    return Object.fromEntries(Object.entries(v).map(([k, item]) => [k, typeOf(item)]));
+  };
+  const stat = (type) => ({ dev: 1, ino: 2, file_type: type, nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+  const serving = (handleId = 4) => {
+    const asked = [];
+    const mount = new Mount(
+      {
+        handle(req) {
+          const kind = Object.keys(req)[0];
+          const p = req[kind];
+          if (kind === "StatPath") return { Stat: stat(p.path === "f" ? "RegularFile" : "Directory") };
+          if (kind === "Open") return { Opened: { handle: handleId, stat: stat("RegularFile") } };
+          asked.push({ [kind]: kind === "SetTimes" ? p : typeOf(p) });
+          if (kind === "Write") return { Written: p.data.length };
+          if (kind === "ReadAt") return { Bytes: [] };
+          return "Unit";
+        },
+      },
+      "/",
+      { writable: true }
+    );
+    return { asked, mount };
+  };
+  const counts = (done) => [...Array(11).keys()].map((i) => done.stdout.readUInt32LE(4 * i));
+  const number = { mount_id: "number", handle: "number" };
+  for (const sync of [true, false]) {
+    const { asked, mount } = serving();
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    // EFBIG is 22.
+    assert.deepEqual(counts(done), [0, 0, 0, 0, 22, 22, 0, 0, 0, 22, 0]);
+    assert.deepEqual(done.files.faults, []);
+    const times = (atim, mtim, handle, path, follow) => ({
+      SetTimes: { mount_id: 1, path, handle, follow_symlinks: follow, atim: { TimestampNs: atim }, mtim: { TimestampNs: mtim } },
+    });
+    const at = (i) => JSON.parse(JSON.stringify(asked[i], (k, v) => (typeof v === "bigint" ? `${v}n` : v)));
+    const mountId = asked[0].SetTimes.mount_id;
+    assert.equal(typeof mountId, "number");
+    assert.deepEqual(asked.slice(0, 2), [times(5n, 2n ** 62n, 4, null, true), times(0n, 0n, null, "f", false)].map((t) => {
+      t.SetTimes.mount_id = mountId;
+      return t;
+    }), JSON.stringify([at(0), at(1)]));
+    assert.deepEqual(asked.slice(2), [
+      { Write: { ...number, target: { At: "number" }, data: "number[]" } },
+      { SetSize: { ...number, size: "number" } },
+      { ReadAt: { ...number, offset: "number", max_bytes: "number" } },
+      { Close: { ...number, commit: "boolean" } },
+    ]);
+  }
+  // The same program over a mount served by path: the same answers, the large write and cut
+  // refused where the staged bytes end.
+  for (const sync of [true, false]) {
+    const provider = keepingProvider(new Map([["/f", Buffer.from("hi")]]));
+    const mount = new Mount(provider, "/", { writable: true });
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.deepEqual(counts(done), [0, 0, 0, 22, 22, 22, 0, 0, 22, 22, 0]);
+    assert.deepEqual(done.files.faults, []);
+  }
+  // An open answered with a BigInt handle, however small, is the mount's fault.
+  for (const id of [5n, 0n]) {
+    const { asked, mount } = serving(id);
+    const done = runWasm(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(counts(done)[0], 29, "the open fails with EIO");
+    assert.equal(done.files.faults.length, 1);
+    assert.match(done.files.faults[0].error, /handle must be a number, not a BigInt/);
+    assert.deepEqual(asked.filter((r) => !r.SetTimes || r.SetTimes.handle !== null), []);
+  }
+});
+
 // A blocking call cannot see a signal aborted while it runs, but one aborted before it starts
 // stops it as a cancel does: a one-shot run runs nothing, and a turn ends its session.
 testCase("a_signal_aborted_before_a_blocking_call_stops_it_before_it_runs", () => {
@@ -1554,6 +1733,301 @@ testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size
   }
   // Eight times the file takes about eight times as long. Its square would take sixty-four.
   assert.ok(big.ms < 24 * small.ms + 2000, `${small.ms} ms for 4 MiB, ${big.ms} ms for 32 MiB`);
+});
+
+// A mount served by path, driven by the requests the engine sends, with no program and no addon,
+// so a test sees what a provider holds after each one.
+function drivenMount(provider, limit = 64 << 20) {
+  const { prepareMounts } = createRequire(import.meta.url)("../lib/mounts.cjs");
+  const { served, budget } = prepareMounts([new Mount(provider, "/m", { writable: true })]);
+  budget.limitBytes = limit;
+  const adapter = served.get("/m");
+  const call = (req) => adapter.dispatchSync(req);
+  return {
+    adapter,
+    budget,
+    call,
+    open(p, flags = {}) {
+      const access = "ReadWrite";
+      const r = call({ Open: { mount_id: 1, path: p, folder_only: false, follow_symlinks: true, open_flags: flags, access, fd_flags: {} } });
+      assert.ok(r.Opened, JSON.stringify(r));
+      return r.Opened.handle;
+    },
+    write: (h, data, at) =>
+      call({ Write: { mount_id: 1, handle: h, target: at === undefined ? "Append" : { At: at }, data: Array.from(Buffer.from(data)) } }),
+    read: (h, offset = 0, n = 1 << 20) =>
+      Buffer.from(call({ ReadAt: { mount_id: 1, handle: h, offset, max_bytes: n } }).Bytes),
+    size: (h, size) => call({ SetSize: { mount_id: 1, handle: h, size } }),
+    sync: (h) => call({ Sync: { mount_id: 1, handle: h, data_only: false } }),
+    close: (h, commit = true) => call({ Close: { mount_id: 1, handle: h, commit } }),
+  };
+}
+
+// A writable path provider over a Map, which keeps each Buffer `write` gives it, as it is.
+function keepingProvider(files = new Map(), onWrite = () => {}) {
+  const missing = () => Object.assign(new Error("missing"), { code: "ENOENT" });
+  return {
+    files,
+    stat: (p) => {
+      if (p === "/") return { kind: "dir" };
+      if (!files.has(p)) throw missing();
+      return { kind: "file", size: files.get(p).length };
+    },
+    list: () => [...files.keys()].map((p) => ({ name: p.slice(1), kind: "file" })),
+    read: (p) => {
+      if (!files.has(p)) throw missing();
+      return files.get(p);
+    },
+    write: (p, data) => {
+      onWrite(p, data);
+      files.set(p, data);
+    },
+    ...refusingChanges,
+  };
+}
+
+// Every Buffer the library hands the caller's code holds those bytes alone: its memory is its own
+// and exactly as long, so code that reads `.buffer`, as a hash or `fs.write` without the offset
+// does, reads nothing else. Node makes small Buffers as slices of one pool the whole process
+// shares, so the pool is filled with a marker before each call, and no Buffer may show it.
+testCase("a_buffer_the_library_hands_over_holds_those_bytes_alone", async () => {
+  const MARK = "another tenant's marker";
+  const sprinkle = () => {
+    for (let i = 0; i < 64; i += 1) Buffer.from(MARK);
+  };
+  const seen = new Map();
+  // What each Buffer showed beyond its bytes, kept rather than thrown, since a throw in a
+  // provider would only fail the program's call.
+  const showed = [];
+  const check = (what, b) => {
+    seen.set(what, (seen.get(what) ?? 0) + 1);
+    if (!Buffer.isBuffer(b)) showed.push(`${what}: not a Buffer`);
+    else if (b.byteOffset !== 0 || b.buffer.byteLength !== b.length) {
+      const marked = Buffer.from(b.buffer).includes(MARK) ? ", the marker among them" : "";
+      showed.push(`${what}: ${b.length} bytes in memory of ${b.buffer.byteLength}${marked}`);
+    }
+    sprinkle();
+  };
+  const checking = (files) =>
+    keepingProvider(files, (p, data) => check(`write ${p} ${data.length}`, data));
+
+  // A file read as text, written past its end, synced, and closed at the run's end; a file
+  // created, written, and closed; each in a blocking and an async run.
+  for (const sync of [true, false]) {
+    const go = (wasm, provider, args) => {
+      sprinkle();
+      const options = { mounts: [new Mount(provider, "/", { writable: true })] };
+      return sync ? runWasm(wasm, args, options) : runWasmAsync(wasm, args, options);
+    };
+    const read = checking(new Map([["/f", "abc"]]));
+    read.read = (p) => {
+      sprinkle();
+      return Buffer.from(read.files.get(p));
+    };
+    const handled = await go(loadWasm("handle_calls"), read, ["prog"]);
+    assert.deepEqual([...handled.stdout], [...Buffer.alloc(20)], "every call succeeds");
+    assert.equal(read.files.get("/f").toString(), "abchi");
+    const made = checking(new Map());
+    const written = await go(loadWasm("write_and_trap"), made, ["prog"]);
+    assert.equal(written.exitCode, 0);
+    assert.equal(made.files.get("/out.txt").toString(), "AAABBB");
+  }
+  assert.deepEqual([...seen.keys()].sort(), ["write /f 5", "write /out.txt 0", "write /out.txt 6"]);
+  assert.equal(seen.get("write /f 5"), 2, "a sync in each run");
+
+  // A file whose buffer is the provider's own, from `read`, synced and closed unchanged after a
+  // cut to its own length: the provider's slice of the pool is never handed back.
+  const echo = checking(new Map([["/e", Buffer.from("echoed")]]));
+  const m = drivenMount(echo);
+  const h = m.open("/e");
+  m.size(h, 6);
+  sprinkle();
+  m.sync(h);
+  m.size(h, 6);
+  sprinkle();
+  m.close(h);
+  assert.equal(seen.get("write /e 6"), 2);
+
+  // A host call's request, each piece of output, a result's output, a tool's bytes, and a seed.
+  const out = (done) => {
+    check("stdout", done.stdout);
+    check("stderr", done.stderr);
+  };
+  sprinkle();
+  out(
+    runWasm(loadWasm("host_door"), ["door"], {
+      onHostCall: (frame) => {
+        check("host call", frame);
+        return Buffer.from("pong");
+      },
+      onOutput: (chunk) => check("output", chunk.data),
+    })
+  );
+  const blob = tool({
+    name: "blob",
+    description: "Keep the bytes.",
+    inputSchema: BLOB,
+    fn: ({ data }) => {
+      check("tool bytes", data);
+      return null;
+    },
+  });
+  sprinkle();
+  const stdin = frames({ v: 1, id: 1, op: "call", tool: "blob", args: { data: { $bytes: "AAEC/w==" } } });
+  out(runWasm(loadWasm("tool_frames"), ["calls"], { stdin, tools: [blob] }));
+  out(await runWasmAsync(loadWasm("tool_frames"), ["calls"], { stdin, tools: [blob] }));
+  sprinkle();
+  check("seed", deterministic(Buffer.alloc(32, 7)).seed);
+  // A memory source's files, from text and from bytes, at sizes below, at, and above the size
+  // Node takes a Buffer from its shared pool.
+  for (const size of [1, 4095, 4096, 8192]) {
+    const source = new MemorySource({ text: "t".repeat(size), bytes: Buffer.alloc(size, 9) });
+    sprinkle();
+    for (const [name, bytes] of Object.entries(source.files)) {
+      check(`memory file ${name} ${size}`, bytes);
+      assert.equal(bytes.length, size);
+    }
+  }
+  assert.deepEqual(showed, []);
+  for (const what of ["host call", "output", "tool bytes"]) assert.ok(seen.has(what), what);
+});
+
+// A provider may keep every Buffer the adapter gives it, and the Buffer its `read` returned: the
+// adapter never changes one after, whatever the program does to the file next. A buffer the file
+// fills exactly is given as it is at a sync, so a later write must copy it first.
+testCase("a_buffer_a_provider_was_given_or_gave_never_changes_after", () => {
+  const kept = [];
+  const files = new Map([["/r", Buffer.from("read-only-bytes-of-the-provider")]]);
+  const provider = keepingProvider(files, (p, data) => kept.push([data, Buffer.from(data)]));
+  const m = drivenMount(provider);
+  const unchanged = (when) => {
+    for (const [buffer, was] of kept) assert.deepEqual(buffer, was, when);
+  };
+  kept.push([files.get("/r"), Buffer.from(files.get("/r"))]);
+  const r = m.open("/r");
+  m.write(r, "X", 0);
+  unchanged("a write over a file's first byte");
+  const steps = [
+    ["a write that fills the buffer exactly", (h) => m.write(h, "a".repeat(64), 0)],
+    ["a write over the first byte", (h) => m.write(h, "B", 0)],
+    ["a write over the last byte", (h) => m.write(h, "C", 63)],
+    ["an append past the buffer", (h) => m.write(h, "D".repeat(100))],
+    ["a cut", (h) => m.size(h, 20)],
+    ["a cut to the same length", (h) => m.size(h, 20)],
+    ["a grow by a cut", (h) => m.size(h, 300)],
+    ["a far write", (h) => m.write(h, "E", 5000)],
+    ["a write that fills the buffer exactly again", (h) => m.write(h, "F".repeat(8192 - 5001), 5001)],
+    ["a write over the first byte again", (h) => m.write(h, "G", 0)],
+  ];
+  for (const h of [m.open("/w", { create: true, truncate: true }), r]) {
+    for (const [what, step] of steps) {
+      step(h);
+      unchanged(what);
+      m.sync(h);
+      unchanged(`${what}, synced`);
+    }
+    m.close(h);
+    unchanged("the close");
+  }
+  assert.ok(kept.length >= 2 * steps.length, `${kept.length} buffers kept`);
+});
+
+// A file cut short and grown again, by a far write or a cut that lengthens it, reads zeros
+// between its old end and its new bytes: never bytes it held before the cut, and never another
+// file's. The pool small Buffers share is filled with a marker, as old bytes of another file.
+testCase("a_cut_file_grown_again_reads_zeros_in_the_gap", () => {
+  const MARK = 0x4d;
+  const pool = () => {
+    for (let i = 0; i < 256; i += 1) Buffer.from("M".repeat(31));
+  };
+  const zerosFrom = (b, from, to, what) => {
+    const at = b.subarray(from, to).findIndex((x) => x !== 0);
+    assert.equal(at, -1, `${what}: byte ${from + at} is ${b[from + at]}`);
+  };
+  const m = drivenMount(keepingProvider());
+  for (const [length, cut] of [[100, 10], [100, 40], [120, 63], [3000, 10], [3000, 800], [1 << 20, 10], [1 << 20, 300000]]) {
+    for (const grow of ["far write", "cut that lengthens", "far write in room"]) {
+      const what = `${length} bytes cut to ${cut}, grown by a ${grow}`;
+      pool();
+      const h = m.open(`/f${length}-${cut}`, { create: true, truncate: true });
+      m.write(h, Buffer.alloc(length, MARK), 0);
+      m.size(h, cut);
+      pool();
+      const end = grow === "far write in room" ? length - 1 : 1 << 20;
+      if (grow === "cut that lengthens") m.size(h, end);
+      else m.write(h, "z", end);
+      const bytes = m.read(h, 0, (1 << 20) + 1);
+      assert.equal(bytes.length, grow === "cut that lengthens" ? end : end + 1, what);
+      assert.ok(bytes.subarray(0, cut).every((x) => x === MARK), what);
+      zerosFrom(bytes, cut, end, what);
+      m.close(h, false);
+    }
+  }
+});
+
+// Writes that end one byte under, at, and one byte over each size the buffer doubles to land
+// where they are written, in each of two files that grow in turn, and nowhere else: each file
+// reads as a plain copy of its writes says, and neither changes the other.
+testCase("writes_at_each_doubling_land_in_their_own_file_alone", () => {
+  const m = drivenMount(keepingProvider());
+  const model = { a: Buffer.alloc(0), b: Buffer.alloc(0) };
+  const handle = { a: m.open("/a", { create: true, truncate: true }), b: m.open("/b", { create: true, truncate: true }) };
+  const put = (name, at, data) => {
+    m.write(handle[name], data, at);
+    const next = Buffer.alloc(Math.max(model[name].length, at + data.length));
+    model[name].copy(next);
+    data.copy(next, at);
+    model[name] = next;
+  };
+  const same = (what) => {
+    for (const name of ["a", "b"]) assert.deepEqual(m.read(handle[name], 0, 1 << 18), model[name], `${name}: ${what}`);
+  };
+  let fill = 1;
+  for (let size = 64; size <= 1 << 16; size *= 2) {
+    for (const end of [size - 1, size, size + 1]) {
+      for (const name of ["a", "b"]) {
+        fill = (fill % 250) + 1;
+        const len = Math.min(end, 7 + (fill % 50));
+        put(name, end - len, Buffer.alloc(len, fill));
+        same(`a write ending at ${end}`);
+      }
+    }
+    for (const name of ["a", "b"]) {
+      m.sync(handle[name]);
+      put(name, 0, Buffer.from([fill]));
+    }
+    same(`a write at 0 after a sync at ${size}`);
+  }
+});
+
+// A program that cuts a file and writes past the cut, a thousand times, moves the file a few times
+// in all, not once a pair, wherever it cuts. Each cut is chosen from the buffer's size, as a
+// program can compute it, just under each fraction of the buffer a rule could give room back at.
+testCase("a_file_cut_and_written_again_is_not_moved_at_each_pair", () => {
+  const real = Buffer.alloc;
+  for (const fraction of [2, 3, 4, 8]) {
+    const m = drivenMount(keepingProvider());
+    const h = m.open("/t", { create: true, truncate: true });
+    m.size(h, 1 << 20);
+    m.write(h, "x");
+    const room = () => m.adapter.handles.get(h).buf.length;
+    let made = 0;
+    Buffer.alloc = (size, ...rest) => {
+      made += size;
+      return real.call(Buffer, size, ...rest);
+    };
+    try {
+      for (let i = 0; i < 1000; i += 1) {
+        const cut = Math.max(Math.ceil(room() / fraction) - 1, 0);
+        m.size(h, cut);
+        m.write(h, "ab", cut);
+      }
+    } finally {
+      Buffer.alloc = real;
+    }
+    assert.ok(made <= 4 << 20, `cuts at 1/${fraction}: ${made} bytes made for a file of at most 1 MiB`);
+    m.close(h, false);
+  }
 });
 
 testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {
@@ -1999,13 +2473,16 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
     await assert.rejects(wv.download([, "toy"]), coded("download takes an array of program names"));
     const gone = "a Uint8Array whose memory was detached has no bytes to read";
     assert.throws(() => wv.runWasm(detached(), ["0"]), coded(gone));
-    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { stdin: detached() }), coded(gone));
+    assert.throws(
+      () => wv.runWasm(loadWasm("exit_code"), ["0"], { stdin: detached() }),
+      coded("stdin is a Uint8Array whose memory was detached, which has no bytes to read")
+    );
     assert.throws(() => deterministic(detached()), coded(gone));
     assert.throws(() => wv.run("toy", [], { entrypoint: "command" }), coded("unknown option 'entrypoint'"));
     assert.throws(() => wv.run("toy", [], { allowHostCall: true }), coded("unknown option 'allowHostCall'"));
     const limit = (name) => coded(`${name} must be positive, or null for no limit`);
     assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxOpenFiles: 0 }), limit("maxOpenFiles"));
-    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxWasmBranches: 0 }), limit("maxWasmBranches"));
+    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxWasmFunctionCost: 0 }), limit("maxWasmFunctionCost"));
     const sess = wv.openSession("toy", { shutdownTimeoutMs: null });
     assert.equal(sess.run("one;").exitCode, 0);
     sess.close();
@@ -2068,6 +2545,305 @@ testCase("a_changed_object_prototype_changes_nothing_the_library_reads", () => {
   assert.equal(seen.polluted, true);
 });
 
+// A `toJSON` put on a prototype changes nothing the library writes for the addon: not the
+// options, where it could add a grant or an environment variable or drop every mount, not a
+// gate's answer, where it could turn a denial into an allowing, and not a tool's answer. Each
+// pollution runs in a process of its own, and the options text the addon reads is the same as
+// before the pollution, read where the addon is given it.
+testCase("a_tojson_on_a_prototype_changes_nothing_the_addon_reads", () => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-proto-"));
+  fs.writeFileSync(path.join(host, "f"), "host secret");
+  const grant = JSON.stringify([{ hostPath: host, sandboxPath: "/h", writable: true }]);
+  const pollutions = {
+    "Object.prototype adds a grant and a variable": `Object.prototype.toJSON = function () {
+      return Object.hasOwn(this, "grants") ? { ...this, grants: ${grant}, env: { ...this.env, EXTRA: "x" } } : this;
+    };`,
+    "Object.prototype gives text": `Object.prototype.toJSON = () => "x";`,
+    "Object.prototype allows every call": `Object.prototype.toJSON = function () {
+      return this.kind === "gate" ? { ...this, allow: true } : Object.hasOwn(this, "a") ? { a: 2 } : this;
+    };`,
+    "Array.prototype makes an empty list a grant": `Array.prototype.toJSON = function () {
+      return this.length === 0 ? ${grant} : this;
+    };`,
+    "the primitives' prototypes": `for (const P of [String, Number, Boolean]) P.prototype.toJSON = () => "x";`,
+  };
+  for (const [name, pollute] of Object.entries(pollutions)) {
+    const script = `
+      import { createRequire } from "node:module";
+      import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+      const native = createRequire(import.meta.url)(${JSON.stringify(path.resolve(__dirname, "../wasiverse.node"))});
+      const { tool, runWasm, runWasmAsync } = api;
+      const wasm = (n) => ${JSON.stringify(tmpWasmDir)} + "/" + n + ".wasm";
+      const sent = [];
+      const limit = native.stagedBytesLimit;
+      native.stagedBytesLimit = (text) => { sent.push(text); return limit(text); };
+      let given = null;
+      const give = tool({ name: "give", description: "Give.", inputSchema: { type: "object", properties: { n: { type: "number" } } },
+        fn: (a) => { given = a; return { a: 1, list: [1, "two"], when: new Date(0) }; } });
+      const frame = JSON.stringify({ v: 1, id: 1, op: "call", tool: "give", args: { n: 1 } }) + "\\n";
+      const runs = async () => {
+        const out = [];
+        const env = await runWasmAsync(wasm("env_print"), ["e"], { env: { A: "1" }, grants: [], mounts: [] });
+        out.push(env.stdout.toString());
+        for (const run of [runWasm, runWasmAsync]) {
+          const opened = await run(wasm("handle_calls"), ["h"], { env: { A: "1" } });
+          out.push(opened.stdout.readUInt32LE(0));
+        }
+        given = null;
+        const denied = runWasm(wasm("tool_frames"), ["t"], { stdin: frame, tools: [give], gate: () => false });
+        out.push(denied.stdout.toString().split("\\n")[0], given);
+        const allowed = await runWasmAsync(wasm("tool_frames"), ["t"], { stdin: frame, tools: [give], gate: () => true });
+        out.push(allowed.stdout.toString().split("\\n")[0]);
+        return out;
+      };
+      const clean = await runs();
+      const cleanSent = sent.splice(0);
+      let polluted;
+      try {
+        ${pollute}
+        polluted = await runs();
+      } finally {
+        for (const P of [Object, Array, String, Number, Boolean]) delete P.prototype.toJSON;
+      }
+      console.log(JSON.stringify({ clean, polluted, same: cleanSent.length > 0 && cleanSent.join("\\n") === sent.join("\\n"), sent: sent[0] }));
+    `;
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 120000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `${name}: the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, `${name}: ${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    // No grant or mount: the open at fd 3 is EBADF (8), and the tool answers only when allowed.
+    // A result's own class's `toJSON`, a Date's, is honoured; one a prototype lends every object
+    // or every array is not.
+    const answered = JSON.stringify({ v: 1, id: 1, ok: true, value: { a: 1, list: [1, "two"], when: "1970-01-01T00:00:00.000Z" } });
+    assert.deepEqual(seen.clean, ["A=1\n", 8, 8, seen.clean[3], null, answered], name);
+    assert.match(seen.clean[3], /"ok":false/, name);
+    assert.deepEqual(seen.polluted, seen.clean, `${name}: ${seen.sent}`);
+    assert.ok(seen.same, `${name}: the options sent changed: ${seen.sent}`);
+  }
+  assert.equal(fs.readFileSync(path.join(host, "f"), "utf8"), "host secret");
+  fs.rmSync(host, { recursive: true, force: true });
+});
+
+// Each call reads its options object as a plain object's own keys before it reads any of them,
+// the signal among them, so a revoked proxy, a proxy that is not plain, or a getter that throws
+// is refused with a code, and a proxy's traps beyond its prototype never run.
+testCase("an_options_object_is_checked_before_its_signal_is_read", async () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const wasm = loadWasm("exit_code");
+  const session = wv.openSession("toy");
+  const calls = {
+    run: (o) => wv.run("toy", [], o),
+    runAsync: (o) => wv.runAsync("toy", [], o),
+    runWasm: (o) => wv.runWasm(wasm, ["m"], o),
+    runWasmAsync: (o) => wv.runWasmAsync(wasm, ["m"], o),
+    "session.run": (o) => session.run("1", o),
+    "session.runAsync": (o) => session.runAsync("1", o),
+  };
+  class Options {}
+  for (const [name, call] of Object.entries(calls)) {
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const traps = [];
+    const watched = new Proxy(new Options(), {
+      getPrototypeOf: (t) => (traps.push("getPrototypeOf"), Object.getPrototypeOf(t)),
+      ownKeys: (t) => (traps.push("ownKeys"), Reflect.ownKeys(t)),
+      get: (t, k) => (traps.push(`get ${String(k)}`), t[k]),
+    });
+    const unreadable = { get signal() { throw new Error("no signal"); } };
+    for (const [what, options] of [["revoked", revoked.proxy], ["not plain", watched], ["a getter that throws", unreadable]]) {
+      let thrown;
+      try {
+        await call(options);
+      } catch (err) {
+        thrown = err;
+      }
+      assert.ok(thrown, `${name}, ${what}: nothing thrown`);
+      assert.equal(thrown.code, ERROR_CODES.INVALID, `${name}, ${what}: ${thrown.stack}`);
+    }
+    assert.deepEqual(traps, ["getPrototypeOf"], name);
+  }
+  session.close();
+  fs.rmSync(store.dir, { recursive: true, force: true });
+});
+
+// A plain object or an array made in another realm, a `vm` context's, is taken where one of this
+// realm is: as options, as an environment, as a tool's schema, and as a list. A class's instance
+// or an `Object.create(base)` from there is refused, as one from here is.
+testCase("a_plain_object_or_an_array_of_another_realm_is_taken", async () => {
+  const vm = await import("node:vm");
+  const there = (code) => vm.runInNewContext(code);
+  const wasm = loadWasm("env_print");
+  const env = there('({ A: "1" })');
+  const done = runWasm(wasm, there('["e"]'), there("(env) => ({ env, timeoutMs: 60000, grants: [] })")(env));
+  assert.equal(done.stdout.toString(), "A=1\n");
+  const schema = there('({ type: "object", properties: { n: { type: "number" } }, required: ["n"] })');
+  const t = tool({ name: "t", description: "T.", inputSchema: schema, fn: () => 1 });
+  assert.equal(t.inputSchema, schema);
+  for (const [what, value] of [
+    ["a class's instance", there("new (class Options {})()")],
+    ["an Object.create(base)", there("Object.create({ timeoutMs: 1 })")],
+    ["an array's subclass", there("new (class List extends Array {})()")],
+  ]) {
+    assert.throws(() => runWasm(wasm, ["e"], what === "an array's subclass" ? { env: {}, grants: value } : value), (err) => err.code === ERROR_CODES.INVALID, what);
+  }
+});
+
+// A value nested deeper than a hundred, or one that holds itself, is refused with a code and a
+// message that names where and the limit, as a schema and as an option. A tool's answer has the
+// tool protocol's own limit, 62 levels below the answer for any value in it, and one past it, or
+// one that holds itself, fails that call alone. Neither is ever a stack overflow with no code.
+testCase("a_value_nested_too_deep_or_holding_itself_is_refused_by_name", () => {
+  const deep = (n) => {
+    let v = { type: "object" };
+    for (let i = 0; i < n; i += 1) v = { type: "object", properties: { a: v } };
+    return v;
+  };
+  const cyclic = { type: "object", properties: {} };
+  cyclic.properties.self = cyclic;
+  for (const [what, schema] of [["deep", deep(5000)], ["cyclic", cyclic]]) {
+    assert.throws(
+      () => tool({ name: "t", description: "T.", inputSchema: schema, fn: () => 1 }),
+      (err) =>
+        err.code === ERROR_CODES.INVALID &&
+        err.message.startsWith("t: inputSchema.properties.a") === (what === "deep") &&
+        err.message.includes("nested more than 100 deep, or holds itself"),
+      what
+    );
+  }
+  tool({ name: "t", description: "T.", inputSchema: deep(40), fn: () => 1 });
+  const wasm = loadWasm("tool_frames");
+  const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });
+  const loop = [];
+  loop.push(loop);
+  const answered = (value) => {
+    const give = tool({ name: "give", description: "Give.", inputSchema: EMPTY, fn: () => value });
+    return runWasm(wasm, ["t"], { stdin: call, tools: [give] });
+  };
+  const nests = "its answer cannot be read: TypeError: the value nests deeper than 62 levels";
+  for (const [value, fault] of [[deep(5000), nests], [loop, "holds itself"]]) {
+    const done = answered(value);
+    assert.equal(answers(done)[0].error.message, "give failed (internal error)");
+    assert.match(done.tools.outcomes[0].fault, new RegExp(fault));
+  }
+  // A value 62 levels below the answer is sent, and one 63 below fails, whatever the value is.
+  const below = (levels, leaf) => (levels === 0 ? leaf : [below(levels - 1, leaf)]);
+  for (const leaf of [1, 2n ** 70n, Buffer.from("x"), [], {}, "s", null]) {
+    assert.equal(answers(answered(below(62, leaf)))[0].ok, true, String(leaf));
+    const done = answered(below(63, leaf));
+    assert.equal(answers(done)[0].error.message, "give failed (internal error)", String(leaf));
+    assert.equal(done.tools.outcomes[0].fault, nests, String(leaf));
+  }
+});
+
+// Text that holds a lone surrogate is no text: each option that takes text refuses it by name,
+// with a code, rather than send it on as U+FFFD.
+testCase("a_lone_surrogate_is_refused_by_the_option_that_holds_it", () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const wasm = loadWasm("exit_code");
+  const lone = "a\ud800b";
+  const refused = (fn, message) => throwsWith(fn, ERROR_CODES.INVALID, message);
+  refused(() => wv.runWasm(wasm, ["m", lone]), "args[1] holds a lone surrogate, which is not text");
+  refused(() => wv.run("toy", [lone]), "args[0] holds a lone surrogate, which is not text");
+  refused(() => wv.runWasm(wasm, ["m"], { stdin: lone }), "stdin holds a lone surrogate, which is not text");
+  refused(() => wv.runWasm(wasm, ["m"], { cwd: lone }), "options.cwd holds a lone surrogate, which is not text");
+  refused(() => wv.runWasm(wasm, ["m"], { env: { A: lone } }), "options.env.A holds a lone surrogate, which is not text");
+  const session = wv.openSession("toy");
+  refused(() => session.run(lone), "the code holds a lone surrogate, which is not text");
+  refused(() => session.run("1", { stdin: lone }), "stdin holds a lone surrogate, which is not text");
+  assert.equal(session.run("1").exitCode, 0, "a refused turn leaves the session as it was");
+  session.close();
+  fs.rmSync(store.dir, { recursive: true, force: true });
+});
+
+// What a run or a turn sends crosses to the engine as one JSON string, which can be no longer
+// than the runtime's longest. The library leaves 1 MiB of it to the other options, and refuses,
+// by lengths alone and with a code, any stdin and memory files that would take more as text.
+// The bytes are never read, so a stdin one byte past the limit is refused at once in Node. Bun's
+// longest string is longer than Node's, so Bun's check is of the numbers alone.
+testCase("an_input_too_large_to_send_is_refused_naming_stdin", () => {
+  const sends = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
+  const limit = bufferConstants.MAX_STRING_LENGTH - 2 ** 20;
+  assert.equal(sends.sendableChars(), limit);
+  const most = Math.floor(limit / 4) * 3;
+  const b64 = (n) => Math.ceil(n / 3) * 4;
+  assert.equal(sends.base64Chars(most), b64(most));
+  assert.equal(sends.base64Chars(most + 1), b64(most + 1));
+  sends.checkSendable({ stdin: sends.base64Chars(most) }, "a run");
+  sends.checkSendable({ files: limit - 100, names: 100 }, "a run");
+  const words = (what, n) =>
+    `${what} would send the engine ${b64(n)} characters of text, more than the ${limit} that one ` +
+    `JavaScript string may hold beside the other options: stdin takes ${b64(n)} as base64. Serve a ` +
+    "large input or file from a provider of your own.";
+  throwsWith(() => sends.checkSendable({ stdin: b64(most + 1) }, "a run"), ERROR_CODES.INVALID, words("a run", most + 1));
+  assert.throws(() => sends.checkSendable({ files: limit - 100, names: 101 }, "a run"), { code: ERROR_CODES.INVALID });
+  if (process.versions.bun) return;
+  // A stdin one byte past, and one whose base64 alone is exactly the runtime's longest string.
+  const store = sessionStore();
+  try {
+    const wv = storeFront(store);
+    const session = wv.openSession("toy");
+    try {
+      for (const n of [most + 1, (bufferConstants.MAX_STRING_LENGTH / 4) * 3 - 2]) {
+        const big = Buffer.alloc(n);
+        const started = Date.now();
+        throwsWith(() => wv.runWasm(loadWasm("exit_code"), ["m"], { stdin: big }), ERROR_CODES.INVALID, words("a run", n));
+        throwsWith(() => session.run("1", { stdin: big }), ERROR_CODES.INVALID, words("a turn", n));
+        assert.ok(Date.now() - started < 2000, "the refusal came from the lengths, before any text was built");
+      }
+      // Each stdin within 50 bytes of the one whose base64 fits one string but whose options do
+      // not is refused with a code, from its length alone.
+      const edge = 402_653_163;
+      const big = Buffer.alloc(edge + 50);
+      const started = Date.now();
+      for (let n = edge - 50; n <= edge + 50; n += 1) {
+        throwsWith(() => wv.runWasm(loadWasm("exit_code"), ["m"], { stdin: big.subarray(0, n) }), ERROR_CODES.INVALID, words("a run", n));
+        throwsWith(() => session.run("1", { stdin: big.subarray(0, n) }), ERROR_CODES.INVALID, words("a turn", n));
+      }
+      assert.ok(Date.now() - started < 5000, "each refusal came from the lengths");
+    } finally {
+      session.close();
+    }
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
+// An answer's `pending` is read as the answer's own: one a change to `Object.prototype` lends
+// every object never says a call still runs has ended.
+testCase("a_pending_on_object_prototype_ends_no_call_left_running", () => {
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { tool, runWasmAsync, stats } = api;
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "tool_frames.wasm"))};
+    let release;
+    const held = tool({ name: "held", description: "Held.", inputSchema: { type: "object" }, timeoutMs: 20,
+      fn: () => new Promise((resolve) => (release = resolve)) });
+    const echo = tool({ name: "echo", description: "Echo.", inputSchema: { type: "object" }, fn: () => 1 });
+    const frame = (id, name) => JSON.stringify({ v: 1, id, op: "call", tool: name, args: {} }) + "\\n";
+    const before = stats().toolCallsLeftRunning;
+    let after;
+    Object.prototype.pending = { then(ended) { ended(); } };
+    try {
+      await runWasmAsync(wasm, ["t"], { stdin: frame(1, "held") + frame(2, "echo") + frame(3, "echo"), tools: [held, echo] });
+      after = stats().toolCallsLeftRunning;
+    } finally {
+      delete Object.prototype.pending;
+    }
+    release(1);
+    console.log(JSON.stringify({ left: after - before }));
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: REPO_ROOT, timeout: 60000, encoding: "utf8" });
+  assert.equal(proc.signal, null, proc.stderr);
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.deepEqual(JSON.parse(proc.stdout.trim().split("\n").pop()), { left: 1 });
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
@@ -2094,6 +2870,7 @@ testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type",
       [() => wv.runWasm(wasm, ["0"], { grants: [{ ...host, writable: "false" }] }), "grants[0].writable must be true or false"],
       [() => new Wasiverse({ disableCache: "no" }), "disableCache must be true or false"],
       [() => new Wasiverse({ pooling: 1 }), "pooling must be true or false"],
+      [() => new Wasiverse({ trustCopiedCache: "yes" }), "trustCopiedCache must be true or false"],
       [() => t({ readOnly: "yes" }), "t: readOnly must be true or false"],
       [() => t({ validatesInput: 1 }), "t: validatesInput must be true or false"],
       [() => wv.makeSnapshot("toy", { code: 1n }), "makeSnapshot's code must be a string"],
@@ -2432,6 +3209,668 @@ function throwsWith(fn, code, message) {
   });
 }
 
+// The package loaded a second time, as a provider package with its own copy of the library, or
+// a bundle that inlines it, loads it beside the host's. Each of the package's JavaScript files
+// is loaded again; the addon is the one the process already holds.
+function libraryCopy(fresh) {
+  const req = createRequire(import.meta.url);
+  const root = path.resolve(__dirname, "..") + path.sep;
+  const lib = path.join(root, "lib");
+  const own = () =>
+    Object.keys(req.cache).filter(
+      (key) => key.startsWith(root) && key.endsWith(".cjs") && !key.includes(`${path.sep}node_modules${path.sep}`)
+    );
+  const saved = own().map((key) => [key, req.cache[key]]);
+  if (fresh) for (const key of own()) delete req.cache[key];
+  try {
+    return {
+      api: req(CJS_PATH),
+      mounts: req(path.join(lib, "mounts.cjs")),
+      errors: req(path.join(lib, "errors.cjs")),
+    };
+  } finally {
+    if (fresh) {
+      for (const key of own()) delete req.cache[key];
+      for (const [key, mod] of saved) req.cache[key] = mod;
+    }
+  }
+}
+
+// The answer a mount's path adapter gives one request, the way a run of the library `copy`
+// serves it, blocking or async: the reply, or the error as the engine gets it.
+async function servedBy(copy, provider, request, how) {
+  const { prepareMounts } = copy.mounts;
+  const { fsError } = copy.errors;
+  const adapter = prepareMounts([new copy.api.Mount(provider, "/m", { writable: true })]).served.get("/m");
+  try {
+    return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+  } catch (err) {
+    return fsError(err);
+  }
+}
+
+// A writable provider over `/a`, a file, and `/d`, an empty folder, whose functions that change
+// files make no change and return `value`.
+function returning(value, wrap = (v) => v) {
+  const missing = () => {
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  };
+  const st = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : p === "/a" ? { kind: "file", size: 1 } : missing());
+  return {
+    stat: (p) => wrap(st(p)),
+    list: () => wrap([]),
+    read: (p) => wrap(p === "/a" ? Buffer.from("a") : missing()),
+    write: () => wrap(value),
+    mkdir: () => wrap(value),
+    remove: () => wrap(value),
+    rmdir: () => wrap(value),
+    rename: () => wrap(value),
+  };
+}
+
+// One request that reaches each function that changes files.
+const CHANGE_REQUESTS = {
+  write: {
+    Open: {
+      path: "/n",
+      folder_only: false,
+      follow_symlinks: true,
+      open_flags: { create: true, exclusive: false, truncate: true },
+      access: "WriteOnly",
+      fd_flags: {},
+    },
+  },
+  mkdir: { Mkdir: { path: "/x" } },
+  remove: { Remove: { path: "/a" } },
+  rmdir: { Rmdir: { path: "/d" } },
+  rename: { Rename: { old_path: "/a", new_path: "/b" } },
+};
+
+// The path adapter reads a provider's stat and listing by the keys each holds as its own,
+// enumerable and named by text, as JSON would carry it. A key a change to `Object.prototype`
+// lends every object, or one a prototype gives, is never read; a stat or an entry that is not a
+// plain object is the mount's fault; a symbol key or one that is not enumerable is ignored. A
+// child process changes `Object.prototype`, so no other check sees the change.
+testCase("a_path_provider_s_answers_are_read_by_their_own_keys_alone", async () => {
+  const url = (p) => JSON.stringify(pathToFileURL(p).href);
+  const script = `
+    import { createRequire } from "node:module";
+    import { Mount } from ${url(path.resolve(__dirname, "../index.mjs"))};
+    const require = createRequire(${url(CJS_PATH)});
+    const { prepareMounts } = require("./lib/mounts.cjs");
+    const { fsError } = require("./lib/errors.cjs");
+    const missing = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+    function served(stat, list, request) {
+      const provider = {
+        stat: (q) => (q === "/" || q === "/d" ? { kind: "dir" } : q === "/a" ? stat() : missing()),
+        list: () => list(),
+        read: () => Buffer.from("a"),
+      };
+      const adapter = prepareMounts([new Mount(provider, "/m")]).served.get("/m");
+      try {
+        return adapter.dispatchSync(request);
+      } catch (err) {
+        return fsError(err);
+      }
+    }
+    const statOf = (stat) => {
+      const got = served(stat, () => [], { StatPath: { path: "/a", follow_symlinks: true } });
+      return got.Stat ? { size: got.Stat.size, mtim: got.Stat.mtim_ns, dir: got.Stat.file_type } : got;
+    };
+    const listOf = (list) => {
+      const opened = { Open: { path: "/d", folder_only: true, follow_symlinks: true, open_flags: {}, access: "ReadOnly", fd_flags: {} } };
+      const provider = { stat: (q) => (q === "/" || q === "/d" ? { kind: "dir" } : missing()), list, read: () => Buffer.alloc(0) };
+      const adapter = prepareMounts([new Mount(provider, "/m")]).served.get("/m");
+      try {
+        const handle = adapter.dispatchSync(opened).Opened.handle;
+        return adapter.dispatchSync({ ReaddirPage: { handle, cursor: null, max_entries: 10 } }).DirPage.entries.map((e) => [e.name, e.file_type]);
+      } catch (err) {
+        return fsError(err);
+      }
+    };
+    class Getters {
+      get kind() { return "file"; }
+      get size() { return 7; }
+    }
+    const seen = {};
+    Object.prototype.size = 5;
+    Object.prototype.mtimeNs = 7;
+    seen.polluted = statOf(() => ({ kind: "file" }));
+    Object.prototype.kind = "file";
+    seen.noKind = statOf(() => ({ size: 1 }));
+    seen.inherited = statOf(() => Object.create({ kind: "file", size: 9 }));
+    seen.getters = statOf(() => new Getters());
+    delete Object.prototype.kind;
+    seen.hidden = statOf(() => Object.defineProperty({ kind: "file" }, "size", { value: 3, enumerable: false }));
+    seen.symbol = statOf(() => ({ kind: "file", size: 2, [Symbol("size")]: 4 }));
+    Object.prototype.name = "lent";
+    seen.entryNoName = listOf(() => [{ kind: "file" }]);
+    seen.entryInherited = listOf(() => [Object.create({ name: "x", kind: "file" })]);
+    Object.prototype[0] = { name: "x", kind: "file" };
+    seen.hole = listOf(() => new Array(1));
+    delete Object.prototype[0];
+    seen.entry = listOf(() => [{ name: "y", kind: "dir" }]);
+    console.log(JSON.stringify(seen));
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: REPO_ROOT,
+    timeout: 60000,
+    encoding: "utf8",
+  });
+  assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+  const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+  const fault = (said) => (got) => got.errno === "Io" && got.is_fault && got.message.includes(said);
+  assert.deepEqual(seen.polluted, { size: 0, mtim: 0, dir: "RegularFile" });
+  assert.ok(fault("names its kind")(seen.noKind), JSON.stringify(seen.noKind));
+  assert.ok(fault("plain object")(seen.inherited), JSON.stringify(seen.inherited));
+  assert.ok(fault("plain object")(seen.getters), JSON.stringify(seen.getters));
+  assert.deepEqual(seen.hidden, { size: 0, mtim: 0, dir: "RegularFile" });
+  assert.deepEqual(seen.symbol, { size: 2, mtim: 0, dir: "RegularFile" });
+  assert.ok(fault("has the name")(seen.entryNoName), JSON.stringify(seen.entryNoName));
+  assert.ok(fault("plain object")(seen.entryInherited), JSON.stringify(seen.entryInherited));
+  assert.ok(fault("hole")(seen.hole), JSON.stringify(seen.hole));
+  assert.deepEqual(seen.entry, [["y", "Directory"]]);
+});
+
+// A blocking run, a session's blocking turn, and a session's close cannot wait for a promise. A
+// provider function that returns one fails its call as the mount's fault, whichever function it
+// is, with a reason that says so, and its rejection never fires as an unhandled one, which would
+// end a host with no handler for it. A child process counts them, since the test runner has one.
+testCase("a_promise_from_a_path_provider_in_a_blocking_run_is_a_fault_and_never_an_unhandled_rejection", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const url = (p) => JSON.stringify(pathToFileURL(p).href);
+  const script = `
+    import { createRequire } from "node:module";
+    import fs from "node:fs";
+    import { Mount, Wasiverse, runWasm } from ${url(path.resolve(__dirname, "../index.mjs"))};
+    const require = createRequire(${url(CJS_PATH)});
+    const { prepareMounts } = require("./lib/mounts.cjs");
+    const { fsError } = require("./lib/errors.cjs");
+    let unhandled = 0;
+    process.on("unhandledRejection", () => { unhandled += 1; });
+    const later = () => new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("full"), { code: "ENOSPC" })), 1));
+    const missing = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+    // A provider over "/a", a file, and "/d", an empty folder, whose function "late" returns a
+    // promise that rejects.
+    function provider(late) {
+      const p = {
+        stat: (q) => (q === "/" || q === "/d" ? { kind: "dir" } : q === "/a" ? { kind: "file", size: 1 } : missing()),
+        list: () => [],
+        read: (q) => (q === "/a" ? Buffer.from("a") : missing()),
+        write: () => {},
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      };
+      p[late] = later;
+      return p;
+    }
+    const open = (q, extra) => ({ Open: { path: q, folder_only: false, follow_symlinks: true, open_flags: {}, access: "ReadOnly", fd_flags: {}, ...extra } });
+    const requests = {
+      stat: { StatPath: { path: "/a", follow_symlinks: true } },
+      list: { Rmdir: { path: "/d" } },
+      read: open("/a"),
+      write: open("/n", { open_flags: { create: true, truncate: true }, access: "WriteOnly" }),
+      mkdir: { Mkdir: { path: "/x" } },
+      remove: { Remove: { path: "/a" } },
+      rmdir: { Rmdir: { path: "/d" } },
+      rename: { Rename: { old_path: "/a", new_path: "/b" } },
+    };
+    const seen = {};
+    for (const [late, request] of Object.entries(requests)) {
+      const adapter = prepareMounts([new Mount(provider(late), "/m", { writable: true })]).served.get("/m");
+      try {
+        seen[late] = adapter.dispatchSync(request);
+      } catch (err) {
+        seen[late] = fsError(err);
+      }
+    }
+    // A whole blocking run, whose create reaches an async write.
+    const wasm = fs.readFileSync(${JSON.stringify(path.join(tmpWasmDir, "write_and_trap.wasm"))});
+    const writer = provider("write");
+    writer.stat = (q) => (q === "/" ? { kind: "dir" } : missing());
+    const done = runWasm(wasm, ["prog"], { mounts: [new Mount(writer, "/", { writable: true })] });
+    seen.run = done.files.faults.map((f) => [f.method, f.error]);
+    // A session's blocking turn, whose create reaches an async write, and a session's close,
+    // whose write of the file the turn left open is async.
+    const wv = new Wasiverse({ store: ${JSON.stringify(dir)}, disableCache: true, [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(manifestPath)} });
+    const turn = provider("write");
+    turn.stat = (q) => (q === "/" ? { kind: "dir" } : missing());
+    const sess = wv.openSession("scribe", { mounts: [new Mount(turn, "/work", { writable: true })] });
+    seen.turn = sess.run("n").files.faults.map((f) => [f.method, f.error]);
+    sess.close();
+    // A close, as a session's close serves it, of a file written while its write was not yet
+    // async.
+    let armed = false;
+    const closing = provider("rename");
+    closing.write = () => (armed ? later() : undefined);
+    const prepared = prepareMounts([new Mount(closing, "/m", { writable: true })]);
+    prepared.budget.limitBytes = 1024;
+    const adapter = prepared.served.get("/m");
+    const { handle } = adapter.dispatchSync(requests.write).Opened;
+    adapter.dispatchSync({ Write: { handle, data: [120], target: "Append" } });
+    armed = true;
+    try {
+      seen.close = adapter.dispatchSync({ Close: { handle, commit: true } });
+    } catch (err) {
+      seen.close = fsError(err);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    seen.unhandled = unhandled;
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    const reason = (method) => `${method}: returned a promise, and a blocking run cannot wait for one: use runAsync`;
+    for (const method of ["stat", "list", "read", "write", "mkdir", "remove", "rmdir", "rename"]) {
+      assert.deepEqual(seen[method], { errno: "Io", message: reason(method), is_fault: true }, method);
+    }
+    assert.deepEqual(seen.run, [["open", reason("write")]]);
+    assert.deepEqual(seen.turn, [["open", reason("write")]]);
+    assert.deepEqual(seen.close, { errno: "Io", message: reason("write"), is_fault: true });
+    assert.equal(seen.unhandled, 0, "every promise a blocking call dropped had its rejection caught");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A handle provider may return an errno from any request, as a path provider may, from either
+// copy of the library. A structured clone of one is a fault that says to throw an error instead.
+testCase("a_handle_provider_may_return_an_errno_from_either_copy_of_the_library", async () => {
+  const here = libraryCopy(false);
+  const copy = libraryCopy(true);
+  const request = { StatPath: { path: "a", follow_symlinks: true } };
+  for (const how of ["sync", "async"]) {
+    for (const [value, want] of [
+      [Errno.ENOENT, { errno: "NoEnt", message: "handle returned ENOENT", is_fault: false }],
+      [copy.api.Errno.EACCES, { errno: "Acces", message: "handle returned EACCES", is_fault: false }],
+    ]) {
+      for (const lib of [here, copy]) {
+        const wrap = how === "async" ? async () => value : () => value;
+        const adapter = lib.mounts.prepareMounts([new lib.api.Mount({ handle: wrap }, "/h")]).served.get("/h");
+        let got;
+        try {
+          got = how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request);
+        } catch (err) {
+          got = lib.errors.fsError(err);
+        }
+        assert.deepEqual(got, want, how);
+      }
+    }
+    const adapter = here.mounts.prepareMounts([new Mount({ handle: () => structuredClone(Errno.EIO) }, "/h")]).served.get("/h");
+    let got;
+    try {
+      got = how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request);
+    } catch (err) {
+      got = here.errors.fsError(err);
+    }
+    assert.equal(got.is_fault, true);
+    assert.ok(got.message.includes("whose name is EIO, which is not an Errno"), got.message);
+  }
+});
+
+testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_value_from_a_change_a_fault", async () => {
+  const here = libraryCopy(false);
+  const copy = libraryCopy(true);
+  const other = copy.api;
+  assert.notEqual(other.Errno, Errno, "the second copy is a copy of its own");
+  assert.notEqual(other.Errno.EACCES, Errno.EACCES);
+  assert.equal(Errno.EACCES, Errno.EACCES);
+  const clone = structuredClone(Errno.EACCES);
+  // Each value a provider might hand back for an errno, or by mistake, and what the program
+  // gets: an errno from either copy is that errno, and any other value is a fault, never a
+  // success, from every function that changes files.
+  const cases = [
+    ["this copy's Errno", Errno.EACCES, "Acces", false],
+    ["the other copy's Errno", other.Errno.EACCES, "Acces", false],
+    ["a structured clone", clone, "Io", true, "whose name is EACCES"],
+    ["a JSON copy", JSON.parse(JSON.stringify(Errno.EACCES)), "Io", true, 'the text "EACCES"'],
+    ["a look-alike", { name: "ENOENT" }, "Io", true, "whose name is ENOENT"],
+    ["an error returned", Object.assign(new Error("gone"), { code: "ENOENT" }), "Io", true, "whose code is ENOENT"],
+    ["an Errno's prototype", Object.create(Errno.prototype), "Io", true, "an object of type Errno"],
+    ["a number", 5, "Io", true, "the number 5"],
+    ["true", true, "Io", true, "the boolean true"],
+    ["text", "done", "Io", true, 'the text "done"'],
+    ["an object", { ok: true }, "Io", true, "an object of type Object"],
+  ];
+  for (const how of ["sync", "async"]) {
+    for (const [method, request] of Object.entries(CHANGE_REQUESTS)) {
+      for (const [lib, apiName] of [[here, "this copy"], [copy, "the other copy"]]) {
+        for (const [label, value, errno, isFault, said] of cases) {
+          const wrap = how === "async" ? (v) => Promise.resolve(v) : (v) => v;
+          const got = await servedBy(lib, returning(value, wrap), request, how);
+          const where = `${how} ${method} ${label} in ${apiName}`;
+          assert.equal(got.errno, errno, `${where}: ${JSON.stringify(got)}`);
+          assert.equal(got.is_fault, isFault, where);
+          if (isFault) {
+            assert.ok(got.message.startsWith(`${method}: returned `), `${where}: ${got.message}`);
+            assert.ok(got.message.includes(said), `${where}: ${got.message}`);
+          }
+          if (isFault && said.startsWith("whose")) {
+            assert.ok(got.message.includes("throw an error whose code is"), `${where}: ${got.message}`);
+          }
+        }
+        // Nothing, `undefined` or `null`, is the change made, as Python's `None` is.
+        for (const nothing of [undefined, null]) {
+          const got = await servedBy(lib, returning(nothing), request, how);
+          assert.ok(got.reply !== undefined, `${how} ${method} ${nothing}: ${JSON.stringify(got)}`);
+        }
+      }
+    }
+    // From `stat`, `list`, and `read`, the other copy's errno is that errno, and a look-alike a
+    // fault that says what it looks like.
+    const lookups = [
+      ["stat", { StatPath: { path: "/a", follow_symlinks: true } }],
+      ["list", CHANGE_REQUESTS.rmdir],
+      ["read", { Open: { ...CHANGE_REQUESTS.write.Open, path: "/a", open_flags: {}, access: "ReadOnly" } }],
+    ];
+    for (const [method, request] of lookups) {
+      const provider = returning(undefined);
+      provider[method] = () => other.Errno.ENOENT;
+      assert.deepEqual(await servedBy(here, provider, request, how), {
+        errno: "NoEnt",
+        message: `${method} returned ENOENT`,
+        is_fault: false,
+      });
+      provider[method] = () => clone;
+      const got = await servedBy(here, provider, request, how);
+      assert.equal(got.is_fault, true, method);
+      assert.ok(got.message.includes("whose name is EACCES, which is not an Errno"), got.message);
+    }
+  }
+  // A thrown error whose code is either copy's errno is that errno.
+  const thrower = returning(undefined);
+  thrower.mkdir = () => {
+    throw Object.assign(new Error("no"), { code: other.Errno.EPERM });
+  };
+  assert.equal((await servedBy(here, thrower, CHANGE_REQUESTS.mkdir, "sync")).errno, "Perm");
+
+  // A whole run: the other copy's errno from `write` refuses the program's create, as this
+  // copy's does, and a structured clone is a fault, in `runWasm` and `runWasmAsync`.
+  const writeWasm = loadWasm("write_and_trap");
+  for (const [value, cause] of [
+    [other.Errno.EACCES, "denied"],
+    [clone, "fault"],
+  ]) {
+    for (const runner of [runWasm, runWasmAsync]) {
+      const store = returning(value);
+      store.stat = (p) => {
+        if (p === "/") return { kind: "dir" };
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      };
+      const done = await runner(writeWasm, ["prog"], { mounts: [new Mount(store, "/", { writable: true })] });
+      assert.equal(done.files.refused.length, 1, JSON.stringify(done.files));
+      assert.equal(done.files.refused[0].cause, cause);
+      assert.equal(done.files.faults.length, cause === "fault" ? 1 : 0);
+    }
+  }
+});
+
+// A handle provider's stat is read by its own keys, as a path stat is: a key the engine's stat does
+// not take, such as a path stat's `kind` or `mtimeNs`, is a fault that names it, never dropped.
+// A stat, a listing, and a handle's stat made in another realm are taken as this realm's are. A
+// reason names what came: the text of an errno's name from `stat` or `list` says it is no errno,
+// text that names no errno from a change is described as text, and a listing's entry with no
+// kind is called an entry.
+testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const takes = "a stat takes dev, ino, file_type, nlink, size, atim_ns, mtim_ns, ctim_ns, not";
+  for (const how of ["sync", "async"]) {
+    const served = (reply) => {
+      const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+      return async (request) => {
+        try {
+          return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+        } catch (err) {
+          return here.errors.fsError(err);
+        }
+      };
+    };
+    const byPath = { StatPath: { path: "a", follow_symlinks: true } };
+    const byHandle = { StatHandle: { handle: 1 } };
+    const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "a", open_flags: {}, access: "ReadOnly" } };
+    for (const [key, value] of [
+      ["kind", "dir"],
+      ["mtimeNs", 5],
+      ["extra_key", 1],
+    ]) {
+      const odd = { ...stat, [key]: value };
+      assert.deepEqual(await served({ Stat: odd })(byPath), fault(`handle: ${takes} ${key}`), key);
+      assert.deepEqual(await served({ Stat: odd })(byHandle), fault(`handle: ${takes} ${key}`), key);
+      assert.deepEqual(await served({ Opened: { handle: 1, stat: odd } })(open), fault(`handle: ${takes} ${key}`), key);
+    }
+    // Nothing, for a request whose answer carries a value, names the request and what it takes.
+    for (const [request, takes] of [
+      [byPath, "{ Stat: stat }"],
+      [byHandle, "{ Stat: stat }"],
+      [open, "{ Opened: { handle, stat } }"],
+      [{ ReadAt: { handle: 1, offset: 0, max_bytes: 4 } }, "{ Bytes: bytes }"],
+      [{ ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } }, "{ DirPage: { entries, next_cursor } }"],
+      [{ Readlink: { path: "l" } }, "{ LinkTarget: text }"],
+    ]) {
+      const kind = Object.keys(request)[0];
+      for (const nothing of [undefined, null]) {
+        assert.deepEqual(
+          await served(nothing)(request),
+          fault(`handle: returned nothing for ${kind}, which is answered with ${takes} or an Errno`),
+          kind
+        );
+      }
+    }
+    assert.deepEqual(
+      await served(undefined)({ Write: { handle: 1, target: "Append", data: [1] } }),
+      fault(
+        "handle: returned nothing for Write, so the program was told EIO, though your change may stand. " +
+          "A write is answered with { Written: n }, the count of bytes it wrote, or an Errno."
+      )
+    );
+    assert.deepEqual({ ...(await served({ Stat: stat })(byPath)).reply.Stat }, stat);
+    const realm = vm.runInNewContext(`({ Stat: ${JSON.stringify(stat)} })`);
+    assert.deepEqual({ ...(await served(realm)(byPath)).reply.Stat }, stat, "another realm's handle stat");
+
+    // By path, another realm's stat and listing are taken.
+    const other = returning(undefined);
+    other.stat = (p) => vm.runInNewContext(p === "/" || p === "/d" ? "({ kind: 'dir' })" : "({ kind: 'file', size: 5 })");
+    other.list = () => vm.runInNewContext("[{ name: 'x', kind: 'file' }]");
+    const got = await servedBy(here, other, { StatPath: { path: "/a", follow_symlinks: true } }, how);
+    assert.equal(got.reply.Stat.size, 5, JSON.stringify(got));
+    const adapter = here.mounts.prepareMounts([new Mount(other, "/m")]).served.get("/m");
+    const opened = adapter.dispatchSync({ Open: { ...open.Open, path: "/d", folder_only: true } });
+    const page = adapter.dispatchSync({ ReaddirPage: { handle: opened.Opened.handle, cursor: null, max_entries: 9 } });
+    assert.deepEqual(
+      page.DirPage.entries.map((e) => [e.name, e.file_type]),
+      [["x", "RegularFile"]]
+    );
+
+    // The text of an errno's name is no errno from `stat` or `list`, and the reason says so. From
+    // `read` it is the file's text.
+    const notErrno = (name) =>
+      fault(
+        `${name}: returned the text "EACCES", which is not an Errno: return one of the library's Errno, or ` +
+          "throw an error whose code is the errno's name"
+      );
+    const json = returning(undefined);
+    json.stat = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : "EACCES");
+    assert.deepEqual(await servedBy(here, json, { StatPath: { path: "/a", follow_symlinks: true } }, how), notErrno("stat"));
+    const listing = returning(undefined);
+    listing.list = () => "EACCES";
+    assert.deepEqual(await servedBy(here, listing, CHANGE_REQUESTS.rmdir, how), notErrno("list"));
+    const text = returning(undefined);
+    text.read = () => "EACCES";
+    const reading = here.mounts.prepareMounts([new Mount(text, "/m")]);
+    reading.budget.limitBytes = 1024;
+    const readOpen = { Open: { ...open.Open, path: "/a" } };
+    const read = how === "sync" ? reading.served.get("/m").dispatchSync(readOpen) : await reading.served.get("/m").dispatchAsync(readOpen);
+    assert.equal(read.Opened.stat.size, 6, "read's text is the file's");
+
+    // `length`, which the Errno class holds as its own, names no errno.
+    const written = await servedBy(here, returning("length"), CHANGE_REQUESTS.mkdir, how);
+    assert.ok(written.message.startsWith('mkdir: returned the text "length", so the program was told EIO'), written.message);
+
+    // A listing's entry with no kind, or of another kind, is called an entry, not a stat.
+    for (const [entry, said] of [
+      [{ name: "x" }, 'a listing\'s entry names its kind, "file" or "dir"'],
+      [{ name: "x", kind: "link" }, 'a listing\'s entry\'s kind is "file" or "dir", not "link"'],
+      ["x", 'a listing\'s entry is { name, kind }, not the text "x"'],
+    ]) {
+      const entries = returning(undefined);
+      entries.list = () => [entry];
+      assert.deepEqual(await servedBy(here, entries, CHANGE_REQUESTS.rmdir, how), fault(`list: TypeError: ${said}`));
+    }
+  }
+});
+
+// A blocking call reads a returned thenable's `then` once and calls nothing: a thenable that is no
+// promise may start its work when its `then` is called, as a query builder does, and the program
+// has been told EIO by then. Each method of a path provider, and a handle provider, is held.
+testCase("a_blocking_call_never_calls_a_thenable_s_then", async () => {
+  let calls = 0;
+  let reads = 0;
+  const lazy = () => ({
+    get then() {
+      reads += 1;
+      return () => {
+        calls += 1;
+      };
+    },
+  });
+  const requests = {
+    stat: { StatPath: { path: "/a", follow_symlinks: true } },
+    list: CHANGE_REQUESTS.rmdir,
+    read: { Open: { ...CHANGE_REQUESTS.write.Open, path: "/a", open_flags: {}, access: "ReadOnly" } },
+    ...CHANGE_REQUESTS,
+  };
+  for (const [method, request] of Object.entries(requests)) {
+    const provider = returning(undefined);
+    provider[method] = lazy;
+    const before = reads;
+    const got = await servedBy(libraryCopy(false), provider, request, "sync");
+    assert.deepEqual(got, {
+      errno: "Io",
+      message: `${method}: returned a promise, and a blocking run cannot wait for one: use runAsync`,
+      is_fault: true,
+    });
+    assert.equal(reads - before, 1, method);
+  }
+  const adapter = libraryCopy(false).mounts.prepareMounts([new Mount({ handle: lazy }, "/h")]).served.get("/h");
+  assert.throws(
+    () => adapter.dispatchSync({ StatPath: { path: "a", follow_symlinks: true } }),
+    (err) => err.message === "handle: returned a promise, and a blocking run cannot wait for one: use runAsync"
+  );
+  assert.equal(calls, 0, "no thenable's then was called");
+});
+
+// A change whose function returns a value, as `map.set`, `set.add`, and `map.delete` do in an
+// arrow function's body, is a fault whose reason says what came, that the change may stand, and
+// what to return. The change stands in the provider's store, as the reason says.
+testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_what_to_return", async () => {
+  const here = libraryCopy(false);
+  const stands = "so the program was told EIO, though your change may stand.";
+  const byPath = (name, what) =>
+    `${name}: returned ${what}, ${stands} A method that changes files returns nothing or an Errno, ` +
+    "so return undefined, as an arrow function with a block body does.";
+  const byHandle = (kind, what) =>
+    `handle: returned ${what} for ${kind}, ${stands} A request that changes files is answered with ` +
+    "nothing or an Errno, so return undefined, as an arrow function with a block body does.";
+  for (const how of ["sync", "async"]) {
+    const files = new Map([["/a", Buffer.from("a")]]);
+    const dirs = new Set(["/", "/d"]);
+    const store = returning(undefined);
+    store.write = (p, d) => files.set(p, d);
+    store.remove = (p) => files.delete(p);
+    store.mkdir = (p) => dirs.add(p);
+    const write = await servedBy(here, store, CHANGE_REQUESTS.write, how);
+    assert.deepEqual(write, { errno: "Io", message: byPath("write", "an object of type Map"), is_fault: true });
+    assert.ok(files.has("/n"), "the write stands");
+    const remove = await servedBy(here, store, CHANGE_REQUESTS.remove, how);
+    assert.deepEqual(remove, { errno: "Io", message: byPath("remove", "the boolean true"), is_fault: true });
+    assert.ok(!files.has("/a"), "the remove stands");
+    const mkdir = await servedBy(here, store, CHANGE_REQUESTS.mkdir, how);
+    assert.deepEqual(mkdir, { errno: "Io", message: byPath("mkdir", "an object of type Set"), is_fault: true });
+    assert.ok(dirs.has("/x"), "the folder stands");
+
+    // By handle: a write is answered with its count, and any other request that changes files
+    // with nothing.
+    const held = new Map([["/a", Buffer.from("a")]]);
+    const folders = new Set(["/"]);
+    let written;
+    const handle = (req) => {
+      if (req.Mkdir) return folders.add(req.Mkdir.path);
+      if (req.Remove) return held.delete(req.Remove.path);
+      if (req.Write) return written(req.Write);
+      return undefined;
+    };
+    const adapter = here.mounts.prepareMounts([new Mount({ handle }, "/h", { writable: true })]).served.get("/h");
+    const ask = async (request) => {
+      try {
+        return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+      } catch (err) {
+        return here.errors.fsError(err);
+      }
+    };
+    const fault = (message) => ({ errno: "Io", message, is_fault: true });
+    assert.deepEqual(await ask({ Mkdir: { mount_id: 1, path: "x" } }), fault(byHandle("Mkdir", "an object of type Set")));
+    assert.ok(folders.has("x"), "the folder stands");
+    assert.deepEqual(await ask({ Remove: { mount_id: 1, path: "/a" } }), fault(byHandle("Remove", "the boolean true")));
+    assert.ok(!held.has("/a"), "the remove stands");
+    const writeRequest = { Write: { mount_id: 1, handle: 1, target: { At: 0 }, data: [104, 105, 33] } };
+    written = (p) => held.set("/f", Buffer.from(p.data));
+    assert.deepEqual(
+      await ask(writeRequest),
+      fault(
+        `handle: returned an object of type Map for Write, ${stands} A write is answered with ` +
+          "{ Written: n }, the count of bytes it wrote, or an Errno."
+      )
+    );
+    assert.equal(String(held.get("/f")), "hi!", "the write stands");
+    for (const [count, what] of [
+      [4, "the number 4"],
+      [-1, "the number -1"],
+      [1.5, "the number 1.5"],
+      [true, "the boolean true"],
+      [4n, "the bigint 4"],
+      ["3", 'the text "3"'],
+    ]) {
+      written = () => ({ Written: count });
+      assert.deepEqual(
+        await ask(writeRequest),
+        fault(
+          `handle: answered Write with a count of ${what}, not a whole number from 0 to the 3 bytes ` +
+            `it was given, ${stands}`
+        ),
+        String(count)
+      );
+    }
+    for (const count of [0, 3, 3n]) {
+      written = () => ({ Written: count });
+      assert.ok((await ask(writeRequest)).reply, String(count));
+    }
+    // "Unit" by name, nothing, and an Errno are each an answer.
+    for (const [value, want] of [
+      ["Unit", "Unit"],
+      [undefined, "Unit"],
+      [null, "Unit"],
+    ]) {
+      const quiet = here.mounts.prepareMounts([new Mount({ handle: () => value }, "/h", { writable: true })]);
+      assert.equal(quiet.served.get("/h").dispatchSync({ Rmdir: { mount_id: 1, path: "d" } }), want);
+    }
+  }
+});
+
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);
@@ -2760,7 +4199,9 @@ testCase("a_close_serves_the_callers_mount_as_a_turn_that_is_not_async_does", as
   const wv = storeFront(lifeStore());
   const servedMount = (later) => {
     const files = new Map();
-    const keep = (p, data) => files.set(p, Buffer.from(data).toString());
+    const keep = (p, data) => {
+      files.set(p, Buffer.from(data).toString());
+    };
     const handlers = {
       stat: (p) => {
         if (p === "/") return { kind: "dir", size: 0 };
@@ -3386,6 +4827,16 @@ testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
         cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
       }
     }
+    // A time too short to hold, which would round to no time at all.
+    for (const v of [1e-9, Number.MIN_VALUE]) {
+      cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
+      cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
+      cases.push(["session timeoutMs " + v, () => wv.openSession("toy", { timeoutMs: v })]);
+      cases.push(["tool timeoutMs " + v, () => t(v)]);
+      for (const key of ["idleTimeoutMs", "lifetimeMs"]) {
+        cases.push([key + " " + v, () => wv.openSession("toy", { [key]: v })]);
+      }
+    }
     for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
       cases.push(["run timeoutMs " + v, () => wv.runWasm(wasm, ["0"], { timeoutMs: v })]);
       cases.push(["turn timeoutMs " + v, () => turn({ timeoutMs: v })]);
@@ -3437,6 +4888,15 @@ testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
       for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
         assert.deepEqual(seen[`${key} ${v}`], tooLarge(key, v));
       }
+    }
+    const tooShort = (name) => ["RangeError", ERROR_CODES.INVALID, `${name} is shorter than a nanosecond`];
+    for (const v of [1e-9, Number.MIN_VALUE]) {
+      assert.deepEqual(seen[`run timeoutMs ${v}`], tooShort("timeoutMs"));
+      assert.deepEqual(seen[`turn timeoutMs ${v}`], tooShort("timeoutMs"));
+      assert.deepEqual(seen[`session timeoutMs ${v}`], tooShort("timeoutMs"));
+      assert.deepEqual(seen[`tool timeoutMs ${v}`], tooShort("t: timeoutMs"));
+      assert.deepEqual(seen[`idleTimeoutMs ${v}`], tooShort("idleTimeoutMs"));
+      assert.deepEqual(seen[`lifetimeMs ${v}`], tooShort("lifetimeMs"));
     }
     const positive = (name) => `${name} must be finite and positive, or null for no limit`;
     for (const v of [NaN, Infinity, -Infinity, -1, "5", 10n]) {
@@ -3798,13 +5258,26 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(scribeCatalog)},
     });
     const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
-    for (const pass of ["run", "runAsync", "run alone"]) {
-      const how = pass === "runAsync" ? "runAsync" : "run";
+    for (const pass of ["run", "runAsync", "run alone", "runAsync, async"]) {
+      const how = pass.startsWith("runAsync") ? "runAsync" : "run";
       const log = [];
       const name = (h) => (h === 1 ? "a" : "b");
+      const counts = { now: 0, most: 0 };
+      // An async provider counts the calls it has in flight; each takes a moment.
+      const slow = (handle) => async (req) => {
+        counts.now += 1;
+        counts.most = Math.max(counts.most, counts.now);
+        try {
+          const reply = handle(req);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return reply;
+        } finally {
+          counts.now -= 1;
+        }
+      };
       const mount = new Mount(
         {
-          handle: (req) => {
+          handle: (pass.endsWith("async") ? slow : (handle) => handle)((req) => {
             const kind = Object.keys(req)[0];
             const p = req[kind];
             if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
@@ -3817,7 +5290,7 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
             }
             if (kind === "Close") log.push("close " + name(p.handle) + " keeps=" + p.commit);
             return "Unit";
-          },
+          }),
         },
         "/work",
         { writable: true },
@@ -3830,6 +5303,7 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       } catch (err) {
         seen["duo " + pass] = tell(err);
       }
+      seen["duo " + pass + " in flight"] = [counts.now, counts.most];
       seen["duo " + pass + " ended"] = [s.endedReason, s.shutdownOutcome];
       seen["duo " + pass + " log"] = log;
       s.close();
@@ -3865,7 +5339,9 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       assert.equal(seen[`answer ${how} ended`], "closed");
       assert.deepEqual(seen[`answer ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
     }
-    for (const how of ["run", "runAsync", "run alone"]) {
+    // An async provider's closes are made one at a time, each awaited, before the promise
+    // rejects.
+    for (const how of ["run", "runAsync", "run alone", "runAsync, async"]) {
       assert.deepEqual(seen[`duo ${how}`], [
         ERROR_CODES.RUNTIME,
         "an internal error ended the session: a panic planted at answer",
@@ -3873,6 +5349,7 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       assert.deepEqual(seen[`duo ${how} ended`], ["closed", "skipped"], how);
       assert.deepEqual(seen[`duo ${how} log`], ["sync a", "close a keeps=false", "close b keeps=false"], how);
     }
+    assert.deepEqual(seen["duo runAsync, async in flight"], [0, 1]);
     assert.equal(seen["answer sessions left open"], 0);
     assert.equal(seen["a session after"], "one;");
   } finally {
@@ -4023,31 +5500,90 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
   }
 });
 
-// The names a memory source takes, row by row, the same rows Python and Rust check. A name that
-// holds is kept in its normal form, and a refused one is named in the refusal.
+// A cache copied from another folder or host is not loaded by default: its record came with
+// the copy, so it vouches for nothing, and the program is compiled again. Only a caller who
+// names `trustCopiedCache` loads it, after its bytes are checked against its record.
+testCase("a_copied_cache_is_used_only_when_the_caller_trusts_it", () => {
+  if (process.platform === "win32") return;
+  const store = sessionStore();
+  const made = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-made-cache-"));
+  const copies = [];
+  const copy = () => {
+    const to = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-copied-cache-"));
+    for (const name of fs.readdirSync(made)) {
+      fs.copyFileSync(path.join(made, name), path.join(to, name));
+      fs.chmodSync(path.join(to, name), 0o600);
+    }
+    copies.push(to);
+    return to;
+  };
+  const counted = (cacheDir, more) => {
+    const wv = new Wasiverse({ store: store.dir, cacheDir, [TEST_CATALOG]: store.manifestPath, ...more });
+    const before = stats();
+    assert.equal(wv.run("plain").stopped, null);
+    const after = stats();
+    return [after.compiled - before.compiled, after.loadedFromCache - before.loadedFromCache];
+  };
+  try {
+    assert.deepEqual(counted(made, {}), [1, 0]);
+    assert.ok(fs.readdirSync(made).some((n) => n.endsWith(".cwasm")), fs.readdirSync(made).join(", "));
+    assert.deepEqual(counted(copy(), {}), [1, 0]);
+    assert.deepEqual(counted(copy(), { trustCopiedCache: false }), [1, 0]);
+    const trusted = copy();
+    assert.deepEqual(counted(trusted, { trustCopiedCache: true }), [0, 1]);
+    assert.deepEqual(counted(trusted, {}), [0, 1]);
+  } finally {
+    for (const dir of [store.dir, made, ...copies]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The names a memory source takes, row by row, the same rows Python and Rust check, each given
+// as a plain object and as a `Map`. A name that holds is kept in its normal form, and a refused
+// one is named in the refusal. A name whose path is too long for a program to open is refused
+// when a run starts with it mounted, and a program opens and reads the longest names that hold.
 testCase("a_memory_source_keeps_every_name_it_takes", () => {
   const rows = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "conformance", "memory_sources.json"), "utf8")
   ).rows;
+  const wasm = loadWasm("read_named");
   for (const row of rows) {
-    if (row.refused !== undefined) {
-      assert.throws(
-        () => new MemorySource(row.files, row.dirs),
-        (err) => {
-          assert.ok(err instanceof TypeError, row.id);
-          assert.equal(err.code, ERROR_CODES.INVALID, row.id);
-          assert.equal(err.message, `a MemorySource's ${row.refused}`, row.id);
-          return true;
-        }
+    // A row marked `escaped` spells its names and texts as JSON escapes.
+    const spelt = (text) => (row.escaped ? JSON.parse(`"${text}"`) : text);
+    const entries = Object.entries(row.files).map(([key, text]) => [spelt(key), spelt(text)]);
+    const dirs = row.dirs.map(spelt);
+    for (const files of [Object.fromEntries(entries), new Map(entries)]) {
+      const given = `${row.id} as ${files instanceof Map ? "a Map" : "an object"}`;
+      if (row.refused !== undefined) {
+        assert.throws(
+          () => new MemorySource(files, dirs),
+          (err) => {
+            assert.ok(err instanceof TypeError, given);
+            assert.equal(err.code, ERROR_CODES.INVALID, given);
+            assert.equal(err.message, `a MemorySource's ${row.refused}`, given);
+            return true;
+          }
+        );
+        continue;
+      }
+      const source = new MemorySource(files, dirs);
+      const mounts = () => [new Mount(source, row.at)];
+      if (row.refused_at_start !== undefined) {
+        throwsWith(() => runWasm(wasm, ["read"], { mounts: mounts() }), ERROR_CODES.INVALID, row.refused_at_start);
+        continue;
+      }
+      const kept = Object.fromEntries(
+        Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
       );
-      continue;
+      const keeps = Object.fromEntries(
+        Object.entries(row.keeps.files).map(([key, text]) => [spelt(key), spelt(text)])
+      );
+      assert.deepEqual(kept, keeps, given);
+      assert.deepEqual([...source.dirs], row.keeps.dirs.map(spelt), given);
+      for (const [name, text] of Object.entries(row.opens ?? {})) {
+        const done = runWasm(wasm, ["read", spelt(name)], { mounts: mounts() });
+        assert.deepEqual([done.exitCode, done.stdout.toString("utf8")], [0, spelt(text)], given);
+      }
     }
-    const source = new MemorySource(row.files, row.dirs);
-    const kept = Object.fromEntries(
-      Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
-    );
-    assert.deepEqual(kept, row.keeps.files, row.id);
-    assert.deepEqual([...source.dirs], row.keeps.dirs, row.id);
   }
 });
 
@@ -4084,6 +5620,381 @@ testCase("a_memory_source_copies_what_it_is_given_and_refuses_other_content", ()
   }
 });
 
+// A memory source's files are a plain object, or a `Map` whose keys are strings, and its folders
+// are any iterable of strings but a string. Every own string key of an object is a file, one that
+// is not enumerable too, and an inherited key is none. A `Map` from another realm is a Map, and
+// so is a subclass of one, read by its true entries. Anything else is refused by name, never read
+// as an empty source, and bytes are refused before a key of them is read. An object that only
+// claims to be a Map, such as a Proxy over one, is named so, never as the Map it is not.
+testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", () => {
+  const names = (source) =>
+    Object.fromEntries(Object.entries(source.files).map(([n, b]) => [n, b.toString("utf8")]));
+  assert.deepEqual(names(new MemorySource(new Map([["a", "1"], ["/b", "2"]]))), { a: "1", b: "2" });
+  const hidden = { a: "1" };
+  Object.defineProperty(hidden, "h", { value: "2", enumerable: false });
+  assert.deepEqual(names(new MemorySource(hidden)), { a: "1", h: "2" });
+  assert.deepEqual(names(new MemorySource(Object.assign(Object.create(null), { n: "1" }))), { n: "1" });
+  assert.deepEqual(names(new MemorySource(vm.runInNewContext("new Map([['a', '1']])"))), { a: "1" });
+  assert.deepEqual(names(new MemorySource(vm.runInNewContext("({ a: '1' })"))), { a: "1" });
+  class Lying extends Map {
+    entries() {
+      return [["lie", "0"]][Symbol.iterator]();
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+  }
+  assert.deepEqual(names(new MemorySource(new Lying([["a", "1"]]))), { a: "1" });
+  Object.prototype.inherited = "lent";
+  try {
+    assert.deepEqual(names(new MemorySource({ a: "1" })), { a: "1" });
+  } finally {
+    delete Object.prototype.inherited;
+  }
+  const files = (bad, kind) =>
+    throwsWith(
+      () => new MemorySource(bad),
+      ERROR_CODES.INVALID,
+      `a MemorySource's files must be a plain object or a Map of paths to bytes or text, not ${kind}`
+    );
+  files(Buffer.alloc(100_000_000), "bytes");
+  files(new Uint8Array(4), "bytes");
+  files([["a", "1"]], "Array");
+  files(new Set(["a"]), "Set");
+  files("a", "string");
+  files(undefined, "undefined");
+  files(null, "null");
+  files(Object.create({ a: "1" }), "Object");
+  files(new (class Files {})(), "Files");
+  files(new Proxy({ a: "1" }, { getPrototypeOf: () => { throw new Error("no"); } }), "object");
+  files(Object.create(Map.prototype), "an object that only claims to be a Map");
+  files(new Proxy(new Map([["a", "1"]]), {}), "an object that only claims to be a Map");
+  const path = (bad, kind) =>
+    throwsWith(() => new MemorySource(bad), ERROR_CODES.INVALID, `a MemorySource's path must be a string, not ${kind}`);
+  path({ [Symbol("a")]: "1", b: "2" }, "symbol");
+  path(new Map([[1, "1"]]), "number");
+  path(new Map([[Symbol("a"), "1"]]), "symbol");
+  // Folders: an array, a Set, or any other iterable of strings.
+  assert.deepEqual([...new MemorySource({}, new Set(["d", "e"])).dirs], ["d", "e"]);
+  assert.deepEqual([...new MemorySource({}, (function* () { yield "g"; })()).dirs], ["g"]);
+  const dirs = (bad, kind) =>
+    throwsWith(() => new MemorySource({}, bad), ERROR_CODES.INVALID, `a MemorySource's dirs must be paths, not ${kind}`);
+  dirs("ab", "string");
+  dirs(new String("dd"), "string");
+  dirs(Buffer.from("ab"), "bytes");
+  dirs(7, "number");
+  dirs({ 0: "a", length: 1 }, "Object");
+  throwsWith(
+    () => new MemorySource({}, ["a", 1]),
+    ERROR_CODES.INVALID,
+    "a MemorySource's folder must be a string, not number"
+  );
+});
+
+// A file's content is text, or a Uint8Array of any realm, a Buffer among them, read by what it
+// is: a view whose memory was detached is refused, as stdin refuses one, never kept as an empty
+// file, and an object that only claims to be a Uint8Array, such as a Proxy over one, is refused
+// by the library's coded error, never met as a bare TypeError.
+testCase("a_memory_files_content_is_read_by_what_it_is", () => {
+  const detached = () => {
+    const view = new Uint8Array(8);
+    structuredClone(view.buffer, { transfer: [view.buffer] });
+    return view;
+  };
+  throwsWith(
+    () => new MemorySource({ a: detached() }),
+    ERROR_CODES.INVALID,
+    "a MemorySource's file \"a\" is a Uint8Array whose memory was detached, which has no bytes to read"
+  );
+  for (const stand of [new Proxy(new Uint8Array(4), {}), new Proxy(Buffer.from("ab"), {})]) {
+    throwsWith(
+      () => new MemorySource({ a: stand }),
+      ERROR_CODES.INVALID,
+      "a MemorySource's file \"a\" must be a Buffer, a Uint8Array, or a string, not an object that " +
+        "only claims to be a Uint8Array"
+    );
+  }
+  const other = vm.runInNewContext("new Uint8Array([104, 105])");
+  assert.equal(new MemorySource({ a: other }).files.a.toString(), "hi");
+  const inner = new Uint8Array([0, 104, 105, 0]).subarray(1, 3);
+  assert.equal(new MemorySource({ a: inner }).files.a.toString(), "hi");
+  for (const view of [shrunkView(false), shrunkView(true)]) {
+    throwsWith(
+      () => new MemorySource({ a: view }),
+      ERROR_CODES.INVALID,
+      "a MemorySource's file \"a\" is a Uint8Array whose memory shrank below it, which has no bytes to read"
+    );
+  }
+});
+
+// A view of 4 bytes at 4 into a resizable buffer that then shrank to 2, so that the view lies past
+// the buffer's end: fixed at 4 bytes, or tracking the buffer's length.
+function shrunkView(tracking) {
+  const memory = new ArrayBuffer(8, { maxByteLength: 16 });
+  const view = tracking ? new Uint8Array(memory, 4) : new Uint8Array(memory, 4, 4);
+  memory.resize(2);
+  return view;
+}
+
+// `stdin` is text, or a Uint8Array of any realm, a Buffer among them, read as a memory file's
+// content is: an object that only claims to be a Uint8Array is refused by what it is, and a view
+// with no bytes to read is refused, never sent as no input. A view is read at the length it had
+// when it was checked, whatever its buffer does after.
+testCase("stdin_is_read_by_what_it_is", () => {
+  const wasm = loadWasm("echo_stdin_args");
+  const echoed = (stdin, options = {}) => runWasm(wasm, ["prog"], { stdin, ...options }).stdout.toString().split(":")[1];
+  assert.equal(echoed(vm.runInNewContext("new Uint8Array([104, 105])")), "hi");
+  assert.equal(echoed(new Uint8Array([0, 104, 105, 0]).subarray(1, 3)), "hi");
+  const claims = "stdin must be a Buffer, a Uint8Array, or a string, not an object that only claims to be a Uint8Array";
+  for (const stand of [new Proxy(new Uint8Array(4), {}), new Proxy(Buffer.from("ab"), {}), Object.create(Uint8Array.prototype)]) {
+    throwsWith(() => echoed(stand), ERROR_CODES.INVALID, claims);
+  }
+  throwsWith(() => echoed(5), ERROR_CODES.INVALID, "stdin must be a Buffer, a Uint8Array, or a string, not number");
+  const detached = new Uint8Array(8);
+  structuredClone(detached.buffer, { transfer: [detached.buffer] });
+  throwsWith(() => echoed(detached), ERROR_CODES.INVALID, "stdin is a Uint8Array whose memory was detached, which has no bytes to read");
+  for (const view of [shrunkView(false), shrunkView(true)]) {
+    throwsWith(() => echoed(view), ERROR_CODES.INVALID, "stdin is a Uint8Array whose memory shrank below it, which has no bytes to read");
+  }
+  const memory = new ArrayBuffer(3, { maxByteLength: 3000 });
+  new Uint8Array(memory).set([104, 105, 33]);
+  const env = {
+    get GROW() {
+      memory.resize(3000);
+      return "x";
+    },
+  };
+  assert.equal(echoed(new Uint8Array(memory), { env }), "hi!");
+});
+
+// A MemorySource not made by its constructor holds nothing, and is refused with the library's
+// coded error wherever it is used, never met as a bare TypeError.
+testCase("a_memory_source_not_made_by_its_constructor_is_refused", () => {
+  const forged = Object.create(MemorySource.prototype);
+  const words = "a MemorySource must be made by new MemorySource(files, dirs)";
+  throwsWith(() => new Mount(forged, "/m"), ERROR_CODES.INVALID, words);
+  throwsWith(() => forged.files, ERROR_CODES.INVALID, words);
+  throwsWith(() => forged.dirs, ERROR_CODES.INVALID, words);
+});
+
+// Odd names and texts are each taken or refused with the library's coded error when the source
+// is made, and a run with the ones taken sends them, never failing as options that are not JSON.
+testCase("odd_names_and_texts_are_taken_or_refused_by_name", () => {
+  const odd = [
+    "\ud800", "\ud800a", "a\ud800", "\udc00", "a\udfff", "\0", "a\0b", "/", "\\", "..", "",
+    "x".repeat(65536), "123", "0", "__proto__", "constructor", "toString", "valueOf", "a\u2028b",
+  ];
+  const wasm = loadWasm("read_named");
+  const taken = [];
+  for (const key of odd) {
+    for (const text of odd) {
+      let source;
+      try {
+        source = new MemorySource(new Map([[key, text]]));
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.INVALID, JSON.stringify(key).slice(0, 40));
+        assert.ok(err.message.startsWith("a MemorySource's "), err.message.slice(0, 80));
+        assert.ok(err.message.isWellFormed(), err.message.slice(0, 80));
+        continue;
+      }
+      if (taken.some(([k]) => k === key)) continue;
+      taken.push([key, text, source]);
+    }
+  }
+  assert.deepEqual(
+    taken.map(([key]) => key),
+    ["123", "0", "__proto__", "constructor", "toString", "valueOf", "a\u2028b"]
+  );
+  for (const [key, text, source] of taken) {
+    const done = runWasm(wasm, ["read", key], { mounts: [new Mount(source, "/m")] });
+    assert.deepEqual([done.exitCode, done.stdout.toString("utf8")], [0, text], key);
+  }
+});
+
+// The files of the memory mounts cross to the engine as text, in one JavaScript string. A source
+// too large for it is refused, by its size and the most that can be sent, before any of the text
+// is built. A check sets a small ceiling; only an addon with the test switches takes one.
+testCase("what_is_sent_as_one_string_is_checked_against_one_limit_before_any_text_is_built", () => {
+  const LIMIT = Symbol.for("wasiverse.testSendableChars");
+  const wasm = loadWasm("read_named");
+  const api = createRequire(import.meta.url)(CJS_PATH);
+  // A memory mount's text beside its bytes: the mount's own keys, and each name in quotes.
+  const around = (files, at = "/m") =>
+    JSON.stringify({ kind: "memory", sandboxPath: at, writable: false, dirs: [], files }).length;
+  const b64 = (n) => Math.ceil(n / 3) * 4;
+  const serve = "Serve a large input or file from a provider of your own.";
+  const over = (what, total, limit, parts) =>
+    `${what} would send the engine ${total} characters of text, more than the ${limit} that one ` +
+    `JavaScript string may hold beside the other options: ${parts}. ${serve}`;
+  const mount = (n, at = "/m") => new Mount(new MemorySource({ s: "x".repeat(n) }), at);
+  const names = around([["s", ""]]);
+  api[LIMIT] = b64(999) + names;
+  try {
+    // At the limit a run is sent, and one byte more is refused.
+    assert.equal(runWasm(wasm, ["read", "s"], { mounts: [mount(999)] }).stdout.length, 999);
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(1000)] }),
+      ERROR_CODES.INVALID,
+      over("a run", b64(1000) + names, b64(999) + names,
+        `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
+    );
+    // Each part is under the limit, and together they are over it.
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600)], stdin: Buffer.alloc(600) }),
+      ERROR_CODES.INVALID,
+      over("a run", 2 * b64(600) + names, b64(999) + names,
+        `the memory files' bytes take ${b64(600)} as base64, their names and folders ${names}, ` +
+          `and stdin ${b64(600)} as base64`)
+    );
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600), mount(400, "/n")] }),
+      ERROR_CODES.INVALID,
+      over("a run", b64(600) + b64(400) + 2 * names, b64(999) + names,
+        `the memory files' bytes take ${b64(600) + b64(400)} as base64, and their names and ` +
+          `folders ${2 * names}`)
+    );
+    // Names alone, with no bytes, are counted too.
+    const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`n${String(i).padStart(4, "0")}`, ""]));
+    const manyNames = around(Object.keys(many).map((k) => [k, ""]));
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [new Mount(new MemorySource(many), "/m")] }),
+      ERROR_CODES.INVALID,
+      over("a run", manyNames, b64(999) + names, `the memory files' bytes take 0 as base64, and their names and folders ${manyNames}`)
+    );
+    // Folders are counted as names are.
+    const folders = Array.from({ length: 300 }, (_, i) => `d${i}`);
+    const withFolders = around([]) + folders.reduce((n, d) => n + JSON.stringify(d).length, 0) + folders.length - 1;
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [new Mount(new MemorySource({}, folders), "/m")] }),
+      ERROR_CODES.INVALID,
+      over("a run", withFolders, b64(999) + names, `the memory files' bytes take 0 as base64, and their names and folders ${withFolders}`)
+    );
+    // Stdin alone, in a run and in a session's turn, and a session's memory mounts. A stdin of
+    // 1,100 bytes takes 1,468 characters, past the limit with no mount beside it.
+    assert.ok(b64(1100) > b64(999) + names);
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { stdin: Buffer.alloc(1100) }),
+      ERROR_CODES.INVALID,
+      over("a run", b64(1100), b64(999) + names, `stdin takes ${b64(1100)} as base64`)
+    );
+    const store = sessionStore();
+    try {
+      const wv = storeFront(store);
+      throwsWith(
+        () => wv.openSession("toy", { mounts: [mount(1000)] }),
+        ERROR_CODES.INVALID,
+        over("a session", b64(1000) + names, b64(999) + names,
+          `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
+      );
+      throwsWith(
+        () => wv.makeSnapshot("toy", { code: "1" }, { mounts: [mount(1000)] }),
+        ERROR_CODES.INVALID,
+        over("a snapshot", b64(1000) + names, b64(999) + names,
+          `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
+      );
+      const session = wv.openSession("toy", { mounts: [mount(999)] });
+      try {
+        throwsWith(
+          () => session.run("1", { stdin: Buffer.alloc(1100) }),
+          ERROR_CODES.INVALID,
+          over("a turn", b64(1100), b64(999) + names, `stdin takes ${b64(1100)} as base64`)
+        );
+        assert.equal(session.run("1", { stdin: Buffer.alloc(999) }).exitCode, 0);
+      } finally {
+        session.close();
+      }
+    } finally {
+      fs.rmSync(store.dir, { recursive: true, force: true });
+    }
+  } finally {
+    api[LIMIT] = null;
+  }
+});
+
+// The other options share the one string with the memory files and stdin. What they take is
+// counted with those before the files and stdin are written, so a text past the longest string,
+// whatever made it long, is refused with a code that names the largest option, and nothing
+// past it is built.
+testCase("the_other_options_count_toward_the_one_string_sent", () => {
+  const LIMIT = Symbol.for("wasiverse.testSendableChars");
+  const api = createRequire(import.meta.url)(CJS_PATH);
+  const wasm = loadWasm("exit_code");
+  // The limit a check sets on the memory files and stdin, and the room the rest keep beside it.
+  const most = 4000 + 2 ** 20;
+  const refusal = (what, key) => (err) => {
+    assert.equal(err.code, ERROR_CODES.INVALID, err.stack);
+    assert.match(
+      err.message,
+      new RegExp(
+        `^${what} would send the engine \\d+ characters of text, more than the ${most} that one ` +
+          "JavaScript string may hold: the memory files and stdin take \\d+, and the other " +
+          `options \\d+, of which ${key} takes \\d+\\. Pass less in ${key}, or serve a large input or ` +
+          "file from a provider of your own\\.$"
+      )
+    );
+    return true;
+  };
+  const totalOf = (fn) => {
+    try {
+      fn();
+    } catch (err) {
+      return Number(/send the engine (\d+)/.exec(err.message)[1]);
+    }
+    return assert.fail("not refused");
+  };
+  const stdin = Buffer.alloc(3000);
+  const big = "x".repeat(2 * 2 ** 20);
+  api[LIMIT] = 4000;
+  try {
+    assert.throws(() => runWasm(wasm, ["m"], { stdin, env: { BIG: big } }), refusal("a run", "env"));
+    const described = tool({ name: "t", description: big, inputSchema: { type: "object" }, fn: () => 1 });
+    assert.throws(() => runWasm(wasm, ["m"], { stdin, tools: [described] }), refusal("a run", "tools"));
+    // At the edge a run is sent, and one character more is refused.
+    const run = (n) => () => runWasm(wasm, ["m"], { stdin, env: { BIG: "x".repeat(n) } });
+    const fits = most - (totalOf(run(2 ** 21)) - 2 ** 21);
+    assert.ok(run(fits)() instanceof Completed);
+    assert.throws(run(fits + 1), refusal("a run", "env"));
+    assert.equal(totalOf(run(fits + 1)), most + 1);
+    const store = sessionStore();
+    try {
+      const mounts = [new Mount(new MemorySource({ s: Buffer.alloc(2000) }), "/m")];
+      assert.throws(
+        () => storeFront(store).openSession("toy", { mounts, env: { BIG: big } }),
+        refusal("a session", "env")
+      );
+    } finally {
+      fs.rmSync(store.dir, { recursive: true, force: true });
+    }
+  } finally {
+    api[LIMIT] = null;
+  }
+});
+
+// The runtime refuses a string past the longest with a `RangeError` of no code. Met while the
+// library joins text, it becomes a refusal with a code that names the text, the runtime's error
+// kept as its cause. A `RangeError` the caller's own code throws, from a getter the library reads
+// on the way, is the caller's own, and comes back as it was thrown.
+testCase("only_text_too_long_for_one_string_is_refused_as_too_long", () => {
+  const { errors } = libraryCopy(false);
+  const runtime = new RangeError("Invalid string length");
+  assert.throws(
+    () => errors.withinOneString(() => errors.joining(() => { throw runtime; }), "the options of a run"),
+    (err) => {
+      assert.ok(err instanceof RangeError);
+      assert.equal(err.code, ERROR_CODES.INVALID);
+      assert.equal(err.message, "the options of a run is too long for one JavaScript string");
+      assert.equal(err.cause, runtime);
+      return true;
+    }
+  );
+  const mine = new RangeError("mine");
+  assert.throws(() => errors.withinOneString(() => { throw mine; }, "the options of a run"), (err) => err === mine);
+  const throwing = { type: "object", get properties() { throw mine; } };
+  for (const schemas of [{ inputSchema: throwing }, { inputSchema: { type: "object" }, outputSchema: throwing }]) {
+    assert.throws(() => tool({ name: "t", description: "T.", fn: () => 1, ...schemas }), (err) => err === mine);
+  }
+});
+
 // The memory mounts of a run or a session hold at most `maxStagedBytes` together: their starting
 // files, read-only or writable, and the program's writes. The program, shared with the Python
 // and Rust checks, sets the sizes of files in `/m` from a script and writes each errno as a byte.
@@ -4102,7 +6013,20 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
   };
   // A write past the limit fails with EFBIG.
   assert.deepEqual(run("a6b6", [mount({})]), [0, EFBIG]);
-  assert.deepEqual(run("a9b9", [mount({})], null), [0, 0]);
+  // With no limit given, the default binds: the smaller of maxMemoryBytes and 64 MiB. A small
+  // memory limit makes a small one, so a write of 100 bytes fits beside starting files 200 bytes
+  // under it, starting files at it leave no room, and one byte more is refused.
+  const small = 2 * 65536;
+  const bySize = (size, script = "a1") =>
+    runWasm(wasm, ["budget", script], { mounts: [mount({ s: "x".repeat(size) })], maxMemoryBytes: small });
+  assert.deepEqual([...bySize(small - 200).stdout], [0]);
+  assert.deepEqual([...bySize(small).stdout], [EFBIG]);
+  throwsWith(
+    () => bySize(small + 1),
+    ERROR_CODES.INVALID,
+    "mounts[0] at '/m': its starting files hold 131073 bytes, more than the 131072 that " +
+      "maxStagedBytes allows"
+  );
   const async = await runWasmAsync(wasm, ["budget", "a6b6"], {
     mounts: [mount({})],
     maxStagedBytes: LIMIT,
@@ -4119,7 +6043,7 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
       () => run("a1", [mount({ s: "x".repeat(LIMIT + 1) }, "/m", writable)]),
       ERROR_CODES.INVALID,
       "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
-        "max_staged_bytes allows"
+        "maxStagedBytes allows"
     );
   }
   // Two memory mounts share the limit.
@@ -4129,7 +6053,7 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
     () => run("", [mount({ s: half }, "/m", false), mount({ s: half + "x" }, "/n")]),
     ERROR_CODES.INVALID,
     "mounts[1] at '/n': its starting files hold 501 bytes, and 1001 with those of the memory " +
-      "mounts before it, more than the 1000 that max_staged_bytes allows"
+      "mounts before it, more than the 1000 that maxStagedBytes allows"
   );
   assert.deepEqual(run("a6", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [0]);
   assert.deepEqual(run("a7", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [EFBIG]);
@@ -4155,9 +6079,534 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
         }),
       ERROR_CODES.INVALID,
       "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
-        "max_staged_bytes allows"
+        "maxStagedBytes allows"
     );
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A close the caller was inside when it left may have taken effect, and a close with no commit
+// may then come for the same handle. A provider that answers it as done, with "Unit", gets a
+// plain answer from the handle adapter, blocking or async: no fault, and nothing thrown.
+testCase("a_second_close_of_a_released_handle_is_no_fault", async () => {
+  const { prepareMounts } = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
+  const held = new Set([1]);
+  const handle = (req) => {
+    if (req.Close) held.delete(req.Close.handle);
+    return "Unit";
+  };
+  for (const source of [{ handle }, { handle: async (req) => handle(req) }]) {
+    const adapter = prepareMounts([new Mount(source, "/w", { writable: true })]).served.get("/w");
+    const close = { Close: { handle: 7, commit: false } };
+    if (source.handle === handle) assert.deepEqual(adapter.dispatchSync(close), "Unit");
+    assert.deepEqual(await adapter.dispatchAsync(close), "Unit");
+  }
+});
+
+// The caller's signal aborts in its mount's sync of `a`, the first of the two files a finished
+// turn hands over. A cancel stops the call: no file call reaches the mount after it, so `b` is
+// never synced, and nothing is committed.
+testCase("a_signal_aborted_in_the_hand_over_calls_the_mount_no_more", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-duo-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  try {
+    const log = [];
+    const ac = new AbortController();
+    const sess = wv.openSession("duo", {
+      mounts: [duoHandles(log, (f) => { if (f === "a") ac.abort(); })],
+    });
+    await sess.runAsync("n", { signal: ac.signal }).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(log.slice(0, 1), ["sync a"], JSON.stringify(log));
+    assert.deepEqual(log.slice(1).filter((e) => !e.endsWith("keeps=false")), [], JSON.stringify(log));
+    try {
+      sess.close();
+    } catch {}
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A mount served by handle for the trio programs: `a.txt`, `b.txt`, and `c.txt` are handles 1,
+// 2, and 3. It logs each write, sync, and close by the file's name, and calls `onCall` with what it
+// logged once it has answered. With `asynchronous` its method returns a promise.
+function trioHandles(log, onCall = () => {}, asynchronous = false) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const name = (h) => "abc"[h - 1];
+  const handle = (req) => {
+    const kind = Object.keys(req)[0];
+    const p = req[kind];
+    if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+    if (kind === "Open") return { Opened: { handle: 1 + "abc".indexOf(p.path.slice(-5, -4)), stat } };
+    if (kind === "StatHandle") return { Stat: stat };
+    let entry = null;
+    if (kind === "Write") entry = `write ${name(p.handle)}`;
+    if (kind === "Sync") entry = `sync ${name(p.handle)}`;
+    if (kind === "Close") entry = `close ${name(p.handle)} keeps=${p.commit}`;
+    if (entry !== null) {
+      log.push(entry);
+      onCall(entry);
+    }
+    if (kind === "Write") return { Written: p.data.length };
+    return "Unit";
+  };
+  return new Mount({ handle: asynchronous ? async (req) => handle(req) : handle }, "/work", { writable: true });
+}
+
+// A front door whose catalog holds the session program `trio`.
+function trioFront(dir) {
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "trio", "", true, false, "reactor", loadWasm("session_trio")),
+  );
+  return storeFront({ dir, manifestPath });
+}
+
+// The program leaves `a`, `b`, and `c` open, and its turn returns, or its run exits. The
+// caller's signal aborts from inside the mount's call for `a`, the first file handed over: its
+// sync in a turn, its committing close at a run's exit. What the mount answered stays answered.
+// No file call reaches the mount after it but a close with no commit for each file still open.
+// The call is stopped `cancelled`, and a session ends with it, its shutdown skipped.
+testCase("a_signal_aborted_in_the_hand_over_closes_each_open_file_and_ends_cancelled", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-trio-"));
+  const wv = trioFront(dir);
+  try {
+    for (const how of ["run", "runAsync", "runWasm", "runWasmAsync"]) {
+      for (const asynchronous of how.endsWith("Async") ? [false, true] : [false]) {
+        const log = [];
+        const ac = new AbortController();
+        const oneShot = how.startsWith("runWasm");
+        const first = oneShot ? "close a keeps=true" : "sync a";
+        const mount = trioHandles(log, (entry) => { if (entry === first) ac.abort(); }, asynchronous);
+        const options = { mounts: [mount], signal: ac.signal };
+        const at = `${how}${asynchronous ? " with an async mount" : ""}`;
+        let done;
+        let sess = null;
+        if (oneShot) {
+          done = await wv[how](loadWasm("run_trio"), ["trio"], options);
+        } else {
+          sess = wv.openSession("trio", { mounts: [mount] });
+          done = await sess[how]("n", { signal: ac.signal });
+        }
+        const after = log.slice(log.indexOf(first) + 1);
+        const open = oneShot ? "bc" : "abc";
+        assert.deepEqual(after, [...open].map((f) => `close ${f} keeps=false`), `${at}: ${JSON.stringify(log)}`);
+        assert.equal(done.stopped, "cancelled", at);
+        if (sess !== null) {
+          assert.equal(sess.endedReason, "cancelled", at);
+          assert.equal(sess.shutdownOutcome, "skipped", at);
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A call whose reply carries no value, such as a close or a sync, is answered by a provider by
+// handle that returns nothing, as most JavaScript does: `undefined` and `null` are the answer
+// "Unit", blocking or async, with no fault. A close the caller was inside when it left may have
+// taken effect, and a close with no commit may then come for a handle the provider released:
+// one that answers it with nothing records no fault either. A call whose reply carries a value
+// is still the mount's fault when it is answered with `undefined`.
+testCase("a_handle_provider_that_returns_nothing_has_answered_a_call_with_no_value", async () => {
+  const { prepareMounts } = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
+  const held = new Set([1]);
+  for (const nothing of [undefined, null]) {
+    const handle = (req) => {
+      if (req.Close) held.delete(req.Close.handle);
+      return nothing;
+    };
+    for (const source of [{ handle }, { handle: async (req) => handle(req) }]) {
+      const adapter = prepareMounts([new Mount(source, "/w", { writable: true })]).served.get("/w");
+      const blocking = source.handle === handle;
+      for (const req of [
+        { Close: { handle: 7, commit: false } },
+        { Close: { handle: 1, commit: true } },
+        { Sync: { handle: 1, data_only: false } },
+        { SetSize: { handle: 1, size: 0 } },
+        { Mkdir: { path: "d" } },
+      ]) {
+        if (blocking) assert.equal(adapter.dispatchSync(req), "Unit", JSON.stringify(req));
+        assert.equal(await adapter.dispatchAsync(req), "Unit", JSON.stringify(req));
+      }
+      if (nothing === undefined) {
+        const stat = { StatHandle: { handle: 1 } };
+        const nothing = /handle: returned nothing for StatHandle, which is answered with \{ Stat: stat \}/;
+        if (blocking) assert.throws(() => adapter.dispatchSync(stat), nothing);
+        await assert.rejects(adapter.dispatchAsync(stat), nothing);
+      }
+    }
+  }
+});
+
+// A one-shot run's driver throws as it answers the mount's call named: the write of `a` while
+// the program runs, or the committing close of `a` at its exit. The run is left as a session's
+// turn is given up: what the mount answered before is kept, no call reaches it after but a
+// close with no commit for each file still open, the one whose call was left among them, and
+// the caller's error is the one raised.
+testCase("a_run_its_driver_leaves_by_a_thrown_error_closes_each_open_file", async () => {
+  const wv = freshFront();
+  for (const how of ["runWasm", "runWasmAsync"]) {
+    for (const [at, after] of [
+      ["write a", ["close a keeps=false"]],
+      ["close a keeps=true", ["close a keeps=false", "close b keeps=false", "close c keeps=false"]],
+    ]) {
+      const log = [];
+      let armed = false;
+      const mount = trioHandles(log, (entry) => { armed = armed || entry === at; });
+      throwingAnswers(wv, () => {
+        const now = armed;
+        armed = false;
+        return now;
+      });
+      try {
+        await assert.rejects(async () => wv[how](loadWasm("run_trio"), ["trio"], { mounts: [mount] }), /an internal error/);
+      } finally {
+        delete wv._startWasm;
+      }
+      const row = `${how} at ${at}: ${JSON.stringify(log)}`;
+      assert.deepEqual(log.slice(log.indexOf(at) + 1), after, row);
+    }
+  }
+});
+
+// Make `wv` throw an internal error as it answers the first event after `armed()` holds, as a
+// driver that fails does, for the one-shot runs of a module of the caller's own.
+function throwingAnswers(wv, armed) {
+  const start = wv._startWasm.bind(wv);
+  wv._startWasm = (...args) => {
+    const got = start(...args);
+    const answer = got.stepper.answer.bind(got.stepper);
+    got.stepper.answer = (...a) => {
+      if (armed()) throw new Error("an internal error");
+      return answer(...a);
+    };
+    return got;
+  };
+}
+
+// An async provider by handle is asked one call at a time, at a cancel and at a leave as in a
+// run: a call the cancel cut short is awaited before the first close, and a leave's closes are
+// made one at a time, each awaited, all before the caller's promise settles. Both come at the
+// run's exit, inside the committing close of `a`, so two files or three are still open.
+testCase("an_async_provider_is_asked_one_call_at_a_time_at_a_cancel_and_a_leave", async () => {
+  const wv = freshFront();
+  const at = "close a keeps=true";
+  for (const [how, closes] of [["cancel", "bc"], ["leave", "abc"]]) {
+    const log = [];
+    const counts = { now: 0, most: 0 };
+    const ac = new AbortController();
+    let tripped = false;
+    const inner = trioHandles(log, (entry) => {
+      if (entry !== at) return;
+      tripped = true;
+      if (how === "cancel") ac.abort();
+    }).source.handle;
+    const mount = new Mount(
+      {
+        handle: async (req) => {
+          counts.now += 1;
+          counts.most = Math.max(counts.most, counts.now);
+          try {
+            const reply = inner(req);
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return reply;
+          } finally {
+            counts.now -= 1;
+          }
+        },
+      },
+      "/work",
+      { writable: true },
+    );
+    if (how === "leave") throwingAnswers(wv, () => tripped);
+    try {
+      const run = wv.runWasmAsync(loadWasm("run_trio"), ["trio"], { mounts: [mount], signal: ac.signal });
+      if (how === "cancel") assert.equal((await run).stopped, "cancelled");
+      else await assert.rejects(run, /an internal error/);
+    } finally {
+      delete wv._startWasm;
+    }
+    const row = `${how}: ${JSON.stringify(log)}`;
+    assert.equal(counts.now, 0, `every call settled before the caller's promise: ${row}`);
+    assert.equal(counts.most, 1, row);
+    assert.deepEqual(log.slice(log.indexOf(at) + 1), [...closes].map((f) => `close ${f} keeps=false`), row);
+  }
+});
+
+// A close that rejects at a cancel or a leave, blocking or async, never fires as an unhandled
+// rejection: each such promise has its rejection caught.
+testCase("a_close_that_rejects_at_a_cancel_or_a_leave_is_never_an_unhandled_rejection", async () => {
+  const wasmPath = path.join(tmpWasmDir, "run_trio_child.wasm");
+  fs.writeFileSync(wasmPath, loadWasm("run_trio"));
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-front-"));
+  const url = (p) => JSON.stringify(pathToFileURL(p).href);
+  const script = `
+    import fs from "node:fs";
+    import { Errno, Mount, Wasiverse } from ${url(path.resolve(__dirname, "../index.mjs"))};
+    let unhandled = 0;
+    process.on("unhandledRejection", () => { unhandled += 1; });
+    const wasm = fs.readFileSync(${JSON.stringify(wasmPath)});
+    const wv = new Wasiverse({ store: ${JSON.stringify(storeDir)}, disableCache: true });
+    const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+    let armed = false;
+    const ac = new AbortController();
+    const reply = (req) => {
+      const kind = Object.keys(req)[0];
+      if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+      if (kind === "Open") return { Opened: { handle: 1, stat } };
+      if (kind === "StatHandle") return { Stat: stat };
+      if (kind === "Write") { armed = true; if (cancels) ac.abort(); return { Written: req.Write.data.length }; }
+      return "Unit";
+    };
+    let cancels = false;
+    const handle = (asynchronous) => (req) => {
+      if (req.Close) return Promise.reject(new Error("the close failed"));
+      return asynchronous ? Promise.resolve(reply(req)) : reply(req);
+    };
+    const start = wv._startWasm.bind(wv);
+    wv._startWasm = (...args) => {
+      const got = start(...args);
+      const answer = got.stepper.answer.bind(got.stepper);
+      got.stepper.answer = (...a) => { if (armed && !cancels) throw new Error("left"); return answer(...a); };
+      return got;
+    };
+    const mount = (asynchronous) => new Mount({ handle: handle(asynchronous) }, "/work", { writable: true });
+    try { wv.runWasm(wasm, ["trio"], { mounts: [mount(false)] }); } catch {}
+    armed = false;
+    try { await wv.runWasmAsync(wasm, ["trio"], { mounts: [mount(true)] }); } catch {}
+    armed = false;
+    cancels = true;
+    const done = await wv.runWasmAsync(wasm, ["trio"], { mounts: [mount(true)], signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 50));
+    console.log(JSON.stringify({ unhandled, stopped: done.stopped, faults: done.files.faults.length }));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 120000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    assert.equal(seen.unhandled, 0, JSON.stringify(seen));
+    assert.equal(seen.stopped, "cancelled", JSON.stringify(seen));
+  } finally {
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
+// A blocking turn that quits runs the program's shutdown before its result is made, and serves
+// the shutdown's closes. The signal aborts inside the committing close of `a`, the only time
+// JavaScript runs then. What the mount answered stays answered, `b` and `c` are closed with no
+// commit, and the turn and the session end `cancelled`, the shutdown cut short.
+testCase("a_signal_aborted_in_a_quits_shutdown_stops_the_turn_cancelled", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-trio-"));
+  const wv = trioFront(dir);
+  try {
+    const log = [];
+    const ac = new AbortController();
+    const at = "close a keeps=true";
+    const mount = trioHandles(log, (entry) => { if (entry === at) ac.abort(); });
+    const s = wv.openSession("trio", { mounts: [mount] });
+    const done = s.run("q", { signal: ac.signal });
+    assert.deepEqual(log.slice(log.indexOf(at) + 1), ["close b keeps=false", "close c keeps=false"], JSON.stringify(log));
+    assert.equal(done.stopped, "cancelled");
+    assert.equal(s.endedReason, "cancelled");
+    assert.equal(s.shutdownOutcome, "stopped");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The key a check gives the grace a stopped call is awaited for, in place of the library's
+// second, so a check of a call that never settles takes a fifth of it.
+const TEST_GRACE_MS = Symbol.for("wasiverse.testGraceMs");
+const GRACE_MS = 200;
+
+// Give the library the grace a check takes, or its own again with `null`.
+function setGrace(ms) {
+  createRequire(import.meta.url)(CJS_PATH)[TEST_GRACE_MS] = ms;
+}
+
+// A front door whose catalog holds the session program `pair`.
+function pairFront(dir) {
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "pair", "", true, false, "reactor", loadWasm("session_pair")),
+  );
+  return storeFront({ dir, manifestPath });
+}
+
+// An async provider by handle for the pair program, mounted at `/<tag>`. Each file is the handle
+// of its name's letter. It logs each call that names a file, as `<tag> <call> <name>`, counts the
+// calls it has in flight in `counts`, and answers each as `answer(entry, reply)` says: by
+// default with `reply` at once.
+function pairHandles(tag, log, counts, answer = (_entry, reply) => reply) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 1, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const folder = { ...stat, file_type: "Directory" };
+  const name = (h) => String.fromCharCode(h);
+  const handle = async (req) => {
+    const kind = Object.keys(req)[0];
+    const p = req[kind];
+    counts.now += 1;
+    counts.most = Math.max(counts.most, counts.now);
+    try {
+      if (kind === "StatPath") return { Stat: folder };
+      if (kind === "Open") {
+        const file = /([a-z])\.txt$/.exec(p.path);
+        return { Opened: { handle: file ? file[1].charCodeAt(0) : 1, stat: file ? stat : folder } };
+      }
+      if (kind === "StatHandle") return { Stat: p.handle === 1 ? folder : stat };
+      if (p.handle === 1) return "Unit";
+      const entry = `${tag} ${kind === "ReadAt" ? "read" : kind.toLowerCase()} ${name(p.handle)}` +
+        (kind === "Close" ? ` keeps=${p.commit}` : "");
+      log.push(entry);
+      const reply = kind === "ReadAt" ? { Bytes: Buffer.from("R") } : kind === "Write" ? { Written: p.data.length } : "Unit";
+      return await answer(entry, reply);
+    } finally {
+      counts.now -= 1;
+    }
+  };
+  return new Mount({ handle }, `/${tag}`, { writable: true });
+}
+
+// Count the unhandled rejections while `fn` runs, and for `settleMs` after.
+async function unhandledDuring(fn, settleMs) {
+  let unhandled = 0;
+  const count = () => {
+    unhandled += 1;
+  };
+  process.on("unhandledRejection", count);
+  try {
+    await fn();
+    await new Promise((resolve) => setTimeout(resolve, settleMs));
+  } finally {
+    process.off("unhandledRejection", count);
+  }
+  return unhandled;
+}
+
+// The program writes `a` on `/one` and reads `r` on `/two`, whose read never settles: the
+// caller's signal aborts inside it, or the turn's time limit passes. The read is awaited for the
+// grace alone. Then `/two` is called no more, since a call of its is still in flight, and the
+// record names it as a fault. The turn stops, the session ends and lets go of what it staged, and
+// `a` on `/one` is still closed with no commit. A read that settles later, by a rejection, is
+// caught. `/one` is served by handle, whose close is seen, and by path, whose staged bytes are.
+testCase("a_call_a_stop_cut_short_that_never_settles_is_given_a_grace_then_its_mount_no_more", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-pair-"));
+  const wv = pairFront(dir);
+  setGrace(GRACE_MS);
+  try {
+    for (const how of ["abort", "time limit"]) {
+      for (const one of ["handle", "path"]) {
+        const row = `${how}, /one by ${one}`;
+        const log = [];
+        const counts = { now: 0, most: 0 };
+        const ac = new AbortController();
+        const late = how === "abort" ? () => new Promise(() => {}) : () => new Promise((_, reject) => {
+          setTimeout(() => reject(new Error("too late")), 3 * GRACE_MS);
+        });
+        const two = pairHandles("two", log, counts, (entry, reply) => {
+          if (entry !== "two read r") return reply;
+          if (how === "abort") ac.abort();
+          return late();
+        });
+        const files = new Map();
+        const first = one === "handle"
+          ? pairHandles("one", log, { now: 0, most: 0 })
+          : new Mount(keepingProvider(files), "/one", { writable: true });
+        const s = wv.openSession("pair", { mounts: [first, two] });
+        const t0 = performance.now();
+        let done;
+        const unhandled = await unhandledDuring(async () => {
+          const turn = s.runAsync("n", how === "abort" ? { signal: ac.signal } : { timeoutMs: 300 });
+          done = await settles(turn, row);
+        }, 4 * GRACE_MS);
+        const ms = performance.now() - t0;
+        assert.equal(done.error, undefined, `${row}: ${done.error}`);
+        assert.equal(done.value.stopped, how === "abort" ? "cancelled" : "timeout", row);
+        assert.ok(ms >= GRACE_MS, `${row}: settled in ${ms} ms, before the grace`);
+        assert.ok(ms < 10_000, `${row}: settled in ${ms} ms`);
+        assert.equal(s.endedReason, how === "abort" ? "cancelled" : "timeout", row);
+        assert.equal(s.shutdownOutcome, "skipped", row);
+        const fault = done.value.files.faults.find((f) => f.path.startsWith("/two"));
+        assert.ok(fault, `${row}: ${JSON.stringify(done.value.files.faults)}`);
+        assert.match(fault.error, /\/two.*did not settle/, row);
+        const after = log.slice(log.indexOf("two read r") + 1);
+        assert.deepEqual(after.filter((e) => e.startsWith("two")), [], `${row}: ${JSON.stringify(log)}`);
+        if (one === "handle") assert.deepEqual(after, ["one close a keeps=false"], `${row}: ${JSON.stringify(log)}`);
+        else assert.deepEqual([...files.keys()], ["/a.txt"], row);
+        for (const adapter of s._handlers.served.values()) {
+          assert.equal(adapter.budget?.usedBytes ?? 0, 0, `${row}: staged bytes`);
+          assert.equal(adapter.handles?.size ?? 0, 0, `${row}: staged files`);
+        }
+        assert.equal(counts.most, 1, row);
+        assert.equal(unhandled, 0, row);
+      }
+    }
+  } finally {
+    setGrace(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A close of a leave or a cancel that never settles is given the grace too: then its mount is
+// called no more, the other mount's file is still closed, and the caller's promise settles. The
+// leave is the driver's error as it answers the read of `r`; the cancel is the signal aborted
+// inside that read, which answers.
+testCase("a_close_at_a_leave_or_a_cancel_that_never_settles_is_given_a_grace_then_its_mount_no_more", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-pair-"));
+  const wv = pairFront(dir);
+  setGrace(GRACE_MS);
+  try {
+    for (const how of ["leave", "cancel"]) {
+      const log = [];
+      const counts = { one: { now: 0, most: 0 }, two: { now: 0, most: 0 } };
+      const ac = new AbortController();
+      let armed = false;
+      const one = pairHandles("one", log, counts.one, (entry, reply) => (entry === "one close a keeps=false" ? new Promise(() => {}) : reply));
+      const two = pairHandles("two", log, counts.two, (entry, reply) => {
+        if (entry === "two read r") {
+          if (how === "cancel") ac.abort();
+          else armed = true;
+        }
+        return reply;
+      });
+      const s = wv.openSession("pair", { mounts: [one, two] });
+      const answer = s._native.answer.bind(s._native);
+      s._native.answer = (...a) => {
+        if (armed) {
+          armed = false;
+          throw new Error("an internal error");
+        }
+        return answer(...a);
+      };
+      let done;
+      const unhandled = await unhandledDuring(async () => {
+        done = await settles(s.runAsync("n", { signal: ac.signal }), how);
+      }, 2 * GRACE_MS);
+      if (how === "leave") assert.match(String(done.error), /an internal error/, how);
+      else assert.equal(done.value.stopped, "cancelled", how);
+      const after = log.slice(log.indexOf("two read r") + 1);
+      assert.deepEqual(after, ["one close a keeps=false", "two close r keeps=false"], `${how}: ${JSON.stringify(log)}`);
+      assert.equal(s.endedReason, how === "leave" ? "closed" : "cancelled", how);
+      assert.deepEqual([counts.one.most, counts.two.most], [1, 1], how);
+      assert.equal(unhandled, 0, how);
+      s.close();
+      assert.deepEqual(log.slice(log.indexOf("two read r") + 1), after, how);
+    }
+  } finally {
+    setGrace(null);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -4189,3 +6638,4 @@ async function main() {
 }
 
 await main();
+

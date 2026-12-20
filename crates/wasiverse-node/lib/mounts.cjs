@@ -1,9 +1,14 @@
 "use strict";
 
+const { constants: bufferConstants } = require("node:buffer");
 const crypto = require("node:crypto");
+const { isPromise } = require("node:util").types;
 const {
   invalid,
+  checkPlain,
   toBuffer,
+  isWhole,
+  wholeBuffer,
   mapJsErrno,
   fsErr,
   describeError,
@@ -11,37 +16,146 @@ const {
   madeHere,
   codeOf,
   FAULT,
+  errnoName,
   isErrno,
   Errno,
   ownOptions,
+  own,
+  ownValue,
   refuseUnknown,
   checkSwitch,
 } = require("./errors.cjs");
 
+// The function that loads the addon, which the package's entry hands over, so that a name's
+// limits are read from the engine itself.
+let loadNative = () => {
+  throw new Error("the addon's loader was not handed over");
+};
+
+function useNative(load) {
+  loadNative = load;
+}
+
 // What each memory source holds, kept apart from the object the caller sees, so that no change
 // to the object, or to the bytes it hands out, reaches a mount.
 const heldBy = new WeakMap();
+
+// What `source` holds, or a refusal when it was not made by its constructor, such as an object
+// made from the class's prototype, which holds nothing.
+function heldOf(source) {
+  const held = heldBy.get(source);
+  if (held === undefined) throw invalid("a MemorySource must be made by new MemorySource(files, dirs)");
+  return held;
+}
 
 // A name as a memory source's refusals give it, the same in each library.
 const quoted = (name) => JSON.stringify(name);
 
 // A memory source's name for `key`, without its one leading `/`, or a folder's one trailing
 // `/`; refused when the mount could not serve a file or folder by it. A program cannot reach a
-// name with a NUL or a backslash, and a colon is refused as a served mount refuses it.
+// name with a NUL or a backslash, or with a part longer than the engine opens, and a colon is
+// refused as a served mount refuses it.
 function memoryName(key, folder) {
   let name = key.startsWith("/") ? key.slice(1) : key;
   if (folder && name.endsWith("/")) name = name.slice(0, -1);
   let reason = null;
   const parts = name.split("/");
-  if (!name) reason = "is empty";
+  if (!name.isWellFormed()) reason = "holds a lone surrogate, which is not text";
+  else if (!name) reason = "is empty";
   else if (!folder && name.endsWith("/")) reason = "ends in a slash, which names a folder";
   else if (/[\0\\:]/.test(name)) reason = "holds a NUL, a backslash, or a colon";
   else if (parts.includes("")) reason = "has an empty part";
   else if (parts.includes(".") || parts.includes("..")) reason = 'has a "." or ".." part';
+  else {
+    const most = loadNative().MAX_NAME_BYTES;
+    const long = parts.map((part) => Buffer.byteLength(part, "utf8")).find((n) => n > most);
+    if (long !== undefined) reason = `has a part of ${long} bytes, more than the ${most} a part may hold`;
+  }
   if (reason !== null) {
     throw invalid(`a MemorySource's ${folder ? "folder" : "file"} ${quoted(key)} ${reason}`);
   }
   return name;
+}
+
+// The engine's own readers of what a value is, which look at the value itself, as no property
+// or prototype of it can say otherwise, and which see a value from another realm as what it is.
+const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype);
+const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
+const typedArrayName = getter(TYPED_ARRAY, Symbol.toStringTag);
+const viewBuffer = getter(TYPED_ARRAY, "buffer");
+const viewOffset = getter(TYPED_ARRAY, "byteOffset");
+const viewLength = getter(TYPED_ARRAY, "byteLength");
+// Throws for a view with no bytes to read: one whose memory was detached, or one past the end of
+// a resizable buffer that shrank, whose length and offset otherwise read as 0.
+const viewAt = TYPED_ARRAY.at;
+const bufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get;
+const mapSize = getter(Map.prototype, "size");
+
+// Whether `value` holds a Map's entries: a Map of any realm, or of a subclass. A Proxy over a Map,
+// or an object made from Map's prototype, holds none.
+function isMap(value) {
+  try {
+    mapSize.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Whether `value` is a String object, which iterates by character as a string does.
+function isStringObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  try {
+    String.prototype.valueOf.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// What a refused value is, as its refusal names it. A value that names itself `kind` but is not
+// one, such as a Proxy over one, is called so, never by the kind it fails to be.
+function refusedKind(value, kind) {
+  const named = value !== null && typeof value === "object" ? kindOfObject(value) : kindOf(value);
+  const claims = named === kind || (kind === "Uint8Array" && named === "Buffer");
+  return claims ? `an object that only claims to be a ${kind}` : named;
+}
+
+// The bytes of `data`, a Uint8Array of any realm, a Buffer among them, as a Buffer over the same
+// memory whose length is fixed now, so that a buffer that grows after cannot change what was
+// counted. Any other value, a Proxy over a Uint8Array among them, is refused by what it is. A
+// view with no bytes to read is refused, never read as empty: one whose memory was detached, or
+// one past the end of a resizable buffer that shrank. `what` names `data` in a refusal.
+function viewedBytes(data, what) {
+  if (typedArrayName.call(data) !== "Uint8Array") {
+    throw invalid(`${what} must be a Buffer, a Uint8Array, or a string, not ${refusedKind(data, "Uint8Array")}`);
+  }
+  try {
+    viewAt.call(data, 0);
+  } catch {
+    let detached = true;
+    try {
+      detached = bufferDetached ? bufferDetached.call(viewBuffer.call(data)) : true;
+    } catch {
+      // Only an ArrayBuffer can shrink; any other buffer that fails the read was detached.
+    }
+    const why = detached ? "whose memory was detached" : "whose memory shrank below it";
+    throw invalid(`${what} is a Uint8Array ${why}, which has no bytes to read`);
+  }
+  return Buffer.from(viewBuffer.call(data), viewOffset.call(data), viewLength.call(data));
+}
+
+// A file's bytes, copied: text as UTF-8, or a Uint8Array of any realm, a Buffer among them, read
+// as `viewedBytes` reads one.
+function fileBytes(key, data) {
+  if (typeof data === "string") {
+    // UTF-8 cannot hold a lone surrogate, which Buffer would change to U+FFFD with no word.
+    if (!data.isWellFormed()) {
+      throw invalid(`a MemorySource's file ${quoted(key)} is text with a lone surrogate, which UTF-8 cannot hold`);
+    }
+    return Buffer.from(data, "utf8");
+  }
+  return Buffer.from(viewedBytes(data, `a MemorySource's file ${quoted(key)}`));
 }
 
 // What a value is, as a refusal names it.
@@ -51,28 +165,71 @@ function kindOf(value) {
   return (value.constructor && value.constructor.name) || "object";
 }
 
+// A memory source's files as [key, data] pairs: a plain object's own string keys, each a file
+// whether or not it is enumerable, or a `Map`'s true entries, whatever its realm or subclass. An
+// inherited key is no file. Anything else is refused by name, never read as no files, and bytes
+// before any key of them is listed: listing the keys of 100 MB of bytes runs the process out of
+// memory.
+function entriesOf(files) {
+  const refused = (kind) =>
+    invalid(`a MemorySource's files must be a plain object or a Map of paths to bytes or text, not ${kind}`);
+  if (ArrayBuffer.isView(files)) throw refused("bytes");
+  // An object whose prototype cannot be read, such as a Proxy that throws, is no plain object.
+  try {
+    if (files !== null && typeof files === "object") Object.getPrototypeOf(files);
+  } catch {
+    throw refused("object");
+  }
+  if (isMap(files)) {
+    const entries = [...Map.prototype.entries.call(files)];
+    for (const [key] of entries) {
+      if (typeof key !== "string") throw invalid(`a MemorySource's path must be a string, not ${kindOf(key)}`);
+    }
+    return entries;
+  }
+  try {
+    checkPlain(files, "a MemorySource's files");
+  } catch {
+    throw refused(refusedKind(files, "Map"));
+  }
+  const symbols = Object.getOwnPropertySymbols(files);
+  if (symbols.length > 0) throw invalid("a MemorySource's path must be a string, not symbol");
+  return Object.getOwnPropertyNames(files).map((key) => [key, files[key]]);
+}
+
+// What an object is, as a refusal names it, even when asking throws.
+function kindOfObject(value) {
+  try {
+    return kindOf(value);
+  } catch {
+    return "object";
+  }
+}
+
+// A memory source's folders: any iterable of paths but a string, a String object, or bytes, which
+// iterate as characters or numbers.
+function foldersOf(dirs) {
+  if (dirs === undefined) return [];
+  const iterable =
+    dirs !== null && typeof dirs === "object" && typeof dirs[Symbol.iterator] === "function";
+  if (!iterable || ArrayBuffer.isView(dirs) || isStringObject(dirs)) {
+    const kind = ArrayBuffer.isView(dirs) ? "bytes" : isStringObject(dirs) ? "string" : kindOf(dirs);
+    throw invalid(`a MemorySource's dirs must be paths, not ${kind}`);
+  }
+  return [...dirs];
+}
+
 // Files held in memory, by path, with empty folders. A caller makes one to mount files from
 // memory, so that no object of its own is taken for one by the shape it happens to have. A
 // name the mount would lose is refused here, and the bytes are copied once.
 class MemorySource {
   constructor(files, dirs) {
-    if (!files || typeof files !== "object" || Array.isArray(files)) {
-      throw invalid("a MemorySource's files must be an object of paths to bytes or text");
-    }
-    if (dirs !== undefined && !Array.isArray(dirs)) {
-      throw invalid("a MemorySource's dirs must be an array of paths");
-    }
+    const entries = entriesOf(files);
+    const given = foldersOf(dirs);
     const kept = new Map();
     const keys = new Map();
-    for (const [key, data] of Object.entries(files)) {
-      let bytes;
-      if (typeof data === "string") bytes = Buffer.from(data, "utf8");
-      else if (data instanceof Uint8Array) bytes = Buffer.from(data);
-      else {
-        throw invalid(
-          `a MemorySource's file ${quoted(key)} must be a Buffer, a Uint8Array, or a string, not ${kindOf(data)}`
-        );
-      }
+    for (const [key, data] of entries) {
+      const bytes = fileBytes(key, data);
       const name = memoryName(key, false);
       if (keys.has(name)) {
         throw invalid(
@@ -83,7 +240,7 @@ class MemorySource {
       kept.set(name, bytes);
     }
     const folders = new Map();
-    for (const d of dirs || []) {
+    for (const d of given) {
       if (typeof d !== "string") {
         throw invalid(`a MemorySource's folder must be a string, not ${kindOf(d)}`);
       }
@@ -105,21 +262,35 @@ class MemorySource {
         throw invalid(`a MemorySource's file ${quoted(key)} is also a folder, by ${quoted(by)}`);
       }
     }
-    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]) });
+    // What the files and folders take of a run's text, counted once here, so that a run checks
+    // what it would send by lengths alone: each file as ["name","base64"] and each folder as
+    // "name", in a list with commas between. `fileNames` is the files' part of `names`.
+    const listed = (count) => Math.max(0, count - 1);
+    let fileNames = listed(kept.size);
+    let bytes = 0;
+    for (const [name, data] of kept) {
+      fileNames += JSON.stringify(name).length + '[,""]'.length;
+      bytes += base64Chars(data.length);
+    }
+    let names = fileNames + listed(folders.size);
+    for (const name of folders.keys()) names += JSON.stringify(name).length;
+    const sent = Object.freeze({ files: bytes, names, fileNames });
+    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]), sent });
     Object.freeze(this);
   }
 
-  // Each file's name within the mount, with no leading `/`, and a copy of its bytes.
+  // Each file's name within the mount, with no leading `/`, and a copy of its bytes in memory
+  // of its own, as a small copy from Node's shared pool would show other code's bytes.
   get files() {
-    const { files } = heldBy.get(this);
+    const { files } = heldOf(this);
     return Object.freeze(
-      Object.fromEntries([...files].map(([name, bytes]) => [name, Buffer.from(bytes)]))
+      Object.fromEntries([...files].map(([name, bytes]) => [name, wholeBuffer(Buffer.from(bytes))]))
     );
   }
 
   // The empty folders, by name within the mount, with no leading or trailing `/`.
   get dirs() {
-    return heldBy.get(this).dirs;
+    return heldOf(this).dirs;
   }
 }
 
@@ -151,6 +322,7 @@ class Mount {
     this.sandboxPath = sandboxPath;
     this.writable = checkSwitch(o.writable, "a Mount's writable");
     if (source instanceof MemorySource) {
+      heldOf(source);
       this.kind = "memory";
     } else if (typeof source.handle === "function") {
       this.kind = "handles";
@@ -177,25 +349,42 @@ class HandleAdapter {
     this.handle = handle;
   }
 
-  // A promise is left for the run to refuse, since a blocking run cannot wait for it.
+  // A blocking run cannot wait for a promise, so one is that call's fault, as a path provider's
+  // is, and its rejection is caught here, so it never fires as an unhandled one. Any other
+  // thenable is a fault too, and its `then` is never called. A returned
+  // `Errno`, from any copy of the library, is that error, as from a path provider's function.
   dispatchSync(req) {
+    const { request, answer } = requestFor(req, Object.prototype);
+    if (answer) return answer;
     let reply;
     try {
-      reply = this.handle(req);
+      reply = this.handle(request);
     } catch (err) {
       throw thrownBy(err);
     }
-    return thenOf(reply) ? reply : toWire(reply);
+    let then;
+    try {
+      then = thenOf(reply);
+    } catch (err) {
+      throw readingFault(err, "handle: ");
+    }
+    if (then) {
+      catchIfPromise(reply, then);
+      throw providerFault("handle: returned a promise, and a blocking run cannot wait for one: use runAsync");
+    }
+    return handleReply(req, answered("handle", reply));
   }
 
   async dispatchAsync(req) {
+    const { request, answer } = requestFor(req, Object.prototype);
+    if (answer) return answer;
     let reply;
     try {
-      reply = await settled(this.handle(req));
+      reply = await settled(this.handle(request));
     } catch (err) {
       throw thrownBy(err);
     }
-    return toWire(reply);
+    return handleReply(req, answered("handle", reply));
   }
 
   // The caller's function keeps what it holds itself.
@@ -203,6 +392,116 @@ class HandleAdapter {
 }
 
 const U64_MAX = 2n ** 64n - 1n;
+
+// The requests whose reply carries no value.
+const UNIT_REPLIES = new Set([
+  "SetSize",
+  "SetFlags",
+  "Sync",
+  "Close",
+  "Mkdir",
+  "Remove",
+  "Rmdir",
+  "Rename",
+  "SetTimes",
+  "Symlink",
+  "Link",
+]);
+
+// The answer each request whose answer carries a value takes, as a fault for nothing names it. A
+// write's is checked with its count.
+const VALUE_REPLIES = {
+  __proto__: null,
+  Open: "{ Opened: { handle, stat } }",
+  ReadAt: "{ Bytes: bytes }",
+  StatHandle: "{ Stat: stat }",
+  StatPath: "{ Stat: stat }",
+  ReaddirPage: "{ DirPage: { entries, next_cursor } }",
+  Readlink: "{ LinkTarget: text }",
+};
+
+// A provider's reply to `req` as the addon reads it. A request whose reply carries no value is
+// answered by a function that returns nothing, as most JavaScript does, and `undefined` or
+// `null` is then the answer "Unit", which it may still give by name. Any other value is a fault,
+// as from a path provider's function that changes files, and so is a write's count that is not
+// a whole number from 0 to the bytes it was given. Each such change has been made before its
+// answer is read, so the reason says it may stand.
+function handleReply(req, reply) {
+  const kind = req !== null && typeof req === "object" ? Object.keys(req)[0] : undefined;
+  if (UNIT_REPLIES.has(kind)) {
+    if (reply === undefined || reply === null || reply === "Unit") return "Unit";
+    throw providerFault(
+      `handle: returned ${describedReply(reply)} for ${kind}, ${CHANGE_MAY_STAND} A request that changes ` +
+        `files is answered with nothing or an Errno, ${RETURN_NOTHING}`
+    );
+  }
+  if ((reply === undefined || reply === null) && Object.hasOwn(VALUE_REPLIES, kind)) {
+    throw providerFault(
+      `handle: returned nothing for ${kind}, which is answered with ${VALUE_REPLIES[kind]} or an Errno`
+    );
+  }
+  if (kind === "Write") checkWritten(reply, req.Write.data.length);
+  const wire = toWire(reply);
+  if (kind === "StatPath" || kind === "StatHandle") checkHandleStat(wire, "Stat");
+  if (kind === "Open") checkHandleStat(wire, "Opened");
+  return wire;
+}
+
+// The keys a handle provider's stat takes, the engine's own, as a path stat and Python's `Stat`
+// take theirs.
+const HANDLE_STAT_KEYS = new Set(["dev", "ino", "file_type", "nlink", "size", "atim_ns", "mtim_ns", "ctim_ns"]);
+
+// Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { stat } }`, that
+// holds a key the engine's stat does not take, such as a path stat's `kind` or `mtimeNs`, so
+// none is dropped without a word. `wire` is the reply's copy, of plain values alone, so reading
+// it never throws. A reply of another shape is the addon's to refuse.
+function checkHandleStat(wire, tag) {
+  const value = ownValue(wire, tag);
+  const st = tag === "Opened" ? ownValue(value, "stat") : value;
+  if (st === null || typeof st !== "object" || Array.isArray(st)) return;
+  const extra = Object.keys(st).find((key) => !HANDLE_STAT_KEYS.has(key));
+  if (extra !== undefined) {
+    throw providerFault(`handle: a stat takes ${[...HANDLE_STAT_KEYS].join(", ")}, not ${extra}`);
+  }
+}
+
+// Refuse a write's answer unless it is `{ Written: n }`, `n` a whole number, or a BigInt, from 0
+// to `given`, the bytes the write was given. Reading the answer never throws.
+function checkWritten(reply, given) {
+  let shaped = false;
+  let count;
+  try {
+    shaped = reply !== null && typeof reply === "object" && !Array.isArray(reply) && Object.hasOwn(reply, "Written");
+    if (shaped) count = Object.getOwnPropertyDescriptor(reply, "Written")?.value;
+  } catch {
+    shaped = false;
+  }
+  if (!shaped) {
+    throw providerFault(
+      `handle: returned ${describedReply(reply)} for Write, ${CHANGE_MAY_STAND} A write is answered with ` +
+        "{ Written: n }, the count of bytes it wrote, or an Errno."
+    );
+  }
+  const whole =
+    (typeof count === "number" && Number.isInteger(count)) || typeof count === "bigint"
+      ? count >= 0 && count <= given
+      : false;
+  if (!whole) {
+    throw providerFault(
+      `handle: answered Write with a count of ${describedReply(count)}, not a whole number from 0 to the ` +
+        `${given} bytes it was given, ${CHANGE_MAY_STAND}`
+    );
+  }
+}
+
+// A reply as a fault names it, even when reading it throws.
+function describedReply(reply) {
+  try {
+    return described(reply);
+  } catch {
+    return "an object";
+  }
+}
 
 function badAnswer(what) {
   return Object.assign(fsErr(`bad answer: ${what}`, "EIO"), { [FAULT]: true });
@@ -236,6 +535,19 @@ function thenOf(reply) {
   }
 }
 
+// Catch the rejection of `value`, a reply a blocking call cannot wait for, when it is a promise,
+// so it never fires as an unhandled one, which ends a host process that has no handler for it.
+// `then` is the one its reply gave. Any other thenable's `then` is never called: calling it may
+// start the work it stands for, after the program was told EIO.
+function catchIfPromise(value, then) {
+  if (!isPromise(value)) return;
+  try {
+    Reflect.apply(then, value, [undefined, () => {}]);
+  } catch {
+    // A `then` that throws has no rejection to catch.
+  }
+}
+
 // The value a reply settles to. Its `then` is read once, so a getter cannot answer twice.
 function settled(reply) {
   const then = thenOf(reply);
@@ -243,14 +555,43 @@ function settled(reply) {
   return new Promise((resolve, reject) => Reflect.apply(then, reply, [resolve, reject]));
 }
 
-// A request as the path adapter reads it: a copy whose objects have no prototype, so a field a
-// request leaves out, such as a write's `At`, is never read from a change to `Object.prototype`.
-function requestOf(value) {
+// A copy of a request as the engine wrote it, with each object's prototype `proto`. Each field
+// has one type whatever its size: a time in nanoseconds, tagged by the addon, is a BigInt, and
+// every other count is a number.
+function copyRequest(value, proto) {
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(requestOf);
-  const out = Object.create(null);
-  for (const [key, item] of Object.entries(value)) out[key] = requestOf(item);
+  if (Array.isArray(value)) return value.map((item) => copyRequest(item, proto));
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === "$bigint") return BigInt(value.$bigint);
+  const out = Object.create(proto);
+  for (const key of keys) out[key] = copyRequest(value[key], proto);
   return out;
+}
+
+// The largest offset or size a request carries as a number, and so the largest file a mount
+// served from JavaScript holds.
+const LAST_COUNT = Number.MAX_SAFE_INTEGER;
+
+// A request as a mount reads it, or the answer the library gives it itself. The addon tags an
+// offset or a size past 2^53 - 1, which no number holds exactly, and no provider is asked such a
+// request, as Linux asks no file system for one past its largest file: a read there finds the
+// file's end, and a write or a cut there is EFBIG. The path adapter reads a request whose
+// objects have no prototype, so a field it leaves out, such as a write's `At`, is never read
+// from a change to `Object.prototype`.
+function requestFor(req, proto) {
+  const request = copyRequest(req, proto);
+  const kind = Object.keys(request)[0];
+  const p = request[kind];
+  if (kind === "ReadAt" && typeof p.offset === "bigint") return { answer: { Bytes: [] } };
+  const at = kind === "Write" && p.target !== null && typeof p.target === "object" ? p.target.At : undefined;
+  if (
+    (kind === "SetSize" && typeof p.size === "bigint") ||
+    typeof at === "bigint" ||
+    (typeof at === "number" && at > LAST_COUNT - p.data.length)
+  ) {
+    throw fsErr("past the largest file a mount served from JavaScript holds, 2^53 - 1 bytes", "EFBIG");
+  }
+  return { request };
 }
 
 // A reply as the addon reads it. Any exception the copy raises is the mount's fault.
@@ -314,16 +655,16 @@ function pathIno(pathKey) {
 
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", as Python's
 // `Stat` and its listing's pairs must name it. Any other value, or none, is the mount's mistake,
-// and the call it answered fails as a fault.
-function isDirKind(info) {
-  const kind = info ? info.kind : undefined;
+// and the call it answered fails as a fault. Only a key the object holds as its own is read.
+function isDirKind(info, what = "a stat") {
+  const kind = ownValue(info, "kind");
   if (kind === "file") return false;
   if (kind === "dir") return true;
-  if (kind === undefined && info && info.fileType !== undefined) {
-    throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
+  if (kind === undefined && ownValue(info, "fileType") !== undefined) {
+    throw new TypeError(`${what} names its kind as kind, "file" or "dir", not fileType`);
   }
-  if (kind === undefined) throw new TypeError("a stat names its kind, \"file\" or \"dir\"");
-  throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
+  if (kind === undefined) throw new TypeError(`${what} names its kind, "file" or "dir"`);
+  throw new TypeError(`${what}'s kind is "file" or "dir", not ${JSON.stringify(kind)}`);
 }
 
 // A stat names a kind, a size, and a time, as Python's `Stat` does. The adapter makes the rest:
@@ -333,14 +674,13 @@ function isDirKind(info) {
 // read as some other number.
 function makeStat(info, ino) {
   const isDir = isDirKind(info);
-  const given = info || {};
-  const time = given.mtimeNs ?? 0;
+  const time = ownValue(info, "mtimeNs") ?? 0;
   return {
     dev: 1,
     ino,
     file_type: isDir ? "Directory" : "RegularFile",
     nlink: 1,
-    size: given.size ?? 0,
+    size: ownValue(info, "size") ?? 0,
     atim_ns: time,
     mtim_ns: time,
     ctim_ns: time,
@@ -419,22 +759,27 @@ function refuseOtherKeys(value, known, what) {
 
 // A stat, as Python's `Stat` takes one: an object of a kind, a size, and a time and no other key.
 // A size or a time left out is 0, and one given as null is the mount's mistake. A size past
-// 2^63 - 1 is too, since a program reads a file's size as a signed number.
+// 2^63 - 1 is too, since a program reads a file's size as a signed number. It is read as JSON
+// would carry it: a plain object, by the keys it holds as its own, enumerable and named by text.
+// A key its prototype or a change to `Object.prototype` gives is never read, and a symbol key or
+// one that is not enumerable is ignored, as every other object the library reads. The copy it
+// returns, with no prototype, is what the adapter reads after.
 function checkedStat(st) {
   if (st === null || typeof st !== "object" || Array.isArray(st)) {
-    throw new TypeError('a stat names its kind, "file" or "dir"');
+    throw new TypeError(`a stat is { kind, size, mtimeNs }, not ${described(st)}`);
   }
+  const copy = own(st, "a stat");
   // A stat that names its kind by the old key is told so, by the kind's own check below.
-  if (st.kind !== undefined || st.fileType === undefined) refuseOtherKeys(st, STAT_KEYS, "a stat");
-  isDirKind(st);
+  if (copy.kind !== undefined || copy.fileType === undefined) refuseOtherKeys(copy, STAT_KEYS, "a stat");
+  isDirKind(copy);
   for (const key of ["size", "mtimeNs"]) {
-    if (st[key] === null) throw new TypeError(`a stat's ${key} is a count, not null`);
+    if (copy[key] === null) throw new TypeError(`a stat's ${key} is a count, not null`);
   }
-  const size = st.size ?? 0;
+  const size = copy.size ?? 0;
   if (typeof size === "bigint" ? size >= 2n ** 63n : size >= 2 ** 63) {
     throw new TypeError(`a stat's size is less than 2^63, not ${size}`);
   }
-  return st;
+  return copy;
 }
 
 // The check of a stat of `pathKey`. A mount's root is a folder, and a stat that calls it a file
@@ -442,29 +787,103 @@ function checkedStat(st) {
 function checkedStatAt(pathKey) {
   if (pathKey !== "/") return checkedStat;
   return (st) => {
-    if (!isDirKind(checkedStat(st))) {
+    const copy = checkedStat(st);
+    if (!isDirKind(copy)) {
       throw Object.assign(fsErr("stat: bad answer: the root is a file", "EIO"), { [FAULT]: true });
     }
-    return st;
+    return copy;
   };
 }
 
 // A provider's answer, read and checked. An exception the reading raises is the mount's fault.
 function readAnswer(name, value, check) {
-  const out = answered(name, value);
   try {
-    return check(out);
+    return check(answered(name, value));
   } catch (err) {
     throw readingFault(err, `${name}: `);
   }
 }
 
-// A returned `Errno` is that error, from every function, as in Python. An `Errno` is a value of
-// its own, so a string a provider returns is always data, never an errno. The functions that
-// change what a provider holds return nothing, and any other value they return is ignored.
+// A returned `Errno` is that error, from every function, as in Python, whichever copy of the
+// library made it. An `Errno` is a value of its own, so a string `read` returns is always data,
+// never an errno, and from any other function the text of an errno's name is a fault that says
+// it is no errno. A function that changes what a provider holds returns nothing, `undefined` or
+// `null`, as Python's returns `None`, and any other value is the mount's fault, never a success:
+// the program is not told of a change the provider may not have made.
 function answered(name, value) {
-  if (isErrno(value)) throw fsErr(`${name} returned ${value.name}`, value.name);
+  const errno = errnoName(value);
+  if (errno !== undefined) throw fsErr(`${name} returned ${errno}`, errno);
+  const like = lookalikeErrno(value, name !== "read");
+  if (like !== undefined) {
+    throw providerFault(
+      `${name}: returned ${like}, which is not an Errno: return one of the library's Errno, or ` +
+        `throw an error whose code is the errno's name`
+    );
+  }
+  if (CHANGING_METHODS.includes(name) && value !== undefined && value !== null) {
+    throw providerFault(
+      `${name}: returned ${described(value)}, ${CHANGE_MAY_STAND} A method that changes files returns ` +
+        `nothing or an Errno, ${RETURN_NOTHING}`
+    );
+  }
   return value;
+}
+
+// What a fault for a change that returned a value tells its provider: the change was made before
+// the value was read, and the program was told it failed. Most such values come from an arrow
+// function whose body is the change itself, such as `map.set(p, d)`.
+const CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand.";
+const RETURN_NOTHING = "so return undefined, as an arrow function with a block body does.";
+
+// What a value that reads as an errno but is not one is, as a fault names it: an object whose
+// own `name` or `code` is an errno's name, such as a structured clone of an `Errno`, an error
+// returned rather than thrown, or, where text is never an answer, an errno's name as text.
+// Undefined for any other value. Reading the value never throws.
+function lookalikeErrno(value, nameIsText) {
+  try {
+    if (typeof value === "string") {
+      return nameIsText && namesErrno(value) ? `the text ${JSON.stringify(value)}` : undefined;
+    }
+    if (value === null || typeof value !== "object") return undefined;
+    for (const key of ["name", "code"]) {
+      const named = Object.getOwnPropertyDescriptor(value, key)?.value;
+      if (typeof named === "string" && namesErrno(named)) {
+        return `${described(value)} whose ${key} is ${named}`;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+// Whether `text` is the name of one of the library's errnos. The `Errno` class also holds
+// `length`, `name`, and `prototype` as its own, and none of them is one.
+function namesErrno(text) {
+  return Object.hasOwn(Errno, text) && isErrno(Errno[text]);
+}
+
+// A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
+function described(value) {
+  switch (typeof value) {
+    case "string":
+      return `the text ${JSON.stringify(value.length > 40 ? `${value.slice(0, 40)}...` : value)}`;
+    case "number":
+    case "bigint":
+    case "boolean":
+      return `the ${typeof value} ${String(value)}`;
+    case "object":
+      return value === null ? "null" : `an object of type ${kindOf(value)}`;
+    case "undefined":
+      return "nothing";
+    default:
+      return `a ${typeof value}`;
+  }
+}
+
+// A fault of the provider's, whose message is the reason the record keeps.
+function providerFault(reason) {
+  return Object.assign(fsErr(reason, "EIO"), { [FAULT]: true });
 }
 
 // The folder that holds `pathKey`, a path of the mount.
@@ -475,14 +894,22 @@ function parentOf(pathKey) {
 
 // A listing, as Python takes one: an array of entries, each a name and a kind and no other key.
 // A name is the program's own name for the file. It is not empty, `.`, or `..`, holds no `/` and
-// no NUL, is whole UTF-16, is at most 255 bytes as UTF-8, and is in the listing once.
+// no NUL, is whole UTF-16, is at most 255 bytes as UTF-8, and is in the listing once. Each entry
+// is read as a stat is, by its own keys alone, and the listing it returns holds those copies. A
+// hole in the array is no entry, and never one a change to `Object.prototype` lends.
 function checkedList(items) {
-  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${items}`);
+  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${described(items)}`);
   const seen = new Set();
-  for (const entry of items) {
-    if (entry === null || typeof entry !== "object") throw new TypeError("a listing's entry is { name, kind }");
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    if (!Object.hasOwn(items, i)) throw new TypeError("a listing with a hole has no entry there");
+    const raw = items[i];
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new TypeError(`a listing's entry is { name, kind }, not ${described(raw)}`);
+    }
+    const entry = own(raw, "a listing's entry");
     refuseOtherKeys(entry, ENTRY_KEYS, "a listing's entry");
-    isDirKind(entry);
+    isDirKind(entry, "a listing's entry");
     const name = entry.name;
     if (
       typeof name !== "string" ||
@@ -498,8 +925,9 @@ function checkedList(items) {
       throw new TypeError(`a listing's entry has the name ${JSON.stringify(name)}`);
     }
     seen.add(name);
+    out.push(entry);
   }
-  return items;
+  return out;
 }
 
 class PathMountAdapter {
@@ -599,13 +1027,27 @@ class PathMountAdapter {
     throw fsErr("missing", "ENOENT");
   }
 
-  // Call the provider's method `name`, and check its answer, in a sync run.
+  // Call the provider's method `name`, and check its answer, in a blocking run, a session's
+  // blocking turn, or a session's close, none of which can wait for a promise. A promise from any
+  // method is the mount's fault for that call, and its rejection is caught here, so it never
+  // fires as an unhandled one, which ends a host process that has no handler for it. Any other
+  // thenable is a fault too, and its `then` is never called.
   _ask(name, args, check = (v) => v) {
     let value;
     try {
       value = this.h[name](...args);
     } catch (err) {
       throw namedFault(name, err);
+    }
+    let then;
+    try {
+      then = thenOf(value);
+    } catch (err) {
+      throw readingFault(err, `${name}: `);
+    }
+    if (then) {
+      catchIfPromise(value, then);
+      throw providerFault(`${name}: returned a promise, and a blocking run cannot wait for one: use runAsync`);
     }
     return readAnswer(name, value, check);
   }
@@ -686,8 +1128,8 @@ class PathMountAdapter {
   // Make `h.buf` hold `need` bytes, and own every byte from `from` on, before a change there.
   // It grows by doubling, so a file written in small pieces is copied a few times in all, not
   // once a write. It grows no larger than the bound on staged bytes, which the file's length
-  // never passes, and holds at most twice the file, so the open files hold at most about twice
-  // that bound together.
+  // never passes. It holds at most twice the file as the file grows, and four times it once the
+  // file is cut, so the open files hold at most about four times that bound together.
   _makeRoom(h, need, from) {
     const room = h.buf.length;
     if (need <= room && from >= h.shared) return;
@@ -704,18 +1146,29 @@ class PathMountAdapter {
     h.shared = 0;
   }
 
-  // The file's bytes for a sync's `write`: a view of the buffer, which is not changed in place
-  // after, so a provider may keep it.
+  // The file's bytes for a sync's `write`, which the provider may keep, in memory that holds
+  // them alone. A buffer that is the file's bytes and nothing more is given as it is, and is not
+  // changed in place after. Any other is copied: a buffer with room would show the provider the
+  // file's later writes, and one a provider's `read` gave may be a slice of memory that holds
+  // other bytes of the process.
   _syncedBytes(h) {
+    if (h.len !== h.buf.length || !isWhole(h.buf)) return this._copied(h);
     h.shared = h.len;
-    return h.buf.subarray(0, h.len);
+    return h.buf;
   }
 
-  // The file's bytes for a close's `write`. The adapter lets go of the buffer, so it is given
-  // whole, or copied once where it holds room past the file, so a provider that keeps it does not
-  // keep that room.
+  // The file's bytes for a close's `write`. The adapter lets go of the buffer, so one that holds
+  // the file's bytes alone is given as it is, and any other is copied once, for the same reasons.
   _closedBytes(h) {
-    return h.len === h.buf.length ? h.buf : Buffer.from(h.buf.subarray(0, h.len));
+    return h.len === h.buf.length && isWhole(h.buf) ? h.buf : this._copied(h);
+  }
+
+  // A copy of the file's bytes in a buffer of their own, exactly as long. `Buffer.alloc` never
+  // takes its memory from the pool that small Buffers share.
+  _copied(h) {
+    const out = Buffer.alloc(h.len);
+    h.buf.copy(out, 0, 0, h.len);
+    return out;
   }
 
   _dispatchLocal(kind, p) {
@@ -758,10 +1211,11 @@ class PathMountAdapter {
       this._reserveHandleBytes(h.held, nextSize);
       if (nextSize >= h.len) {
         this._makeRoom(h, nextSize, h.len);
-      } else if (2 * nextSize < h.buf.length) {
-        // A file cut to less than half its buffer gives the room back, so the buffer stays
-        // within twice the file.
-        this._moveTo(h, nextSize, nextSize);
+      } else if (4 * nextSize < h.buf.length) {
+        // A file cut to less than a quarter of its buffer gives room back, keeping twice its new
+        // length. A grow doubles the buffer and a cut halves it at the least, so no program can
+        // make each cut and each write after it move the whole file.
+        this._moveTo(h, 2 * nextSize, nextSize);
       } else if (nextSize < h.shared) {
         this._moveTo(h, h.buf.length, nextSize);
       } else {
@@ -795,9 +1249,11 @@ class PathMountAdapter {
   // Any exception that is not the library's own was raised by reading a provider's answer, and
   // is the mount's fault.
   dispatchSync(req) {
+    const { request, answer } = requestFor(req, null);
+    if (answer) return answer;
     let reply;
     try {
-      reply = this._dispatchSync(requestOf(req));
+      reply = this._dispatchSync(request);
     } catch (err) {
       throw readingFault(err);
     }
@@ -805,9 +1261,11 @@ class PathMountAdapter {
   }
 
   async dispatchAsync(req) {
+    const { request, answer } = requestFor(req, null);
+    if (answer) return answer;
     let reply;
     try {
-      reply = await this._dispatchAsync(requestOf(req));
+      reply = await this._dispatchAsync(request);
     } catch (err) {
       throw readingFault(err);
     }
@@ -1029,28 +1487,88 @@ class PathMountAdapter {
 
 }
 
+// The room the rest of the options keep in their text, in characters.
+const OTHER_OPTIONS_ROOM = 1 << 20;
+
+// The most characters the memory mounts and stdin may take together in the options' text. It is
+// one JSON string, which can be no longer than the runtime's longest string, less the room.
+function sendableChars() {
+  return bufferConstants.MAX_STRING_LENGTH - OTHER_OPTIONS_ROOM;
+}
+
+// The characters `bytes` bytes take as base64: four for each three, and four for a last one or
+// two.
+function base64Chars(bytes) {
+  return Math.ceil(bytes / 3) * 4;
+}
+
+// A memory mount's own text beside its files and folders: its keys, and the marks around them.
+const MOUNT_TEXT = '{"kind":"memory","sandboxPath":,"writable":,"dirs":[],"files":[]}'.length;
+
+// What the memory mounts take of the options' text, in characters, from lengths alone: their
+// files' bytes as base64, and the rest of each, its path, its folders, and its files' names.
+function sentByMounts(mounts) {
+  let files = 0;
+  let names = 0;
+  for (const m of mounts) {
+    if (m.kind !== "memory") continue;
+    const { sent } = heldOf(m.source);
+    files += sent.files;
+    names += sent.names + MOUNT_TEXT + JSON.stringify(m.sandboxPath).length + String(m.writable).length;
+  }
+  return { files, names };
+}
+
+// Refuse what `what` would send, as one string, past `limit` characters, before any of its text
+// is built, with words that give each part's size. `sent` gives the memory files' bytes as
+// base64, their names and folders, and stdin as base64, each in characters, and leaves out a
+// part that is not sent.
+function checkSendable(sent, what, limit = sendableChars()) {
+  const { files = 0, names = 0, stdin } = sent;
+  const total = files + names + (stdin ?? 0);
+  if (total <= limit) return;
+  const parts = [];
+  if (names > 0) parts.push(`the memory files' bytes take ${files} as base64`, `their names and folders ${names}`);
+  if (stdin !== undefined) parts.push(parts.length > 0 ? `stdin ${stdin} as base64` : `stdin takes ${stdin} as base64`);
+  const listed =
+    parts.length < 3 ? parts.join(", and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
+  throw invalid(
+    `${what} would send the engine ${total} characters of text, more than the ${limit} that one ` +
+      `JavaScript string may hold beside the other options: ${listed}. Serve a large input or file ` +
+      "from a provider of your own.",
+    RangeError
+  );
+}
+
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
 // share the run's bound on its writable mounts, which the library resolves and the caller sets
-// on the budget before the run starts.
-function prepareMounts(mounts) {
+// on the budget before the run starts. What the memory mounts send, with `stdin`, the bytes of
+// the input sent beside them, is checked against `limit` characters before any text is built,
+// and refused as what `what` would send. The memory files are left out of `native` until
+// `writeFiles` is called, so the rest of the options can be measured first; `fileChars` is what
+// they will add to the text.
+function prepareMounts(mounts, { stdin, what = "a run", limit } = {}) {
   const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
-  if (mounts === undefined || mounts === null) return { native, served, budget };
-  if (!Array.isArray(mounts)) throw invalid("mounts must be an array of Mount");
-  for (const m of mounts) {
+  const memory = [];
+  let fileChars = 0;
+  const given = mounts === undefined || mounts === null ? [] : mounts;
+  if (!Array.isArray(given)) throw invalid("mounts must be an array of Mount");
+  for (const m of given) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
+  }
+  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
+  checkSendable({ ...sentByMounts(given), stdin: stdinChars }, what, limit);
+  for (const m of given) {
     if (m.kind === "memory") {
-      const held = heldBy.get(m.source);
-      const files = [...held.files].map(([name, bytes]) => [name, bytes.toString("base64")]);
-      native.push({
-        kind: "memory",
-        sandboxPath: m.sandboxPath,
-        writable: m.writable,
-        dirs: [...held.dirs],
-        files,
-      });
+      const held = heldOf(m.source);
+      const { sandboxPath, writable } = m;
+      const entry = { kind: "memory", sandboxPath, writable, dirs: [...held.dirs], files: [] };
+      native.push(entry);
+      memory.push([entry, held.files]);
+      fileChars += held.sent.fileNames + held.sent.files;
       continue;
     }
     const adapter =
@@ -1060,11 +1578,22 @@ function prepareMounts(mounts) {
     served.set(m.sandboxPath, adapter);
     native.push({ kind: "served", sandboxPath: m.sandboxPath, writable: m.writable });
   }
-  return { native, served, budget };
+  const writeFiles = () => {
+    for (const [entry, files] of memory) {
+      entry.files = [...files].map(([name, bytes]) => [name, bytes.toString("base64")]);
+    }
+  };
+  return { native, served, budget, fileChars, writeFiles };
 }
 
 module.exports = {
   MemorySource,
   Mount,
   prepareMounts,
+  checkSendable,
+  sendableChars,
+  OTHER_OPTIONS_ROOM,
+  base64Chars,
+  viewedBytes,
+  useNative,
 };

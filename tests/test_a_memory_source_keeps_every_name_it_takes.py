@@ -1,8 +1,10 @@
 """A memory source refuses, when it is made, any name whose file it would lose.
 
 The rows of `conformance/memory_sources.json` are the same in Python, Node, and Rust. A name
-that holds is kept in its normal form, and a refused one is named in the refusal. A source
-copies what it is given, once, so a caller's change after it is made never reaches a mount.
+that holds is kept in its normal form, and a refused one is named in the refusal. A name whose
+path in the sandbox is too long for a program to open is refused when a run starts with it
+mounted. A program opens and reads the longest names that hold. A source copies what it is
+given, once, so a caller's change after it is made never reaches a mount.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from typing import Any
 
 import pytest
 import wasiverse
+import wasmtime
 from wasiverse import MemorySource, Mount
 
 from tests._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
@@ -21,20 +24,47 @@ __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 ROWS: list[dict[str, Any]] = json.loads(
     (REPO_ROOT / "conformance" / "memory_sources.json").read_text(encoding="utf-8")
 )["rows"]
+# The shared program that opens the file its argument names in `/m` and writes its bytes, or
+# exits with the errno.
+READ_NAMED = bytes(
+    wasmtime.wat2wasm(
+        (
+            REPO_ROOT / "crates" / "wasiverse-node" / "test" / "fixtures" / "read_named.wat"
+        ).read_text(encoding="utf-8")
+    )
+)
+
+
+def _spelt(row: dict[str, Any], text: str) -> str:
+    """A row's text as a caller gives it: a row marked `escaped` spells it as JSON escapes."""
+    return str(json.loads(f'"{text}"')) if row.get("escaped") else text
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r["id"] for r in ROWS])
 def test_each_row_holds_or_is_refused_by_name(row: dict[str, Any]) -> None:
-    files = {key: text.encode() for key, text in row["files"].items()}
+    files = {_spelt(row, key): _spelt(row, text) for key, text in row["files"].items()}
+    dirs = [_spelt(row, d) for d in row["dirs"]]
     if "refused" in row:
         with pytest.raises(ValueError) as info:
-            MemorySource(files, dirs=row["dirs"])
+            MemorySource(files, dirs=dirs)
         assert str(info.value) == f"a MemorySource's {row['refused']}"
         return
-    source = MemorySource(files, dirs=row["dirs"])
+    source = MemorySource(files, dirs=dirs)
+    if "refused_at_start" in row:
+        with pytest.raises(ValueError) as info:
+            wasiverse.run_wasm(READ_NAMED, ["read"], mounts=[Mount(source, row["at"])])
+        assert str(info.value) == row["refused_at_start"]
+        return
     keeps = row["keeps"]
-    assert dict(source.files) == {k: v.encode() for k, v in keeps["files"].items()}
-    assert source.dirs == tuple(keeps["dirs"])
+    assert dict(source.files) == {
+        _spelt(row, k): _spelt(row, v).encode() for k, v in keeps["files"].items()
+    }
+    assert source.dirs == tuple(_spelt(row, d) for d in keeps["dirs"])
+    for name, text in row.get("opens", {}).items():
+        done = wasiverse.run_wasm(
+            READ_NAMED, ["read", _spelt(row, name)], mounts=[Mount(source, row["at"])]
+        )
+        assert (done.exit_code, done.stdout) == (0, _spelt(row, text).encode()), name[:40]
 
 
 def test_content_is_bytes_or_text_and_anything_else_is_refused_by_name() -> None:
@@ -68,3 +98,62 @@ def test_a_mount_serves_the_names_in_their_normal_form(artifacts_ready: Any) -> 
     done = wasiverse.run("python", ["-c", code], mounts=[Mount(source, "/m")])
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.decode().splitlines() == ["['empty', 'sub', 'top.txt'] []", "t i"]
+
+
+ODD = [
+    "\ud800",
+    "\ud800a",
+    "a\ud800",
+    "\udc00",
+    "a\udfff",
+    "\0",
+    "a\0b",
+    "/",
+    "\\",
+    "..",
+    "",
+    "x" * 65536,
+    "123",
+    "0",
+    "__proto__",
+    "constructor",
+    "toString",
+    "valueOf",
+    "a\u2028b",
+]
+
+
+def test_odd_names_and_texts_are_taken_or_refused_by_name() -> None:
+    """Each is taken, or refused when the source is made with words that can be printed, and a
+    run with the ones taken sends them, never failing to encode them."""
+    taken: dict[str, tuple[str, MemorySource]] = {}
+    for key in ODD:
+        for text in ODD:
+            try:
+                source = MemorySource({key: text})
+            except ValueError as err:
+                assert str(err).startswith("a MemorySource's "), str(err)[:80]
+                str(err).encode("utf-8")
+                continue
+            taken.setdefault(key, (text, source))
+    assert list(taken) == [
+        "123",
+        "0",
+        "__proto__",
+        "constructor",
+        "toString",
+        "valueOf",
+        "a\u2028b",
+    ]
+    for key, (text, source) in taken.items():
+        done = wasiverse.run_wasm(READ_NAMED, ["read", key], mounts=[Mount(source, "/m")])
+        assert (done.exit_code, done.stdout) == (0, text.encode()), key
+    for folder in ODD:
+        try:
+            made = MemorySource({}, dirs=[folder])
+        except ValueError as err:
+            assert str(err).startswith("a MemorySource's folder "), str(err)[:80]
+            str(err).encode("utf-8")
+            continue
+        done = wasiverse.run_wasm(READ_NAMED, ["read", folder], mounts=[Mount(made, "/m")])
+        assert done.exit_code != 0, folder

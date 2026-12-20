@@ -49,11 +49,40 @@ pub enum Event {
     #[non_exhaustive]
     Tool { call: ToolCall },
     /// A file operation under a mount the caller serves, by the mount's `sandbox_path`. Answer
-    /// with [`Answer::File`].
+    /// with [`Answer::File`]. A panic that unwinds out of the caller's code while it holds this
+    /// event unanswered marks the mount: no call reaches that mount again.
     #[non_exhaustive]
-    File { mount: String, request: FsRequest },
+    File {
+        mount: String,
+        request: FsRequest,
+        #[doc(hidden)]
+        held: HeldCall,
+    },
     /// Output as it was written, when the options ask for it with `on_output`. It needs no answer.
     Output(OutputChunk),
+}
+
+/// The guard of a file event the caller holds. Dropped while a panic unwinds, with the event
+/// still unanswered, it marks the event's mount, so a caller that catches the panic and keeps
+/// the session never calls that mount again through it.
+pub struct HeldCall {
+    providers: ProviderTable,
+    mount: String,
+    answered: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for HeldCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldCall")
+    }
+}
+
+impl Drop for HeldCall {
+    fn drop(&mut self) {
+        if std::thread::panicking() && !self.answered.load(Ordering::Acquire) {
+            self.providers.mark_panicked(&self.mount);
+        }
+    }
 }
 
 /// The caller's answer to an [`Event`].
@@ -131,12 +160,11 @@ impl Callbacks {
             Event::HostCall { request } => {
                 Answer::HostCall(self.host.as_ref().and_then(|h| (h.0)(&request)))
             }
-            Event::File { mount, request } => {
-                Answer::File(match self.providers.provider_at(&mount) {
-                    Some(p) => p.serve(request),
-                    None => Err(FsError::errno(Errno::NoSys)),
-                })
-            }
+            Event::File { mount, request, .. } => Answer::File(
+                self.providers
+                    .serve(&mount, request)
+                    .unwrap_or_else(|| Err(FsError::errno(Errno::NoSys))),
+            ),
             Event::Gate { call } => match &self.gate {
                 Some(gate) => return host.run_gate(&call, gate),
                 None => Answer::Gate(Ok(true)),
@@ -231,6 +259,8 @@ pub(crate) struct HostSide {
     call_started: Option<Instant>,
     /// The program's shutdown runs, and every tool call and host call is refused here.
     shutting_down: bool,
+    /// Whether the file event the caller holds was answered, shared with its guard.
+    held: Option<Arc<AtomicBool>>,
 }
 
 /// What a [`HostSide`] starts from.
@@ -282,6 +312,7 @@ impl HostSide {
             running: setup.running,
             call_started: None,
             shutting_down: setup.shutting_down,
+            held: None,
         }
     }
 
@@ -610,10 +641,31 @@ impl HostSide {
                 None,
             ),
             HostRequest::Fs(request) => match self.providers.path_of(mount_of(&request)) {
+                Some(mount) if self.providers.called_no_more(mount) => (
+                    Some(HostReply::Fs {
+                        seq,
+                        result: Err(ProviderTable::refusal(mount)),
+                    }),
+                    None,
+                ),
                 Some(mount) => {
                     self.waiting = Some((seq, Waiting::File));
+                    let answered = Arc::new(AtomicBool::new(false));
+                    self.held = Some(answered.clone());
+                    let held = HeldCall {
+                        providers: self.providers.clone(),
+                        mount: mount.to_string(),
+                        answered,
+                    };
                     let mount = mount.to_string();
-                    (None, Some(Event::File { mount, request }))
+                    (
+                        None,
+                        Some(Event::File {
+                            mount,
+                            request,
+                            held,
+                        }),
+                    )
                 }
                 None => (
                     Some(HostReply::Fs {
@@ -669,7 +721,12 @@ impl HostSide {
             (Some((seq, Waiting::Raw)), Answer::HostCall(response), _) => {
                 HostReply::ToolCall { seq, response }
             }
-            (Some((seq, Waiting::File)), Answer::File(result), _) => HostReply::Fs { seq, result },
+            (Some((seq, Waiting::File)), Answer::File(result), _) => {
+                if let Some(held) = self.held.take() {
+                    held.store(true, Ordering::Release);
+                }
+                HostReply::Fs { seq, result }
+            }
             (Some((seq, Waiting::Gate)), Answer::Gate(verdict), Some(tools)) => {
                 match tools.gate_answered(verdict) {
                     ToolStep::Tool(_) if time_spent => {
@@ -900,6 +957,41 @@ impl Run {
             handle.attach(engine.clone());
         }
         handle
+    }
+
+    /// Leave the run for a caller whose code failed as it answered, and that will answer no
+    /// more. The program is stopped, and the run is stepped to its end here: the event that
+    /// waits is answered as cancelled, and so is every later call, none reaching the caller,
+    /// except a close, which `serve` makes with no commit. What the caller answered before is
+    /// kept, and nothing more is written, synced, or committed. A close the caller was inside
+    /// is sent again, to commit nothing.
+    pub(crate) fn leave(
+        &mut self,
+        mut serve: impl FnMut(&str, FsRequest) -> Result<FsReply, FsError>,
+    ) {
+        if let Some(engine) = self.host.engine_cancel() {
+            engine.give_up();
+        }
+        loop {
+            if let Some(answer) = self.host.closed_answer()
+                && self.host.answer(answer).is_err()
+            {
+                return;
+            }
+            let answer = match self.step() {
+                Ok(Next::Event(Event::File { mount, request, .. })) => match request {
+                    FsRequest::Close {
+                        mount_id, handle, ..
+                    } => serve(&mount, FsRequest::close(mount_id, handle, false)),
+                    _ => Err(FsError::errno(Errno::Canceled)),
+                },
+                Ok(Next::Event(_)) => continue,
+                Ok(Next::Done(_)) | Err(_) => return,
+            };
+            if self.host.answer(Answer::File(answer)).is_err() {
+                return;
+            }
+        }
     }
 
     /// Run to the end, answering each event from the callbacks the options held.

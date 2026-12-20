@@ -137,6 +137,7 @@ class Place(NamedTuple):
     cache_dir: str | os.PathLike[str] | bool | None = None
     disable_cache: bool = False
     pooling: bool = False
+    trust_copied_cache: bool = False
 
 
 def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, Any]:
@@ -153,6 +154,7 @@ def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, A
     where = place or Place()
     q["store"], q["cache_dir"] = where.store, where.cache_dir
     q["disable_cache"], q["pooling"] = where.disable_cache, where.pooling
+    q["trust_copied_cache"] = where.trust_copied_cache
     return q
 
 
@@ -166,6 +168,7 @@ def front_door(p: Mapping[str, Any] | None) -> Any:
         disable_cache=disable_cache or bool(q.get("disable_cache")),
         pooling=bool(q.get("pooling")),
         catalog=_artifacts.catalog_override(),
+        trust_copied_cache=bool(q.get("trust_copied_cache")),
     )
 
 

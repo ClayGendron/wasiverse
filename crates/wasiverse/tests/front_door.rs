@@ -694,3 +694,133 @@ guest_role = "plain"
     let done = wv.run("demo", &[], RunOptions::default()).unwrap();
     assert_eq!(done.exit_code, Some(0), "the run ran the other program");
 }
+
+/// A catalog of one plain program, `demo`, whose module exits `code`, and its release file in
+/// `dir` by its asset name.
+#[cfg(feature = "download")]
+fn demo_release(dir: &Path, code: u32) -> Catalog {
+    let wasm = wat::parse_str(format!(
+        r#"(module
+             (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+             (memory (export "memory") 1)
+             (func (export "_start") (call $exit (i32.const {code}))))"#
+    ))
+    .unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("demo.wasm"), &wasm).unwrap();
+    let toml = format!(
+        r#"schema_version = 1
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "demo"
+aliases = []
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+license = "MIT"
+upstream = "demo 1.0"
+
+[[programs.files]]
+role = "plain"
+asset_name = "demo.wasm"
+local_path = "demo/demo.wasm"
+size_bytes = {}
+sha256 = "{}"
+"#,
+        wasm.len(),
+        wasiverse_catalog::sha256_hex(&wasm)
+    );
+    Catalog::from_toml_str(&toml).unwrap()
+}
+
+/// The door's setting `trust_copied_cache` reaches the cache. A copied cache folder holds, under
+/// `demo`'s name, a module compiled from another program that exits 7, with a record that says
+/// it came from `demo`, as whoever made the copy could write. With the setting off, the copy is
+/// not loaded: `demo` is compiled and exits 0. With it on, the copy is loaded with no compile,
+/// and its code runs.
+#[test]
+#[cfg(feature = "download")]
+fn a_copied_cache_is_loaded_only_when_the_door_trusts_copies() {
+    let work = TempDir::new().unwrap();
+    let door = |name: &str, code: u32, cache: &Path, trust: bool| {
+        let wv = Wasiverse::with_options({
+            let mut o = WasiverseOptions::default();
+            o.store = Some(work.path().join(name).join("store"));
+            o.catalog = Some(demo_release(&work.path().join(name).join("release"), code));
+            o.cache = Cache::Folder(cache.to_path_buf());
+            o.trust_copied_cache = trust;
+            o
+        })
+        .unwrap();
+        wv.download_from(&["demo"], &work.path().join(name).join("release"))
+            .unwrap();
+        wv
+    };
+    let private = |dir: &Path| {
+        std::fs::create_dir(dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    };
+    let entry_in = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .find(|n| n.ends_with(".cwasm"))
+            .unwrap()
+    };
+    let source_in = |record: &str| {
+        record
+            .split_whitespace()
+            .find(|t| t.starts_with("source="))
+            .unwrap()
+            .to_string()
+    };
+
+    let ours = work.path().join("ours-cache");
+    let theirs = work.path().join("theirs-cache");
+    private(&ours);
+    private(&theirs);
+    let ran = |wv: &Wasiverse| {
+        wv.run("demo", &[], RunOptions::default())
+            .unwrap()
+            .exit_code
+    };
+    assert_eq!(ran(&door("ours", 0, &ours, false)), Some(0));
+    assert_eq!(ran(&door("theirs", 7, &theirs, false)), Some(7));
+    let (our_entry, their_entry) = (entry_in(&ours), entry_in(&theirs));
+    let our_source =
+        source_in(&std::fs::read_to_string(ours.join(format!("{our_entry}.blake3"))).unwrap());
+
+    // Their module under our name, with a record that names our program. Each file is copied,
+    // so it keeps the mode the engine gave it, and the folder's own check passes.
+    let poisoned = |name: &str| -> PathBuf {
+        let to = work.path().join(name);
+        private(&to);
+        std::fs::copy(theirs.join(&their_entry), to.join(&our_entry)).unwrap();
+        let record = to.join(format!("{our_entry}.blake3"));
+        std::fs::copy(theirs.join(format!("{their_entry}.blake3")), &record).unwrap();
+        let text = std::fs::read_to_string(&record).unwrap();
+        std::fs::write(&record, text.replace(&source_in(&text), &our_source)).unwrap();
+        to
+    };
+
+    let plain = poisoned("plain");
+    assert_eq!(
+        ran(&door("plain-run", 0, &plain, false)),
+        Some(0),
+        "a copy was loaded without the setting"
+    );
+    let trusted = poisoned("trusted");
+    assert_eq!(
+        ran(&door("trusted-run", 0, &trusted, true)),
+        Some(7),
+        "the setting did not reach the cache"
+    );
+}

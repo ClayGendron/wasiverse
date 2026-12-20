@@ -29,6 +29,10 @@ FILES = ("tests/public_api.txt",)
 ALLOWED = {
     # The list of retired names holds every one of them.
     "tests/glossary_retired_names.txt": "it lists the retired names",
+    # The command's and the Node library's tests check that the retired compile limits are
+    # refused as unknown.
+    "crates/wasiverse/tests/command.rs": "it checks the retired flags are refused",
+    "crates/wasiverse-node/test/node_bun.test.mjs": "it checks the retired keys are refused",
 }
 
 

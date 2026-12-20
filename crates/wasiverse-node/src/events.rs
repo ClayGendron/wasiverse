@@ -114,30 +114,42 @@ pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
     json!({
         "kind": "file",
         "mount": mount,
-        "request": same_number_everywhere(serde_json::to_value(request).unwrap_or(Value::Null)),
+        "request": one_type_a_field(serde_json::to_value(request).unwrap_or(Value::Null), false),
     })
 }
 
-/// `v` with each count past 2^32 - 1 and up to 2^53 - 1 held as a float. A step hands JavaScript
-/// a count up to 2^53 - 1 as a number and a larger one as a BigInt. A close hands it over through
-/// the bridge's serializer instead, which makes a BigInt of any count past 2^32 - 1, so a provider
-/// would find a handle under one type in a turn and another at the close. A float is a number in
-/// both, so each count reaches a provider the same way in every call.
-fn same_number_everywhere(v: Value) -> Value {
+/// A count as `{"$bigint": "<digits>"}`, which JavaScript reads as a BigInt.
+fn big(n: u64) -> Value {
+    json!({ "$bigint": n.to_string() })
+}
+
+/// `v` with each field of one type whatever its size. A time in nanoseconds, the value of a
+/// `TimestampNs`, is always tagged as a BigInt. Any other count is a number up to 2^53 - 1, held
+/// as a float past 2^32 - 1, and tagged past 2^53 - 1, which JavaScript refuses before a provider
+/// sees it. A step hands JavaScript an integer up to 2^53 - 1 as a number, but a close hands the
+/// event over through the bridge's serializer, which makes a BigInt of any integer past
+/// 2^32 - 1; a float is a number in both, and a tag a BigInt in both.
+fn one_type_a_field(v: Value, time: bool) -> Value {
     match v {
-        Value::Number(n)
-            if n.as_u64()
-                .is_some_and(|u| u > u64::from(u32::MAX) && u <= MAX_JS_SAFE_INTEGER) =>
-        {
-            serde_json::Number::from_f64(n.as_f64().unwrap_or_default())
-                .map_or(Value::Number(n), Value::Number)
-        }
-        Value::Array(items) => {
-            Value::Array(items.into_iter().map(same_number_everywhere).collect())
-        }
+        Value::Number(n) => match n.as_u64() {
+            Some(u) if time || u > MAX_JS_SAFE_INTEGER => big(u),
+            Some(u) if u > u64::from(u32::MAX) => {
+                serde_json::Number::from_f64(u as f64).map_or(Value::Number(n), Value::Number)
+            }
+            _ => Value::Number(n),
+        },
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| one_type_a_field(v, false))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
             map.into_iter()
-                .map(|(k, v)| (k, same_number_everywhere(v)))
+                .map(|(k, v)| {
+                    let time = k == "TimestampNs";
+                    (k, one_type_a_field(v, time))
+                })
                 .collect(),
         ),
         other => other,
@@ -247,11 +259,19 @@ pub fn answer_of(a: &Value) -> napi::Result<Answer> {
                     .unwrap_or_else(|e| FsError::fault(Errno::Io, format!("bad answer: {e}")));
                 return Ok(Answer::File(Err(e)));
             }
-            let reply = serde_json::from_value::<FsReply>(whole_numbers(
-                a.get("reply").cloned().unwrap_or(Value::Null),
-            ))
-            .map_err(|e| FsError::fault(Errno::Io, format!("bad answer: {e}")))
-            .and_then(handle_a_number_holds);
+            let raw = a.get("reply").cloned().unwrap_or(Value::Null);
+            // Every later request names the file by its handle as a number, so a provider that
+            // keeps its table by the BigInt it gave would never find the file. A BigInt handle,
+            // however small, is the mount's fault, never taken as the number it equals.
+            if raw.pointer("/Opened/handle").is_some_and(Value::is_object) {
+                return Ok(Answer::File(Err(FsError::fault(
+                    Errno::Io,
+                    "bad answer: an open's handle must be a number, not a BigInt",
+                ))));
+            }
+            let reply = serde_json::from_value::<FsReply>(whole_numbers(raw))
+                .map_err(|e| FsError::fault(Errno::Io, format!("bad answer: {e}")))
+                .and_then(handle_a_number_holds);
             Ok(Answer::File(reply))
         }
         Some("gate") => Ok(Answer::Gate(
@@ -352,7 +372,7 @@ mod tests {
 
     /// A count from 2^32 to 2^53 - 1 is a float in a file event, so the bridge's serializer, which
     /// a close uses, makes it a number as a step does. A smaller one is an integer, which is a
-    /// number either way, and a larger one stays an integer, which is a BigInt either way.
+    /// number either way, and a larger one is tagged, which JavaScript reads as a BigInt.
     #[test]
     fn a_count_past_32_bits_that_a_number_holds_is_a_float_in_a_file_event() {
         let cases = [
@@ -360,8 +380,6 @@ mod tests {
             (u64::from(u32::MAX), false),
             (1 << 32, true),
             (MAX_JS_SAFE_INTEGER, true),
-            (MAX_JS_SAFE_INTEGER + 1, false),
-            (u64::MAX, false),
         ];
         for (handle, float) in cases {
             let event = file_event_json("/m", &close_of(handle));
@@ -369,6 +387,91 @@ mod tests {
             assert_eq!(n.is_f64(), float, "{handle}");
             assert_eq!(n.as_u64().or(n.as_f64().map(|f| f as u64)), Some(handle));
         }
+        for handle in [MAX_JS_SAFE_INTEGER + 1, u64::MAX] {
+            let event = file_event_json("/m", &close_of(handle));
+            assert_eq!(event["request"]["Close"]["handle"], big(handle), "{handle}");
+        }
+    }
+
+    fn request(v: Value) -> FsRequest {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// A time is tagged as a BigInt at every size, 0 and 5 among them, so one request never
+    /// carries a time as a number beside another as a BigInt. An offset or a size is a number up
+    /// to 2^53 - 1 and tagged past it, at every place a request carries one.
+    #[test]
+    fn a_time_is_always_tagged_and_a_count_only_past_2_53() {
+        let times = request(
+            json!({"SetTimes": {"mount_id": 0, "path": null, "handle": 3,
+            "follow_symlinks": true, "atim": {"TimestampNs": 5}, "mtim": {"TimestampNs": 1u64 << 62}}}),
+        );
+        let event = file_event_json("/m", &times);
+        let p = &event["request"]["SetTimes"];
+        assert_eq!(p["atim"]["TimestampNs"], big(5));
+        assert_eq!(p["mtim"]["TimestampNs"], big(1 << 62));
+        assert_eq!(p["handle"], json!(3));
+        for t in [json!("Now"), json!("Omit")] {
+            let event = file_event_json(
+                "/m",
+                &request(json!({"SetTimes": {"mount_id": 0,
+                "path": "f", "handle": null, "follow_symlinks": false, "atim": t, "mtim": {"TimestampNs": 0}}})),
+            );
+            assert_eq!(event["request"]["SetTimes"]["atim"], t);
+            assert_eq!(event["request"]["SetTimes"]["mtim"]["TimestampNs"], big(0));
+        }
+        let past = MAX_JS_SAFE_INTEGER + 1;
+        let cases = [
+            (
+                json!({"ReadAt": {"mount_id": 0, "handle": 1, "offset": past, "max_bytes": 4}}),
+                "/ReadAt/offset",
+            ),
+            (
+                json!({"Write": {"mount_id": 0, "handle": 1, "target": {"At": past}, "data": [1]}}),
+                "/Write/target/At",
+            ),
+            (
+                json!({"SetSize": {"mount_id": 0, "handle": 1, "size": past}}),
+                "/SetSize/size",
+            ),
+        ];
+        for (req, at) in cases {
+            let event = file_event_json("/m", &request(req.clone()));
+            assert_eq!(event["request"].pointer(at), Some(&big(past)), "{at}");
+            let mut under = req;
+            *under.pointer_mut(at).unwrap() = json!(MAX_JS_SAFE_INTEGER);
+            let event = file_event_json("/m", &request(under));
+            assert!(event["request"].pointer(at).unwrap().is_f64(), "{at}");
+        }
+        let write = file_event_json(
+            "/m",
+            &request(json!({"Write": {"mount_id": 0, "handle": 1,
+            "target": "Append", "data": [0, 255]}})),
+        );
+        assert_eq!(write["request"]["Write"]["data"], json!([0, 255]));
+    }
+
+    /// An open answered with a BigInt handle is the mount's fault, however small, and the reason
+    /// says a handle is a number.
+    #[test]
+    fn an_open_answered_with_a_bigint_handle_is_the_mount_s_fault() {
+        let stat = json!({"dev": 1, "ino": 2, "file_type": "RegularFile", "nlink": 1, "size": 0,
+            "atim_ns": 0, "mtim_ns": 0, "ctim_ns": 0});
+        let answer = json!({"kind": "file", "reply": {"Opened": {"handle": {"$bigint": "5"}, "stat": stat}}});
+        let Answer::File(Err(err)) = answer_of(&answer).unwrap() else {
+            panic!("a BigInt handle was taken");
+        };
+        assert!(err.is_fault);
+        assert_eq!(err.errno, Errno::Io);
+        assert!(
+            err.message.contains("handle must be a number"),
+            "{}",
+            err.message
+        );
+        let number = json!({"kind": "file", "reply": {"Opened": {"handle": 5, "stat": stat}}});
+        assert!(
+            matches!(answer_of(&number).unwrap(), Answer::File(Ok(FsReply::Opened(o))) if o.handle == 5)
+        );
     }
 
     /// An open's handle past 2^53 - 1 is the mount's fault, since later requests carry it as a

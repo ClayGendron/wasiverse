@@ -15,6 +15,9 @@ concurrency:
 
 permissions: {}
 
+env:
+  UV_LOCKED: "1"
+
 jobs:
   classify:
     name: Classify changed paths
@@ -66,8 +69,12 @@ jobs:
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
       - name: Install Python dev tooling and the release's linters
-        run: uv sync --group dev --group release-lint
+        run: uv sync --locked --group dev --group release-lint
       - name: Python lint and format checks
+        env:
+          # PyYAML comes from the release-lint group installed above; the uv-lock check fails
+          # instead of skipping if it is absent.
+          WASIVERSE_REQUIRE_RELEASE_LINT: "1"
         run: |
           set -euo pipefail
           uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests/ guests/ conformance/
@@ -273,7 +280,7 @@ jobs:
         run: |
           set -euo pipefail
           # The checks import no Python binding: pytest and the tree's debug command are enough.
-          uv sync --group dev
+          uv sync --locked --group dev
           uv run --no-sync pytest tests/test_install_ps1.py -q
           uv run --no-sync pytest -q \
             "tests/test_release_signing.py::test_verify_windows_judges_status_signer_and_timestamp"
@@ -357,7 +364,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv sync --group dev
+          uv sync --locked --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           uv venv build/linker-venv
@@ -412,6 +419,10 @@ jobs:
           cargo clippy -p wasiverse-node --all-targets -- -D warnings
           cargo clippy -p wasiverse-node --all-targets --features test-switches -- -D warnings
           cargo clippy -p wasiverse-node --all-targets --features test-switches,test-panic -- -D warnings
+          # The addon's own Rust tests are off for a plain `cargo test`, since the crate is built
+          # as a library for Node to load. Naming the library runs them, and some rules are held
+          # by them alone.
+          cargo test -p wasiverse-node --lib
           tree="$(cargo tree -p wasiverse-node --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3)\b'; then
             echo "ERROR: forbidden crate in wasiverse-node" >&2
@@ -447,7 +458,7 @@ jobs:
           aa11a3486ab89d7caaf599fe36aead7879a1e5f409296b6ac0f86dc735fc033a https://registry.npmjs.org/@types/node/-/node-26.1.2.tgz @types/node
           07a721cb2cd0dd798c24757de34d14e8b640ff8fddef85d662e00b392562a1f2 https://registry.npmjs.org/undici-types/-/undici-types-8.3.0.tgz undici-types
           PINS
-          uv sync --group dev
+          uv sync --locked --group dev
           WASIVERSE_TSC="$PWD/build/typescript/node_modules/typescript/bin/tsc" WASIVERSE_REQUIRE_TYPESCRIPT=1 \
             uv run --no-sync pytest tests/test_front_doors.py -q -k "typescript or type_checks"
 
@@ -481,7 +492,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv sync --group dev
+          uv sync --locked --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels build/bun
@@ -590,7 +601,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv sync --group dev
+          uv sync --locked --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels

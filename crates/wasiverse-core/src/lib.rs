@@ -278,8 +278,8 @@ impl SandboxEngine {
     }
 
     /// Compile and run a WebAssembly file of the caller's own, as
-    /// [`SandboxEngine::prepare_arbitrary_wasm`] compiles it: trusted to compile, then run under
-    /// every limit of `config`.
+    /// [`SandboxEngine::prepare_arbitrary_wasm`] compiles it, held to the default
+    /// [`wasm_limits::WasmLimits`]: trusted to compile, then run under every limit of `config`.
     pub fn run_wasm<F>(
         &self,
         wasm_bytes: &[u8],
@@ -289,7 +289,9 @@ impl SandboxEngine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
-        let pre = self.prepare_arbitrary_wasm(wasm_bytes, config.host_door_enabled, None)?;
+        let limits = wasm_limits::WasmLimits::default();
+        let pre =
+            self.prepare_arbitrary_wasm(wasm_bytes, config.host_door_enabled, Some(&limits))?;
         self.run_sync(pre, config, handler)
     }
 
@@ -397,7 +399,9 @@ impl SandboxEngine {
 
     /// Precompile a `.wasm` module for an explicit Wasmtime target triple (such as
     /// `"x86_64-unknown-linux-gnu"` or `"aarch64-apple-darwin"`) using baseline portable ISA
-    /// flags matching `pool_config`.
+    /// flags matching `pool_config`. Nothing stops this compile, and the bytes are not held to
+    /// any limit here, so a caller with a file it does not trust first checks it with
+    /// [`wasm_limits::check_wasm_limits`].
     pub fn precompile_for_target(
         pool_config: &PoolConfig,
         target_triple: &str,

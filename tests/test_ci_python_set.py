@@ -2,8 +2,8 @@
 
 One job computes the set's key, restores a set kept under it or builds one from the pins, checks
 it against the checkout and hands it to the jobs that run the Python guest. No job downloads a
-published set. The workflow is read as text, a job as its lines and a step as its keys, as the
-release checks read theirs: the dev tools carry no YAML library.
+published set. The Python-set checks read the workflow as text so they run with dev tools alone;
+the uv-lock check reads every workflow with PyYAML from the release-lint group.
 """
 
 from __future__ import annotations
@@ -12,11 +12,13 @@ import hashlib
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -24,6 +26,7 @@ from tests._fixtures import (
     PYTHON_START_RECIPES,
     REPO_ROOT,
     REQUIRE_TREE_SET,
+    absent,
     require_python_from_this_tree,
     require_staged_python_set,
 )
@@ -760,3 +763,398 @@ def test_the_conformance_job_runs_the_readmes_examples_through_every_library() -
     steps = _steps(_ci().get("conformance", []))
     lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
     assert any("tests/test_readme_examples.py" in line for line in lines)
+
+
+# Every `uv sync` and `uv run` in every workflow is locked, or runs without syncing the project.
+
+REQUIRE_RELEASE_LINT = "WASIVERSE_REQUIRE_RELEASE_LINT"
+_UV_VALUE_FLAGS = frozenset(
+    {
+        "-C",
+        "-P",
+        "-f",
+        "-i",
+        "-p",
+        "-w",
+        "--allow-insecure-host",
+        "--cache-dir",
+        "--color",
+        "--config-file",
+        "--config-setting",
+        "--config-settings-package",
+        "--default-index",
+        "--directory",
+        "--env-file",
+        "--exclude-newer",
+        "--exclude-newer-package",
+        "--extra",
+        "--extra-index-url",
+        "--find-links",
+        "--fork-strategy",
+        "--group",
+        "--index",
+        "--index-strategy",
+        "--index-url",
+        "--keyring-provider",
+        "--link-mode",
+        "--no-binary-package",
+        "--no-build-isolation-package",
+        "--no-build-package",
+        "--no-editable-package",
+        "--no-extra",
+        "--no-group",
+        "--no-install-package",
+        "--no-sources-package",
+        "--only-group",
+        "--output-format",
+        "--package",
+        "--prerelease",
+        "--prerelease-package",
+        "--project",
+        "--python",
+        "--python-fetch",
+        "--python-platform",
+        "--python-preference",
+        "--refresh-package",
+        "--reinstall-package",
+        "--resolution",
+        "--script",
+        "--upgrade-group",
+        "--upgrade-package",
+        "--with",
+        "--with-editable",
+        "--with-python",
+        "--with-requirements",
+    }
+)
+_SHELL_OPERATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")", "{", "}"})
+_ENV_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_SHELL_PREFIX = frozenset({"if", "then", "elif", "else", "do", "!"})
+
+
+def _uv_locked_truthy(value: Any) -> bool:
+    return str(value).strip().lower() in ("1", "true")
+
+
+def _workflow_docs() -> dict[str, dict[str, Any]]:
+    try:
+        import yaml
+    except ImportError:
+        absent("PyYAML is not installed (uv sync --group release-lint)", REQUIRE_RELEASE_LINT)
+    folder = REPO_ROOT / ".github"
+    files = sorted((folder / "workflows").glob("*.y*ml"))
+    files += sorted((folder / "actions").glob("*/action.y*ml"))
+    return {
+        f.relative_to(folder / "workflows").as_posix()
+        if f.parent.name == "workflows"
+        else f.relative_to(folder).as_posix(): yaml.safe_load(f.read_text(encoding="utf-8"))
+        for f in files
+    }
+
+
+def _split_shell_commands(line: str) -> list[list[str]]:
+    """Split a shell line into simple commands, ignoring operators and comments inside quotes."""
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+        lexer.commenters = "#"
+        tokens = list(lexer)
+    except ValueError:
+        tokens = line.split()
+    commands: list[list[str]] = []
+    current: list[str] = []
+    for tok in tokens:
+        if tok in _SHELL_OPERATORS:
+            if current:
+                commands.append(current)
+                current = []
+        else:
+            current.append(tok)
+    if current:
+        commands.append(current)
+    return commands
+
+
+def _unwrap_command(tokens: list[str], env_locked: bool) -> tuple[list[str], bool] | None:
+    """Strip shell prefixes, inline env assignments, and command wrappers (`env`, `exec`,
+    `command`, `timeout`), returning `(remaining_tokens, locked)` or `None` when nothing runs."""
+    idx = 0
+    locked = env_locked
+    while idx < len(tokens):
+        while idx < len(tokens) and tokens[idx] in _SHELL_PREFIX:
+            idx += 1
+        while idx < len(tokens):
+            match = _ENV_ASSIGN.match(tokens[idx])
+            if not match:
+                break
+            if match[1] == "UV_LOCKED":
+                locked = _uv_locked_truthy(match[2])
+            idx += 1
+        if idx >= len(tokens):
+            return None
+        head = tokens[idx]
+        if head == "env":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                tok = tokens[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok in ("-i", "--ignore-environment") or tok == "-":
+                    locked = False
+                    idx += 1
+                elif tok in ("-u", "--unset"):
+                    if idx + 1 < len(tokens) and tokens[idx + 1] == "UV_LOCKED":
+                        locked = False
+                    idx += 2
+                elif tok.startswith("--unset="):
+                    if tok.split("=", 1)[1] == "UV_LOCKED":
+                        locked = False
+                    idx += 1
+                elif tok in ("-C", "--chdir", "-S", "--split-string"):
+                    idx += 2
+                else:
+                    idx += 1
+            continue
+        if head == "exec":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                tok = tokens[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok == "-c":
+                    locked = False
+                    idx += 1
+                elif tok == "-a":
+                    idx += 2
+                else:
+                    idx += 1
+            continue
+        if head == "command":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                tok = tokens[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok in ("-v", "-V"):
+                    return None
+                idx += 1
+            continue
+        if head == "timeout":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                tok = tokens[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok in ("-k", "--kill-after", "-s", "--signal"):
+                    idx += 2
+                else:
+                    idx += 1
+            # Skip the duration argument before the wrapped command.
+            idx += 1
+            continue
+        if head == "time":
+            idx += 1
+            if idx < len(tokens) and tokens[idx] == "-p":
+                idx += 1
+            continue
+        return tokens[idx:], locked
+    return None
+
+
+def _uv_command_fault(tokens: list[str], env_locked: bool) -> str | None:
+    unwrapped = _unwrap_command(tokens, env_locked)
+    if unwrapped is None:
+        return None
+    rest, locked = unwrapped
+    if not rest or rest[0] != "uv":
+        return None
+    idx = 1
+    global_flags: set[str] = set()
+    while idx < len(rest) and rest[idx].startswith("-"):
+        tok = rest[idx]
+        name = tok.split("=", 1)[0]
+        global_flags.add(name)
+        idx += 2 if name in _UV_VALUE_FLAGS and "=" not in tok else 1
+    if idx >= len(rest) or rest[idx] not in ("sync", "run"):
+        return None
+    subcmd = rest[idx]
+    idx += 1
+    flags = set(global_flags)
+    ephemeral = False
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--":
+            break
+        if tok.startswith("-"):
+            name = tok.split("=", 1)[0]
+            if tok.startswith("-w") and not tok.startswith("--") and len(tok) > 2:
+                ephemeral = True
+                flags.add("-w")
+                idx += 1
+                continue
+            flags.add(name)
+            if name in ("--with", "-w", "--with-editable", "--with-requirements"):
+                ephemeral = True
+            idx += 2 if name in _UV_VALUE_FLAGS and "=" not in tok else 1
+        elif subcmd == "run":
+            # Any option after the target command belongs to that command, not to uv.
+            break
+        else:
+            idx += 1
+    shown = " ".join(tokens)
+    if "--no-locked" in flags:
+        return f"uv {subcmd} disables the lock: {shown}"
+    if subcmd == "sync":
+        if "--locked" in flags or locked:
+            return None
+        return f"uv sync can resolve without the lock: {shown}"
+    # `--with` and its aliases always resolve ephemeral requirements outside `uv.lock`, even when
+    # `UV_LOCKED=1` or `--locked` is set.
+    if ephemeral:
+        return f"uv run resolves ephemeral requirements without the lock: {shown}"
+    if flags & {"--no-project", "--no-sync"}:
+        return None
+    if "--locked" in flags or locked:
+        return None
+    return f"uv run can resolve without the lock: {shown}"
+
+
+def _update_script_env(
+    tokens: list[str], env_locked: bool, env_exported: bool
+) -> tuple[bool, bool]:
+    """Track in-script `export UV_LOCKED=...`, `unset UV_LOCKED`, and reassignments across a
+    step's commands."""
+    idx = 0
+    while idx < len(tokens) and tokens[idx] in _SHELL_PREFIX:
+        idx += 1
+    if idx >= len(tokens):
+        return env_locked, env_exported
+    head = tokens[idx]
+    if head == "export":
+        unexport = False
+        for tok in tokens[idx + 1 :]:
+            if tok == "-n":
+                unexport = True
+            elif tok.startswith("-"):
+                continue
+            elif tok == "UV_LOCKED":
+                if unexport:
+                    env_locked, env_exported = False, False
+            else:
+                match = _ENV_ASSIGN.match(tok)
+                if match and match[1] == "UV_LOCKED":
+                    if unexport:
+                        env_locked, env_exported = False, False
+                    else:
+                        env_exported = True
+                        env_locked = _uv_locked_truthy(match[2])
+        return env_locked, env_exported
+    if head == "unset":
+        for tok in tokens[idx + 1 :]:
+            if tok == "UV_LOCKED":
+                return False, False
+        return env_locked, env_exported
+    if all(_ENV_ASSIGN.match(tok) for tok in tokens[idx:]):
+        for tok in tokens[idx:]:
+            match = _ENV_ASSIGN.match(tok)
+            if match and match[1] == "UV_LOCKED" and env_exported:
+                env_locked = _uv_locked_truthy(match[2])
+    return env_locked, env_exported
+
+
+def uv_lock_faults(docs: dict[str, dict[str, Any]]) -> list[str]:
+    """Each `uv sync` or `uv run` across the workflows and local actions that can resolve without
+    the lock. `UV_LOCKED` at workflow, job, step, or command level locks both; `--no-project` and
+    `--no-sync` (with no `--with`) keep `uv run` from syncing the project."""
+    faults: list[str] = []
+
+    def check_script(where: str, script: str, env: dict[str, Any]) -> None:
+        env_exported = "UV_LOCKED" in env
+        env_locked = env_exported and _uv_locked_truthy(env["UV_LOCKED"])
+        joined = re.sub(r"\\\r?\n", " ", script)
+        for line in joined.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            for tokens in _split_shell_commands(line):
+                env_locked, env_exported = _update_script_env(tokens, env_locked, env_exported)
+                if "uv" not in tokens:
+                    continue
+                fault = _uv_command_fault(tokens, env_locked)
+                if fault is not None:
+                    faults.append(f"{where}: {fault}")
+
+    for file, doc in docs.items():
+        wf_env = dict(doc.get("env") or {})
+        for job_name, j in (doc.get("jobs") or {}).items():
+            job_env = {**wf_env, **(j.get("env") or {})}
+            for i, step in enumerate(j.get("steps") or []):
+                step_env = {**job_env, **(step.get("env") or {})}
+                check_script(f"{file} {job_name} step {i}", str(step.get("run", "")), step_env)
+        for i, step in enumerate((doc.get("runs") or {}).get("steps") or []):
+            step_env = dict(step.get("env") or {})
+            check_script(f"{file} step {i}", str(step.get("run", "")), step_env)
+    return faults
+
+
+def test_every_workflow_locks_uv_sync_and_uv_run() -> None:
+    docs = _workflow_docs()
+    assert {"release.yml", "docs.yml", "set-cache.yml", "wasiverse-ci.yml"} <= set(docs)
+    assert uv_lock_faults(docs) == []
+
+
+def test_the_uv_lock_check_finds_unlocked_sync_and_run() -> None:
+    def doc(run: str, wf_env: dict[str, Any] | None = None, job_env: dict[str, Any] | None = None):
+        wf: dict[str, Any] = {"jobs": {"j": {"steps": [{"run": run}]}}}
+        if wf_env is not None:
+            wf["env"] = wf_env
+        if job_env is not None:
+            wf["jobs"]["j"]["env"] = job_env
+        return {"t.yml": wf}
+
+    assert uv_lock_faults(doc("uv sync --group dev")) != []
+    assert uv_lock_faults(doc("uv run pytest tests/")) != []
+    assert uv_lock_faults(doc("uv run pytest --locked")) != []
+    assert uv_lock_faults(doc("uv sync --no-locked", wf_env={"UV_LOCKED": "1"})) != []
+    assert (
+        uv_lock_faults(
+            doc("uv sync --group dev", wf_env={"UV_LOCKED": "1"}, job_env={"UV_LOCKED": "0"})
+        )
+        != []
+    )
+    assert uv_lock_faults(doc("UV_LOCKED=0 uv run pytest", wf_env={"UV_LOCKED": "1"})) != []
+    assert uv_lock_faults(doc("uv run --no-sync --with ruff ruff check")) != []
+    assert uv_lock_faults(doc("uv run --locked --with ruff ruff check")) != []
+    assert uv_lock_faults(doc("uv run -wruff ruff check", wf_env={"UV_LOCKED": "1"})) != []
+    assert (
+        uv_lock_faults(
+            doc("uv run --with-requirements req.txt python a.py", wf_env={"UV_LOCKED": "1"})
+        )
+        != []
+    )
+    assert uv_lock_faults(doc("uv run -m --no-locked pytest", wf_env={"UV_LOCKED": "1"})) != []
+    assert uv_lock_faults(doc("env uv sync --group dev")) != []
+    assert (
+        uv_lock_faults(doc("env -u UV_LOCKED uv sync --group dev", wf_env={"UV_LOCKED": "1"})) != []
+    )
+    assert uv_lock_faults(doc("exec uv run pytest")) != []
+    assert uv_lock_faults(doc("timeout 30 uv sync --group dev")) != []
+    assert uv_lock_faults(doc("uv sync --group dev & wait")) != []
+    assert (
+        uv_lock_faults(doc("unset UV_LOCKED\nuv sync --group dev", wf_env={"UV_LOCKED": "1"})) != []
+    )
+    assert uv_lock_faults(doc("export UV_LOCKED=0\nuv run pytest", wf_env={"UV_LOCKED": "1"})) != []
+    assert uv_lock_faults(doc('echo "a # b" && uv sync --group dev')) != []
+
+    assert uv_lock_faults(doc("uv sync --locked --group dev")) == []
+    assert uv_lock_faults(doc("uv sync --group dev", wf_env={"UV_LOCKED": "1"})) == []
+    assert uv_lock_faults(doc("uv run --locked pytest")) == []
+    assert uv_lock_faults(doc("uv run -m --locked pytest")) == []
+    assert uv_lock_faults(doc("uv run --no-sync pytest")) == []
+    assert uv_lock_faults(doc("uv run --no-project python -I script.py")) == []
+    assert uv_lock_faults(doc("uv run --group docs mkdocs build", wf_env={"UV_LOCKED": "1"})) == []
+    assert uv_lock_faults(doc("export UV_LOCKED=1\nuv sync --group dev")) == []
+    assert uv_lock_faults(doc('echo "hello && uv sync --group dev"')) == []
+    assert uv_lock_faults(doc("command -v uv")) == []
