@@ -2,7 +2,11 @@
 
 An agent loop is a conversation in which a model writes code and your application runs it. The model sends a piece of code. You run it in the sandbox and send back what it printed. The model reads that and sends the next piece. The loop goes on until the model has its answer.
 
-In this tutorial you build one loop in JavaScript, for one conversation about overdue invoices. The model writes Python, and wasiverse runs it. You need Node 22 or later, or Bun 1.2 or later, with the `wasiverse` package installed and Python downloaded, as [Your First Run in Node and Bun](first-run-node.md) shows.
+In this tutorial you build one loop in JavaScript, for one conversation about overdue invoices. The model writes Python, and wasiverse runs it.
+
+This lesson is also written for [Python](agent-loop.md) and [Rust](agent-loop-rust.md).
+
+You need Node 22 or later, or Bun 1.2 or later, with wasiverse installed by `npm install wasiverse` and Python downloaded by `await download(["python"])`, as [Your First Run in Node and Bun](first-run-node.md) shows.
 
 ## The Loop in Five Steps
 
@@ -14,9 +18,11 @@ In this tutorial you build one loop in JavaScript, for one conversation about ov
 
 Make a file named `agent-loop.mjs`. Each block below adds code to the end of it, and together they make one script. Run it with `node agent-loop.mjs`, or with `bun agent-loop.mjs`. The output under each block is what that block adds.
 
-## The Data, the Tool, and the Gate
+## What the Model Needs to Know
 
-The invoices are a file the program reads. Sending a reminder acts outside the sandbox, so it is a tool, a function of your application that the program calls by name. `tool` makes one from a name, a description, the JSON Schema of its arguments, and the function. A gate is your function that sees each tool call first. This one holds back any reminder over 1,000 for a person to approve. It throws `ToolDenied` with a message the program reads.
+The model writes code for a machine it cannot see. It needs two lists before it starts. The first is the tools it can call, with their arguments. The second is the packages it can import. A model that guesses a tool's arguments gets a refusal. A model that guesses a package gets `ModuleNotFoundError`, because nothing can be installed in the sandbox.
+
+Start with the data and the tool. The invoices are a file the program reads. Sending a reminder acts outside the sandbox, so it is a tool, a function of your application that the program calls by name. `tool` makes one from a name, a description, the JSON Schema of its arguments, and the function. A gate is your function that sees each tool call first. This one holds back any reminder over 1,000 for a person to approve. It throws `ToolDenied` with a message the program reads.
 
 ```js
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -53,10 +59,6 @@ function gate(call) {
 ```
 
 This block prints nothing.
-
-## What the Model Needs to Know
-
-The model writes code for a machine it cannot see. It needs two lists before it starts. The first is the tools it can call, with their arguments. The second is the packages it can import. A model that guesses a tool's arguments gets a refusal. A model that guesses a package gets `ModuleNotFoundError`, because nothing can be installed in the sandbox.
 
 The program calls a tool as a Python function whose arguments are the properties of its schema. `describe` writes the tool that way, from the name, the description, and the schema you gave `tool`. `packages("python")` lists every package with its version and the names it imports as. Put both in the first message, with a few sentences that say how the loop works.
 
@@ -275,9 +277,11 @@ exit code: null
 session ended: out of fuel
 ```
 
-The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The other limits read the same way, such as `"timeout"`.
+The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The time limit and the limit on file calls read the same way, as `"timeout"` and `"out of file calls"`.
 
-A turn stopped at a limit ends the session. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. `session.endedReason` holds the reason, and it was `null` until now. Any further turn on this session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`.
+A turn stopped at a limit, by a cancel, or by a trap ends the session. The limits are its time, its fuel, and its file calls. A trap is a fault in the program, such as `stack overflow`. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. A turn whose code only raises an error does not end the session.
+
+`session.endedReason` holds the reason, and it was `null` until now. Any further turn on this session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`.
 
 ```js
 try {
@@ -345,7 +349,7 @@ Tell the model what was denied and why, as `reply` does. Then decide what happen
 Keep one session for as long as the conversation lasts. Open a new one in four cases.
 
 - **A new conversation starts.** It must not see the last one's variables.
-- **The session has ended.** A turn stopped at a limit ended it, or it sat idle too long. Check `session.endedReason` before a turn. Tell the model it starts empty.
+- **The session has ended.** A turn stopped at a limit, by a cancel, or by a trap ends the session, and so does a session left idle too long. Check `session.endedReason` before a turn. Tell the model it starts empty.
 - **The model asks to start over.** A fresh interpreter is the simplest clean slate.
 - **The session holds memory you need back.** A session keeps its interpreter's memory until it ends.
 
@@ -364,7 +368,13 @@ console.log(session.endedReason);
 closed
 ```
 
-A loop that serves many conversations keeps each session in a `Map` by conversation, and closes each one when its conversation ends. [When a Run Fails](when-a-run-fails.md) lists every way a turn can stop. [A Run or a Session](run-or-session.md) weighs a session against a fresh run for each piece of code.
+A loop that serves many conversations keeps each session in a `Map` by conversation, and closes each one when its conversation ends.
+
+## What You Did
+
+You told a model its tool and its packages, and ran each piece of its code as a turn in one session. You sent back what each turn did. You saw a raised error leave the session alive, and a turn stopped at its fuel end it. You opened a new session, saw the gate deny a call the program hid, and closed the session at the end.
+
+[When a Run Fails](when-a-run-fails.md) lists every way a turn can stop. [A Run or a Session](run-or-session.md) weighs a session against a fresh run for each piece of code. [Node and Bun](node.md) lists every option.
 
 ## In One Line
 

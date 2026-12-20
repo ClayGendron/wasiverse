@@ -2,7 +2,11 @@
 
 An agent loop is a conversation in which a model writes code and your application runs it. The model sends a piece of code. You run it in the sandbox and send back what it printed. The model reads that and sends the next piece. The loop goes on until the model has its answer.
 
-This lesson builds one loop in Rust, for one conversation about overdue invoices. The model writes Python, and your Rust program runs it with the `python` program. You need Rust 1.97 or later, and a network connection the first time, to download Python. Make a project and add two crates.
+In this tutorial you build one loop in Rust, for one conversation about overdue invoices. The model writes Python, and wasiverse runs it.
+
+This lesson is also written for [Python](agent-loop.md) and [Node and Bun](agent-loop-node.md).
+
+You need Rust 1.97 or later, with wasiverse added by `cargo add wasiverse` and Python downloaded by `wv.download(&["python"])`, as [Your First Run in Rust](first-run-rust.md) shows. This program makes the download call itself, in `main`, so it needs a network connection the first time. Make a project and add two crates.
 
 ```sh
 cargo new agent-loop
@@ -18,7 +22,7 @@ cargo add wasiverse serde_json
 4. Turn the result into the model's next message.
 5. Repeat until the model answers, then close the session.
 
-The blocks below are the parts of one program, in order. Put each in `src/main.rs` below the one before it. `main` comes last and calls each step in turn. Run the program once it is whole. The output under a step is what that step prints.
+The blocks below are the parts of one program, in order. Put each in `src/main.rs` below the one before it. `main` comes last and calls each step in turn. Run the program once it is whole, with `cargo run`. Each step's output appears when the whole program runs at the end. The output under a step is what that step prints.
 
 ## What the Model Needs to Know
 
@@ -128,11 +132,11 @@ Packages you can import:
 altair 6.3.0 (import altair)
 ```
 
-The list goes on with one line per package. The model now knows the one tool, its arguments, and every name it may import.
+The list goes on with one line per package. The model now knows the one tool, its arguments, and every name it may import. The program may pass the arguments by name or in the schema's order.
 
 ## A Stand-in for the Model
 
-Your application sends the messages to a model and gets text back. This page cannot call a model. It uses a stand-in instead. `ask_model` returns the next piece of code from a list written in advance. Each piece is code a model might plausibly write, mistakes included.
+Your application sends the messages to a model and gets text back. This page cannot call a model. It uses a stand-in instead. `ask_model` returns the next piece of code from a list written in advance. Each piece is code a model might write, mistakes included.
 
 Replace `ask_model` with a call to your model. It takes the messages so far and returns the code the model sent.
 
@@ -367,9 +371,11 @@ session ended: Some("out of fuel")
 the session has ended: out of fuel
 ```
 
-The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The other limits read the same way, as `"timeout"` and `"out of file calls"`.
+The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The time limit and the limit on file calls read the same way, as `"timeout"` and `"out of file calls"`.
 
-A turn stopped at a limit ends the session. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. `ended_reason()` gives the reason, and it was `None` until now. Any later turn on this session returns `Error::SessionEnded`.
+A turn stopped at a limit, by a cancel, or by a trap ends the session. The limits are its time, its fuel, and its file calls. A trap is a fault in the program, such as `stack overflow`. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. A turn whose code only raises an error does not end the session.
+
+`ended_reason()` gives the reason, and it was `None` until now. Any later turn on this session returns `Error::SessionEnded`.
 
 The memory is gone, and `invoices` with it. Open a new session, and tell the model that it starts empty. Otherwise the model's next turn uses `invoices` and fails with a `NameError`.
 
@@ -424,7 +430,7 @@ Tell the model what was denied and why, as `reply` does. Then decide what happen
 Keep one session for as long as the conversation lasts. Open a new one in four cases.
 
 - **A new conversation starts.** It must not see the last one's variables.
-- **The session has ended.** A turn stopped at a limit ended it, or it sat idle too long. Check `ended_reason()` before a turn. Tell the model it starts empty.
+- **The session has ended.** A turn stopped at a limit, by a cancel, or by a trap ends the session, and so does a session left idle too long. Check `ended_reason()` before a turn. Tell the model it starts empty.
 - **The model asks to start over.** A fresh interpreter is the simplest clean slate.
 - **The session holds memory you need back.** A session keeps its interpreter's memory until it ends.
 
@@ -470,6 +476,10 @@ fn main() -> Result<(), Error> {
 ```
 
 Run it with `cargo run`. It prints the output of each step above, in order.
+
+## What You Did
+
+You told a model its tool and its packages, and ran each piece of its code as a turn in one session. You sent back what each turn did. You saw a raised error leave the session alive, and a turn stopped at its fuel end it. You opened a new session, saw the gate deny a call the program hid, and closed the session at the end.
 
 [When a Run Fails](when-a-run-fails.md) lists every way a turn can stop. [A Run or a Session](run-or-session.md) weighs a session against a fresh run for each piece of code. [Rust](rust.md) lists every name the crate offers.
 

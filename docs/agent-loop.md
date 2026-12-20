@@ -1,8 +1,12 @@
-# Build an Agent Loop
+# Build an Agent Loop in Python
 
-An agent loop is a conversation in which the model writes code and your application runs it. The model sends a piece of code. You run it in the sandbox and send back what it printed. The model reads that and sends the next piece. The loop goes on until the model has its answer.
+An agent loop is a conversation in which a model writes code and your application runs it. The model sends a piece of code. You run it in the sandbox and send back what it printed. The model reads that and sends the next piece. The loop goes on until the model has its answer.
 
-This page builds one loop from start to end, for one conversation about overdue invoices. It uses the pieces from [Offer Tools](tools.md) and [Keep a Session](sessions.md), and adds the part those pages leave out, which is the model's side. The examples are in Python. The [Node and Bun](node.md) and [Rust](rust.md) libraries make the same calls under their own names, apart from `stubs`, which only the Python library has.
+In this tutorial you build one loop in Python, for one conversation about overdue invoices. The model writes Python, and wasiverse runs it. The loop uses the pieces from [Offer Tools](tools.md) and [Keep a Session](sessions.md), and adds the model's side.
+
+This lesson is also written for [Node and Bun](agent-loop-node.md) and [Rust](agent-loop-rust.md).
+
+You need Python 3.11 or later, with wasiverse installed by `pip install wasiverse` and Python downloaded by `wasiverse.download("python")`, as [Your First Run in Python](first-run.md) shows.
 
 ## The Loop in Five Steps
 
@@ -12,7 +16,7 @@ This page builds one loop from start to end, for one conversation about overdue 
 4. Turn the result into the model's next message.
 5. Repeat until the model answers, then close the session.
 
-The sections below take the steps in order. Each piece of code builds on the one before it, and together they make one program you can copy.
+Write each block into one script, `agent_loop.py`, below the one before it, and run it after each step. The script runs from the start each time. The output under each block is what that block adds.
 
 ## What the Model Needs to Know
 
@@ -92,7 +96,7 @@ The list goes on with one line per package. The model now knows the one tool, it
 
 ## A Stand-in for the Model
 
-Your application sends the messages to a model and gets text back. This page cannot call a model. It uses a stand-in instead. `ask_model` returns the next piece of code from a list written in advance. Each piece is code a model might plausibly write, mistakes included.
+Your application sends the messages to a model and gets text back. This page cannot call a model. It uses a stand-in instead. `ask_model` returns the next piece of code from a list written in advance. Each piece is code a model might write, mistakes included.
 
 Replace `ask_model` with a call to your model. It takes the messages so far and returns the code the model sent.
 
@@ -259,9 +263,11 @@ exit code: None
 session ended: out of fuel
 ```
 
-The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The other limits read the same way, as `"timeout"` and `"out of file calls"`.
+The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The time limit and the limit on file calls read the same way, as `"timeout"` and `"out of file calls"`.
 
-A turn stopped at a limit ends the session. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. `session.ended_reason` holds the reason, and it was `None` until now. Any further turn on this session raises `SessionEnded`. [A Run or a Session](run-or-session.md#when-a-turn-is-stopped) compares what a stop costs each way of running steps.
+A turn stopped at a limit, by a cancel, or by a trap ends the session. The limits are its time, its fuel, and its file calls. A trap is a fault in the program, such as `stack overflow`. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. A turn whose code only raises an error does not end the session.
+
+`session.ended_reason` holds the reason, and it was `None` until now. Any further turn on this session raises `SessionEnded`. [A Run or a Session](run-or-session.md#when-a-turn-is-stopped) compares what a stop costs each way of running steps.
 
 ```python
 try:
@@ -323,7 +329,7 @@ Tell the model what was denied and why, as `reply` does. Then decide what happen
 Keep one session for as long as the conversation lasts. Open a new one in four cases.
 
 - **A new conversation starts.** It must not see the last one's variables.
-- **The session has ended.** A turn stopped at a limit ended it, or it sat idle too long. Check `session.ended_reason` before a turn. Tell the model it starts empty.
+- **The session has ended.** A turn stopped at a limit, by a cancel, or by a trap ends the session, and so does a session left idle too long. Check `session.ended_reason` before a turn. Tell the model it starts empty.
 - **The model asks to start over.** A fresh interpreter is the simplest clean slate.
 - **The session holds memory you need back.** A session keeps its interpreter's memory until it ends.
 
@@ -344,7 +350,11 @@ closed
 
 A `with` block closes the session for you. A loop that serves many conversations keeps each session in a dictionary by conversation, as [Keep a Session](sessions.md) shows, and closes each one when its conversation ends.
 
-[When a Run Fails](when-a-run-fails.md) lists every way a turn can stop. [A Run or a Session](run-or-session.md) weighs a session against a fresh run for each piece of code.
+## What You Did
+
+You told a model its tool and its packages, and ran each piece of its code as a turn in one session. You sent back what each turn did. You saw a raised error leave the session alive, and a turn stopped at its fuel end it. You opened a new session, saw the gate deny a call the program hid, and closed the session at the end.
+
+[When a Run Fails](when-a-run-fails.md) lists every way a turn can stop. [A Run or a Session](run-or-session.md) weighs a session against a fresh run for each piece of code. [Python](python.md) lists every function and option.
 
 ## In One Line
 
