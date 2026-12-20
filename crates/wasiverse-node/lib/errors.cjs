@@ -172,6 +172,12 @@ function ownValue(value, key) {
   return value !== null && typeof value === "object" && Object.hasOwn(value, key) ? value[key] : undefined;
 }
 
+// Whether an addon was built with the test switches: its exports hold the mark `true` as their
+// own, so a mark a change to `Object.prototype` lends every object is never read as one.
+function hasTestSwitches(native) {
+  return ownValue(native, "TEST_SWITCHES") === true;
+}
+
 function assertNoBigInt(value, fieldPath) {
   if (typeof value === "bigint") {
     throw invalid(`${fieldPath} must not be a BigInt`);
@@ -323,6 +329,7 @@ module.exports = {
   own,
   ownOptions,
   ownValue,
+  hasTestSwitches,
   refuseUnknown,
   checkSwitch,
   assertNoBigInt,

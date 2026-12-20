@@ -16,6 +16,7 @@ const {
   own,
   ownOptions,
   ownValue,
+  hasTestSwitches,
   refuseUnknown,
   checkSwitch,
   assertNoBigInt,
@@ -42,7 +43,7 @@ let testCatalogPath = null;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
 function testCatalog(path) {
   if (path === null || path === undefined) return null;
-  if (loadNative().TEST_SWITCHES !== true) {
+  if (!hasTestSwitches(loadNative())) {
     throw invalid("this build of wasiverse has no test switches, so it takes no test catalog");
   }
   return path;

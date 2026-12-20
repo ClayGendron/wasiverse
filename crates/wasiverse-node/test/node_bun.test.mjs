@@ -2862,6 +2862,24 @@ testCase("an_option_is_read_from_the_objects_own_keys_alone", () => {
   }
 });
 
+// The addon's mark of the test switches counts only as its own property, and only as `true`. A
+// mark that a change to `Object.prototype` lends every object never lets an addon that ships
+// take a test catalog. An addon built without the switches shows the rest in CI.
+testCase("the_test_switches_mark_is_read_as_the_addons_own", () => {
+  const { hasTestSwitches } = createRequire(import.meta.url)("../lib/errors.cjs");
+  assert.equal(hasTestSwitches({ TEST_SWITCHES: true }), true);
+  assert.equal(hasTestSwitches({}), false);
+  assert.equal(hasTestSwitches({ TEST_SWITCHES: 1 }), false);
+  assert.equal(hasTestSwitches({ TEST_SWITCHES: "true" }), false);
+  assert.equal(hasTestSwitches(Object.create({ TEST_SWITCHES: true })), false);
+  Object.prototype.TEST_SWITCHES = true;
+  try {
+    assert.equal(hasTestSwitches({}), false);
+  } finally {
+    delete Object.prototype.TEST_SWITCHES;
+  }
+});
+
 // A panic in the addon is an error of the call with the library's code for any other failure,
 // the run or the session it happened in ends, and the process lives. The panic is planted by an
 // addon built with the `test-panic` feature; one built without it skips this check, unless
