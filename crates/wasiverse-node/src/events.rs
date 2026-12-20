@@ -109,7 +109,6 @@ fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
     })
 }
 
-/// What a step came to, for JavaScript.
 /// A file event as JavaScript reads it: the mount's name and the request.
 pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
     json!({
@@ -119,6 +118,7 @@ pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
     })
 }
 
+/// What a step came to, for JavaScript.
 pub fn next_json(next: Next) -> Value {
     match next {
         Next::Done(done) => json!({ "kind": "done", "result": completed_json(done) }),

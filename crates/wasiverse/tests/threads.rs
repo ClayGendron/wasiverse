@@ -7,12 +7,12 @@ use wasiverse::results::{Display, DisplayData, Results};
 use wasiverse::tools::{RunningCalls, ToolBuilder, Value};
 use wasiverse::{
     AccessMode, Answer, Cache, CancelHandle, Catalog, Completed, Determinism, DirEntry, DirPage,
-    DownloadFrom, DownloadedFile, EngineError, Entrypoint, Errno, Error, Event, FdFlags, FileFault,
-    FileRecord, FileStat, FileType, FsError, FsReply, FsRequest, Gate, Grant, Mount, MountSource,
-    Next, OnHostCall, OnOutput, OpenFlags, OpenedHandle, OutputChunk, OutputKeep, Package, Program,
-    RefusedWrite, Root, Run, RunOptions, Session, SessionOptions, Snapshot, SnapshotFrom,
-    SnapshotOrigin, Stats, StoreError, TimeSpec, Tool, ToolCall, ToolOutcome, ToolRecord,
-    TurnOptions, Wasiverse, WasiverseOptions, WriteTarget,
+    DownloadFrom, DownloadedFile, EngineError, EngineErrorKind, Entrypoint, Errno, Error, Event,
+    FdFlags, FileFault, FileRecord, FileStat, FileType, FsError, FsReply, FsRequest, Gate, Grant,
+    Mount, MountSource, Next, OnHostCall, OnOutput, OpenFlags, OpenedHandle, OutputChunk,
+    OutputKeep, Package, Program, RefusedWrite, Root, Run, RunOptions, Session, SessionOptions,
+    Snapshot, SnapshotFrom, SnapshotOrigin, Stats, StoreError, TimeSpec, Tool, ToolCall,
+    ToolOutcome, ToolRecord, TurnOptions, Wasiverse, WasiverseOptions, WriteTarget,
 };
 
 fn shared<T: Send + Sync>() {}
@@ -76,6 +76,7 @@ fn options_results_and_errors_may_be_shared() {
     shared::<SnapshotOrigin>();
     shared::<Error>();
     shared::<EngineError>();
+    shared::<EngineErrorKind>();
     shared::<StoreError>();
 }
 
