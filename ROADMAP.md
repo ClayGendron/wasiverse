@@ -306,9 +306,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### Memory source bytes cross without base64 in JSON
 
-- **Today.** A `MemorySource`'s files cross to the engine as base64 text inside one JSON string. The cost is about 11.5 copies. The send limit is 401,866,734 bytes on Node 22. Just under it a run peaked at 4.5 GiB of host memory.
+- **Today.** A `MemorySource`'s files cross to the engine as base64 text inside one JSON string. The cost is about 11.5 copies. Node 22 refuses a run that would send more than 535,822,312 characters, about 383 MiB of files. Just under it a run peaked at 4.5 GiB of host memory.
 - **Wanted.** The bytes pass as `Buffer`s through N-API, held about once.
-- **Where.** `crates/wasiverse-node/lib/mounts.cjs:prepareMounts`, `crates/wasiverse-node/lib/mounts.cjs:sendableBytes`.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:prepareMounts`, `crates/wasiverse-node/lib/mounts.cjs:sendableChars`.
 
 ### File bytes in mount replies cross without arrays of numbers
 
@@ -324,9 +324,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### Bun's send limit is measured at its edge
 
-- **Today.** Bun's string limit gives a send limit of 1,609,826,301 bytes. A Bun source of 405,000,000 bytes ran at 4,019 MiB. Whether Bun's JSON and N-API path holds 1.5 GiB of text is unknown. A run at the edge needs about 15 GiB.
+- **Today.** Bun's string limit gives a send limit about four times Node's. A Bun source of 405,000,000 bytes ran at 4,019 MiB. Whether Bun's JSON and N-API path holds 1.5 GiB of text is unknown. A run at the edge needs about 15 GiB.
 - **Wanted.** The edge run on a machine that can hold it, and the page gives Bun's own figure.
-- **Where.** `crates/wasiverse-node/lib/mounts.cjs:sendableBytes`, `docs/sandbox.md`.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:sendableChars`, `docs/sandbox.md`.
 
 ### A long listing does not block the event loop
 
@@ -594,9 +594,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### The build's tests and names leave wasi-python
 
-- **Today.** The tests of wasiverse's Python build (`test_line.py`, `test_build_progress.py`, `test_patches.py`, `test_set_key.py`) sit under `wasi-python/tests/unit/`, and nothing runs them. `test_set_key.py` calls `gate_files`, which `release/set_key.py` lacks. The built set is named `wasi-python-set` in CI, and the build's folder is `/wasi-python-build`.
+- **Today.** The tests of wasiverse's Python build (`test_line.py`, `test_build_progress.py`, `test_patches.py`, `test_set_key.py`) sit in wasi-python's folder, under its `tests/unit/`, and nothing runs them. `test_set_key.py` calls `gate_files`, which `release/set_key.py` lacks. The built set is named `wasi-python-set` in CI, and the build's folder is `/wasi-python-build`.
 - **Wanted.** The build's tests run under `tests/` as build tests. The names say wasiverse. The separation test also holds the reverse direction, with a list of what wasi-python still reads.
-- **Where.** `wasi-python/tests/unit/`, `.github/workflows/wasiverse-ci.yml`, `guests/python/build_layered.sh:CANONICAL_BUILD_ROOT`, `tests/test_front_pages.py`.
+- **Where.** wasi-python's `tests/unit/`, `.github/workflows/wasiverse-ci.yml`, `guests/python/build_layered.sh:CANONICAL_BUILD_ROOT`, `tests/test_front_pages.py`.
 
 ### `release/` holds the release's files only
 
@@ -702,7 +702,7 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 - **Today.** The harness sets `REPO` to the parent folder and reads `build/` and `downloads/SHA256SUMS` there. The two oracle paths resolve under the root's `build/`. 22 test files join onto the root's `scripts/` or `recipes/`. `CONTEXT` points at `wasi-python/context/`, which does not hold the tree.
 - **Wanted.** wasi-python takes a built set by a path it is given and reads nothing else outside its folder.
-- **Where.** `wasi-python/tests/harness/paths.py:REPO`, `wasi-python/tests/harness/jobs.py:ORACLE_HOME`.
+- **Where.** In wasi-python's folder, `tests/harness/paths.py:REPO` and `tests/harness/jobs.py:ORACLE_HOME`.
 
 ## Recorded differences
 
