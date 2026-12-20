@@ -172,7 +172,7 @@ None out of fuel
 
 The second program never ends on its own. It stops at the ten billionth instruction, on any machine, and the result says so.
 
-Node and Bun name these limits among [the options of a run](node.md#options-of-a-run), and Rust among [the fields of `RunOptions`](rust.md#fields-of-runoptions).
+[Node and Bun](node.md#grants-and-limits) and [Rust](rust.md#grants-and-limits) set the same limits in a run that runs.
 
 ## What to Log
 

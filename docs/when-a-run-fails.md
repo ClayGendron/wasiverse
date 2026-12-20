@@ -44,7 +44,7 @@ Read the fields in that order. The first run worked. The second program raised a
 
 A result is a success only when `stopped` is `None`, `exit_code` is `0`, and `truncated` is empty. Check all three. A run that writes to a mount or a grant has one more field to read. `files.refused` lists each write that did not reach its folder, even one made as the program exited, as [the file record](sandbox.md#the-file-record) says.
 
-The result has the same fields in [Node and Bun](node.md#types-of-a-result) and [Rust](rust.md#results), under the names [The Result](results.md#the-result) gives.
+The result has the same fields in [Node and Bun](node.md#download-then-run) and [Rust](rust.md#results), under the names [The Result](results.md#the-result) gives.
 
 ## The Program Exited With an Error
 

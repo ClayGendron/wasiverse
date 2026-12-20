@@ -171,7 +171,7 @@ The gate is where your policy lives. It can allow reads and hold writes, limit a
 
 A session that is closing calls no tool. A close can come at a time and on a thread you did not pick, so each call the program's exit handlers make raises `ToolDenied`, and your gate is not asked.
 
-`gate` is an option of a run in [Node and Bun](node.md#options-of-a-run) and a field of [`RunOptions`](rust.md#fields-of-runoptions) in Rust.
+[Node and Bun](node.md#tools) and [Rust](rust.md#tools) pass a gate the same way.
 
 ## The Call Record
 
@@ -196,7 +196,7 @@ The first request is the program asking which tools exist, which `from host impo
 
 [Build an Agent Loop](agent-loop.md#when-the-gate-denies-a-call) shows how to tell the model about a call the gate denied.
 
-The record is `tools` on the result in [Node and Bun](node.md#types-of-a-result) and in [Rust](rust.md#results).
+The record is `tools` on the result in [Node and Bun](node.md#tools) and in [Rust](rust.md#tools).
 
 ## Limit Tools
 

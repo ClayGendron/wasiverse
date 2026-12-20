@@ -19,7 +19,7 @@ Do not pass `None` for memory or output. `max_memory_bytes=None` sets no memory 
 
 Keep the limits in one dictionary and pass it to every call. [Run in Production](production.md#limits-for-untrusted-code) shows such a dictionary stop a loop that never ends.
 
-Node and Bun name each limit among [the options of a run](node.md#options-of-a-run), and Rust among [the fields of `RunOptions`](rust.md#fields-of-runoptions).
+[Node and Bun](node.md#grants-and-limits) and [Rust](rust.md#grants-and-limits) set the same limits in a run that runs. [The options of a run](node.md#options-of-a-run) and [the fields of `RunOptions`](rust.md#fields-of-runoptions) list them all.
 
 ## Measure a Workload
 
@@ -63,7 +63,7 @@ wasiverse run --json python -c "data = bytearray(100 << 20)"
 
 Set `max_memory_bytes` above the peak of your largest task. To check a value from Python, run your largest task under it and confirm that the program exits 0 with no `MemoryError` on standard error.
 
-`fuelUsed` in [Node and Bun](node.md#types-of-a-result) and `fuel_used` in [Rust](rust.md#results) give the same count.
+`fuelUsed` in [Node and Bun](node.md#download-then-run) and `fuel_used` in [Rust](rust.md#results) give the same count, on the result each example prints.
 
 ## Limits in a Session
 
