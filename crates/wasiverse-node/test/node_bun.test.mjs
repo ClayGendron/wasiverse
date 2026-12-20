@@ -295,27 +295,32 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
       (err) => err.code === "ERR_WASIVERSE_INVALID" && err.message.includes(words)
     );
   const started = Date.now();
-  refused(loopsAndLocals(3000, 3000), {}, "over maxWasmBranchLocals (1500000)");
-  refused(loopsAndLocals(0, 12501), {}, "over maxWasmBranches (25000)");
+  refused(
+    loopsAndLocals(3000, 3000),
+    {},
+    "over maxWasmFunctionCost (1000), mostly from 1496 branches across 3000 locals"
+  );
+  refused(loopsAndLocals(0, 12501), {}, "over maxWasmFunctionCost (1000), mostly from 22372 branches");
   assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
-  const small = loopsAndLocals(10, 10);
+  const small = loopsAndLocals(10, 1000);
   refused(small, { maxWasmBytes: 100 }, "over maxWasmBytes (100)");
-  refused(small, { maxWasmBranches: 9 }, "over maxWasmBranches (9)");
-  refused(small, { maxWasmBranchLocals: 99 }, "over maxWasmBranchLocals (99)");
-  refused(small, { maxWasmBranchValues: 0 }, "maxWasmBranchValues must be positive");
+  refused(small, { maxWasmFunctionCost: 1 }, "over maxWasmFunctionCost (1)");
+  refused(small, { maxWasmFunctionCost: 0 }, "maxWasmFunctionCost must be positive");
   // Every message names an option as Node spells it.
   const t = tool({ name: "t", description: "T.", inputSchema: { type: "object" }, fn: () => 1 });
   refused(small, { tools: [t], onHostCall: () => null }, "tools and onHostCall cannot be passed together");
   await assert.rejects(
-    wv.runWasmAsync(small, ["m"], { maxWasmBranches: 9 }),
+    wv.runWasmAsync(small, ["m"], { maxWasmFunctionCost: 1 }),
     (err) => err.code === "ERR_WASIVERSE_INVALID"
   );
   assert.throws(() => wv.run("python", [], { maxWasmBytes: 1 }), /unknown option 'maxWasmBytes'/);
+  // The limits counted by branches were replaced by one estimate before any release.
+  for (const old of ["maxWasmBranches", "maxWasmBranchLocals", "maxWasmBranchValues", "maxWasmBlocks"]) {
+    assert.throws(() => wv.runWasm(small, ["m"], { [old]: 10 }), new RegExp(`unknown option '${old}'`));
+  }
   const lifted = wv.runWasm(small, ["m"], {
     maxWasmBytes: small.length,
-    maxWasmBranches: null,
-    maxWasmBranchLocals: null,
-    maxWasmBranchValues: null,
+    maxWasmFunctionCost: null,
   });
   assert.equal(lifted.exitCode, 0);
 });
@@ -2374,7 +2379,7 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
     assert.throws(() => wv.run("toy", [], { allowHostCall: true }), coded("unknown option 'allowHostCall'"));
     const limit = (name) => coded(`${name} must be positive, or null for no limit`);
     assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxOpenFiles: 0 }), limit("maxOpenFiles"));
-    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxWasmBranches: 0 }), limit("maxWasmBranches"));
+    assert.throws(() => wv.runWasm(loadWasm("exit_code"), ["0"], { maxWasmFunctionCost: 0 }), limit("maxWasmFunctionCost"));
     const sess = wv.openSession("toy", { shutdownTimeoutMs: null });
     assert.equal(sess.run("one;").exitCode, 0);
     sess.close();

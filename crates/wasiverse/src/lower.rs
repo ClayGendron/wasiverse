@@ -880,25 +880,15 @@ pub(crate) fn compile_limits(
     if opts.max_wasm_bytes == Some(0) {
         return Err(positive("max_wasm_bytes"));
     }
-    if opts.max_wasm_branches == Some(0) {
-        return Err(positive("max_wasm_branches"));
-    }
-    if opts.max_wasm_branch_locals == Some(0) {
-        return Err(positive("max_wasm_branch_locals"));
-    }
-    if opts.max_wasm_branch_values == Some(0) {
-        return Err(positive("max_wasm_branch_values"));
+    if opts.max_wasm_function_cost == Some(0) {
+        return Err(positive("max_wasm_function_cost"));
     }
     let limits = wasiverse_core::wasm_limits::WasmLimits {
         max_bytes: opts.max_wasm_bytes,
-        max_branches: opts.max_wasm_branches,
-        max_branch_locals: opts.max_wasm_branch_locals,
-        max_branch_values: opts.max_wasm_branch_values,
+        max_function_cost: opts.max_wasm_function_cost,
     };
     let size = wasiverse_core::wasm_limits::WasmLimits {
-        max_branches: None,
-        max_branch_locals: None,
-        max_branch_values: None,
+        max_function_cost: None,
         ..limits
     };
     wasiverse_core::wasm_limits::check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;

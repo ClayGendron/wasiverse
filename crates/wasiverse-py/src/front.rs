@@ -792,9 +792,7 @@ pub(crate) fn run_options(
     opts.determinism = shared.determinism;
     opts.snapshot = shared.snapshot;
     opts.max_wasm_bytes = named(d, "max_wasm_bytes", own.max_wasm_bytes)?;
-    opts.max_wasm_branches = named(d, "max_wasm_branches", own.max_wasm_branches)?;
-    opts.max_wasm_branch_locals = named(d, "max_wasm_branch_locals", own.max_wasm_branch_locals)?;
-    opts.max_wasm_branch_values = named(d, "max_wasm_branch_values", own.max_wasm_branch_values)?;
+    opts.max_wasm_function_cost = named(d, "max_wasm_function_cost", own.max_wasm_function_cost)?;
     Ok(opts)
 }
 

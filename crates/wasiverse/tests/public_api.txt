@@ -570,9 +570,7 @@ wasiverse::RunOptions
     pub determinism: Determinism
     pub snapshot: Option<Snapshot>
     pub max_wasm_bytes: Option<usize>
-    pub max_wasm_branches: Option<u64>
-    pub max_wasm_branch_locals: Option<u64>
-    pub max_wasm_branch_values: Option<u64>
+    pub max_wasm_function_cost: Option<u64>
     pub fn staged_bytes_limit(&self) -> usize
     impl Default for RunOptions
 wasiverse::Session

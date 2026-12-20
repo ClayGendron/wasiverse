@@ -1,7 +1,5 @@
 | `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
-| `--max-wasm-branches <n>` | With `--wasm`, the most branches one function may hold, or `none` | 25,000 |
-| `--max-wasm-branch-locals <n>` | With `--wasm`, the most one function's branches times its locals may come to, or `none` | 1,500,000 |
-| `--max-wasm-branch-values <n>` | With `--wasm`, the most one function's branches times the values its blocks carry may come to, or `none` | 30,000,000 |
+| `--max-wasm-function-cost <n>` | With `--wasm`, the highest estimated compile cost of one function, or `none` | 1,000 |
 # The Command
 
 `wasiverse` is a command that runs the catalog's programs in the sandbox from your shell. It also downloads and checks programs, lists them, and prints their manuals. It is one native binary with nothing else to install. `pip`, `uv tool`, `pipx`, `cargo install`, and the install script put `wasiverse` on your path. With npm, run it as `npx wasiverse`. [Install](install.md) lists the routes.
@@ -151,7 +149,7 @@ wasiverse packages python --json
 
 ## Compile and Verify
 
-`wasiverse compile --program <name>` compiles a downloaded program into the cache. With `--target <triple>` and `--out <path>`, it compiles a WebAssembly file for another platform. The `--out` path may not be inside a cache folder: the platform's, the one `WASIVERSE_CACHE` names, or the one `--cache-dir` names.
+`wasiverse compile --program <name>` compiles a downloaded program into the cache. With `--target <triple>` and `--out <path>`, it compiles a WebAssembly file for another platform. Such a file, from `--wasm <path>`, is held to `--max-wasm-bytes` and `--max-wasm-function-cost` before it is compiled, as `run --wasm` holds one. The `--out` path may not be inside a cache folder: the platform's, the one `WASIVERSE_CACHE` names, or the one `--cache-dir` names.
 
 `wasiverse verify --all` checks every program in the catalog against its SHA-256 digests, and `--programs jq,python` checks the ones named. A program that is not downloaded counts as missing. It prints one line per program and exits non-zero on any missing or changed byte. With neither option, it exits 2.
 

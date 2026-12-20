@@ -81,7 +81,7 @@ supports_snapshots
 snapshots_restored
 snapshotsRestored
 
-# The compile limits, which count a function's branches, not its blocks.
+# The compile limits of earlier drafts, which one estimate of a function's compile cost replaced.
 max_wasm_blocks
 max_wasm_block_locals
 maxWasmBlocks
@@ -90,3 +90,15 @@ maxWasmBlockLocals
 --max-wasm-block-locals
 DEFAULT_MAX_WASM_BLOCKS
 DEFAULT_MAX_WASM_BLOCK_LOCALS
+max_wasm_branches
+max_wasm_branch_locals
+max_wasm_branch_values
+maxWasmBranches
+maxWasmBranchLocals
+maxWasmBranchValues
+--max-wasm-branches
+--max-wasm-branch-locals
+--max-wasm-branch-values
+DEFAULT_MAX_WASM_BRANCHES
+DEFAULT_MAX_WASM_BRANCH_LOCALS
+DEFAULT_MAX_WASM_BRANCH_VALUES

@@ -411,9 +411,7 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
         Some(_) => return Err(invalid("allowHostCall must be true or false")),
     };
     opts.max_wasm_bytes = limit_usize(o, "maxWasmBytes", d.max_wasm_bytes)?;
-    opts.max_wasm_branches = limit(o, "maxWasmBranches", d.max_wasm_branches)?;
-    opts.max_wasm_branch_locals = limit(o, "maxWasmBranchLocals", d.max_wasm_branch_locals)?;
-    opts.max_wasm_branch_values = limit(o, "maxWasmBranchValues", d.max_wasm_branch_values)?;
+    opts.max_wasm_function_cost = limit(o, "maxWasmFunctionCost", d.max_wasm_function_cost)?;
     Ok(opts)
 }
 

@@ -47,14 +47,12 @@ pub fn lib_err(err: Error) -> napi::Error {
 
 /// The options the core names in a refusal as Python spells them, and Node's name for each. A
 /// name Python writes as a keyword, such as `local_imports=`, is one too.
-const NODE_NAMES: [(&str, &str); 8] = [
+const NODE_NAMES: [(&str, &str); 6] = [
     ("import_path", "importPath"),
     ("local_imports", "localImports"),
     ("max_memory_bytes", "maxMemoryBytes"),
     ("max_wasm_bytes", "maxWasmBytes"),
-    ("max_wasm_branches", "maxWasmBranches"),
-    ("max_wasm_branch_locals", "maxWasmBranchLocals"),
-    ("max_wasm_branch_values", "maxWasmBranchValues"),
+    ("max_wasm_function_cost", "maxWasmFunctionCost"),
     ("on_host_call", "onHostCall"),
 ];
 
@@ -322,8 +320,8 @@ mod tests {
             "lifetimeMs must be positive, or null for no limit"
         );
         assert_eq!(
-            said("max_wasm_branches").unwrap(),
-            "maxWasmBranches must be positive, or null for no limit"
+            said("max_wasm_function_cost").unwrap(),
+            "maxWasmFunctionCost must be positive, or null for no limit"
         );
         assert_eq!(said("Max wasm"), None);
         assert_eq!(in_node_words("max_memory_bytes cannot exceed 4 GiB"), None);
@@ -343,8 +341,10 @@ mod tests {
                 "the WebAssembly file is 120 bytes, over maxWasmBytes (100)",
             ),
             (
-                "function 0 holds 9 branch locals, over max_wasm_branch_locals (8)",
-                "function 0 holds 9 branch locals, over maxWasmBranchLocals (8)",
+                "function 3 of the WebAssembly file has an estimated compile cost of at least 9, \
+                 over max_wasm_function_cost (8), mostly from 2000 branches",
+                "function 3 of the WebAssembly file has an estimated compile cost of at least 9, \
+                 over maxWasmFunctionCost (8), mostly from 2000 branches",
             ),
             (
                 "import_path= and local_imports= are for the Python program alone",

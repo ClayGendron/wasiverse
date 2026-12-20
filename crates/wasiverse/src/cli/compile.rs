@@ -5,13 +5,15 @@ use crate::args::{
     load_manifest, next_val, resolve_cache_config, resolve_store_dir, validate_cpu_profile,
 };
 use crate::output::{self, errln, outln};
+use crate::run::compile_limit;
 use serde_json::json;
 
-const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--store <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--catalog <path>] [--json]";
+const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--store <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--max-wasm-bytes <N|none>] [--max-wasm-function-cost <N|none>] [--catalog <path>] [--json]";
 use std::path::{Path, PathBuf};
 use wasiverse::internal::{ArtifactStore, PoolConfig};
 use wasiverse_catalog::sha256_hex;
 use wasiverse_core::platform::write_atomic_private_file;
+use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
 use wasiverse_core::{SandboxEngine, host_target_triple};
 
 struct CompileOpts {
@@ -24,6 +26,8 @@ struct CompileOpts {
     cpu_profile: String,
     target: Option<String>,
     out: Option<PathBuf>,
+    /// The limits a file of the caller's own is held to before it is compiled.
+    limits: WasmLimits,
     json: bool,
     help: bool,
 }
@@ -39,6 +43,7 @@ fn parse_compile_args(args: &[String]) -> Result<CompileOpts, String> {
         cpu_profile: "portable".to_string(),
         target: None,
         out: None,
+        limits: WasmLimits::default(),
         json: false,
         help: false,
     };
@@ -63,6 +68,16 @@ fn parse_compile_args(args: &[String]) -> Result<CompileOpts, String> {
             }
             "--target" => opts.target = Some(next_val(args, &mut idx, "--target")?),
             "--out" => opts.out = Some(PathBuf::from(next_val(args, &mut idx, "--out")?)),
+            "--max-wasm-bytes" => {
+                opts.limits.max_bytes = compile_limit(args, &mut idx, "--max-wasm-bytes")?
+                    .map(usize::try_from)
+                    .transpose()
+                    .map_err(|_| "--max-wasm-bytes is too large")?;
+            }
+            "--max-wasm-function-cost" => {
+                opts.limits.max_function_cost =
+                    compile_limit(args, &mut idx, "--max-wasm-function-cost")?;
+            }
             other => return Err(format!("unknown option '{other}' for compile")),
         }
         idx += 1;
@@ -245,6 +260,12 @@ fn compile_to_out(opts: &CompileOpts, wasm_path: &Path, out_path: &Path) -> u8 {
             return 1;
         }
     };
+    // Compiling a file of the caller's own costs as much here as before a run, so it is held to
+    // the same limits.
+    if let Err(e) = check_wasm_limits(&wasm_bytes, &opts.limits) {
+        errln!("error: {e}");
+        return 1;
+    }
     let mut pool_cfg = PoolConfig::on_demand();
     pool_cfg.cpu_profile = opts.cpu_profile.clone();
     let cwasm = match SandboxEngine::precompile_for_target(&pool_cfg, &target, &wasm_bytes) {

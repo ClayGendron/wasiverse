@@ -1,4 +1,4 @@
-`run_wasm` also takes four limits on the file it compiles, `max_wasm_bytes`, `max_wasm_branches`, `max_wasm_branch_locals`, and `max_wasm_branch_values`. A file over one is refused with `ValueError` before it is compiled. `None` lifts one. The file is trusted to compile, since no other limit stops the compile, as [The Sandbox](sandbox.md#limits) explains.
+`run_wasm` also takes two limits on the file it compiles, `max_wasm_bytes` and `max_wasm_function_cost`. A file over one is refused with `ValueError` before it is compiled. `None` lifts one. The file is trusted to compile, since no other limit stops the compile, as [The Sandbox](sandbox.md#limits) explains.
 
 # Python
 

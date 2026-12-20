@@ -181,7 +181,7 @@ const KEYS = {
     ...RUN_KEYS,
     // A catalog program starts where its entry says, and has no host call of its own.
     "entrypoint", "allowHostCall",
-    "maxWasmBytes", "maxWasmBranches", "maxWasmBranchLocals", "maxWasmBranchValues",
+    "maxWasmBytes", "maxWasmFunctionCost",
   ]),
   session: new Set([...COMMON_KEYS, "snapshot", "idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]),
   turn: new Set(["stdin", "timeoutMs", "maxFuel", "maxOutputBytes", "outputKeep", "onOutput", "signal"]),
@@ -323,7 +323,7 @@ function prepareOptions(options, kind) {
     native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = checkText(o.entrypoint, "entrypoint");
     native.allowHostCall = switchOpt(o.allowHostCall, "allowHostCall");
-    for (const key of ["maxWasmBytes", "maxWasmBranches", "maxWasmBranchLocals", "maxWasmBranchValues"]) {
+    for (const key of ["maxWasmBytes", "maxWasmFunctionCost"]) {
       if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
     }
   }

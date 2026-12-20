@@ -1462,3 +1462,69 @@ fn a_time_limit_too_short_to_hold_is_refused_as_a_usage_error() {
         );
     }
 }
+
+/// 30,000 empty blocks in one function: an estimated compile cost over the default.
+fn many_blocks() -> Vec<u8> {
+    let blocks = "(block)".repeat(30_000);
+    wat::parse_str(format!(
+        r#"(module (memory (export "memory") 1) (func (export "_start") {blocks}))"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits() {
+    let tmp = TempDir::new().unwrap();
+    let wasm = tmp.path().join("blocks.wasm");
+    std::fs::write(&wasm, many_blocks()).unwrap();
+    let out = tmp.path().join("blocks.cwasm");
+    let compile = |limits: &[&str]| {
+        cmd()
+            .args(["compile", "--wasm", wasm.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .args(limits)
+            .output()
+            .unwrap()
+    };
+    let run = |limits: &[&str]| {
+        cmd()
+            .args(["run", "--wasm", wasm.to_str().unwrap()])
+            .args(limits)
+            .output()
+            .unwrap()
+    };
+    for got in [compile(&[]), run(&[])] {
+        assert_eq!(got.status.code(), Some(1), "{}", text(&got.stderr));
+        assert!(
+            text(&got.stderr).contains("over max_wasm_function_cost (1000)"),
+            "{}",
+            text(&got.stderr)
+        );
+    }
+    let small = ["--max-wasm-bytes", "100"];
+    for got in [compile(&small), run(&small)] {
+        assert!(
+            text(&got.stderr).contains("over max_wasm_bytes (100)"),
+            "{}",
+            text(&got.stderr)
+        );
+    }
+    let lifted = ["--max-wasm-function-cost", "none"];
+    assert_eq!(compile(&lifted).status.code(), Some(0));
+    assert!(out.is_file());
+    assert_eq!(run(&lifted).status.code(), Some(0));
+    for refused in [
+        ["--max-wasm-function-cost", "0"],
+        ["--max-wasm-branches", "10"],
+        ["--max-wasm-blocks", "10"],
+    ] {
+        for got in [compile(&refused), run(&refused)] {
+            assert_eq!(got.status.code(), Some(2), "{}", text(&got.stderr));
+            assert!(
+                text(&got.stderr).contains(refused[0]),
+                "{}",
+                text(&got.stderr)
+            );
+        }
+    }
+}

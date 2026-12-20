@@ -2393,3 +2393,30 @@ fn a_snapshot_file_of_another_format_is_refused_by_its_version() {
         "snapshot mismatch: failed decompressing snapshot memory: incomplete deflate stream"
     );
 }
+
+/// The engine's own door for a file of the caller's own holds it to the default compile limits,
+/// so a function whose estimated compile cost is over the default is refused uncompiled.
+#[test]
+fn run_wasm_holds_a_file_to_the_default_compile_limits() {
+    let blocks = "(block)".repeat(30_000);
+    let wasm = wat::parse_str(format!(
+        r#"(module (memory (export "memory") 1) (func (export "_start") {blocks}))"#
+    ))
+    .unwrap();
+    let sandbox = test_engine(EpochTicker::manual());
+    let started = std::time::Instant::now();
+    let refused = sandbox.run_wasm(&wasm, RunConfig::default(), |seq, _| HostReply::Slept {
+        seq,
+    });
+    match refused {
+        Err(e) => assert!(
+            e.to_string().contains("over max_wasm_function_cost (1000)"),
+            "{e}"
+        ),
+        Ok(out) => panic!("compiled and ran: {:?}", out.termination),
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the refusal came after a compile"
+    );
+}

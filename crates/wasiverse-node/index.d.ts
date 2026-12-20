@@ -416,19 +416,13 @@ export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPat
    * requests are then told there is no host. */
   allowHostCall?: boolean;
   /** The largest file compiled, in bytes. Default 128 MiB. Nothing stops a compile once it
-   * starts, so these four refuse a file before it does. */
+   * starts, so these two refuse a file before it does. */
   maxWasmBytes?: number | null;
-  /** The most branches one function may hold. A branch is a place where the compiled function
-   * may jump: each block, loop, if, else, try_table, catch, br, br_if, br_on_null,
-   * br_on_non_null, br_table target, call_indirect, and table.get, and each call or throw inside
-   * a try_table that catches. Default 25,000. */
-  maxWasmBranches?: number | null;
-  /** The most of one function's branches times its locals, its parameters among them. Default
-   * 1,500,000. */
-  maxWasmBranchLocals?: number | null;
-  /** The most of one function's branches times the values its blocks carry: what each block,
-   * loop, if, and try_table takes and gives, and what each catch receives. Default 30,000,000. */
-  maxWasmBranchValues?: number | null;
+  /** The highest estimated compile cost one function may have, an estimate computed from the
+   * function's shape whose formula may change between releases. It guards against shapes known
+   * to make a compile grow far faster than the file, and does not bound a compile's time or
+   * memory. Default 1,000. */
+  maxWasmFunctionCost?: number | null;
 }
 
 export interface SessionOptions extends CommonOptions {
