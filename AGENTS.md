@@ -2,7 +2,7 @@
 
 ## What this is
 
-Wasiverse runs WebAssembly programs in a sandbox. It is a Rust workspace under `crates/`, with a Python library under `python/`, a Node library, and a command. Its programs (Python, JavaScript, Perl, and more) are built from pinned sources by the recipes under `scripts/`, `recipes/`, and `guests/`. wasi-python, the older product, lives whole under `wasi-python/` and is released separately.
+Wasiverse runs WebAssembly programs in a sandbox. It is a Rust workspace under `crates/`, with a Python library under `python/`, a Node library, and a command. Its programs (Python, JavaScript, Perl, and more) are built from pinned sources by the recipes under `scripts/`, `recipes/`, and `guests/`. wasi-python, the older product, lives whole under `wasi-python/` and is released separately. Work decided for a later release is listed in `ROADMAP.md`.
 
 ## Rules
 
