@@ -18,6 +18,7 @@ use wasiverse::{
 };
 use wasiverse_core::config::{Defaults, HostGrant};
 use wasiverse_core::process::process;
+use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
 
 const DEFAULT_MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
 
@@ -465,6 +466,17 @@ fn run_arbitrary_wasm(wv: &Wasiverse, opts: &RunOpts, wasm_path: &Path) -> u8 {
             return 1;
         }
     };
+    // A file over a compile limit is refused before the input is read, so a caller whose input
+    // never ends is not left waiting. A command starts with nothing compiled, so every file
+    // would be checked before its compile anyway.
+    let limits = WasmLimits {
+        max_bytes: opts.max_wasm_bytes,
+        max_function_cost: opts.max_wasm_function_cost,
+    };
+    if let Err(e) = check_wasm_limits(&wasm_bytes, &limits) {
+        errln!("error: {e}");
+        return 1;
+    }
     let stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
         Ok(s) => s,
         Err(e) => {
