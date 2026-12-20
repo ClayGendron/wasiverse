@@ -57,6 +57,28 @@
       "code": "import os\na = os.open('/w/closed', os.O_WRONLY)\nos.write(a, b'c')\nos.close(a)\ns = os.open('/w/synced', os.O_WRONLY)\nos.write(s, b's')\nos.fsync(s)\nos.write(s, b'!')\nx = os.open('/w/exit', os.O_WRONLY)\nos.write(x, b'x')\nos._exit(0)\n"
     },
     {
+      "id": "a_staged_file_keeps_what_the_provider_was_given_and_reads_zeros_where_it_grew",
+      "files": {
+        "/f": "abcdef"
+      },
+      "code": "import os\na = os.open('/w/f', os.O_RDWR)\nos.pwrite(a, b'XY', 1)\nprint(open('/w/f', 'rb').read())\nos.fsync(a)\nos.pwrite(a, b'Z', 0)\nprint(open('/w/f', 'rb').read())\nos.ftruncate(a, 4)\nos.ftruncate(a, 6)\nprint(os.pread(a, 10, 0))\nos.ftruncate(a, 1)\nos.pwrite(a, b'!', 3)\nprint(os.pread(a, 10, 0))\nos.close(a)\nprint(open('/w/f', 'rb').read())\n",
+      "expect": {
+        "stdout": "b'abcdef'\nb'aXYdef'\nb'ZXYd\\x00\\x00'\nb'Z\\x00\\x00!'\nb'Z\\x00\\x00!'\n",
+        "changes": [
+          [
+            "write",
+            "/f",
+            "aXYdef"
+          ],
+          [
+            "write",
+            "/f",
+            "Z\u0000\u0000!"
+          ]
+        ]
+      }
+    },
+    {
       "id": "a_stop_throws_away_the_writes_of_an_open_file",
       "files": {
         "/kept": "old"

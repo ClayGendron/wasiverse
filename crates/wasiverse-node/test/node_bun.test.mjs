@@ -1320,6 +1320,77 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
   );
 });
 
+// A file a program writes in small pieces is held in one buffer that grows by doubling, so the
+// bytes the adapter allocates for it, and its time, grow in step with the file, not with its
+// square. The provider gets the file whole at the close.
+testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size", async () => {
+  const appendWasm = loadWasm("append_chunks");
+  const CHUNK = 64 * 1024;
+  const measure = (writes) => {
+    const kept = new Map();
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          if (!kept.has(p)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          return { kind: "file", size: kept.get(p).length };
+        },
+        list: () => [],
+        read: (p) => {
+          if (!kept.has(p)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          return kept.get(p);
+        },
+        write: (p, data) => {
+          kept.set(p, data);
+        },
+        ...refusingChanges,
+      },
+      "/",
+      { writable: true }
+    );
+    // Every Buffer the library makes while the program runs is counted by its length.
+    const real = { alloc: Buffer.alloc, allocUnsafe: Buffer.allocUnsafe, from: Buffer.from };
+    let made = 0;
+    Buffer.alloc = (size, ...rest) => {
+      made += size;
+      return real.alloc.call(Buffer, size, ...rest);
+    };
+    Buffer.allocUnsafe = (size) => {
+      made += size;
+      return real.allocUnsafe.call(Buffer, size);
+    };
+    Buffer.from = (value, ...rest) => {
+      const out = real.from.call(Buffer, value, ...rest);
+      made += out.length;
+      return out;
+    };
+    const started = process.hrtime.bigint();
+    let done;
+    try {
+      done = runWasm(appendWasm, ["prog", String(writes)], { mounts: [mount], timeoutMs: 120000 });
+    } finally {
+      Object.assign(Buffer, real);
+    }
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    assert.deepEqual([done.stdout.readUInt32LE(0), done.stdout.readUInt32LE(4)], [writes, 0]);
+    const file = kept.get("/grow.bin");
+    assert.equal(file.length, writes * CHUNK);
+    assert.ok(file.every((b) => b === 120));
+    return { ms, made, size: writes * CHUNK };
+  };
+  measure(16);
+  const small = measure(64);
+  const big = measure(512);
+  // The library's own bytes are each piece as it arrives, the doubling buffer, and the file's
+  // bytes at the close: a few times the file. Copying the file on every write made 256 times it.
+  for (const m of [small, big]) {
+    assert.ok(m.made <= 6 * m.size, `${m.made} bytes made for a file of ${m.size}`);
+  }
+  // Eight times the file takes about eight times as long. Its square would take sixty-four.
+  assert.ok(big.ms < 24 * small.ms + 2000, `${small.ms} ms for 4 MiB, ${big.ms} ms for 32 MiB`);
+});
+
 testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {
   if (process.versions.bun) {
     console.log("NOTE: worker_threads N-API teardown test verified on Node 22 (skipped on Bun)");

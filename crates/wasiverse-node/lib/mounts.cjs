@@ -643,6 +643,10 @@ class PathMountAdapter {
     }
   }
 
+  // An open file's bytes are the first `len` of `buf`, and the rest of `buf` is zeros, room to
+  // grow into. The first `shared` bytes are also the provider's: the buffer its `read` returned,
+  // or the bytes a sync gave its `write`. They are never changed in place, so a provider may keep
+  // what it was given, and a change to them copies the buffer first.
   _registerOpened(pathKey, st, buf, fdFlags, wantWrite) {
     const isDir = isDirKind(st);
     this._reserveHandleBytes(0, buf.length);
@@ -654,6 +658,8 @@ class PathMountAdapter {
       writable: Boolean(wantWrite && this.writable),
       append: Boolean(fdFlags && fdFlags.append),
       buf,
+      len: buf.length,
+      shared: buf.length,
       held: buf.length,
       dirty: false,
       removed: false,
@@ -663,12 +669,47 @@ class PathMountAdapter {
     return { Opened: { handle: id, stat: statObj } };
   }
 
+  // Make `h.buf` hold `need` bytes, and own every byte from `from` on, before a change there.
+  // It grows by doubling, so a file written in small pieces is copied a few times in all, not
+  // once a write. It grows no larger than the bound on staged bytes, which the file's length
+  // never passes, and holds at most twice the file, so the open files hold at most about twice
+  // that bound together.
+  _makeRoom(h, need, from) {
+    const room = h.buf.length;
+    if (need <= room && from >= h.shared) return;
+    const doubled = Math.min(Math.max(2 * room, 64), this.budget.limitBytes);
+    this._moveTo(h, need <= room ? room : Math.max(need, doubled), h.len);
+  }
+
+  // Copy the file's first `keep` bytes into a new buffer of `size`, zeros after them, that the
+  // provider has never been given.
+  _moveTo(h, size, keep) {
+    const next = Buffer.alloc(size);
+    h.buf.copy(next, 0, 0, keep);
+    h.buf = next;
+    h.shared = 0;
+  }
+
+  // The file's bytes for a sync's `write`: a view of the buffer, which is not changed in place
+  // after, so a provider may keep it.
+  _syncedBytes(h) {
+    h.shared = h.len;
+    return h.buf.subarray(0, h.len);
+  }
+
+  // The file's bytes for a close's `write`. The adapter lets go of the buffer, so it is given
+  // whole, or copied once where it holds room past the file, so a provider that keeps it does not
+  // keep that room.
+  _closedBytes(h) {
+    return h.len === h.buf.length ? h.buf : Buffer.from(h.buf.subarray(0, h.len));
+  }
+
   _dispatchLocal(kind, p) {
     if (kind === "ReadAt") {
       const h = this._requireHandle(p.handle);
       if (h.isDir) throw fsErr("is a directory", "EISDIR");
-      const start = Math.min(Number(p.offset) || 0, h.buf.length);
-      const end = Math.min(start + Number(p.max_bytes || 0), h.buf.length);
+      const start = Math.min(Number(p.offset) || 0, h.len);
+      const end = Math.min(start + Number(p.max_bytes || 0), h.len);
       return { Bytes: Array.from(h.buf.subarray(start, end)) };
     }
     if (kind === "Write") {
@@ -677,20 +718,20 @@ class PathMountAdapter {
       const chunk = Buffer.from(p.data);
       const isAppend = p.target === "Append" || h.append;
       const offset = isAppend
-        ? h.buf.length
+        ? h.len
         : Number(p.target && p.target.At !== undefined ? p.target.At : 0);
       if (!Number.isSafeInteger(offset) || offset < 0) {
         throw fsErr("invalid write offset", "EINVAL");
       }
-      const nextLen = Math.max(h.buf.length, offset + chunk.length);
+      const nextLen = Math.max(h.len, offset + chunk.length);
       this._reserveHandleBytes(h.held, nextLen);
-      const nextBuf = Buffer.alloc(nextLen);
-      h.buf.copy(nextBuf, 0);
-      chunk.copy(nextBuf, offset);
-      h.buf = nextBuf;
+      // A gap between the end of the file and the write is already zeros.
+      this._makeRoom(h, nextLen, offset);
+      chunk.copy(h.buf, offset);
+      h.len = nextLen;
       h.held = nextLen;
       h.dirty = !h.removed;
-      h.stat.size = h.buf.length;
+      h.stat.size = nextLen;
       return { Written: chunk.length };
     }
     if (kind === "SetSize") {
@@ -701,9 +742,18 @@ class PathMountAdapter {
         throw fsErr("invalid file size", "EINVAL");
       }
       this._reserveHandleBytes(h.held, nextSize);
-      const nextBuf = Buffer.alloc(nextSize);
-      h.buf.copy(nextBuf, 0, 0, Math.min(h.buf.length, nextSize));
-      h.buf = nextBuf;
+      if (nextSize >= h.len) {
+        this._makeRoom(h, nextSize, h.len);
+      } else if (2 * nextSize < h.buf.length) {
+        // A file cut to less than half its buffer gives the room back, so the buffer stays
+        // within twice the file.
+        this._moveTo(h, nextSize, nextSize);
+      } else if (nextSize < h.shared) {
+        this._moveTo(h, h.buf.length, nextSize);
+      } else {
+        h.buf.fill(0, nextSize, h.len);
+      }
+      h.len = nextSize;
       h.held = nextSize;
       h.dirty = !h.removed;
       h.stat.size = nextSize;
@@ -803,7 +853,7 @@ class PathMountAdapter {
     if (kind === "Sync") {
       const h = this._requireHandle(p.handle);
       if (h.dirty && this.writable) {
-        yield ["write", [h.path, h.buf]];
+        yield ["write", [h.path, this._syncedBytes(h)]];
         h.dirty = false;
       }
       return "Unit";
@@ -813,7 +863,7 @@ class PathMountAdapter {
       this.handles.delete(p.handle);
       if (h) {
         try {
-          if (h.dirty && p.commit && this.writable) yield ["write", [h.path, h.buf]];
+          if (h.dirty && p.commit && this.writable) yield ["write", [h.path, this._closedBytes(h)]];
         } finally {
           this.budget.release(h.held);
           h.held = 0;
