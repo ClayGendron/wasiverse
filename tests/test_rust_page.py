@@ -87,12 +87,10 @@ def test_the_example_runner_names_every_example() -> None:
         assert f'"{name}" => {name}::run(),' in runner, name
 
 
-@pytest.mark.parametrize("name", list(EXAMPLES))
-def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> None:
-    programs = EXAMPLES[name]
-    require_programs(programs)
-    shown = dict(page_examples(PAGE.read_text(encoding="utf-8")))
-    output = shown[as_shown(name)]
+def run_example(example: str, args: list[str], programs: tuple[str, ...], tmp_path: Path) -> Path:
+    """Run the crate's example `example` with `args` in a folder of its own, against a store that
+    holds `programs`, with no request to any host. Returns the folder it ran in, with what it
+    printed in `stdout.txt`."""
     catalog = catalog_for_built(tmp_path)
     store = store_of(tmp_path, programs, catalog)
     work = tmp_path / "work"
@@ -102,7 +100,7 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
     (work / "out").mkdir()
     # the own-store example keeps its programs in `programs`, here the test's store
     (work / "programs").symlink_to(store, target_is_directory=True)
-    exe = built_example("rust_page")
+    exe = built_example(example)
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
@@ -112,15 +110,110 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
         if catalog is not None:
             env["WASIVERSE_PAGE_CATALOG"] = str(catalog)
         done = subprocess.run(
-            [str(exe), name], env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
+            [str(exe), *args], env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
         )
         assert done.returncode == 0, done.stderr.decode()
-        assert masked(done.stdout.decode()) == masked(output)
         assert server.hits == 0
+    (tmp_path / "stdout.txt").write_bytes(done.stdout)
+    return work
+
+
+@pytest.mark.parametrize("name", list(EXAMPLES))
+def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> None:
+    programs = EXAMPLES[name]
+    require_programs(programs)
+    shown = dict(page_examples(PAGE.read_text(encoding="utf-8")))
+    output = shown[as_shown(name)]
+    work = run_example("rust_page", [name], programs, tmp_path)
+    printed = (tmp_path / "stdout.txt").read_text(encoding="utf-8")
+    assert masked(printed) == masked(output)
     if name == "grants":
         assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"
     if name == "figures":
         assert (work / "sales.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+# The two tutorials, each a page of its own with its examples under `rust_tutorials/`, by file
+# name in the page's order. Each step of the first run is a whole program that runs alone. The
+# agent loop's blocks are the parts of one program, which runs whole, and what it prints is
+# each output block on the page in turn.
+TUTORIALS = SOURCES.parent / "rust_tutorials"
+FIRST_RUN = DOCS_DIR / "first-run-rust.md"
+FIRST_RUN_STEPS = ["first_line", "folders", "refused", "fuel", "check"]
+AGENT_LOOP = DOCS_DIR / "agent-loop-rust.md"
+AGENT_LOOP_PARTS = [
+    "tool_and_gate",
+    "tell_the_model",
+    "stand_in",
+    "new_session",
+    "reply",
+    "first_turn",
+    "turn_that_raises",
+    "turn_that_runs_forever",
+    "start_over",
+    "turn_the_gate_denies",
+    "close",
+    "run_the_loop",
+]
+TUTORIAL_PAGES = {
+    "first_run": (FIRST_RUN, FIRST_RUN_STEPS),
+    "agent_loop": (AGENT_LOOP, AGENT_LOOP_PARTS),
+}
+
+
+def tutorial_part(page: str, name: str) -> str:
+    """A tutorial's example file as its page shows it. A file takes the page's options at most
+    once, where the page opens its front door."""
+    source = (TUTORIALS / page / f"{name}.rs").read_text(encoding="utf-8")
+    assert source.count(AS_TESTED) <= 1 and REST_TESTED not in source, name
+    return source.replace(AS_TESTED, AS_SHOWN)
+
+
+@pytest.mark.parametrize("page", list(TUTORIAL_PAGES))
+def test_every_rust_block_on_a_tutorial_is_a_tested_file(page: str) -> None:
+    path, names = TUTORIAL_PAGES[page]
+    shown = [code for lang, code in blocks(path.read_text(encoding="utf-8")) if lang == "rust"]
+    files = sorted(p.stem for p in (TUTORIALS / page).glob("*.rs"))
+    assert files == sorted(names), f"each file under rust_tutorials/{page}/ is one of its parts"
+    assert shown == [tutorial_part(page, name) for name in names]
+    opened = sum(tutorial_part(page, name).count(AS_SHOWN) for name in names)
+    assert opened == (len(names) if page == "first_run" else 1), "each program opens it once"
+
+
+def test_each_first_run_step_has_its_output() -> None:
+    text = FIRST_RUN.read_text(encoding="utf-8")
+    assert len(page_examples(text)) == len(FIRST_RUN_STEPS)
+
+
+def test_the_tutorial_runner_names_every_part() -> None:
+    runner = TUTORIALS.with_suffix(".rs").read_text(encoding="utf-8")
+    for page, (_, names) in TUTORIAL_PAGES.items():
+        for name in names:
+            assert f'include!("rust_tutorials/{page}/{name}.rs");' in runner, name
+    for name in FIRST_RUN_STEPS:
+        assert f'["first_run", "{name}"] => first_run::{name}::run(),' in runner, name
+
+
+@pytest.mark.parametrize("name", FIRST_RUN_STEPS)
+def test_each_first_run_step_prints_what_the_page_says(name: str, tmp_path: Path) -> None:
+    require_programs(("python",))
+    shown = dict(page_examples(FIRST_RUN.read_text(encoding="utf-8")))
+    output = shown[tutorial_part("first_run", name)]
+    work = run_example("rust_tutorials", ["first_run", name], ("python",), tmp_path)
+    assert masked((tmp_path / "stdout.txt").read_text(encoding="utf-8")) == masked(output)
+    if name == "folders":
+        assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"
+    if name == "refused":
+        assert (work / "data" / "sales.csv").read_text(encoding="utf-8") == GRANTED[
+            "data/sales.csv"
+        ]
+
+
+def test_the_agent_loop_prints_what_the_page_says(tmp_path: Path) -> None:
+    require_programs(("python",))
+    outputs = [out for _, out in page_examples(AGENT_LOOP.read_text(encoding="utf-8"))]
+    run_example("rust_tutorials", ["agent_loop"], ("python",), tmp_path)
+    assert masked((tmp_path / "stdout.txt").read_text(encoding="utf-8")) == masked("".join(outputs))
 
 
 CRATE_SOURCES = REPO_ROOT / "crates" / "wasiverse" / "src"

@@ -41,6 +41,10 @@ required-features = ["download"]
 name = "readme_examples"
 required-features = ["download"]
 
+[[example]]
+name = "rust_tutorials"
+required-features = ["download"]
+
 [features]
 default = ["cli", "pooling", "cache"]
 # The command: it downloads programs, compiles them and grants host folders.
