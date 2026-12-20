@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const {
   invalid,
+  checkPlain,
   toBuffer,
   mapJsErrno,
   fsErr,
@@ -51,20 +52,74 @@ function kindOf(value) {
   return (value.constructor && value.constructor.name) || "object";
 }
 
+// A memory source's files as [key, data] pairs: a plain object's own string keys, each a file
+// whether or not it is enumerable, or a `Map`'s entries. An inherited key is no file. Anything
+// else is refused by name, never read as no files, and bytes before any key of them is listed:
+// listing the keys of 100 MB of bytes runs the process out of memory.
+function entriesOf(files) {
+  const refused = (kind) =>
+    invalid(`a MemorySource's files must be a plain object or a Map of paths to bytes or text, not ${kind}`);
+  if (ArrayBuffer.isView(files)) throw refused("bytes");
+  let map = false;
+  try {
+    map = files instanceof Map;
+  } catch {
+    throw refused("object");
+  }
+  if (map) {
+    let entries;
+    try {
+      entries = [...Map.prototype.entries.call(files)];
+    } catch {
+      throw refused(kindOf(files));
+    }
+    for (const [key] of entries) {
+      if (typeof key !== "string") throw invalid(`a MemorySource's path must be a string, not ${kindOf(key)}`);
+    }
+    return entries;
+  }
+  try {
+    checkPlain(files, "a MemorySource's files");
+  } catch {
+    throw refused(typeof files === "object" && files !== null ? kindOfObject(files) : kindOf(files));
+  }
+  const symbols = Object.getOwnPropertySymbols(files);
+  if (symbols.length > 0) throw invalid("a MemorySource's path must be a string, not symbol");
+  return Object.getOwnPropertyNames(files).map((key) => [key, files[key]]);
+}
+
+// What an object is, as a refusal names it, even when asking throws.
+function kindOfObject(value) {
+  try {
+    return kindOf(value);
+  } catch {
+    return "object";
+  }
+}
+
+// A memory source's folders: any iterable of paths but a string or bytes, which iterate as
+// characters or numbers.
+function foldersOf(dirs) {
+  if (dirs === undefined) return [];
+  const iterable =
+    dirs !== null && typeof dirs === "object" && typeof dirs[Symbol.iterator] === "function";
+  if (!iterable || ArrayBuffer.isView(dirs)) {
+    const kind = ArrayBuffer.isView(dirs) ? "bytes" : kindOf(dirs);
+    throw invalid(`a MemorySource's dirs must be paths, not ${kind}`);
+  }
+  return [...dirs];
+}
+
 // Files held in memory, by path, with empty folders. A caller makes one to mount files from
 // memory, so that no object of its own is taken for one by the shape it happens to have. A
 // name the mount would lose is refused here, and the bytes are copied once.
 class MemorySource {
   constructor(files, dirs) {
-    if (!files || typeof files !== "object" || Array.isArray(files)) {
-      throw invalid("a MemorySource's files must be an object of paths to bytes or text");
-    }
-    if (dirs !== undefined && !Array.isArray(dirs)) {
-      throw invalid("a MemorySource's dirs must be an array of paths");
-    }
+    const entries = entriesOf(files);
+    const given = foldersOf(dirs);
     const kept = new Map();
     const keys = new Map();
-    for (const [key, data] of Object.entries(files)) {
+    for (const [key, data] of entries) {
       let bytes;
       if (typeof data === "string") bytes = Buffer.from(data, "utf8");
       else if (data instanceof Uint8Array) bytes = Buffer.from(data);
@@ -83,7 +138,7 @@ class MemorySource {
       kept.set(name, bytes);
     }
     const folders = new Map();
-    for (const d of dirs || []) {
+    for (const d of given) {
       if (typeof d !== "string") {
         throw invalid(`a MemorySource's folder must be a string, not ${kindOf(d)}`);
       }

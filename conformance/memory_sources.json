@@ -108,6 +108,7 @@
       "files": {},
       "dirs": ["c:/"],
       "refused": "folder \"c:/\" holds a NUL, a backslash, or a colon"
-    }
+    },
+    {"id":"names_an_object_holds_by_its_prototype_hold","files":{"123":"n","constructor":"c","toString":"t","hasOwnProperty":"h"},"dirs":[],"keeps":{"files":{"123":"n","constructor":"c","toString":"t","hasOwnProperty":"h"},"dirs":[]}}
   ]
 }

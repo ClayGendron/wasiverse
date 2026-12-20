@@ -4023,31 +4023,35 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
   }
 });
 
-// The names a memory source takes, row by row, the same rows Python and Rust check. A name that
-// holds is kept in its normal form, and a refused one is named in the refusal.
+// The names a memory source takes, row by row, the same rows Python and Rust check, each given
+// as a plain object and as a `Map`. A name that holds is kept in its normal form, and a refused
+// one is named in the refusal.
 testCase("a_memory_source_keeps_every_name_it_takes", () => {
   const rows = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "conformance", "memory_sources.json"), "utf8")
   ).rows;
   for (const row of rows) {
-    if (row.refused !== undefined) {
-      assert.throws(
-        () => new MemorySource(row.files, row.dirs),
-        (err) => {
-          assert.ok(err instanceof TypeError, row.id);
-          assert.equal(err.code, ERROR_CODES.INVALID, row.id);
-          assert.equal(err.message, `a MemorySource's ${row.refused}`, row.id);
-          return true;
-        }
+    for (const files of [{ ...row.files }, new Map(Object.entries(row.files))]) {
+      const given = `${row.id} as ${files instanceof Map ? "a Map" : "an object"}`;
+      if (row.refused !== undefined) {
+        assert.throws(
+          () => new MemorySource(files, row.dirs),
+          (err) => {
+            assert.ok(err instanceof TypeError, given);
+            assert.equal(err.code, ERROR_CODES.INVALID, given);
+            assert.equal(err.message, `a MemorySource's ${row.refused}`, given);
+            return true;
+          }
+        );
+        continue;
+      }
+      const source = new MemorySource(files, row.dirs);
+      const kept = Object.fromEntries(
+        Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
       );
-      continue;
+      assert.deepEqual(kept, row.keeps.files, given);
+      assert.deepEqual([...source.dirs], row.keeps.dirs, given);
     }
-    const source = new MemorySource(row.files, row.dirs);
-    const kept = Object.fromEntries(
-      Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
-    );
-    assert.deepEqual(kept, row.keeps.files, row.id);
-    assert.deepEqual([...source.dirs], row.keeps.dirs, row.id);
   }
 });
 
@@ -4082,6 +4086,62 @@ testCase("a_memory_source_copies_what_it_is_given_and_refuses_other_content", ()
       `a MemorySource's file "a/b" must be a Buffer, a Uint8Array, or a string, not ${kind}`
     );
   }
+});
+
+// A memory source's files are a plain object, or a `Map` whose keys are strings, and its folders
+// are any iterable of strings but a string. Every own string key of an object is a file, one that
+// is not enumerable too, and an inherited key is none. Anything else is refused by name, never
+// read as an empty source, and bytes are refused before a key of them is read.
+testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", () => {
+  const names = (source) =>
+    Object.fromEntries(Object.entries(source.files).map(([n, b]) => [n, b.toString("utf8")]));
+  assert.deepEqual(names(new MemorySource(new Map([["a", "1"], ["/b", "2"]]))), { a: "1", b: "2" });
+  const hidden = { a: "1" };
+  Object.defineProperty(hidden, "h", { value: "2", enumerable: false });
+  assert.deepEqual(names(new MemorySource(hidden)), { a: "1", h: "2" });
+  assert.deepEqual(names(new MemorySource(Object.assign(Object.create(null), { n: "1" }))), { n: "1" });
+  Object.prototype.inherited = "lent";
+  try {
+    assert.deepEqual(names(new MemorySource({ a: "1" })), { a: "1" });
+  } finally {
+    delete Object.prototype.inherited;
+  }
+  const files = (bad, kind) =>
+    throwsWith(
+      () => new MemorySource(bad),
+      ERROR_CODES.INVALID,
+      `a MemorySource's files must be a plain object or a Map of paths to bytes or text, not ${kind}`
+    );
+  files(Buffer.alloc(100_000_000), "bytes");
+  files(new Uint8Array(4), "bytes");
+  files([["a", "1"]], "Array");
+  files(new Set(["a"]), "Set");
+  files("a", "string");
+  files(undefined, "undefined");
+  files(null, "null");
+  files(Object.create({ a: "1" }), "Object");
+  files(new (class Files {})(), "Files");
+  files(new Proxy({ a: "1" }, { getPrototypeOf: () => { throw new Error("no"); } }), "object");
+  files(Object.create(Map.prototype), "Map");
+  const path = (bad, kind) =>
+    throwsWith(() => new MemorySource(bad), ERROR_CODES.INVALID, `a MemorySource's path must be a string, not ${kind}`);
+  path({ [Symbol("a")]: "1", b: "2" }, "symbol");
+  path(new Map([[1, "1"]]), "number");
+  path(new Map([[Symbol("a"), "1"]]), "symbol");
+  // Folders: an array, a Set, or any other iterable of strings.
+  assert.deepEqual([...new MemorySource({}, new Set(["d", "e"])).dirs], ["d", "e"]);
+  assert.deepEqual([...new MemorySource({}, (function* () { yield "g"; })()).dirs], ["g"]);
+  const dirs = (bad, kind) =>
+    throwsWith(() => new MemorySource({}, bad), ERROR_CODES.INVALID, `a MemorySource's dirs must be paths, not ${kind}`);
+  dirs("ab", "string");
+  dirs(Buffer.from("ab"), "bytes");
+  dirs(7, "number");
+  dirs({ 0: "a", length: 1 }, "Object");
+  throwsWith(
+    () => new MemorySource({}, ["a", 1]),
+    ERROR_CODES.INVALID,
+    "a MemorySource's folder must be a string, not number"
+  );
 });
 
 // The memory mounts of a run or a session hold at most `maxStagedBytes` together: their starting
