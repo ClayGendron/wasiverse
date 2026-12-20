@@ -6322,6 +6322,190 @@ testCase("a_close_that_rejects_at_a_cancel_or_a_leave_is_never_an_unhandled_reje
   }
 });
 
+// The key a check gives the grace a stopped call is awaited for, in place of the library's
+// second, so a check of a call that never settles takes a fifth of it.
+const TEST_GRACE_MS = Symbol.for("wasiverse.testGraceMs");
+const GRACE_MS = 200;
+
+// Give the library the grace a check takes, or its own again with `null`.
+function setGrace(ms) {
+  createRequire(import.meta.url)(CJS_PATH)[TEST_GRACE_MS] = ms;
+}
+
+// A front door whose catalog holds the session program `pair`.
+function pairFront(dir) {
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "pair", "", true, false, "reactor", loadWasm("session_pair")),
+  );
+  return storeFront({ dir, manifestPath });
+}
+
+// An async provider by handle for the pair program, mounted at `/<tag>`. Each file is the handle
+// of its name's letter. It logs each call that names a file, as `<tag> <call> <name>`, counts the
+// calls it has in flight in `counts`, and answers each as `answer(entry, reply)` says: by
+// default with `reply` at once.
+function pairHandles(tag, log, counts, answer = (_entry, reply) => reply) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 1, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const folder = { ...stat, file_type: "Directory" };
+  const name = (h) => String.fromCharCode(h);
+  const handle = async (req) => {
+    const kind = Object.keys(req)[0];
+    const p = req[kind];
+    counts.now += 1;
+    counts.most = Math.max(counts.most, counts.now);
+    try {
+      if (kind === "StatPath") return { Stat: folder };
+      if (kind === "Open") {
+        const file = /([a-z])\.txt$/.exec(p.path);
+        return { Opened: { handle: file ? file[1].charCodeAt(0) : 1, stat: file ? stat : folder } };
+      }
+      if (kind === "StatHandle") return { Stat: p.handle === 1 ? folder : stat };
+      if (p.handle === 1) return "Unit";
+      const entry = `${tag} ${kind === "ReadAt" ? "read" : kind.toLowerCase()} ${name(p.handle)}` +
+        (kind === "Close" ? ` keeps=${p.commit}` : "");
+      log.push(entry);
+      const reply = kind === "ReadAt" ? { Bytes: Buffer.from("R") } : kind === "Write" ? { Written: p.data.length } : "Unit";
+      return await answer(entry, reply);
+    } finally {
+      counts.now -= 1;
+    }
+  };
+  return new Mount({ handle }, `/${tag}`, { writable: true });
+}
+
+// Count the unhandled rejections while `fn` runs, and for `settleMs` after.
+async function unhandledDuring(fn, settleMs) {
+  let unhandled = 0;
+  const count = () => {
+    unhandled += 1;
+  };
+  process.on("unhandledRejection", count);
+  try {
+    await fn();
+    await new Promise((resolve) => setTimeout(resolve, settleMs));
+  } finally {
+    process.off("unhandledRejection", count);
+  }
+  return unhandled;
+}
+
+// The program writes `a` on `/one` and reads `r` on `/two`, whose read never settles: the
+// caller's signal aborts inside it, or the turn's time limit passes. The read is awaited for the
+// grace alone. Then `/two` is called no more, since a call of its is still in flight, and the
+// record names it as a fault. The turn stops, the session ends and lets go of what it staged, and
+// `a` on `/one` is still closed with no commit. A read that settles later, by a rejection, is
+// caught. `/one` is served by handle, whose close is seen, and by path, whose staged bytes are.
+testCase("a_call_a_stop_cut_short_that_never_settles_is_given_a_grace_then_its_mount_no_more", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-pair-"));
+  const wv = pairFront(dir);
+  setGrace(GRACE_MS);
+  try {
+    for (const how of ["abort", "time limit"]) {
+      for (const one of ["handle", "path"]) {
+        const row = `${how}, /one by ${one}`;
+        const log = [];
+        const counts = { now: 0, most: 0 };
+        const ac = new AbortController();
+        const late = how === "abort" ? () => new Promise(() => {}) : () => new Promise((_, reject) => {
+          setTimeout(() => reject(new Error("too late")), 3 * GRACE_MS);
+        });
+        const two = pairHandles("two", log, counts, (entry, reply) => {
+          if (entry !== "two read r") return reply;
+          if (how === "abort") ac.abort();
+          return late();
+        });
+        const files = new Map();
+        const first = one === "handle"
+          ? pairHandles("one", log, { now: 0, most: 0 })
+          : new Mount(keepingProvider(files), "/one", { writable: true });
+        const s = wv.openSession("pair", { mounts: [first, two] });
+        const t0 = performance.now();
+        let done;
+        const unhandled = await unhandledDuring(async () => {
+          const turn = s.runAsync("n", how === "abort" ? { signal: ac.signal } : { timeoutMs: 300 });
+          done = await settles(turn, row);
+        }, 4 * GRACE_MS);
+        const ms = performance.now() - t0;
+        assert.equal(done.error, undefined, `${row}: ${done.error}`);
+        assert.equal(done.value.stopped, how === "abort" ? "cancelled" : "timeout", row);
+        assert.ok(ms >= GRACE_MS, `${row}: settled in ${ms} ms, before the grace`);
+        assert.ok(ms < 10_000, `${row}: settled in ${ms} ms`);
+        assert.equal(s.endedReason, how === "abort" ? "cancelled" : "timeout", row);
+        assert.equal(s.shutdownOutcome, "skipped", row);
+        const fault = done.value.files.faults.find((f) => f.path.startsWith("/two"));
+        assert.ok(fault, `${row}: ${JSON.stringify(done.value.files.faults)}`);
+        assert.match(fault.error, /\/two.*did not settle/, row);
+        const after = log.slice(log.indexOf("two read r") + 1);
+        assert.deepEqual(after.filter((e) => e.startsWith("two")), [], `${row}: ${JSON.stringify(log)}`);
+        if (one === "handle") assert.deepEqual(after, ["one close a keeps=false"], `${row}: ${JSON.stringify(log)}`);
+        else assert.deepEqual([...files.keys()], ["/a.txt"], row);
+        for (const adapter of s._handlers.served.values()) {
+          assert.equal(adapter.budget?.usedBytes ?? 0, 0, `${row}: staged bytes`);
+          assert.equal(adapter.handles?.size ?? 0, 0, `${row}: staged files`);
+        }
+        assert.equal(counts.most, 1, row);
+        assert.equal(unhandled, 0, row);
+      }
+    }
+  } finally {
+    setGrace(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A close of a leave or a cancel that never settles is given the grace too: then its mount is
+// called no more, the other mount's file is still closed, and the caller's promise settles. The
+// leave is the driver's error as it answers the read of `r`; the cancel is the signal aborted
+// inside that read, which answers.
+testCase("a_close_at_a_leave_or_a_cancel_that_never_settles_is_given_a_grace_then_its_mount_no_more", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-pair-"));
+  const wv = pairFront(dir);
+  setGrace(GRACE_MS);
+  try {
+    for (const how of ["leave", "cancel"]) {
+      const log = [];
+      const counts = { one: { now: 0, most: 0 }, two: { now: 0, most: 0 } };
+      const ac = new AbortController();
+      let armed = false;
+      const one = pairHandles("one", log, counts.one, (entry, reply) => (entry === "one close a keeps=false" ? new Promise(() => {}) : reply));
+      const two = pairHandles("two", log, counts.two, (entry, reply) => {
+        if (entry === "two read r") {
+          if (how === "cancel") ac.abort();
+          else armed = true;
+        }
+        return reply;
+      });
+      const s = wv.openSession("pair", { mounts: [one, two] });
+      const answer = s._native.answer.bind(s._native);
+      s._native.answer = (...a) => {
+        if (armed) {
+          armed = false;
+          throw new Error("an internal error");
+        }
+        return answer(...a);
+      };
+      let done;
+      const unhandled = await unhandledDuring(async () => {
+        done = await settles(s.runAsync("n", { signal: ac.signal }), how);
+      }, 2 * GRACE_MS);
+      if (how === "leave") assert.match(String(done.error), /an internal error/, how);
+      else assert.equal(done.value.stopped, "cancelled", how);
+      const after = log.slice(log.indexOf("two read r") + 1);
+      assert.deepEqual(after, ["one close a keeps=false", "two close r keeps=false"], `${how}: ${JSON.stringify(log)}`);
+      assert.equal(s.endedReason, how === "leave" ? "closed" : "cancelled", how);
+      assert.deepEqual([counts.one.most, counts.two.most], [1, 1], how);
+      assert.equal(unhandled, 0, how);
+      s.close();
+      assert.deepEqual(log.slice(log.indexOf("two read r") + 1), after, how);
+    }
+  } finally {
+    setGrace(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;

@@ -51,6 +51,9 @@ const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
 // call sends under, so that the refusal of more is checked without hundreds of MiB; not part of
 // the package's API.
 const TEST_SENDABLE_CHARS = Symbol.for("wasiverse.testSendableChars");
+// The key a check gives the grace a stopped call is awaited for under, so that a check of a
+// call that never settles is quick; not part of the package's API.
+const TEST_GRACE_MS = Symbol.for("wasiverse.testGraceMs");
 
 let cachedNative = null;
 let nativeDir = null;
@@ -610,6 +613,7 @@ function serveSync(ev, handlers) {
       }
     case "file": {
       const adapter = handlers.served.get(ev.mount);
+      if (unsettled.has(adapter)) return { kind: "file", error: cutOff(ev) };
       try {
         const reply = adapter.dispatchSync(ev.request);
         if (dropped(reply)) {
@@ -638,6 +642,59 @@ function serveSync(ev, handlers) {
     default:
       throw invalid(`an event this package does not know: ${ev.kind}`);
   }
+}
+
+// How long a mount's call that a stop cut short, or a close a stop or a leave makes, is awaited.
+// A call that has not settled by then never may, so its mount is called no more: a second call
+// beside one still in flight would ask the mount twice at once.
+const GRACE_MS = 1000;
+// The grace a check gives in its place, or null for the library's own.
+let testGraceMs = null;
+
+// The mounts a call of which did not settle within the grace. Nothing reaches one again.
+const unsettled = new WeakSet();
+
+// The answer to a call for a mount that is called no more. A close that keeps nothing is a stop
+// letting a file go, and needs no word in the record; any other call is the mount's fault.
+function cutOff(ev) {
+  const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
+  if (close !== null && typeof close === "object" && close.commit === false) {
+    return { errno: "Canceled", message: "interrupted", is_fault: false };
+  }
+  return { errno: "Io", message: `the mount at ${ev.mount} is called no more, since a call of its never settled`, is_fault: true };
+}
+
+// Wait for `pending` for at most the grace: true if it settled by then. Its rejection, then or
+// later, is caught here, so it never fires as an unhandled one.
+function settlesInGrace(pending) {
+  let timer = null;
+  const settled = pending.then(() => true, () => true);
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), testGraceMs ?? GRACE_MS);
+  });
+  return Promise.race([settled, late]).finally(() => clearTimeout(timer));
+}
+
+// Mark the mount of `ev` as called no more, and the fault its call is answered with. The fault
+// is kept for the call's record too: the engine stops the program at the stop's interrupt before
+// it records the answer.
+function leftUnsettled(adapter, ev, handlers) {
+  unsettled.add(adapter);
+  const ms = testGraceMs ?? GRACE_MS;
+  const message = `the mount at ${ev.mount} did not settle its call within ${ms} ms of the stop, and is called no more`;
+  const kind = Object.keys(ev.request ?? {})[0] ?? "call";
+  const method = kind.replace(/[A-Z]/g, (c, i) => (i === 0 ? "" : "_") + c.toLowerCase());
+  handlers.lateFaults = [...(handlers.lateFaults ?? []), { method, path: ev.mount, error: message }];
+  return { errno: "Io", message, is_fault: true };
+}
+
+// A run's or a turn's result, with each fault the library kept that its record lacks.
+function withLateFaults(result, handlers) {
+  const late = handlers.lateFaults ?? [];
+  const files = result.files;
+  if (late.length === 0 || !files) return result;
+  const missing = late.filter((f) => !files.faults.some((g) => g.error === f.error));
+  return { ...result, files: { ...files, faults: [...files.faults, ...missing] } };
 }
 
 // Wait for `work`, or for the signal or `limitMs`, whichever comes first. A result that stopped
@@ -713,16 +770,22 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
       }
     case "file": {
       const adapter = handlers.served.get(ev.mount);
+      if (unsettled.has(adapter)) return { kind: "file", error: cutOff(ev) };
       // A close that keeps nothing is how a stop lets each open file go, so it still reaches
-      // the mount once the signal has aborted.
+      // the mount once the signal has aborted, and it is awaited for the grace alone.
       const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
       const keepsNothing = close !== null && typeof close === "object" && close.commit === false;
       try {
-        const out = await race(() => adapter.dispatchAsync(ev.request), keepsNothing ? null : fileSignal, limitMs);
+        if (keepsNothing) {
+          const pending = Promise.resolve().then(() => adapter.dispatchAsync(ev.request));
+          if (!(await settlesInGrace(pending))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
+          return { kind: "file", reply: await pending };
+        }
+        const out = await race(() => adapter.dispatchAsync(ev.request), fileSignal, limitMs);
         if (out.stopped) {
-          // A cancel's closes come next, and the mount is never asked twice at once, so the
-          // call the cancel cut short is awaited first. Its rejection is caught here.
-          if (out.stopped === "cancelled") await out.pending.catch(() => {});
+          // The stop's closes come next, and the mount is never asked twice at once, so the
+          // call the stop cut short is awaited first, for the grace at most.
+          if (!(await settlesInGrace(out.pending))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
           return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         }
         return { kind: "file", reply: out.value };
@@ -785,7 +848,7 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
       } catch (err) {
         throw normalizeError(err);
       }
-      if (ev.kind === "done") return new Completed(ev.result);
+      if (ev.kind === "done") return new Completed(withLateFaults(ev.result, handlers));
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
       // An answer this package built; `pending` is read as its own, never from a prototype.
@@ -818,6 +881,7 @@ function leaveRun(stepper, handlers, serve = (ev) => wire(serveSync(ev, handlers
 // time, each awaited before the next, so the mount is never asked twice at once, and the
 // caller's promise settles only after the last. A close that fails is let go, since the call
 // has no result to hold it, and its rejection is caught, so it never fires as an unhandled one.
+// A close that has not settled within the grace leaves its mount called no more.
 function closesLater(handlers) {
   const kept = [];
   return {
@@ -827,11 +891,10 @@ function closesLater(handlers) {
     },
     async made() {
       for (const ev of kept.splice(0)) {
-        try {
-          await handlers.served.get(ev.mount).dispatchAsync(ev.request);
-        } catch {
-          // The leave's error is the one the caller sees.
-        }
+        const adapter = handlers.served.get(ev.mount);
+        if (unsettled.has(adapter)) continue;
+        const pending = Promise.resolve().then(() => adapter.dispatchAsync(ev.request));
+        if (!(await settlesInGrace(pending))) unsettled.add(adapter);
       }
     },
   };
@@ -1293,6 +1356,18 @@ Object.defineProperty(module.exports, TEST_SENDABLE_CHARS, {
       throw invalid("this build of wasiverse has no test switches, so it takes no test limit on the text sent");
     }
     testSendableChars = chars;
+  },
+  enumerable: false,
+});
+
+// Only an addon built with the test switches takes a grace of a check's own, so a check of a
+// call that never settles waits less than the library's second.
+Object.defineProperty(module.exports, TEST_GRACE_MS, {
+  set(ms) {
+    if (ms !== null && !hasTestSwitches(loadNative())) {
+      throw invalid("this build of wasiverse has no test switches, so it takes no test grace");
+    }
+    testGraceMs = ms;
   },
   enumerable: false,
 });
