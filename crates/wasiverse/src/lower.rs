@@ -750,13 +750,16 @@ pub(crate) fn root_serves_tmp(root: Option<&Root>, grants: &[Grant], mounts: &[M
 
 /// The largest request the engine copies out of the program before the host side reads it:
 /// what results allow when they are on, else what the tools allow, else the caller's own limit.
+/// The caller's own limit is for a raw host, which results never share the door with, so it
+/// never bounds a display: displays with no limit have no cap, and the engine then copies only a
+/// frame that lies wholly in the program's memory, which the memory limit bounds.
 pub(crate) fn pre_copy_cap(
     results: Option<&ResultHost>,
     tools: Option<&ToolHost>,
     own: Option<usize>,
 ) -> Option<usize> {
     match (results, tools) {
-        (Some(r), t) => r.pre_copy_cap(t.map(ToolHost::pre_copy_cap)).or(own),
+        (Some(r), t) => r.pre_copy_cap(t.map(ToolHost::pre_copy_cap)),
         (None, Some(t)) => Some(t.pre_copy_cap()),
         (None, None) => own,
     }
@@ -906,6 +909,22 @@ mod tests {
         assert!(!root_serves_tmp(root, &[], &[mount("/tmp/inner")]));
         let grant = Grant::writable("/somewhere", "/tmp");
         assert!(!root_serves_tmp(root, &[grant], &[]));
+    }
+
+    #[test]
+    fn displays_with_no_output_limit_are_copied_whole_whatever_the_host_call_limit() {
+        let own = Some(1 << 20);
+        let alone = ResultHost::new(None, false);
+        assert_eq!(pre_copy_cap(Some(&alone), None, own), None);
+        let shared = ResultHost::new(None, true);
+        let tools = ToolHost::new(Vec::new(), false, None, None);
+        assert_eq!(pre_copy_cap(Some(&shared), Some(&tools), own), None);
+        let roomed = ResultHost::new(Some(10), false);
+        assert_eq!(
+            pre_copy_cap(Some(&roomed), None, Some(1)),
+            Some(6 * 10 + 1024)
+        );
+        assert_eq!(pre_copy_cap(None, None, own), own);
     }
 }
 

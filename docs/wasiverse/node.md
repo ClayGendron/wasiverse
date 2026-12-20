@@ -204,7 +204,7 @@ console.log(done.displays.map((d) => d.data["text/plain"]));
 [ "'east'" ]
 ```
 
-The displays share the room `maxOutputBytes` gives, apart from the output streams. A display that does not fit is cut to the room left, and `displaysTruncated` is then `true`. Only the `python` program takes these options.
+The displays share the room `maxOutputBytes` gives, apart from the output streams. A display that does not fit is cut to the room left, and `displaysTruncated` is then `true`. With `maxOutputBytes: null` the displays have no limit either, and each is kept whole, as large as the program's memory can hold. Only the `python` program takes these options.
 
 ## Sessions and Snapshots
 

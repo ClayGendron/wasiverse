@@ -107,6 +107,8 @@ print(len(done.displays), "figure,", png[:4])
 1 figure, b'\x89PNG'
 ```
 
+The displays share the room `max_output_bytes` gives, and `done.displays_truncated` is true when one was cut to fit. With `max_output_bytes=None` they have no limit, and each is kept whole, as large as the program's memory can hold.
+
 ## In One Line
 
 Python in wasiverse is CPython with its scientific and document packages compiled in, a fixed set you can list for a model, and room for pure-Python code of your own.

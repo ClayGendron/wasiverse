@@ -180,8 +180,9 @@ impl ResultHost {
     /// The largest frame the engine copies before it asks: room for the display's every byte
     /// escaped, and the envelope; `tool_cap`, the tool host's own, when that is larger, since a
     /// frame's kind is not known before it is copied and no display that fits its room may be
-    /// lost; `None` while displays have no limit. With tools the copy is so bounded by the larger
-    /// of a display's room and a tool request's cap of 1 MiB.
+    /// lost; `None` while displays have no limit, when only the program's memory bounds the copy.
+    /// With tools the copy is so bounded by the larger of a display's room and a tool request's
+    /// cap of 1 MiB.
     pub(crate) fn pre_copy_cap(&self, tool_cap: Option<usize>) -> Option<usize> {
         let spent = self.records >= RECORDS;
         if self.room.is_none() && !spent {

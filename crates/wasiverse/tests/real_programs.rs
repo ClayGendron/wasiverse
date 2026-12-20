@@ -673,3 +673,54 @@ fn a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before() {
     assert_eq!(done.displays.len(), 1, "{}", text(&done.stdout));
     assert!(!done.displays_truncated);
 }
+
+/// The text of a display: its `text/plain`.
+fn plain(display: &wasiverse::results::Display) -> &str {
+    match display.get("text/plain") {
+        Some(wasiverse::results::DisplayData::Text(t)) => t,
+        other => panic!("no text/plain: {other:?}"),
+    }
+}
+
+/// With no output limit, a value and a display larger than the limit on one host call are kept
+/// whole, in a run and in a session's turn: lifting the output limit loses nothing.
+#[test]
+fn a_large_value_and_display_are_kept_with_no_output_limit() {
+    let Some((_store, wv)) = front_door(&["python"]) else {
+        return;
+    };
+    let unbounded = RunOptions {
+        results: wasiverse::results::Results::Values,
+        max_output_bytes: None,
+        ..RunOptions::default()
+    };
+    let code = "display('y' * (3 << 20))\nprint('after')\n'x' * (3 << 20)";
+    let done = wv.run("python", &["-c", code], unbounded).unwrap();
+    // Measured, not shown: a display lost to standard output is megabytes long.
+    let said = |done: &Completed| (done.exit_code, done.stdout.len(), done.stderr.len());
+    assert_eq!(said(&done), (Some(0), 6, 0), "{}", done.displays_truncated);
+    let value = done.value.as_ref().expect("the value is kept");
+    assert_eq!(plain(value).len(), (3 << 20) + 2);
+    assert_eq!(done.displays.len(), 1);
+    assert_eq!(plain(&done.displays[0]).len(), (3 << 20) + 2);
+    assert!(!done.displays_truncated);
+
+    let s = wv
+        .open_session(
+            "python",
+            SessionOptions {
+                results: wasiverse::results::Results::Values,
+                max_output_bytes: None,
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap();
+    let done = s.run(code, TurnOptions::default()).unwrap();
+    assert_eq!(said(&done), (Some(0), 6, 0), "{}", done.displays_truncated);
+    assert_eq!(
+        done.value.as_ref().map(|v| plain(v).len()),
+        Some((3 << 20) + 2)
+    );
+    assert_eq!(done.displays.len(), 1);
+    assert!(!done.displays_truncated);
+}

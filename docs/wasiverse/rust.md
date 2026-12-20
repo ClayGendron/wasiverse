@@ -384,6 +384,8 @@ fn main() -> Result<(), wasiverse::Error> {
 saved sales.png, 1 figure in all
 ```
 
+The displays share the room `max_output_bytes` gives, and `displays_truncated` is `true` when one was cut to fit. With `max_output_bytes: None` they have no limit, and each is kept whole, as large as the program's memory can hold.
+
 Results are for the `python` program, and `run_wasm` refuses them. A session takes `results` in its `SessionOptions`.
 
 ## A Store of Your Own
