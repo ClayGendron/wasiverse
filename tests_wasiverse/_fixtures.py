@@ -35,6 +35,18 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         process().clock = saved_clock
 
 
+def release_tag(program: str) -> str:
+    """The release the catalog names for `program`, which is the folder a store keeps its files in.
+    A release job puts its own catalog in place of the tree's, so a check reads it, not a tag."""
+    import tomllib
+
+    catalog = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
+    for entry in catalog["programs"]:
+        if entry["name"] == program:
+            return str(entry.get("release_tag") or catalog["release_tag"])
+    raise KeyError(program)
+
+
 # Where a staged file of each program is found: Python's set under build/artifacts by its name
 # there, and every other guest under build/guests by the last part of its store path.
 _STAGED_PYTHON_NAMES = {"python-MANIFEST": "MANIFEST", "python-SHA256SUMS": "SHA256SUMS"}

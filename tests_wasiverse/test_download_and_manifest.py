@@ -21,7 +21,7 @@ import wasiverse
 from wasiverse import _download, cli
 from wasiverse._process import process
 
-from tests_wasiverse._fixtures import require_staged_python_set
+from tests_wasiverse._fixtures import release_tag, require_staged_python_set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -185,7 +185,7 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
     require_staged_python_set(checkout_art)
 
     # Build a minimal valid manifest pointing at a loopback HTTP server serving the real Python
-    # artifact set files (MANIFEST, SHA256SUMS, snapshot, plain, stdlib) under wasiverse-v0.1.0.
+    # artifact set files (MANIFEST, SHA256SUMS, snapshot, plain, stdlib) under the catalog's tag.
     files_to_serve = {
         "python-snapshot.wasm": checkout_art / "python-snapshot.wasm",
         "python.wasm": checkout_art / "python.wasm",
@@ -193,7 +193,8 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         "python-MANIFEST": checkout_art / "MANIFEST",
         "python-SHA256SUMS": checkout_art / "SHA256SUMS",
     }
-    routes = {f"/wasiverse-v0.1.0/{name}": p.read_bytes() for name, p in files_to_serve.items()}
+    tag = release_tag("python")
+    routes = {f"/{tag}/{name}": p.read_bytes() for name, p in files_to_serve.items()}
     httpd, base_url, handler_cls = _start_http_server(routes)
     try:
         store_dir = tmp_path / "store"

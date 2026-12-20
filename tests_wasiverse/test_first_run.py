@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import require_built_guest
+from tests_wasiverse._fixtures import release_tag, require_built_guest
 from tests_wasiverse._install import (
     DEMO_TAG,
     DemoCatalog,
@@ -53,7 +53,7 @@ def test_a_first_run_of_jq_fetches_jqs_files_and_runs_it(tmp_path: Path) -> None
         )
         assert (done.returncode, done.stdout) == (0, b"1\n")
         assert sorted(server.paths) == sorted(
-            f"/wasiverse-v0.1.0/{f['asset_name']}" for f in program_files("jq")
+            f"/{release_tag('jq')}/{f['asset_name']}" for f in program_files("jq")
         )
         again = subprocess.run(argv, env=env, capture_output=True, stdin=subprocess.DEVNULL)
         assert (again.returncode, again.stdout, again.stderr) == (0, b"1\n", b"")

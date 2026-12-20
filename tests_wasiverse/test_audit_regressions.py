@@ -17,6 +17,7 @@ from tests_wasiverse._fixtures import (
     _skip_or_fail,
     _wasiverse_test_env,
     artifacts_ready,
+    release_tag,
     require_built_guest,
 )
 from tests_wasiverse._stored_modules import run_wasm_both
@@ -87,12 +88,12 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     for guest, src in (("awk", awk_src), ("utils", utils_src), ("js", js_src)):
         require_built_guest(guest, (src.name,), GUESTS_DIR)
 
-    # Stage an ArtifactStore layout (<root>/wasiverse-v0.1.0/<local_path>) with zero repo fallback.
+    # Stage an ArtifactStore layout (<root>/<release tag>/<local_path>) with zero repo fallback.
     store_root = tmp_path / "store"
     for rel, src in (
-        ("wasiverse-v0.1.0/awk/awk.wasm", awk_src),
-        ("wasiverse-v0.1.0/utils/wasiverse-utils.wasm", utils_src),
-        ("wasiverse-v0.1.0/js/js.wasm", js_src),
+        (f"{release_tag('awk')}/awk/awk.wasm", awk_src),
+        (f"{release_tag('utils')}/utils/wasiverse-utils.wasm", utils_src),
+        (f"{release_tag('js')}/js/js.wasm", js_src),
     ):
         dest = store_root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +118,7 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     assert r_node.exit_code == 0 and r_node.stdout.strip() == b"42"
 
     # Tampering a staged guest binary must fail pinned SHA-256 verification cleanly.
-    tampered_awk = store_root / "wasiverse-v0.1.0/awk/awk.wasm"
+    tampered_awk = store_root / release_tag("awk") / "awk" / "awk.wasm"
     data = bytearray(tampered_awk.read_bytes())
     data[-1] ^= 0xFF
     tampered_awk.write_bytes(bytes(data))
@@ -135,8 +136,8 @@ def test_perl_program_mounts_stdlib_and_runs_from_catalog(
 
     store_root = tmp_path / "perl-store"
     for rel, src in (
-        ("wasiverse-v0.1.0/perl/perl-reactor.wasm", perl_rx),
-        ("wasiverse-v0.1.0/perl/perl-lib.zip", perl_lib),
+        (f"{release_tag('perl')}/perl/perl-reactor.wasm", perl_rx),
+        (f"{release_tag('perl')}/perl/perl-lib.zip", perl_lib),
     ):
         dest = store_root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)

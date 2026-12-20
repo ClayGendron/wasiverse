@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -843,6 +844,9 @@ def test_every_image_is_pinned_by_digest_and_a_line_without_one_is_refused() -> 
 # The committed pins of a lane without Stage 1.
 
 COMMITTED = REPO_ROOT / "manifests" / "artifacts.toml"
+# The release the committed catalog names. A release job puts its own catalog in its place, for
+# its own tag, so the checks read the tag there.
+COMMITTED_TAG = str(tomllib.loads(COMMITTED.read_text(encoding="utf-8"))["release_tag"])
 
 
 def published_release(tmp: Path, manifest: str) -> Path:
@@ -868,14 +872,14 @@ def committed_copy(tmp: Path, text: str) -> Path:
     return path
 
 
-def check_pins(manifest: Path, release: Path, tag: str = "wasiverse-v0.1.0") -> Any:
+def check_pins(manifest: Path, release: Path, tag: str = COMMITTED_TAG) -> Any:
     args = ["check", "--manifest", str(manifest), "--release", f"{tag}={release}"]
     return run_script("committed_pins", *args)
 
 
 def test_the_committed_pins_name_each_release_once() -> None:
     done = run_script("committed_pins", "tags", "--manifest", str(COMMITTED))
-    assert (done.returncode, done.stdout) == (0, "wasiverse-v0.1.0\n"), done.stderr
+    assert (done.returncode, done.stdout) == (0, f"{COMMITTED_TAG}\n"), done.stderr
 
 
 def test_a_manifest_its_release_published_passes(tmp_path: Path) -> None:
@@ -938,8 +942,9 @@ def test_a_release_not_given_and_a_strange_tag_are_refused(tmp_path: Path) -> No
     release = published_release(tmp_path, text)
     done = check_pins(COMMITTED, release, tag="wasiverse-v9.9.9")
     assert done.returncode == 1
-    assert "no release folder for wasiverse-v0.1.0" in done.stderr
-    strange = committed_copy(tmp_path, text.replace('"wasiverse-v0.1.0"', '"../v0"'))
+    assert f"no release folder for {COMMITTED_TAG}" in done.stderr
+    assert f'"{COMMITTED_TAG}"' in text
+    strange = committed_copy(tmp_path, text.replace(f'"{COMMITTED_TAG}"', '"../v0"'))
     done = run_script("committed_pins", "tags", "--manifest", str(strange))
     assert done.returncode == 1
     assert "not a release tag" in done.stderr
