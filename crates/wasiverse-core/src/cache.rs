@@ -314,17 +314,16 @@ impl ModuleCache {
     /// record holds the BLAKE3 digest of the bytes it wrote and a stamp of the file it wrote them
     /// to. A file the stamp names is trusted without a read. A file it does not name, as in a
     /// cache copied from another folder or host, is not run: the record came with the copy, and
-    /// whoever made the copy could write any bytes and a record that matches them. The program is
-    /// compiled again, and the refusal says whether the copy's bytes matched its record, so a
-    /// caller can see why.
+    /// whoever made the copy could write any bytes and a record that matches them. Such a file is
+    /// not read, since no bytes it holds could make it usable: the program is compiled again, and
+    /// the refusal says the record names another file and that a copy is used only when trusted.
     ///
     /// With `trust_copied_cache`, the caller vouches for its copies: such a file is read whole and
     /// used when its digest is the record's, and its stamp is written into the record, so the next
     /// run reads nothing, or, where the folder may not be written, every run reads it. Even then a
     /// file whose bytes or program differ from its record is compiled again.
     ///
-    /// A question, `Purpose::Ask`, writes nothing, and by default it reads no file the stamp
-    /// does not name: it only says that a load would not use one.
+    /// A question, `Purpose::Ask`, writes nothing.
     ///
     /// None of this guards against whoever may write the cache folder: such a writer can write an
     /// entry and a record whose stamp names it. The folder must be its owner's alone, which the
@@ -375,22 +374,16 @@ impl ModuleCache {
         if says("file=") == Some(stamp.as_str()) {
             return Ok(file);
         }
-        let stale = "it is not the file its record was written with";
-        if purpose == Purpose::Ask && !self.config.trust_copied_cache {
-            return Err(refused(stale));
+        // Without the caller's trust no bytes could make the file usable, so it is not read.
+        if !self.config.trust_copied_cache {
+            return Err(refused(
+                "its record was written for another file, as a copy's is, and a copied cache is \
+                 used only when the caller trusts it",
+            ));
         }
         let mut file = file;
         let digest = record.split_whitespace().next().unwrap_or("");
-        let matches = blake3_of_file(&mut file)? == digest;
-        if !self.config.trust_copied_cache {
-            return Err(refused(if matches {
-                "it is a copy of the file its record was written with, and a copied cache is \
-                 used only when the caller trusts it"
-            } else {
-                stale
-            }));
-        }
-        if !matches {
+        if blake3_of_file(&mut file)? != digest {
             return Err(refused("it is not the bytes its record names"));
         }
         if purpose == Purpose::Ask {
@@ -600,6 +593,19 @@ impl ModuleCache {
         wasm_bytes: &[u8],
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String, bool), CoreError> {
+        self.load_or_compile_bytes(engine, wasm_bytes, expected_sha256, true)
+    }
+
+    /// Load or compile `wasm_bytes`, looking in the cache first only when `look` is set. A caller
+    /// that has just looked for the same program passes `false`, so an entry it refused is not
+    /// read again and its warning is given once.
+    fn load_or_compile_bytes(
+        &self,
+        engine: &Engine,
+        wasm_bytes: &[u8],
+        expected_sha256: Option<&str>,
+        look: bool,
+    ) -> Result<(Module, String, bool), CoreError> {
         let actual_sha256 = sha256_hex(wasm_bytes);
         if let Some(expected) = expected_sha256
             && actual_sha256 != expected
@@ -610,8 +616,9 @@ impl ModuleCache {
         }
 
         let has_start = crate::imports::wasm_has_start_section(wasm_bytes);
-        if let Some((cached, _cached_start)) =
-            self.try_load_cached_with_start_info(engine, &actual_sha256)?
+        if look
+            && let Some((cached, _cached_start)) =
+                self.try_load_cached_with_start_info(engine, &actual_sha256)?
         {
             self.in_memory
                 .lock()
@@ -696,7 +703,8 @@ impl ModuleCache {
             return Ok((cached, expected.to_string(), has_start));
         }
         let bytes = std::fs::read(wasm_path)?;
-        self.load_or_compile_wasm_with_start_info(engine, &bytes, expected_sha256)
+        // With a hash given, the cache was just asked for it, so it is not asked again.
+        self.load_or_compile_bytes(engine, &bytes, expected_sha256, expected_sha256.is_none())
     }
 
     /// Verify all `.cwasm` entries in the configured cache directory that carry `.blake3` sidecars.
@@ -1033,14 +1041,17 @@ mod tests {
     }
 
     /// By default a copied cache is not loaded, as it was before copies could be checked: its
-    /// record came with the copy, so it vouches for nothing. The program is compiled again, and
-    /// the entry is written anew with a record that names it.
+    /// record came with the copy, so it vouches for nothing. The copy is not read, since nothing
+    /// it holds would change that. The program is compiled again, and the entry is written anew
+    /// with a record that names it.
     #[test]
     fn a_copied_entry_is_compiled_again_by_default() {
         let filled = Filled::new();
         let copied = filled.copy("copied");
         let before = record(&copied);
+        let read = hashed();
         assert!(!filled.loads(&copied, false), "a copy was trusted");
+        assert_eq!(hashed(), read, "a refused copy was read");
         assert_eq!(
             record(&copied),
             before,
@@ -1080,6 +1091,30 @@ mod tests {
             "the restamped entry is the file"
         );
         assert_eq!(hashed(), before + size, "the stamp was not written again");
+    }
+
+    /// A program read from a file, with its hash given, looks in the cache once: a miss is
+    /// compiled with no second look, so an entry checked and refused is read and reported once.
+    #[test]
+    fn a_program_from_a_file_looks_in_the_cache_once() {
+        let filled = Filled::new();
+        let flipped = filled.copy("flipped");
+        let path = entry(&flipped);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.len() / 2;
+        bytes[at] ^= 0x01;
+        std::fs::write(&path, &bytes).unwrap();
+        let wasm = filled.tmp.path().join("program.wasm");
+        std::fs::write(&wasm, &filled.wasm).unwrap();
+        let read = hashed();
+        cache(&filled.engine, &flipped, true)
+            .load_or_compile_wasm_file(&filled.engine, &wasm, Some(&filled.sha))
+            .unwrap();
+        assert_eq!(
+            hashed(),
+            read + bytes.len() as u64,
+            "the entry was read again"
+        );
     }
 
     /// Trust reaches only a copy whose bytes and program are the ones its record names.

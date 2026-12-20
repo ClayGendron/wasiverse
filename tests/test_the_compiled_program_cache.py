@@ -36,7 +36,8 @@ print(json.dumps([done.exit_code, done.stdout.decode(), done.fuel_used,
 TRUSTING_CALL = r"""
 import json, sys, wasiverse
 wv = wasiverse.Wasiverse(cache_dir=sys.argv[1], trust_copied_cache=sys.argv[2] == "yes")
-done = wv.run("python", ["-c", "print(1)"], timeout_s=None)
+for _ in range(2):
+    done = wv.run("python", ["-c", "print(1)"], timeout_s=None)
 stats = wasiverse.stats()
 print(json.dumps([done.exit_code, done.stdout.decode(),
                   {k: stats[k] for k in ("compiled", "loaded_from_cache", "written_to_cache")}]))
@@ -86,10 +87,19 @@ def test_a_cache_folder_others_can_write_is_neither_read_nor_written(
 
 
 def _trusting_call(cache: Path, trust: bool) -> tuple[list[Any], str]:
-    """One call through `Wasiverse(cache_dir=cache, trust_copied_cache=trust)`, in a new process."""
+    """Two calls through one `Wasiverse(cache_dir=cache, trust_copied_cache=trust)`, in a new
+    process that prints every warning it is given, not only the first from each line."""
     env = {**os.environ, "WASIVERSE_STORE": str(TEST_ARTIFACTS_DIR)}
     env.pop("WASIVERSE_CACHE", None)
-    args = [sys.executable, "-c", TRUSTING_CALL, str(cache), "yes" if trust else "no"]
+    args = [
+        sys.executable,
+        "-W",
+        "always",
+        "-c",
+        TRUSTING_CALL,
+        str(cache),
+        "yes" if trust else "no",
+    ]
     out = subprocess.run(args, capture_output=True, text=True, env=env, timeout=900)
     assert out.returncode == 0, out.stderr[-2000:]
     return json.loads(out.stdout.splitlines()[-1]), out.stderr
@@ -108,7 +118,8 @@ def test_a_copied_cache_is_used_only_when_the_caller_trusts_it(
 ) -> None:
     """A compiled program is native code, and a copied cache's record came with the copy. So by
     default a copy is not loaded: Python is compiled again, a warning says why, and the entry is
-    written anew. With `trust_copied_cache=True` the copy is loaded and nothing is compiled."""
+    written anew. The warning is given once, though the process runs Python twice. With
+    `trust_copied_cache=True` the copy is loaded and nothing is compiled."""
     made = tmp_path / "made"
     made.mkdir(mode=0o700)
     (exit_code, out, stats), _ = _trusting_call(made, False)
@@ -124,7 +135,7 @@ def test_a_copied_cache_is_used_only_when_the_caller_trusts_it(
     (exit_code, out, stats), said = _trusting_call(plain, False)
     assert (exit_code, out) == (0, "1\n")
     assert stats == {"compiled": 1, "loaded_from_cache": 0, "written_to_cache": 1}, stats
-    assert "a copied cache is used only when the caller trusts it" in said, said[-2000:]
+    assert said.count("a copied cache is used only when the caller trusts it") == 1, said[-2000:]
     (_, _, stats), _ = _trusting_call(plain, False)
     assert stats == {"compiled": 0, "loaded_from_cache": 1, "written_to_cache": 0}, stats
 
