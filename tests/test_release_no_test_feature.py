@@ -1,0 +1,111 @@
+"""The check that the shipped binaries were built without the feature made for tests: it reads the
+packed command whole, each extension module in a wheel, and each addon in an npm package, and
+fails on any that holds the feature's word, or on a package with nothing to read."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from tests._fixtures import REPO_ROOT
+
+SCRIPT = REPO_ROOT / "release" / "no_test_feature.py"
+CLEAN = b"\x7fELF built for users: --cache-dir, download, run"
+MARKED = b"\x7fELF unknown option --allow-unattested-test-manifest for download"
+
+
+def script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("no_test_feature", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["no_test_feature"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def wheel(path: Path, members: dict[str, bytes]) -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("wasiverse/__init__.py", b"")
+        for name, data in members.items():
+            z.writestr(name, data)
+    return path
+
+
+def package(path: Path, members: dict[str, bytes]) -> Path:
+    with tarfile.open(path, "w:gz") as t:
+        for name, data in {"package/package.json": b"{}", **members}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    return path
+
+
+def run(capsys: pytest.CaptureFixture[str], *paths: Path) -> tuple[int, str, str]:
+    code = script().main([str(p) for p in paths])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_binaries_built_without_the_feature_pass_and_each_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = tmp_path / "wasiverse-1.2.3-x86_64-unknown-linux-gnu"
+    command.write_bytes(CLEAN)
+    whl = wheel(tmp_path / "w.whl", {"wasiverse/_native.abi3.so": CLEAN})
+    tgz = package(tmp_path / "n.tgz", {"package/wasiverse.node": CLEAN})
+    code, out, err = run(capsys, command, whl, tgz)
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        f"{command.name}: built without the test feature",
+        "w.whl!wasiverse/_native.abi3.so: built without the test feature",
+        "n.tgz!package/wasiverse.node: built without the test feature",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["command", "wheel", "npm package"])
+def test_a_binary_that_holds_the_features_word_fails_by_name(
+    kind: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if kind == "command":
+        path = tmp_path / "wasiverse.exe"
+        path.write_bytes(MARKED)
+        label = "wasiverse.exe"
+    elif kind == "wheel":
+        path = wheel(tmp_path / "w.whl", {"wasiverse/_native.pyd": MARKED})
+        label = "w.whl!wasiverse/_native.pyd"
+    else:
+        path = package(tmp_path / "n.tgz", {"package/wasiverse.node": MARKED.upper()})
+        label = "n.tgz!package/wasiverse.node"
+    code, _, err = run(capsys, path)
+    assert code == 1
+    assert f"ERROR: {label} holds 'unattested'" in err
+
+
+@pytest.mark.parametrize("kind", ["wheel", "npm package"])
+def test_a_package_with_no_binary_to_read_fails(
+    kind: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if kind == "wheel":
+        path = wheel(tmp_path / "w.whl", {"wasiverse/_native.pyi": MARKED})
+    else:
+        path = package(tmp_path / "n.tgz", {"package/index.js": MARKED})
+    code, _, err = run(capsys, path)
+    assert code == 1
+    assert "holds no binary to check" in err
+
+
+def test_a_file_that_cannot_be_read_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = tmp_path / "w.whl"
+    broken.write_bytes(b"not a zip")
+    assert run(capsys, broken)[0] == 2
+    assert run(capsys, tmp_path / "absent")[0] == 2
+    assert script().main([]) == 2

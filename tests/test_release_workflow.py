@@ -1882,6 +1882,7 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
         '"$binary" download python --allow-unattested-test-manifest',
         "unknown option '--allow-unattested-test-manifest' for download",
         "native_download_unattested_for_test",
+        'py release/no_test_feature.py "$binary" incoming/packed/*.whl "$platform_tgz"',
         "cargo test --workspace --locked",
         f"cargo test --locked -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e",
     )
@@ -1895,3 +1896,64 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
         run = scripts(job(ci, name))
         assert f"-p wasiverse --all-targets --features {TEST_FEATURE} -- -D warnings" in run, name
         assert f"cargo test -p wasiverse --features {TEST_FEATURE} --lib --test delivery_e2e" in run
+
+
+# Folders whose files no build of wasiverse reads.
+NOT_WASIVERSE = {".git", "target", "node_modules", "build", "wasi-python", ".venv"}
+
+
+def _cargo_manifests() -> list[Path]:
+    found = []
+    for folder, subfolders, files in os.walk(REPO_ROOT):
+        subfolders[:] = [d for d in subfolders if d not in NOT_WASIVERSE]
+        found += [Path(folder, f) for f in files if f == "Cargo.toml"]
+    return sorted(found)
+
+
+def _named_features(table: Any) -> list[str]:
+    """Every feature a dependency table, or a table of them, names."""
+    names: list[str] = []
+    if isinstance(table, dict):
+        features = table.get("features")
+        if isinstance(features, list):
+            names += [str(f) for f in features]
+        for value in table.values():
+            names += _named_features(value)
+    return names
+
+
+def test_no_build_that_ships_can_be_given_the_test_feature(wf: dict[str, Any]) -> None:
+    """Beside a job's own command line, the test feature could reach a build that ships by the
+    workflow's environment or a cargo configuration file, with `--cfg feature=...` in the flags
+    rustc is given; by the Python package's features, which every wheel is built with; or by a
+    crate's features, the default ones or those a crate names for one it depends on. None of
+    these names it, and the jobs that build only to test it are the only ones that do."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    release = WORKFLOW.read_text(encoding="utf-8")
+    ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    ci = yaml.safe_load(ci_text)
+    for workflow in (wf, ci):
+        outside_jobs = {k: v for k, v in workflow.items() if k != "jobs"}
+        assert TEST_FEATURE not in yaml.safe_dump(outside_jobs)
+    # No flags for rustc in the release at all, and none that set a cfg in CI.
+    assert "RUSTFLAGS" not in release
+    for line in ci_text.splitlines():
+        if "RUSTFLAGS" in line:
+            assert "--cfg" not in line and TEST_FEATURE not in line, line
+    for folder, subfolders, files in os.walk(REPO_ROOT):
+        subfolders[:] = [d for d in subfolders if d not in NOT_WASIVERSE]
+        if Path(folder).name == ".cargo":
+            assert not {"config", "config.toml"} & set(files), folder
+    pyproject = tomllib.loads((REPO_ROOT / "python" / "pyproject.toml").read_text("utf-8"))
+    assert pyproject["tool"]["maturin"]["features"] == ["extension-module"]
+    manifests = _cargo_manifests()
+    assert REPO_ROOT / "crates" / "wasiverse" / "Cargo.toml" in manifests
+    for path in manifests:
+        cargo = tomllib.loads(path.read_text(encoding="utf-8"))
+        for feature, turns_on in cargo.get("features", {}).items():
+            if feature != TEST_FEATURE:
+                named = [f for f in turns_on if f.split("/")[-1] == TEST_FEATURE]
+                assert not named, (path, feature, named)
+        tables = {k: v for k, v in cargo.items() if k != "features"}
+        assert TEST_FEATURE not in _named_features(tables), path

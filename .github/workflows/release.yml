@@ -1622,6 +1622,9 @@ jobs:
           got="$(cd "$proj" && npx --no-install wasiverse --version)"
           [ "$got" = "$want" ] || { echo "ERROR: the npm command says '$got'" >&2; exit 1; }
           echo "npm under Node: $got"
+          # Every name the test feature adds holds one word, so the three binaries a user installs,
+          # the command, the wheel's extension and the npm package's addon, must hold it nowhere.
+          py release/no_test_feature.py "$binary" incoming/packed/*.whl "$platform_tgz"
           if [ -n "$BUN_PIN" ]; then
             py release/release_pins.py fetch "$BUN_PIN" --out build/bun
             py -m zipfile -e "build/bun/${BUN_PIN}" build/bun
