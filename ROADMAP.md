@@ -166,12 +166,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Where.** `crates/wasiverse-core/src/cache.rs:open_entry`.
 - **Why it waits.** It needs a design for where the key lives and how an image carries it.
 
-### `wasiverse verify --cache` says where a copy came from
-
-- **Today.** `verify --cache` checks each entry's folder and file, and that its bytes hash to the digest in the record beside it. It never compares the record's stamp with the file. So a poisoned copied folder is reported as `"ok": true`, though a default run refuses it.
-- **Wanted.** The command compares the stamp as a run does. An entry with a stale stamp is counted and listed on its own, as a copy that is used only when the caller trusts copies. A decision on whether such an entry sets exit status 1.
-- **Where.** `crates/wasiverse/src/cli/verify.rs` (`verify_cache`, `CacheVerifyReport`), `crates/wasiverse-core/src/cache.rs:open_entry`.
-
 ### The Windows cache stamp on a network share
 
 - **Today.** On Windows the stamp holds the file index, the creation time, the size, and the last-write time. A share whose index changes between opens makes the stamp stale at every start. Then every start compiles, about 24 to 38 seconds for Python, with a warning that wrongly says the file is a copy.
@@ -593,11 +587,11 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ## Security hardening
 
-### Host opens set `O_NOCTTY`
+### Remaining caller-path opens set `O_NOCTTY`
 
-- **Today.** Opens in a granted host folder do not set `O_NOCTTY`.
-- **Wanted.** Every host open sets it.
-- **Where.** `crates/wasiverse-wasi-p1/src/os_fs.rs:HostDirFs`.
+- **Today.** `HostDirFs` in `wasiverse-wasi-p1` and `wasiverse-core`'s host opens set `O_NOCTTY`, while seven opens of caller-supplied paths outside those crates still use plain `std::fs::read`, `std::fs::read_to_string`, or `File::open`.
+- **Wanted.** Every remaining caller-path open sets `O_NOCTTY` on Unix too.
+- **Where.** `crates/wasiverse/src/cli/run.rs` and `crates/wasiverse/src/cli/compile.rs` (`--wasm`), `crates/wasiverse/src/lower.rs` (Zip mount source), `crates/wasiverse/src/cli/args.rs` and `crates/wasiverse/src/catalog.rs` (`--catalog`, `Catalog::from_file`), `crates/wasiverse-py/src/lib.rs` (catalog file), `crates/wasiverse-store/src/download.rs` (`DownloadFrom::Folder`).
 
 ### Store files are read as they were checked
 

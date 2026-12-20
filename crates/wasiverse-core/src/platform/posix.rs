@@ -455,7 +455,7 @@ fn fd_has_posix_acl(fd: i32) -> bool {
 fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
     let cpath = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL"))?;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = posix_open_flags(PosixOpenKind::DirNoFollow);
     // SAFETY: `cpath` is a valid NUL-terminated string; returned fd is checked for < 0 before wrapping.
     let fd = unsafe { libc::open(cpath.as_ptr(), flags) };
     if fd < 0 {
@@ -562,7 +562,7 @@ fn openat_verified_regular_file(
 ) -> io::Result<File> {
     let cname = CString::new(file_name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid filename"))?;
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let flags = posix_open_flags(PosixOpenKind::VerifiedRegularRead);
     // SAFETY: `dir_fd` is an open directory fd and `cname` is a valid NUL-terminated string.
     let file_fd = unsafe { libc::openat(dir_fd.as_raw_fd(), cname.as_ptr(), flags) };
     if file_fd < 0 {
@@ -680,7 +680,7 @@ pub fn write_atomic_cache_file(
             .write(true)
             .create_new(true)
             .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(posix_open_flags(PosixOpenKind::AtomicCreate))
             .open(&tmp_path)?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -731,7 +731,7 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(posix_open_flags(PosixOpenKind::AtomicCreate))
             .open(&tmp_path)?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -906,7 +906,7 @@ pub fn make_private_dirs(
         let next = open_at(
             dir.as_raw_fd(),
             &name,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            posix_open_flags(PosixOpenKind::DirNoFollow),
         )
         .map_err(|_| refused())?;
         let st = fstat_fd(next.as_raw_fd())?;
@@ -1042,7 +1042,7 @@ impl OwnPrivateDir {
                     let parent = open_at(
                         current.as_raw_fd(),
                         c"..",
-                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                        posix_open_flags(PosixOpenKind::ParentDir),
                     )?;
                     if stat_id(&fstat_fd(parent.as_raw_fd())?) != up.id {
                         return Err(io::Error::new(
@@ -1125,11 +1125,7 @@ fn open_subdir(dir: i32, name: &CStr, st: &libc::stat) -> io::Result<OwnedFd> {
     if st.st_uid == current_euid() && (st.st_mode & 0o700) != 0o700 {
         give_owner_rights(dir, name, st)?;
     }
-    let fd = open_at(
-        dir,
-        name,
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    )?;
+    let fd = open_at(dir, name, posix_open_flags(PosixOpenKind::DirNoFollow))?;
     if stat_id(&fstat_fd(fd.as_raw_fd())?) != stat_id(st) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -1159,11 +1155,7 @@ fn give_owner_rights(dir: i32, name: &CStr, st: &libc::stat) -> io::Result<()> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn give_owner_rights(dir: i32, name: &CStr, st: &libc::stat) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let held = open_at(
-        dir,
-        name,
-        libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    )?;
+    let held = open_at(dir, name, posix_open_flags(PosixOpenKind::DirPathNoFollow))?;
     if stat_id(&fstat_fd(held.as_raw_fd())?) != stat_id(st) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -1340,5 +1332,96 @@ mod own_private_dir_tests {
         assert!(OwnPrivateDir::open(&folder).is_err());
         std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).expect("set");
         assert!(OwnPrivateDir::open(&other).is_err());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PosixOpenKind {
+    DirNoFollow,
+    ParentDir,
+    VerifiedRegularRead,
+    AtomicCreate,
+    ReadOnlyFile,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    DirPathNoFollow,
+}
+
+/// Flags for POSIX opens of host files and folders. Every open sets `O_NOCTTY` and `O_CLOEXEC`
+/// so opening a caller-supplied path can never make a terminal device the controlling terminal or
+/// leak a descriptor across `exec`.
+fn posix_open_flags(kind: PosixOpenKind) -> libc::c_int {
+    let base = libc::O_NOCTTY | libc::O_CLOEXEC;
+    match kind {
+        PosixOpenKind::DirNoFollow => base | libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        PosixOpenKind::ParentDir => base | libc::O_RDONLY | libc::O_DIRECTORY,
+        PosixOpenKind::VerifiedRegularRead => {
+            base | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK
+        }
+        PosixOpenKind::AtomicCreate => base | libc::O_NOFOLLOW,
+        PosixOpenKind::ReadOnlyFile => base,
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        PosixOpenKind::DirPathNoFollow => {
+            base | libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW
+        }
+    }
+}
+
+pub(crate) fn create_open_flags() -> libc::c_int {
+    posix_open_flags(PosixOpenKind::AtomicCreate)
+}
+
+pub fn open_readonly_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(posix_open_flags(PosixOpenKind::ReadOnlyFile))
+        .open(path)
+}
+
+#[cfg(test)]
+mod posix_open_flags_tests {
+    use super::{PosixOpenKind, create_open_flags, posix_open_flags};
+
+    #[test]
+    fn every_posix_open_kind_sets_o_noctty_and_o_cloexec() {
+        let base = libc::O_NOCTTY | libc::O_CLOEXEC;
+        let dir_nofollow = base | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        assert_eq!(
+            posix_open_flags(PosixOpenKind::DirNoFollow) & dir_nofollow,
+            dir_nofollow
+        );
+
+        let parent_dir = base | libc::O_DIRECTORY;
+        assert_eq!(
+            posix_open_flags(PosixOpenKind::ParentDir) & parent_dir,
+            parent_dir
+        );
+        assert_eq!(
+            posix_open_flags(PosixOpenKind::ParentDir) & libc::O_NOFOLLOW,
+            0
+        );
+
+        let verified_read = base | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        assert_eq!(
+            posix_open_flags(PosixOpenKind::VerifiedRegularRead) & verified_read,
+            verified_read
+        );
+
+        let atomic_create = base | libc::O_NOFOLLOW;
+        assert_eq!(
+            posix_open_flags(PosixOpenKind::AtomicCreate) & atomic_create,
+            atomic_create
+        );
+        assert_eq!(create_open_flags() & atomic_create, atomic_create);
+
+        assert_eq!(posix_open_flags(PosixOpenKind::ReadOnlyFile) & base, base);
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let dir_path = base | libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+            assert_eq!(
+                posix_open_flags(PosixOpenKind::DirPathNoFollow) & dir_path,
+                dir_path
+            );
+        }
     }
 }

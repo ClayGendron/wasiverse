@@ -351,27 +351,19 @@ impl ModuleCache {
                 "the entry has no record of its program",
             )
         };
-        let mut record = String::new();
-        match open_verified_cache_file(resolved_dir, &format!("{filename}.blake3"), allow_system) {
-            Ok(mut f) => {
-                f.read_to_string(&mut record)?;
-            }
+        let record = match read_entry_record(resolved_dir, filename, allow_system) {
+            Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(unrecorded()),
             Err(e) => return Err(e),
-        }
-        let says = |key: &str| {
-            record
-                .split_whitespace()
-                .find_map(|tok| tok.strip_prefix(key))
         };
-        let Some(source) = says("source=") else {
+        let Some(source) = record_field(&record, "source=") else {
             return Err(unrecorded());
         };
         if source != program_sha256 {
             return Err(refused("it was compiled from another program"));
         }
-        let stamp = file_stamp(&file)?;
-        if says("file=") == Some(stamp.as_str()) {
+        let (stamp_matches, stamp) = check_entry_stamp(&record, &file)?;
+        if stamp_matches {
             return Ok(file);
         }
         // Without the caller's trust no bytes could make the file usable, so it is not read.
@@ -435,7 +427,7 @@ impl ModuleCache {
                 self.engine_compat_hash()
             )));
         }
-        let has_start_section = match guest_path.map(std::fs::read) {
+        let has_start_section = match guest_path.map(crate::platform::read_file_bytes) {
             Some(Ok(bytes)) if sha256_hex(&bytes) == pin.program_sha256 => {
                 crate::imports::wasm_has_start_section(&bytes)
             }
@@ -537,8 +529,13 @@ impl ModuleCache {
             match self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Load) {
                 Ok(mut file) => {
                     let has_start = if self.config.verify_blake3_on_load {
-                        match verify_sidecar_for_file(&resolved_dir, &filename, &mut file) {
-                            Ok((_present, has_start)) => has_start,
+                        match verify_sidecar_for_file(
+                            &resolved_dir,
+                            &filename,
+                            &mut file,
+                            self.config.allow_system_cache,
+                        ) {
+                            Ok(has_start) => has_start,
                             Err(reason) => {
                                 process().emit_warning("cache", reason);
                                 continue;
@@ -702,17 +699,27 @@ impl ModuleCache {
         {
             return Ok((cached, expected.to_string(), has_start));
         }
-        let bytes = std::fs::read(wasm_path)?;
+        let bytes = crate::platform::read_file_bytes(wasm_path)?;
         // With a hash given, the cache was just asked for it, so it is not asked again.
         self.load_or_compile_bytes(engine, &bytes, expected_sha256, expected_sha256.is_none())
     }
 
-    /// Verify all `.cwasm` entries in the configured cache directory that carry `.blake3` sidecars.
+    /// Verify all `.cwasm` entries in the configured cache directory against their `.blake3`
+    /// records and file stamps. An entry whose bytes match its record and whose `source=` is a
+    /// valid 64-character lowercase hex digest matching the entry's file name prefix, but whose
+    /// `file=` stamp names another file (as in a copied cache folder), is listed in `copied`
+    /// rather than counted as verified, matching `open_entry`.
+    ///
+    /// Because cache verification does not have each program's original `.wasm` SHA-256 digest on
+    /// hand, it can check only the 32-character prefix carried in the entry's file name, not the
+    /// trailing 32 hex characters of `source=`. A run compares the full 64-character `source=`
+    /// digest against the program it is loading.
     pub fn verify_cache_integrity(&self) -> Result<CacheVerifyReport, CoreError> {
         let Some(dir) = self.config.dir.as_deref() else {
             return Ok(CacheVerifyReport::default());
         };
-        let resolved = match verify_existing_cache_dir(dir, self.config.allow_system_cache) {
+        let allow_system = self.config.allow_system_cache;
+        let resolved = match verify_existing_cache_dir(dir, allow_system) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(CacheVerifyReport::default());
@@ -727,17 +734,73 @@ impl ModuleCache {
                 continue;
             }
             report.total_files += 1;
-            match open_verified_cache_file(&resolved, &name, self.config.allow_system_cache) {
-                Ok(mut f) => match verify_sidecar_for_file(&resolved, &name, &mut f) {
-                    Ok((true, _)) => report.verified_with_sidecar += 1,
-                    Ok((false, _)) => report.missing_sidecar += 1,
-                    Err(reason) => report.corrupted.push((name, reason)),
-                },
-                Err(e) => report
-                    .corrupted
-                    .push((name, format!("permission/type check failed: {e}"))),
+            let mut f = match open_verified_cache_file(&resolved, &name, allow_system) {
+                Ok(f) => f,
+                Err(e) => {
+                    report
+                        .corrupted
+                        .push((name, format!("permission/type check failed: {e}")));
+                    continue;
+                }
+            };
+            let record = match read_entry_record(&resolved, &name, allow_system) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    report.missing_sidecar += 1;
+                    continue;
+                }
+                Err(e) => {
+                    let msg = format!("failed to read sidecar for '{name}': {e}");
+                    report.corrupted.push((name, msg));
+                    continue;
+                }
+            };
+            let Some(source) = record_field(&record, "source=").filter(|s| !s.is_empty()) else {
+                let msg = format!("record for '{name}' has no source program digest");
+                report.corrupted.push((name, msg));
+                continue;
+            };
+            if !is_sha256_hex(source) {
+                let msg = format!(
+                    "record for '{name}' has invalid source program digest (source={source})"
+                );
+                report.corrupted.push((name, msg));
+                continue;
+            }
+            let short_source = &source[..32];
+            if let Some((prefix, _)) = name.split_once("-wt")
+                && prefix != short_source
+            {
+                let msg = format!("record for '{name}' names another program (source={source})");
+                report.corrupted.push((name, msg));
+                continue;
+            }
+            let expected = record.split_whitespace().next().unwrap_or("");
+            let actual = match blake3_of_file(&mut f) {
+                Ok(digest) => digest,
+                Err(e) => {
+                    let msg = format!("failed to hash '{name}': {e}");
+                    report.corrupted.push((name, msg));
+                    continue;
+                }
+            };
+            if actual != expected {
+                let msg =
+                    format!("BLAKE3 mismatch for '{name}': expected {expected}, got {actual}");
+                report.corrupted.push((name, msg));
+                continue;
+            }
+            match check_entry_stamp(&record, &f) {
+                Ok((true, _)) => report.verified_with_sidecar += 1,
+                Ok((false, _)) => report.copied.push(name),
+                Err(e) => {
+                    let msg = format!("failed to read file stamp for '{name}': {e}");
+                    report.corrupted.push((name, msg));
+                }
             }
         }
+        report.copied.sort();
+        report.corrupted.sort();
         Ok(report)
     }
 
@@ -748,12 +811,52 @@ impl ModuleCache {
 }
 
 /// Summary returned by `ModuleCache::verify_cache_integrity`.
+///
+/// Verification checks each entry's `.blake3` digest, file stamp, and that `source=` is 64
+/// lowercase hex digits whose 32-character prefix matches the entry's file name; it cannot check
+/// the trailing 32 hex digits against a program's full `.wasm` SHA-256 without the program file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CacheVerifyReport {
     pub total_files: usize,
     pub verified_with_sidecar: usize,
+    /// Entries whose bytes match their record's digest but whose `file=` stamp names another file.
+    /// A default run compiles these again; they are used only when the caller trusts copies.
+    pub copied: Vec<String>,
     pub missing_sidecar: usize,
     pub corrupted: Vec<(String, String)>,
+}
+
+/// Whether `s` is a 64-character lowercase hexadecimal SHA-256 digest.
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Read a cache entry's `.blake3` record through the verified-file open, so links, extra hard
+/// links, loose permissions, or unexpected ACLs on the record are refused like the entry itself.
+fn read_entry_record(
+    resolved_dir: &Path,
+    filename: &str,
+    allow_system: bool,
+) -> std::io::Result<String> {
+    let mut record = String::new();
+    let mut f =
+        open_verified_cache_file(resolved_dir, &format!("{filename}.blake3"), allow_system)?;
+    f.read_to_string(&mut record)?;
+    Ok(record)
+}
+
+fn record_field<'a>(record: &'a str, key: &str) -> Option<&'a str> {
+    record
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix(key))
+}
+
+/// Compare the `file=` stamp in `record` against `file` on disk. Returns `(matches, stamp)` so a
+/// caller that restamps the record computes the stamp once.
+fn check_entry_stamp(record: &str, file: &File) -> std::io::Result<(bool, String)> {
+    let stamp = file_stamp(file)?;
+    let matches = record_field(record, "file=") == Some(stamp.as_str());
+    Ok((matches, stamp))
 }
 
 #[cfg(test)]
@@ -781,43 +884,27 @@ fn blake3_of_file(file: &mut File) -> std::io::Result<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-/// Verify `<filename>.blake3` sidecar against `file`, returning `(had_sidecar, has_start_section)`.
-/// Fails closed to `has_start_section = true` unless the verified sidecar explicitly states `start=0`.
+/// Verify `<filename>.blake3` sidecar against `file`, returning `has_start_section`.
+/// Fails closed if the record is missing or unreadable, and treats `has_start_section` as `true`
+/// unless the verified sidecar explicitly states `start=0`.
 fn verify_sidecar_for_file(
     dir: &Path,
     filename: &str,
     file: &mut File,
-) -> Result<(bool, bool), String> {
-    let sidecar_path = dir.join(format!("{filename}.blake3"));
-    if !sidecar_path.exists() {
-        return Ok((false, true));
-    }
-    let raw = std::fs::read_to_string(&sidecar_path)
+    allow_system: bool,
+) -> Result<bool, String> {
+    let raw = read_entry_record(dir, filename, allow_system)
         .map_err(|e| format!("failed to read sidecar for '{filename}': {e}"))?;
     let mut parts = raw.split_whitespace();
     let expected = parts.next().unwrap_or("");
     let has_start_section = !parts.any(|tok| tok == "start=0");
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("failed to hash '{filename}': {e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual = hasher.finalize().to_hex().to_string();
+    let actual = blake3_of_file(file).map_err(|e| format!("failed to hash '{filename}': {e}"))?;
     if actual != expected {
         return Err(format!(
             "BLAKE3 mismatch for '{filename}': expected {expected}, got {actual}"
         ));
     }
-    use std::io::{Seek, SeekFrom};
-    file.seek(SeekFrom::Start(0))
-        .map_err(|e| format!("failed to rewind '{filename}': {e}"))?;
-    Ok((true, has_start_section))
+    Ok(has_start_section)
 }
 
 /// Process-private byte-bounded in-memory LRU cache for WebAssembly files of the caller's own.
@@ -1235,5 +1322,167 @@ mod tests {
         let text = record(&first);
         write_record(&first, &text.replace(stamp_of(&text), &old));
         assert!(!filled.loads(&first, false), "the old stamp was trusted");
+    }
+
+    #[test]
+    fn verify_cache_integrity_lists_copied_entries_separately() {
+        let filled = Filled::new();
+        let first = filled.first();
+        let name = entry(&first)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let in_place = cache(&filled.engine, &first, false)
+            .verify_cache_integrity()
+            .unwrap();
+        assert_eq!(in_place.total_files, 1);
+        assert_eq!(in_place.verified_with_sidecar, 1);
+        assert!(in_place.copied.is_empty());
+        assert_eq!(in_place.missing_sidecar, 0);
+        assert!(in_place.corrupted.is_empty());
+
+        let copied_dir = filled.copy("copied");
+        let copied = cache(&filled.engine, &copied_dir, false)
+            .verify_cache_integrity()
+            .unwrap();
+        assert_eq!(copied.total_files, 1);
+        assert_eq!(copied.verified_with_sidecar, 0);
+        assert_eq!(copied.copied, vec![name.clone()]);
+        assert_eq!(copied.missing_sidecar, 0);
+        assert!(copied.corrupted.is_empty());
+
+        // Valid `source=` and digest, but no `file=` stamp: treated as a copy, not verified.
+        let no_stamp_dir = filled.copy("no-stamp");
+        let stripped_file = record(&no_stamp_dir)
+            .split_whitespace()
+            .filter(|tok| !tok.starts_with("file="))
+            .collect::<Vec<_>>()
+            .join(" ");
+        write_record(&no_stamp_dir, &format!("{stripped_file}\n"));
+        let no_stamp = cache(&filled.engine, &no_stamp_dir, false)
+            .verify_cache_integrity()
+            .unwrap();
+        assert_eq!(no_stamp.verified_with_sidecar, 0);
+        assert_eq!(no_stamp.copied, vec![name.clone()]);
+        assert!(no_stamp.corrupted.is_empty());
+
+        // Legacy record missing `source=` is refused by `open_entry` even when copies are trusted,
+        // so verify reports it as corrupted rather than verified or copied.
+        let no_source_dir = filled.copy("no-source");
+        let stripped_source = record(&no_source_dir)
+            .split_whitespace()
+            .filter(|tok| !tok.starts_with("source="))
+            .collect::<Vec<_>>()
+            .join(" ");
+        write_record(&no_source_dir, &format!("{stripped_source}\n"));
+        let no_source = cache(&filled.engine, &no_source_dir, false)
+            .verify_cache_integrity()
+            .unwrap();
+        assert_eq!(no_source.verified_with_sidecar, 0);
+        assert!(no_source.copied.is_empty());
+        assert_eq!(no_source.corrupted.len(), 1);
+        assert!(
+            no_source.corrupted[0].1.contains("no source"),
+            "{:?}",
+            no_source.corrupted
+        );
+
+        // Record whose `source=` names a different program is corrupted even if its bytes hash.
+        let other_source_dir = filled.copy("other-source");
+        let wrong_source = record(&other_source_dir)
+            .split_whitespace()
+            .map(|tok| {
+                if tok.starts_with("source=") {
+                    "source=0000000000000000000000000000000000000000000000000000000000000000"
+                } else {
+                    tok
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        write_record(&other_source_dir, &format!("{wrong_source}\n"));
+        let other_source = cache(&filled.engine, &other_source_dir, false)
+            .verify_cache_integrity()
+            .unwrap();
+        assert_eq!(other_source.verified_with_sidecar, 0);
+        assert!(other_source.copied.is_empty());
+        assert_eq!(other_source.corrupted.len(), 1);
+        assert!(
+            other_source.corrupted[0].1.contains("another program"),
+            "{:?}",
+            other_source.corrupted
+        );
+
+        // Crafted `source=` values that are not 64 lowercase hex digits — including a multi-byte
+        // UTF-8 character across byte 32, a 32-character prefix alone, and uppercase hex — are
+        // reported as corrupted without panicking.
+        let prefix = name.split_once("-wt").unwrap().0;
+        let multibyte = format!("{}é{}", "a".repeat(31), "b".repeat(31));
+        let uppercase = format!("{}{}", prefix.to_ascii_uppercase(), "0".repeat(32));
+        for (label, bad_source) in [
+            ("multibyte-source", multibyte.as_str()),
+            ("short-source", prefix),
+            ("upper-source", uppercase.as_str()),
+        ] {
+            let bad_dir = filled.copy(label);
+            let replaced = record(&bad_dir)
+                .split_whitespace()
+                .map(|tok| {
+                    if tok.starts_with("source=") {
+                        format!("source={bad_source}")
+                    } else {
+                        tok.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            write_record(&bad_dir, &format!("{replaced}\n"));
+            let got = cache(&filled.engine, &bad_dir, false)
+                .verify_cache_integrity()
+                .unwrap();
+            assert_eq!(got.verified_with_sidecar, 0, "{label}: {got:?}");
+            assert!(got.copied.is_empty(), "{label}: {got:?}");
+            assert_eq!(got.corrupted.len(), 1, "{label}: {got:?}");
+            assert!(
+                got.corrupted[0].1.contains("invalid source"),
+                "{label}: {:?}",
+                got.corrupted
+            );
+        }
+
+        // Symlinked or loose-mode sidecar is reported as corrupted, not missing or verified.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let loose_dir = filled.copy("loose-sidecar");
+            let mut sidecar = entry(&loose_dir).into_os_string();
+            sidecar.push(".blake3");
+            std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let loose = cache(&filled.engine, &loose_dir, false)
+                .verify_cache_integrity()
+                .unwrap();
+            assert_eq!(loose.verified_with_sidecar, 0);
+            assert!(loose.copied.is_empty());
+            assert_eq!(loose.missing_sidecar, 0);
+            assert_eq!(loose.corrupted.len(), 1);
+
+            let link_dir = filled.copy("link-sidecar");
+            let mut link_sidecar = entry(&link_dir).into_os_string();
+            link_sidecar.push(".blake3");
+            let outside = filled.tmp.path().join("outside.blake3");
+            std::fs::copy(&link_sidecar, &outside).unwrap();
+            std::fs::remove_file(&link_sidecar).unwrap();
+            std::os::unix::fs::symlink(&outside, &link_sidecar).unwrap();
+            let linked = cache(&filled.engine, &link_dir, false)
+                .verify_cache_integrity()
+                .unwrap();
+            assert_eq!(linked.verified_with_sidecar, 0);
+            assert!(linked.copied.is_empty());
+            assert_eq!(linked.missing_sidecar, 0);
+            assert_eq!(linked.corrupted.len(), 1);
+        }
     }
 }

@@ -1271,6 +1271,152 @@ fn verify_names_the_file_it_checked() {
     assert!(!err.contains("demo.wasm.zst"), "{err}");
 }
 
+/// A cache entry copied to a new folder has a stale stamp: `verify --cache` lists it as a copy
+/// used only when the caller trusts copies, does not count it as verified, and exits 0 since a
+/// copied cache is a supported setup. The same folder in place reports verified with no copies,
+/// and tampered bytes in a copy still fail with exit 1.
+#[test]
+fn verify_cache_tells_a_copy_from_an_entry_written_in_place() {
+    let demo = Demo::new();
+    download_demo(&demo);
+    let in_place = demo.tmp.path().join("cache-in-place");
+    let (v, said) = run_demo(&demo, &in_place, &[]);
+    assert_eq!(v["exit_code"], 0, "{v} {said}");
+    let (entry_name, record_name) = entry_and_record(&in_place);
+
+    let verify = |cache: &Path, extra: &[&str]| {
+        cmd()
+            .args(["verify", "--cache", "--cache-dir"])
+            .arg(cache)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    // In place: verified with sidecar, no copies.
+    let out = verify(&in_place, &["--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let rep: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rep["ok"], true, "{rep}");
+    assert_eq!(rep["cache"]["ok"], true, "{rep}");
+    assert_eq!(rep["cache"]["total_files"], 1, "{rep}");
+    assert_eq!(rep["cache"]["verified_with_sidecar"], 1, "{rep}");
+    assert_eq!(rep["cache"]["copied"], serde_json::json!([]), "{rep}");
+    assert_eq!(rep["cache"]["missing_sidecar"], 0, "{rep}");
+    assert_eq!(rep["cache"]["corrupted"], serde_json::json!([]), "{rep}");
+
+    let out_text = verify(&in_place, &[]);
+    assert_eq!(
+        out_text.status.code(),
+        Some(0),
+        "{}",
+        text(&out_text.stderr)
+    );
+    let stdout_in_place = text(&out_text.stdout);
+    assert!(
+        stdout_in_place.contains("1 verified with sidecar"),
+        "{stdout_in_place}"
+    );
+    assert!(!stdout_in_place.contains(&entry_name), "{stdout_in_place}");
+
+    // Copied to a new folder: bytes still match the digest, stamp is stale.
+    let copied = demo.tmp.path().join("cache-copied");
+    copy_cache(&in_place, &copied, &[&entry_name, &record_name]);
+
+    let out = verify(&copied, &["--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let rep: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rep["ok"], true, "{rep}");
+    assert_eq!(rep["cache"]["ok"], true, "{rep}");
+    assert_eq!(rep["cache"]["total_files"], 1, "{rep}");
+    assert_eq!(rep["cache"]["verified_with_sidecar"], 0, "{rep}");
+    assert_eq!(
+        rep["cache"]["copied"],
+        serde_json::json!([entry_name]),
+        "{rep}"
+    );
+    assert_eq!(rep["cache"]["missing_sidecar"], 0, "{rep}");
+    assert_eq!(rep["cache"]["corrupted"], serde_json::json!([]), "{rep}");
+
+    let out_text = verify(&copied, &[]);
+    assert_eq!(
+        out_text.status.code(),
+        Some(0),
+        "{}",
+        text(&out_text.stderr)
+    );
+    let stdout_copied = text(&out_text.stdout);
+    assert!(
+        stdout_copied.contains("0 verified with sidecar"),
+        "{stdout_copied}"
+    );
+    assert!(stdout_copied.contains("1 copied"), "{stdout_copied}");
+    assert!(
+        stdout_copied.contains("compiles these again"),
+        "{stdout_copied}"
+    );
+    assert!(stdout_copied.contains("trusts copies"), "{stdout_copied}");
+    assert!(stdout_copied.contains(&entry_name), "{stdout_copied}");
+
+    // Tampered bytes in a copied folder fail as corrupted, never as a clean copy.
+    let tampered = demo.tmp.path().join("cache-tampered");
+    copy_cache(&in_place, &tampered, &[&entry_name, &record_name]);
+    let target = tampered.join(&entry_name);
+    let mut bytes = std::fs::read(&target).unwrap();
+    bytes[0] ^= 0xff;
+    std::fs::write(&target, bytes).unwrap();
+    let out = verify(&tampered, &["--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    let rep: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rep["ok"], false, "{rep}");
+    assert_eq!(rep["cache"]["verified_with_sidecar"], 0, "{rep}");
+    assert_eq!(rep["cache"]["copied"], serde_json::json!([]), "{rep}");
+    assert_eq!(
+        rep["cache"]["corrupted"].as_array().unwrap().len(),
+        1,
+        "{rep}"
+    );
+
+    // Crafted record whose `source=` has a multi-byte character across byte 32 exits 1 as
+    // corrupted rather than panicking.
+    let crafted = demo.tmp.path().join("cache-crafted-source");
+    copy_cache(&in_place, &crafted, &[&entry_name, &record_name]);
+    let rec_path = crafted.join(&record_name);
+    let rec_text = std::fs::read_to_string(&rec_path).unwrap();
+    let multibyte = format!("source={}é{}", "a".repeat(31), "b".repeat(31));
+    let rewritten = rec_text
+        .split_whitespace()
+        .map(|tok| {
+            if tok.starts_with("source=") {
+                multibyte.as_str()
+            } else {
+                tok
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    std::fs::write(&rec_path, format!("{rewritten}\n")).unwrap();
+    let out = verify(&crafted, &["--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let rep: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rep["ok"], false, "{rep}");
+    assert_eq!(rep["cache"]["verified_with_sidecar"], 0, "{rep}");
+    assert_eq!(rep["cache"]["copied"], serde_json::json!([]), "{rep}");
+    assert_eq!(
+        rep["cache"]["corrupted"].as_array().unwrap().len(),
+        1,
+        "{rep}"
+    );
+
+    // Help mentions copied entries and when they are used.
+    let help = cmd().args(["verify", "--help"]).output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    let help_text = text(&help.stdout);
+    assert!(help_text.contains("copied"), "{help_text}");
+    assert!(help_text.contains("compiles it again"), "{help_text}");
+    assert!(help_text.contains("trusts copies"), "{help_text}");
+}
+
 /// `--env` gives the program exactly the variables it names, and nothing of the command's own
 /// environment; `--entrypoint` starts a module at the export it names.
 #[test]

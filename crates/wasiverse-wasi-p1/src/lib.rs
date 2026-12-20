@@ -47,3 +47,89 @@ pub use types::{
 };
 pub use words::{RefusedAt, RefusedCause, UnknownWord, parse_word};
 pub use zip_fs::ZipFs;
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnixOpenKind {
+    #[cfg(feature = "os-fs")]
+    GrantedFile {
+        follow_symlinks: bool,
+    },
+    #[cfg(feature = "os-fs")]
+    GrantedDirTimes,
+    ReadOnlyHostFile,
+}
+
+#[cfg(unix)]
+pub(crate) fn unix_open_flags(kind: UnixOpenKind) -> libc::c_int {
+    // `O_NOCTTY` keeps opening a terminal device from making it the host process's controlling
+    // terminal.
+    match kind {
+        #[cfg(feature = "os-fs")]
+        UnixOpenKind::GrantedFile { follow_symlinks } => {
+            // Open non-blocking so a FIFO swapped in after the metadata check cannot hang.
+            let mut flags = libc::O_NONBLOCK | libc::O_NOCTTY;
+            if !follow_symlinks {
+                flags |= libc::O_NOFOLLOW;
+            }
+            flags
+        }
+        #[cfg(feature = "os-fs")]
+        UnixOpenKind::GrantedDirTimes => libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_NOCTTY,
+        UnixOpenKind::ReadOnlyHostFile => libc::O_NOCTTY,
+    }
+}
+
+/// Open a caller-supplied host file read-only without letting a terminal device become the
+/// controlling terminal.
+pub(crate) fn open_readonly_host_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(unix_open_flags(UnixOpenKind::ReadOnlyHostFile))
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(path)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_open_flags_tests {
+    use super::{UnixOpenKind, unix_open_flags};
+
+    #[test]
+    fn every_host_open_kind_sets_o_noctty_and_its_own_flags() {
+        #[cfg(feature = "os-fs")]
+        {
+            let follow = unix_open_flags(UnixOpenKind::GrantedFile {
+                follow_symlinks: true,
+            });
+            assert_eq!(
+                follow & (libc::O_NOCTTY | libc::O_NONBLOCK),
+                libc::O_NOCTTY | libc::O_NONBLOCK
+            );
+            assert_eq!(follow & libc::O_NOFOLLOW, 0);
+
+            let nofollow = unix_open_flags(UnixOpenKind::GrantedFile {
+                follow_symlinks: false,
+            });
+            assert_eq!(
+                nofollow & (libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW),
+                libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW
+            );
+
+            let dir_times = unix_open_flags(UnixOpenKind::GrantedDirTimes);
+            assert_eq!(
+                dir_times & (libc::O_NOCTTY | libc::O_DIRECTORY | libc::O_NONBLOCK),
+                libc::O_NOCTTY | libc::O_DIRECTORY | libc::O_NONBLOCK
+            );
+        }
+
+        let readonly = unix_open_flags(UnixOpenKind::ReadOnlyHostFile);
+        assert_eq!(readonly & libc::O_NOCTTY, libc::O_NOCTTY);
+    }
+}

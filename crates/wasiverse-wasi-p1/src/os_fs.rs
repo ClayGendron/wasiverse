@@ -6,6 +6,8 @@ use crate::fs::{
     WriteTarget,
 };
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType};
+#[cfg(unix)]
+use crate::{UnixOpenKind, unix_open_flags};
 #[cfg(windows)]
 use cap_primitives::fs::_WindowsByHandle;
 use cap_std::ambient_authority;
@@ -152,7 +154,7 @@ impl HostDirFs {
         {
             let mut opts = OpenOptions::new();
             opts.read(true);
-            opts.custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK);
+            opts.custom_flags(unix_open_flags(UnixOpenKind::GrantedDirTimes));
             let cap_file = dir.open_with(".", &opts).map_err(io_error_to_fs_error)?;
             cap_file
                 .into_std()
@@ -260,12 +262,9 @@ impl HandleFs for HostDirFs {
 
         #[cfg(unix)]
         {
-            // Open non-blocking so a FIFO swapped in after the metadata check cannot hang.
-            let mut flags = libc::O_NONBLOCK;
-            if !follow_symlinks {
-                flags |= libc::O_NOFOLLOW;
-            }
-            opts.custom_flags(flags);
+            opts.custom_flags(unix_open_flags(UnixOpenKind::GrantedFile {
+                follow_symlinks,
+            }));
         }
 
         let cap_file = self
@@ -656,11 +655,9 @@ impl HandleFs for HostDirFs {
         opts.write(true);
         #[cfg(unix)]
         {
-            let mut flags = libc::O_NONBLOCK;
-            if !follow_symlinks {
-                flags |= libc::O_NOFOLLOW;
-            }
-            opts.custom_flags(flags);
+            opts.custom_flags(unix_open_flags(UnixOpenKind::GrantedFile {
+                follow_symlinks,
+            }));
         }
         let cap_file = self
             .root
