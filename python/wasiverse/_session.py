@@ -528,7 +528,7 @@ class Session:
             code, max_fuel, timeout_s, max_output_bytes, stdin, on_output, output_keep, None, True
         )
         try:
-            out = await _drive.drive_async(*turn[:2], executor=executor)
+            out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
         except BaseException as exc:
             self._door_abort(turn, exc)
             raise

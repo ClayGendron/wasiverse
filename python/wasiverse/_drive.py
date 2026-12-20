@@ -243,14 +243,20 @@ async def _stop_cancelled(
 
 
 async def drive_async(
-    run: Any, answers: Answers, *, executor: concurrent.futures.Executor | None
+    run: Any,
+    answers: Answers,
+    *,
+    executor: concurrent.futures.Executor | None,
+    abandons: bool = False,
 ) -> dict[str, Any]:
     """Step `run` to its end, each step on the executor and each answer on the loop. A cancelled
-    task stops the program and waits for the step in flight before it raises."""
+    task stops the program and waits for the step in flight before it raises. With `abandons`,
+    a session's turn, a task cancelled while it holds a file call raises at once and leaves the
+    call held, for its owner to abandon."""
     state = process()
     state.stepping(run)
     try:
-        return await _drive_async(run, answers, executor=executor)
+        return await _drive_async(run, answers, executor=executor, abandons=abandons)
     finally:
         state.stepped(run)
 
@@ -277,7 +283,11 @@ def _next_step(
 
 
 async def _drive_async(
-    run: Any, answers: Answers, *, executor: concurrent.futures.Executor | None
+    run: Any,
+    answers: Answers,
+    *,
+    executor: concurrent.futures.Executor | None,
+    abandons: bool,
 ) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     pool = executor if executor is not None else process().get_executor()
@@ -302,12 +312,19 @@ async def _drive_async(
             try:
                 reply = await answers.dispatcher.handle_async(0, event["request"])
             except asyncio.CancelledError:
-                await _stop_cancelled(loop, pool, run, _file_call_cancelled)
+                # A session's turn is given up as it stands. Answering the call and stepping on
+                # could let the turn end by its own ending, which hands its files over and runs
+                # the shutdown after the caller has left.
+                if not abandons:
+                    await _stop_cancelled(loop, pool, run, _file_call_cancelled)
                 raise
             run.answer_file(reply)
         elif kind in ("gate", "tool") and answers.tools is not None:
             try:
                 await answers.tools.answer_async(run, event)
             except asyncio.CancelledError:
+                # No file call is held, so stopping the program here ends the turn by the stop's
+                # row, which hands nothing over and runs no shutdown, and the turn ends
+                # `cancelled`.
                 await _stop_cancelled(loop, pool, run, None)
                 raise
