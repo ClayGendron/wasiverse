@@ -51,7 +51,7 @@ cargo install wasiverse
 
 This builds the command from source with Rust 1.97 or later. `cargo binstall wasiverse` downloads the release's prebuilt archive instead. binstall checks no attestation, the signed record GitHub keeps of which build made each release file. To check one by hand, follow the steps under [Release Archives](#release-archives).
 
-As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to leave out the command. [Rust](rust.md) is its reference, and [Your First Run in Rust](first-run-rust.md) is the place to start.
+As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` and `features = ["cache", "cranelift", "download"]` to leave out the command. [Rust](rust.md) is its reference, and [Your First Run in Rust](first-run-rust.md) is the place to start.
 
 ## Install Script
 
@@ -157,7 +157,7 @@ A program's files are not part of any package. The command fetches a program the
 
 ```text
 $ wasiverse run jq -n '[1,2]|add'
-wasiverse: jq is not downloaded; fetching 2 files, 1.4 MiB from github.com
+wasiverse: jq is not downloaded; fetching 3 files, 4.2 MiB from github.com
 wasiverse: verified jq
 3
 ```
@@ -179,7 +179,7 @@ done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 
 ## Without a Network
 
-Copy the release's files for a program into a folder on the offline machine, then install them from there. A program's files are the release's assets named for it, such as `jq.wasm.zst` and `jq-notices.zip` for jq. The files of `utils` start with `wasiverse-utils`. Copy every asset whose name starts with the program's name, or copy them all. The command reads only the files the program needs, by name, checks every pin, and opens no connection.
+Copy the release's files for a program into a folder on the offline machine, then install them from there. A program's files are the release's assets named for it, such as `jq.wasm.zst`, `jq-notices.zip`, and its compiled program, `jq-linux-x86_64-portable.cwasm.zst` on Linux x86-64. The files of `utils` start with `wasiverse-utils`. Copy every asset whose name starts with the program's name, or copy them all. Programs with sessions ship more than one WebAssembly file and more than one `.cwasm.zst` file per platform. The command reads only the files the program needs, by name, checks every pin, and opens no connection.
 
 ```sh
 wasiverse download --from ./release-files jq

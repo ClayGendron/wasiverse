@@ -4,7 +4,7 @@ You called `run`, and something went wrong. Either a result came back that is no
 
 When the program fails, the call still succeeds. wasiverse started the program, the program ran and ended badly, and the result tells you how. When the call raises, the program never ran, or a session can no longer take a turn. This page shows how to read a result, lists every way a run stops with what to do about each, and every error a call raises. [Set Limits](limits.md) shows how to choose limits.
 
-The examples are in Python. The [Node and Bun](node.md#errors) and [Rust](rust.md#errors) libraries return the same result and raise the same errors under their own names. Node and Rust readers who have not run wasiverse yet can start with [Your First Run in Node and Bun](first-run-node.md) or [in Rust](first-run-rust.md).
+The examples are in Python. Download `python`, `js`, and `perl` first with `wasiverse.download(["python", "js", "perl"])`. The [Node and Bun](node.md#errors) and [Rust](rust.md#errors) libraries return the same result and raise the same errors under their own names. Node and Rust readers who have not run wasiverse yet can start with [Your First Run in Node and Bun](first-run-node.md) or [in Rust](first-run-rust.md).
 
 ## Read the Result First
 
