@@ -170,11 +170,14 @@ pub fn adjust_tool_threads(delta: i64) -> u64 {
     }
 }
 
-/// Set the process's counters that only observe to zero, for a test that counts from there.
-/// The tool calls left running stay counted until each ends.
-pub fn reset_stats_for_test() {
-    wasiverse_core::process::process().stats.reset();
-}
+/// The process's counters only grow while it lives: no call sets them back, in any build, and a
+/// test counts from what it reads first.
+///
+/// ```compile_fail,E0425
+/// wasiverse::internal::reset_stats_for_test();
+/// ```
+#[cfg(doctest)]
+struct NoCallSetsTheCountersBack;
 
 /// What [`on_warning`] calls with a warning's category and its message.
 pub type OnWarning = Box<dyn Fn(&str, &str) + Send + Sync>;
