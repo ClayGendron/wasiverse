@@ -1,19 +1,24 @@
 #!/bin/sh
 # Runs one row's packed files inside a container: the bare binary, the command from the archive,
-# the wheel installed with the container's Python, and the npm packages under Node and Bun.
+# the wheel installed with the container's Python, and the npm packages under Node and Bun. Then
+# the archive's command, the wheel and the npm package under Node each download python and awk
+# and run each once, precompiled, with release/run_release_programs.py.
 #
-#     sh release/container_check.sh <packed folder> <npm folder> <tools folder>
+#     sh release/container_check.sh <packed folder> <npm folder> <tools folder> <release files>
 #
 # <packed folder> holds the row's packed files and PACKED_SHA256SUMS; <npm folder> is the row's
-# folder under crates/wasiverse-node/npm (linux-x86_64-musl, ...); <tools folder> holds node/,
+# folder under crates/wasiverse-node/npm (linux-x86_64, ...); <tools folder> holds node/,
 # bun/ and python/, each unpacked from an archive pinned in guests/SHA256SUMS and verified before
-# the container started. Nothing is fetched here: pip installs from the wheel file alone, and the
-# npm packages are unpacked where Node looks for them. POSIX sh, so it runs on Alpine's BusyBox.
+# the container started. <release files> is the folder of the release's own files, or `catalog`
+# for the release the command's catalog names. Nothing else is fetched here: pip installs from
+# the wheel file alone, and the npm packages are unpacked where Node looks for them. POSIX sh.
 set -eu
 
+here="$(cd "$(dirname "$0")" && pwd)"
 packed="$1"
 folder="$2"
 tools="$3"
+release="$4"
 # Both folders are made whole paths: the addon is loaded from another directory further down,
 # where a path from the starting directory would name nothing.
 case "$packed" in /*) ;; *) packed="$PWD/$packed" ;; esac
@@ -83,3 +88,14 @@ echo "npm under Bun: $got"
   'const s = require("wasiverse").stats(); if (typeof s !== "object") process.exit(1)') \
   || fail "the addon did not load under Bun"
 echo "ok: every packed copy of the command runs here and gives one version line"
+
+case "$release" in
+  catalog) set -- --catalog-release ;;
+  /*) set -- --from "$release" ;;
+  *) set -- --from "$PWD/$release" ;;
+esac
+"$tools/python/bin/python3" -I "$here/run_release_programs.py" --work "$work/programs" "$@" \
+  --command "$work/archive/wasiverse" --python "$work/venv/bin/python" \
+  --node-project "$work/project" --node "$tools/node/bin/node" \
+  || fail "a way of installing wasiverse did not run python and awk precompiled"
+echo "ok: the archive's command, the wheel and the npm package run python and awk precompiled"

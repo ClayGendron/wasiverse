@@ -936,11 +936,14 @@ def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any])
     gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
     assert in_order(
         gate,
-        'wasiverse.download("python")',
-        'PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"',
+        "python3 -I release/run_release_programs.py",
+        "--python .venv/bin/python",
+        'PY_SET_DIR="${WORK}/python-package/store/${RELEASE_TAG}/python"',
         'cp "${PY_SET_DIR}/${f}" build/artifacts/',
         "WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run --no-sync pytest -q",
     )
+    # The folder each way downloads into is the one the check names.
+    assert _release_module("run_release_programs").PythonPackage.folder == "python-package"
     # Each file of the set by name: a glob would stop at a folder, and pass over a missing file.
     names = gate[gate.index("for f in ") : gate.index('cp "${PY_SET_DIR}/${f}"')]
     files = names.removeprefix("for f in ").split(";", 1)[0].split()
@@ -992,6 +995,93 @@ def test_the_hosted_rows_load_the_wheels_library(wf: dict[str, Any]) -> None:
     hosted = scripts(job(wf, "test-hosted"))
     assert "import wasiverse; wasiverse.stats(); print(" in hosted
     assert "'import wasiverse; print(" not in hosted
+
+
+STAGE1_RAN = "${{ needs.stage1-manifest-and-attest.result == 'success' && 'true' || 'false' }}"
+
+
+def _stage1_download(j: dict[str, Any], path: str) -> None:
+    """The job downloads Stage 1's verified files, when Stage 1 ran, to `path`."""
+    found = [s for s in j["steps"] if s.get("with", {}).get("name") == "verified-stage1-assets"]
+    assert len(found) == 1
+    assert found[0]["if"] == "needs.stage1-manifest-and-attest.result == 'success'"
+    assert found[0]["with"]["path"] == path
+    assert found[0]["with"]["digest-mismatch"] == "error"
+
+
+def test_each_hosted_row_runs_python_and_awk_with_each_way_it_installs(wf: dict[str, Any]) -> None:
+    """Every platform's row downloads python and awk and runs each, precompiled, with the
+    command from its archive, the wheel, and the npm package under Node: from the release's own
+    files when Stage 1 ran, else from the release the catalog names."""
+    hosted = job(wf, "test-hosted")
+    assert "stage1-manifest-and-attest" in needs(wf, "test-hosted")
+    assert hosted["if"] == "always() && needs.pack.result == 'success'"
+    _stage1_download(hosted, "incoming/stage1")
+    i = step_index(hosted, "release/run_release_programs.py")
+    assert i > step_index(hosted, "node --test crates/wasiverse-node/test/node_bun.test.mjs") > 0
+    step = hosted["steps"][i]
+    assert step["env"]["STAGE1_RAN"] == STAGE1_RAN
+    assert in_order(
+        step["run"],
+        'archive="incoming/packed/$(printf \'%s\' "$row" | cut -f2)"',
+        '*.zip) py -m zipfile -e "$archive" build/archive ;;',
+        '*) tar -xzf "$archive" -C build/archive ;;',
+        'command="build/archive/wasiverse${exe}"',
+        'chmod 755 "$command"',
+        "files=(--from incoming/stage1)",
+        "files=(--catalog-release)",
+        'py release/run_release_programs.py --work build/programs "${files[@]}"',
+        '--command "$command" --python "$python" --node-project build/npm-check',
+    )
+    # The import checks stay, before the runs.
+    assert step_index(hosted, "import wasiverse; wasiverse.stats(); print(") < i
+
+
+def test_each_container_row_runs_python_and_awk_with_each_way_it_installs(
+    wf: dict[str, Any],
+) -> None:
+    containers = job(wf, "test-containers")
+    assert "stage1-manifest-and-attest" in needs(wf, "test-containers")
+    _stage1_download(containers, "build/check/stage1")
+    step = containers["steps"][step_index(containers, "release/container_check.sh")]
+    assert step["env"]["STAGE1_RAN"] == STAGE1_RAN
+    assert in_order(
+        step["run"],
+        'release="catalog"',
+        '[ "$STAGE1_RAN" != "true" ] || release="build/check/stage1"',
+        "build/check/packed ${TARGET_PLATFORM} build/check/tools ${release}",
+    )
+    check = (REPO_ROOT / "release" / "container_check.sh").read_text(encoding="utf-8")
+    assert in_order(
+        check,
+        "import wasiverse; wasiverse.stats(); print(",
+        "catalog) set -- --catalog-release ;;",
+        '"$tools/python/bin/python3" -I "$here/run_release_programs.py"',
+        '--work "$work/programs" "$@"',
+        '--command "$work/archive/wasiverse" --python "$work/venv/bin/python"',
+        '--node-project "$work/project" --node "$tools/node/bin/node"',
+    )
+
+
+def test_one_judge_holds_every_count_of_a_run(wf: dict[str, Any]) -> None:
+    """compiled 0, loaded 1 is judged by release/signing/judge_run.py alone: no step reads the
+    counters itself, and the download gate and the confirmation call the scripts."""
+    for name, j in wf["jobs"].items():
+        text = scripts(j)
+        for word in ("loaded_from_cache", '["compiled"]', "loadedFromCache"):
+            assert word not in text, (name, word)
+    gate = scripts(job(wf, "verify-w3-live-download-and-upstream"))
+    assert in_order(
+        gate,
+        'WASIVERSE_BASE_URL="http://127.0.0.1:18941" python3 -I release/run_release_programs.py',
+        '--work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python',
+    )
+    for script in ("run_release_programs.py", "container_check.sh"):
+        text = (REPO_ROOT / "release" / script).read_text(encoding="utf-8")
+        assert '["compiled"]' not in text and "== 1" not in text, script
+    rp = (REPO_ROOT / "release" / "run_release_programs.py").read_text(encoding="utf-8")
+    assert 'HERE / "signing" / "judge_run.py"' in rp
+    assert "judge.judge(text, 0, 1, prints=prints)" in rp
 
 
 def test_the_sums_step_stages_a_windows_rows_files_and_the_winget_folders(
@@ -1440,7 +1530,9 @@ def test_no_expression_reaches_a_shell_but_through_env(wf: dict[str, Any]) -> No
 
 def test_the_confirmation_reads_the_json_and_unpacks_with_python(wf: dict[str, Any]) -> None:
     confirm = scripts(job(wf, "post-publish-confirm"))
-    assert 'row["stats"]["compiled"] == 0 and row["stats"]["loaded_from_cache"] == 1' in confirm
+    assert (
+        'py release/signing/judge_run.py --compiled 0 --loaded 1 --prints 42 "$live/live.json"'
+    ) in confirm
     assert "unzip" not in confirm
     assert 'py -m zipfile -e "$live/$archive" "$live/unpacked"' in confirm
 

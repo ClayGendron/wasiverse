@@ -983,6 +983,76 @@ def test_the_run_judge_reads_the_counters_the_command_prints(tmp_path: Path) -> 
         assert done.returncode == want, (args, text[:60], done.stdout + done.stderr)
 
 
+def test_the_run_judge_is_told_the_line_a_program_prints(tmp_path: Path) -> None:
+    # awk's `BEGIN { print 6 * 7 }` prints 42; with no line named the judge still wants jq's 1.
+    awk = REAL_LOADED_RUN.replace('"1\\n"', '"42\\n"')
+    out = tmp_path / "run.json"
+    cases = (
+        (awk, ("--prints", "42"), 0),
+        (awk, (), 1),
+        (REAL_LOADED_RUN, (), 0),
+        (REAL_LOADED_RUN, ("--prints", "42"), 1),
+        (awk, ("--prints", "4"), 1),
+        (awk.replace('"42\\n"', '"42"'), ("--prints", "42"), 1),
+        (awk.replace('"42\\n"', '"42\\n\\n"'), ("--prints", "42"), 1),
+        (awk.replace('"42\\n"', '"42\\r\\n"'), ("--prints", "42"), 1),
+    )
+    for text, prints, want in cases:
+        out.write_text(text, encoding="utf-8")
+        done = run(
+            "judge_run.py", "--compiled", "0", "--loaded", "1", *prints, str(out), env=clean_env()
+        )
+        assert done.returncode == want, (prints, text[80:140], done.stdout + done.stderr)
+
+
+def library_row(before: dict[str, object] | object, **changes: object) -> str:
+    """A run through a library: the process's counters after the run, and before it."""
+    row: dict[str, object] = json.loads(REAL_LOADED_RUN)
+    row["stats_before"] = before
+    row.update(changes)
+    return json.dumps(row)
+
+
+def test_the_run_judge_refuses_each_run_the_download_gates_refused() -> None:
+    """Every run the download gates refused is refused by the one judge they now call: the
+    command's JSON, and a library's run with the counters it read before the run."""
+    judge = load("judge_run")
+    nothing = {"compiled": 0, "loaded_from_cache": 0}
+    good = (
+        (REAL_LOADED_RUN, {}),
+        (library_row(nothing), {}),
+        (REAL_LOADED_RUN.replace('"1\\n"', '"42\\n"'), {"prints": "42"}),
+    )
+    for text, named in good:
+        assert judge.judge(text, 0, 1, **named).endswith("compiled 0, loaded 1")
+    refused = {
+        "not JSON": "wasiverse: not JSON\n",
+        "JSON that is not an object": "[1]",
+        "no stats": json.dumps({"exit_code": 0, "stdout": "1\n"}),
+        "stats that are not an object": json.dumps({"exit_code": 0, "stdout": "1\n", "stats": 1}),
+        "a program that failed": REAL_LOADED_RUN.replace('"exit_code": 0', '"exit_code": 5'),
+        "no exit code": REAL_LOADED_RUN.replace('"exit_code": 0,', ""),
+        "other output": REAL_LOADED_RUN.replace('"1\\n"', '"2\\n"'),
+        "a compile": REAL_COMPILED_RUN,
+        "a compile and a load": REAL_LOADED_RUN.replace('"compiled": 0', '"compiled": 1'),
+        "no load": REAL_LOADED_RUN.replace('"loaded_from_cache": 1', '"loaded_from_cache": 0'),
+        "two loads": REAL_LOADED_RUN.replace('"loaded_from_cache": 1', '"loaded_from_cache": 2'),
+        "a count that is not a number": REAL_LOADED_RUN.replace(
+            '"loaded_from_cache": 1', '"loaded_from_cache": "1"'
+        ),
+        # A library's process: the download before the run compiled or loaded a module, or the
+        # run's own load was one that came before it.
+        "a compile before the run": library_row({"compiled": 1, "loaded_from_cache": 0}),
+        "a load before the run": library_row({"compiled": 0, "loaded_from_cache": 1}),
+        "counters before that are not an object": library_row(0),
+        "counters before that name no load": library_row({"compiled": 0}),
+    }
+    for fault, text in refused.items():
+        with pytest.raises(judge.Refused):
+            judge.judge(text, 0, 1)
+            pytest.fail(fault)
+
+
 BUILT_COMMANDS = (
     REPO_ROOT / "target" / "release" / "wasiverse",
     REPO_ROOT / "target" / "debug" / "wasiverse",
@@ -1022,6 +1092,340 @@ def test_the_run_judge_reads_this_tree_s_built_command(tmp_path: Path) -> None:
     out.write_text(done.stdout, encoding="utf-8")
     judged = run("judge_run.py", "--compiled", "1", "--loaded", "0", str(out), env=clean_env())
     assert judged.returncode == 0, judged.stdout + judged.stderr
+
+
+# Each row's run of the release's programs, from the release's own files
+
+PROGRAMS_RUN = REPO_ROOT / "release" / "run_release_programs.py"
+
+
+def programs_run() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("run_release_programs", PROGRAMS_RUN)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# A stand-in for the command, in Python. Its download leaves the names it fetched and the folder it
+# read in the store; a run reads only that store, and answers as FAKE_WASIVERSE says.
+STAND_IN_COMMAND = """#!{python}
+import hashlib, json, os, sys
+from pathlib import Path
+
+WRITES, FILE = {writes!r}, {file!r}
+mode = os.environ.get("FAKE_WASIVERSE", "good")
+args = sys.argv[1:]
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+if args[0] == "download":
+    if mode == "offline":
+        sys.exit("wasiverse: cannot reach the release")
+    names = [a for a in args[1:] if not a.startswith("-") and a not in (opt("--store"),
+             opt("--cache-dir"), opt("--from"))]
+    Path(opt("--store"), "fetched.json").write_text(json.dumps([names, opt("--from")]))
+    sys.exit(0)
+assert args[:2] == ["run", "--no-download"], args
+fetched = Path(opt("--store"), "fetched.json")
+if not fetched.is_file():
+    sys.exit("wasiverse: not downloaded")
+rest = args[args.index("--json") + 1:]
+root = None
+if rest[0] == "--root":
+    root, rest = rest[1], rest[2:]
+program = rest[0]
+if mode == "fails":
+    sys.exit("wasiverse: cannot make the code executable")
+compiled, loaded = (1, 0) if mode == "compiles" else (0, 1)
+if program == "python":
+    text = WRITES.replace("45", "46") if mode == "other-file" else WRITES
+    if root and mode != "no-file":
+        Path(root, FILE).parent.mkdir()
+        Path(root, FILE).write_text(text)
+    out = hashlib.sha256(WRITES.encode()).hexdigest() + "\\n"
+else:
+    out = "41\\n" if mode == "other-output" else "42\\n"
+print(json.dumps({{"exit_code": 0, "stdout": out, "stderr": "",
+                  "stats": {{"compiled": compiled, "loaded_from_cache": loaded}}}}))
+"""
+
+
+def stand_in_command(folder: Path) -> Path:
+    if os.name == "nt":
+        pytest.skip("the stand-in command is a script with a #! line")
+    rp = programs_run()
+    folder.mkdir(parents=True, exist_ok=True)
+    command = folder / "wasiverse"
+    command.write_text(
+        STAND_IN_COMMAND.format(python=sys.executable, writes=rp.PY_WRITES, file=rp.PY_FILE),
+        encoding="utf-8",
+    )
+    command.chmod(0o755)
+    return command
+
+
+def ran(rp: ModuleType, way: object, work: Path, from_dir: Path | None, mode: str) -> str:
+    """The lines a check of `way` prints, or the fault it names."""
+    os.environ["FAKE_WASIVERSE"] = mode
+    try:
+        return "\n".join(rp.check(way, work, from_dir))
+    except rp.Failed as error:
+        return f"FAILED: {error}"
+    finally:
+        del os.environ["FAKE_WASIVERSE"]
+
+
+# Each run a row's check must refuse, by the stand-ins' mode, and what the refusal names.
+REFUSED_RUNS = {
+    "compiles": "compiled",
+    "fails": "cannot make the code executable",
+    "other-output": "41",
+    "no-file": "answer.json",
+    "other-file": "answer.json",
+    "offline": "cannot reach the release",
+}
+
+
+def test_the_command_runs_python_and_awk_from_the_release_s_files(tmp_path: Path) -> None:
+    rp = programs_run()
+    command = stand_in_command(tmp_path / "bin")
+    release = tmp_path / "release"
+    release.mkdir()
+    said = ran(rp, rp.Command(command), tmp_path / "good", release, "good")
+    assert said.splitlines() == [
+        "command: python: exit 0, printed " + rp.PY_PRINTS + ", compiled 0, loaded 1",
+        "command: awk: exit 0, printed 42, compiled 0, loaded 1",
+    ], said
+    # Both programs in one download, from the folder named, into the way's own store.
+    store = tmp_path / "good" / "command" / "store"
+    names, folder = json.loads((store / "fetched.json").read_text(encoding="utf-8"))
+    assert names == ["python", "awk"] and folder == str(release)
+    assert (tmp_path / "good" / "command" / "root" / rp.PY_FILE).read_text() == rp.PY_WRITES
+    # With no folder, the download takes the release the built-in catalog names.
+    said = ran(rp, rp.Command(command), tmp_path / "catalog", None, "good")
+    assert "awk: exit 0" in said, said
+    store = tmp_path / "catalog" / "command" / "store"
+    assert json.loads((store / "fetched.json").read_text(encoding="utf-8"))[1] is None
+
+
+@pytest.mark.parametrize("mode", sorted(REFUSED_RUNS))
+def test_the_command_s_check_refuses_a_run_judged_wrong(mode: str, tmp_path: Path) -> None:
+    rp = programs_run()
+    command = stand_in_command(tmp_path / "bin")
+    said = ran(rp, rp.Command(command), tmp_path / "work", tmp_path, mode)
+    assert said.startswith("FAILED: command: "), said
+    assert REFUSED_RUNS[mode] in said, said
+
+
+def test_the_check_runs_from_its_command_line_and_exits_1_on_a_refusal(tmp_path: Path) -> None:
+    command = stand_in_command(tmp_path / "bin")
+    for mode, want in (("good", 0), ("compiles", 1)):
+        done = subprocess.run(
+            [sys.executable, "-I", str(PROGRAMS_RUN), "--work", str(tmp_path / mode)]
+            + ["--from", str(tmp_path), "--command", str(command)],
+            capture_output=True,
+            text=True,
+            env=clean_env(FAKE_WASIVERSE=mode),
+        )
+        assert done.returncode == want, done.stdout + done.stderr
+    # A check that names no way of installing wasiverse checks nothing, and is refused.
+    done = subprocess.run(
+        [sys.executable, "-I", str(PROGRAMS_RUN), "--work", str(tmp_path / "none")],
+        capture_output=True,
+        text=True,
+        env=clean_env(),
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+
+
+def test_a_work_folder_in_use_is_refused(tmp_path: Path) -> None:
+    rp = programs_run()
+    command = stand_in_command(tmp_path / "bin")
+    (tmp_path / "work" / "command").mkdir(parents=True)
+    said = ran(rp, rp.Command(command), tmp_path / "work", tmp_path, "good")
+    assert said.startswith("FAILED: command: ") and "already" in said, said
+
+
+# A stand-in for the wasiverse Python package, set in a virtual environment's site-packages.
+FAKE_PACKAGE = """import hashlib, json, os
+from pathlib import Path
+
+WRITES, FILE = {writes!r}, {file!r}
+MODE = os.environ.get("FAKE_WASIVERSE", "good")
+_counts = {{"compiled": 0, "loaded_from_cache": 0, "written_to_cache": 0}}
+
+
+def stats():
+    return dict(_counts)
+
+
+class Completed:
+    def __init__(self, stdout):
+        self.exit_code, self.stdout, self.stderr = 0, stdout, b""
+
+
+class Wasiverse:
+    def __init__(self, store=None, cache_dir=None):
+        self.store, self.cache_dir = store, cache_dir
+        if MODE == "loads-before-the-run":
+            _counts["loaded_from_cache"] += 1
+
+    def download(self, programs, from_dir=None):
+        if MODE == "offline":
+            raise RuntimeError("cannot reach the release")
+        Path(self.store, "fetched.json").write_text(json.dumps([list(programs), from_dir]))
+
+    def run(self, program, args=(), root=None):
+        if not Path(self.store, "fetched.json").is_file():
+            raise RuntimeError("not downloaded")
+        if MODE == "fails":
+            raise RuntimeError("cannot make the code executable")
+        # Loaded before the run, the module is not loaded again: only the counters before tell.
+        if MODE != "loads-before-the-run":
+            _counts["compiled" if MODE == "compiles" else "loaded_from_cache"] += 1
+        if program == "python":
+            if root and MODE != "no-file":
+                Path(root, FILE).parent.mkdir()
+                text = WRITES.replace("45", "46") if MODE == "other-file" else WRITES
+                Path(root, FILE).write_text(text)
+            return Completed(hashlib.sha256(WRITES.encode()).hexdigest().encode() + b"\\n")
+        return Completed(b"41\\n" if MODE == "other-output" else b"42\\n")
+"""
+
+
+def fake_environment(folder: Path) -> Path:
+    """A virtual environment whose `wasiverse` is the stand-in; its Python."""
+    rp = programs_run()
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder)], check=True)
+    sites = list(folder.glob("lib/python*/site-packages")) + list(folder.glob("Lib/site-packages"))
+    assert len(sites) == 1, sites
+    (sites[0] / "wasiverse.py").write_text(
+        FAKE_PACKAGE.format(writes=rp.PY_WRITES, file=rp.PY_FILE), encoding="utf-8"
+    )
+    found = [
+        p for p in (folder / "bin" / "python", folder / "Scripts" / "python.exe") if p.exists()
+    ]
+    assert found
+    return found[0]
+
+
+def test_the_python_package_runs_python_and_awk_and_each_refusal_is_named(
+    tmp_path: Path,
+) -> None:
+    rp = programs_run()
+    python = fake_environment(tmp_path / "venv")
+    release = tmp_path / "release"
+    release.mkdir()
+    said = ran(rp, rp.PythonPackage(python), tmp_path / "good", release, "good")
+    assert said.splitlines() == [
+        "python package: python: exit 0, printed " + rp.PY_PRINTS + ", compiled 0, loaded 1",
+        "python package: awk: exit 0, printed 42, compiled 0, loaded 1",
+    ], said
+    store = tmp_path / "good" / "python-package" / "store"
+    assert json.loads((store / "fetched.json").read_text()) == [["python", "awk"], str(release)]
+    for mode, needle in {
+        **REFUSED_RUNS,
+        "loads-before-the-run": "already compiled or loaded",
+    }.items():
+        said = ran(rp, rp.PythonPackage(python), tmp_path / mode, release, mode)
+        assert said.startswith("FAILED: python package: "), (mode, said)
+        assert needle in said, (mode, said)
+
+
+# A stand-in for the npm package, set in a project's node_modules.
+FAKE_NPM = """const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const WRITES = {writes}, FILE = {file};
+const MODE = process.env.FAKE_WASIVERSE || "good";
+const counts = {{ compiled: 0, loadedFromCache: 0, writtenToCache: 0 }};
+class Wasiverse {{
+  constructor(options) {{
+    this.store = options.store;
+    this.cacheDir = options.cacheDir;
+    if (MODE === "loads-before-the-run") counts.loadedFromCache += 1;
+  }}
+  async download(names, options) {{
+    if (MODE === "offline") throw new Error("cannot reach the release");
+    const from = options && options.fromDir !== undefined ? options.fromDir : null;
+    fs.writeFileSync(path.join(this.store, "fetched.json"), JSON.stringify([names, from]));
+    return [];
+  }}
+  run(program, args, options) {{
+    if (!fs.existsSync(path.join(this.store, "fetched.json"))) throw new Error("not downloaded");
+    if (MODE === "fails") throw new Error("cannot make the code executable");
+    // Loaded before the run, the module is not loaded again: only the counters before tell.
+    if (MODE !== "loads-before-the-run") {{
+      counts[MODE === "compiles" ? "compiled" : "loadedFromCache"] += 1;
+    }}
+    let out;
+    if (program === "python") {{
+      const root = options && options.root;
+      if (root && MODE !== "no-file") {{
+        fs.mkdirSync(path.dirname(path.join(root, FILE)));
+        const text = MODE === "other-file" ? WRITES.replace("45", "46") : WRITES;
+        fs.writeFileSync(path.join(root, FILE), text);
+      }}
+      out = crypto.createHash("sha256").update(WRITES).digest("hex") + "\\n";
+    }} else {{
+      out = MODE === "other-output" ? "41\\n" : "42\\n";
+    }}
+    return {{ exitCode: 0, stdout: Buffer.from(out), stderr: Buffer.alloc(0) }};
+  }}
+}}
+module.exports = {{ Wasiverse, stats: () => ({{ ...counts }}) }};
+"""
+
+
+def test_the_npm_package_runs_python_and_awk_under_node_and_each_refusal_is_named(
+    tmp_path: Path,
+) -> None:
+    from tests_wasiverse._fixtures import REQUIRE_JAVASCRIPT
+
+    node = shutil.which("node")
+    if node is None:
+        absent("node is not on PATH", REQUIRE_JAVASCRIPT)
+    rp = programs_run()
+    project = tmp_path / "project"
+    package = project / "node_modules" / "wasiverse"
+    package.mkdir(parents=True)
+    (package / "index.js").write_text(
+        FAKE_NPM.format(writes=json.dumps(rp.PY_WRITES), file=json.dumps(rp.PY_FILE)),
+        encoding="utf-8",
+    )
+    release = tmp_path / "release"
+    release.mkdir()
+    said = ran(rp, rp.NodePackage(project, node), tmp_path / "good", release, "good")
+    assert said.splitlines() == [
+        "npm package under Node: python: exit 0, printed "
+        + rp.PY_PRINTS
+        + ", compiled 0, loaded 1",
+        "npm package under Node: awk: exit 0, printed 42, compiled 0, loaded 1",
+    ], said
+    store = tmp_path / "good" / "npm-package" / "store"
+    assert json.loads((store / "fetched.json").read_text()) == [["python", "awk"], str(release)]
+    for mode, needle in {
+        **REFUSED_RUNS,
+        "loads-before-the-run": "already compiled or loaded",
+    }.items():
+        said = ran(rp, rp.NodePackage(project, node), tmp_path / mode, release, mode)
+        assert said.startswith("FAILED: npm package under Node: "), (mode, said)
+        assert needle in said, (mode, said)
+
+
+def test_python_s_program_uses_the_standard_library_and_writes_under_its_root() -> None:
+    rp = programs_run()
+    # More than a print: modules of the standard library, and a file written under a root folder
+    # the program sees as `/`, which the check reads back from the host.
+    for module in ("hashlib", "json", "pathlib"):
+        assert f"import {module}" in rp.PY_CODE or f", {module}" in rp.PY_CODE, module
+    assert f"'/{rp.PY_FILE}'" in rp.PY_CODE
+    assert rp.PY_PRINTS == hashlib.sha256(rp.PY_WRITES.encode()).hexdigest()
+    assert rp.AWK_ARGS == ["BEGIN { print 6 * 7 }"]
 
 
 # The rehearsal a dispatch runs with an ad-hoc signature

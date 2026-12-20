@@ -1470,7 +1470,7 @@ jobs:
 
   test-hosted:
     name: Stage 2 - Test the packed files (${{ matrix.platform }})
-    needs: [plan-lane, pack]
+    needs: [plan-lane, stage1-manifest-and-attest, pack]
     if: always() && needs.pack.result == 'success'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -1538,6 +1538,13 @@ jobs:
           name: npm-root
           path: incoming/npm-root
           digest-mismatch: error
+      - name: Download Stage 1 verified assets when Stage 1 ran
+        if: needs.stage1-manifest-and-attest.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-stage1-assets
+          path: incoming/stage1
+          digest-mismatch: error
       - name: Run the packed command, wheel and npm packages under Node and Bun
         shell: bash
         env:
@@ -1594,6 +1601,40 @@ jobs:
           cp build/package/wasiverse.node crates/wasiverse-node/wasiverse.node
           node --test crates/wasiverse-node/test/node_bun.test.mjs
           rm -f crates/wasiverse-node/wasiverse.node
+      - name: Download python and awk and run each precompiled, with the archive's command, the wheel and the npm package
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan-lane.outputs.release_version }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          STAGE1_RAN: ${{ needs.stage1-manifest-and-attest.result == 'success' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          py() { uv run --no-project python -I "$@"; }
+          row="$(py release/archives.py names "$VERSION" | tr -d '\r' | awk -F '\t' -v t="$RUST_TARGET" '$1 == t')"
+          archive="incoming/packed/$(printf '%s' "$row" | cut -f2)"
+          exe=""
+          case "$RUST_TARGET" in *-windows-*) exe=".exe" ;; esac
+          mkdir -p build/archive
+          case "$archive" in
+            *.zip) py -m zipfile -e "$archive" build/archive ;;
+            *) tar -xzf "$archive" -C build/archive ;;
+          esac
+          command="build/archive/wasiverse${exe}"
+          # Python's zipfile keeps no file modes; on Windows the mode is not read.
+          chmod 755 "$command"
+          "$command" --version
+          python="build/test-venv/bin/python"
+          [ -e "$python" ] || python="build/test-venv/Scripts/python.exe"
+          # The files are the release's own when Stage 1 ran. A runner lane has none of its own,
+          # so its commands take the programs from the release their catalog names, as a user's
+          # would. Either way each file is checked against the pin the command carries.
+          if [ "$STAGE1_RAN" = "true" ]; then
+            files=(--from incoming/stage1)
+          else
+            files=(--catalog-release)
+          fi
+          py release/run_release_programs.py --work build/programs "${files[@]}" \
+            --command "$command" --python "$python" --node-project build/npm-check
       - name: Download Apple's notary log for this command
         if: runner.os == 'macOS' && needs.plan-lane.outputs.is_tag == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1656,7 +1697,7 @@ jobs:
 
   test-containers:
     name: Stage 2 - Test the packed files in ${{ matrix.image }} (${{ matrix.platform }})
-    needs: [plan-lane, pack]
+    needs: [plan-lane, stage1-manifest-and-attest, pack]
     if: always() && needs.pack.result == 'success'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -1694,6 +1735,13 @@ jobs:
           name: npm-root
           path: build/check/npm-root
           digest-mismatch: error
+      - name: Download Stage 1 verified assets when Stage 1 ran
+        if: needs.stage1-manifest-and-attest.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-stage1-assets
+          path: build/check/stage1
+          digest-mismatch: error
       - name: Fetch Node, Bun and Python, each pinned by SHA-256, and unpack them for the container
         shell: bash
         env:
@@ -1720,11 +1768,16 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           TARGET_PLATFORM: ${{ matrix.platform }}
+          STAGE1_RAN: ${{ needs.stage1-manifest-and-attest.result == 'success' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           image="$(python3 -I release/release_pins.py image "$IMAGE")"
+          # The programs come from the release's own files when Stage 1 ran, and from the release
+          # the catalog names in a runner lane, which has none of its own.
+          release="catalog"
+          [ "$STAGE1_RAN" != "true" ] || release="build/check/stage1"
           docker run --rm -v "$PWD:/w:ro" -w /w "$image" sh -c \
-            "sh release/container_check.sh build/check/packed ${TARGET_PLATFORM} build/check/tools"
+            "sh release/container_check.sh build/check/packed ${TARGET_PLATFORM} build/check/tools ${release}"
 
   verify-w3-live-download-and-upstream:
     name: Stage 2 - W3 download gate and 1,399 upstream Python suites (pre-publish)
@@ -1767,13 +1820,11 @@ jobs:
           cmd="incoming/packed/wasiverse-${VERSION}-x86_64-unknown-linux-gnu"
           # The artifact actions keep no file modes.
           chmod 755 "$cmd"
+          "$cmd" --version
           uv sync --group dev
           uv pip install --force-reinstall --no-deps incoming/packed/wasiverse-*.whl
 
           if [ "$STAGE1_RAN" = "true" ]; then
-            STORE_DIR="$(mktemp -d)"
-            CACHE_DIR="$(mktemp -d)"
-            chmod 700 "$CACHE_DIR"
             SERVE_ROOT="$(mktemp -d)"
             mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
             cp incoming/stage1/* "${SERVE_ROOT}/${RELEASE_TAG}/"
@@ -1782,41 +1833,17 @@ jobs:
             trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
             sleep 1
 
-            # CLI pre-publish download + first-run compiled == 0 && loaded == 1 check
-            "$cmd" download python awk --store "$STORE_DIR" --cache-dir "$CACHE_DIR" --base-url "http://127.0.0.1:18941"
-            "$cmd" run --store "$STORE_DIR" --cache-dir "$CACHE_DIR" --json awk 'BEGIN { print 6 * 7 }' > awk-w3.json
-            python3 -I - <<'PY'
-          import json
-          from pathlib import Path
-          row = json.loads(Path("awk-w3.json").read_text(encoding="utf-8"))
-          assert row["exit_code"] == 0 and row["stdout"] == "42\n", row
-          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded_from_cache"] == 1, row
-          print("W3 CLI pre-publish download gate PASS (compiled == 0 && loaded == 1)")
-          PY
-
-            # Python package pre-publish download + first-run compiled == 0 && loaded == 1 check
-            PY_STORE="$(mktemp -d)"
-            PY_CACHE="$(mktemp -d)"
-            chmod 700 "$PY_CACHE"
-            # The library downloads from the mirror the environment names.
-            WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" WASIVERSE_BASE_URL="http://127.0.0.1:18941" \
-              uv run --no-sync python - <<'PY'
-          import wasiverse
-          wasiverse.download("python")
-          before = wasiverse.stats()
-          r = wasiverse.run("python", ["-c", "print(6 * 7)"])
-          after = wasiverse.stats()
-          assert r.exit_code == 0 and r.stdout == b"42\n", (r.exit_code, r.stdout, r.stderr)
-          assert after["compiled"] == before["compiled"] == 0, (before, after)
-          assert after["loaded_from_cache"] == before["loaded_from_cache"] + 1 == 1, (before, after)
-          print("W3 Python pre-publish download gate PASS (compiled == 0 && loaded == 1)")
-          PY
+            # The command and the Python package each download python and awk from the mirror the
+            # environment names, and run each first time precompiled: compiled 0, loaded 1.
+            WORK="$(mktemp -d)"
+            WASIVERSE_BASE_URL="http://127.0.0.1:18941" python3 -I release/run_release_programs.py \
+              --work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python
 
             # The Python set just downloaded from the release's own files runs wasiverse's own
             # tests of running Python: sessions, snapshots, results, mounts, tools, host calls,
             # escapes through paths and links, and the data stack. The set is staged where the
             # tests read it, and a test that would skip for want of it fails instead.
-            PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
+            PY_SET_DIR="${WORK}/python-package/store/${RELEASE_TAG}/python"
             [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing downloaded Python set at ${PY_SET_DIR}" >&2; exit 1; }
             # The set's files by name, so the copy neither stops at a folder the store keeps
             # beside them nor passes over a file the set lacks.
@@ -2553,14 +2580,7 @@ jobs:
             chmod 700 "$live/cache" 2>/dev/null || true
             "$cmd" download awk --store "$live/store" --cache-dir "$live/cache"
             "$cmd" run --store "$live/store" --cache-dir "$live/cache" --json awk 'BEGIN { print 6 * 7 }' > "$live/live.json"
-            py - "$live/live.json" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-          row = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          assert row["exit_code"] == 0 and row["stdout"] == "42\n", row
-          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded_from_cache"] == 1, row
-          PY
+            py release/signing/judge_run.py --compiled 0 --loaded 1 --prints 42 "$live/live.json"
             echo "the published command downloads awk and runs it precompiled"
           fi
       - name: Download Apple's notary log for this command
