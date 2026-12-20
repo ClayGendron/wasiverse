@@ -20,9 +20,10 @@ colon, every errno a provider may raise, what a method that changes files return
 beside another open file, a read-only mount, the creates, mkdirs, removes, and renames Linux
 refuses, which reach no method that changes anything, an open that asks for a folder, what a
 stat gives and what the adapter makes, an errno a lookup returns, and an emptying open whose
-lookup is refused, and a promise or a coroutine in a run that blocks. The program's output, the
-calls each provider was asked in their order, the providers' trees after the run, and the run's
-file record must be the same in both, and the same each way it runs.
+lookup is refused, a promise or a coroutine in a run that blocks, and the inode a renamed open
+file keeps on a path mount and on a mount served by handle, at `/h`, over the same files. The
+program's output, the calls each provider was asked in their order, the providers' trees after
+the run, and the run's file record must be the same in both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -335,6 +336,145 @@ class Handles:
         return lambda *args, **_: self._asked(name, *args)
 
 
+class HandleTree:
+    """A provider that serves by handle, at `/h`, over files in memory, as Node's driver does.
+    It returns each errno it gives, as a handle provider may. A file's size is the one the case
+    sets for it, where it sets one, but at its open for a file whose size the case sets late."""
+
+    def __init__(self, case: dict[str, Any]) -> None:
+        self.files = {p: text.encode("latin-1") for p, text in case["handle_files"].items()}
+        self.sizes = {p: int(n) for p, n in case.get("handle_sizes", {}).items()}
+        self.late = set(case.get("handle_late_sizes", []))
+        self.dirs = {"/"}
+        for p in self.files:
+            d = _parent(p)
+            while d != "/":
+                self.dirs.add(d)
+                d = _parent(d)
+        # The path each open handle names, moved by a rename as the file it names moves.
+        self.opened: dict[int, str] = {}
+        self.next_handle = 1
+
+    def _stat(self, path: str, *, at_open: bool = False) -> Stat | Errno:
+        if path in self.dirs:
+            return Stat("dir")
+        if path not in self.files:
+            return Errno.ENOENT
+        if path in self.sizes and not (at_open and path in self.late):
+            return Stat("file", self.sizes[path])
+        return Stat("file", len(self.files[path]))
+
+    def open(
+        self,
+        path: str,
+        *,
+        folder_only: bool,
+        follow_symlinks: bool,
+        create: bool,
+        exclusive: bool,
+        truncate: bool,
+        access: str,
+        append: bool,
+    ) -> Any:
+        if path not in self.dirs and path not in self.files:
+            if not create:
+                return Errno.ENOENT
+            if _parent(path) not in self.dirs:
+                return Errno.ENOENT
+            self.files[path] = b""
+        elif create and exclusive:
+            return Errno.EEXIST
+        elif folder_only and path not in self.dirs:
+            return Errno.ENOTDIR
+        elif truncate and path in self.files:
+            self.files[path] = b""
+        handle = self.next_handle
+        self.next_handle += 1
+        self.opened[handle] = path
+        return handle, self._stat(path, at_open=True)
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        return self.files.get(self.opened[handle], b"")[offset : offset + max_bytes]
+
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> int:
+        path = self.opened[handle]
+        held = bytearray(self.files.get(path, b""))
+        at = len(held) if append or offset is None else offset
+        held[len(held) : at] = b"\x00" * max(0, at - len(held))
+        held[at : at + len(data)] = data
+        self.files[path] = bytes(held)
+        return len(data)
+
+    def set_size(self, handle: int, size: int) -> None:
+        path = self.opened[handle]
+        self.files[path] = self.files.get(path, b"")[:size].ljust(size, b"\x00")
+
+    def set_flags(self, handle: int, *, append: bool, nonblock: bool) -> None:
+        return None
+
+    def stat_handle(self, handle: int) -> Stat | Errno:
+        return self._stat(self.opened[handle])
+
+    def sync(self, handle: int, *, data_only: bool) -> None:
+        return None
+
+    def close(self, handle: int, *, commit: bool) -> None:
+        self.opened.pop(handle, None)
+
+    def readdir_page(
+        self, handle: int, cursor: str | None, max_entries: int
+    ) -> tuple[list[tuple[str, str]], None]:
+        path = self.opened[handle]
+        prefix = "/" if path == "/" else f"{path}/"
+        names = {
+            p[len(prefix) :]
+            for p in (*self.files, *self.dirs)
+            if p != path and p.startswith(prefix) and "/" not in p[len(prefix) :]
+        }
+        return [(n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)], None
+
+    def stat_path(self, path: str, *, follow_symlinks: bool) -> Stat | Errno:
+        return self._stat(path)
+
+    def mkdir(self, path: str) -> Errno | None:
+        if path in self.dirs or path in self.files:
+            return Errno.EEXIST
+        if _parent(path) not in self.dirs:
+            return Errno.ENOENT
+        self.dirs.add(path)
+        return None
+
+    def remove(self, path: str) -> Errno | None:
+        if path in self.dirs:
+            return Errno.EISDIR
+        if self.files.pop(path, None) is None:
+            return Errno.ENOENT
+        return None
+
+    def rmdir(self, path: str) -> Errno | None:
+        if path in self.files:
+            return Errno.ENOTDIR
+        if path not in self.dirs:
+            return Errno.ENOENT
+        if any(p.startswith(f"{path}/") for p in (*self.files, *self.dirs)):
+            return Errno.ENOTEMPTY
+        self.dirs.discard(path)
+        return None
+
+    def rename(self, old_path: str, new_path: str) -> Errno | None:
+        if old_path not in self.files and old_path not in self.dirs:
+            return Errno.ENOENT
+
+        def moved(path: str) -> str:
+            inside = path == old_path or path.startswith(f"{old_path}/")
+            return new_path + path[len(old_path) :] if inside else path
+
+        self.files = {moved(p): data for p, data in self.files.items()}
+        self.dirs = {moved(d) for d in self.dirs}
+        self.opened = {h: moved(p) for h, p in self.opened.items()}
+        return None
+
+
 # A run that blocks, an async run whose provider is async, and an async run whose provider is not.
 MODES = ("sync", "async", "async_sync")
 
@@ -354,6 +494,8 @@ def python_row(case_id: str, mode: str) -> dict[str, Any]:
     handles = Handles()
     if case.get("handle_mount"):
         mounts.append(Mount(handles, "/h", writable=True))
+    elif "handle_files" in case:
+        mounts.append(Mount(HandleTree(case), "/h", writable=True))
     options = case.get("options", {})
     args = ["-c", case["code"]]
     if mode == "sync":
@@ -431,7 +573,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 46
+    assert len(ids) == len(set(ids)) == 47
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

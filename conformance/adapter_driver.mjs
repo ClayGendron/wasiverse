@@ -233,6 +233,146 @@ function handleProvider(log) {
   };
 }
 
+// A provider that serves by handle, at `/h`, over files in memory, as Python's test does. It
+// returns each errno it gives, as a handle provider may. A file's size is the one the case sets
+// for it, where it sets one, but at its open for a file whose size the case sets late. Each file
+// and folder has an inode number of its own, which it keeps across a rename, as on a disk.
+function handleTree(c) {
+  const at = (q) => `/${String(q).replace(/^\/+|\/+$/g, "")}`;
+  let files = new Map(Object.entries(c.handle_files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
+  const sizes = new Map(Object.entries(c.handle_sizes || {}).map(([p, n]) => [p, BigInt(n)]));
+  const late = new Set(c.handle_late_sizes || []);
+  let dirs = new Set(["/"]);
+  for (const p of files.keys()) {
+    for (let d = parentOf(p); d !== "/"; d = parentOf(d)) dirs.add(d);
+  }
+  // The path each open handle names, moved by a rename as the file it names moves.
+  let opened = new Map();
+  let nextHandle = 1;
+  let inos = new Map([...dirs, ...files.keys()].map((p, i) => [p, i + 1]));
+  let nextIno = inos.size + 1;
+  const ino = (p) => inos.get(p);
+  const stat = (p, atOpen = false) => {
+    if (!dirs.has(p) && !files.has(p)) return null;
+    const dir = dirs.has(p);
+    let size = dir ? 0n : BigInt(files.get(p).length);
+    if (!dir && sizes.has(p) && !(atOpen && late.has(p))) size = sizes.get(p);
+    const file_type = dir ? "Directory" : "RegularFile";
+    return { dev: 1, ino: ino(p), file_type, nlink: 1, size, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  };
+  const moved = (from, to) => (q) => (q === from || q.startsWith(`${from}/`) ? to + q.slice(from.length) : q);
+  return {
+    handle(req) {
+      const kind = Object.keys(req)[0];
+      const p = req[kind];
+      switch (kind) {
+        case "StatPath": {
+          const st = stat(at(p.path));
+          return st ? { Stat: st } : Errno.ENOENT;
+        }
+        case "Open": {
+          const q = at(p.path);
+          const flags = p.open_flags || {};
+          if (!dirs.has(q) && !files.has(q)) {
+            if (!flags.create || !dirs.has(parentOf(q))) return Errno.ENOENT;
+            files.set(q, Buffer.alloc(0));
+            inos.set(q, nextIno++);
+          } else if (flags.create && flags.exclusive) {
+            return Errno.EEXIST;
+          } else if (p.folder_only && !dirs.has(q)) {
+            return Errno.ENOTDIR;
+          } else if (flags.truncate && files.has(q)) {
+            files.set(q, Buffer.alloc(0));
+          }
+          const handle = nextHandle++;
+          opened.set(handle, q);
+          return { Opened: { handle, stat: stat(q, true) } };
+        }
+        case "ReadAt": {
+          const data = files.get(opened.get(p.handle)) || Buffer.alloc(0);
+          const start = Number(p.offset);
+          return { Bytes: [...data.subarray(start, start + Number(p.max_bytes))] };
+        }
+        case "Write": {
+          const q = opened.get(p.handle);
+          const held = files.get(q) || Buffer.alloc(0);
+          const offset = p.target === "Append" ? held.length : Number(p.target.At);
+          const next = Buffer.alloc(Math.max(held.length, offset + p.data.length));
+          held.copy(next);
+          Buffer.from(p.data).copy(next, offset);
+          files.set(q, next);
+          return { Written: p.data.length };
+        }
+        case "SetSize": {
+          const q = opened.get(p.handle);
+          const next = Buffer.alloc(Number(p.size));
+          (files.get(q) || Buffer.alloc(0)).copy(next, 0, 0, next.length);
+          files.set(q, next);
+          return "Unit";
+        }
+        case "StatHandle": {
+          const st = stat(opened.get(p.handle));
+          return st ? { Stat: st } : Errno.ENOENT;
+        }
+        case "ReaddirPage": {
+          const q = opened.get(p.handle);
+          const prefix = q === "/" ? "/" : `${q}/`;
+          const names = new Set();
+          for (const r of [...files.keys(), ...dirs]) {
+            const rest = r.slice(prefix.length);
+            if (r !== q && r.startsWith(prefix) && rest && !rest.includes("/")) names.add(rest);
+          }
+          const entries = [...names].sort().map((name) => ({
+            name,
+            file_type: dirs.has(prefix + name) ? "Directory" : "RegularFile",
+            ino: ino(prefix + name),
+          }));
+          return { DirPage: { entries, next_cursor: null } };
+        }
+        case "Close":
+          opened.delete(p.handle);
+          return "Unit";
+        case "Mkdir": {
+          const q = at(p.path);
+          if (dirs.has(q) || files.has(q)) return Errno.EEXIST;
+          if (!dirs.has(parentOf(q))) return Errno.ENOENT;
+          dirs.add(q);
+          inos.set(q, nextIno++);
+          return "Unit";
+        }
+        case "Remove": {
+          const q = at(p.path);
+          if (dirs.has(q)) return Errno.EISDIR;
+          if (!files.delete(q)) return Errno.ENOENT;
+          inos.delete(q);
+          return "Unit";
+        }
+        case "Rmdir": {
+          const q = at(p.path);
+          if (files.has(q)) return Errno.ENOTDIR;
+          if (!dirs.has(q)) return Errno.ENOENT;
+          if ([...files.keys(), ...dirs].some((r) => r.startsWith(`${q}/`))) return Errno.ENOTEMPTY;
+          dirs.delete(q);
+          inos.delete(q);
+          return "Unit";
+        }
+        case "Rename": {
+          const from = at(p.old_path);
+          if (!files.has(from) && !dirs.has(from)) return Errno.ENOENT;
+          const move = moved(from, at(p.new_path));
+          files = new Map([...files].map(([q, data]) => [move(q), data]));
+          dirs = new Set([...dirs].map(move));
+          opened = new Map([...opened].map(([h, q]) => [h, move(q)]));
+          inos = new Map([...inos].map(([q, n]) => [move(q), n]));
+          return "Unit";
+        }
+        default:
+          return "Unit";
+      }
+    },
+  };
+}
+
 // The case that raises each errno must raise every one Node's `Errno` names.
 const everyErrno = cases.find((c) => c.id === "every_errno_a_provider_raises_is_the_programs_answer");
 const raised = Object.keys(everyErrno.raises).map((p) => p.slice(1)).sort();
@@ -254,6 +394,8 @@ for (const mode of ["sync", "async", "async_sync"]) {
     const handleAsked = [];
     if (c.handle_mount) {
       options.mounts.push(new Mount(handleProvider(handleAsked), "/h", { writable: true }));
+    } else if (c.handle_files) {
+      options.mounts.push(new Mount(handleTree(c), "/h", { writable: true }));
     }
     if (o.max_staged_bytes !== undefined) options.maxStagedBytes = o.max_staged_bytes;
     if (o.max_fuel !== undefined) options.maxFuel = o.max_fuel;

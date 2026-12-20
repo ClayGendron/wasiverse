@@ -1208,6 +1208,22 @@
         "stdout": "stat 29\nlist 29\nread 29\nmkdir 29\ncreate 29\nrename 29\nremove 29\nrmdir 29\n",
         "faults_count": 8
       }
+    },
+    {
+      "id": "a_renamed_open_file_keeps_its_inode_and_a_new_file_at_its_old_name_gets_another",
+      "files": {
+        "/log": "a",
+        "/d/x": "x"
+      },
+      "handle_files": {
+        "/log": "a",
+        "/d/x": "x"
+      },
+      "code": "import os\nfor m in ('/w', '/h'):\n    fd = os.open(m + '/log', os.O_RDWR)\n    was = os.fstat(fd).st_ino\n    os.rename(m + '/log', m + '/log.1')\n    open(m + '/log', 'w').close()\n    now = os.fstat(fd).st_ino\n    print(m, now == was == os.stat(m + '/log.1').st_ino, now != os.stat(m + '/log').st_ino)\n    os.close(fd)\n    fd = os.open(m + '/d/x', os.O_RDONLY)\n    was = os.fstat(fd).st_ino\n    os.rename(m + '/d', m + '/e')\n    os.mkdir(m + '/d')\n    open(m + '/d/x', 'w').close()\n    now = os.fstat(fd).st_ino\n    print(m, now == was == os.stat(m + '/e/x').st_ino, now != os.stat(m + '/d/x').st_ino)\n    os.close(fd)\n",
+      "expect": {
+        "stdout": "/w True True\n/w True True\n/h True True\n/h True True\n",
+        "faults": []
+      }
     }
   ]
 }

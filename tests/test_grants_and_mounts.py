@@ -532,6 +532,110 @@ def test_a_handle_mount_gives_each_file_one_inode_from_its_full_path(artifacts_r
     assert done.stdout == b"True\nTrue\nTrue\nTrue\n"
 
 
+class _RenamingHandles:
+    """A writable provider by handle over files in memory, whose rename moves a file and every
+    handle open on it, as a disk does."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.dirs = {"/"}
+        self.opened: dict[int, str] = {}
+        self.next = 1
+
+    def _stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
+        if path in self.dirs:
+            return wasiverse.Stat("dir")
+        if path in self.files:
+            return wasiverse.Stat("file", len(self.files[path]))
+        return wasiverse.Errno.ENOENT
+
+    def open(self, path: str, *, create: bool, truncate: bool, **_: Any) -> Any:
+        if path not in self.dirs and path not in self.files:
+            if not create:
+                return wasiverse.Errno.ENOENT
+            self.files[path] = b""
+        elif truncate and path in self.files:
+            self.files[path] = b""
+        self.opened[self.next] = path
+        self.next += 1
+        return self.next - 1, self._stat(path)
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        return self.files.get(self.opened[handle], b"")[offset : offset + max_bytes]
+
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> int:
+        path = self.opened[handle]
+        held = bytearray(self.files.get(path, b""))
+        at = len(held) if append or offset is None else offset
+        held[at : at + len(data)] = data
+        self.files[path] = bytes(held)
+        return len(data)
+
+    def stat_handle(self, handle: int) -> wasiverse.Stat | wasiverse.Errno:
+        return self._stat(self.opened[handle])
+
+    def stat_path(self, path: str, **_: Any) -> wasiverse.Stat | wasiverse.Errno:
+        return self._stat(path)
+
+    def readdir_page(self, handle: int, cursor: Any, max_entries: int) -> Any:
+        return [(p[1:], "file") for p in sorted(self.files)], None
+
+    def rename(self, old_path: str, new_path: str) -> None:
+        self.files[new_path] = self.files.pop(old_path)
+        self.opened = {h: new_path if p == old_path else p for h, p in self.opened.items()}
+
+    def close(self, handle: int, **_: Any) -> None:
+        self.opened.pop(handle, None)
+
+    def set_size(self, handle: int, size: int) -> None:
+        path = self.opened[handle]
+        self.files[path] = self.files[path][:size].ljust(size, b"\0")
+
+    def set_flags(self, handle: int, **_: Any) -> None:
+        return None
+
+    def sync(self, handle: int, **_: Any) -> None:
+        return None
+
+    def mkdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+    def remove(self, path: str) -> None:
+        self.files.pop(path, None)
+
+    def rmdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+
+def test_a_renamed_open_file_on_a_handle_mount_takes_its_new_paths_inode(
+    artifacts_ready: Path,
+) -> None:
+    """A log a program rotates by a rename, with a new empty log made at the old name, is told
+    apart from the new one by its inode number, so `WatchedFileHandler` writes the records after
+    the rotation to the new log, as on a disk and on a mount served by path."""
+    code = (
+        "import logging, logging.handlers, os\n"
+        "handler = logging.handlers.WatchedFileHandler('/m/log')\n"
+        "log = logging.getLogger('rotated')\n"
+        "log.addHandler(handler)\n"
+        "for i in range(5):\n"
+        "    log.warning('before %d', i)\n"
+        "os.rename('/m/log', '/m/log.1')\n"
+        "open('/m/log', 'w').close()\n"
+        "for i in range(3):\n"
+        "    log.warning('after %d', i)\n"
+        "handler.close()\n"
+    )
+    provider = _RenamingHandles()
+    done = wasiverse.run(
+        "python", ["-c", code], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    assert provider.files["/log"].decode().splitlines() == ["after 0", "after 1", "after 2"]
+    assert provider.files["/log.1"].decode().count("before") == 5
+    assert b"after" not in provider.files["/log.1"]
+
+
 def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
