@@ -77,6 +77,12 @@ fn options_results_and_errors_may_be_shared() {
     shared::<Error>();
     shared::<EngineError>();
     shared::<EngineErrorKind>();
+    shared::<wasiverse::Feature>();
+    shared::<wasiverse::KnownNames>();
+    shared::<wasiverse::OutputStream>();
+    shared::<wasiverse::PrepareStep>();
+    shared::<wasiverse::SnapshotOutput>();
+    shared::<wasiverse::SnapshotUse>();
     shared::<StoreError>();
 }
 
