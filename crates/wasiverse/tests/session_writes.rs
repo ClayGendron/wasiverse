@@ -898,3 +898,45 @@ fn a_session_dropped_while_its_caller_panics_calls_no_mount() {
         );
     }
 }
+
+#[test]
+fn an_abandon_whose_close_panics_calls_that_mount_no_more_and_returns() {
+    // The caller gives up `a`'s write while the program runs. The stop closes `a` with no
+    // commit, and the mount panics there. The panic is caught at that call, the mount is called
+    // no more, so `b` is never closed by it, and the abandon returns with the session ended as
+    // an abandon ends it.
+    let ledger = Arc::new(Ledger {
+        panic_at: Some("close a"),
+        ..Ledger::default()
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(ledger.clone()),
+                "/work",
+            )];
+            opts
+        })
+        .unwrap();
+    session.start("n", TurnOptions::default()).unwrap();
+    loop {
+        match session.step().unwrap() {
+            Next::Event(Event::File { request, .. }) if Ledger::call(&request) == "write a" => {
+                break;
+            }
+            Next::Event(Event::File { request, .. }) => {
+                session.answer(Answer::File(ledger.serve(request))).unwrap();
+            }
+            Next::Event(_) => {}
+            Next::Done(_) => panic!("the turn ended before write a"),
+        }
+    }
+    let abandoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.abandon()));
+    assert!(abandoned.is_ok(), "the abandon returned");
+    assert_eq!(ledger.entries(), ["close a keeps=false"]);
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+}
