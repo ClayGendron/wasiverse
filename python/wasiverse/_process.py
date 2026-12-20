@@ -167,6 +167,11 @@ class _Process:
         if exiting:
             run.cancel()
 
+    def exiting(self) -> bool:
+        """Whether the main thread has ended and the runs on executors were stopped."""
+        with self.lock:
+            return self._exiting
+
     def stepped(self, run: Any) -> None:
         with self.lock:
             self._stepping.discard(run)

@@ -547,6 +547,43 @@ def test_an_async_call_on_a_thread_of_the_callers_is_stopped_as_the_main_thread_
     assert _child(AT_EXIT_FROM_A_THREAD_PYTHON_WAITS_FOR) == ["exiting", "cancelled"]
 
 
+AT_EXIT_WHILE_OUTPUT_STREAMS = r"""
+import asyncio, threading
+import wasiverse
+
+started = threading.Event()
+
+
+def seen(chunk):
+    started.set()
+
+
+async def main():
+    try:
+        r = await wasiverse.run_async(
+            "python", ["-u", "-c", "while True: print('x' * 64)"],
+            on_output=seen, timeout_s=None, max_output_bytes=None,
+        )
+        print(r.stopped, flush=True)
+    except BaseException as e:
+        print(type(e).__name__, e, flush=True)
+
+
+threading.Thread(target=asyncio.run, args=(main(),)).start()
+started.wait(120)
+print("exiting", flush=True)
+"""
+
+
+def test_a_streaming_call_stopped_as_the_main_thread_ends_is_told_it_was_cancelled(
+    artifacts_ready: Path,
+) -> None:
+    """A step may hand back output it had queued before it saw the stop, and Python's
+    executors take no more work by then. The call still ends as cancelled, every time."""
+    for _ in range(8):
+        assert _child(AT_EXIT_WHILE_OUTPUT_STREAMS) == ["exiting", "cancelled"]
+
+
 IMPORTED_AT_EXIT = r"""
 import atexit, threading
 

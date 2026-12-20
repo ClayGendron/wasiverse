@@ -250,13 +250,34 @@ async def drive_async(
         state.stepped(run)
 
 
+def _next_step(
+    loop: asyncio.AbstractEventLoop, pool: concurrent.futures.Executor, run: Any
+) -> asyncio.Future[dict[str, Any]]:
+    """The run's next step, on the executor."""
+    try:
+        return loop.run_in_executor(pool, run.step)
+    except RuntimeError:
+        if not process().exiting():
+            raise
+    # The main thread has ended: Python's executors take no more work, and the run is stopped.
+    # A step may still have handed back output it had queued before it saw the stop. What is
+    # left of a stopped run returns at once, so it is taken here, on the loop's own thread.
+    run.cancel()
+    stepped: asyncio.Future[dict[str, Any]] = loop.create_future()
+    try:
+        stepped.set_result(run.step())
+    except Exception as exc:
+        stepped.set_exception(exc)
+    return stepped
+
+
 async def _drive_async(
     run: Any, answers: Answers, *, executor: concurrent.futures.Executor | None
 ) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     pool = executor if executor is not None else process().get_executor()
     while True:
-        in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
+        in_flight = _next_step(loop, pool, run)
         try:
             event = await asyncio.shield(in_flight)
         except asyncio.CancelledError:
