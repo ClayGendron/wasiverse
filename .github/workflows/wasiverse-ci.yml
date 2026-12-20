@@ -412,6 +412,10 @@ jobs:
           cargo clippy -p wasiverse-node --all-targets -- -D warnings
           cargo clippy -p wasiverse-node --all-targets --features test-switches -- -D warnings
           cargo clippy -p wasiverse-node --all-targets --features test-switches,test-panic -- -D warnings
+          # The addon's own Rust tests are off for a plain `cargo test`, since the crate is built
+          # as a library for Node to load. Naming the library runs them, and some rules are held
+          # by them alone.
+          cargo test -p wasiverse-node --lib
           tree="$(cargo tree -p wasiverse-node --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3)\b'; then
             echo "ERROR: forbidden crate in wasiverse-node" >&2

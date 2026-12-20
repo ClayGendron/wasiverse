@@ -300,7 +300,7 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
   refused(small, { maxWasmBytes: 100 }, "over max_wasm_bytes (100)");
   refused(small, { maxWasmBranches: 9 }, "over max_wasm_branches (9)");
   refused(small, { maxWasmBranchLocals: 99 }, "over max_wasm_branch_locals (99)");
-  refused(small, { maxWasmBranchValues: 0 }, "max_wasm_branch_values must be positive");
+  refused(small, { maxWasmBranchValues: 0 }, "maxWasmBranchValues must be positive");
   await assert.rejects(
     wv.runWasmAsync(small, ["m"], { maxWasmBranches: 9 }),
     (err) => err.code === "ERR_WASIVERSE_INVALID"
