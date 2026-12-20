@@ -1,0 +1,3 @@
+# The release copies the artifact set into the package's folder before `uv build`; it is a
+# release asset and never lives in git.
+src/wasi_python/artifacts/

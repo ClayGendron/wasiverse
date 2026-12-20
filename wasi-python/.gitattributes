@@ -1,0 +1,2 @@
+# A job's expected output is compared byte for byte, so git never converts its line endings.
+tests/jobs/*.expected -text

@@ -52,7 +52,8 @@ PYTHON_PREFIXES: tuple[str, ...] = (
 MANUAL_PREFIXES: tuple[str, ...] = ("crates/wasiverse-catalog/manuals/",)
 MANUAL_EXACT: frozenset[str] = frozenset({"tests/manual_examples.py"})
 
-# wasi-python's front pages wait in their folder until it is broken off: pages alone.
+# The site's pages, and wasi-python, the older product, which lives whole under wasi-python/ and
+# is released separately: a change to them runs none of wasiverse's tracks.
 DOCS_TOP_DIRS: frozenset[str] = frozenset({"docs", "context", "wasi-python"})
 
 DOCS_EXACT: frozenset[str] = frozenset(
