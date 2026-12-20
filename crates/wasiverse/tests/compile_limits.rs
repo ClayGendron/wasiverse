@@ -765,28 +765,148 @@ fn the_refusal_names_a_function_as_the_file_numbers_it() {
     );
 }
 
+/// A generated lexer's shape, as a parser generator writes one: a loop around one `br_table` over
+/// `states` states, and in each state's case, `advances` tests of the character that each set
+/// the next state and go back to the loop, and `choices` choices of a value written as an `if`.
+fn lexer(states: usize, advances: usize, choices: usize) -> String {
+    let mut code = String::from("(module (func (export \"lex\") (param $c i32) (result i32)");
+    code.push_str(" (local $state i32) (local $out i32) loop $next block $done");
+    code.push_str(&" block".repeat(states));
+    code.push_str(" local.get $state br_table");
+    for i in 0..=states {
+        code.push_str(&format!(" {i}"));
+    }
+    for i in 0..states {
+        // After the end of block i, blocks i + 1 and on are still open, then $done.
+        let done = states - i - 1;
+        code.push_str(" end");
+        for a in 0..advances {
+            code.push_str(&format!(
+                " local.get $c i32.const {} i32.eq if i32.const {} local.set $state br {} end",
+                i + a,
+                (i * 7 + a) % states,
+                done + 2
+            ));
+        }
+        for v in 0..choices {
+            code.push_str(&format!(
+                " local.get $c i32.const {v} i32.gt_u if (result i32) i32.const {i} else \
+                 i32.const {v} end local.set $out"
+            ));
+        }
+        code.push_str(&format!(" br {done}"));
+    }
+    code.push_str(" end end local.get $out))");
+    code
+}
+
+/// An interpreter's main loop: a `br_table` over 256 opcodes, and in each opcode's case, reads
+/// and writes of a few of `locals` locals, a call, and a branch back to the dispatch.
+fn interpreter(locals: usize) -> String {
+    let mut code = String::from(
+        "(module (func $op (param i32 i32) (result i32) local.get 0 local.get 1 i32.add) \
+         (memory 1) (func (export \"run\") (param $pc i32) (result i32)",
+    );
+    code.push_str(&format!(" (local {})", "i32 ".repeat(locals)));
+    code.push_str(" loop $dispatch block $halt");
+    code.push_str(&" block".repeat(256));
+    code.push_str(" local.get $pc i32.load8_u br_table");
+    for i in 0..=256 {
+        code.push_str(&format!(" {i}"));
+    }
+    for i in 0..256 {
+        let halt = 256 - i - 1;
+        let (a, b, c) = (1 + i % locals, 1 + (i * 3) % locals, 1 + (i * 5) % locals);
+        code.push_str(&format!(
+            " end local.get {a} local.get {b} call $op local.set {c} \
+             local.get {c} local.get {a} i32.mul local.set {b} \
+             local.get $pc i32.const 1 i32.add local.set $pc br {}",
+            halt + 1
+        ));
+    }
+    code.push_str(" end local.get 1 return end unreachable))");
+    code
+}
+
+/// Real programs of the shapes compilers write, at the size of the largest found: a generated
+/// lexer's state machine, of a parser for a large language, and an interpreter's main loop.
+/// Each estimates under a third of the default, so a file of such code passes it with room.
+#[test]
+fn real_shaped_functions_estimate_under_a_third_of_the_default() {
+    let room = WasmLimits {
+        max_bytes: None,
+        max_function_cost: Some(DEFAULT_MAX_WASM_FUNCTION_COST / 3),
+    };
+    for (name, wat) in [
+        ("a lexer of 2,000 states", lexer(2_000, 8, 6)),
+        ("an interpreter loop with 80 locals", interpreter(80)),
+    ] {
+        let wasm = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(check_wasm_limits(&wasm, &room), Ok(()), "{name}");
+    }
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
 }
 
-/// Every function of the programs wasiverse ships has an estimate under two thirds of the
-/// default, so each passes with at least half again as much room.
+/// Every function of every program in the built-in catalog has an estimate under a third of the
+/// default, so each passes it with at least twice its estimate to spare. A program's files are
+/// looked for where a store keeps them, `<folder>/<release tag>/<path in the catalog>`, under
+/// `build/artifacts` (where a tree that staged the release set keeps them) and under the default
+/// store's folder (`$WASIVERSE_STORE`, else the platform's, where `wasiverse install` puts them).
+/// The Python set a build of this tree makes, `build/artifacts/python.wasm` and
+/// `python-snapshot.wasm`, counts as Python's. The test names each program it found, and fails
+/// on any program it could not find.
 #[test]
-#[ignore = "needs the Python set under build/artifacts; run with --ignored where it is staged"]
+#[ignore = "needs the catalog's programs staged or installed; run with --ignored where they are"]
 fn the_programs_wasiverse_ships_pass_the_default_with_room() {
     let staged = repo_root().join("build").join("artifacts");
+    let mut folders = vec![staged.clone()];
+    folders.extend(Wasiverse::default_store_folder().ok());
     let room = WasmLimits {
         max_bytes: None,
-        max_function_cost: Some(DEFAULT_MAX_WASM_FUNCTION_COST * 2 / 3),
+        max_function_cost: Some(DEFAULT_MAX_WASM_FUNCTION_COST / 3),
     };
-    for name in ["python.wasm", "python-snapshot.wasm"] {
-        let path = staged.join(name);
-        let wasm = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("{}: {e}: stage the Python set first", path.display()));
-        assert_eq!(check_wasm_limits(&wasm, &room), Ok(()), "{name}");
+    let catalog = wasiverse_catalog::CatalogManifest::embedded().unwrap();
+    let mut missing = Vec::new();
+    for program in &catalog.programs {
+        let tag = program
+            .release_tag
+            .as_deref()
+            .unwrap_or(&catalog.release_tag);
+        let mut found = Vec::new();
+        for file in &program.files {
+            if !file.local_path.ends_with(".wasm") {
+                continue;
+            }
+            let mut places: Vec<PathBuf> = folders
+                .iter()
+                .map(|f| f.join(tag).join(&file.local_path))
+                .collect();
+            if program.name == "python" {
+                places.push(staged.join(&file.asset_name));
+            }
+            if let Some(path) = places.into_iter().find(|p| p.is_file()) {
+                let wasm = std::fs::read(&path).unwrap();
+                let name = format!("{} ({})", program.name, path.display());
+                assert_eq!(check_wasm_limits(&wasm, &room), Ok(()), "{name}");
+                found.push(file.local_path.clone());
+            }
+        }
+        if found.is_empty() {
+            missing.push(program.name.clone());
+        } else {
+            eprintln!("{} passes with room: {}", program.name, found.join(", "));
+        }
     }
+    assert!(
+        missing.is_empty(),
+        "no file found for {}",
+        missing.join(", ")
+    );
 }
 
 /// A run that times out reports the same result whether its time went to the compile or to the
