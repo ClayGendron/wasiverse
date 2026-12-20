@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use wasiverse_catalog::ArtifactFile;
 
 /// The environment variable that names a mirror for every download.
@@ -157,6 +158,27 @@ fn mismatch(asset: &str, expected: &str, actual: &str) -> Error {
     ))
 }
 
+/// How long a download waits to connect.
+const CONNECT_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a download waits for the server to answer, once connected.
+#[cfg(not(test))]
+const ANSWER_WAIT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const ANSWER_WAIT: Duration = Duration::from_millis(500);
+
+/// The slowest a file's bytes may arrive, on average, before its download gives up. Below
+/// this a server that stops sending would hold the download for good.
+#[cfg(not(test))]
+const SLOWEST_BYTES_PER_SEC: u64 = 64 * 1024;
+#[cfg(test)]
+const SLOWEST_BYTES_PER_SEC: u64 = 64 * 1024 * 1024;
+
+/// How long a file's bytes may take to arrive, at most `wire_limit` of them.
+fn body_wait(wire_limit: u64) -> Duration {
+    ANSWER_WAIT + Duration::from_secs(wire_limit / SLOWEST_BYTES_PER_SEC)
+}
+
 /// Open one asset at its source, with the most bytes the wire may carry for it.
 fn open_asset(
     source_base: &Source<'_>,
@@ -181,20 +203,29 @@ fn open_asset(
         }
         Source::Url => {
             validate_download_url(asset_url)?;
-            let resp = ureq::get(asset_url).call().map_err(|e| {
-                // The client's own words for an address with no scheme or host repeat the
-                // address whole, with any token in it, so that failure is said in fixed words.
-                // The check above lets no such address through today; this holds if it changes.
-                let why = match &e {
-                    ureq::Error::BadUri(_) => "the address is not a URL it can fetch".to_string(),
-                    other => other.to_string(),
-                };
-                Error::Download(format!(
-                    "cannot fetch '{}' from '{}': {why}",
-                    file.asset_name,
-                    shown_url(asset_url)
-                ))
-            })?;
+            let resp = ureq::get(asset_url)
+                .config()
+                .timeout_connect(Some(CONNECT_WAIT))
+                .timeout_recv_response(Some(ANSWER_WAIT))
+                .timeout_recv_body(Some(body_wait(wire_limit)))
+                .build()
+                .call()
+                .map_err(|e| {
+                    // The client's own words for an address with no scheme or host repeat the
+                    // address whole, with any token in it, so that failure is said in fixed words.
+                    // The check above lets no such address through today; this holds if it changes.
+                    let why = match &e {
+                        ureq::Error::BadUri(_) => {
+                            "the address is not a URL it can fetch".to_string()
+                        }
+                        other => other.to_string(),
+                    };
+                    Error::Download(format!(
+                        "cannot fetch '{}' from '{}': {why}",
+                        file.asset_name,
+                        shown_url(asset_url)
+                    ))
+                })?;
             Ok(Box::new(
                 resp.into_body()
                     .into_with_config()
@@ -543,6 +574,58 @@ mod tests {
             })
             .unwrap_or_default();
         (result, runs.get(), left)
+    }
+
+    /// Fetch one plain file from a server on this machine that answers with `reply`, then holds
+    /// the connection open for five seconds and sends nothing more.
+    fn fetch_from_stalled_server(
+        reply: &'static [u8],
+    ) -> (Result<Vec<u8>, Error>, std::time::Duration) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/demo.wasm", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while lines.read_line(&mut line).unwrap_or(0) > 2 {
+                line.clear();
+            }
+            (&stream).write_all(reply).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        });
+        let content = b"the program's bytes";
+        let file = ArtifactFile {
+            asset_name: "demo.wasm".into(),
+            compressed_sha256: None,
+            compressed_size_bytes: None,
+            ..zst_file(content, content)
+        };
+        let mut report = |_: u64, _: u64| {};
+        let mut progress = Progress::new(content.len() as u64, &mut report);
+        let began = std::time::Instant::now();
+        let result = fetch_to_vec(&Source::Url, &url, &file, &mut progress);
+        let waited = began.elapsed();
+        server.join().unwrap();
+        (result, waited)
+    }
+
+    #[test]
+    fn a_server_that_stops_sending_ends_the_download_with_an_error() {
+        let silent = fetch_from_stalled_server(b"");
+        let headers_only =
+            fetch_from_stalled_server(b"HTTP/1.1 200 OK\r\nContent-Length: 19\r\n\r\nthe pro");
+        for (result, waited) in [silent, headers_only] {
+            let err = result.unwrap_err().to_string();
+            assert!(
+                err.contains("timed out") || err.contains("timeout"),
+                "{err}"
+            );
+            assert!(
+                waited < std::time::Duration::from_secs(4),
+                "waited {waited:?}"
+            );
+        }
     }
 
     #[test]
