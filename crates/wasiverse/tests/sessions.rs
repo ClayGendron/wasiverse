@@ -480,7 +480,7 @@ fn a_turn_stepped_by_hand_keeps_its_own_limits() {
 }
 
 #[test]
-fn a_cancelled_turn_stops_and_the_next_turn_runs() {
+fn a_turn_cancelled_before_it_starts_runs_nothing_and_ends_the_session() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let s = wv.open_session("toy", SessionOptions::default()).unwrap();
@@ -494,6 +494,15 @@ fn a_cancelled_turn_stops_and_the_next_turn_runs() {
     let done = s.run("two;", stopped).unwrap();
     assert_eq!(done.stopped, Some(StopReason::Cancelled));
     assert_eq!(done.stdout, b"");
+    assert_eq!(
+        s.ended_reason(),
+        Some(wasiverse::SessionEnd::Stopped(StopReason::Cancelled))
+    );
+    let next = s.run("three;", TurnOptions::default());
+    assert!(
+        matches!(&next, Err(wasiverse::Error::SessionEnded { reason }) if reason == "cancelled"),
+        "{next:?}"
+    );
 }
 
 #[test]

@@ -237,7 +237,6 @@ class Session:
 
         self._dispatcher = dispatcher
         self._raw_host = host
-        self._parent_sha = snapshot.origin.memory_sha256 if isinstance(snapshot, Snapshot) else None
         try:
             self._native = _run.open_session(door, self._argv0, opts, serve)
         except BaseException:
@@ -502,32 +501,6 @@ class Session:
         """Execute one turn synchronously in this persistent session."""
         if cancel is not None and not isinstance(cancel, threading.Event):
             raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
-        if cancel is not None and cancel.is_set():
-            self._validate_turn_args(
-                code=code,
-                max_fuel=max_fuel,
-                timeout_s=timeout_s,
-                max_output_bytes=max_output_bytes,
-                stdin=stdin,
-                on_output=on_output,
-                output_keep=output_keep,
-                cancel=cancel,
-                asynchronous=False,
-            )
-            # Not started, so wasiverse is asked only whether the session has ended.
-            native = self._live()
-            reason = native.ended()
-            if reason is not None:
-                self._close_tool_loop()
-                raise SessionEnded(reason)
-            return Completed(
-                exit_code=None,
-                stdout=b"",
-                stderr=b"",
-                stopped="cancelled",
-                fuel_used=None,
-                snapshot_memory_sha256=self._parent_sha,
-            )
         turn = self._door_turn(
             code,
             max_fuel,

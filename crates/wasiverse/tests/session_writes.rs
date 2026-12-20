@@ -14,7 +14,7 @@ use wasiverse::{
     Next, Session, SessionOptions, TurnOptions, Wasiverse,
 };
 use wasiverse::{Cache, WasiverseOptions};
-use wasiverse::{SessionEnd, ShutdownOutcome};
+use wasiverse::{CancelHandle, SessionEnd, ShutdownOutcome, StopReason};
 use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of the Node library share. Its turn opens `/work/out.txt`,
@@ -218,6 +218,68 @@ fn a_close_during_a_turn_stops_it_and_throws_its_open_files_writes_away() {
     assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
     assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     assert_eq!(*kept.0.lock().unwrap(), ["close keeps=false"]);
+}
+
+#[test]
+fn a_turn_stopped_before_it_starts_ends_the_session_and_closes_the_files_left_open() {
+    // A cancel set before the turn, or no fuel at all, stops the turn before its code runs.
+    // Like any stopped turn it ends the session, its shutdown skipped, and the file an earlier
+    // turn left open is closed without the writes the mount was not yet given. The earlier
+    // turn's own writes reached the mount by a sync as that turn ended.
+    let cancel = CancelHandle::new();
+    cancel.cancel();
+    let cancelled = TurnOptions {
+        cancel: Some(cancel),
+        ..TurnOptions::default()
+    };
+    let no_fuel = TurnOptions {
+        max_fuel: Some(Some(0)),
+        ..TurnOptions::default()
+    };
+    for (opts, stop, fuel) in [
+        (cancelled, StopReason::Cancelled, None),
+        (no_fuel, StopReason::OutOfFuel, Some(0)),
+    ] {
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let kept = Arc::new(Kept::default());
+        let session = wv
+            .open_session(
+                "scribe",
+                SessionOptions {
+                    mounts: vec![Mount {
+                        sandbox_path: "/work".to_string(),
+                        writable: true,
+                        source: MountSource::Provider(kept.clone()),
+                    }],
+                    ..SessionOptions::default()
+                },
+            )
+            .unwrap();
+        let first = session.run("n", TurnOptions::default()).unwrap();
+        assert_eq!((first.exit_code, first.stopped), (Some(0), None));
+        let done = session.run("n", opts).unwrap();
+        assert_eq!(
+            (done.exit_code, done.stopped, done.fuel_used),
+            (None, Some(stop.clone()), fuel)
+        );
+        assert!(done.files.refused.is_empty(), "{:?}", done.files.refused);
+        assert_eq!(
+            session.ended_reason(),
+            Some(SessionEnd::Stopped(stop.clone()))
+        );
+        assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+        let next = session.run("n", TurnOptions::default());
+        assert!(
+            matches!(&next, Err(wasiverse::Error::SessionEnded { reason }) if *reason == stop.to_string()),
+            "{next:?}"
+        );
+        assert_eq!(
+            *kept.0.lock().unwrap(),
+            ["sync", "close keeps=false"],
+            "{stop}"
+        );
+    }
 }
 
 #[test]

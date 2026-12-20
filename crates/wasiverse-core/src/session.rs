@@ -744,6 +744,9 @@ impl SessionMachine {
 
         let fut = Box::pin(async move {
             if max_fuel == Some(0) {
+                // A turn with no fuel is stopped at its limit before its code runs, and the
+                // files an earlier turn left open go as at any stop.
+                end_open_files(&mut live.store, Ending::Stopped).await;
                 let out = TurnOutput {
                     termination: Termination::OutOfFuel,
                     stdout: Vec::new(),

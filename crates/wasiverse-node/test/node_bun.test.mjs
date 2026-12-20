@@ -1038,6 +1038,49 @@ testCase("an_ended_session_holds_no_staged_bytes", async () => {
   }
 });
 
+// A turn a cancel stopped ends its session, whenever the signal was aborted: one aborted before
+// the turn stops it before its code runs. The file an earlier turn left open is closed as at any
+// stop, without the writes the mount was not yet given.
+testCase("a_signal_aborted_before_the_turn_runs_nothing_and_ends_the_session", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  const log = [];
+  const stat = () => ({ dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+  const mount = new Mount(
+    {
+      handle: (req) => {
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (kind === "StatPath") return { Stat: { ...stat(), file_type: "Directory" } };
+        if (kind === "Open") return { Opened: { handle: 7, stat: stat() } };
+        if (kind === "StatHandle") return { Stat: stat() };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "Sync") log.push("sync");
+        if (kind === "Close") log.push(`close keeps=${p.commit}`);
+        return "Unit";
+      },
+    },
+    "/work",
+    { writable: true }
+  );
+  const sess = wv.openSession("scribe", { mounts: [mount] });
+  assert.equal(sess.run("n").exitCode, 0);
+  const abort = new AbortController();
+  abort.abort();
+  const done = await sess.runAsync("n", { signal: abort.signal });
+  assert.deepEqual([done.exitCode, done.stopped, done.fuelUsed], [null, "cancelled", null]);
+  assert.deepEqual(done.files.refused, []);
+  assert.deepEqual([sess.endedReason, sess.shutdownOutcome], ["cancelled", "skipped"]);
+  throwsWith(() => sess.run("n"), ERROR_CODES.SESSION_ENDED, "the session has ended: cancelled");
+  assert.deepEqual(log, ["sync", "close keeps=false"]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // A mount's answer that cannot be read fails the call it answered, and the session goes on to
 // serve the next turn's calls.
 testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async () => {

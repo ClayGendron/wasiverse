@@ -555,7 +555,8 @@ pub struct TurnOptions {
     pub output_keep: OutputKeep,
     /// Receives the turn's output as it is written.
     pub on_output: Option<OnOutput>,
-    /// Stops the turn from another thread; the session lives on.
+    /// Stops the turn from another thread, or before its code runs if it is cancelled already.
+    /// A turn a cancel stopped ends the session, as any stopped turn does.
     pub cancel: Option<CancelHandle>,
 }
 

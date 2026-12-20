@@ -34,7 +34,7 @@ with wasiverse.open_session("python") as session:
 
 A turn returns the same result as a run, with its output, its exit code, and the fuel it used. In Python, a turn that ends in a bare expression prints its value, as the interactive interpreter does. A turn whose code raises an error exits with code 1, and the session carries on with its memory intact.
 
-A turn can take its own time, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn stopped at a limit ends the session, as [When a Session Ends](#when-a-session-ends) explains.
+A turn can take its own time, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn stopped at a limit or by its cancel ends the session, as [When a Session Ends](#when-a-session-ends) explains.
 
 
 ## JavaScript and Perl
@@ -213,7 +213,7 @@ A session holds its interpreter's memory until it ends. It ends for one of these
 - **You close it.** Call `close()`, or leave a `with` block. A session you drop is closed too, at the drop in Rust, and in Python and Node when garbage collection or the process's exit gets to it. The program's own shutdown runs then, such as Python's exit handlers. A close that comes while the program is still running a turn stops the turn, and the shutdown is skipped. A close that comes once the program has finished its turn, before the turn has returned to you, is a close after the turn, and the shutdown runs. A close can come at a time and on a thread you did not pick, as when the process exits, so the shutdown calls none of your tools, gates, or host functions. A tool call it makes raises `ToolDenied`, and a host call fails. What the shutdown prints is dropped, since a close returns nothing.
 - **It sits idle.** A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off. A timer ends the session at its idle limit in every library, with no call from you, and its memory goes back then. Its program's shutdown does not run.
 - **It reaches its lifetime.** A session has no lifetime limit unless you set one. A turn still running at the lifetime is stopped there for time.
-- **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error, `MemoryError` included, does not end the session.
+- **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. So does a turn you cancel, whether the cancel came during the turn or was set before it began. A turn cancelled before it began runs none of its code. A turn whose code only raises an error, `MemoryError` included, does not end the session.
 
 A file the program leaves open on a mount you serve holds its writes in your process. Each ending hands them to your mount, or throws them away. A turn that is stopped throws them away, and its record names them, refused at `"end"` with cause `"stopped"`. A turn a close stops returns no record, and nor does a shutdown that does not finish, which throws away what it wrote. A file an open created or emptied is already at your mount, empty, since the open wrote it at once. [Mounts](sandbox.md#mounts) gives the rules.
 
@@ -222,7 +222,7 @@ A file the program leaves open on a mount you serve holds its writes in your pro
 | The turn's code finishes, raises an error, or calls `sys.exit` | Handed over as the turn ends. The file stays open for the next turn. | The thread that runs the turn |
 | The program exits, as `os._exit` does | Handed over, and the file is closed | The thread that runs the turn |
 | The program quits, as `exit()` in Python or `process.exit()` in JavaScript does | Handed over as the turn ends, before the shutdown runs. What the shutdown writes is handed over when it returns or exits, as at a close. | The thread that runs the turn |
-| A stop, at a limit, a trap, a cancel, or a close while the program runs | Thrown away | The thread that runs the turn, or for a turn that waits on your tool, gate, or host function, the thread that closes the session |
+| A stop, at a limit, a trap, a cancel, or a close while the program runs. A cancel set before the turn began is a stop too | Thrown away | The thread that runs the turn, or for a turn that waits on your tool, gate, or host function, the thread that closes the session |
 | A close after the turn, or once the program has finished it | Handed over as the turn ends. What the shutdown writes is handed over when it returns or exits, and thrown away when it traps, runs past `shutdown_timeout`, is given no time, or the program has none or refuses it. | The thread that closes the session, or the one that runs the turn |
 | The idle limit, or the lifetime between turns | Handed over at the end of the turn that made them, unless that turn's record names them | Not called |
 | The lifetime while the program runs | Thrown away, as at any stop | The thread that runs the turn |
