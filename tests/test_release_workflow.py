@@ -2513,10 +2513,10 @@ def test_the_uv_check_finds_each_other_uv(wf: dict[str, Any]) -> None:
 NOT_BY_HAND = "github.event_name != 'workflow_dispatch'"
 
 
-def test_the_site_deploys_a_release_tag_only_from_main(tmp_path: Path) -> None:
+def test_the_site_deploys_a_release_tag_only_from_main(wf: dict[str, Any], tmp_path: Path) -> None:
     """A tag the release refuses, being off main, deploys no site: its install lines would name
     a release that never comes. A hand run deploys the ref it is given, as before."""
-    import yaml
+    import yaml  # present, as the fixture `wf` ensures
 
     docs = yaml.safe_load(WORKFLOW.with_name("docs.yml").read_text(encoding="utf-8"))
     deploy = docs["jobs"]["deploy"]
