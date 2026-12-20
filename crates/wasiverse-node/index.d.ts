@@ -208,9 +208,73 @@ export interface WritableFileProvider extends FileProvider {
   rename(oldPath: string, newPath: string): void | Errno | Promise<void | Errno>;
 }
 
+/** What an open asks for beyond reading and writing. */
+export interface OpenFlags {
+  create: boolean;
+  exclusive: boolean;
+  truncate: boolean;
+}
+
+/** How the program asked an open file to be written. */
+export interface FdFlags {
+  append: boolean;
+  dsync: boolean;
+  nonblock: boolean;
+  rsync: boolean;
+  sync: boolean;
+}
+
+/** What a request to set a file's times asks for one time: a time is always a `BigInt` of nanoseconds since 1970. */
+export type TimeSpec = "Omit" | "Now" | { TimestampNs: bigint };
+
+/**
+ * A file request a `{ handle }` mount answers, named by its one key. Each field has one type
+ * whatever its size. A time is always a `BigInt`. A handle, an offset, a size, and a length are
+ * always numbers: a handle is the number the open answered, and no request carries an offset or
+ * a size past 2^53 - 1, since the library answers such a request itself.
+ */
+export type FileRequest =
+  | {
+      Open: {
+        mount_id: number;
+        path: string;
+        folder_only: boolean;
+        follow_symlinks: boolean;
+        open_flags: OpenFlags;
+        access: "ReadOnly" | "WriteOnly" | "ReadWrite";
+        fd_flags: FdFlags;
+      };
+    }
+  | { ReadAt: { mount_id: number; handle: number; offset: number; max_bytes: number } }
+  | { Write: { mount_id: number; handle: number; target: "Append" | { At: number }; data: number[] } }
+  | { SetSize: { mount_id: number; handle: number; size: number } }
+  | { SetFlags: { mount_id: number; handle: number; fd_flags: FdFlags } }
+  | { StatHandle: { mount_id: number; handle: number } }
+  | { Sync: { mount_id: number; handle: number; data_only: boolean } }
+  | { Close: { mount_id: number; handle: number; commit: boolean } }
+  | { ReaddirPage: { mount_id: number; handle: number; cursor: string | null; max_entries: number } }
+  | { StatPath: { mount_id: number; path: string; follow_symlinks: boolean } }
+  | { Mkdir: { mount_id: number; path: string } }
+  | { Remove: { mount_id: number; path: string } }
+  | { Rmdir: { mount_id: number; path: string } }
+  | { Rename: { mount_id: number; old_path: string; new_path: string } }
+  | {
+      SetTimes: {
+        mount_id: number;
+        path: string | null;
+        handle: number | null;
+        follow_symlinks: boolean;
+        atim: TimeSpec;
+        mtim: TimeSpec;
+      };
+    }
+  | { Readlink: { mount_id: number; path: string } }
+  | { Symlink: { mount_id: number; target: string; link_path: string } }
+  | { Link: { mount_id: number; old_path: string; new_path: string; follow_symlinks: boolean } };
+
 /** A mount served by open handle: one function answers each file request as the engine writes it. */
 export interface HandleFileProvider {
-  handle(request: Record<string, unknown>): unknown | Promise<unknown>;
+  handle(request: FileRequest): unknown | Promise<unknown>;
 }
 
 /** A folder a program sees at `sandboxPath`, whose files `source` serves. */

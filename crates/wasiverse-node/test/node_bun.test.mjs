@@ -1230,6 +1230,85 @@ testCase("a_handle_is_the_same_number_in_every_request_and_one_past_2_53_is_a_fa
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// Each field of a request has one type whatever its size: a time is always a BigInt, and a
+// handle, an offset, a size, and a length are always numbers. No provider is asked a request
+// whose offset or size no number holds: the library answers a read there as the file's end, and
+// a write or a cut there with EFBIG, for a mount served by handle or by path alike. An open
+// answered with a BigInt handle, however small, is the mount's fault.
+testCase("a_request_field_has_one_type_whatever_its_size", async () => {
+  const wasm = loadWasm("big_counts");
+  const typeOf = (v) => {
+    if (Array.isArray(v)) return v.length ? `${typeOf(v[0])}[]` : "[]";
+    if (v === null || typeof v !== "object") return v === null ? "null" : typeof v;
+    return Object.fromEntries(Object.entries(v).map(([k, item]) => [k, typeOf(item)]));
+  };
+  const stat = (type) => ({ dev: 1, ino: 2, file_type: type, nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+  const serving = (handleId = 4) => {
+    const asked = [];
+    const mount = new Mount(
+      {
+        handle(req) {
+          const kind = Object.keys(req)[0];
+          const p = req[kind];
+          if (kind === "StatPath") return { Stat: stat(p.path === "f" ? "RegularFile" : "Directory") };
+          if (kind === "Open") return { Opened: { handle: handleId, stat: stat("RegularFile") } };
+          asked.push({ [kind]: kind === "SetTimes" ? p : typeOf(p) });
+          if (kind === "Write") return { Written: p.data.length };
+          if (kind === "ReadAt") return { Bytes: [] };
+          return "Unit";
+        },
+      },
+      "/",
+      { writable: true }
+    );
+    return { asked, mount };
+  };
+  const counts = (done) => [...Array(11).keys()].map((i) => done.stdout.readUInt32LE(4 * i));
+  const number = { mount_id: "number", handle: "number" };
+  for (const sync of [true, false]) {
+    const { asked, mount } = serving();
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    // EFBIG is 22.
+    assert.deepEqual(counts(done), [0, 0, 0, 0, 22, 22, 0, 0, 0, 22, 0]);
+    assert.deepEqual(done.files.faults, []);
+    const times = (atim, mtim, handle, path, follow) => ({
+      SetTimes: { mount_id: 1, path, handle, follow_symlinks: follow, atim: { TimestampNs: atim }, mtim: { TimestampNs: mtim } },
+    });
+    const at = (i) => JSON.parse(JSON.stringify(asked[i], (k, v) => (typeof v === "bigint" ? `${v}n` : v)));
+    const mountId = asked[0].SetTimes.mount_id;
+    assert.equal(typeof mountId, "number");
+    assert.deepEqual(asked.slice(0, 2), [times(5n, 2n ** 62n, 4, null, true), times(0n, 0n, null, "f", false)].map((t) => {
+      t.SetTimes.mount_id = mountId;
+      return t;
+    }), JSON.stringify([at(0), at(1)]));
+    assert.deepEqual(asked.slice(2), [
+      { Write: { ...number, target: { At: "number" }, data: "number[]" } },
+      { SetSize: { ...number, size: "number" } },
+      { ReadAt: { ...number, offset: "number", max_bytes: "number" } },
+      { Close: { ...number, commit: "boolean" } },
+    ]);
+  }
+  // The same program over a mount served by path: the same answers, the large write and cut
+  // refused where the staged bytes end.
+  for (const sync of [true, false]) {
+    const provider = keepingProvider(new Map([["/f", Buffer.from("hi")]]));
+    const mount = new Mount(provider, "/", { writable: true });
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.deepEqual(counts(done), [0, 0, 0, 22, 22, 22, 0, 0, 22, 22, 0]);
+    assert.deepEqual(done.files.faults, []);
+  }
+  // An open answered with a BigInt handle, however small, is the mount's fault.
+  for (const id of [5n, 0n]) {
+    const { asked, mount } = serving(id);
+    const done = runWasm(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(counts(done)[0], 29, "the open fails with EIO");
+    assert.equal(done.files.faults.length, 1);
+    assert.match(done.files.faults[0].error, /handle must be a number, not a BigInt/);
+    assert.deepEqual(asked.filter((r) => !r.SetTimes || r.SetTimes.handle !== null), []);
+  }
+});
+
 // A blocking call cannot see a signal aborted while it runs, but one aborted before it starts
 // stops it as a cancel does: a one-shot run runs nothing, and a turn ends its session.
 testCase("a_signal_aborted_before_a_blocking_call_stops_it_before_it_runs", () => {

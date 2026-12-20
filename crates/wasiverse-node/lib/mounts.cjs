@@ -272,9 +272,11 @@ class HandleAdapter {
   // A promise is left for the run to refuse, since a blocking run cannot wait for it. A returned
   // `Errno`, from any copy of the library, is that error, as from a path provider's function.
   dispatchSync(req) {
+    const { request, answer } = requestFor(req, Object.prototype);
+    if (answer) return answer;
     let reply;
     try {
-      reply = this.handle(req);
+      reply = this.handle(request);
     } catch (err) {
       throw thrownBy(err);
     }
@@ -282,9 +284,11 @@ class HandleAdapter {
   }
 
   async dispatchAsync(req) {
+    const { request, answer } = requestFor(req, Object.prototype);
+    if (answer) return answer;
     let reply;
     try {
-      reply = await settled(this.handle(req));
+      reply = await settled(this.handle(request));
     } catch (err) {
       throw thrownBy(err);
     }
@@ -336,14 +340,43 @@ function settled(reply) {
   return new Promise((resolve, reject) => Reflect.apply(then, reply, [resolve, reject]));
 }
 
-// A request as the path adapter reads it: a copy whose objects have no prototype, so a field a
-// request leaves out, such as a write's `At`, is never read from a change to `Object.prototype`.
-function requestOf(value) {
+// A copy of a request as the engine wrote it, with each object's prototype `proto`. Each field
+// has one type whatever its size: a time in nanoseconds, tagged by the addon, is a BigInt, and
+// every other count is a number.
+function copyRequest(value, proto) {
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(requestOf);
-  const out = Object.create(null);
-  for (const [key, item] of Object.entries(value)) out[key] = requestOf(item);
+  if (Array.isArray(value)) return value.map((item) => copyRequest(item, proto));
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === "$bigint") return BigInt(value.$bigint);
+  const out = Object.create(proto);
+  for (const key of keys) out[key] = copyRequest(value[key], proto);
   return out;
+}
+
+// The largest offset or size a request carries as a number, and so the largest file a mount
+// served from JavaScript holds.
+const LAST_COUNT = Number.MAX_SAFE_INTEGER;
+
+// A request as a mount reads it, or the answer the library gives it itself. The addon tags an
+// offset or a size past 2^53 - 1, which no number holds exactly, and no provider is asked such a
+// request, as Linux asks no file system for one past its largest file: a read there finds the
+// file's end, and a write or a cut there is EFBIG. The path adapter reads a request whose
+// objects have no prototype, so a field it leaves out, such as a write's `At`, is never read
+// from a change to `Object.prototype`.
+function requestFor(req, proto) {
+  const request = copyRequest(req, proto);
+  const kind = Object.keys(request)[0];
+  const p = request[kind];
+  if (kind === "ReadAt" && typeof p.offset === "bigint") return { answer: { Bytes: [] } };
+  const at = kind === "Write" && p.target !== null && typeof p.target === "object" ? p.target.At : undefined;
+  if (
+    (kind === "SetSize" && typeof p.size === "bigint") ||
+    typeof at === "bigint" ||
+    (typeof at === "number" && at > LAST_COUNT - p.data.length)
+  ) {
+    throw fsErr("past the largest file a mount served from JavaScript holds, 2^53 - 1 bytes", "EFBIG");
+  }
+  return { request };
 }
 
 // A reply as the addon reads it. Any exception the copy raises is the mount's fault.
@@ -986,9 +1019,11 @@ class PathMountAdapter {
   // Any exception that is not the library's own was raised by reading a provider's answer, and
   // is the mount's fault.
   dispatchSync(req) {
+    const { request, answer } = requestFor(req, null);
+    if (answer) return answer;
     let reply;
     try {
-      reply = this._dispatchSync(requestOf(req));
+      reply = this._dispatchSync(request);
     } catch (err) {
       throw readingFault(err);
     }
@@ -996,9 +1031,11 @@ class PathMountAdapter {
   }
 
   async dispatchAsync(req) {
+    const { request, answer } = requestFor(req, null);
+    if (answer) return answer;
     let reply;
     try {
-      reply = await this._dispatchAsync(requestOf(req));
+      reply = await this._dispatchAsync(request);
     } catch (err) {
       throw readingFault(err);
     }
