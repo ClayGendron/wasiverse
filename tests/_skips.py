@@ -64,8 +64,6 @@ HOST_REASONS = tuple(
         r"(bash|dash) is absent",
         r"sha256sum is not on PATH",
         r"git is not installed",
-        r"no C compiler \(cc\) to link a test file with",
-        r"llvm-readelf is not on PATH",
         # A check so slow that a person runs it by hand, and no job runs.
         r"set WASIVERSE_SLOW=1 to run",
     )

@@ -1757,7 +1757,7 @@ def test_a_failed_guest_build_keeps_the_python_layers_it_made(wf: dict[str, Any]
 # no step of the tag's own run checks them. So a tag restores no cache that feeds a file it builds,
 # signs, attests, or publishes. A cache that feeds nothing shipped is named here with its reason.
 CACHES_THAT_FEED_NOTHING_SHIPPED: dict[tuple[str, str], str] = {}
-OFF_ON_A_TAG = "needs.plan-lane.outputs.is_tag != 'true'"
+OFF_ON_A_TAG = "needs.plan-lane.outputs.is_tag == 'false'"
 # The actions read for a cache of their own and found to keep none. Any other action is refused
 # until it is read and named here or given a rule below.
 KEEPS_NO_CACHE = ("actions/checkout", "actions/upload-artifact", "actions/attest")
@@ -1794,6 +1794,42 @@ def walked_steps(
     return found
 
 
+def _off_on_a_tag(condition: str) -> bool:
+    """Whether `condition` requires `OFF_ON_A_TAG` as its own top-level `&&` clause, so neither
+    `||`, negation, nor a missing `plan-lane` output can let a tagged build run the step."""
+    expr = condition.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2].strip()
+    if not expr or "||" in expr:
+        return False
+    clauses: list[str] = []
+    depth = 0
+    in_quote = False
+    start = 0
+    i = 0
+    while i < len(expr):
+        ch = expr[i]
+        if ch == "'":
+            in_quote = not in_quote
+        elif not in_quote:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    return False
+            elif depth == 0 and expr[i : i + 2] == "&&":
+                clauses.append(expr[start:i].strip())
+                i += 2
+                start = i
+                continue
+        i += 1
+    if depth != 0 or in_quote:
+        return False
+    clauses.append(expr[start:].strip())
+    return OFF_ON_A_TAG in clauses
+
+
 def cache_faults(wf: dict[str, Any], root: Path = REPO_ROOT) -> tuple[list[str], list[str]]:
     """Every way a step could feed a tag's run bytes another run made, and the restores found."""
     faults: list[str] = []
@@ -1818,8 +1854,7 @@ def cache_faults(wf: dict[str, Any], root: Path = REPO_ROOT) -> tuple[list[str],
                 faults.append(f"{label}: its script reaches a cache or another run's files")
             action = uses.split("@", 1)[0]
             condition = str(step.get("if", ""))
-            # One condition joined by `&&` alone, so no other clause can let a tag through.
-            off_on_a_tag = OFF_ON_A_TAG in condition and "||" not in condition
+            off_on_a_tag = _off_on_a_tag(condition)
             if not uses:
                 continue
             if action in ("actions/cache", "actions/cache/restore"):
@@ -1857,6 +1892,25 @@ def test_a_tag_restores_no_cache_that_feeds_a_shipped_file(wf: dict[str, Any]) -
     assert restores == ["build-guests-linux: Restore Python 28-step layer cache"]
 
 
+def test_every_cache_step_in_the_release_fails_closed_on_is_tag(wf: dict[str, Any]) -> None:
+    """Every step that uses actions/cache checks `is_tag == 'false'` so a missing plan-lane output
+    skips the cache rather than restoring or saving one on a tagged build."""
+    found = []
+    for name, j in wf["jobs"].items():
+        for where, step, _ in walked_steps(REPO_ROOT, list(j.get("steps", [])), name):
+            action = str(step.get("uses", "")).split("@", 1)[0]
+            if action == "actions/cache" or action.startswith("actions/cache/"):
+                found.append(f"{where}: {step.get('name', action)}")
+                condition = str(step.get("if", ""))
+                assert _off_on_a_tag(condition), (
+                    f"{where}: {step.get('name', action)}: {condition!r}"
+                )
+    assert found == [
+        "build-guests-linux: Restore Python 28-step layer cache",
+        "build-guests-linux: Save Python 28-step layer cache",
+    ]
+
+
 def test_the_cache_check_finds_each_way_around_it(wf: dict[str, Any], tmp_path: Path) -> None:
     pin = "@" + "0" * 40
 
@@ -1869,6 +1923,10 @@ def test_the_cache_check_finds_each_way_around_it(wf: dict[str, Any], tmp_path: 
 
     download = {"uses": f"actions/download-artifact{pin}", "with": {"name": "packed-x"}}
     restore = {"uses": f"actions/cache/restore{pin}", "with": {"key": "k", "path": "p"}}
+    save = {"uses": f"actions/cache/save{pin}", "with": {"key": "k", "path": "p"}}
+    fail_open = "needs.plan-lane.outputs.is_tag != 'true'"
+    negated = f"!({OFF_ON_A_TAG})"
+    negated_conj = f"!(true && {OFF_ON_A_TAG} && true)"
     local = tmp_path / ".github" / "actions" / "layers"
     local.mkdir(parents=True)
     composite = {"runs": {"using": "composite", "steps": [restore]}}
@@ -1892,6 +1950,10 @@ def test_the_cache_check_finds_each_way_around_it(wf: dict[str, Any], tmp_path: 
         "a local action that restores": planted({"uses": "./.github/actions/layers"}),
         "a local action not found": planted({"uses": "./.github/actions/absent"}),
         "a restore on a tag": planted(restore),
+        "a restore that fails open on missing is_tag": planted({**restore, "if": fail_open}),
+        "a save that fails open on missing is_tag": planted({**save, "if": fail_open}),
+        "a negated is_tag check": planted({**restore, "if": negated}),
+        "a negated conjunction": planted({**save, "if": negated_conj}),
         "another workflow": {
             **wf,
             "jobs": {**wf["jobs"], "x": {"uses": "./.github/workflows/x.yml"}},

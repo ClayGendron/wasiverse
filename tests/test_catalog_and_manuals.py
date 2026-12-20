@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -22,6 +21,7 @@ from wasiverse._process import process
 
 from tests import manual_examples
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._install import built_command
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -62,14 +62,7 @@ def _manifest() -> dict[str, Any]:
 
 def _cli() -> Path:
     """Build the command line (a no-op when it is fresh) and return its path."""
-    subprocess.run(
-        ["cargo", "build", "-q", "-p", "wasiverse"],
-        cwd=REPO_ROOT,
-        check=True,
-        env={**os.environ, "CARGO_BUILD_JOBS": "2"},
-    )
-    name = "wasiverse.exe" if sys.platform == "win32" else "wasiverse"
-    return REPO_ROOT / "target" / "debug" / name
+    return built_command()
 
 
 @pytest.fixture

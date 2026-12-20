@@ -38,6 +38,7 @@ for folder in (REPO_ROOT, HERE):
         sys.path.insert(0, str(folder))
 
 import programs  # noqa: E402
+from tests._install import cargo_target_dir  # noqa: E402
 from tests.first_examples import MANIFEST, missing_files  # noqa: E402
 
 SUITE = HERE / "sessions.json"
@@ -148,7 +149,7 @@ def rust_rows(ids: list[str], catalog: Path | None, env: dict[str, str]) -> Rows
         cwd=REPO_ROOT,
         check=True,
     )
-    exe = REPO_ROOT / "target" / "debug" / f"session_driver{'.exe' if os.name == 'nt' else ''}"
+    exe = cargo_target_dir() / "debug" / f"session_driver{'.exe' if os.name == 'nt' else ''}"
     argv = [str(exe), "--suite", str(SUITE)]
     if catalog is not None:
         argv += ["--catalog", str(catalog)]

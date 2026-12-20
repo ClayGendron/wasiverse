@@ -1053,19 +1053,19 @@ def test_the_run_judge_refuses_each_run_the_download_gates_refused() -> None:
             pytest.fail(fault)
 
 
-BUILT_COMMANDS = (
-    REPO_ROOT / "target" / "release" / "wasiverse",
-    REPO_ROOT / "target" / "debug" / "wasiverse",
-)
-
-
 def test_the_run_judge_reads_this_tree_s_built_command(tmp_path: Path) -> None:
     # The judge is tied to the printer, not to a copy of its output: where this tree has a built
     # command and a built jq, the command's own output must pass it.
     from tests._fixtures import GUESTS_DIR, require_built_guest
+    from tests._install import EXE, cargo_target_dir
 
     require_built_guest("jq", ("jq.wasm",), GUESTS_DIR)
-    command = next((c for c in BUILT_COMMANDS if c.is_file()), None)
+    target = cargo_target_dir()
+    candidates = (
+        target / "release" / f"wasiverse{EXE}",
+        target / "debug" / f"wasiverse{EXE}",
+    )
+    command = next((c for c in candidates if c.is_file()), None)
     if command is None:
         pytest.skip("this tree has no built command under target/")
     cache = tmp_path / "cache"

@@ -4,6 +4,8 @@ built from this tree."""
 
 from __future__ import annotations
 
+import functools
+import json
 import os
 import shutil
 import subprocess
@@ -107,6 +109,28 @@ def clean_env(**extra: str) -> dict[str, str]:
     return env
 
 
+@functools.cache
+def _cargo_target_dir(target_dir_env: str | None, build_target_dir_env: str | None) -> Path:
+    """Query `cargo metadata` once per target-dir setting so builds placed outside `<repo>/target`
+    by `CARGO_TARGET_DIR` or a cargo config are found where cargo wrote them."""
+    del target_dir_env, build_target_dir_env
+    done = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return Path(str(json.loads(done.stdout)["target_directory"]))
+
+
+def cargo_target_dir() -> Path:
+    """Cargo's target folder for this workspace, cached from `cargo metadata`."""
+    return _cargo_target_dir(
+        os.environ.get("CARGO_TARGET_DIR"), os.environ.get("CARGO_BUILD_TARGET_DIR")
+    )
+
+
 def built_command() -> Path:
     """Build the command from this tree (a no-op when it is fresh) and return its path."""
     subprocess.run(
@@ -115,7 +139,7 @@ def built_command() -> Path:
         check=True,
         env={**os.environ, "CARGO_BUILD_JOBS": "2"},
     )
-    return REPO_ROOT / "target" / "debug" / f"wasiverse{EXE}"
+    return cargo_target_dir() / "debug" / f"wasiverse{EXE}"
 
 
 def built_example(name: str) -> Path:
@@ -127,7 +151,7 @@ def built_example(name: str) -> Path:
         check=True,
         env={**os.environ, "CARGO_BUILD_JOBS": "2"},
     )
-    return REPO_ROOT / "target" / "debug" / "examples" / f"{name}{EXE}"
+    return cargo_target_dir() / "debug" / "examples" / f"{name}{EXE}"
 
 
 def format_bytes(n: int) -> str:

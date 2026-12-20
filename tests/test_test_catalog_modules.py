@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from wasiverse._process import process
 
+from tests._install import cargo_target_dir
 from tests.test_download_and_manifest import REPO_ROOT, _sha256, _start_http_server
 
 FEATURE = "test-switches"
@@ -48,7 +49,7 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
     """W3 live-download check: downloaded .cwasm executes with compiled == 0 and loaded == 1."""
     # Compile a tiny WASI command module and cross-compile its portable .cwasm via wasiverse CLI.
     cli_name = "wasiverse.exe" if os.name == "nt" else "wasiverse"
-    cli_bin = REPO_ROOT / "target" / "debug" / cli_name
+    cli_bin = cargo_target_dir() / "debug" / cli_name
     if not cli_bin.is_file():
         subprocess.run(
             ["cargo", "build", "-p", "wasiverse"],

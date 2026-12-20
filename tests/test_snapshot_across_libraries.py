@@ -39,7 +39,7 @@ from tests._fixtures import (
     artifacts_ready,
     require_javascript,
 )
-from tests._install import EXE, clean_env
+from tests._install import EXE, cargo_target_dir, clean_env
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -126,7 +126,7 @@ def run_rust(tmp_path: Path, *args: str) -> Any:
         check=True,
         env={**os.environ, "CARGO_BUILD_JOBS": "2"},
     )
-    exe = REPO_ROOT / "target" / "debug" / f"snapshot_driver{EXE}"
+    exe = cargo_target_dir() / "debug" / f"snapshot_driver{EXE}"
     env = clean_env(
         WASIVERSE_STORE=str(TEST_ARTIFACTS_DIR),
         WASIVERSE_CACHE=str(TEST_CACHE_DIR),
