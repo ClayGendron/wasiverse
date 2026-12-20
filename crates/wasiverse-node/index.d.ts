@@ -252,7 +252,7 @@ export type FileRequest =
       };
     }
   | { ReadAt: { mount_id: number; handle: number; offset: number; max_bytes: number } }
-  | { Write: { mount_id: number; handle: number; target: "Append" | { At: number }; data: number[] } }
+  | { Write: { mount_id: number; handle: number; target: "Append" | { At: number }; data: Buffer } }
   | { SetSize: { mount_id: number; handle: number; size: number } }
   | { SetFlags: { mount_id: number; handle: number; fd_flags: FdFlags } }
   | { StatHandle: { mount_id: number; handle: number } }

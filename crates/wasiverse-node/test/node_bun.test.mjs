@@ -1355,6 +1355,7 @@ testCase("a_handle_is_the_same_number_in_every_request_and_one_past_2_53_is_a_fa
 testCase("a_request_field_has_one_type_whatever_its_size", async () => {
   const wasm = loadWasm("big_counts");
   const typeOf = (v) => {
+    if (Buffer.isBuffer(v)) return "Buffer";
     if (Array.isArray(v)) return v.length ? `${typeOf(v[0])}[]` : "[]";
     if (v === null || typeof v !== "object") return v === null ? "null" : typeof v;
     return Object.fromEntries(Object.entries(v).map(([k, item]) => [k, typeOf(item)]));
@@ -1400,7 +1401,7 @@ testCase("a_request_field_has_one_type_whatever_its_size", async () => {
       return t;
     }), JSON.stringify([at(0), at(1)]));
     assert.deepEqual(asked.slice(2), [
-      { Write: { ...number, target: { At: "number" }, data: "number[]" } },
+      { Write: { ...number, target: { At: "number" }, data: "Buffer" } },
       { SetSize: { ...number, size: "number" } },
       { ReadAt: { ...number, offset: "number", max_bytes: "number" } },
       { Close: { ...number, commit: "boolean" } },
@@ -1423,6 +1424,37 @@ testCase("a_request_field_has_one_type_whatever_its_size", async () => {
     assert.equal(done.files.faults.length, 1);
     assert.match(done.files.faults[0].error, /handle must be a number, not a BigInt/);
     assert.deepEqual(asked.filter((r) => !r.SetTimes || r.SetTimes.handle !== null), []);
+  }
+});
+
+// A handle provider's write arrives as a Buffer of the bytes the program wrote, as every other
+// byte value the library hands a caller does, from a blocking run and from one that is not.
+testCase("a_handle_providers_write_arrives_as_a_buffer", async () => {
+  const wasm = loadWasm("write_and_trap");
+  const stat = (type) => ({ dev: 1, ino: 2, file_type: type, nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+  for (const sync of [true, false]) {
+    const writes = [];
+    const mount = new Mount(
+      {
+        handle(req) {
+          const kind = Object.keys(req)[0];
+          const p = req[kind];
+          if (kind === "StatPath") return { Stat: stat(p.path === "out.txt" ? "RegularFile" : "Directory") };
+          if (kind === "Open") return { Opened: { handle: 4, stat: stat("RegularFile") } };
+          if (kind === "Write") {
+            writes.push([Buffer.isBuffer(p.data), Buffer.from(p.data).toString()]);
+            return { Written: p.data.length };
+          }
+          return "Unit";
+        },
+      },
+      "/",
+      { writable: true }
+    );
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    assert.deepEqual(done.files.faults, []);
+    assert.deepEqual(writes, [[true, "AAA"], [true, "BBB"]], `sync: ${sync}`);
   }
 });
 
@@ -4098,7 +4130,9 @@ testCase("every_reason_for_a_provider_s_wrong_answer_fits_the_record", async () 
   for (const kind of ["SetSize", "SetFlags", "Sync", "Close", "Mkdir", "Remove", "Rmdir", "Rename", "SetTimes", "Symlink", "Link"]) {
     fits(await byHandle(new Long(), { [kind]: fields }), "as a block body does.", kind);
   }
-  const write = { Write: { ...fields, data: { length: Number.MAX_SAFE_INTEGER } } };
+  // A write that claims the largest count. The Buffer the provider is handed is made from what
+  // `valueOf` gives, no bytes, so the check spends no memory on bytes it never reads.
+  const write = { Write: { ...fields, data: { length: Number.MAX_SAFE_INTEGER, valueOf: () => [] } } };
   fits(await byHandle(new Long(), write), "or an Errno.", "write");
   fits(await byHandle({ Written: 10n ** 99n }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");
   fits(await byHandle({ Written: new Long() }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");

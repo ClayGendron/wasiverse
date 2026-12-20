@@ -744,11 +744,13 @@ const LAST_COUNT = Number.MAX_SAFE_INTEGER;
 // request, as Linux asks no file system for one past its largest file: a read there finds the
 // file's end, and a write or a cut there is EFBIG. The path adapter reads a request whose
 // objects have no prototype, so a field it leaves out, such as a write's `At`, is never read
-// from a change to `Object.prototype`.
+// from a change to `Object.prototype`. A write's bytes are a Buffer, as every other byte value
+// the library hands a caller is.
 function requestFor(req, proto) {
   const request = copyRequest(req, proto);
   const kind = Object.keys(request)[0];
   const p = request[kind];
+  if (kind === "Write") p.data = Buffer.from(p.data);
   if (kind === "ReadAt" && typeof p.offset === "bigint") return { answer: { Bytes: [] } };
   const at = kind === "Write" && p.target !== null && typeof p.target === "object" ? p.target.At : undefined;
   if (
@@ -1364,7 +1366,7 @@ class PathMountAdapter {
     if (kind === "Write") {
       const h = this._requireHandle(p.handle);
       if (!this.writable || !h.writable) throw fsErr("read-only", "EPERM");
-      const chunk = Buffer.from(p.data);
+      const chunk = p.data;
       const isAppend = p.target === "Append" || h.append;
       const offset = isAppend
         ? h.len
