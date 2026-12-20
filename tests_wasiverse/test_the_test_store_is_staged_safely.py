@@ -78,3 +78,13 @@ def test_a_stale_file_is_replaced_and_a_file_in_place_is_left_alone(tmp_path: Pa
     stage_store(tmp_path / "artifacts", guests=tmp_path / "guests")
     assert sorted(p.name for p in target.parent.iterdir()) == before
     assert all(os.path.samefile(s, t) for s, t in pairs)
+
+
+def test_a_staging_file_a_killed_worker_left_does_not_stop_the_next(tmp_path: Path) -> None:
+    pairs = _layout(tmp_path)
+    for source, target in pairs:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.link(source, target.with_name(f".{target.name}.{os.getpid()}.staging"))
+    stage_store(tmp_path / "artifacts", guests=tmp_path / "guests")
+    assert all(os.path.samefile(s, t) for s, t in pairs)
+    assert not [p for _, t in pairs for p in t.parent.iterdir() if p.name.endswith(".staging")]

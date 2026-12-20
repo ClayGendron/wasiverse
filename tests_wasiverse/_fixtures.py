@@ -72,6 +72,8 @@ def stage_store(store: Path, guests: Path | None = None) -> None:
             # name of its own and renames it into place, so no worker finds a file half made
             # or taken away, and the last rename leaves the same file as the first.
             mine = target.with_name(f".{target.name}.{os.getpid()}.staging")
+            # A worker that was killed may have left this name behind under the same number.
+            mine.unlink(missing_ok=True)
             try:
                 try:
                     os.link(source, mine)
