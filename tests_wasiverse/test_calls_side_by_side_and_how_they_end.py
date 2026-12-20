@@ -524,13 +524,12 @@ def host(frame):
     return b""
 
 
-code = "import _host, time\n_host.call(b'x')\nt = time.monotonic()\n"
-code += "while time.monotonic() - t < 2: pass\nprint('done')"
+code = "import _host\n_host.call(b'x')\nwhile True: pass"
 
 
 async def main():
     r = await wasiverse.run_async("python", ["-c", code], on_host_call=host, timeout_s=None)
-    print(r.stopped, r.stdout.decode().strip(), flush=True)
+    print(r.stopped, flush=True)
 
 
 threading.Thread(target=asyncio.run, args=(main(),)).start()
@@ -539,12 +538,36 @@ print("exiting", flush=True)
 """
 
 
-def test_an_async_call_on_a_thread_python_waits_for_runs_to_its_end(
+def test_an_async_call_on_a_thread_of_the_callers_is_stopped_as_the_main_thread_ends(
     artifacts_ready: Path,
 ) -> None:
-    """The main thread ends while a thread that is no daemon awaits a call: Python waits for
-    that thread, so the call runs to its end and is not stopped."""
-    assert _child(AT_EXIT_FROM_A_THREAD_PYTHON_WAITS_FOR) == ["exiting", "None done"]
+    """The main thread ends while a thread that is no daemon awaits a call. Python shuts its
+    executors down then, so the call could not take its next step: it is stopped like the
+    others, its thread is told so, and the process exits."""
+    assert _child(AT_EXIT_FROM_A_THREAD_PYTHON_WAITS_FOR) == ["exiting", "cancelled"]
+
+
+IMPORTED_AT_EXIT = r"""
+import atexit, threading
+
+
+def late():
+    import wasiverse
+
+    done = wasiverse.run("python", ["-c", "print(6 * 7)"])
+    print(done.stdout.decode().strip(), flush=True)
+
+
+atexit.register(late)
+"""
+
+
+def test_a_first_import_while_the_process_exits_still_runs_a_program(
+    artifacts_ready: Path,
+) -> None:
+    """A process may import wasiverse for the first time in an exit handler, after Python has
+    stopped taking hooks for the main thread's end. The import and a run both work."""
+    assert _child(IMPORTED_AT_EXIT) == ["42"]
 
 
 FORK = r"""

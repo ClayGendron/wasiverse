@@ -57,9 +57,9 @@ class _Process:
         self._warning_installed: bool = False
         # The process that installed the warning bridge; only it clears the bridge at its exit.
         self._warning_pid: int | None = None
-        # The runs whose steps go on an executor, each with the thread whose loop drives it. The
-        # exit hook stops them, and once it has, a run that begins stepping is stopped at once.
-        self._stepping: dict[Any, threading.Thread] = {}
+        # The runs whose steps go on an executor. The exit hook stops them, and once it has, a
+        # run that begins stepping is stopped at once.
+        self._stepping: set[Any] = set()
         self._exiting = False
 
     def load_native(self) -> Any:
@@ -160,25 +160,25 @@ class _Process:
         return self._tool_threads_running
 
     def stepping(self, run: Any) -> None:
-        """Note that `run` steps on an executor, driven from this thread's loop."""
-        driver = threading.current_thread()
+        """Note that `run` steps on an executor."""
         with self.lock:
-            self._stepping[run] = driver
+            self._stepping.add(run)
             exiting = self._exiting
-        if exiting and not _waited_for(driver):
+        if exiting:
             run.cancel()
 
     def stepped(self, run: Any) -> None:
         with self.lock:
-            self._stepping.pop(run, None)
+            self._stepping.discard(run)
 
     def stop_stepping_runs(self) -> None:
         """Stop the runs that step on an executor, as the main thread ends. Python joins every
         executor's workers then, and a worker in a step of a run with no deadline never returns.
-        A run driven from a thread Python waits for is left to end as that thread would."""
+        Every such run is stopped, one awaited on a thread Python waits for included: Python
+        takes no more work on any executor from here on, so no run could take its next step."""
         with self.lock:
             self._exiting = True
-            runs = [run for run, driver in self._stepping.items() if not _waited_for(driver)]
+            runs = list(self._stepping)
         for run in runs:
             try:
                 run.cancel()
@@ -291,12 +291,6 @@ def _reset_after_fork() -> None:
     _STATE._warning_pid = parent._warning_pid
 
 
-def _waited_for(thread: threading.Thread) -> bool:
-    """Whether Python waits for `thread` at exit: a live thread, not the main one, that is no
-    daemon."""
-    return thread is not threading.main_thread() and not thread.daemon and thread.is_alive()
-
-
 def _stop_stepping_runs() -> None:
     _STATE.stop_stepping_runs()
 
@@ -306,15 +300,17 @@ def _install_process_hooks() -> None:
     # Python joins the executors' workers as the main thread ends, before atexit's handlers run,
     # from a hook the executors' module adds when it is imported. Hooks added there run last
     # first, so the runs are stopped before that join. The hook is not public, and where it is
-    # missing the exit is left as it was.
-    import concurrent.futures.thread  # noqa: F401
-
+    # missing the exit is left as it was. Once the main thread has ended Python takes no more
+    # hooks, and importing the executors' module raises as it adds its own, so a first import
+    # of wasiverse that late adds none.
     register_before_join = getattr(threading, "_register_atexit", None)
     if callable(register_before_join):
         try:
+            import concurrent.futures.thread  # noqa: F401
+
             register_before_join(_stop_stepping_runs)
         except RuntimeError:
-            pass  # wasiverse imported while the process already exits
+            pass
     register_at_fork = getattr(os, "register_at_fork", None)
     if callable(register_at_fork):
         register_at_fork(after_in_child=_reset_after_fork)
