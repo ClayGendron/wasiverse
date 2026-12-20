@@ -3170,7 +3170,9 @@ testCase("a_close_serves_the_callers_mount_as_a_turn_that_is_not_async_does", as
   const wv = storeFront(lifeStore());
   const servedMount = (later) => {
     const files = new Map();
-    const keep = (p, data) => files.set(p, Buffer.from(data).toString());
+    const keep = (p, data) => {
+      files.set(p, Buffer.from(data).toString());
+    };
     const handlers = {
       stat: (p) => {
         if (p === "/") return { kind: "dir", size: 0 };
