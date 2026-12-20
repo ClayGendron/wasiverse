@@ -2614,6 +2614,27 @@ testCase("a_value_nested_too_deep_or_holding_itself_is_refused_by_name", () => {
   }
 });
 
+// Text that holds a lone surrogate is no text: each option that takes text refuses it by name,
+// with a code, rather than send it on as U+FFFD.
+testCase("a_lone_surrogate_is_refused_by_the_option_that_holds_it", () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const wasm = loadWasm("exit_code");
+  const lone = "a\ud800b";
+  const refused = (fn, message) => throwsWith(fn, ERROR_CODES.INVALID, message);
+  refused(() => wv.runWasm(wasm, ["m", lone]), "args[1] holds a lone surrogate, which is not text");
+  refused(() => wv.run("toy", [lone]), "args[0] holds a lone surrogate, which is not text");
+  refused(() => wv.runWasm(wasm, ["m"], { stdin: lone }), "stdin holds a lone surrogate, which is not text");
+  refused(() => wv.runWasm(wasm, ["m"], { cwd: lone }), "options.cwd holds a lone surrogate, which is not text");
+  refused(() => wv.runWasm(wasm, ["m"], { env: { A: lone } }), "options.env.A holds a lone surrogate, which is not text");
+  const session = wv.openSession("toy");
+  refused(() => session.run(lone), "the code holds a lone surrogate, which is not text");
+  refused(() => session.run("1", { stdin: lone }), "stdin holds a lone surrogate, which is not text");
+  assert.equal(session.run("1").exitCode, 0, "a refused turn leaves the session as it was");
+  session.close();
+  fs.rmSync(store.dir, { recursive: true, force: true });
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {

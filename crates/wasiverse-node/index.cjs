@@ -214,6 +214,16 @@ function checkText(value, name) {
   return value;
 }
 
+// The input as base64, or `undefined` when left out. Text that holds a lone surrogate is no text,
+// and is refused, never sent as U+FFFD.
+function stdinOf(stdin) {
+  if (stdin === undefined) return undefined;
+  if (typeof stdin === "string" && !stdin.isWellFormed()) {
+    throw invalid("stdin holds a lone surrogate, which is not text");
+  }
+  return toBuffer(stdin).toString("base64");
+}
+
 function checkOutputKeep(value) {
   if (value === undefined || value === null) return undefined;
   if (value !== "head" && value !== "tail") throw invalid('outputKeep must be "head" or "tail"');
@@ -304,7 +314,7 @@ function prepareOptions(options, kind) {
       native.shutdownTimeoutMs = checkMillis(o.shutdownTimeoutMs, "shutdownTimeoutMs", wrong, true);
     }
   } else {
-    native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
+    native.stdinB64 = stdinOf(o.stdin);
     native.outputKeep = checkOutputKeep(o.outputKeep);
     native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = checkText(o.entrypoint, "entrypoint");
@@ -349,7 +359,7 @@ function prepareTurn(options, session) {
   checkKeys(o, "turn");
   const onOutput = checkOutput(o);
   const native = {
-    stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
+    stdinB64: stdinOf(o.stdin),
     timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
@@ -379,6 +389,9 @@ function checkArgs(args) {
     throw invalid("args must be an array of strings");
   }
   if (Object.keys(list).length !== list.length) throw invalid("args must be an array of strings");
+  // A lone surrogate is no text, and would reach the program as U+FFFD without a word.
+  const bad = list.findIndex((a) => !a.isWellFormed());
+  if (bad !== -1) throw invalid(`args[${bad}] holds a lone surrogate, which is not text`);
   return [...list];
 }
 
@@ -834,6 +847,7 @@ class Session {
 
   _start(code, options) {
     if (typeof code !== "string") throw invalid("run takes the code, a string");
+    if (!code.isWellFormed()) throw invalid("the code holds a lone surrogate, which is not text");
     const { native, handlers } = prepareTurn(options, this._handlers);
     rethrow(() => this._native.startTurn(code, native));
     handlers.serveClosing = (ev) => wire(serveSync(ev, handlers));
@@ -1087,7 +1101,7 @@ class Wasiverse {
     }
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
     const { native } = prepareOptions(rest, "session");
-    const whatText = jsonOf(what);
+    const whatText = jsonText(what, "makeSnapshot's source");
     return new Snapshot(
       rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),
       this
