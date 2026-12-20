@@ -11,7 +11,9 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
@@ -845,7 +847,7 @@ QUIT_LEFT_OPEN = (
     "fd = os.open('/w/f.txt', os.O_WRONLY | os.O_CREAT | os.O_TRUNC)\n"
     "os.write(fd, b'data')\n"
 )
-QUIT_WAYS = ["run", "run_async", "run_async with an async provider", "a shutdown that hangs"]
+QUIT_WAYS = ["run_async with an async provider", "a shutdown that hangs"]
 
 
 @pytest.mark.parametrize("way", QUIT_WAYS)
@@ -853,8 +855,8 @@ def test_a_turn_that_quits_hands_its_open_files_writes_over_in_the_turn(
     artifacts_ready: Path, way: str
 ) -> None:
     """`exit()` ends the session, and the turn hands its open file's writes over before the
-    shutdown runs, so they reach the mount whatever the shutdown can do: where it cannot await
-    an async provider, and when it runs past its time and is stopped."""
+    shutdown runs, so they reach the mount where the shutdown cannot: where it cannot await an
+    async provider, and when it runs past its time and is stopped."""
     source = AsyncLoggingSource() if "async provider" in way else LoggingSource()
     hangs = way == "a shutdown that hangs"
     code = QUIT_LEFT_OPEN + ("atexit.register(lambda: [0 for _ in iter(int, 1)])\n" * hangs)
@@ -874,3 +876,79 @@ def test_a_turn_that_quits_hands_its_open_files_writes_over_in_the_turn(
     assert source.writes("/f.txt")[:2] == [b"", b"data"], source.log
     assert source.files["/f.txt"] == b"data", source.log
     assert s.shutdown_outcome == ("stopped" if hangs else "finished")
+
+
+class ThreadNotingSource(LoggingSource):
+    """A `LoggingSource` that notes the thread of each write, and on the first write with bytes
+    calls `on_first_write` and then takes `pause` seconds."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writers: set[str] = set()
+        self.on_first_write: Any = None
+        self.pause = 1.0
+
+    def write(self, path: str, data: bytes) -> None:
+        self.writers.add(threading.current_thread().name)
+        super().write(path, data)
+        if data and self.on_first_write is not None:
+            first, self.on_first_write = self.on_first_write, None
+            first()
+            time.sleep(self.pause)
+
+
+class AsyncThreadNotingSource(ThreadNotingSource):
+    """The same, with a `write` that is a coroutine."""
+
+    async def write(self, path: str, data: bytes) -> None:  # type: ignore[override]
+        self.writers.add(threading.current_thread().name)
+        LoggingSource.write(self, path, data)
+        if data and self.on_first_write is not None:
+            first, self.on_first_write = self.on_first_write, None
+            first()
+            await asyncio.sleep(self.pause)
+
+
+TWO_FILES_LEFT_OPEN = (
+    "import os\n"
+    "a = os.open('/w/a.txt', os.O_WRONLY | os.O_CREAT)\n"
+    "b = os.open('/w/b.txt', os.O_WRONLY | os.O_CREAT)\n"
+    "os.write(a, b'turn wrote a')\n"
+    "os.write(b, b'turn wrote b')\n"
+)
+
+
+@pytest.mark.parametrize("way", ["run", "run_async", "run_async with an async provider"])
+def test_a_close_during_the_turns_hand_over_leaves_the_mount_to_the_caller(
+    artifacts_ready: Path, way: str
+) -> None:
+    """The program has ended its turn, and the turn hands its two open files over. A close from
+    another thread lands while the caller is inside its mount for the first. The close does not
+    wait for the caller, and calls the mount on no thread of its own: the caller serves the rest
+    of the hand-over, its async provider awaited, and both files are kept."""
+    source = AsyncThreadNotingSource() if "async provider" in way else ThreadNotingSource()
+    s = wasiverse.open_session("python", mounts=[wasiverse.Mount(source, "/w", writable=True)])
+    s.run("x = 1")
+    closed_in: list[float] = []
+
+    def close_soon() -> None:
+        def close() -> None:
+            time.sleep(0.2)
+            at = time.monotonic()
+            s.close()
+            closed_in.append(time.monotonic() - at)
+
+        threading.Thread(target=close, name="closer").start()
+
+    source.on_first_write = close_soon
+    with pytest.raises(wasiverse.SessionEnded):
+        if way.startswith("run_async"):
+            asyncio.run(s.run_async(TWO_FILES_LEFT_OPEN))
+        else:
+            s.run(TWO_FILES_LEFT_OPEN)
+    while not closed_in:
+        time.sleep(0.01)
+    assert closed_in[0] < 0.5, closed_in
+    assert source.writers == {"MainThread"}, source.writers
+    assert source.files == {"/a.txt": b"turn wrote a", "/b.txt": b"turn wrote b"}, source.log
+    assert s.ended_reason == "closed"
