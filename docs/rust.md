@@ -453,7 +453,7 @@ Results are for the `python` program, and `run_wasm` refuses them. A session tak
 
 ## A Store of Your Own
 
-`Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalog, and a compile cache of your choosing.
+`Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalog, and a compile cache of your choosing. Its `trust_copied_cache` loads a cache copied from another folder or host, which is otherwise compiled again. Copy only a cache you made, as [Run in Production](production.md#the-store-and-the-cache) explains.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
@@ -552,7 +552,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `manual(name)` | Returns a program's manual, or `None` for an unknown name |
 | `stats()` | Returns the process's counters |
 
-`run_wasm` and `start_wasm` compile the file before the program starts. The file is trusted to compile, as [Limits](sandbox.md#limits) explains. The four `max_wasm_` fields of `RunOptions` refuse a file before it is compiled, with `Error::Invalid`.
+`run_wasm` and `start_wasm` compile the file before the program starts. The file is trusted to compile, as [Limits](sandbox.md#limits) explains. The two `max_wasm_` fields of `RunOptions` refuse a file before it is compiled, with `Error::Invalid`.
 
 ### Fields of `RunOptions`
 
@@ -579,7 +579,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `on_host_call` | An `OnHostCall`, your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
 | `allow_host_call` | Lets a WebAssembly file of your own that imports the host call start with no `on_host_call` and no `tools`. Its calls are then told there is no host. Without it, such a file is refused before it starts. A catalog program's entry decides this for it | `false` |
 | `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |
-| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, and the files the program opens on a zip mount | the smaller of `max_memory_bytes` and 64 MiB |
+| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, with a zip mount's compressed files while they are open | the smaller of `max_memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run. One cancelled before the run starts stops it before any of its code runs, with `stopped` set to `Cancelled` | none |
 | `snapshot` | A `Snapshot` to start from | none |
@@ -588,9 +588,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
 | `entrypoint` | Where a WebAssembly file of your own starts, for `run_wasm` | its command |
 | `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
-| `max_wasm_branches` | The most branches one function of that file may hold, as [Limits](sandbox.md#limits) counts them | 25,000 |
-| `max_wasm_branch_locals` | The most one function's branches times its locals may come to | 1,500,000 |
-| `max_wasm_branch_values` | The most one function's branches times the values its blocks take, give, or catch may come to | 30,000,000 |
+| `max_wasm_function_cost` | The highest estimated compile cost of one function of that file, as [Limits](sandbox.md#limits) says | 1,000 |
 
 `opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `Determinism::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 
@@ -663,7 +661,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 
 | Type | What it holds |
 |---|---|
-| `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps 16 slots ready, each for a run of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach |
+| `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps 16 slots ready, each for a run of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach. `trust_copied_cache` loads a cache copied from another folder or host |
 | `Cache` | Where compiled programs are kept. `Cache::Default` is `$WASIVERSE_CACHE` or your platform's folder, `Cache::Folder(path)` is a folder of yours, and `Cache::Off` compiles each program at its first use in the process |
 | `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
 | `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |

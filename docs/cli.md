@@ -57,9 +57,7 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program. The file is trusted to compile, as [Limits](sandbox.md#limits) explains | none |
 | `--entrypoint <name>` | With `--wasm`, starts the WebAssembly file at this export, or `command` or `reactor` | `command` |
 | `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
-| `--max-wasm-branches <n>` | With `--wasm`, the most branches one function may hold, as [Limits](sandbox.md#limits) counts them, or `none` | 25,000 |
-| `--max-wasm-branch-locals <n>` | With `--wasm`, the most one function's branches times its locals may come to, or `none` | 1,500,000 |
-| `--max-wasm-branch-values <n>` | With `--wasm`, the most one function's branches times the values its blocks take, give, or catch may come to, or `none` | 30,000,000 |
+| `--max-wasm-function-cost <n>` | With `--wasm`, the highest estimated compile cost of one function, as [Limits](sandbox.md#limits) says, or `none` | 1,000 |
 | `--timeout-s <seconds>` | Time limit, in seconds | 60 |
 | `--max-fuel <n>` | Compute limit, in instructions | none |
 | `--max-memory-bytes <n>` | Memory limit, from 1 byte to 4 GiB | 1 GiB |
@@ -71,6 +69,7 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--virtual-clock` | Gives the program a clock that only it moves | your machine's clocks |
 | `--no-download` | Runs only a program already downloaded | off |
 | `--cpu-profile <profile>` | Compiles for any processor of your platform's kind, `portable`, or for this machine's processor alone, `native`. The profile is part of the compiled program's name in the cache | `portable` |
+| `--trust-copied-cache` | Loads compiled programs from a cache copied from another folder or host. A compiled program is native code, so copy only a cache you made, from a place only you can write | off |
 | `--store`, `--cache-dir`, `--system-cache`, `--catalog` | As [above](#subcommands) | |
 | `--json` | Prints one JSON object with the output and the counters | off |
 
@@ -163,12 +162,13 @@ wasiverse packages python --json
 
 ## Compile
 
-`wasiverse compile --program <name>` compiles a downloaded program into the cache. `--wasm <path>` compiles a WebAssembly file of your own instead.
+`wasiverse compile --program <name>` compiles a downloaded program into the cache. `--wasm <path>` compiles a WebAssembly file of your own instead. Such a file is held to `--max-wasm-bytes` and `--max-wasm-function-cost` before it is compiled, as `run --wasm` holds one.
 
 | Option | What it does |
 |---|---|
 | `--program <name>` | Compiles a downloaded program |
 | `--wasm <path>` | Compiles a WebAssembly file of your own |
+| `--max-wasm-bytes <n>`, `--max-wasm-function-cost <n>` | With `--wasm`, the two compile limits, as `run` takes them |
 | `--target <triple>` | Compiles for another platform, such as `aarch64-unknown-linux-gnu` |
 | `--out <path>` | Writes the compiled program to this file instead of the cache. The path may not be inside a cache folder the command knows, whether the platform's, the one `WASIVERSE_CACHE` names, or the one `--cache-dir` names |
 | `--cpu-profile <profile>` | Compiles for `portable` or `native`, as `run` does |

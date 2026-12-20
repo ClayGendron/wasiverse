@@ -30,7 +30,7 @@ The libraries never download during a run. The command does, the first time it r
 
 ### The Store and the Cache
 
-The service needs the store and the cache at the same paths it had at build time, and the cache must be private. A compiled program is native code, so a cache you copy in from elsewhere is as trusted as a program you run. Copy only a cache you made. [The Store and the Cache](store.md#the-store) gives each folder's default and the variable that names another. [A Private Cache](store.md#a-private-cache) gives the cache's rule on each platform.
+The service needs the store and the cache at the same paths it had at build time, and the cache must be private. A cache copied in from elsewhere is not used by default. The paragraphs below say when a copy is used. [The Store and the Cache](store.md#the-store) gives each folder's default and the variable that names another. [A Private Cache](store.md#a-private-cache) gives the cache's rule on each platform.
 
 A cache that fails the check is not used. wasiverse warns, and each process translates every program again in memory at its first run.
 

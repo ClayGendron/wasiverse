@@ -59,6 +59,8 @@ A cache that fails the check is not used. Each process then compiles every progr
 
 A container built as one user and run as another meets this warning. Download as the user the process runs as. [Run in Production](production.md#the-store-and-the-cache) shows the check in Python.
 
+A cache copied from another folder or another host is not used by default either. Each program is compiled again, and the warning says that the copy was refused. `trust_copied_cache=True` in Python's `Wasiverse()`, `trustCopiedCache: true` in Node's `new Wasiverse()`, `trust_copied_cache` in Rust's `WasiverseOptions`, and `--trust-copied-cache` for `wasiverse run` load such a copy. A compiled program is native code, so copy only a cache you made, from a place only you can write. [A copied cache](security.md#downloads-and-the-cache) says what this trusts.
+
 ### The System Cache
 
 The command's `--system-cache` uses a cache that an administrator fills and others may read. It is `/usr/local/share/wasiverse/cache` on Linux and macOS, and `%ProgramData%\wasiverse\cache` on Windows. On Linux and macOS, it must belong to root, and no other user may write it. On Windows it may belong to SYSTEM or the Administrators group, and only they and the user may write it.

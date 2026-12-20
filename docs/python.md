@@ -223,7 +223,7 @@ A session ends when you close it, after `idle_timeout_s` seconds with no turn (9
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, as [The Store and the Cache](store.md) lists. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps 16 slots ready, each for a run of at most 1 GiB, and a seventeenth run at the same moment raises `PoolExhausted`.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, as [The Store and the Cache](store.md) lists. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False, *, trust_copied_cache=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `trust_copied_cache=True` loads a cache copied from another folder or host, which is otherwise compiled again. Copy only a cache you made, as [Run in Production](production.md#the-store-and-the-cache) explains. `pooling=True` keeps 16 slots ready, each for a run of at most 1 GiB, and a seventeenth run at the same moment raises `PoolExhausted`.
 
 ```python
 # keep this application's programs in its own folder
@@ -323,11 +323,9 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `entrypoint` | Where a WebAssembly file of your own starts, in `run_wasm`. `"command"` calls `_start`, `"reactor"` calls `_initialize`, if it has one, and then its `run` export, and any other name calls the export of that name | `"command"` |
 | `allow_host_call` | Let a WebAssembly file of your own that imports the host call start with no `on_host_call`, in `run_wasm` | `False` |
 | `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
-| `max_wasm_branches` | The most branches one function of that file may hold, as [Limits](sandbox.md#limits) counts them | 25,000 |
-| `max_wasm_branch_locals` | The most one function's branches times its locals may come to | 1,500,000 |
-| `max_wasm_branch_values` | The most one function's branches times the values its blocks take, give, or catch may come to | 30,000,000 |
+| `max_wasm_function_cost` | The highest estimated compile cost of one function of that file, as [Limits](sandbox.md#limits) says | 1,000 |
 
-A file over one of the four `max_wasm_` limits is refused with `ValueError` before it is compiled, and `None` lifts the limit. The file is trusted to compile, since no other limit stops the compile, as [Limits](sandbox.md#limits) explains.
+A file over one of the two `max_wasm_` limits is refused with `ValueError` before it is compiled, and `None` lifts the limit. The file is trusted to compile, since no other limit stops the compile, as [Limits](sandbox.md#limits) explains.
 
 `open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session. That may be the garbage collector's, or the process's exit, with the GIL held. A close that comes while your code serves the turn's file call leaves the turn to your code, so the shutdown then runs on the thread that runs the turn, in `run_async` one of the executor's. It calls them as a blocking run does, so a method that is `async def` cannot be awaited there, and its mount gets none of the shutdown's writes. A turn that quits hands its own writes over before the shutdown runs. A Ctrl-C raised in your code, or a task `asyncio` cancels, while a turn's files are handed over ends the session at once, and your mount keeps only what it had answered, as [When a Session Ends](results.md#when-a-session-ends) says. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
