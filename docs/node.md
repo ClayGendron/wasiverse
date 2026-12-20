@@ -440,7 +440,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 
 An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`. So is a key a grant, a tool, `determinism`, or `makeSnapshot`'s source does not take. A switch, such as `writable` or `disableCache`, takes `true` or `false` alone. Each options object, grant, and tool is read by the keys it holds as its own. A key it inherits, from its prototype or from `Object.prototype`, is ignored.
 
-`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A count above 2^64 - 1, a time above 2^64 seconds, and a time that is not a finite number are refused with `ERR_WASIVERSE_INVALID`. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
+`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A count above 2^64 - 1, a time above 2^64 seconds, and a time that is not a finite number are refused with `ERR_WASIVERSE_INVALID`. A time limit past 2^31 - 1 milliseconds, the longest a Node timer waits, still waits as long as it says. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
 
 ### Options of a WebAssembly File
 
@@ -551,6 +551,8 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `Stats` | What `stats` returns. `compiled`, `loadedFromCache`, and `writtenToCache` count compiled programs, `snapshotsMade` and `snapshotStarts` count snapshots, and `sessionsOpen` counts open sessions. `toolThreadsRunning` counts the tool calls whose threads still run, and `toolCallsLeftRunning` those answered as timed out or cancelled that have not ended |
 | `Determinism` | `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing |
 | `CommonOptions` | The options a run and a session share, those the Session column marks apart from `snapshot` |
+| `RunOptions`, `WasmRunOptions`, `SessionOptions`, `TurnOptions`, `WasiverseOptions` | The options of a run, of a run of a WebAssembly file of your own, of a session, of a turn, and of a store, as the tables above list |
+| `StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, `RefusedCause` | The words of `stopped`, `endedReason`, `shutdownOutcome`, and a refused write's `at` and `cause`, each a union of strings. `StopReason` and `SessionEnd` take any other string as well, a trap's text or the program's line. [Results and Errors](results.md#every-value-of-stopped) and [the file record](sandbox.md#the-file-record) give each word's meaning |
 
 ### Constants
 

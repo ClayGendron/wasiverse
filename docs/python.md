@@ -358,7 +358,7 @@ A file over one of the three `max_wasm_` limits is refused with `ValueError` bef
 | `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
 | `FileProvider` | The methods of a provider that serves a mount by path, `stat`, `list`, and `read` |
 | `WritableFileProvider` | The methods a writable provider adds, `write`, `mkdir`, `remove`, `rmdir`, and `rename` |
-| `HandleFileProvider` | The methods of a provider that serves a mount by open handle. `open`, `read_at`, `write`, `set_size`, `set_flags`, `stat_handle`, `sync`, `close`, and `readdir_page` act on an open handle. `stat_path`, `mkdir`, `remove`, `rmdir`, and `rename` act on a path |
+| `HandleFileProvider` | The methods of a provider that serves a mount by open handle. `open`, `read_at`, `write`, `set_size`, `set_flags`, `stat_handle`, `sync`, `close`, and `readdir_page` act on an open handle. `stat_path`, `mkdir`, `remove`, `rmdir`, and `rename` act on a path. `write` takes an `offset`, or `append`, `sync` takes `data_only`, and `set_flags` takes `append` and `nonblock` |
 | `Errno` | The errors a provider may raise for the program to see, by their WASI names, such as `Errno.ENOENT` |
 | `FileRecord` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn. `calls` counts the program's file calls by name, `faults` lists the calls your code answered wrongly, `refused` lists the writes that did not reach their folder, and `refused_total` counts every refused write |
 | `FileFault` | One call your code answered wrongly, with its `method`, its `path`, and the `error` |

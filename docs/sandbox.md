@@ -209,7 +209,7 @@ Each refusal is an ordinary error in the program's own language. The program can
 
 ## Limits
 
-Every run takes six limits. A limit you leave out takes its default.
+Every run takes these six limits. A limit you leave out takes its default.
 
 | Limit | What it limits | Default |
 |---|---|---|
@@ -220,7 +220,7 @@ Every run takes six limits. A limit you leave out takes its default.
 | File calls | Calls to open, read, write, list, or look up a file or a folder | 10,000 |
 | Open files | Files open at the same time | 1,024 |
 
-Memory may be at most 4 GiB. Tools, sessions, and snapshots take limits of their own.
+Memory may be at most 4 GiB. Tools, sessions, and snapshots take limits of their own, in the table below. So do the bytes staged for your mounts, as [Mounts](#mounts) says, and a WebAssembly file of your own, as the end of this section says.
 
 | Limit | Option in Python | Default |
 |---|---|---|
@@ -334,6 +334,9 @@ The names differ, and so do some units. A time limit of ten seconds is `timeout_
 | A writable folder | `Grant(..., writable=True)` | `writable: true` in a grant | `Grant::writable` | `--grant-writable` | read-only |
 | A folder your code serves | `Mount` | `Mount` | `Mount` | none | none |
 | Bytes staged for the mounts | `max_staged_bytes` | `maxStagedBytes` | `max_staged_bytes` | none | 64 MiB, or the memory limit if smaller |
+| A WebAssembly file's size | `max_wasm_bytes` | `maxWasmBytes` | `max_wasm_bytes` | `--max-wasm-bytes` | 128 MiB |
+| Blocks in one of its functions | `max_wasm_blocks` | `maxWasmBlocks` | `max_wasm_blocks` | `--max-wasm-blocks` | 10,000 |
+| Blocks times locals in one of its functions | `max_wasm_block_locals` | `maxWasmBlockLocals` | `max_wasm_block_locals` | `--max-wasm-block-locals` | 1,000,000 |
 | Python's import path | `import_path`, `local_imports` | `importPath`, `localImports` | `import_path`, `local_imports` | none | none |
 | Tools | `tools` | `tools` | `tools` | none | none |
 | A gate | `gate` | `gate` | `gate` | none | none |
