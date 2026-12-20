@@ -289,9 +289,25 @@ pub(crate) async fn close_removed_handle<T: WasiHostAccess>(
             .wasi_mut()
             .try_charge_file_call(req.method_name());
     }
+    let again = match &req {
+        FsRequest::Close {
+            mount_id, handle, ..
+        } => Some(FsRequest::close(*mount_id, *handle, false)),
+        _ => None,
+    };
+    let given_up_before = caller.data().event_given_up();
     let commits = matches!(req, FsRequest::Close { commit: true, .. });
     let write_at = (commits && held_writes).then_some(RefusedAt::Close);
-    send_fs(caller, mount_idx, req, record_paths, write_at).await
+    let sent = send_fs(caller, mount_idx, req, record_paths, write_at).await;
+    if let Some(again) = again
+        && !given_up_before
+        && caller.data().event_given_up()
+    {
+        // The caller gave up this close while it waited, so it never reached the mount. The
+        // handle is closed again, keeping nothing, so the mount can let go of it.
+        let _ = dispatch_raw(caller, mount_idx, again).await;
+    }
+    sent
 }
 
 /// Send a call that has been charged, read the interrupt after a call on a served mount, and

@@ -687,6 +687,12 @@ pub trait WasiHostAccess: Send {
     fn check_interrupted(&self) -> wasmtime::Result<()> {
         Ok(())
     }
+
+    /// Whether the caller gave up the turn's event. A close given up while it waited never
+    /// reached the mount, so it is sent again, keeping nothing.
+    fn event_given_up(&self) -> bool {
+        false
+    }
 }
 
 /// Run-wide shared byte budget enforcing a hard ceiling on live in-memory staged buffers

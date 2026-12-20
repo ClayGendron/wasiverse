@@ -460,6 +460,9 @@ impl Session {
                 Next::Done(done) => return Ok(done),
                 Next::Event(event) => {
                     if let Err(e) = self.serve(event, &callbacks) {
+                        // `serve` answers each event in its own kind, which the session takes,
+                        // so it fails only if that ever changes. The event is then given up
+                        // here, since a held event must be answered or given up.
                         self.abandon();
                         return Err(e);
                     }
@@ -794,7 +797,8 @@ impl Session {
     /// is cancelled and the session ends `closed` once it is back, its shutdown skipped. A turn
     /// between steps whose file event the caller holds ends at the caller's next step, so the
     /// caller's mount is called only from its own thread, and the close returns at once. Any
-    /// other turn between steps ends here. A session dropped ends its turn at the drop. During a
+    /// other turn between steps ends here. A session dropped ends its turn at the drop, as
+    /// [`Session::abandon`] does. During a
     /// snapshot the close is done at its end. This waits
     /// for a step, a snapshot, or a shutdown under way on another thread; from the thread doing
     /// it, the caller's own code, it records the close and returns, as
@@ -811,13 +815,44 @@ impl Session {
         self.close_and(false, Closer::Other);
     }
 
-    /// Give up the event the last step handed this thread, which it will never answer. A turn's
+    /// Give up the event the last step handed this thread, which it will never answer, and end
+    /// the session with it. A caller that steps a turn by hand calls this when it leaves while it
+    /// holds an event, a file call above all, that it will not answer: an error of its own, an
+    /// interrupt, or a timeout. [`Session::run`] calls it when serving an event fails. A turn's
     /// event is always either answered or abandoned by the thread that holds it, and no path
-    /// leaves it neither. The turn ends here, on this thread, and the session ends `closed` with
-    /// it, unless the program had already exited or quit. The event is answered as a closed
-    /// session answers it. A program still running is stopped, so its open files' writes are
-    /// thrown away. What a program that had finished its turn still hands over is served here
-    /// from the session's mounts, as at a close after the turn.
+    /// leaves it neither.
+    ///
+    /// The event is answered as a closed session answers it, and a program still running is
+    /// stopped. An abandon keeps what was fully handed over before it and throws away the rest:
+    /// what a mount answered before is the mount's, and every file still open, the one whose
+    /// call was given up among them, is closed with no commit, even one whose close was the call
+    /// given up. Nothing more is written or synced, and the program's shutdown does not run. The
+    /// session ends `closed`, or as the program's own exit or quit when it had made one. Each of
+    /// those closes is made here, on this thread, through the session's own mounts, and a close
+    /// that fails is passed over for the next.
+    ///
+    /// With no turn between steps, nothing is held, and this is [`Session::request_close`]: an
+    /// open session is closed here, its shutdown run, and a step, a snapshot, or a shutdown under
+    /// way on another thread ends the session when it is done. It never waits.
+    ///
+    /// [`Session::close`] differs while the caller holds a file event: it leaves the turn to the
+    /// caller, whose answer is used and whose next step ends the turn with its writes handed
+    /// over, and it waits for work under way on another thread. A drop of the session during a
+    /// turn is an abandon; a drop between turns is a close.
+    ///
+    /// ```no_run
+    /// use wasiverse::{Next, SessionOptions, TurnOptions, Wasiverse};
+    ///
+    /// let wv = Wasiverse::new()?;
+    /// let session = wv.open_session("python", SessionOptions::default())?;
+    /// session.start("print('hi')", TurnOptions::default())?;
+    /// if let Next::Event(_event) = session.step()? {
+    ///     // The caller leaves without an answer, here at once.
+    ///     session.abandon();
+    /// }
+    /// assert!(session.ended_reason().is_some());
+    /// # Ok::<(), wasiverse::Error>(())
+    /// ```
     pub fn abandon(&self) {
         self.close_and(false, Closer::Holder);
     }
@@ -848,10 +883,14 @@ impl Session {
             Work::Parked(_) => {
                 // The turn waits on the caller's tool, gate, or host function, or on nothing,
                 // or the thread that holds its event gives it up. This thread answers it as a
-                // closed session does and runs the turn to its end, so the mounts get the turn's
-                // hand-over.
+                // closed session does and runs the turn to its end. At a close the mounts get
+                // the turn's hand-over; when the holder gives the turn up they get only the
+                // closes that keep nothing, by the engine's rule for an abandon.
                 slot.with(|m| {
-                    let _ = m.begin_close();
+                    let _ = match closer {
+                        Closer::Other => m.begin_close(),
+                        Closer::Holder => m.begin_abandon(),
+                    };
                 });
                 let Work::Parked(mut turn) = std::mem::replace(&mut slot.work, Work::Stepping(me))
                 else {
@@ -969,17 +1008,18 @@ fn no_turn_yet() -> Error {
     }
 }
 
-/// Ends the session as `reason` if a step, a serve, or a snapshot unwinds with its work out of
-/// the slot, so the slot is free and a close that waits is told.
 /// Who closes a session. A close from any other thread leaves a turn whose file event the
 /// caller holds to the caller, who may be inside its mount for it. The holder of the event,
-/// giving it up, ends the turn itself; so does a drop, which leaves no thread to hold it.
+/// giving it up, abandons the turn and ends it itself; so does a drop, which leaves no thread
+/// to hold it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Closer {
     Other,
     Holder,
 }
 
+/// Ends the session as `reason` if a step, a serve, or a snapshot unwinds with its work out of
+/// the slot, so the slot is free and a close that waits is told.
 struct Unwinding<'a> {
     session: &'a Session,
     reason: CoreEnd,

@@ -76,14 +76,16 @@ pub(crate) enum Ending {
     Exited,
     /// The program was stopped: at a limit, a trap, a cancel, or a close while it ran; or
     /// before its code began, or by the engine's own error. A shutdown stopped in the same
-    /// ways is one too.
+    /// ways is one too. So is a turn whose caller gave up the event it held and will answer no
+    /// more, as a driver that leaves by an error does: from then on its open files go by this
+    /// row, whatever the turn's own ending was.
     Stopped,
     /// A close whose shutdown did not run: the session gave it no time, or the program has
     /// none or refused it.
     ClosedUnrun,
     /// The session ended with none of its program running and no call to make: at its idle
-    /// limit, at its lifetime between turns, at a failed snapshot, or when it was dropped.
-    Abandoned,
+    /// limit, at its lifetime between turns, or at a failed snapshot.
+    Lapsed,
 }
 
 /// What an ending does with each file the program left open on a mount.
@@ -115,7 +117,8 @@ impl Ending {
     /// writes over: a turn that returns or quits with a sync, since its files stay open, and an
     /// exit with a close. A stop throws them away, and so does a close whose shutdown never ran,
     /// since the program did not end itself. A session that ends with nothing running calls no
-    /// mount, so the writes stay where the last turn left them.
+    /// mount, so the writes stay where the last turn left them. A caller that gives up the
+    /// turn's event throws away what it had not answered, as a stop does.
     ///
     /// The rule is about the writes a mount has not yet been given. A host folder has each write
     /// at once, and a mount the caller serves by handle has whatever it was sent.
@@ -124,7 +127,7 @@ impl Ending {
             Self::Returned | Self::Quit => FileAction::Sync,
             Self::Exited => FileAction::Commit,
             Self::Stopped | Self::ClosedUnrun => FileAction::Discard,
-            Self::Abandoned => FileAction::Leave,
+            Self::Lapsed => FileAction::Leave,
         }
     }
 
@@ -138,7 +141,7 @@ impl Ending {
         match self {
             Self::Returned => AfterClose::Shutdown,
             Self::Quit | Self::Exited => AfterClose::AsTheTurnEnded,
-            Self::Stopped | Self::ClosedUnrun | Self::Abandoned => AfterClose::EndNow,
+            Self::Stopped | Self::ClosedUnrun | Self::Lapsed => AfterClose::EndNow,
         }
     }
 }
@@ -155,7 +158,7 @@ mod tests {
             (Ending::Exited, FileAction::Commit),
             (Ending::Stopped, FileAction::Discard),
             (Ending::ClosedUnrun, FileAction::Discard),
-            (Ending::Abandoned, FileAction::Leave),
+            (Ending::Lapsed, FileAction::Leave),
         ];
         for (ending, action) in table {
             assert_eq!(ending.files(), action, "{ending:?}");
