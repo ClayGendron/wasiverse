@@ -98,7 +98,7 @@ impl Error {
             // of a program never downloaded; a verified file the engine cannot load does not.
             Error::NotDownloaded { .. }
             | Error::Prepare {
-                step: PrepareStep::Verify | PrepareStep::Guest,
+                step: PrepareStep::Verify | PrepareStep::NoFile,
                 ..
             } => "NOT_DOWNLOADED",
             Error::Store(StoreError(wasiverse_store::Error::Artifact(_))) => "NOT_DOWNLOADED",
@@ -238,7 +238,7 @@ pub enum PrepareStep {
     /// The program's files are in the store, and one does not match its pin.
     Verify,
     /// The catalog names no file for the program to run.
-    Guest,
+    NoFile,
     /// The program's file at this path could not be loaded or compiled.
     Load(PathBuf),
     /// The loaded module could not be prepared for a run.
@@ -341,7 +341,7 @@ fn prepare_failed(
             "{program} is in the store but does not match its pins ({reason}); \
              run 'wasiverse download {program}' to fetch it again"
         ),
-        PrepareStep::Guest => write!(f, "the catalog names no file to run for '{program}'"),
+        PrepareStep::NoFile => write!(f, "the catalog names no file to run for '{program}'"),
         PrepareStep::Load(path) => write!(f, "loading '{}' failed: {reason}", path.display()),
         PrepareStep::Module => write!(f, "preparing the program failed: {reason}"),
         PrepareStep::Library | PrepareStep::Reserved => {
@@ -572,7 +572,7 @@ mod code_tests {
     #[test]
     fn a_program_file_missing_or_off_its_pin_is_not_installed_and_one_that_will_not_load_is_not() {
         assert_eq!(prepare(PrepareStep::Verify).code(), "NOT_DOWNLOADED");
-        assert_eq!(prepare(PrepareStep::Guest).code(), "NOT_DOWNLOADED");
+        assert_eq!(prepare(PrepareStep::NoFile).code(), "NOT_DOWNLOADED");
         assert_eq!(
             prepare(PrepareStep::Load("jq.wasm".into())).code(),
             "RUNTIME"

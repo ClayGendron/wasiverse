@@ -473,7 +473,7 @@ wasiverse::PrepareStep
   #[non_exhaustive]
   pub enum PrepareStep
     Verify
-    Guest
+    NoFile
     Load(PathBuf)
     Module
     Library

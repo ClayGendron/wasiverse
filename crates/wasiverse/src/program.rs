@@ -392,8 +392,8 @@ fn verified_guest(
         entry.primary_guest_file()
     };
     let wanted = wanted.ok_or_else(|| match for_session {
-        false => failed(PrepareStep::Guest, "no file to run"),
-        true => failed(PrepareStep::Guest, "no session file"),
+        false => failed(PrepareStep::NoFile, "no file to run"),
+        true => failed(PrepareStep::NoFile, "no session file"),
     })?;
     let verify = |file| {
         store
