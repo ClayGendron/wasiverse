@@ -579,3 +579,103 @@ def test_a_writable_mount_at_root_keeps_the_runtime_and_other_grants(tmp_path: P
     assert rows == want, {k: (rows.get(k), v) for k, v in want.items() if rows.get(k) != v}
     assert root.files["/fine.txt"] == b"fine" and root.files["/a.txt"] == b"a"
     assert out_mount.log == [] and list(data.iterdir()) == []
+
+
+# Links a program makes in its folder W, then each spelling of links and `..` that would lead
+# out of it, by read, list, write, make, move, and remove, and the climbs through a link that
+# stay inside. A `..` climbs out of a link from where the link leads.
+CLIMB_THROUGH_LINKS = r"""
+import errno, json, os, sys
+W = sys.argv[1]
+os.makedirs(W + "/p/q")
+with open(W + "/p/mark", "w") as f:
+    f.write("p mark")
+with open(W + "/f", "w") as f:
+    f.write("w f")
+for target, link in [("p/q", "lq"), ("lq", "lll"), ("../outside", "out"), ("out", "lout"),
+                     ("p/../../outside", "lupout"), ("loop", "loop")]:
+    os.symlink(target, W + "/" + link)
+def tried(call, *paths):
+    try:
+        got = call(*[W + "/" + p for p in paths])
+        return got if isinstance(got, (str, list)) else "ok"
+    except OSError as e:
+        return errno.errorcode.get(e.errno, str(e.errno))
+def read(path):
+    with open(path) as f:
+        return f.read()
+def write(path):
+    with open(path, "w") as f:
+        f.write("x")
+out = {
+    "read lq/../mark": tried(read, "lq/../mark"),
+    "read lll/../mark": tried(read, "lll/../mark"),
+    "read lq/../../f": tried(read, "lq/../../f"),
+    "list lq/..": tried(lambda p: sorted(os.listdir(p)), "lq/.."),
+    "read lq/../f": tried(read, "lq/../f"),
+    "read loop/../f": tried(read, "loop/../f"),
+    "read out/../outside/secret": tried(read, "out/../outside/secret"),
+    "read out/../f": tried(read, "out/../f"),
+    "read lout/../outside/secret": tried(read, "lout/../outside/secret"),
+    "read lupout/../secret": tried(read, "lupout/../secret"),
+    "read lq/../../../outside/secret": tried(read, "lq/../../../outside/secret"),
+    "list lq/../../..": tried(os.listdir, "lq/../../.."),
+    "write out/../made": tried(write, "out/../made"),
+    "mkdir out/../made": tried(os.mkdir, "out/../made"),
+    "mkdir lq/../../../made": tried(os.mkdir, "lq/../../../made"),
+    "rename f out/../outside/moved": tried(os.rename, "f", "out/../outside/moved"),
+    "rename out/../outside/secret g": tried(os.rename, "out/../outside/secret", "g"),
+    "unlink out/../outside/secret": tried(os.unlink, "out/../outside/secret"),
+    "rmdir lupout/../outside": tried(os.rmdir, "lupout/../outside"),
+    "symlink lq/../../../outside/new": tried(lambda p: os.symlink("t", p),
+                                              "lq/../../../outside/new"),
+}
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("where", ["grant", "root"])
+def test_a_climb_through_a_link_never_leads_out_of_the_folder(tmp_path: Path, where: str) -> None:
+    """A `..` after a link climbs from where the link leads, so `lq/..` is `p` and never the
+    folder's root. Every spelling of links and `..` that would lead out of the folder is
+    refused as not permitted, and the folder outside and its file are unchanged."""
+    folder, outside = tmp_path / "folder", tmp_path / "outside"
+    folder.mkdir()
+    outside.mkdir()
+    (outside / "secret").write_text("host data")
+    if where == "grant":
+        options: dict[str, object] = {"grants": [Grant(folder, "/w", writable=True)]}
+        w = "/w"
+    else:
+        options = {"root": folder}
+        w = ""
+    done = wasiverse.run("python", ["-c", CLIMB_THROUGH_LINKS, w], **options)  # type: ignore[arg-type]
+    assert done.exit_code == 0, done.stderr
+    assert b"host data" not in done.stdout, done.stdout
+    assert json.loads(done.stdout) == {
+        "read lq/../mark": "p mark",
+        "read lll/../mark": "p mark",
+        "read lq/../../f": "w f",
+        "list lq/..": ["mark", "q"],
+        "read lq/../f": "ENOENT",
+        "read loop/../f": "ELOOP",
+        "read out/../outside/secret": "EPERM",
+        "read out/../f": "EPERM",
+        "read lout/../outside/secret": "EPERM",
+        "read lupout/../secret": "EPERM",
+        "read lq/../../../outside/secret": "EPERM",
+        "list lq/../../..": "EPERM",
+        "write out/../made": "EPERM",
+        "mkdir out/../made": "EPERM",
+        "mkdir lq/../../../made": "EPERM",
+        "rename f out/../outside/moved": "EPERM",
+        "rename out/../outside/secret g": "EPERM",
+        "unlink out/../outside/secret": "EPERM",
+        "rmdir lupout/../outside": "EPERM",
+        "symlink lq/../../../outside/new": "EPERM",
+    }
+    assert sorted(p.name for p in outside.iterdir()) == ["secret"]
+    assert (outside / "secret").read_text() == "host data"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["folder", "outside"]
+    assert not (folder / "made").exists() and not (folder / "g").exists()
+    assert (folder / "f").read_text() == "w f"

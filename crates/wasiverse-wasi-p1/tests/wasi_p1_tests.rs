@@ -3854,6 +3854,23 @@ fn rows_wat(rows: &[(&str, &[&str])]) -> String {
                 "(call $path_filestat_get (i32.const 3) (i32.const 0) {} (i32.const 2048))",
                 args[0]
             ),
+            // A stat from a descriptor for `d`, which the row opens first at 2040.
+            "stat_in_d" => {
+                data.push_str(&format!("(data (i32.const {at}) \"d\")\n"));
+                at += 64;
+                format!(
+                    "(call $path_open (i32.const 3) (i32.const 0) (i32.const {}) (i32.const 1) \
+                     (i32.const {}) (i64.const {}) (i64.const {}) (i32.const 0) \
+                     (i32.const 2040)) (drop) \
+                     (call $path_filestat_get (i32.load (i32.const 2040)) (i32.const 1) {} \
+                     (i32.const 2048))",
+                    at - 64,
+                    oflags::DIRECTORY,
+                    rights::DIR_RO,
+                    rights::DIR_RO,
+                    args[0]
+                )
+            }
             "utime" => format!(
                 "(call $path_filestat_set_times (i32.const 3) (i32.const 1) {} (i64.const 0) \
                  (i64.const 0) (i32.const {}))",
@@ -3940,7 +3957,9 @@ fn errnos_on_a_mount_of(
 /// The errno each row gives on a mount the caller serves from `fs`, each row a program of its
 /// own, with what the caller was asked for it. No row asks for more than one stat per path,
 /// to see what its last name is or that the folder holding it is one, and one more for each
-/// `..`, to see that the name it climbs out of is a folder.
+/// `..`, to see whether the name it climbs out of is a folder or a link. Each link it reads
+/// costs one more stat to climb out of where it leads, and one for each `..` in its target,
+/// of which no link here has more than two.
 fn errnos_on_a_served_mount(fs: &Arc<dyn HandleFs>, rows: &[(&str, &[&str])]) -> Vec<u32> {
     rows.iter()
         .map(|row| {
@@ -3952,7 +3971,11 @@ fn errnos_on_a_served_mount(fs: &Arc<dyn HandleFs>, rows: &[(&str, &[&str])]) ->
             res.unwrap();
             let stats = asked.iter().filter(|&&m| m == "stat_path").count();
             let climbs: usize = row.1.iter().map(|p| p.matches("..").count()).sum();
-            assert!(stats <= row.1.len() + climbs, "{row:?} asked {asked:?}");
+            let links = asked.iter().filter(|&&m| m == "readlink").count();
+            assert!(
+                stats <= row.1.len() + climbs + 3 * links,
+                "{row:?} asked {asked:?}"
+            );
             read_u32_le(&mem, 0)
         })
         .collect()
@@ -4320,6 +4343,173 @@ fn a_create_with_a_last_slash_is_eisdir_on_a_read_only_mount_too() {
     ];
     assert_rows(rows, errnos_on_a_mount_of(&fs, &calls_of(rows), false));
     assert_links_unchanged(&fs);
+}
+
+/// Each path call where a `..` climbs out of a link, in `/w` over the tree of
+/// `memfs_dot_tree` and the links `lq` to `p/q`, `lll` to `lq`, `lupq` to `p/q/../q`, and `loop`
+/// to itself. A climb out of a link climbs from where the link leads, as on a Linux host, so
+/// `lq/..` is `p`, never the mount's root.
+const CLIMB_THROUGH_LINK_ROWS: &[DotRow] = &[
+    ("open", &["lq/../q"], Errno::Success),
+    ("open", &["lq/../f"], Errno::NoEnt),
+    ("open", &["lll/../q"], Errno::Success),
+    ("open", &["lupq/../q"], Errno::Success),
+    ("open", &["lq/../.."], Errno::Success),
+    ("open", &["ld/../f"], Errno::Success),
+    ("open", &["lf/../f"], Errno::NotDir),
+    ("open", &["dang/../f"], Errno::NoEnt),
+    ("open", &["loop/../f"], Errno::Loop),
+    ("create", &["lq/../../f"], Errno::Success),
+    ("create", &["lf/../g"], Errno::NotDir),
+    ("stat", &["lq/.."], Errno::Success),
+    ("stat", &["lq/../q"], Errno::Success),
+    ("stat", &["lq/../f"], Errno::NoEnt),
+    ("stat", &["lq/../../f"], Errno::Success),
+    ("stat", &["lll/../../d"], Errno::Success),
+    ("stat", &["p/../lq/../q"], Errno::Success),
+    ("stat", &["lq/x/.."], Errno::NoEnt),
+    ("stat", &["loop/.."], Errno::Loop),
+    ("stat_nofollow", &["lq/../q"], Errno::Success),
+    ("utime", &["lq/../q"], Errno::Success),
+    ("readlink", &["lq/../q"], Errno::Inval),
+    ("mkdir", &["lq/../q"], Errno::Exist),
+    ("unlink", &["lq/../f"], Errno::NoEnt),
+    ("rmdir", &["lq/../d"], Errno::NoEnt),
+    ("rmdir", &["lq/.."], Errno::NotEmpty),
+    ("rename", &["lq/../f", "g"], Errno::NoEnt),
+    ("rename", &["f", "lq/../q"], Errno::IsDir),
+    ("link", &["lq/../f", "h"], Errno::NoEnt),
+    ("link", &["f", "lq/../q"], Errno::Exist),
+    ("symlink", &["t", "lq/../q"], Errno::Exist),
+];
+
+/// Spellings of links and `..` that would name something outside the mount, each refused as
+/// not permitted: a link that leads out, a link to such a link, a link whose target climbs
+/// out, and a climb above the mount's root from where a link leads.
+const ESCAPE_THROUGH_LINK_ROWS: &[DotRow] = &[
+    ("stat", &["out/.."], Errno::Perm),
+    ("open", &["out/../f"], Errno::Perm),
+    ("mkdir", &["out/../e"], Errno::Perm),
+    ("unlink", &["out/../f"], Errno::Perm),
+    ("rename", &["f", "out/../g"], Errno::Perm),
+    ("stat", &["lout/.."], Errno::Perm),
+    ("stat", &["lupout/.."], Errno::Perm),
+    ("stat", &["ld/../.."], Errno::Perm),
+    ("stat", &["lq/../../.."], Errno::Perm),
+    ("open", &["lll/../../../f"], Errno::Perm),
+];
+
+/// Calls from a descriptor for `d`, where `d/le` links to `d/e`. A `..` of the path's own
+/// never climbs above the descriptor's folder, through a link or not.
+const CLIMB_FROM_A_FOLDER_ROWS: &[DotRow] = &[
+    ("stat_in_d", &["le/.."], Errno::Success),
+    ("stat_in_d", &["le/../e"], Errno::Success),
+    ("stat_in_d", &["le/../.."], Errno::Perm),
+    ("stat_in_d", &["e/../../f"], Errno::Perm),
+    ("stat_in_d", &["../f"], Errno::Perm),
+];
+
+/// The tree of `memfs_dot_tree` with the links a climb through a link is tried on, and `d/e`
+/// with `d/le` linking to it.
+fn memfs_link_tree() -> Arc<dyn HandleFs> {
+    let fs = memfs_dot_tree();
+    fs.mkdir("d/e").unwrap();
+    for (target, link) in LINKS_CLIMBED_THROUGH {
+        fs.symlink(target, link).unwrap();
+    }
+    fs
+}
+
+/// Each link a climb through a link is tried on, as its target and its path.
+const LINKS_CLIMBED_THROUGH: &[(&str, &str)] = &[
+    ("p/q", "lq"),
+    ("lq", "lll"),
+    ("p/q/../q", "lupq"),
+    ("loop", "loop"),
+    ("out", "lout"),
+    ("d/../../outside", "lupout"),
+    ("e", "d/le"),
+];
+
+/// Check that the rows of a climb through a link left the tree as it was.
+fn assert_link_tree_unchanged(fs: &Arc<dyn HandleFs>) {
+    for (_, link) in LINKS_CLIMBED_THROUGH {
+        let st = fs.stat_path(link, false).unwrap();
+        assert_eq!(st.file_type, FileType::SymbolicLink, "{link}");
+    }
+    for gone in ["q", "p/f", "p/g", "p/h", "outside"] {
+        let errno = fs.stat_path(gone, false).map(|_| ()).map_err(|e| e.errno);
+        assert_eq!(errno, Err(Errno::NoEnt), "{gone}");
+    }
+    assert_eq!(
+        fs.stat_path("d/e", false).unwrap().file_type,
+        FileType::Directory
+    );
+    assert_links_unchanged(fs);
+}
+
+/// Check the rows of a climb through a link on `fs`, by `errnos` for each table.
+fn assert_climbs_through_links(
+    fs: &Arc<dyn HandleFs>,
+    errnos: impl Fn(&Arc<dyn HandleFs>, &[(&str, &[&str])]) -> Vec<u32>,
+) {
+    for rows in [
+        CLIMB_THROUGH_LINK_ROWS,
+        ESCAPE_THROUGH_LINK_ROWS,
+        CLIMB_FROM_A_FOLDER_ROWS,
+    ] {
+        assert_rows(rows, errnos(fs, &calls_of(rows)));
+    }
+    assert_link_tree_unchanged(fs);
+}
+
+#[test]
+fn a_climb_out_of_a_link_climbs_from_where_it_leads_on_memfs() {
+    assert_climbs_through_links(&memfs_link_tree(), errnos_on_an_inline_mount);
+}
+
+#[test]
+fn a_climb_out_of_a_link_climbs_from_where_it_leads_on_a_served_mount() {
+    assert_climbs_through_links(&memfs_link_tree(), errnos_on_a_served_mount);
+}
+
+#[cfg(all(feature = "os-fs", unix))]
+#[test]
+fn a_climb_out_of_a_link_climbs_from_where_it_leads_on_a_host_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join("p/q")).unwrap();
+    std::fs::create_dir_all(root.join("d/e")).unwrap();
+    std::fs::create_dir(tmp.path().join("outside")).unwrap();
+    std::fs::write(tmp.path().join("f"), b"outside").unwrap();
+    std::fs::write(root.join("f"), b"x").unwrap();
+    for (target, link) in [
+        ("d", "ld"),
+        ("f", "lf"),
+        ("nothere", "dang"),
+        ("../outside", "out"),
+    ]
+    .iter()
+    .chain(LINKS_CLIMBED_THROUGH)
+    {
+        std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+    }
+    let fs = HostDirFs::open_ambient(&root, true).unwrap().into_arc();
+    assert_climbs_through_links(&fs, errnos_on_an_inline_mount);
+    // A memory tree holds no link to an absolute path, and a host folder's is never followed.
+    std::os::unix::fs::symlink(tmp.path(), root.join("labs")).unwrap();
+    let rows: &[DotRow] = &[
+        ("stat", &["labs/.."], Errno::Perm),
+        ("open", &["labs/../f"], Errno::Perm),
+    ];
+    assert_rows(rows, errnos_on_an_inline_mount(&fs, &calls_of(rows)));
+    assert!(
+        std::fs::read_dir(tmp.path().join("outside"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(std::fs::read(tmp.path().join("f")).unwrap(), b"outside");
 }
 
 /// A writable mount the caller serves at `/remote`.

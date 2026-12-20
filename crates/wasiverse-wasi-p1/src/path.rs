@@ -19,10 +19,11 @@ pub struct ResolvedPath {
     /// True if the raw path's last part is `..`. It names the folder it climbs to, which is
     /// already there, so it too is never one to create, remove, or rename.
     pub last_is_dotdot: bool,
-    /// Each name a `..` climbs out of, as its path inside the mount and its guest path. A `..`
-    /// names the parent of a folder only, so each must be looked up and found to be a folder
-    /// before the path means anything.
-    pub climbed: Vec<(String, String)>,
+    /// The path's own parts from the descriptor's folder, its names and each `..`, kept when a
+    /// `..` climbs out of a name. A `..` names the parent of a folder only, and climbs out of a
+    /// link from where the link leads, so such a path is walked a part at a time before it
+    /// means anything. Until then `rel` and `guest_abs` are only what its text reads.
+    pub walk: Vec<String>,
 }
 
 impl ResolvedPath {
@@ -104,11 +105,8 @@ pub fn resolve_guest_path(
         dir_rel.split('/').filter(|s| !s.is_empty()).collect()
     };
     let base_depth = parts.len();
-    let mut climbed = Vec::new();
-    // Whether the last part kept was named just now, not climbed back to. A `..` right after
-    // a name must look it up. One after another `..` climbs to a name the path has already
-    // walked through to reach a folder, so that name is one.
-    let mut named_last = false;
+    // Whether a `..` has climbed out of a name, which may be a link.
+    let mut climbed = false;
 
     for seg in raw.split('/') {
         if seg.is_empty() || seg == "." {
@@ -116,18 +114,18 @@ pub fn resolve_guest_path(
         }
         if seg == ".." {
             if parts.len() <= base_depth {
-                return Err(Errno::Perm);
+                // A name climbed out of before may be a link that leads deeper than the text
+                // reads, so only the walk can say whether this climb leaves the descriptor's
+                // folder. Without one, it does.
+                if !climbed {
+                    return Err(Errno::Perm);
+                }
+                continue;
             }
-            if named_last {
-                let rel = parts.join("/");
-                let guest_abs = join_guest_abs(mount_guest_path, &parts);
-                climbed.push((rel, guest_abs));
-            }
+            climbed = true;
             parts.pop();
-            named_last = false;
             continue;
         }
-        named_last = true;
         if seg.len() > MAX_NAME_BYTES {
             return Err(Errno::NameTooLong);
         }
@@ -148,13 +146,21 @@ pub fn resolve_guest_path(
         return Err(Errno::Perm);
     }
 
+    let walk = if climbed {
+        raw.split('/')
+            .filter(|seg| !seg.is_empty() && *seg != ".")
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(ResolvedPath {
         rel,
         guest_abs,
         trailing_slash,
         last_is_dot,
         last_is_dotdot,
-        climbed,
+        walk,
     })
 }
 
@@ -201,7 +207,7 @@ pub fn compute_nested_mounts(mount_guest_path: &str, all_mounts: &[String]) -> V
         .collect()
 }
 
-fn join_guest_abs(mount_guest_path: &str, parts: &[&str]) -> String {
+pub(crate) fn join_guest_abs(mount_guest_path: &str, parts: &[&str]) -> String {
     if parts.is_empty() {
         mount_guest_path.to_string()
     } else if mount_guest_path == "/" {
@@ -211,7 +217,7 @@ fn join_guest_abs(mount_guest_path: &str, parts: &[&str]) -> String {
     }
 }
 
-fn crosses_nested_mount(candidate: &str, nested_mounts: &[String]) -> bool {
+pub(crate) fn crosses_nested_mount(candidate: &str, nested_mounts: &[String]) -> bool {
     nested_mounts.iter().any(|child| {
         candidate == child
             || candidate
@@ -310,19 +316,20 @@ mod tests {
     }
 
     #[test]
-    fn each_name_a_climb_leaves_is_kept_to_be_looked_up() {
-        let climbed = |dir: &str, raw: &str| {
-            let r = resolve_guest_path("/w", dir, raw.as_bytes(), &[]).unwrap();
-            r.climbed
-                .into_iter()
-                .map(|(rel, abs)| format!("{rel}={abs}"))
-                .collect::<Vec<_>>()
+    fn a_path_that_climbs_out_of_a_name_is_kept_to_be_walked() {
+        let walk = |dir: &str, raw: &str| {
+            resolve_guest_path("/w", dir, raw.as_bytes(), &[]).map(|r| r.walk.join(" "))
         };
-        assert_eq!(climbed("", "a.txt/.."), ["a.txt=/w/a.txt"]);
-        assert_eq!(climbed("", "a/b/../../c"), ["a/b=/w/a/b"]);
-        assert_eq!(climbed("", "a/../b/./../c"), ["a=/w/a", "b=/w/b"]);
-        assert_eq!(climbed("sub", "x/.."), ["sub/x=/w/sub/x"]);
-        assert!(climbed("", "a.txt").is_empty());
-        assert!(climbed("", "a/./b/").is_empty());
+        assert_eq!(walk("", "a.txt/.."), Ok("a.txt ..".into()));
+        assert_eq!(walk("", "a//b/./../../c/"), Ok("a b .. .. c".into()));
+        assert_eq!(walk("sub", "x/.."), Ok("x ..".into()));
+        assert_eq!(walk("", "a.txt"), Ok(String::new()));
+        assert_eq!(walk("", "a/./b/"), Ok(String::new()));
+        // A climb above the descriptor's folder with no name climbed out of before it is
+        // refused by its text. After one, the walk decides, as the name may be a link.
+        assert_eq!(walk("", "../a"), Err(Errno::Perm));
+        assert_eq!(walk("sub", "./../a"), Err(Errno::Perm));
+        assert_eq!(walk("", "l/../../a"), Ok("l .. .. a".into()));
+        assert_eq!(walk("sub", "l/../../a"), Ok("l .. .. a".into()));
     }
 }

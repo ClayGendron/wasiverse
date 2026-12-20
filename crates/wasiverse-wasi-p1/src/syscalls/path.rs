@@ -12,9 +12,13 @@ use super::{
 use crate::fs::{
     AccessMode, FdFlags, FsHandle, FsReply, FsRequest, OpenFlags, OpenedHandle, WasiHostAccess,
 };
-use crate::path::{ResolvedPath, check_rename_descendant_length, resolve_guest_path};
+use crate::path::{
+    ResolvedPath, check_rename_descendant_length, crosses_nested_mount, join_guest_abs,
+    resolve_guest_path,
+};
 use crate::state::{DirStreamState, FdEntry, MountBackend};
-use crate::types::{Errno, FileType, lookupflags, rights};
+use crate::types::{Errno, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES, lookupflags, rights};
+use std::collections::VecDeque;
 use wasmtime::{Caller, Linker, Memory, Result as WasmtimeResult};
 
 pub(crate) fn register<T: WasiHostAccess + 'static>(linker: &mut Linker<T>) -> WasmtimeResult<()> {
@@ -327,23 +331,116 @@ async fn stat_of<T: WasiHostAccess>(
     stat_type(caller, ctx, &resolved.rel, &resolved.guest_abs, follow).await
 }
 
-/// Whether each name a `..` in the path climbs out of is a folder, looked at through a link as
-/// every name before a path's last is. A `..` names the parent of a folder only, so after a
-/// file it is ENOTDIR and after a missing name ENOENT, though the path joined without it may
-/// name something that is there.
-async fn climbs_out_of_folders<T: WasiHostAccess>(
+/// Most links a walk follows before it gives up, as many as a Linux host follows.
+const MAX_LINKS_WALKED: usize = 40;
+
+/// The path walked a part at a time, where a `..` climbs out of a name. A `..` names the parent
+/// of a folder only, so after a file it is ENOTDIR and after a missing name ENOENT. It climbs
+/// out of a link from where the link leads, as on a Linux host, so each name it climbs out of
+/// is looked at without following it, and a link is read and walked in its place. A `..` of
+/// the path's own never climbs above the descriptor's folder, and one in a link's target never
+/// above the mount's root, so a link that leads out is refused. No name it passes through
+/// crosses into a mount inside this one. A path with no such climb is returned as it is.
+async fn walk_climbs<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     ctx: &DirContext,
-    resolved: &ResolvedPath,
-) -> WasmtimeResult<Result<(), Errno>> {
-    for (rel, guest_abs) in &resolved.climbed {
-        match stat_type(caller, ctx, rel, guest_abs, true).await? {
-            Ok(FileType::Directory) => {}
+    mut resolved: ResolvedPath,
+) -> WasmtimeResult<Result<ResolvedPath, Errno>> {
+    if resolved.walk.is_empty() {
+        return Ok(Ok(resolved));
+    }
+    let mut parts: Vec<String> = ctx
+        .dir_rel
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let floor = parts.len();
+    // Each part still to walk, and whether it comes from a link's target.
+    let mut queue: VecDeque<(String, bool)> = std::mem::take(&mut resolved.walk)
+        .into_iter()
+        .map(|part| (part, false))
+        .collect();
+    let mut links = 0usize;
+    while let Some((part, from_link)) = queue.pop_front() {
+        if part != ".." {
+            parts.push(part);
+            if crosses_nested_mount(&guest_abs_of(ctx, &parts), &ctx.nested_mounts) {
+                return Ok(Err(Errno::Perm));
+            }
+            continue;
+        }
+        if parts.len() <= if from_link { 0 } else { floor } {
+            return Ok(Err(Errno::Perm));
+        }
+        let rel = parts.join("/");
+        let guest_abs = guest_abs_of(ctx, &parts);
+        match stat_type(caller, ctx, &rel, &guest_abs, false).await? {
+            Ok(FileType::Directory) => {
+                parts.pop();
+            }
+            Ok(FileType::SymbolicLink) => {
+                links += 1;
+                if links > MAX_LINKS_WALKED {
+                    return Ok(Err(Errno::Loop));
+                }
+                let target = match link_target(caller, ctx, rel, guest_abs).await? {
+                    Ok(target) => target,
+                    Err(e) => return Ok(Err(e)),
+                };
+                parts.pop();
+                queue.push_front((part, from_link));
+                for seg in target.split('/').rev() {
+                    if !seg.is_empty() && seg != "." {
+                        queue.push_front((seg.to_string(), true));
+                    }
+                }
+            }
             Ok(_) => return Ok(Err(Errno::NotDir)),
             Err(e) => return Ok(Err(e)),
         }
     }
-    Ok(Ok(()))
+    resolved.rel = parts.join("/");
+    resolved.guest_abs = guest_abs_of(ctx, &parts);
+    if resolved.rel.len() > MAX_PATH_BYTES || resolved.guest_abs.len() > MAX_PATH_BYTES {
+        return Ok(Err(Errno::NameTooLong));
+    }
+    Ok(Ok(resolved))
+}
+
+fn guest_abs_of(ctx: &DirContext, parts: &[String]) -> String {
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    join_guest_abs(&ctx.mount_guest_path, &parts)
+}
+
+/// Where the link at `rel` leads, as a path a walk can take inside the mount. A link to an
+/// absolute path is never followed, and a target a guest path could not spell is refused.
+async fn link_target<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    rel: String,
+    guest_abs: String,
+) -> WasmtimeResult<Result<String, Errno>> {
+    let req = FsRequest::Readlink {
+        mount_id: ctx.mount_id,
+        path: rel,
+    };
+    let target = match dispatch_fs(caller, ctx.mount_idx, req, vec![guest_abs], false).await? {
+        Ok(FsReply::LinkTarget(target)) => target,
+        Ok(_) => return Ok(Err(Errno::Io)),
+        Err(e) => return Ok(Err(e)),
+    };
+    Ok(if target.is_empty() {
+        Err(Errno::NoEnt)
+    } else if target.starts_with('/') {
+        Err(Errno::Perm)
+    } else if target.contains('\0') || target.contains('\\') {
+        Err(Errno::Inval)
+    } else if target.split('/').any(|seg| seg.len() > MAX_NAME_BYTES) {
+        Err(Errno::NameTooLong)
+    } else {
+        Ok(target)
+    })
 }
 
 /// The type of the name at `rel`, looked at through a last link when `follow` is set, or the
@@ -478,9 +575,10 @@ async fn handle_path_open<T: WasiHostAccess>(
         if let Err(e) = open_rights(&ctx, wanted) {
             return Ok(e.as_i32());
         }
-        if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-            return Ok(e.as_i32());
-        }
+        let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+            Ok(walked) => walked,
+            Err(e) => return Ok(e.as_i32()),
+        };
         if let Err(e) = parent_is_a_folder(caller, &ctx, &resolved).await? {
             return Ok(e.as_i32());
         }
@@ -492,9 +590,10 @@ async fn handle_path_open<T: WasiHostAccess>(
     if let Err(e) = validate_open_access(wasi, &ctx, &resolved.guest_abs, open_flags, wants_write) {
         return Ok(e.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
 
     let folder_only = open_flags.directory || resolved.trailing_slash;
     // A last `/` or `.` makes a link the path's folder rather than its last part, so the link
@@ -688,9 +787,10 @@ async fn handle_path_filestat_get<T: WasiHostAccess>(
         Ok(r) => r,
         Err(e) => return Ok(e.as_i32()),
     };
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     let follow = (flags & lookupflags::SYMLINK_FOLLOW) != 0 || resolved.trailing_slash;
     let req = FsRequest::StatPath {
         mount_id: ctx.mount_id,
@@ -750,9 +850,10 @@ async fn handle_path_filestat_set_times<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_FILESTAT_SET_TIMES) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     // The file system is handed the path without its last `/` or `.`, so it would set the times
     // of a file the path cannot name.
     if resolved.trailing_slash
@@ -806,9 +907,10 @@ async fn handle_path_readlink<T: WasiHostAccess>(
         Ok(r) => r,
         Err(e) => return Ok(e.as_i32()),
     };
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     // A path that names a folder names what a link points to, never the link: a folder is no
     // link, and anything else is not the folder the path asks for.
     if resolved.trailing_slash {
@@ -865,9 +967,10 @@ async fn handle_path_create_directory<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_CREATE_DIRECTORY) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     if resolved.rel.is_empty() {
         return Ok(Errno::Exist.as_i32());
     }
@@ -920,9 +1023,10 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_UNLINK_FILE) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     // A path that names a folder is never one to unlink: a folder there is EISDIR, anything
     // else ENOTDIR, and a missing name ENOENT. A last `.` or `..` looks through a link to the
     // folder it names, but a last `/` alone looks at the name itself, so a link there is
@@ -980,9 +1084,10 @@ async fn handle_path_remove_directory<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_REMOVE_DIRECTORY) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     // A folder cannot remove itself through its own `.`, which the path joined without it
     // would otherwise remove. This holds at the mount's own root as anywhere else. A last `..`
     // names a folder that holds the one the path climbed out of, so it is never empty.
@@ -1056,12 +1161,14 @@ async fn handle_path_rename<T: WasiHostAccess>(
     {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &old_ctx, &old_res).await? {
-        return Ok(e.as_i32());
-    }
-    if let Err(e) = climbs_out_of_folders(caller, &new_ctx, &new_res).await? {
-        return Ok(e.as_i32());
-    }
+    let old_res = match walk_climbs(caller, &old_ctx, old_res).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
+    let new_res = match walk_climbs(caller, &new_ctx, new_res).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     if old_res.rel.is_empty()
         || new_res.rel.is_empty()
         || blocks_nested_mount(&old_res.guest_abs, &old_ctx.nested_mounts)
@@ -1326,9 +1433,10 @@ async fn handle_path_symlink<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_SYMLINK) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
-        return Ok(e.as_i32());
-    }
+    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     if resolved.trailing_slash {
         return Ok(new_name_naming_a_folder(caller, &ctx, &resolved)
             .await?
@@ -1392,12 +1500,14 @@ async fn handle_path_link<T: WasiHostAccess>(
     {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if let Err(e) = climbs_out_of_folders(caller, &old_ctx, &old_res).await? {
-        return Ok(e.as_i32());
-    }
-    if let Err(e) = climbs_out_of_folders(caller, &new_ctx, &new_res).await? {
-        return Ok(e.as_i32());
-    }
+    let old_res = match walk_climbs(caller, &old_ctx, old_res).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
+    let new_res = match walk_climbs(caller, &new_ctx, new_res).await? {
+        Ok(walked) => walked,
+        Err(e) => return Ok(e.as_i32()),
+    };
     // The old name is looked up first, through a link when its path names a folder. A folder
     // is never linked, but a new name that cannot be made says so first.
     let old_is_folder = old_res.trailing_slash
