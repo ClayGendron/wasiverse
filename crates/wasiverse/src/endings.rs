@@ -43,10 +43,10 @@ wasiverse_wasi_p1::words!(StopReason {
     UncaughtException => "uncaught exception",
 }, StopReason::Trap { message, .. } => message);
 
-/// Each fixed word gives back its case. A trap's text is refused, though `as_str` gives it: it
-/// can be any text, even a word, and a later release may give a trap a case of its own. So an
-/// `Ok` is always the very case that gave the word, and a stored word is read back with
-/// `match word.parse()`, where an `Err` means the text of a trap.
+/// Each fixed word gives back its case. A trap's text never gives back a trap, though `as_str`
+/// gives it: it can be any text, and a later release may give a trap a case of its own. So an
+/// `Ok` is always a fixed case, and an `Err` means text that is no fixed word, as a trap's
+/// usually is. A trap whose text is itself a fixed word parses as that word's case.
 impl FromStr for StopReason {
     type Err = UnknownWord;
 
@@ -123,7 +123,7 @@ wasiverse_wasi_p1::words!(SessionEnd {
 /// Each fixed word gives back its case, and so does each fixed word of [`StopReason`], as
 /// `Stopped` with that stop. A trap's text and the line of a working directory not entered are
 /// refused, though `as_str` gives them, for the reason [`StopReason`]'s parse gives. So an `Ok`
-/// is always the very case that gave the word.
+/// is always a fixed case, or `Stopped` with one.
 impl FromStr for SessionEnd {
     type Err = UnknownWord;
 
