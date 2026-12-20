@@ -2,7 +2,7 @@
 //! The store: a folder of programs' files, checked against their pins without writing, and
 //! downloaded from a release URL, a mirror or a folder.
 
-use crate::CatalogError;
+use crate::Error;
 #[cfg(feature = "download")]
 use crate::download::{
     BASE_URL_ENV, DownloadSource, Progress, STALE_TEMP_AGE, Source, effective_base_url,
@@ -56,9 +56,9 @@ impl ArtifactStore {
     }
 
     /// A store at `root` holding the catalog built into this crate.
-    pub fn embedded_at(root: PathBuf) -> Result<Self, CatalogError> {
+    pub fn embedded_at(root: PathBuf) -> Result<Self, Error> {
         let manifest = CatalogManifest::embedded()
-            .map_err(|e| CatalogError::Artifact(format!("the built-in catalog: {e}")))?;
+            .map_err(|e| Error::Artifact(format!("the built-in catalog: {e}")))?;
         Ok(Self::new(root, manifest))
     }
 
@@ -84,13 +84,13 @@ impl ArtifactStore {
     pub fn verify_program_readonly(
         &self,
         program_name: &str,
-    ) -> Result<Vec<DownloadedFile>, CatalogError> {
+    ) -> Result<Vec<DownloadedFile>, Error> {
         let program = self
             .manifest
             .resolve_program(program_name)
-            .ok_or_else(|| CatalogError::Artifact(format!("unknown program '{program_name}'")))?;
+            .ok_or_else(|| Error::Artifact(format!("unknown program '{program_name}'")))?;
         if program.files.is_empty() {
-            return Err(CatalogError::Artifact(format!(
+            return Err(Error::Artifact(format!(
                 "program '{}' has no pinned files in the catalog",
                 program.name
             )));
@@ -110,14 +110,13 @@ impl ArtifactStore {
         &self,
         program: &ProgramEntry,
         file: &ArtifactFile,
-    ) -> Result<DownloadedFile, CatalogError> {
+    ) -> Result<DownloadedFile, Error> {
         let path = self.local_path_for(program, file);
-        let f = File::open(&path).map_err(|e| {
-            CatalogError::Artifact(format!("missing file '{}': {e}", path.display()))
-        })?;
+        let f = File::open(&path)
+            .map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))?;
         let actual = sha256_reader(f, &file.asset_name)?;
         if actual != file.sha256 {
-            return Err(CatalogError::Artifact(format!(
+            return Err(Error::Artifact(format!(
                 "SHA-256 mismatch for '{}': expected {}, got {actual}",
                 path.display(),
                 file.sha256
@@ -143,7 +142,7 @@ impl ArtifactStore {
         base_url_override: Option<&str>,
         cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
-    ) -> Result<Vec<DownloadedFile>, CatalogError> {
+    ) -> Result<Vec<DownloadedFile>, Error> {
         self.download_program_from(
             program_name,
             DownloadSource::Url(base_url_override),
@@ -160,11 +159,11 @@ impl ArtifactStore {
         program_name: &str,
         cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
-    ) -> Result<(usize, u64), CatalogError> {
+    ) -> Result<(usize, u64), Error> {
         let program = self
             .manifest
             .resolve_program(program_name)
-            .ok_or_else(|| CatalogError::Artifact(format!("unknown program '{program_name}'")))?;
+            .ok_or_else(|| Error::Artifact(format!("unknown program '{program_name}'")))?;
         let mut count = 0usize;
         let mut bytes = 0u64;
         for file in program.files.iter().filter(|f| f.role != "cwasm") {
@@ -195,11 +194,11 @@ impl ArtifactStore {
         cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<Vec<DownloadedFile>, CatalogError> {
+    ) -> Result<Vec<DownloadedFile>, Error> {
         let program = self
             .manifest
             .resolve_program(program_name)
-            .ok_or_else(|| CatalogError::Artifact(format!("unknown program '{program_name}'")))?;
+            .ok_or_else(|| Error::Artifact(format!("unknown program '{program_name}'")))?;
         let (base, resolved) = match source {
             DownloadSource::Url(explicit) => {
                 let (base, from_env) = effective_base_url(explicit, &self.manifest.base_url);
@@ -212,10 +211,10 @@ impl ArtifactStore {
                     // Add where the URL came from to the reason, and keep the variant's prefix
                     // once.
                     let reason = match e {
-                        CatalogError::Download(reason) => reason,
+                        Error::Download(reason) => reason,
                         other => other.to_string(),
                     };
-                    return Err(CatalogError::Download(format!("{reason}{named}")));
+                    return Err(Error::Download(format!("{reason}{named}")));
                 }
                 (Some(base), Source::Url)
             }
@@ -243,7 +242,7 @@ impl ArtifactStore {
         let (_, total) = self.files_to_fetch(program_name, cache, cpu_profile)?;
         let mut meter = Progress::new(total, progress);
 
-        let fetch_cwasm = |meter: &mut Progress<'_>| -> Result<(), CatalogError> {
+        let fetch_cwasm = |meter: &mut Progress<'_>| -> Result<(), Error> {
             let Some(cache_ref) = cache else {
                 return Ok(());
             };
@@ -257,7 +256,7 @@ impl ArtifactStore {
                 .map(|g| self.local_path_for(program, g));
             cache_ref
                 .install_precompiled(program, cpu_profile, guest_path.as_deref(), raw)
-                .map_err(CatalogError::Precompiled)?;
+                .map_err(Error::Precompiled)?;
             Ok(())
         };
 

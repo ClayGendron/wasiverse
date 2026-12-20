@@ -5,7 +5,6 @@
 use std::path::Path;
 
 use wasiverse_catalog::CatalogManifest;
-use wasiverse_store::CatalogError;
 
 use crate::Error;
 use crate::error::StoreError;
@@ -19,14 +18,14 @@ impl Catalog {
     pub fn from_toml_str(text: &str) -> Result<Self, Error> {
         CatalogManifest::from_toml_str(text)
             .map(Self)
-            .map_err(|e| Error::Store(StoreError(CatalogError::Manifest(e))))
+            .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Manifest(e))))
     }
 
     /// The catalog built into the crate, which a `Wasiverse` reads when it is given none.
     pub fn built_in() -> Result<Self, Error> {
         CatalogManifest::embedded()
             .map(Self)
-            .map_err(|e| Error::Store(StoreError(CatalogError::Manifest(e))))
+            .map_err(|e| Error::Store(StoreError(wasiverse_store::Error::Manifest(e))))
     }
 
     /// The release the catalog's programs come from, such as `wasiverse-v0.1.0`.

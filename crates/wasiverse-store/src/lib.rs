@@ -15,7 +15,7 @@ pub use wasiverse_catalog::*;
 /// Why the store could not find, fetch or check a program's files.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum CatalogError {
+pub enum Error {
     /// A file is missing or does not match its pin.
     #[error("program download or verification failed: {0}")]
     Artifact(String),

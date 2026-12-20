@@ -649,9 +649,9 @@ impl Started {
 /// Wasiverse's error for a store's failure in a download of `program`: a file that could not
 /// be fetched or kept is the download's own failure; any other keeps the store's error.
 #[cfg(feature = "download")]
-fn download_failed(program: &str, e: wasiverse_store::CatalogError) -> Error {
+fn download_failed(program: &str, e: wasiverse_store::Error) -> Error {
     match e {
-        wasiverse_store::CatalogError::Download(reason) => Error::DownloadFailed {
+        wasiverse_store::Error::Download(reason) => Error::DownloadFailed {
             program: program.to_string(),
             reason,
         },

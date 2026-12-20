@@ -88,9 +88,7 @@ impl Error {
                 step: PrepareStep::Verify | PrepareStep::Guest,
                 ..
             } => "NOT_DOWNLOADED",
-            Error::Store(StoreError(wasiverse_store::CatalogError::Artifact(_))) => {
-                "NOT_DOWNLOADED"
-            }
+            Error::Store(StoreError(wasiverse_store::Error::Artifact(_))) => "NOT_DOWNLOADED",
             Error::DownloadFailed { .. } => "DOWNLOAD_FAILED",
             Error::NotSupported { .. } => "NOT_SUPPORTED",
             Error::SessionEnded { .. } => "SESSION_ENDED",
@@ -411,7 +409,7 @@ impl From<CoreError> for Error {
             e @ (CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_)) => Self::InvalidGrant {
                 message: e.to_string(),
             },
-            CoreError::Artifact(m) => wasiverse_store::CatalogError::Artifact(m).into(),
+            CoreError::Artifact(m) => wasiverse_store::Error::Artifact(m).into(),
             other => Self::Engine(EngineError(other)),
         }
     }
@@ -423,8 +421,8 @@ impl From<std::io::Error> for Error {
     }
 }
 
-impl From<wasiverse_store::CatalogError> for Error {
-    fn from(e: wasiverse_store::CatalogError) -> Self {
+impl From<wasiverse_store::Error> for Error {
+    fn from(e: wasiverse_store::Error) -> Self {
         Self::Store(StoreError(e))
     }
 }
@@ -432,7 +430,7 @@ impl From<wasiverse_store::CatalogError> for Error {
 /// What went wrong in the store: a program's file missing, changed, or not fetched, a compiled
 /// module refused, a catalog that could not be read, or the store's folder.
 #[derive(Debug)]
-pub struct StoreError(pub(crate) wasiverse_store::CatalogError);
+pub struct StoreError(pub(crate) wasiverse_store::Error);
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -555,7 +553,7 @@ mod code_tests {
 
     #[test]
     fn a_store_whose_files_are_missing_or_wrong_is_not_installed() {
-        let artifact = wasiverse_store::CatalogError::Artifact("SHA-256 mismatch".to_string());
+        let artifact = wasiverse_store::Error::Artifact("SHA-256 mismatch".to_string());
         assert_eq!(Error::Store(StoreError(artifact)).code(), "NOT_DOWNLOADED");
     }
 }

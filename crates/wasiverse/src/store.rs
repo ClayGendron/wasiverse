@@ -16,7 +16,7 @@ pub fn default_store() -> Result<ArtifactStore, Error> {
 /// The store's folder when none is named: `$WASIVERSE_STORE`, else the platform's folder.
 pub fn default_store_folder() -> Result<PathBuf, Error> {
     wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
-        Error::from(wasiverse_store::CatalogError::Artifact(
+        Error::from(wasiverse_store::Error::Artifact(
             "cannot find the default store folder; set $WASIVERSE_STORE or name a store folder"
                 .to_string(),
         ))

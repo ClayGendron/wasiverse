@@ -62,7 +62,7 @@ pub fn store_of(root: PathBuf, catalog: Catalog) -> ArtifactStore {
 }
 
 /// What a store error is, for the bindings that name each kind with an error of their own.
-pub fn store_error(e: &crate::StoreError) -> &wasiverse_store::CatalogError {
+pub fn store_error(e: &crate::StoreError) -> &wasiverse_store::Error {
     &e.0
 }
 

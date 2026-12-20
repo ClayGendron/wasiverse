@@ -21,7 +21,7 @@ use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
-use wasiverse_store::{ArtifactStore, CatalogError};
+use wasiverse_store::ArtifactStore;
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 
 /// The program's argument that turns on Python's local imports.
@@ -271,7 +271,7 @@ fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<
     if named {
         return Ok(());
     }
-    Err(Error::from(CatalogError::Artifact(
+    Err(Error::from(wasiverse_store::Error::Artifact(
         "the Python set's MANIFEST does not name local-imports on its x-host-features line; \
          local_imports needs a Python set built with it"
             .to_string(),

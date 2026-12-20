@@ -3,7 +3,7 @@
 //! it is written to a uniquely named temporary file beside its destination, and renamed into place
 //! only once its pin matches, so two downloads of one program at once never see a partial file.
 
-use crate::CatalogError;
+use crate::Error;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -62,7 +62,7 @@ pub fn shown_url(url: &str) -> String {
 }
 
 /// Refuse any URL that is neither `https://` nor plain HTTP to a loopback address.
-pub fn validate_download_url(url: &str) -> Result<(), CatalogError> {
+pub fn validate_download_url(url: &str) -> Result<(), Error> {
     if url.starts_with("https://") {
         return Ok(());
     }
@@ -79,7 +79,7 @@ pub fn validate_download_url(url: &str) -> Result<(), CatalogError> {
             return Ok(());
         }
     }
-    Err(CatalogError::Download(format!(
+    Err(Error::Download(format!(
         "refusing a download URL that is not HTTPS: '{}'",
         shown_url(url)
     )))
@@ -151,8 +151,8 @@ fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn mismatch(asset: &str, expected: &str, actual: &str) -> CatalogError {
-    CatalogError::Artifact(format!(
+fn mismatch(asset: &str, expected: &str, actual: &str) -> Error {
+    Error::Artifact(format!(
         "SHA-256 mismatch for '{asset}': expected {expected}, got {actual}"
     ))
 }
@@ -162,7 +162,7 @@ fn open_asset(
     source_base: &Source<'_>,
     asset_url: &str,
     file: &ArtifactFile,
-) -> Result<Box<dyn Read>, CatalogError> {
+) -> Result<Box<dyn Read>, Error> {
     let wire_limit = file
         .compressed_size_bytes
         .unwrap_or(file.size_bytes)
@@ -171,7 +171,7 @@ fn open_asset(
         Source::Folder(dir) => {
             let path = dir.join(&file.asset_name);
             let f = File::open(&path).map_err(|e| {
-                CatalogError::Download(format!(
+                Error::Download(format!(
                     "cannot read '{}' from '{}': {e}",
                     file.asset_name,
                     dir.display()
@@ -189,7 +189,7 @@ fn open_asset(
                     ureq::Error::BadUri(_) => "the address is not a URL it can fetch".to_string(),
                     other => other.to_string(),
                 };
-                CatalogError::Download(format!(
+                Error::Download(format!(
                     "cannot fetch '{}' from '{}': {why}",
                     file.asset_name,
                     shown_url(asset_url)
@@ -224,12 +224,12 @@ fn is_packed(file: &ArtifactFile) -> bool {
     file.asset_name.ends_with(".zst")
 }
 
-fn read_error(file: &ArtifactFile) -> impl Fn(std::io::Error) -> CatalogError + '_ {
-    move |e| CatalogError::Download(format!("failed copying '{}': {e}", file.asset_name))
+fn read_error(file: &ArtifactFile) -> impl Fn(std::io::Error) -> Error + '_ {
+    move |e| Error::Download(format!("failed copying '{}': {e}", file.asset_name))
 }
 
 /// Check the bytes read off the wire against the compressed pin, when there is one.
-fn check_wire(hasher: &Sha256, file: &ArtifactFile) -> Result<(), CatalogError> {
+fn check_wire(hasher: &Sha256, file: &ArtifactFile) -> Result<(), Error> {
     if let Some(expected) = file.compressed_sha256.as_deref() {
         let actual = hex(&hasher.clone().finalize());
         if actual != expected {
@@ -240,9 +240,9 @@ fn check_wire(hasher: &Sha256, file: &ArtifactFile) -> Result<(), CatalogError> 
 }
 
 /// Check the unpacked bytes' length and digest against the file's pins.
-fn check_unpacked(len: u64, hasher: &Sha256, file: &ArtifactFile) -> Result<(), CatalogError> {
+fn check_unpacked(len: u64, hasher: &Sha256, file: &ArtifactFile) -> Result<(), Error> {
     if len != file.size_bytes {
-        return Err(CatalogError::Artifact(format!(
+        return Err(Error::Artifact(format!(
             "size mismatch for '{}': expected {} bytes, got {}",
             file.asset_name, file.size_bytes, len
         )));
@@ -261,7 +261,7 @@ fn copy_wire(
     file: &ArtifactFile,
     sink: &mut dyn Write,
     progress: &mut Progress<'_>,
-) -> Result<(Sha256, u64), CatalogError> {
+) -> Result<(Sha256, u64), Error> {
     let mut wire = Hashing {
         inner: reader,
         hasher: Sha256::new(),
@@ -280,7 +280,7 @@ fn unpack_checked(
     file: &ArtifactFile,
     sink: &mut dyn Write,
     decode: &Decode<'_>,
-) -> Result<u64, CatalogError> {
+) -> Result<u64, Error> {
     let mut out = HashingWriter {
         inner: sink,
         hasher: Sha256::new(),
@@ -297,9 +297,9 @@ fn unpack_checked(
     })();
     unpacked.map_err(|e| {
         if out.failed {
-            CatalogError::Download(format!("cannot write '{}' unpacked: {e}", file.asset_name))
+            Error::Download(format!("cannot write '{}' unpacked: {e}", file.asset_name))
         } else {
-            CatalogError::Artifact(format!(
+            Error::Artifact(format!(
                 "zstd decompression failed for '{}': {e}",
                 file.asset_name
             ))
@@ -316,7 +316,7 @@ pub(crate) fn fetch_to_vec(
     asset_url: &str,
     file: &ArtifactFile,
     progress: &mut Progress<'_>,
-) -> Result<Vec<u8>, CatalogError> {
+) -> Result<Vec<u8>, Error> {
     let reader = open_asset(source, asset_url, file)?;
     let mut wire = Vec::new();
     let (hasher, len) = copy_wire(reader, file, &mut wire, progress)?;
@@ -339,7 +339,7 @@ pub(crate) fn fetch_to_path(
     file: &ArtifactFile,
     dest: &Path,
     progress: &mut Progress<'_>,
-) -> Result<u64, CatalogError> {
+) -> Result<u64, Error> {
     fetch_to_path_with(source, asset_url, file, dest, progress, &zstd_decode)
 }
 
@@ -351,18 +351,17 @@ pub(crate) fn fetch_to_path_with(
     dest: &Path,
     progress: &mut Progress<'_>,
     decode: &Decode<'_>,
-) -> Result<u64, CatalogError> {
+) -> Result<u64, Error> {
     let reader = open_asset(source, asset_url, file)?;
     // The store's folder failing to take the file is the download's failure too.
-    let wrote = |e: std::io::Error| {
-        CatalogError::Download(format!("cannot write '{}': {e}", dest.display()))
-    };
+    let wrote =
+        |e: std::io::Error| Error::Download(format!("cannot write '{}': {e}", dest.display()));
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(wrote)?;
     }
     let wire_tmp = temp_path_beside(dest, TempRole::Wire);
     let out_tmp = temp_path_beside(dest, TempRole::Out);
-    let result: Result<u64, CatalogError> = (|| {
+    let result: Result<u64, Error> = (|| {
         let mut wire_file = create_new(&wire_tmp).map_err(wrote)?;
         let (hasher, len) = copy_wire(reader, file, &mut wire_file, progress)?;
         wire_file.sync_all().map_err(wrote)?;
@@ -515,10 +514,7 @@ mod tests {
     }
 
     /// Fetch `served` from a folder as the asset `file` names, counting the decoder's runs.
-    fn fetch_served(
-        file: &ArtifactFile,
-        served: &[u8],
-    ) -> (Result<u64, CatalogError>, u32, Vec<String>) {
+    fn fetch_served(file: &ArtifactFile, served: &[u8]) -> (Result<u64, Error>, u32, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("from");
         let store = dir.path().join("store");
@@ -633,7 +629,7 @@ mod tests {
         );
         assert_eq!(shown_url("http://h/p?x=@y"), "http://h/p");
         let refused = validate_download_url("http://who:secret@example.com/x?k=v").unwrap_err();
-        assert!(matches!(refused, CatalogError::Download(_)), "{refused}");
+        assert!(matches!(refused, Error::Download(_)), "{refused}");
         assert!(!refused.to_string().contains("secret"), "{refused}");
         assert!(!refused.to_string().contains("k=v"), "{refused}");
     }
