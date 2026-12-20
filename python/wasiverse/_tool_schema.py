@@ -1,10 +1,9 @@
 """The tool protocol's schema rules, which know nothing of requests, threads or the program.
 
-The subset of JSON Schema the protocol admits, how a Python signature maps into it, and how a
-value is checked against a schema within a limit of steps, so that an answer is the same on
-every host. A tool's schema is derived and vetted here when the tool is made; each call's
-arguments are checked here before its tool runs. The JSON-value helpers live here too, below
-both of their readers: a value's JSON form, and a value as a message shows it.
+The subset of JSON Schema the protocol admits, and how a Python signature maps into it. A
+tool's schema is derived and vetted here when the tool is made, so that `tool()` refuses a bad
+one at once. The runner vets it again and checks each call's arguments against it. The JSON-value
+helpers live here too: a value's JSON form, and a value as a message shows it.
 """
 
 from __future__ import annotations
@@ -16,18 +15,16 @@ import math
 import numbers
 import types
 import typing
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
-_TOOL_VALIDATION_STEPS = 100_000  # schema nodes visited and item keys made, per frame
 _TOOL_NESTING = 64  # a frame's nesting, its envelope included
 _VALUE_NESTING = _TOOL_NESTING - 2  # inside a call's args, or a result's value
 _ECHO_CHARS = 64  # the longest piece of guest text a message repeats
 _Json = dict[str, Any]  # a JSON object as json.loads gives it: a schema, a descriptor, a frame
-_TOO_COMPLEX = "the arguments are too complex to check"
 _SAME_VALUE_CHAIN = 8  # the most schema nodes a $ref, anyOf or oneOf chain passes on one value
 _JSON_TYPES = ("string", "integer", "number", "boolean", "null", "array", "object")
-# What the validator checks, what it ignores, and what descends into the value.
+# What the runner checks, and what it ignores.
 _CHECKED = frozenset(
     (
         "type", "enum", "const", "properties", "required", "additionalProperties",
@@ -172,7 +169,7 @@ def _plain(value: Any, where: str, depth: int) -> Any:
 # Vetting a schema
 
 
-def _vet(name: str, root: _Json, validates_input: bool) -> list[Any]:
+def _vet(name: str, root: _Json, validates_input: bool) -> None:
     where = f"{name}: input schema"
     if root.get("type") != "object":
         raise ValueError(f'{where}: its root must be {{"type": "object", ...}}')
@@ -192,12 +189,12 @@ def _vet(name: str, root: _Json, validates_input: bool) -> list[Any]:
         for r in required:
             if r not in properties:
                 raise ValueError(f"{where}: required names {r!r}, which is not in properties")
-    return _Vetting(where, root, validates_input).run()
+    _Vetting(where, root, validates_input).run()
 
 
 class _Vetting:
     """Every schema node reachable from the root, and every definition, uses only keywords the
-    validator knows (unless the tool validates its own input), with well-formed values; every
+    runner checks (unless the tool validates its own input), with well-formed values; every
     `$ref` is local and resolves; and no `$ref` cycle stays on one value."""
 
     def __init__(self, where: str, root: _Json, validates_input: bool) -> None:
@@ -206,7 +203,7 @@ class _Vetting:
     def fail(self, path: str, what: str) -> None:
         raise ValueError(f"{self.where}: {path}: {what}")
 
-    def run(self) -> list[Any]:
+    def run(self) -> None:
         todo: list[tuple[str, Any]] = [("#", self.root)]
         for container in ("$defs", "definitions"):
             defs = self.root.get(container)
@@ -220,10 +217,9 @@ class _Vetting:
             nodes[id(node)] = node
             todo += self.node(path, node)
         self.no_cycle(list(nodes.values()))
-        return list(nodes.values())
 
     def node(self, path: str, s: Any) -> list[tuple[str, Any]]:
-        """Vet one node; give the subschemas the validator visits from it."""
+        """Vet one node; give the subschemas the runner visits from it."""
         if isinstance(s, bool):
             return []
         if not isinstance(s, dict):
@@ -249,7 +245,7 @@ class _Vetting:
             if problem is not None:
                 if key in ("multipleOf", "contentEncoding"):
                     if self.lax:
-                        continue  # outside what the validator checks: the tool's own
+                        continue  # outside what the runner checks: the tool's own
                     problem += "; pass validates_input=True if the tool checks it"
                 self.fail(path, f"{key} {problem}")
             if key == "$ref" and _resolve(self.root, value) is None:
@@ -266,7 +262,7 @@ class _Vetting:
     def no_cycle(self, nodes: list[Any]) -> None:
         """No walk along anyOf, oneOf and $ref alone, which stay on one value, comes back to
         where it began: a depth-first search over those edges finds no node on its own path.
-        And none is longer than _SAME_VALUE_CHAIN nodes, so the validator's recursion is bounded
+        And none is longer than _SAME_VALUE_CHAIN nodes, so the runner's recursion is bounded
         by the value's depth times that, never by the host Python's limit."""
         done: set[int] = set()
         longest: dict[int, int] = {}  # the most nodes a same-value walk from a node passes
@@ -312,7 +308,7 @@ class _Vetting:
 
 def _children(s: _Json) -> list[tuple[str, Any, bool]]:
     """(keyword, subschema, whether it descends into the value) for each subschema the
-    validator visits."""
+    runner visits."""
     out: list[tuple[str, Any, bool]] = []
     props = s.get("properties")
     if isinstance(props, dict):
@@ -355,7 +351,7 @@ def _number(value: Any) -> typing.TypeGuard[int | float]:
 
 
 def _malformed(key: str, value: Any) -> str | None:
-    """Why a checked keyword's value is not one the validator can check, or None."""
+    """Why a checked keyword's value is not one the runner can check, or None."""
     if key == "type":
         names = value if isinstance(value, list) else [value]
         if not names or not all(isinstance(n, str) and n in _JSON_TYPES for n in names):
@@ -409,222 +405,7 @@ def _malformed(key: str, value: Any) -> str | None:
 
 
 # -------------------------------------------------------------------------------------------------
-# The validator
-
-
-class _TooComplex(Exception):
-    pass
-
-
-class _Invalid(Exception):
-    pass
-
-
-_EMPTY: _Json = {}
-_DELEGATES = ("$ref", "anyOf", "oneOf")
-_OBJECT_WORDS = frozenset(
-    ("properties", "additionalProperties", "required", "minProperties", "maxProperties")
-)
-_ARRAY_WORDS = frozenset(("items", "prefixItems", "minItems", "maxItems", "uniqueItems"))
-
-
-_KeySets = dict[tuple[int, str], tuple[_Json, frozenset[Any]]]
-
-
-def _keysets(nodes: Iterable[Any]) -> _KeySets:
-    """Each `enum` and `const` as a set of keys, made once when the tool is made, so checking a
-    value against them is one key and one lookup. Each entry keeps its node, and is
-    used only for that same object: an id alone can be reused by another node once a Tool is
-    copied or unpickled and the original freed."""
-    out: _KeySets = {}
-    for s in nodes:
-        if not isinstance(s, dict):
-            continue
-        if isinstance(s.get("enum"), list):
-            out[(id(s), "enum")] = (s, frozenset(_key(e) for e in s["enum"]))
-        if "const" in s:
-            out[(id(s), "const")] = (s, frozenset((_key(s["const"]),)))
-    return out
-
-
-class _Validator:
-    """Checks a decoded value against a vetted schema, with no coercion and type-strict
-    equality, counting its work against a limit.
-
-    - One step for each schema node a value is checked against. A node that only delegates
-      (`$ref`, `anyOf`, `oneOf`) leaves the value's children to the schema it delegates to, so a
-      value costs one step for each schema that describes it, never a walk per wrapper.
-    - A key (for `enum`, `const` and `uniqueItems`) costs one step for each value below the one
-      it is made for, and a `uniqueItems` key one more for its item; an `enum` or a `const` is a
-      set of keys made once, so membership is one lookup.
-    - A message names a value by its kind and size, or by 64 characters of a string.
-
-    A value is accepted as bytes only where its schema says so. `check` gives None, or what is
-    wrong."""
-
-    def __init__(
-        self,
-        root: Any,
-        budget: int = _TOOL_VALIDATION_STEPS,
-        keysets: _KeySets | None = None,
-    ) -> None:
-        self.root, self.budget = root, budget
-        self.keysets = dict(keysets or {})
-        self.steps = 0  # schema nodes visited, plus the values below each key made
-        self.keys = 0  # item keys made (uniqueItems)
-        self.exhausted = False
-
-    def check(self, value: Any) -> str | None:
-        try:
-            self.visit(self.root, value, None)
-        except _TooComplex:
-            self.exhausted = True
-            return _TOO_COMPLEX
-        except _Invalid as e:
-            return str(e)
-        return None
-
-    def step(self) -> None:
-        if self.steps >= self.budget:
-            raise _TooComplex
-        self.steps += 1
-
-    def keyset(self, s: _Json, word: str) -> frozenset[Any]:
-        entry = self.keysets.get((id(s), word))
-        if entry is not None and entry[0] is s:
-            return entry[1]
-        # A schema no tool() vetted (the unit checks), or a Tool copied or unpickled, whose
-        # entries name nodes that are gone: made now, and charged.
-        allowed = s["enum"] if word == "enum" else [s["const"]]
-        keys = []
-        for e in allowed:
-            self.step()
-            keys.append(_key(e, self.step))
-        found = frozenset(keys)
-        self.keysets[(id(s), word)] = (s, found)
-        return found
-
-    def visit(self, s: Any, value: Any, at: Any) -> None:
-        self.step()
-        if s is False:
-            raise _Invalid(f"{_where(at)}: no value is allowed here")
-        if s is True:
-            s = _EMPTY
-        delegates = any(k in s for k in _DELEGATES)
-        if isinstance(value, bytes) and "type" not in s and not delegates:
-            raise _Invalid(
-                f'{_where(at)}: bytes are accepted only where the schema says {{"type": '
-                '"string", "contentEncoding": "base64"}'
-            )
-        if "$ref" in s:
-            self.visit(_resolve(self.root, s["$ref"]), value, at)
-        if "type" in s:
-            t = s["type"]
-            names = t if isinstance(t, list) else [t]
-            if not any(_is_type(n, value, s) for n in names):
-                want = " or ".join(_type_name(n, s) for n in names)
-                raise _Invalid(f"{_where(at)}: expected {want}, got {_kind_of(value)}")
-        if "enum" in s or "const" in s:
-            k = _key(value, self.step)
-            if "enum" in s and k not in self.keyset(s, "enum"):
-                raise _Invalid(f"{_where(at)}: {_shown(value)} is not one of the allowed values")
-            if "const" in s and k not in self.keyset(s, "const"):
-                raise _Invalid(f"{_where(at)}: {_shown(value)} is not the allowed value")
-        if isinstance(value, dict):
-            if not delegates or not _OBJECT_WORDS.isdisjoint(s):
-                self.object(s, value, at)
-        elif isinstance(value, list):
-            if not delegates or not _ARRAY_WORDS.isdisjoint(s):
-                self.array(s, value, at)
-        elif isinstance(value, str):
-            self.length(s, len(value), at, "characters")
-        elif isinstance(value, bytes):
-            self.length(s, len(value), at, "bytes")
-        elif _number(value):
-            self.number(s, value, at)
-        if "anyOf" in s:
-            first = None
-            for branch in s["anyOf"]:
-                try:
-                    self.visit(branch, value, at)
-                    break
-                except _Invalid as e:
-                    first = first or str(e)
-            else:
-                raise _Invalid(f"{_where(at)}: matches none of anyOf ({first})")
-        if "oneOf" in s:
-            matched = 0
-            first = ""
-            for branch in s["oneOf"]:
-                try:
-                    self.visit(branch, value, at)
-                    matched += 1
-                except _Invalid as e:
-                    first = first or str(e)
-            if matched != 1:
-                why = f"none ({first})" if matched == 0 else f"{matched}"
-                raise _Invalid(f"{_where(at)}: must match exactly one of oneOf; it matches {why}")
-
-    def object(self, s: _Json, value: _Json, at: Any) -> None:
-        props = s.get("properties", _EMPTY)
-        for name in s.get("required", ()):
-            if name not in value:
-                raise _Invalid(f"{_where(at)}: missing the required argument {_echo(name)}")
-        n = len(value)
-        if "minProperties" in s and n < s["minProperties"]:
-            raise _Invalid(f"{_where(at)}: at least {s['minProperties']} keys, got {n}")
-        if "maxProperties" in s and n > s["maxProperties"]:
-            raise _Invalid(f"{_where(at)}: at most {s['maxProperties']} keys, got {n}")
-        extra = s.get("additionalProperties", False if "properties" in s else True)
-        for k, v in value.items():
-            if k in props:
-                self.visit(props[k], v, (at, "." + k))
-            elif extra is False:
-                raise _Invalid(f"{_where(at)}: unknown argument {_echo(k)}")
-            else:
-                self.visit(extra, v, (at, "." + _echo(k)))
-
-    def array(self, s: _Json, value: list[Any], at: Any) -> None:
-        n = len(value)
-        if "minItems" in s and n < s["minItems"]:
-            raise _Invalid(f"{_where(at)}: at least {s['minItems']} items, got {n}")
-        if "maxItems" in s and n > s["maxItems"]:
-            raise _Invalid(f"{_where(at)}: at most {s['maxItems']} items, got {n}")
-        if s.get("uniqueItems"):
-            seen: set[Any] = set()
-            for i, item in enumerate(value):
-                k = self.item_key(item)
-                if k in seen:
-                    raise _Invalid(f"{_where(at)}: the items must be unique; item {i} repeats one")
-                seen.add(k)
-        prefix = s.get("prefixItems", ())
-        rest = s.get("items", True)
-        for i, item in enumerate(value):
-            self.visit(prefix[i] if i < len(prefix) else rest, item, (at, f"[{i}]"))
-
-    def item_key(self, item: Any) -> Any:
-        self.step()
-        self.keys += 1
-        return _key(item, self.step)
-
-    def length(self, s: _Json, n: int, at: Any, unit: str) -> None:
-        if "minLength" in s and n < s["minLength"]:
-            raise _Invalid(f"{_where(at)}: at least {s['minLength']} {unit}, got {n}")
-        if "maxLength" in s and n > s["maxLength"]:
-            raise _Invalid(f"{_where(at)}: at most {s['maxLength']} {unit}, got {n}")
-
-    def number(self, s: _Json, x: int | float, at: Any) -> None:
-        if _number(b := s.get("minimum")) and not x >= b:
-            raise _Invalid(f"{_where(at)}: must be at least {b}, got {_shown(x)}")
-        if _number(b := s.get("maximum")) and not x <= b:
-            raise _Invalid(f"{_where(at)}: must be at most {b}, got {_shown(x)}")
-        if _number(b := s.get("exclusiveMinimum")) and not x > b:
-            raise _Invalid(f"{_where(at)}: must be above {b}, got {_shown(x)}")
-        if _number(b := s.get("exclusiveMaximum")) and not x < b:
-            raise _Invalid(f"{_where(at)}: must be below {b}, got {_shown(x)}")
-        m = s.get("multipleOf")
-        if type(m) is int and m > 0 and x % m != 0:
-            raise _Invalid(f"{_where(at)}: must be a multiple of {m}, got {_shown(x)}")
+# A place in the arguments, as a message names it
 
 
 def _where(at: Any) -> str:
@@ -637,80 +418,8 @@ def _where(at: Any) -> str:
     return f"argument {path}" if path else "the arguments"
 
 
-def _is_type(name: str, value: Any, s: _Json) -> bool:
-    if name == "string":
-        if s.get("contentEncoding") == "base64":
-            return isinstance(value, bytes)
-        return isinstance(value, str)
-    if name == "integer":
-        return type(value) is int
-    if name == "number":
-        return type(value) in (int, float)
-    if name == "boolean":
-        return type(value) is bool
-    if name == "null":
-        return value is None
-    if name == "array":
-        return isinstance(value, list)
-    return isinstance(value, dict)  # "object"
-
-
-def _type_name(name: str, s: _Json) -> str:
-    if name == "string" and s.get("contentEncoding") == "base64":
-        return "bytes"
-    return name
-
-
-def _kind_of(value: Any) -> str:
-    if value is None:
-        return "null"
-    return {
-        bool: "boolean",
-        int: "integer",
-        float: "number",
-        str: "string",
-        bytes: "bytes",
-        list: "array",
-        dict: "object",
-    }.get(type(value), type(value).__name__)
-
-
-def _key(value: Any, charge: Callable[[], None] | None = None) -> Any:
-    """A hashable key, tagged by type at every level: two values have equal keys exactly when
-    they are equal as JSON with no coercion (true is never 1, 1.0 is never 1). `charge` is
-    called once for each value below `value`, before its key is made."""
-    if value is None:
-        return ("n",)
-    t = type(value)
-    if t is bool:
-        return ("b", value)
-    if t is int:
-        return ("i", value)
-    if t is float:
-        return ("f", value)
-    if t is str:
-        return ("s", value)
-    if t is bytes:
-        return ("y", value)
-    if t is list:
-        keys = []
-        for v in value:
-            if charge is not None:
-                charge()
-            keys.append(_key(v, charge))
-        return ("l", tuple(keys))
-    if t is dict:
-        pairs = []
-        for k, v in value.items():
-            if charge is not None:
-                charge()
-            pairs.append((k, _key(v, charge)))
-        return ("d", tuple(sorted(pairs)))
-    return ("?", id(value))
-
-
 # -------------------------------------------------------------------------------------------------
-# JSON values: as a message shows them, and as an answer carries them
+# JSON values: as a message shows them, and as a default carries them
 
 
 def _echo(value: Any) -> str:

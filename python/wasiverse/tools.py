@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wasiverse import _tool_schema
-from wasiverse._tool_schema import _Json, _KeySets
+from wasiverse._tool_schema import _Json
 
 PROTOCOL_VERSION = 1
 
@@ -119,7 +119,6 @@ class Tool:
     destructive: bool = False
     idempotent: bool = False
     open_world: bool = False
-    _keysets: _KeySets = field(default_factory=dict, repr=False)
     _fixed: frozenset[str] = field(default=frozenset(), repr=False)  # keywords a partial binds
 
     def __post_init__(self) -> None:
@@ -368,7 +367,7 @@ def _make(
         schema = _tool_schema._derived(name, fn, hints_of, _args_section(doc), fixed)
     else:
         schema = _given(name, input_schema, fixed)
-    nodes = _tool_schema._vet(name, schema, validates_input)
+    _tool_schema._vet(name, schema, validates_input)
     output = None
     if "return" in hints_of:
         try:
@@ -385,7 +384,6 @@ def _make(
             _output_schema=output,
             validates_input=validates_input,
             timeout_s=timeout,
-            _keysets=_tool_schema._keysets(nodes),
             _fixed=fixed,
             **hints,
         )
