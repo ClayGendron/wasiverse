@@ -1,9 +1,7 @@
 #![deny(unsafe_code)]
 //! Zero-Tokio fiber step-machine WebAssembly sandbox engine for wasiverse.
 //!
-//! `wasiverse-core` re-exports its `wasmtime` dependency (`pub use wasmtime;`) so Rust embedders
-//! link a single Wasmtime runtime, signal handler, Rayon pool, and `EpochTicker` without pulling
-//! Tokio, `wasmtime-wasi`, `pyo3`, or `napi`.
+//! It re-exports the `wasmtime` it is built with, for the other parts of wasiverse.
 //!
 //! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
 //! and it may change in any release. Depend on `wasiverse` instead.

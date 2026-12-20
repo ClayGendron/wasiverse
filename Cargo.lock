@@ -529,9 +529,9 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 name = "embedder-check"
 version = "0.1.0"
 dependencies = [
- "wasiverse-catalog",
- "wasiverse-core",
- "wasiverse-wasi-p1",
+ "tempfile",
+ "wasiverse",
+ "wasmtime",
  "wat",
 ]
 

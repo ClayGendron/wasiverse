@@ -6,7 +6,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
-wasiverse-core = { workspace = true, features = ["cranelift", "pooling", "cache"] }
-wasiverse-catalog = { workspace = true }
-wasiverse-wasi-p1 = { workspace = true }
+# Built as a program that embeds wasiverse is told to build: on `wasiverse` alone, without the
+# command or the download, beside a Wasmtime engine of its own.
+wasiverse = { workspace = true, default-features = false, features = ["cranelift", "pooling"] }
+wasmtime = { workspace = true }
+tempfile = { workspace = true }
 wat = { workspace = true }

@@ -1,18 +1,14 @@
 #![forbid(unsafe_code)]
-//! Generic embedder verification binary proving single-Wasmtime dual-engine embedding with
-//! `default-features = false` (no `os-fs`, no `download`, no Tokio), shared `EpochTicker` with
-//! weak RAII engine unregistration, concurrent dual-engine execution without pool deadlock,
-//! instant drop-on-cancel, and WASI-boundary deterministic replay.
+//! What a Rust program that embeds wasiverse can count on, built as such a program is told to
+//! build it: on `wasiverse` alone, with `default-features = false` (no command, no download, no
+//! Tokio), beside a Wasmtime engine of the program's own of the same version. A run suspended at
+//! a host call holds nothing the program's own engine needs, dropping a suspended run ends it at
+//! once and the next run starts, and a run with every source of change fixed repeats exactly.
 
-use std::sync::Arc;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig};
-use wasiverse_core::epoch::EpochTicker;
-use wasiverse_core::error::Termination;
-use wasiverse_core::step::{HostReply, HostRequest, Step};
-use wasiverse_core::wasi_p1::Determinism;
-use wasiverse_core::wasmtime::{Config as WtConfig, Engine, Module, Store};
+use wasiverse::{
+    Answer, Cache, Determinism, Event, Next, OnHostCall, RunOptions, Wasiverse, WasiverseOptions,
+};
+use wasmtime::{Config, Engine, Instance, Module, Store};
 
 const HELPER_MODULE_WAT: &str = r#"
 (module
@@ -50,100 +46,88 @@ const SUSPENDING_GUEST_WAT: &str = r#"
 "#;
 
 fn run_embedder_check() {
-    let ticker = EpochTicker::manual();
+    let store = tempfile::TempDir::new().expect("store folder");
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.path().to_path_buf()),
+        cache: Cache::Off,
+        pooling: true,
+        ..WasiverseOptions::default()
+    })
+    .expect("wasiverse");
 
-    // 1. Secondary non-pooling engine sharing the exact same re-exported wasmtime & EpochTicker.
-    let mut helper_cfg = WtConfig::new();
-    helper_cfg.epoch_interruption(true);
-    helper_cfg.macos_use_mach_ports(false);
-    let helper_engine = Arc::new(Engine::new(&helper_cfg).expect("helper engine"));
-    let helper_reg = ticker.register(Arc::clone(&helper_engine));
-    assert_eq!(ticker.registered_count(), 1);
+    // 1. The program's own engine, of the Wasmtime version wasiverse is built with.
+    let mut own_cfg = Config::new();
+    own_cfg.epoch_interruption(true);
+    // Every engine in a process must catch traps the same way, and wasiverse's use signals.
+    own_cfg.macos_use_mach_ports(false);
+    let own_engine = Engine::new(&own_cfg).expect("the program's own engine");
 
-    // 2. Primary pooling SandboxEngine sharing the same ticker.
-    {
-        let sandbox = SandboxEngine::with_ticker(
-            PoolConfig::single_slot(),
-            CacheConfig {
-                dir: None,
-                ..CacheConfig::default()
-            },
-            ticker.clone(),
-        )
-        .expect("sandbox engine");
-        assert_eq!(ticker.registered_count(), 2);
+    // 2. A run suspended at a host call, while the program's own engine runs a module.
+    let suspending = wat::parse_str(SUSPENDING_GUEST_WAT).unwrap();
+    // A run stepped by hand gives each host call to its caller. The callback would answer the
+    // calls of a run that is not.
+    let opts = RunOptions {
+        on_host_call: Some(OnHostCall::new(|_| Some(b"ok".to_vec()))),
+        ..RunOptions::default()
+    };
+    let mut run = wv
+        .start_wasm(&suspending, &["suspend"], opts.clone())
+        .expect("start");
+    let first = run.step().expect("step");
+    let Next::Event(Event::HostCall { .. }) = first else {
+        panic!("the run did not stop at its host call: {first:?}");
+    };
+    let helper = Module::new(&own_engine, wat::parse_str(HELPER_MODULE_WAT).unwrap()).unwrap();
+    let mut helper_store = Store::new(&own_engine, ());
+    helper_store.set_epoch_deadline(10);
+    let helper_inst = Instance::new(&mut helper_store, &helper, &[]).unwrap();
+    let add = helper_inst
+        .get_typed_func::<(i32, i32), i32>(&mut helper_store, "add")
+        .unwrap();
+    assert_eq!(add.call(&mut helper_store, (19, 23)).unwrap(), 42);
 
-        // Concurrent dual-engine check: run helper module while a guest StepMachine is suspended
-        // occupying the single pooling slot (must never deadlock).
-        let sus_wasm = wat::parse_str(SUSPENDING_GUEST_WAT).unwrap();
-        let (sus_mod, _) = sandbox.load_or_compile_wasm(&sus_wasm, None).unwrap();
-        let sus_pre = sandbox.prepare_module(&sus_mod, true).unwrap();
-        let mut machine = sandbox
-            .start_step_machine(
-                sus_pre,
-                RunConfig {
-                    entrypoint: Entrypoint::Command,
-                    host_door_enabled: true,
-                    ..RunConfig::default()
-                },
-            )
-            .unwrap();
-
-        let step = machine.step(None).unwrap();
-        assert!(matches!(
-            step,
-            Step::NeedsHost {
-                request: HostRequest::ToolCall { .. },
-                ..
+    // 3. Dropping the suspended run ends it; the next run starts and is answered to its end.
+    drop(run);
+    let mut again = wv
+        .start_wasm(&suspending, &["suspend"], opts)
+        .expect("start again");
+    let mut calls = 0;
+    let done = loop {
+        match again.step().expect("step") {
+            Next::Event(Event::HostCall { .. }) => {
+                calls += 1;
+                again
+                    .answer(Answer::HostCall(Some(b"ok".to_vec())))
+                    .unwrap();
             }
-        ));
+            Next::Event(other) => panic!("an event the run cannot send: {other:?}"),
+            Next::Done(done) => break done,
+        }
+    };
+    assert_eq!(calls, 2);
+    assert_eq!(done.exit_code, Some(0), "{done:?}");
 
-        // Execute helper module on secondary engine while sandbox pool slot is occupied.
-        let helper_mod =
-            Module::new(&helper_engine, wat::parse_str(HELPER_MODULE_WAT).unwrap()).unwrap();
-        let mut helper_store = Store::new(&helper_engine, ());
-        helper_store.set_epoch_deadline(10);
-        let helper_inst =
-            wasiverse_core::wasmtime::Instance::new(&mut helper_store, &helper_mod, &[]).unwrap();
-        let add = helper_inst
-            .get_typed_func::<(i32, i32), i32>(&mut helper_store, "add")
-            .unwrap();
-        assert_eq!(add.call(&mut helper_store, (19, 23)).unwrap(), 42);
-
-        // Drop suspended machine mid-call; slot must immediately return to the 1-slot pool.
-        drop(machine);
-
-        // 3. Deterministic replay check: two fresh runs with identical seed produce identical bytes.
-        let det_wasm = wat::parse_str(DETERMINISTIC_GUEST_WAT).unwrap();
-        let seed = [0x42u8; 32];
-        let run_once = || {
-            sandbox
-                .run_wasm(
-                    &det_wasm,
-                    RunConfig {
-                        entrypoint: Entrypoint::Command,
-                        determinism: Determinism::deterministic(seed),
-                        ..RunConfig::default()
-                    },
-                    |seq, _| HostReply::Slept { seq },
-                )
-                .unwrap()
-        };
-        let r1 = run_once();
-        let r2 = run_once();
-        assert_eq!(r1.termination, Termination::Exited(0));
-        assert_eq!(r2.termination, Termination::Exited(0));
-        assert_eq!(r1.stdout.len(), 24);
-        assert_eq!(r1.stdout, r2.stdout);
-        assert_eq!(r1.fuel_used, r2.fuel_used);
-        assert!(r1.fuel_used.unwrap() > 0);
-    }
-
-    // 4. Verify weak RAII unregistration cleaned up the dropped SandboxEngine.
-    assert_eq!(ticker.registered_count(), 1);
-    drop(helper_reg);
-    drop(helper_engine);
-    assert_eq!(ticker.registered_count(), 0);
+    // 4. Two runs with the same seed and virtual clocks repeat byte for byte and fuel for fuel.
+    let det_wasm = wat::parse_str(DETERMINISTIC_GUEST_WAT).unwrap();
+    let run_once = || {
+        wv.run_wasm(
+            &det_wasm,
+            &["replay"],
+            RunOptions {
+                determinism: Determinism::deterministic([0x42; 32]),
+                ..RunOptions::default()
+            },
+        )
+        .expect("replay run")
+    };
+    let r1 = run_once();
+    let r2 = run_once();
+    assert_eq!(r1.exit_code, Some(0), "{r1:?}");
+    assert_eq!(r2.exit_code, Some(0), "{r2:?}");
+    assert_eq!(r1.stdout.len(), 24);
+    assert_eq!(r1.stdout, r2.stdout);
+    assert_eq!(r1.fuel_used, r2.fuel_used);
+    assert!(r1.fuel_used.unwrap() > 0);
 }
 
 fn main() {
@@ -156,7 +140,7 @@ mod tests {
     use super::run_embedder_check;
 
     #[test]
-    fn embedder_dual_engine_and_replay_check() {
+    fn an_embedder_on_wasiverse_alone_runs_beside_its_own_engine_and_replays() {
         run_embedder_check();
     }
 }
