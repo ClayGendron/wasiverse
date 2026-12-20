@@ -328,4 +328,6 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
 | `Wasiverse` | A store, with every function above as a method |
 
+`StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, and `RefusedCause` type the words that say how a run, a session, its shutdown, and a refused write ended.
+
 In `wasiverse.tools`, `tool` makes a tool, `Tool` is one, `ToolCall` is what a gate sees, `ToolRecord` and `ToolOutcome` are the record, and `stubs(tools)` renders tools for a prompt.

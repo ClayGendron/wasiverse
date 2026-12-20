@@ -9,6 +9,9 @@ import dataclasses
 import enum
 import importlib.metadata
 import inspect
+import subprocess
+import sys
+import types
 import typing
 from pathlib import Path
 from types import ModuleType
@@ -21,6 +24,55 @@ from wasiverse._types import _UNSET
 
 RECORD = Path(__file__).resolve().parent / "public_api.txt"
 MODULES = (wasiverse, wv_tools)
+
+
+def _is_type_alias(obj: Any) -> bool:
+    """Whether `obj` is a runtime typing alias (`Literal[...]`, union, or generic alias) rather
+    than a class, function, or plain constant."""
+    return not isinstance(obj, type) and typing.get_origin(obj) is not None
+
+
+def _flatten_union(obj: Any) -> list[Any]:
+    origin = typing.get_origin(obj)
+    if origin in (typing.Union, types.UnionType):
+        out: list[Any] = []
+        for arg in typing.get_args(obj):
+            out.extend(_flatten_union(arg))
+        return out
+    return [obj]
+
+
+def _format_type(obj: Any) -> str:
+    """Version-independent spelling of a typing alias so the record matches across Python
+    versions."""
+    origin = typing.get_origin(obj)
+    if origin is typing.Literal:
+        args = ", ".join(repr(a) for a in typing.get_args(obj))
+        return f"Literal[{args}]"
+    if origin in (typing.Union, types.UnionType):
+        literals: list[Any] = []
+        others: list[str] = []
+        for arm in _flatten_union(obj):
+            if typing.get_origin(arm) is typing.Literal:
+                for val in typing.get_args(arm):
+                    if val not in literals:
+                        literals.append(val)
+            else:
+                text = _format_type(arm)
+                if text not in others:
+                    others.append(text)
+        parts: list[str] = []
+        if literals:
+            parts.append(f"Literal[{', '.join(repr(v) for v in literals)}]")
+        parts.extend(others)
+        return " | ".join(parts)
+    if isinstance(obj, type):
+        return obj.__name__
+    if origin is not None:
+        name = getattr(origin, "__name__", str(origin))
+        args = ", ".join(_format_type(a) for a in typing.get_args(obj))
+        return f"{name}[{args}]"
+    return repr(obj)
 
 
 def _format_default(val: Any) -> str:
@@ -70,6 +122,8 @@ def _symbol_lines(name: str, obj: Any) -> list[str]:
             if callable(member):
                 lines.append(f"    def {mname}{_format_signature(member)}")
         return lines
+    if _is_type_alias(obj):
+        return [f"  type {name} = {_format_type(obj)}"]
     if callable(obj):
         kind = "async def" if inspect.iscoroutinefunction(obj) else "def"
         return [f"  {kind} {name}{_format_signature(obj)}"]
@@ -157,7 +211,7 @@ def test_every_public_name_has_a_docstring_of_its_own(module: ModuleType) -> Non
     missing = []
     for n in module.__all__:
         obj = getattr(module, n)
-        if not callable(obj):
+        if not callable(obj) or _is_type_alias(obj):
             continue
         doc = obj.__dict__.get("__doc__") if isinstance(obj, type) else obj.__doc__
         if not (doc or "").strip():
@@ -218,3 +272,68 @@ def test_a_class_only_the_library_makes_refuses_a_direct_call(cls: type, how: st
             cls(*args)
     with pytest.raises(TypeError, match=how):
         cls("python", timeout_s=1)
+
+
+def test_word_types_are_public_and_check_under_mypy_strict(tmp_path: Path) -> None:
+    """The five word type aliases are exported from `wasiverse`, `SessionEnded.reason` is typed
+    as `SessionEnd`, and caller code annotating with all five passes `mypy --strict`."""
+    names = ("StopReason", "SessionEnd", "ShutdownOutcome", "RefusedAt", "RefusedCause")
+    for name in names:
+        assert name in wasiverse.__all__, name
+        assert hasattr(wasiverse, name), name
+    assert typing.get_type_hints(wasiverse.SessionEnded.__init__)["reason"] == wasiverse.SessionEnd
+
+    good = tmp_path / "good_words.py"
+    good.write_text(
+        "\n".join(
+            [
+                "from wasiverse import (",
+                "    RefusedAt,",
+                "    RefusedCause,",
+                "    SessionEnd,",
+                "    SessionEnded,",
+                "    ShutdownOutcome,",
+                "    StopReason,",
+                ")",
+                "",
+                'stop: StopReason = "timeout"',
+                'end: SessionEnd = "closed"',
+                'outcome: ShutdownOutcome = "finished"',
+                'at: RefusedAt = "call"',
+                'cause: RefusedCause = "read-only"',
+                "",
+                "def take(err: SessionEnded) -> SessionEnd:",
+                "    reason: SessionEnd = err.reason",
+                "    return reason",
+                "",
+                "def describe(",
+                "    a: RefusedAt, c: RefusedCause, o: ShutdownOutcome, s: StopReason",
+                ") -> str:",
+                '    return f"{a}:{c}:{o}:{s}:{end}"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cache_dir = str(tmp_path / ".mypy_cache")
+    checked = subprocess.run(
+        [sys.executable, "-m", "mypy", "--strict", "--cache-dir", cache_dir, str(good)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+
+    bad = tmp_path / "bad_words.py"
+    bad.write_text(
+        'from wasiverse import ShutdownOutcome\noutcome: ShutdownOutcome = "bogus"\n',
+        encoding="utf-8",
+    )
+    refused = subprocess.run(
+        [sys.executable, "-m", "mypy", "--strict", "--cache-dir", cache_dir, str(bad)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert "Incompatible types" in refused.stdout, refused.stdout + refused.stderr

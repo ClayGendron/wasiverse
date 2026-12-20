@@ -224,13 +224,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** A rule for each, measured on Windows, and the mounts page says what a provider on Windows must guard.
 - **Where.** `crates/wasiverse-wasi-p1/src/path.rs:check_host_name_parts`, `crates/wasiverse-catalog/src/lib.rs:is_name_windows_reads_otherwise`.
 
-### A mount path with a colon or a device name is refused
-
-- **Today.** A mount at `/m:x` or `/CON` is accepted. The program then cannot list `/`.
-- **Wanted.** Such a sandbox path is refused when the mount is made, by name.
-- **Where.** `crates/wasiverse/src/lower.rs` (the mount path check), `crates/wasiverse-node/lib/mounts.cjs:Mount`, `python/wasiverse/_types.py` (`Mount`).
-- **Breaking.** A mount path accepted today is refused.
-
 ### A provider's answer is bounded by the time limit
 
 - **Today.** Python, and Node's blocking `run`, wait as long as a provider takes. A provider that slept 5 seconds under a 1-second limit returned after 5 seconds. Only Node's `runAsync` stops waiting at the limit.
@@ -252,11 +245,11 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ## The Python library
 
-### The word types are public
+### `StopReason` and `forked` in the Python word types
 
-- **Today.** `StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, and `RefusedCause` live in the private `wasiverse._types`. `StopReason` is `Literal[...] | str`, so a type checker reads it as `str`. `SessionEnded.reason` is typed `str`. `SessionEnd` lists `forked`, but in a forked child `session.close()` answers `closed` and `skipped`, and a run raises `RuntimeError`. Only a Rust caller can see `forked`.
-- **Wanted.** The aliases are exported from `wasiverse`, and `SessionEnded.reason` takes the `SessionEnd` type. Python's forked child reports `forked`, or the Python type leaves it out.
-- **Where.** `python/wasiverse/__init__.py`, `python/wasiverse/_types.py:SessionEnded`, `python/wasiverse/_session.py:Session.close`.
+- **Today.** `StopReason` is `Literal[...] | str`, so a type checker reads it as `str`. `SessionEnd` lists `forked`, but in a forked child `session.close()` answers `closed` and `skipped`, and a run raises `RuntimeError`. Only a Rust caller can see `forked`.
+- **Wanted.** `StopReason` is typed without collapsing to plain `str`, and Python's forked child reports `forked` or the Python type leaves it out.
+- **Where.** `python/wasiverse/_types.py`, `python/wasiverse/_session.py:Session.close`.
 - **Breaking.** Dropping `forked` from the type, or a changed word at a fork.
 
 ### Python's words for a surrogate pair and a released `memoryview`

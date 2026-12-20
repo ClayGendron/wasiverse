@@ -40,6 +40,8 @@ exports:
   dataclass Package (frozen): name, version, imports
   exception PoolExhausted(RuntimeError)
   dataclass Program (frozen): name, aliases, version, license, description, downloaded, sessions, snapshots, tools, packages
+  type RefusedAt = Literal['call', 'close', 'sync', 'end']
+  type RefusedCause = Literal['read-only', 'denied', 'fault', 'limit', 'stopped']
   dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
   class Session
     __init__(*args, **kwargs)
@@ -48,7 +50,9 @@ exports:
     def run_async(code, kw:max_fuel=<unset>, kw:timeout_s=<unset>, kw:max_output_bytes=<unset>, kw:executor=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
     def snapshot()
   exception SessionBusy(RuntimeError)
+  type SessionEnd = Literal['closed', 'idle', 'lifetime', 'quit', 'exit', 'error', 'forked', 'snapshot error', 'timeout', 'out of fuel', 'out of file calls', 'cancelled', 'memory limit exceeded', 'uncaught exception'] | str
   exception SessionEnded(RuntimeError)
+  type ShutdownOutcome = Literal['finished', 'stopped', 'skipped']
   class Snapshot
     __init__(*args, **kwargs)
     def check()
@@ -58,6 +62,7 @@ exports:
   exception SnapshotMismatch(ValueError)
   dataclass SnapshotOrigin (frozen): code, code_sha256, code_fuel_used, memory_bytes, memory_sha256, home, sandbox_paths, env_names, wasm_sha256, library_sha256, wasiverse_version, made_at, made_from, parent_memory_sha256, program
   dataclass Stat (frozen): kind, size, mtime_ns
+  type StopReason = Literal['timeout', 'out of fuel', 'out of file calls', 'cancelled', 'memory limit exceeded', 'uncaught exception'] | str
   exception ToolDenied(ToolError)
   exception ToolError(Exception)
   exception UnknownProgram(ValueError)
