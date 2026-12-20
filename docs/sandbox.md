@@ -86,7 +86,7 @@ The temporary folder this process uses is guarded, since private roots are made 
 
 The rule covers only this process's temporary folder. A process with another `TMPDIR` may grant the folder where this one makes its roots. Other users cannot open your roots at all, since each is for your user alone.
 
-Grants and mounts sit on top of the root at their own paths. The root is checked as a writable grant is. A read-only grant of a folder inside it is refused, because the program could change that folder through `/`. In Python and Node the option is `root`, `True` or a path. In Rust it is `root: Some(Root::Private)` or `Some(Root::Folder(path))`.
+Grants and mounts sit on top of the root at their own paths. A grant or a mount inside a grant sits on top of that grant in the same way. It does not hide what the grant holds beneath it. A link in the grant to that folder still reaches the grant's files there, and so does another spelling of its name on a disk that ignores case. To keep the program out of a folder, leave it out of the grant. The root is checked as a writable grant is. A read-only grant of a folder inside it is refused, because the program could change that folder through `/`. In Python and Node the option is `root`, `True` or a path. In Rust it is `root: Some(Root::Private)` or `Some(Root::Folder(path))`.
 
 ## Mounts
 
