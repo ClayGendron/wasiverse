@@ -53,6 +53,13 @@ asset_name = "python-SHA256SUMS"
 sha256 = "bcc618375c4d8402d798d14e142d8e15fb33b101c41c48aa56eb3f8e6dfb2f16"
 size_bytes = 10581
 
+[[programs.files]]
+role = "notices"
+local_path = "python/python-notices.zip"
+asset_name = "python-notices.zip"
+sha256 = "f79a46fd537354f48f6f5cae1144c529c95d6853a93c9763856ce858b9c2a360"
+size_bytes = 2946271
+
 [[programs]]
 name = "js"
 aliases = ["node", "bun", "qjs"]
@@ -72,26 +79,26 @@ manual_sha256 = { "bun.txt" = "dcd91bdb69b0b751d367de01cb12837b003a5b7d2c2cd8253
 role = "plain"
 local_path = "js/js.wasm"
 asset_name = "js.wasm.zst"
-sha256 = "ed88181542d575b1f7334cbd97018a81b35e6958bde3c68f0001f2032f3518f4"
-size_bytes = 4524078
-compressed_sha256 = "5409efbf8b611c997bfb27c42e253acbe4bf992272098a39a62e0cbaa3b94cc5"
-compressed_size_bytes = 1271971
+sha256 = "9a9f994960ba7f2665d735b0573858828b947cc287ed0a1a3a7a3c45bd676d61"
+size_bytes = 4546081
+compressed_sha256 = "50cf347508b9487d66155ad1d0807741b7547a9111738640dd3ac04636be61d8"
+compressed_size_bytes = 1277165
 
 [[programs.files]]
 role = "reactor"
 local_path = "js/js-reactor.wasm"
 asset_name = "js-reactor.wasm.zst"
-sha256 = "53d65f3aaaee946adef12a05add54e05db357e6f99fbc0639a6fa65ded6782ec"
-size_bytes = 4541771
-compressed_sha256 = "1b217f0f7b7111779a75bceb695217d583773b52cf2cef6f83f37efe63ee0ba1"
-compressed_size_bytes = 1276549
+sha256 = "b1077ea50403cb08b010227bfd4d9476c7f6bc376a3f466767e0f0cc4ae7ae0e"
+size_bytes = 4549504
+compressed_sha256 = "bb92b2345d25c45535a2f3e17182ef5c77f5585b713c8cf627e4a5f52a89aa30"
+compressed_size_bytes = 1278380
 
 [[programs.files]]
 role = "notices"
 local_path = "js/js-notices.zip"
 asset_name = "js-notices.zip"
-sha256 = "0089ed89843450995f9f52eb65135129d0acc2b7ad62cf70e55c367802a07029"
-size_bytes = 1236507
+sha256 = "ec655428cf7313e12ff70518bee97d4838e11ce733943e3fd300a2c4def6a46d"
+size_bytes = 1280577
 
 [[programs]]
 name = "perl"
@@ -112,26 +119,26 @@ manual_sha256 = { "perl.txt" = "e4285cb865c16418aceec566a6c498e62a504f41795450cb
 role = "plain"
 local_path = "perl/perl.wasm"
 asset_name = "perl.wasm.zst"
-sha256 = "0464752306945a450249edc0c54e37e97fd48875c45b38d882ef3550d6ef7e48"
-size_bytes = 8675892
-compressed_sha256 = "19b26418ddfa5e8a5445eb00d0b04ec24fdf4882d1c4d5909089251fa88e012d"
-compressed_size_bytes = 2112849
+sha256 = "79fc4cea972432dc82d5324f2ebadd87bc2a962bb8309a06060961f39253c5a0"
+size_bytes = 8675894
+compressed_sha256 = "46560e85c6f0cd9bb35604afc5b0ff5e50c5a65027f5f30fb7a825889bff6516"
+compressed_size_bytes = 2113612
 
 [[programs.files]]
 role = "reactor"
 local_path = "perl/perl-reactor.wasm"
 asset_name = "perl-reactor.wasm.zst"
-sha256 = "eef7ee0361b5e78ca01468237f483873852b1ee094e82d884df423c944df9c8d"
-size_bytes = 8678510
-compressed_sha256 = "79768482b2f38f5369b08f88aa0cb19f4c07da93dc6cecc3966f01fa8e0b92ee"
-compressed_size_bytes = 2115837
+sha256 = "5905bdbebf8e0b18ffd33904285fee5a300dd48901e8cc249d890facd4b12796"
+size_bytes = 8682337
+compressed_sha256 = "fcab8bb8425e93e111397a368fdf859dc86e48c484950ccade84e2283e0c1486"
+compressed_size_bytes = 2110341
 
 [[programs.files]]
 role = "stdlib"
 local_path = "perl/perl-lib.zip"
 asset_name = "perl-lib.zip"
-sha256 = "19a3d0cad19e7ada5435cb44155e168757f186dc03ed25ba53e9ae73d27e83b2"
-size_bytes = 23478241
+sha256 = "36d122d6b57f31a4838ade140770ca7133a0493bb8a54ce65de83cb2eb0aeaaf"
+size_bytes = 23488906
 
 [[programs.files]]
 role = "notices"
@@ -168,8 +175,8 @@ compressed_size_bytes = 681929
 role = "notices"
 local_path = "jq/jq-notices.zip"
 asset_name = "jq-notices.zip"
-sha256 = "2a864287cde936989556caad1f9494e4b6db129ec13854adcd7961238d98aa5f"
-size_bytes = 836360
+sha256 = "a982783aae3652558aa59f0baab6e660c4645a80f42e9b24e6b0dfbb3ae47c40"
+size_bytes = 846993
 
 [[programs.patches]]
 path = "guests/jq/patches/0001-wasi-skip-dirs-repl-history.patch"
@@ -287,10 +294,10 @@ manual_sha256 = { "rg.txt" = "c2559c8676e1c00798434b3bfd9e02eae1eacc8372538a249a
 role = "plain"
 local_path = "rg/rg.wasm"
 asset_name = "rg.wasm.zst"
-sha256 = "d4d3419942bd49216b7fb985a54033c6869e73703534fe546f4bb9957206cdcf"
-size_bytes = 2227722
-compressed_sha256 = "687abb88c700a64fa191c25289d39e8ff8c52877be5d739bac5c21f8ecc39ff6"
-compressed_size_bytes = 640849
+sha256 = "67f3aa485b6d87e5e3d244e893a09c0b5c95bd298205043a486499ac3bb9ad4a"
+size_bytes = 2227614
+compressed_sha256 = "333d3b22f1ddf55db0f67a3353b71b74ca2f0c25fffdcaab64f2df3ab96fe463"
+compressed_size_bytes = 640957
 
 [[programs.files]]
 role = "notices"

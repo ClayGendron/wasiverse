@@ -108,10 +108,10 @@ Remaining examples on this page will be written in Python, but are also supporte
 
 | Program | What it is | Version | Download |
 |---|---|---|---|
-| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | 294.2 MiB |
-| `js` | JavaScript and TypeScript on QuickJS-ng | 0.1.0 | 3.6 MiB |
+| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | 297.0 MiB |
+| `js` | JavaScript and TypeScript on QuickJS-ng | 0.1.0 | 3.7 MiB |
 | `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | 26.7 MiB |
-| `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.4 MiB |
+| `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.5 MiB |
 | `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 | 165.5 KiB |
 | `utils` | 16 POSIX text and file utilities in one program | 0.1.0 | 363.5 KiB |
 | `sqlite3` | The SQLite shell | 3.54.1 | 645.9 KiB |
