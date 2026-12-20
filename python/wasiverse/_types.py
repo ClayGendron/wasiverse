@@ -181,7 +181,10 @@ class WritableFileProvider(FileProvider, Protocol):
 class HandleFileProvider(Protocol):
     """Handle-based virtual filesystem provider protocol (9 handle ops + 5 path ops + optional).
     A method that changes files, or an open file's state, returns `None` or an `Errno`, and
-    `write` returns the count of bytes it wrote."""
+    `write` returns the count of bytes it wrote, an `int` from 0 to the bytes it was given. A
+    `bool` is an `int` to a type checker, but no count, and is the provider's fault. `open`
+    returns an `(int, Stat)` pair, and `readdir_page` a pair of its entries, each a `(name,
+    kind)` pair, and the next cursor."""
 
     def open(
         self,

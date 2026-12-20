@@ -991,7 +991,7 @@ def _write_fault(what: str) -> str:
                 _change_fault("rename", "str"),
                 "readlink: returned NoneType, where it returns a str or an Errno",
                 "read_at: returned int, where it returns bytes or an Errno",
-                _write_fault("bool"),
+                _write_fault("bool, which is no count"),
                 _change_fault("set_size", "bool"),
                 _change_fault("sync", "int"),
                 _change_fault("close", "bool"),
@@ -1082,6 +1082,71 @@ def test_every_reason_for_a_providers_wrong_answer_fits_the_record() -> None:
         fits(reply["message"], f"from 0 to {2**53}, or an Errno.")
     for op, end in (("read_at", "bytes or an Errno"), ("readlink", "a str or an Errno")):
         fits(adapter._encode_result(1, op, "/a", _Long(), request)["message"], end)
+    reply = adapter._encode_result(1, "write", "/a", True, request)
+    fits(reply["message"], f"from 0 to {2**53}, or an Errno.")
+    many = (_Long(),) * (2**20)
+    for answer in (_Long(), many, (_Long(), wasiverse.Stat("file"))):
+        fits(adapter._encode_result(1, "open", "/a", answer, request)["message"], "or an Errno")
+    for answer in (_Long(), many, (_Long(), None), ([many], None)):
+        reply = adapter._encode_result(1, "readdir_page", "/d", answer, request)
+        fits(reply["message"], "or an Errno")
+
+
+_OPEN_TAKES = "where it returns an (int, Stat) pair or an Errno"
+_LIST_TAKES = "where it returns (entries, cursor), each entry a (name, kind) pair, or an Errno"
+
+
+@pytest.mark.parametrize(
+    ("op", "answer", "reason"),
+    [
+        ("open", None, f"returned NoneType, {_OPEN_TAKES}"),
+        ("open", 3, f"returned int, {_OPEN_TAKES}"),
+        ("open", (3, wasiverse.Stat("file"), "/a"), f"returned a tuple of 3 items, {_OPEN_TAKES}"),
+        (
+            "open",
+            ("3", wasiverse.Stat("file")),
+            f"returned a pair whose handle is str, {_OPEN_TAKES}",
+        ),
+        (
+            "open",
+            (True, wasiverse.Stat("file")),
+            f"returned a pair whose handle is bool, {_OPEN_TAKES}",
+        ),
+        ("readdir_page", None, f"returned NoneType, {_LIST_TAKES}"),
+        ("readdir_page", ([], None, False), f"returned a tuple of 3 items, {_LIST_TAKES}"),
+        ("readdir_page", (5, None), f"returned entries of int, {_LIST_TAKES}"),
+        ("readdir_page", ("ab", None), f"returned entries of str, {_LIST_TAKES}"),
+        ("readdir_page", ([None], None), f"returned an entry of NoneType, {_LIST_TAKES}"),
+        (
+            "readdir_page",
+            ([("a", "file", "file")], None),
+            f"returned an entry of a tuple of 3 items, {_LIST_TAKES}",
+        ),
+        (
+            "write",
+            True,
+            "returned bool, which is no count. The program got EIO, but the change may stand. "
+            "Return the bytes written, an int from 0 to 2, or an Errno.",
+        ),
+    ],
+)
+def test_a_handle_providers_open_listing_and_count_of_the_wrong_shape_say_what_came(
+    op: str, answer: Any, reason: str
+) -> None:
+    """An open's answer is a pair of an int handle and a `Stat`, a page of a listing a pair of
+    its entries and the next cursor, each entry a pair of a name and a kind, and a write's count
+    an int that is not a bool. Any other is the provider's fault, whose reason names what came
+    and what the method returns, in the form of every other method's."""
+    from wasiverse import _mounts
+
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(_AnswersWrongly({}), "/m", writable=True))
+    reply = adapter._encode_result(1, op, "/d", answer, {"data": b"xy", "handle": 1})
+    assert (reply["errno"], reply["is_fault"]) == (int(wasiverse.Errno.EIO), True)
+    assert reply["message"] == f"{op}: {reason}"
+    for good in ([3, wasiverse.Stat("file")], (3, wasiverse.Stat("file"))):
+        assert adapter._encode_result(1, "open", "/a", good, {})["handle"] == 3
+    page = adapter._encode_result(1, "readdir_page", "/d", (iter([["a", "file"]]), "c"), {})
+    assert [entry[:2] for entry in page["entries"]] == [("a", "file")]
 
 
 EACH_HANDLE_WORDS = (

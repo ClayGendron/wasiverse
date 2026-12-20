@@ -1187,12 +1187,51 @@ _HANDLE_VALUE_OPS = (
 )
 
 
+# What an open and a page of a listing return, as a fault for any other answer says.
+_OPEN_TAKES = "where it returns an (int, Stat) pair or an Errno"
+_LIST_TAKES = "where it returns (entries, cursor), each entry a (name, kind) pair, or an Errno"
+
+
+def _items(value: Any) -> str:
+    """`value` as a reason names it: a tuple or a list by its length, any other by its type."""
+    if isinstance(value, (tuple, list)):
+        return f"a {_kind(value)} of {len(value)} items"
+    return _kind(value)
+
+
+def _is_pair(value: Any) -> bool:
+    return isinstance(value, (tuple, list)) and len(value) == 2
+
+
+def _listed_page(res: Any) -> tuple[list[tuple[Any, Any]], Any] | str:
+    """A handle provider's page of a listing, `(entries, cursor)`, its entries any iterable but
+    text, each a `(name, kind)` pair, read once; or the reason it is the provider's fault."""
+    if not _is_pair(res):
+        return f"returned {_items(res)}, {_LIST_TAKES}"
+    entries, cursor = res
+    if isinstance(entries, (str, bytes, bytearray)) or not hasattr(entries, "__iter__"):
+        return f"returned entries of {_kind(entries)}, {_LIST_TAKES}"
+    listed = []
+    for entry in entries:
+        if not _is_pair(entry):
+            return f"returned an entry of {_items(entry)}, {_LIST_TAKES}"
+        listed.append((entry[0], entry[1]))
+    return listed, cursor
+
+
 def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
     """Why `res`, an answer of a handle provider's method `op` that is not an `Errno`, is the
     provider's fault, or `None` when it is an answer. Each method's value is taken as it is and
     never made into another: a count is not read as that many bytes, nor `None` as a link's
-    target, nor `False` as a change made."""
+    target, nor `False` as a change made. An open's handle is an int, as a count is, and a
+    bool is neither."""
     kind = _kind(res)
+    if op == "open":
+        if not _is_pair(res):
+            return f"returned {_items(res)}, {_OPEN_TAKES}"
+        if not isinstance(res[0], int) or isinstance(res[0], bool):
+            return f"returned a pair whose handle is {_kind(res[0])}, {_OPEN_TAKES}"
+        return None
     if op == "read_at":
         if isinstance(res, (bytes, bytearray, memoryview)):
             return None
@@ -1203,7 +1242,9 @@ def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
         )
     if op == "write":
         given = len(req["data"])
-        if isinstance(res, int) and not isinstance(res, bool):
+        if isinstance(res, bool):
+            kind = "bool, which is no count"
+        elif isinstance(res, int):
             if 0 <= res <= given:
                 return None
             kind = _shortened(f"the count {int(res)}")
@@ -1403,7 +1444,10 @@ class _HandleMountAdapter:
             st["ino"] = self._ino(path) if kept is None else kept
             return {"seq": seq, "kind": "fs", "reply": "stat", "stat": st}
         if op == "readdir_page":
-            entries, next_cursor = res
+            listed = _listed_page(res)
+            if isinstance(listed, str):
+                return _err_reply(seq, Errno.EIO, is_fault=True, message=f"{op}: {listed}")
+            entries, next_cursor = listed
             norm = [(n, k, self._ino(f"{path.rstrip('/')}/{n}")) for n, k in entries]
             return {
                 "seq": seq,
