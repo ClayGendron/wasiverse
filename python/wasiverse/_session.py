@@ -47,6 +47,8 @@ def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any, dispatch
         else:
             # No turn of the session can be under way, so one left waiting gives up its event.
             # It ends here, before the bytes staged for the program's open files are let go of.
+            # A turn's driver gives its event up itself before it lets the session go, so this
+            # is for a driver that one day does not, and leaves no event unanswered then.
             native.abandon()
             if tool_loop is not None:
                 tool_loop.close()
