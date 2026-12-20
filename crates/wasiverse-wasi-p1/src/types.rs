@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-/// Standard WASI preview1 errno values.
+/// The error a file operation answers a program with, by its WASI number, such as `Noent` for
+/// "no such file" or `Rofs` for a read-only folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum Errno {
@@ -141,6 +142,7 @@ impl Errno {
         })
     }
 
+    /// The errno that matches an I/O error of the host's.
     pub fn from_io_error(err: &std::io::Error) -> Self {
         use std::io::ErrorKind;
         match err.kind() {
@@ -168,7 +170,7 @@ impl Errno {
     }
 }
 
-/// WASI preview1 file type discriminants.
+/// What kind of file a file's details or a folder's entry describe, by its WASI number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum FileType {
@@ -320,20 +322,29 @@ pub const MAX_FAULT_REASON_CHARS: usize = 200;
 pub const DEFAULT_MAX_OPEN_FILES: usize = 1024;
 pub const DEFAULT_MAX_FILE_CALLS: u64 = 10_000;
 
-/// File metadata returned by `stat` operations.
+/// A file's details, as a provider answers an open or a `stat`. Times are nanoseconds since
+/// 1970.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileStat {
+    /// The device the file is on.
     pub dev: u64,
+    /// The file's number on its device, the same for every path that names it.
     pub ino: u64,
     pub file_type: FileType,
+    /// How many paths name the file.
     pub nlink: u64,
+    /// The file's size in bytes.
     pub size: u64,
+    /// When the file was last read.
     pub atim_ns: u64,
+    /// When the file's bytes last changed.
     pub mtim_ns: u64,
+    /// When the file's details last changed.
     pub ctim_ns: u64,
 }
 
 impl FileStat {
+    /// A regular file of `size` bytes, numbered `ino`, whose times are all `mtim_ns`.
     pub fn regular(ino: u64, size: u64, mtim_ns: u64) -> Self {
         Self {
             dev: 1,
@@ -347,6 +358,7 @@ impl FileStat {
         }
     }
 
+    /// A folder numbered `ino`, whose times are all `mtim_ns`.
     pub fn directory(ino: u64, mtim_ns: u64) -> Self {
         Self {
             dev: 1,
@@ -360,6 +372,8 @@ impl FileStat {
         }
     }
 
+    /// A symbolic link numbered `ino`, whose target is `size` bytes long, and whose times are
+    /// all `mtim_ns`.
     pub fn symlink(ino: u64, size: u64, mtim_ns: u64) -> Self {
         Self {
             dev: 1,
@@ -389,56 +403,78 @@ impl FileStat {
     }
 }
 
-/// One directory entry returned from a paged `readdir_page` query.
+/// One entry of a folder, as a provider lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirEntry {
+    /// The entry's name, with no `/` in it.
     pub name: String,
     pub file_type: FileType,
+    /// The entry's file number, as its details give it.
     pub ino: u64,
 }
 
-/// Page of directory entries with an opaque continuation cursor.
+/// One page of a folder's entries, as a provider answers a request to list a folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirPage {
     pub entries: Vec<DirEntry>,
+    /// Where the next page starts, which the provider is asked for with the next request, or
+    /// `None` after the last page. Its words are the provider's own.
     pub next_cursor: Option<String>,
 }
 
-/// Recorded provider fault observed during a call.
+/// A file call the caller's code answered wrongly, as a run's file record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFault {
+    /// The call, such as `open` or `read_at`.
     pub method: String,
+    /// The path in the sandbox.
     pub path: String,
+    /// The reason, cut to its first 200 characters.
     pub error: String,
 }
 
-/// Recorded refused write operation observed during a call.
+/// A write that did not reach its folder, as a run's file record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusedWrite {
+    /// The path in the sandbox of the mount or grant it was for.
     pub mount: String,
+    /// The call, such as `write` or `rename`.
     pub method: String,
+    /// The paths in the sandbox it was for.
     pub paths: Vec<String>,
     pub errno: Errno,
+    /// Where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the
+    /// run or the end of the turn.
     pub at: String,
+    /// Why: `"read-only"`, `"refused"` by the folder, a `"fault"` of the caller's code, a
+    /// `"limit"`, or `"stopped"` for a write a stop threw away.
     pub cause: String,
 }
 
-/// Complete accounting record of filesystem calls, faults, and refused writes.
+/// What a run's file calls did: how many of each call, the calls the caller's code answered
+/// wrongly, and the writes that did not reach their folder. A session's turn has a record of
+/// its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FileRecord {
+    /// How many calls the program made to its root, its grants, and its mounts, by the name of
+    /// each call. The calls to its own files are not counted.
     pub calls: BTreeMap<String, u64>,
+    /// The first 1,000 faults.
     pub faults: Vec<FileFault>,
+    /// The first 1,000 refused writes.
     pub refused: Vec<RefusedWrite>,
+    /// Every refused write, past the first 1,000 too.
     pub refused_total: u64,
 }
 
+// The engine alone records into a run's record; a caller only reads it.
 impl FileRecord {
-    pub fn record_call(&mut self, method: &str) {
+    pub(crate) fn record_call(&mut self, method: &str) {
         *self.calls.entry(method.to_string()).or_insert(0) += 1;
     }
 
-    pub fn record_fault(&mut self, method: &str, path: &str, error: impl Into<String>) {
+    pub(crate) fn record_fault(&mut self, method: &str, path: &str, error: impl Into<String>) {
         if self.faults.len() < MAX_RECORDED_FAULTS {
             let mut error = error.into();
             if let Some((cut, _)) = error.char_indices().nth(MAX_FAULT_REASON_CHARS) {
@@ -452,7 +488,7 @@ impl FileRecord {
         }
     }
 
-    pub fn record_refused(
+    pub(crate) fn record_refused(
         &mut self,
         mount: &str,
         method: &str,

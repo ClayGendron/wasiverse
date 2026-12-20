@@ -16,7 +16,7 @@ pub type MountId = u32;
 /// Opaque handle identifier allocated by a `HandleFs` backend or host provider.
 pub type FsHandle = u64;
 
-/// Access mode requested when opening a handle.
+/// Whether an open asks to read, to write, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccessMode {
     ReadOnly,
@@ -25,25 +25,32 @@ pub enum AccessMode {
 }
 
 impl AccessMode {
+    /// Whether the open may read.
     pub const fn allows_read(self) -> bool {
         matches!(self, Self::ReadOnly | Self::ReadWrite)
     }
 
+    /// Whether the open may write.
     pub const fn allows_write(self) -> bool {
         matches!(self, Self::WriteOnly | Self::ReadWrite)
     }
 }
 
-/// Open creation and truncation flags.
+/// What an open asks for beyond reading and writing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenFlags {
+    /// Make the file when it is not there.
     pub create: bool,
+    /// The path must be a folder.
     pub directory: bool,
+    /// With `create`, fail when the file is already there.
     pub exclusive: bool,
+    /// Empty the file as it opens.
     pub truncate: bool,
 }
 
-/// Per-descriptor I/O flags.
+/// How the program asked an open file to be written: at its end, without waiting, and whether a
+/// write is synced before it returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FdFlags {
     pub append: bool,
@@ -53,7 +60,7 @@ pub struct FdFlags {
     pub sync: bool,
 }
 
-/// Target position for a handle write.
+/// Where a write puts its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WriteTarget {
     /// Write at an explicit byte offset.
@@ -62,22 +69,29 @@ pub enum WriteTarget {
     Append,
 }
 
-/// Timestamp specification for `set_times`.
+/// What a request to set a file's times asks for each time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TimeSpec {
+    /// Leave this time as it is.
     Omit,
+    /// Set it to the present.
     Now,
+    /// Set it to this many nanoseconds since 1970.
     TimestampNs(u64),
 }
 
-/// Metadata returned when opening a handle.
+/// A provider's answer to an open: the number the later requests name the open file by, and
+/// the file's details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenedHandle {
+    /// The provider's own number for the open file.
     pub handle: FsHandle,
     pub stat: FileStat,
 }
 
-/// Error returned by a filesystem backend or host mount.
+/// A file request's failure: the errno the program is answered with, and the reason. A fault is
+/// an answer the caller's code got wrong, which the run's file record keeps with its reason;
+/// any other failure is the program's to handle.
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[error("{errno:?}: {message}")]
 #[non_exhaustive]
@@ -88,6 +102,7 @@ pub struct FsError {
 }
 
 impl FsError {
+    /// A failure the program handles, such as a file that is not there.
     pub fn errno(errno: Errno) -> Self {
         Self {
             errno,
@@ -96,6 +111,7 @@ impl FsError {
         }
     }
 
+    /// A fault of the caller's code: the program gets `errno`, and the record keeps `message`.
     pub fn fault(errno: Errno, message: impl Into<String>) -> Self {
         Self {
             errno,
@@ -190,10 +206,13 @@ pub trait HandleFs: Send + Sync {
     }
 }
 
-/// 1-to-1 isomorphic request enum yielded to host-driven mounts over the step machine.
+/// A file operation the program asked of a mount the caller serves. Each names the mount by the
+/// engine's own number for it, and an open file by the number the provider gave it at the open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FsRequest {
+    /// Open `path`. `folder_only` asks for a folder, and `follow_symlinks` whether a link at
+    /// its end is followed.
     Open {
         mount_id: MountId,
         path: String,
@@ -203,71 +222,74 @@ pub enum FsRequest {
         access: AccessMode,
         fd_flags: FdFlags,
     },
+    /// Read at most `max_bytes` of an open file, from `offset`.
     ReadAt {
         mount_id: MountId,
         handle: FsHandle,
         offset: u64,
         max_bytes: usize,
     },
+    /// Write `data` to an open file, where `target` says.
     Write {
         mount_id: MountId,
         handle: FsHandle,
         target: WriteTarget,
         data: Vec<u8>,
     },
+    /// Make an open file `size` bytes long.
     SetSize {
         mount_id: MountId,
         handle: FsHandle,
         size: u64,
     },
+    /// Change how an open file is written.
     SetFlags {
         mount_id: MountId,
         handle: FsHandle,
         fd_flags: FdFlags,
     },
-    StatHandle {
-        mount_id: MountId,
-        handle: FsHandle,
-    },
+    /// The details of an open file.
+    StatHandle { mount_id: MountId, handle: FsHandle },
+    /// Make an open file's writes last; with `data_only`, its bytes alone.
     Sync {
         mount_id: MountId,
         handle: FsHandle,
         data_only: bool,
     },
+    /// Close an open file. `commit` is whether its writes are kept, and `at_exit` whether the
+    /// run or the turn is ending.
     Close {
         mount_id: MountId,
         handle: FsHandle,
         commit: bool,
         at_exit: bool,
     },
+    /// List an open folder: at most `max_entries`, from `cursor`, the last page's `next_cursor`.
     ReaddirPage {
         mount_id: MountId,
         handle: FsHandle,
         cursor: Option<String>,
         max_entries: usize,
     },
+    /// The details of `path`.
     StatPath {
         mount_id: MountId,
         path: String,
         follow_symlinks: bool,
     },
-    Mkdir {
-        mount_id: MountId,
-        path: String,
-    },
-    Remove {
-        mount_id: MountId,
-        path: String,
-    },
-    Rmdir {
-        mount_id: MountId,
-        path: String,
-    },
+    /// Make the folder `path`.
+    Mkdir { mount_id: MountId, path: String },
+    /// Remove the file `path`.
+    Remove { mount_id: MountId, path: String },
+    /// Remove the empty folder `path`.
+    Rmdir { mount_id: MountId, path: String },
+    /// Move `old_path` to `new_path`.
     Rename {
         mount_id: MountId,
         old_path: String,
         new_path: String,
     },
+    /// Set the times of `path`, or of an open file.
     SetTimes {
         mount_id: MountId,
         path: Option<String>,
@@ -276,15 +298,15 @@ pub enum FsRequest {
         atim: TimeSpec,
         mtim: TimeSpec,
     },
-    Readlink {
-        mount_id: MountId,
-        path: String,
-    },
+    /// The target of the link `path`.
+    Readlink { mount_id: MountId, path: String },
+    /// Make a link at `link_path` to `target`.
     Symlink {
         mount_id: MountId,
         target: String,
         link_path: String,
     },
+    /// Give the file `old_path` the name `new_path` as well.
     Link {
         mount_id: MountId,
         old_path: String,
@@ -318,6 +340,7 @@ impl FsRequest {
         }
     }
 
+    /// The operation's name, as a run's file record counts it.
     pub fn method_name(&self) -> &'static str {
         match self {
             Self::Open { .. } => "open",
@@ -342,16 +365,23 @@ impl FsRequest {
     }
 }
 
-/// Reply returned by a host mount for an `FsRequest`.
+/// A provider's answer to a file request that succeeded, of the kind the request asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FsReply {
+    /// For an open.
     Opened(OpenedHandle),
+    /// For a read: the bytes read, empty at the end of the file.
     Bytes(Vec<u8>),
+    /// For a write: how many bytes were written.
     Written(u64),
+    /// For a `stat` of a path or of an open file.
     Stat(FileStat),
+    /// For a request to list a folder.
     DirPage(DirPage),
+    /// For a request to read a link: its target.
     LinkTarget(String),
+    /// For any other request.
     Unit,
 }
 

@@ -61,3 +61,27 @@ pub use wasiverse_wasi_p1::{
     AccessMode, DirEntry, DirPage, FdFlags, FileStat, FileType, OpenFlags, OpenedHandle, TimeSpec,
     WriteTarget,
 };
+
+/// A run's file record is read, never written, by a caller: wasiverse alone records into it.
+///
+/// ```compile_fail,E0624
+/// let mut record = wasiverse::FileRecord::default();
+/// record.record_call("open");
+/// ```
+///
+/// ```compile_fail,E0624
+/// let mut record = wasiverse::FileRecord::default();
+/// record.record_fault("open", "/data/a.txt", "the disk is gone");
+/// ```
+///
+/// ```compile_fail,E0624
+/// let mut record = wasiverse::FileRecord::default();
+/// record.record_refused("/data", "write", vec![], wasiverse::Errno::Rofs, "call", "read-only");
+/// ```
+///
+/// ```
+/// let record = wasiverse::FileRecord::default();
+/// assert!(record.calls.is_empty() && record.faults.is_empty() && record.refused.is_empty());
+/// ```
+#[cfg(doctest)]
+struct ARecordIsReadOnly;
