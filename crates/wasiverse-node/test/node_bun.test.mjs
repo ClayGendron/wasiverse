@@ -406,6 +406,13 @@ testCase("a_message_names_options_as_node_spells_them_and_keeps_the_callers_text
   ]) {
     throwsWith(refused, ERROR_CODES.INVALID, message);
   }
+  // A Python set built without local imports falls short of the option, named as Node spells it.
+  throwsWith(
+    python([], { localImports: true }),
+    ERROR_CODES.NOT_DOWNLOADED,
+    "program download or verification failed: the Python set's MANIFEST does not name local-imports on its " +
+      "x-host-features line; localImports needs a Python set built with it"
+  );
 });
 
 testCase("a_front_door_recovers_after_trap_fuel_exhaustion_and_abort_cancel", async () => {

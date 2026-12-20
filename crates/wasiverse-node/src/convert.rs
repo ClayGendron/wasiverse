@@ -44,6 +44,14 @@ pub fn lib_err(err: Error) -> napi::Error {
             .unwrap_or_else(|| message.clone());
         return coded_error(code, message);
     }
+    if let Error::Store(_) = &err {
+        // A store's message may end in a path of the caller's, so only a template with no text
+        // of the caller's in it is tried.
+        let message = err.to_string();
+        if let Some(node) = node_names_whole(&message) {
+            return coded_error(code, node);
+        }
+    }
     coded_error(code, err)
 }
 
@@ -52,7 +60,7 @@ pub fn lib_err(err: Error) -> napi::Error {
 /// `{}` for any other text, the caller's own among it. Only the words before the first `{}` and
 /// after the last are rewritten, found from the message's start and from its end, so the
 /// caller's text is never read for names, whatever quotes it holds. The first that fits is used.
-const NODE_WORDS: [(&str, &str); 21] = [
+const NODE_WORDS: [(&str, &str); 22] = [
     (
         "tools and on_host_call cannot be passed together",
         "tools and onHostCall cannot be passed together",
@@ -144,6 +152,13 @@ const NODE_WORDS: [(&str, &str); 21] = [
          a regular expression run on a program's text can backtrack without end)",
         "{}; pass validatesInput: true if the tool checks its own input (pattern stays refused: \
          a regular expression run on a program's text can backtrack without end)",
+    ),
+    // The store's shortfall, not a wrong argument, so it comes with the store's code.
+    (
+        "program download or verification failed: the Python set's MANIFEST does not name \
+         local-imports on its x-host-features line; local_imports needs a Python set built with it",
+        "program download or verification failed: the Python set's MANIFEST does not name \
+         local-imports on its x-host-features line; localImports needs a Python set built with it",
     ),
 ];
 
@@ -273,6 +288,15 @@ fn in_template(message: &str, python: &str, node: &str) -> Option<String> {
 fn node_names(message: &str) -> Option<String> {
     NODE_WORDS
         .iter()
+        .find_map(|(python, node)| in_template(message, python, node))
+}
+
+/// `message` as [`node_names`] words it, when it fits a template whole, one that holds numbers
+/// at most and no other text.
+fn node_names_whole(message: &str) -> Option<String> {
+    NODE_WORDS
+        .iter()
+        .filter(|(python, _)| !python.contains("{}"))
         .find_map(|(python, node)| in_template(message, python, node))
 }
 
@@ -823,6 +847,14 @@ mod tests {
                     r#"{"type": "object", "properties": {"a": {"type": "string", "pattern": "x"}}}"#,
                 ),
                 &["validatesInput: true"],
+            ),
+            // The store holds no Python set, so none names local imports.
+            (
+                "program download or verification failed: the Python set's MANIFEST does not \
+                 name local-imports on its x-host-features line; local_imports needs a Python set \
+                 built with it",
+                run("python", &[], &|o| o.local_imports = true),
+                &["localImports"],
             ),
         ];
 
