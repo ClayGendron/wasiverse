@@ -10,6 +10,7 @@ catalog, which the runner gives every front door the example makes.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -85,6 +86,24 @@ def test_every_javascript_block_on_the_page_is_a_tested_file() -> None:
     assert files == sorted(EXAMPLES), "each file under node_page/ is one of EXAMPLES"
     assert shown == [source(name) for name in EXAMPLES]
     assert len(page_examples(text)) == len(EXAMPLES), "each JavaScript block has its output"
+
+
+def _exports() -> set[str]:
+    """The names the package's types declare at the top level."""
+    types = (PACKAGE / "index.d.ts").read_text(encoding="utf-8")
+    declared = r"^export declare (?:const|function|class|enum) (\w+)"
+    return set(re.findall(declared, types, re.M))
+
+
+def test_the_names_after_the_types_table_are_the_packages_exports() -> None:
+    """The paragraph after the Types table names constants and functions of the package. Each
+    sentence there begins with one of its exports."""
+    text = PAGE.read_text(encoding="utf-8")
+    table = text.index("| Type | What it holds |")
+    paragraph = text[table:].split("\n\n", 1)[1].split("\n\n", 1)[0]
+    named = re.findall(r"(?:^|\. )`(\w+)", paragraph)
+    assert len(named) >= 4, paragraph
+    assert sorted(set(named) - _exports()) == []
 
 
 def test_a_changed_block_is_caught() -> None:

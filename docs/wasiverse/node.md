@@ -446,4 +446,4 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 | `Package` | `name`, `version`, `imports`, and `toString()`, the package as one line |
 | `Wasiverse` | A store and a cache, with every function above as a method |
 
-`ERROR_CODES` holds the error codes by name. `Errno` holds the errors a mount's function may throw, by their names, such as `ENOENT`. `PROTOCOL` is the version of the tool protocol, 1. `deterministic(seed)` returns the fixed `determinism` preset.
+`ERROR_CODES` holds the error codes by name. `Errno` holds the errors a mount's function may throw, by their names, such as `ENOENT`. `PROTOCOL_VERSION` is the version of the tool protocol, 1. `deterministic(seed)` returns the fixed `determinism` preset.
