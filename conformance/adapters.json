@@ -82,7 +82,7 @@
               "/w/kept"
             ],
             "ECANCELED",
-            "exit",
+            "end",
             "stopped"
           ]
         ]
@@ -136,7 +136,7 @@
               "/w/old.txt"
             ],
             "ECANCELED",
-            "exit",
+            "end",
             "stopped"
           ],
           [
@@ -146,7 +146,7 @@
               "/w/new.txt"
             ],
             "ECANCELED",
-            "exit",
+            "end",
             "stopped"
           ]
         ]
