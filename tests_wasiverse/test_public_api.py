@@ -108,6 +108,24 @@ def test_the_public_api_matches_its_record() -> None:
     assert render_public_api() == RECORD.read_text(encoding="utf-8")
 
 
+def test_the_installed_package_has_no_public_module_beyond_its_record() -> None:
+    """A module a user can import by a public name is public, so the record names every one.
+    `__main__` only starts the command."""
+    folder = Path(wasiverse.__file__).parent
+    found = {"wasiverse"} | {
+        f"wasiverse.{p.stem if p.suffix == '.py' else p.name}"
+        for p in folder.iterdir()
+        if not p.name.startswith("_")
+        and (p.suffix == ".py" or (p.is_dir() and (p / "__init__.py").is_file()))
+    }
+    recorded = {
+        line.removeprefix("module ")
+        for line in RECORD.read_text(encoding="utf-8").splitlines()
+        if line.startswith("module ")
+    }
+    assert sorted(found) == sorted(recorded)
+
+
 @pytest.mark.parametrize("module", MODULES, ids=lambda m: m.__name__)
 def test_a_star_import_gives_exactly_the_sorted_all(module: ModuleType) -> None:
     names = list(module.__all__)

@@ -1,11 +1,8 @@
-"""Tests for Session, its idle end, Snapshot, run_wasm, multi-program, and wasiverse-py CLI."""
+"""Tests for Session, its idle end, Snapshot, run_wasm, and an unknown program."""
 
 from __future__ import annotations
 
 import asyncio
-import json
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -252,39 +249,9 @@ def test_run_wasm_arbitrary_binary_and_import_sealing(tmp_path: Path) -> None:
     raises_both(RuntimeError, "disallowed import", wasm_bad_import)
 
 
-def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
-    code = f"import sys; from wasiverse.cli import main; sys.exit(main({args!r}))"
-    return subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def test_multi_program_dispatch_validation_and_cli(artifacts_ready: Path) -> None:
+def test_an_unknown_program_is_refused(artifacts_ready: Path) -> None:
     with pytest.raises(ValueError, match="unknown program"):
         wasiverse.run("not-a-real-guest", ["--version"])
-
-    res = _run_cli(["run", "--", "-c", "print(2+2)"])
-    assert res.returncode == 0, res.stderr
-    payload = json.loads(res.stdout)
-    assert payload["exit_code"] == 0
-    assert payload["stdout"] == "4\n"
-
-    stream_res = _run_cli(["run", "--stream", "--", "-c", "print(99)"])
-    assert stream_res.returncode == 0, stream_res.stderr
-    lines = [json.loads(ln) for ln in stream_res.stdout.splitlines() if ln.strip()]
-    assert any(row.get("stream") == "stdout" and "99" in row.get("data", "") for row in lines)
-    assert lines[-1]["exit_code"] == 0
-
-    pkg_res = _run_cli(["packages", "--json"])
-    assert pkg_res.returncode == 0, pkg_res.stderr
-    pkgs = json.loads(pkg_res.stdout)["packages"]
-    assert any(p["name"].lower() == "numpy" for p in pkgs)
-
-    bad_res = _run_cli(["unknown"])
-    assert bad_res.returncode == 2
 
 
 def test_typed_exception_translation_for_a_snapshot_over_its_limit_and_missing_artifacts(

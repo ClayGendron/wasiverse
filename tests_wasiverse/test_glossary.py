@@ -29,8 +29,6 @@ FILES = ("tests_wasiverse/public_api.txt",)
 ALLOWED = {
     # The list of retired names holds every one of them.
     "tests_wasiverse/glossary_retired_names.txt": "it lists the retired names",
-    # The older command keeps its own flags and its own JSON keys.
-    "python/wasiverse/cli.py": "the older command keeps its own flags",
 }
 
 
@@ -156,7 +154,7 @@ def user_text() -> dict[str, str]:
         if not path.is_file():
             continue
         source = path.read_bytes().decode("utf-8", errors="replace")
-        if rel.endswith(".py") and rel != "python/wasiverse/cli.py":
+        if rel.endswith(".py"):
             texts[rel] = _python_docstrings(source)
         elif rel.endswith(".rs"):
             texts[rel] = _rust_doc_comments(source)
@@ -292,8 +290,6 @@ MESSAGE_WORDS: tuple[tuple[str, str, dict[str, str], dict[str, str]], ...] = (
 # The test suites' own drivers live in this crate; no user of wasiverse reads their text.
 MESSAGE_SKIP = ("crates/wasiverse-tools/",)
 NODE_SCRIPTS = ("crates/wasiverse-node/index.cjs", "crates/wasiverse-node/lib/")
-# The older command keeps its own flags and its own words.
-PYTHON_CLI = "python/wasiverse/cli.py"
 
 _NAME_SPANS = re.compile(
     r"(?<![\w-])--[\w-]+"  # a flag
@@ -444,7 +440,7 @@ def message_literals() -> dict[str, list[str]]:
             continue
         if re.fullmatch(r"crates/[^/]+/src/.+\.rs", rel):
             read = _rust_literals
-        elif rel.startswith(PYTHON_PACKAGE) and rel.endswith(".py") and rel != PYTHON_CLI:
+        elif rel.startswith(PYTHON_PACKAGE) and rel.endswith(".py"):
             read = _python_literals
         elif rel.startswith(NODE_SCRIPTS) and rel.endswith(".cjs"):
             read = _js_literals
