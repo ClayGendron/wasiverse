@@ -552,6 +552,141 @@ fn a_run_records_its_file_calls_under_a_mount_the_caller_serves() {
     assert_eq!(refused.paths, ["/work/out.txt"]);
 }
 
+/// A file the caller serves, which takes each write and refuses to keep it when the handle is
+/// closed with its writes, and fails on any other call.
+struct RefusesAtClose(Errno);
+
+impl HandleFileProvider for RefusesAtClose {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        match request {
+            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle {
+                handle: 1,
+                stat: wasiverse::FileStat::regular(1, 0, 0),
+            })),
+            FsRequest::StatHandle { .. } => {
+                Ok(FsReply::Stat(wasiverse::FileStat::regular(1, 0, 0)))
+            }
+            FsRequest::Write { data, .. } => Ok(FsReply::Written(data.len() as u64)),
+            FsRequest::Close { commit: true, .. } => Err(FsError::errno(self.0)),
+            FsRequest::Close { .. } => Ok(FsReply::Unit),
+            FsRequest::ReadAt { .. } => Err(FsError::fault(Errno::Io, "the disk is gone")),
+            _ => Err(FsError::errno(Errno::NoSys)),
+        }
+    }
+}
+
+/// Open `out.txt` in the folder at descriptor 3 to write, write to it, read from it, and then
+/// close it, or exit with it still open.
+fn write_then(close: bool) -> Vec<u8> {
+    let end = if close {
+        "(drop (call $fd_close (local.get $fd)))"
+    } else {
+        "(call $proc_exit (i32.const 0))"
+    };
+    wat::parse_str(format!(
+        r#"(module
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_pread"
+    (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 64) "out.txt")
+  (data (i32.const 80) "saved")
+  (func (export "_start")
+    (local $fd i32)
+    (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 64) (i32.const 7)
+      (i32.const 9) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 24)))
+    (local.set $fd (i32.load (i32.const 24)))
+    (i32.store (i32.const 0) (i32.const 80))
+    (i32.store (i32.const 4) (i32.const 5))
+    (drop (call $fd_write (local.get $fd) (i32.const 0) (i32.const 1) (i32.const 16)))
+    (i32.store (i32.const 0) (i32.const 200))
+    (i32.store (i32.const 4) (i32.const 5))
+    (drop (call $fd_pread (local.get $fd) (i32.const 0) (i32.const 1) (i64.const 0) (i32.const 16)))
+    {end}))"#
+    ))
+    .unwrap()
+}
+
+fn refusing_mount(errno: Errno) -> RunOptions {
+    RunOptions {
+        mounts: vec![Mount {
+            sandbox_path: "/work".to_string(),
+            writable: true,
+            source: MountSource::Provider(Arc::new(RefusesAtClose(errno))),
+        }],
+        ..RunOptions::default()
+    }
+}
+
+fn refusals(
+    done: &wasiverse::Completed,
+) -> Vec<(String, String, Vec<String>, Errno, String, String)> {
+    done.files
+        .refused
+        .iter()
+        .map(|r| {
+            let r = r.clone();
+            (r.mount, r.method, r.paths, r.errno, r.at, r.cause)
+        })
+        .collect()
+}
+
+#[test]
+fn the_record_names_a_write_the_folder_refused_at_close_or_at_exit_by_its_sandbox_path() {
+    let wv = front_door();
+    let closed = wv
+        .run_wasm(&write_then(true), &["w"], refusing_mount(Errno::NoSpc))
+        .unwrap();
+    let at = |at: &str, cause: &str| {
+        vec![(
+            "/work".to_string(),
+            "close".to_string(),
+            vec!["/work/out.txt".to_string()],
+            Errno::NoSpc,
+            at.to_string(),
+            cause.to_string(),
+        )]
+    };
+    assert_eq!(refusals(&closed), at("close", "refused"));
+    assert_eq!(closed.files.refused_total, 1);
+    let faults: Vec<_> = closed
+        .files
+        .faults
+        .iter()
+        .map(|f| (f.method.as_str(), f.path.as_str(), f.error.as_str()))
+        .collect();
+    assert_eq!(faults, [("read_at", "/work/out.txt", "the disk is gone")]);
+
+    let exited = wv
+        .run_wasm(&write_then(false), &["w"], refusing_mount(Errno::NoSpc))
+        .unwrap();
+    assert_eq!(exited.exit_code, Some(0));
+    assert_eq!(refusals(&exited), at("exit", "refused"));
+}
+
+#[test]
+fn the_record_names_a_write_to_a_read_only_mount_as_refused_at_the_call() {
+    let wv = front_door();
+    let mut opts = refusing_mount(Errno::NoSpc);
+    opts.mounts[0].writable = false;
+    let done = wv.run_wasm(&write_then(true), &["w"], opts).unwrap();
+    assert_eq!(
+        refusals(&done),
+        [(
+            "/work".to_string(),
+            "open".to_string(),
+            vec!["/work/out.txt".to_string()],
+            Errno::Perm,
+            "call".to_string(),
+            "read-only".to_string(),
+        )]
+    );
+}
+
 #[test]
 fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
     let store = tempfile::TempDir::new().unwrap();

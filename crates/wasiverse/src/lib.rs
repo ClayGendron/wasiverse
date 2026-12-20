@@ -53,7 +53,9 @@ pub use program::Program;
 pub use session::Session;
 pub use snapshot::{DownloadedFile, Snapshot, SnapshotOrigin};
 pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
-pub use wasiverse_wasi_p1::{Errno, FileRecord, FsError, FsReply, FsRequest};
+pub use wasiverse_wasi_p1::{
+    Errno, FileFault, FileRecord, FsError, FsReply, FsRequest, RefusedWrite,
+};
 // The parts of a file request and of its reply, which a `HandleFileProvider` reads and writes.
 pub use wasiverse_wasi_p1::{
     AccessMode, DirEntry, DirPage, FdFlags, FileStat, FileType, OpenFlags, OpenedHandle, TimeSpec,

@@ -455,7 +455,8 @@ class _AwaitableAnswerProvider(SyncProvider):
 def test_what_cannot_be_known_beforehand_keeps_its_recorded_fault() -> None:
     done = wasiverse.run_wasm(cat_module(), mounts=[Mount(_AwaitableAnswerProvider(DATA), "/")])
     assert done.exit_code != 0
-    assert [(f.method, f.error) for f in done.files.faults] == [("read", "bad answer: coroutine")]
+    faults = [(f.method, f.error) for f in done.files.faults]
+    assert faults == [("open", "read: bad answer: coroutine")]
 
 
 def test_a_session_over_an_async_provider_runs_async_as_before(artifacts_ready: Path) -> None:

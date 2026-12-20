@@ -334,12 +334,11 @@ def test_mount_provider_reads_writes_faults_refusals_and_max_file_calls(
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.strip() == b"mount-ok"
     assert prov.files["/c.txt"] == b"beta"
-    assert done.files is not None
-    assert done.files.calls["read"] >= 1
-    assert any(f.path == "/bad.txt" and "RuntimeError" in f.error for f in done.files.faults)
+    assert done.files.calls["read_at"] >= 1
+    assert any(f.path == "/m/bad.txt" and "RuntimeError" in f.error for f in done.files.faults)
     assert done.files.refused_total >= 1
     assert any(
-        r.paths == ("/denied.txt",) and r.errno == wasiverse.Errno.EACCES
+        r.paths == ("/m/denied.txt",) and r.errno == wasiverse.Errno.EACCES
         for r in done.files.refused
     )
 
@@ -584,9 +583,9 @@ def test_the_staged_bytes_bound_is_the_front_doors() -> None:
 
     for memory, bound in ((64 << 10, 64 << 10), (None, 64 << 20), (1 << 30, 64 << 20)):
         limits = _validate._check_limits({"max_memory_bytes": memory})
-        assert _run.dispatcher((), limits).recorder.staging_limit == bound
+        assert _run.dispatcher((), limits).staging.staging_limit == bound
     # A call that names no memory limit gets the front door's, and the bound that follows from it.
-    assert _run.dispatcher((), _validate._check_limits({})).recorder.staging_limit == 64 << 20
+    assert _run.dispatcher((), _validate._check_limits({})).staging.staging_limit == 64 << 20
 
 
 def test_a_second_large_file_in_a_served_mount_is_refused(artifacts_ready: Path) -> None:

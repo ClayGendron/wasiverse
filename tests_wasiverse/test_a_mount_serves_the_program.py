@@ -58,8 +58,8 @@ def test_a_mount_serves_reads_with_one_provider_call_each(
     """A read makes one `read`; a listing of the mount, or of a folder in it, one `stat` and one
     `list`; a stat one `stat`. The bytes are the provider's; an open mount file reads with
     `os.read` and is ready to `select.poll`, `selectors` and `select.select`, with no further
-    call; the record's counts are the provider's own; a grant beside the mount reads as
-    before and costs the provider nothing."""
+    call; a grant beside the mount reads as before and costs the provider nothing; the run's
+    file record counts the program's file calls to the mount and the grant alike."""
     (tmp_path / "in.csv").write_text("a,b\n1,2\n")
     provider = MemoryProvider()
     done = wasiverse.run(
@@ -82,8 +82,15 @@ def test_a_mount_serves_reads_with_one_provider_call_each(
         ["select", True, {}],
         ["grant", "a,b\n1,2\n", {}],
     ], done.stdout
-    assert done.files is not None
-    assert dict(done.files.calls) == provider.calls == NO_CALLS | {"stat": 4, "list": 2, "read": 2}
+    assert provider.calls == NO_CALLS | {"stat": 4, "list": 2, "read": 2}
+    assert dict(done.files.calls) == {
+        "open": 5,
+        "stat_handle": 3,
+        "read_at": 5,
+        "readdir_page": 2,
+        "stat_path": 2,
+        "close": 5,
+    }
     assert done.files.faults == ()
 
 
@@ -276,8 +283,9 @@ STAT_LOOP = (
 
 def test_the_file_call_limit_stops_the_run(artifacts_ready: Path) -> None:
     """At `max_file_calls` the run stops, named "out of file calls", with no exit code, after
-    exactly that many provider calls and before the line after the loop; the same with a
-    `cancel` never set. With no limit named, the run stops after 10,000 calls."""
+    exactly that many provider calls, which the record counts, and before the line after the
+    loop; the same with a `cancel` never set. With no limit named, the run stops after 10,000
+    calls."""
     for cancel in (None, threading.Event()):
         provider = MemoryProvider()
         done = wasiverse.run(
@@ -290,7 +298,7 @@ def test_the_file_call_limit_stops_the_run(artifacts_ready: Path) -> None:
         )
         assert (done.exit_code, done.stopped, done.stdout) == (None, "out of file calls", b"")
         assert provider.calls == NO_CALLS | {"stat": 5}, (cancel, provider.calls)
-        assert done.files is not None and dict(done.files.calls) == provider.calls
+        assert dict(done.files.calls) == {"stat_path": 5}
     provider = MemoryProvider()
     done = wasiverse.run(
         "python", ["-c", STAT_LOOP.format(n=10_001)], mounts=[Mount(provider, "/work")]
@@ -460,7 +468,8 @@ class _TwentyFiles:
 def test_the_open_file_cap_holds(artifacts_ready: Path, tmp_path: Path) -> None:
     """Under `max_open_files=8` the program opens exactly 8 files, then gets EMFILE and runs on;
     a close frees one slot; mount files count with grant files, and a refused mount open makes
-    no provider call. With no cap named, 20 files open; `run_async` keeps its own cap."""
+    no provider call and no file call in the record. With no cap named, 20 files open;
+    `run_async` keeps its own cap."""
     import asyncio
 
     for i in range(20):
@@ -476,7 +485,8 @@ def test_the_open_file_cap_holds(artifacts_ready: Path, tmp_path: Path) -> None:
     )
     assert (done.exit_code, done.stopped) == (0, None), done
     assert done.stdout == b"8 True EMFILE EMFILE EMFILE 8\n", done
-    assert done.files is not None and done.files.calls["read"] == 4 == provider.reads
+    assert provider.reads == 4
+    assert dict(done.files.calls) == {"open": 18, "close": 10}
 
     first = "import os\nprint(len([os.open('/w/f%d' % i, os.O_RDONLY) for i in range(20)]))\n"
     done = wasiverse.run("python", ["-c", first], grants=grants)

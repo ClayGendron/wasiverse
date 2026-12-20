@@ -123,7 +123,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A file's writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes the file, and those to a file still open reach it when the program exits. A stop at a limit throws those away. The functions may return promises in `runAsync`. The result's `files` counts the calls each function answered.
+A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A file's writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes the file, and those to a file still open reach it when the program exits. A stop at a limit throws those away. The functions may return promises in `runAsync`. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
 
 Two other sources need no functions of this shape. `{ files, dirs }` serves files from memory, by path, with empty folders. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
 
@@ -440,6 +440,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 |---|---|
 | `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, `tools`, `value`, `displays`, and `displaysTruncated` |
 | `Display` | `data`, the content by MIME type, `truncated`, the types cut to fit, and `stdoutAt` and `stderrAt`, the bytes of each stream written before it |
+| `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
 | `Session` | `run`, `runAsync`, `snapshot`, `close`, `program`, `endedReason`, and `shutdownOutcome` |
 | `Snapshot` | `check()`, `save(path)`, `Snapshot.load(path)`, `memory`, and `origin`, which names the program that made it |
 | `Tool` | What `tool` made, with its name, description, schemas, and `timeoutMs` |

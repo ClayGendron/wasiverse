@@ -392,9 +392,10 @@ def test_each_wrong_answer_from_a_provider_is_an_error_and_a_fault() -> None:
     """Each wrong answer a mount provider can give (it raises, answers with the wrong type, names
     an entry that could climb or collide, gives a Stat with a lie in it, or answers with an
     object whose class or name raises when read) is EIO to the program and a fault, with the
-    method, path and a readable reason, to the caller; an answer past the size bound is EFBIG and
-    no fault. The program runs on to exit 0, says nothing on stderr, and nothing is warned of
-    (not even a coroutine never awaited)."""
+    file call, the path in the sandbox and a readable reason that begins with the provider's
+    method, to the caller; an answer past the size bound is EFBIG and no fault. The program
+    runs on to exit 0, says nothing on stderr, and nothing is warned of (not even a coroutine
+    never awaited)."""
     names = list(WRONG_ANSWERS)
     providers = [_Faulty(WRONG_ANSWERS[n][0], WRONG_ANSWERS[n][1]) for n in names]
     with warnings.catch_warnings(record=True) as caught:
@@ -412,10 +413,11 @@ def test_each_wrong_answer_from_a_provider_is_an_error_and_a_fault() -> None:
     assert json.loads(done.stdout) == want
     faults = [(f.method, f.path, f.error) for f in done.files.faults]
     expected = []
-    for name in names[:-1]:
+    file_call = {"read": "open", "stat": "stat_path", "list": "readdir_page"}
+    for i, name in enumerate(names[:-1]):
         method, _, error = WRONG_ANSWERS[name]
-        path = "/" if method == "list" or name == "root a file" else "/x"
-        expected.append((method, path, error))
+        path = f"/c{i}" if method == "list" or name == "root a file" else f"/c{i}/x"
+        expected.append((file_call[method], path, f"{method}: {error}"))
     assert faults == expected
     assert [str(w.message) for w in caught] == []
 
@@ -530,7 +532,7 @@ def test_an_os_error_a_provider_raises_maps_to_its_errno_or_to_eio() -> None:
     expected = [fault for *_, fault in RAISED if fault is not None]
     assert len(faults) == len(expected), faults
     for got, want in zip(faults, expected, strict=True):
-        assert got.startswith(want), (got, want)
+        assert got.startswith(f"read: {want}"), (got, want)
     assert _ErrnoProperty.read_by == _MaskedOSError.read_by == _MaskedError.read_by == []
 
 
@@ -592,7 +594,8 @@ print(json.dumps(out))
 def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> None:
     """A wrong answer from a writable provider is EIO where the program can see it (at open, at
     close, at the call), and for every point, the exit too, a RefusedWrite with cause "fault" and
-    a fault with a readable reason. Nothing is warned of."""
+    a fault with a readable reason that begins with the provider's method, each named by the
+    file call that failed. Nothing is warned of."""
     provider = MemoryProvider()
     names = list(WRONG_WRITE_ANSWERS)
     for i, name in enumerate(names):
@@ -625,23 +628,24 @@ def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> Non
     want = []
     for i in range(len(names)):
         want += [
-            (f"/open{i}", "write", Errno.EIO, "open", "fault", "/w"),
-            (f"/close{i}", "write", Errno.EIO, "close", "fault", "/w"),
-            (f"/call{i}", "mkdir", Errno.EIO, "call", "fault", "/w"),
-            (f"/exit{i}", "write", Errno.EIO, "exit", "fault", "/w"),
+            (f"/w/open{i}", "open", Errno.EIO, "call", "fault", "/w"),
+            (f"/w/close{i}", "close", Errno.EIO, "close", "fault", "/w"),
+            (f"/w/call{i}", "mkdir", Errno.EIO, "call", "fault", "/w"),
+            (f"/w/exit{i}", "close", Errno.EIO, "exit", "fault", "/w"),
         ]
     assert refused == sorted(want)
     assert all(isinstance(r, RefusedWrite) for r in done.files.refused)
     faults = {(f.method, f.path): f.error for f in done.files.faults}
     for i, name in enumerate(names):
         error = WRONG_WRITE_ANSWERS[name][1]
-        for method, path in (
-            ("write", "open"),
-            ("write", "close"),
-            ("mkdir", "call"),
-            ("write", "exit"),
+        for file_call, path, method in (
+            ("open", "open", "write"),
+            ("close", "close", "write"),
+            ("mkdir", "call", "mkdir"),
+            ("close", "exit", "write"),
         ):
-            assert faults.get((method, f"/{path}{i}")) == error, (name, path, faults)
+            got = faults.get((file_call, f"/w/{path}{i}"))
+            assert got == f"{method}: {error}", (name, path, faults)
     assert len(faults) == 4 * len(names)
     assert [str(w.message) for w in caught] == []
 

@@ -92,6 +92,18 @@ Grants and mounts sit on top of the root at their own paths. The root is checked
 
 A mount is a folder whose files come from your code instead of your disk. You write a provider, an object of yours that answers the program's file calls. The program sees its answers as files. A mount can serve records from a database as files, or keep what a program writes in memory for you to read after the run. The [Python](python.md) page lists the calls a provider answers.
 
+## The File Record
+
+Every result has `files`, the record of what the program's file calls did. It means the same in every library, and a run with no file calls has an empty one. A session's turn has a record of its own.
+
+- `calls` counts the program's file calls to its root, its grants, and its mounts, by the name of each call, such as `open`, `read_at`, `write`, and `stat_path`. These are the calls `max_file_calls` limits. Calls to the program's own files, such as Python's library, are not counted.
+- `faults` lists each call your code answered wrongly. A provider that raised an error that names no errno, or gave an answer of the wrong kind, made a fault. Each has the call, the path in the sandbox, and the reason. For a mount served by path, the reason begins with the name of the provider's method that failed, such as `read`.
+- `refused` lists each write that did not reach its folder. Each has the path of the mount or grant, the call, the paths in the sandbox, the errno, `at`, and `cause`. `at` is where it was refused: `"call"`, at a `"close"`, at a `"sync"`, or at the `"exit"` of the run or the end of the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, or a `"limit"`.
+
+At the program's own call, a write counts as refused when the folder is read-only, says no, or has no room, or when your code fails. An answer such as "exists" or "not found" is the program's to handle, and is not a refusal. Writes handed over at a close, a sync, or the end are refused whatever the error, because the program may never learn of it.
+
+The record keeps the first 1,000 faults and the first 1,000 refused writes, and `refused_total` counts every refused write. Node names it `refusedTotal`. An errno is `Errno.EPERM` in Python, `"EPERM"` in Node, and `Errno::Perm` in Rust.
+
 ## The Network
 
 No program can reach the network. WASI's socket calls are answered "not supported", and no option turns them on. Starting a process or a thread fails too.

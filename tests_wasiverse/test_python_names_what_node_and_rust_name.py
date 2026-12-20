@@ -81,7 +81,7 @@ def test_a_mount_names_what_its_source_serves() -> None:
 def test_max_staged_bytes_is_the_limit_the_mounts_are_held_to() -> None:
     limits = _validate._check_limits({"max_staged_bytes": 10})
     assert limits == {"max_staged_bytes": 10}
-    assert _run.dispatcher((), limits).recorder.staging_limit == 10
+    assert _run.dispatcher((), limits).staging.staging_limit == 10
     # `None` is the default bound, never no bound, so it is not sent.
     assert "max_staged_bytes" not in _validate._check_limits({"max_staged_bytes": None})
 

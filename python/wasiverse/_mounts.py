@@ -2,8 +2,9 @@
 
 Handles both synchronous and `async def` Python providers seamlessly over `wasiverse-core`'s
 18-operation handle-based `FsRequest` yield protocol. Catches `Exception` (never `BaseException`,
-so `KeyboardInterrupt` and `SystemExit` propagate cleanly), maps `OSError` by errno/class name to
-WASI `Errno`, and records `FileRecord` (`calls`, `faults`, `refused`, `refused_total`).
+so `KeyboardInterrupt` and `SystemExit` propagate cleanly) and maps `OSError` by errno/class name
+to WASI `Errno`. A provider that fails is answered as a fault with its reason, which the file
+layer records in the run's `FileRecord`, as it records every library's.
 """
 
 from __future__ import annotations
@@ -11,25 +12,14 @@ from __future__ import annotations
 import errno as _host_errno
 import hashlib
 import inspect
-import types
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from wasiverse._types import (
-    Errno,
-    FileFault,
-    FileRecord,
-    Mount,
-    RefusedWrite,
-    Stat,
-)
+from wasiverse._types import Errno, Mount, Stat
 
 if TYPE_CHECKING:
     from wasiverse._types import HandleFileProvider
 
-_MAX_FAULTS = 1000
-_MAX_REFUSED = 1000
 # The methods `_PathMountAdapter` calls on a `Mount` provider: the first group on every mount, the
 # second only on a writable one.
 _READ_METHODS = ("stat", "list", "read")
@@ -135,23 +125,12 @@ class _StagedHandle:
     unlinked: bool = False
 
 
-class _MountRecorder:
-    """Shared `FileRecord` and aggregate staging-byte accumulator across all host mounts."""
+class _Staging:
+    """The bytes the open handles of all of a run's path mounts hold, against one limit."""
 
     def __init__(self, *, staging_limit: int) -> None:
-        self.calls: dict[str, int] = {m: 0 for m in _ALL_METHODS}
-        self.faults: list[FileFault] = []
-        self.refused: list[RefusedWrite] = []
-        self.refused_total: int = 0
         self.staging_limit: int = max(0, staging_limit)
         self.staged_bytes: int = 0
-
-    def reset_turn(self) -> None:
-        """Reset per-turn call/fault/refused counters while keeping staged-byte reservations."""
-        self.calls = {m: 0 for m in _ALL_METHODS}
-        self.faults = []
-        self.refused = []
-        self.refused_total = 0
 
     def try_reserve(self, old_held: int, new_held: int) -> bool:
         """Reserve `new_held` bytes in place of `old_held`, returning False if over the limit."""
@@ -170,56 +149,6 @@ class _MountRecorder:
         if held > 0:
             self.staged_bytes = max(0, self.staged_bytes - held)
 
-    def note_call(self, method: str) -> None:
-        self.calls[method] = self.calls.get(method, 0) + 1
-
-    def note_fault(self, method: str, path: str, error: str) -> None:
-        if len(self.faults) < _MAX_FAULTS:
-            self.faults.append(FileFault(method, path, error))
-
-    def note_refused(
-        self,
-        mount: str,
-        method: str,
-        paths: tuple[str, ...],
-        errno: Errno,
-        at: str,
-        cause: str,
-    ) -> None:
-        self.refused_total += 1
-        if len(self.refused) < _MAX_REFUSED:
-            self.refused.append(RefusedWrite(mount, method, paths, errno, at, cause))
-
-    def snapshot(self, *, native_record: Mapping[str, Any] | None = None) -> FileRecord:
-        refused = list(self.refused)
-        refused_total = self.refused_total
-        if native_record is not None:
-            for item in native_record.get("refused", ()):
-                mount, method, paths, errno_num, at, cause = item
-                if cause == "limit":
-                    try:
-                        code = Errno(int(errno_num))
-                    except ValueError:
-                        code = Errno.EIO
-                    refused_total += 1
-                    if len(refused) < _MAX_REFUSED:
-                        refused.append(
-                            RefusedWrite(
-                                str(mount),
-                                str(method),
-                                tuple(str(p) for p in paths),
-                                code,
-                                str(at),
-                                str(cause),
-                            )
-                        )
-        return FileRecord(
-            calls=types.MappingProxyType(dict(self.calls)),
-            faults=tuple(self.faults),
-            refused=tuple(refused),
-            refused_total=refused_total,
-        )
-
 
 def _err_reply(
     seq: int, errno: Errno, *, is_fault: bool = False, message: str = ""
@@ -236,17 +165,31 @@ def _err_reply(
 class _PathMountAdapter:
     """Adapts a path-based `FileProvider` / `WritableFileProvider` to the 18-op handle protocol."""
 
-    def __init__(self, mount: Mount, recorder: _MountRecorder) -> None:
+    def __init__(self, mount: Mount, staging: _Staging) -> None:
         self.mount = mount
         self.provider: Any = mount.source
         self.guest = mount.sandbox_path
         self.writable = mount.writable
-        self.rec = recorder
+        self.rec = staging
         self._next_handle = 1
         self._handles: dict[int, _StagedHandle] = {}
+        # The first way the provider failed while one request was answered, which its error
+        # reply carries to the file layer's record: the method that failed and why.
+        self._failed: str | None = None
+
+    def _fault(self, method: str, reason: str) -> None:
+        if self._failed is None:
+            self._failed = f"{method}: {reason}"
+
+    def _as_answered(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """The reply, marked a fault with the provider's reason when the provider failed."""
+        failed, self._failed = self._failed, None
+        if failed is not None and "errno" in reply:
+            reply["is_fault"] = True
+            reply["message"] = failed
+        return reply
 
     def _call_sync(self, method: str, path: str, fn: Any, *args: Any) -> tuple[bool, Any]:
-        self.rec.note_call(method)
         try:
             res = fn(*args)
             try:
@@ -257,21 +200,20 @@ class _PathMountAdapter:
                 close = getattr(res, "close", None)
                 if callable(close):
                     close()
-                self.rec.note_fault(method, path, f"bad answer: {type(res).__name__}")
+                self._fault(method, f"bad answer: {type(res).__name__}")
                 return False, Errno.EIO
             return True, res
         except OSError as e:
             code = _oserror_to_errno(e)
             if code is not None:
                 return False, code
-            self.rec.note_fault(method, path, _described(e))
+            self._fault(method, _described(e))
             return False, Errno.EIO
         except Exception as e:
-            self.rec.note_fault(method, path, _described(e))
+            self._fault(method, _described(e))
             return False, Errno.EIO
 
     async def _call_async(self, method: str, path: str, fn: Any, *args: Any) -> tuple[bool, Any]:
-        self.rec.note_call(method)
         try:
             res = fn(*args)
             try:
@@ -285,10 +227,10 @@ class _PathMountAdapter:
             code = _oserror_to_errno(e)
             if code is not None:
                 return False, code
-            self.rec.note_fault(method, path, _described(e))
+            self._fault(method, _described(e))
             return False, Errno.EIO
         except Exception as e:
-            self.rec.note_fault(method, path, _described(e))
+            self._fault(method, _described(e))
             return False, Errno.EIO
 
     def _parse_stat_result(
@@ -300,7 +242,7 @@ class _PathMountAdapter:
             return None, res
         st = _validate_stat(res, path=path)
         if st is None:
-            self.rec.note_fault("stat", path, f"bad answer: {type(res).__name__}")
+            self._fault("stat", f"bad answer: {type(res).__name__}")
             return None, Errno.EIO
         st["ino"] = _path_ino(path)
         return st, None
@@ -319,26 +261,21 @@ class _PathMountAdapter:
                         return None, Errno.EFBIG
                     return view.tobytes(), None
             except Exception as e:
-                self.rec.note_fault("read", path, _described(e))
+                self._fault("read", _described(e))
                 return None, Errno.EIO
-        self.rec.note_fault("read", path, f"bad answer: {type(res).__name__}")
+        self._fault("read", f"bad answer: {type(res).__name__}")
         return None, Errno.EIO
 
     def _parse_write_result(
         self, method: str, paths: tuple[str, ...], at: str, ok: bool, res: Any
     ) -> Errno | None:
         if not ok:
-            code = res if type(res) is Errno else Errno.EIO
-            cause = "fault" if code == Errno.EIO else "refused"
-            self.rec.note_refused(self.guest, method, paths, code, at, cause)
-            return code
+            return res if type(res) is Errno else Errno.EIO
         if res is None:
             return None
         if type(res) is Errno:
-            self.rec.note_refused(self.guest, method, paths, res, at, "refused")
             return res
-        self.rec.note_fault(method, paths[0], f"bad answer: {type(res).__name__}")
-        self.rec.note_refused(self.guest, method, paths, Errno.EIO, at, "fault")
+        self._fault(method, f"bad answer: {type(res).__name__}")
         return Errno.EIO
 
     def _parse_list_result(
@@ -349,22 +286,22 @@ class _PathMountAdapter:
         if type(res) is Errno:
             return None, res
         if issubclass(type(res), (str, bytes, bytearray)):
-            self.rec.note_fault("list", path, f"bad answer: {type(res).__name__}")
+            self._fault("list", f"bad answer: {type(res).__name__}")
             return None, Errno.EIO
         try:
             it = iter(res)
         except TypeError:
-            self.rec.note_fault("list", path, f"bad answer: {type(res).__name__}")
+            self._fault("list", f"bad answer: {type(res).__name__}")
             return None, Errno.EIO
         except Exception as e:
-            self.rec.note_fault("list", path, _described(e))
+            self._fault("list", _described(e))
             return None, Errno.EIO
         entries: list[tuple[str, str, int]] = []
         seen: set[str] = set()
         try:
             for item in it:
                 if type(item) is not tuple or len(item) != 2:
-                    self.rec.note_fault("list", path, "bad answer: list entry must be (name, kind)")
+                    self._fault("list", "bad answer: list entry must be (name, kind)")
                     return None, Errno.EIO
                 name, kind = item
                 if (
@@ -376,15 +313,15 @@ class _PathMountAdapter:
                     or name in seen
                     or kind not in ("file", "dir")
                 ):
-                    self.rec.note_fault("list", path, f"bad answer: list invalid entry {item!r}")
+                    self._fault("list", f"bad answer: list invalid entry {item!r}")
                     return None, Errno.EIO
                 try:
                     encoded = name.encode("utf-8")
                 except UnicodeEncodeError:
-                    self.rec.note_fault("list", path, "bad answer: list entry has lone surrogate")
+                    self._fault("list", "bad answer: list entry has lone surrogate")
                     return None, Errno.EIO
                 if len(encoded) > 255:
-                    self.rec.note_fault("list", path, "bad answer: list entry name too long")
+                    self._fault("list", "bad answer: list entry name too long")
                     return None, Errno.EIO
                 seen.add(name)
                 child = f"/{name}" if path == "/" else f"{path}/{name}"
@@ -393,10 +330,10 @@ class _PathMountAdapter:
             code = _oserror_to_errno(e)
             if code is not None:
                 return None, code
-            self.rec.note_fault("list", path, _described(e))
+            self._fault("list", _described(e))
             return None, Errno.EIO
         except Exception as e:
-            self.rec.note_fault("list", path, _described(e))
+            self._fault("list", _described(e))
             return None, Errno.EIO
         return entries, None
 
@@ -456,6 +393,14 @@ class _PathMountAdapter:
                 st.path = dst + st.path[len(src) :]
 
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
+        self._failed = None
+        return self._as_answered(self._answer_sync(seq, req))
+
+    async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
+        self._failed = None
+        return self._as_answered(await self._answer_async(seq, req))
+
+    def _answer_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         op = req["op"]
         if op == "stat_path":
             path = _check_virtual_path(req["path"])
@@ -494,7 +439,7 @@ class _PathMountAdapter:
             return self._path_write_sync(seq, op, req)
         return _err_reply(seq, Errno.ENOTSUP)
 
-    async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
+    async def _answer_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         op = req["op"]
         if op == "stat_path":
             path = _check_virtual_path(req["path"])
@@ -717,7 +662,6 @@ class _PathMountAdapter:
         new_size = max(len(st.buf), end)
         if new_size > len(st.buf):
             if not self.rec.try_reserve(st.held, new_size):
-                self.rec.note_refused(self.guest, "write", (st.path,), Errno.EFBIG, "call", "limit")
                 return _err_reply(seq, Errno.EFBIG)
             st.held = new_size
             st.buf.extend(b"\x00" * (new_size - len(st.buf)))
@@ -737,7 +681,6 @@ class _PathMountAdapter:
             return _err_reply(seq, Errno.EINVAL)
         if size > len(st.buf):
             if not self.rec.try_reserve(st.held, size):
-                self.rec.note_refused(self.guest, "write", (st.path,), Errno.EFBIG, "call", "limit")
                 return _err_reply(seq, Errno.EFBIG)
             st.held = size
             st.buf.extend(b"\x00" * (size - len(st.buf)))
@@ -968,12 +911,11 @@ _HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "remove", "rmdir"
 class _HandleMountAdapter:
     """Direct 18-operation dispatcher for a mount whose provider answers by handle."""
 
-    def __init__(self, mount: Mount, recorder: _MountRecorder) -> None:
+    def __init__(self, mount: Mount) -> None:
         self.mount = mount
         self.provider = cast("HandleFileProvider", mount.source)
         self.guest = mount.sandbox_path
         self.writable = mount.writable
-        self.rec = recorder
 
     def _invoke_op(self, req: dict[str, Any]) -> tuple[str, str, Any]:
         op: str = req["op"]
@@ -1056,8 +998,9 @@ class _HandleMountAdapter:
             handle, stat_obj = res
             st = _validate_stat(stat_obj, path=path)
             if st is None:
-                self.rec.note_fault(op, path, f"bad answer: {type(stat_obj).__name__}")
-                return _err_reply(seq, Errno.EIO, is_fault=True)
+                return _err_reply(
+                    seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(stat_obj).__name__}"
+                )
             st["ino"] = _path_ino(path)
             return {"seq": seq, "kind": "fs", "reply": "opened", "handle": int(handle), "stat": st}
         if op == "read_at":
@@ -1067,8 +1010,9 @@ class _HandleMountAdapter:
         if op in ("stat_handle", "stat_path"):
             st = _validate_stat(res, path=path)
             if st is None:
-                self.rec.note_fault(op, path, f"bad answer: {type(res).__name__}")
-                return _err_reply(seq, Errno.EIO, is_fault=True)
+                return _err_reply(
+                    seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
+                )
             st["ino"] = _path_ino(path or str(seq))
             return {"seq": seq, "kind": "fs", "reply": "stat", "stat": st}
         if op == "readdir_page":
@@ -1087,29 +1031,26 @@ class _HandleMountAdapter:
 
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         op = req["op"]
-        self.rec.note_call(op)
         try:
             op, path, res = self._invoke_op(req)
             if inspect.isawaitable(res):
                 close = getattr(res, "close", None)
                 if callable(close):
                     close()
-                self.rec.note_fault(op, path, f"bad answer: {type(res).__name__}")
-                return _err_reply(seq, Errno.EIO, is_fault=True)
+                return _err_reply(
+                    seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
+                )
             return self._encode_result(seq, op, path, res)
         except OSError as e:
             code = _oserror_to_errno(e)
             if code is not None:
                 return _err_reply(seq, code)
-            self.rec.note_fault(op, str(req.get("path", "")), _described(e))
-            return _err_reply(seq, Errno.EIO, is_fault=True)
+            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
         except Exception as e:
-            self.rec.note_fault(op, str(req.get("path", "")), _described(e))
-            return _err_reply(seq, Errno.EIO, is_fault=True)
+            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
 
     async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         op = req["op"]
-        self.rec.note_call(op)
         try:
             op, path, res = self._invoke_op(req)
             if inspect.isawaitable(res):
@@ -1119,11 +1060,9 @@ class _HandleMountAdapter:
             code = _oserror_to_errno(e)
             if code is not None:
                 return _err_reply(seq, code)
-            self.rec.note_fault(op, str(req.get("path", "")), _described(e))
-            return _err_reply(seq, Errno.EIO, is_fault=True)
+            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
         except Exception as e:
-            self.rec.note_fault(op, str(req.get("path", "")), _described(e))
-            return _err_reply(seq, Errno.EIO, is_fault=True)
+            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
 
 
 class _MountDispatcher:
@@ -1135,14 +1074,14 @@ class _MountDispatcher:
         *,
         staging_limit: int,
     ) -> None:
-        self.recorder = _MountRecorder(staging_limit=staging_limit)
+        self.staging = _Staging(staging_limit=staging_limit)
         self._adapters: dict[int, _PathMountAdapter | _HandleMountAdapter] = {}
         self.native_specs: list[dict[str, Any]] = []
         for idx, m in enumerate(mounts, start=1):
             if m._serves_handles:
-                self._adapters[idx] = _HandleMountAdapter(m, self.recorder)
+                self._adapters[idx] = _HandleMountAdapter(m)
             else:
-                self._adapters[idx] = _PathMountAdapter(m, self.recorder)
+                self._adapters[idx] = _PathMountAdapter(m, self.staging)
             self.native_specs.append(
                 {
                     "kind": "host",
@@ -1151,10 +1090,6 @@ class _MountDispatcher:
                     "writable": m.writable,
                 }
             )
-
-    @property
-    def active(self) -> bool:
-        return bool(self._adapters)
 
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         adapter = self._adapters.get(int(req["mount_id"]))

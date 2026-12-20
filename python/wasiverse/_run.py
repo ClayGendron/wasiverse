@@ -11,6 +11,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import os
+import types
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -21,10 +22,14 @@ from wasiverse._types import (
     Completed,
     Determinism,
     Display,
+    Errno,
+    FileFault,
+    FileRecord,
     Grant,
     Mount,
     OutputChunk,
     OutputFeed,
+    RefusedWrite,
 )
 from wasiverse._validate import (
     _check_argv,
@@ -165,13 +170,8 @@ def dispatcher(mounts: tuple[Mount, ...], limits: Mapping[str, Any]) -> _mounts.
     return _mounts._MountDispatcher(mounts, staging_limit=staging)
 
 
-def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
+def completed(out: Mapping[str, Any]) -> Completed:
     """The caller's `Completed` from what wasiverse returned."""
-    files = (
-        dispatch.recorder.snapshot(native_record=out.get("file_record"))
-        if dispatch.active
-        else None
-    )
     value = out.get("value")
     return Completed(
         exit_code=out["exit_code"],
@@ -180,12 +180,31 @@ def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
         stopped=out["stopped"],
         fuel_used=out["fuel_used"],
         truncated=tuple(out["truncated"]),
-        files=files,
+        files=file_record(out.get("file_record")),
         tools=_door_tools.record(out.get("tools")),
         snapshot_memory_sha256=out["snapshot_memory_sha256"],
         value=None if value is None else _display(value),
         displays=tuple(_display(d) for d in out.get("displays", ())),
         displays_truncated=bool(out.get("displays_truncated")),
+    )
+
+
+def file_record(raw: Mapping[str, Any] | None) -> FileRecord:
+    """The file layer's record of a run or a turn, as Python's `FileRecord`."""
+    if raw is None:
+        return FileRecord()
+    refused = []
+    for mount, method, paths, errno_num, at, cause in raw.get("refused", ()):
+        try:
+            code = Errno(int(errno_num))
+        except ValueError:
+            code = Errno.EIO
+        refused.append(RefusedWrite(mount, method, tuple(paths), code, at, cause))
+    return FileRecord(
+        calls=types.MappingProxyType(dict(raw.get("calls", {}))),
+        faults=tuple(FileFault(*f) for f in raw.get("faults", ())),
+        refused=tuple(refused),
+        refused_total=int(raw.get("refused_total", 0)),
     )
 
 
@@ -242,7 +261,7 @@ def run_sync(call: Call, cancel: Any) -> Completed:
     run = start(call)
     try:
         out = _drive.drive_sync(run, call.answers, cancel=cancel)
-        return completed(out, call.answers.dispatcher)
+        return completed(out)
     finally:
         call.answers.close()
         run.close()
@@ -263,7 +282,7 @@ async def run_async(call: Call, executor: concurrent.futures.Executor | None) ->
                 starting.result().close()
             raise
         out = await _drive.drive_async(run, call.answers, executor=executor)
-        return completed(out, call.answers.dispatcher)
+        return completed(out)
     finally:
         call.answers.close()
         if run is not None:

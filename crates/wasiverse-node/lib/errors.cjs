@@ -167,6 +167,14 @@ function fsErr(message, code) {
   return Object.assign(new Error(message), { code });
 }
 
+const ERRNO_CODES = Object.fromEntries(Object.entries(ERRNO_NAMES).map(([code, name]) => [name, code]));
+
+// The name an error code from the engine has in `Errno`, such as `EPERM` for the engine's `Perm`,
+// so a record and a thrown error spell an errno alike.
+function errnoCode(name) {
+  return ERRNO_CODES[name] || `E${String(name).toUpperCase()}`;
+}
+
 module.exports = {
   ERROR_CODES,
   Errno,
@@ -177,5 +185,6 @@ module.exports = {
   normalizeU64Opt,
   assertNoBigInt,
   mapJsErrno,
+  errnoCode,
   fsErr,
 };

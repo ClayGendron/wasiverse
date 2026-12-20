@@ -487,23 +487,106 @@ impl WasiState {
         true
     }
 
-    /// Record a write-back refused at turn/call ending (e.g. due to `max_file_calls`).
-    pub fn record_ending_refused(
+    /// The path in the sandbox of `path`, a place in mount `mount_idx` named whole or relative
+    /// to the mount, so the record names every place as the program does.
+    pub(crate) fn sandbox_path(&self, mount_idx: usize, path: &str) -> String {
+        if path.starts_with('/') {
+            return path.to_string();
+        }
+        let mount = self.mounts[mount_idx].guest_path.trim_end_matches('/');
+        if path.is_empty() {
+            if mount.is_empty() {
+                "/".to_string()
+            } else {
+                mount.to_string()
+            }
+        } else {
+            format!("{mount}/{path}")
+        }
+    }
+
+    /// Record what a failed call says: a fault when the folder's code failed, and a refused write
+    /// when the call was to keep the program's writes. At the program's own call (`at` is
+    /// `"call"`) a write counts as refused only when the folder said no, or had no room, or the
+    /// caller's code failed, since an answer such as "exists" is the program's to handle. When a
+    /// handle's writes are handed over, at a close, a sync, or the end, any failure loses them.
+    pub(crate) fn record_failure(
         &mut self,
-        mount_path: &str,
-        guest_abs: &str,
-        errno: Errno,
-        at: &str,
-        cause: &str,
+        mount_idx: usize,
+        method: &str,
+        paths: &[String],
+        err: &FsError,
+        write_at: Option<&str>,
     ) {
-        self.file_record.record_refused(
-            mount_path,
-            "write",
-            vec![guest_abs.to_string()],
-            errno,
-            at,
-            cause,
-        );
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|p| self.sandbox_path(mount_idx, p))
+            .collect();
+        if err.is_fault {
+            let first = paths.first().cloned().unwrap_or_default();
+            self.file_record
+                .record_fault(method, &first, err.message.clone());
+        }
+        let Some(at) = write_at else { return };
+        let cause = if err.is_fault {
+            "fault"
+        } else {
+            match err.errno {
+                Errno::Fbig => "limit",
+                Errno::Perm | Errno::Acces | Errno::Rofs | Errno::NoSpc | Errno::Dquot => "refused",
+                _ if at != "call" => "refused",
+                _ => return,
+            }
+        };
+        let mount = self.mounts[mount_idx].guest_path.clone();
+        self.file_record
+            .record_refused(&mount, method, paths, err.errno, at, cause);
+    }
+
+    /// Record that the file-call limit kept a turn's end from handing descriptor `fd`'s writes
+    /// over; they stay with the descriptor for a later turn.
+    pub fn record_turn_end_limit(&mut self, fd: u32) {
+        if let Some((mount_idx, path)) = self.holds_writes(fd) {
+            let mount = self.mounts[mount_idx].guest_path.clone();
+            let path = self.sandbox_path(mount_idx, &path);
+            self.file_record
+                .record_refused(&mount, "sync", vec![path], Errno::Io, "exit", "limit");
+        }
+    }
+
+    /// The mount and path of descriptor `fd` when it is a file open to write, whose writes a
+    /// close or a sync hands over.
+    fn holds_writes(&self, fd: u32) -> Option<(usize, String)> {
+        match self.fds.get(&fd) {
+            Some(FdEntry::File {
+                mount_idx,
+                rel_path,
+                is_dir: false,
+                rights_base,
+                ..
+            }) if rights_base & rights::FD_WRITE != 0 => Some((*mount_idx, rel_path.clone())),
+            _ => None,
+        }
+    }
+
+    /// Record the writes descriptor `fd` held as refused at the end, when `method` failed to
+    /// hand them over.
+    fn record_lost_writes(&mut self, fd: u32, method: &str, err: &FsError) {
+        if let Some((mount_idx, path)) = self.holds_writes(fd) {
+            self.record_failure(mount_idx, method, &[path], err, Some("exit"));
+        }
+    }
+
+    /// Record the failure of a close the run's end sent for `fd`, before the descriptor leaves
+    /// the table: the writes it held were not kept.
+    pub fn record_exit_close(&mut self, fd: u32, err: &FsError) {
+        self.record_lost_writes(fd, "close", err);
+    }
+
+    /// Record the failure of the sync a turn's end sent for `fd`, or the file-call limit that
+    /// kept it from being sent: the writes stay with the descriptor for a later turn.
+    pub fn record_turn_end_sync(&mut self, fd: u32, err: &FsError) {
+        self.record_lost_writes(fd, "sync", err);
     }
 
     /// Reset per-turn stdin, stdout, stderr, file record, and per-turn file call counter for a session.
@@ -651,6 +734,17 @@ impl WasiState {
             fs.close(handle, commit)?;
         }
         Ok(())
+    }
+
+    /// Close an inline descriptor at the run's end, and record the writes it held as refused
+    /// when a close that keeps them fails.
+    pub fn close_inline_fd_at_exit(&mut self, fd: u32, commit: bool) {
+        let held = if commit { self.holds_writes(fd) } else { None };
+        if let Err(err) = self.close_inline_fd(fd, commit)
+            && let Some((mount_idx, path)) = held
+        {
+            self.record_failure(mount_idx, "close", &[path], &err, Some("exit"));
+        }
     }
 
     /// Remove a descriptor from the table after the host driver has closed its handle.

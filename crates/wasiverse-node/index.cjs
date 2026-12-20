@@ -13,6 +13,7 @@ const {
   normalizeU64Opt,
   assertNoBigInt,
   mapJsErrno,
+  errnoCode,
 } = require("./lib/errors.cjs");
 const { Mount, prepareMounts } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -264,12 +265,14 @@ function checkName(name, what) {
 // ---------------------------------------------------------------------------------------------
 // Results
 
+// The file layer's record of a run or a turn, with each refused write's errno named as `Errno`
+// names it.
 function fileRecord(raw) {
   const r = raw || { calls: {}, faults: [], refused: [], refused_total: 0 };
   return Object.freeze({
     calls: r.calls,
     faults: r.faults,
-    refused: r.refused,
+    refused: r.refused.map((w) => ({ ...w, errno: errnoCode(w.errno) })),
     refusedTotal: r.refused_total,
   });
 }

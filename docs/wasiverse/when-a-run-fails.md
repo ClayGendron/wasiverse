@@ -42,7 +42,7 @@ exit=0 stopped=None truncated=('stdout',) []
 
 Read the fields in that order. The first run worked. The second program raised an error and exited with status 1, and its standard error holds the traceback. The third program never finished. wasiverse stopped it at the fuel limit, and it has no exit code. The fourth program finished, but you hold only the first 10 bytes of what it printed.
 
-A result is a success only when `stopped` is `None`, `exit_code` is `0`, and `truncated` is empty. Check all three.
+A result is a success only when `stopped` is `None`, `exit_code` is `0`, and `truncated` is empty. Check all three. A run that writes to a mount or a grant has one more field to read. `files.refused` lists each write that did not reach its folder, even one made as the program exited, as [the file record](sandbox.md#the-file-record) says.
 
 ## The Program Exited With an Error
 

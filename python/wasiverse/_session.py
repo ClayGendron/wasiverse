@@ -401,10 +401,8 @@ class Session:
                 feed._end()
             self._after_call(native)
             raise translate_native_error(exc) from None
-        # The turn is this thread's now: its record starts afresh, and a close finds its cancel.
-        # A close that came before the reference was set has ended the session; its cancel is
-        # set here instead.
-        self._dispatcher.recorder.reset_turn()
+        # The turn is this thread's now: a close finds its cancel. A close that came before the
+        # reference was set has ended the session; its cancel is set here instead.
         self._active_turn_cancel = turn_cancel
         if native.ended() is not None:
             turn_cancel.set()
@@ -448,7 +446,7 @@ class Session:
             self._door_abort(turn, exc)
             raise
         self._turn_ended(turn)
-        return _run.completed(out, turn[1].dispatcher)
+        return _run.completed(out)
 
     def _door_abort(
         self,

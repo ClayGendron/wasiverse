@@ -89,9 +89,8 @@ def test_a_raised_oserror_is_the_answer_of_its_errno(artifacts_ready: Path) -> N
     for base in ("/r", "/o"):
         got = {name: raised[f"{base}/{name}"] for name in NAMES}
         assert got == {e.name: e.value for e in Errno}, (base, got)
-    assert done.files is not None
     assert done.files.faults == (), done.files.faults
-    assert done.files.calls["stat"] == 2 * len(NAMES), done.files.calls
+    assert done.files.calls["stat_path"] == 2 * len(NAMES), done.files.calls
     assert SECRET.encode() not in done.stdout + done.stderr
     assert SECRET not in repr(done)
 
@@ -283,8 +282,9 @@ print(json.dumps(out))
 def test_a_write_halfs_raised_oserror_is_a_refusal(artifacts_ready: Path) -> None:
     """A writable mount's provider that raises `OSError` (the host's numbers) at a create, a
     close, a `mkdir`, a `rename`, a `remove` and the ending's write-back gives the program and
-    the record exactly what a provider returning the same members gives: each a `RefusedWrite`
-    with cause "refused", and no fault."""
+    the record exactly what a provider returning the same members gives, and no fault. The
+    record holds a `RefusedWrite` with cause "refused" for the create it refused, the close, and
+    the ending; EEXIST, EXDEV and EISDIR are answers the program handles, not refusals."""
 
     def content_only(make: Callable[[], BaseException]) -> Callable[[str, bytes], None]:
         def how(path: str, data: bytes) -> None:
@@ -327,16 +327,18 @@ def test_a_write_halfs_raised_oserror_is_a_refusal(artifacts_ready: Path) -> Non
     want = {"/create": 2, "/close": 51, "/mkdir": 20, "/rename": 75, "/remove": 31}
     for base in ("/o", "/r"):
         assert {k: answers[base + k] for k in want} == want, answers
-    assert done.files is not None
     assert done.files.faults == (), done.files.faults
     refused = {
         base: [
-            (r.method, r.paths, r.errno, r.at, r.cause)
+            (r.method, tuple(p.removeprefix(base) for p in r.paths), r.errno, r.at, r.cause)
             for r in done.files.refused
             if r.mount == base
         ]
         for base in ("/o", "/r")
     }
     assert refused["/o"] == refused["/r"], refused
-    assert {r[4] for r in refused["/o"]} == {"refused"}, refused
-    assert refused["/o"][-1] == ("write", ("/left",), Errno.EDQUOT, "exit", "refused"), refused
+    assert refused["/o"] == [
+        ("open", ("/created",), Errno.EACCES, "call", "refused"),
+        ("close", ("/closed",), Errno.ENOSPC, "close", "refused"),
+        ("close", ("/left",), Errno.EDQUOT, "exit", "refused"),
+    ], refused

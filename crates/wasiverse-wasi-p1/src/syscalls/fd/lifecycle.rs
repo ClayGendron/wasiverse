@@ -2,7 +2,7 @@
 //! Descriptor lifecycle syscalls (`fd_advise`, `fd_allocate`, `fd_close`, `fd_renumber`, `fd_sync`, `fd_datasync`).
 
 use super::super::{
-    WASI_MODULE, check_interrupted_before_host, close_removed_handle, dispatch_fs,
+    WASI_MODULE, check_interrupted_before_host, close_removed_handle, dispatch_fs, dispatch_fs_at,
     record_mount_rofs,
 };
 use crate::fs::{FsReply, FsRequest, WasiHostAccess};
@@ -188,7 +188,7 @@ async fn handle_fd_close<T: WasiHostAccess>(
                     commit: false,
                     at_exit: false,
                 };
-                let _ = close_removed_handle(caller, mount_idx, req, vec![]).await?;
+                let _ = close_removed_handle(caller, mount_idx, req, vec![], false).await?;
             }
             Ok(Errno::Success.as_i32())
         }
@@ -196,6 +196,8 @@ async fn handle_fd_close<T: WasiHostAccess>(
             mount_idx,
             handle,
             rel_path,
+            is_dir,
+            rights_base,
             ..
         }) => {
             let mount_id = caller.data().wasi().mounts[mount_idx].mount_id;
@@ -205,7 +207,8 @@ async fn handle_fd_close<T: WasiHostAccess>(
                 commit: true,
                 at_exit: false,
             };
-            match close_removed_handle(caller, mount_idx, req, vec![rel_path]).await? {
+            let held_writes = !is_dir && rights_base & rights::FD_WRITE != 0;
+            match close_removed_handle(caller, mount_idx, req, vec![rel_path], held_writes).await? {
                 Ok(_) => Ok(Errno::Success.as_i32()),
                 Err(e) => Ok(e.as_i32()),
             }
@@ -243,6 +246,8 @@ async fn close_displaced_entry<T: WasiHostAccess>(
             mount_idx,
             handle,
             rel_path,
+            is_dir,
+            rights_base,
             ..
         } => {
             let mount_id = caller.data().wasi().mounts[mount_idx].mount_id;
@@ -252,7 +257,9 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 commit: true,
                 at_exit: false,
             };
-            let _ = close_removed_handle(caller, mount_idx, req, vec![rel_path]).await?;
+            let held_writes = !is_dir && rights_base & rights::FD_WRITE != 0;
+            let _ =
+                close_removed_handle(caller, mount_idx, req, vec![rel_path], held_writes).await?;
         }
         FdEntry::Preopen {
             mount_idx,
@@ -266,7 +273,7 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 commit: false,
                 at_exit: false,
             };
-            let _ = close_removed_handle(caller, mount_idx, req, vec![]).await?;
+            let _ = close_removed_handle(caller, mount_idx, req, vec![], false).await?;
         }
         _ => {}
     }
@@ -278,7 +285,7 @@ async fn handle_sync<T: WasiHostAccess>(
     fd: u32,
     data_only: bool,
 ) -> WasmtimeResult<i32> {
-    let (mount_idx, mount_id, handle, rel_path, writable) = {
+    let (mount_idx, mount_id, handle, rel_path, writable, held_writes) = {
         let state = caller.data().wasi();
         match state.fds.get(&fd) {
             None => return Ok(Errno::Badf.as_i32()),
@@ -290,6 +297,8 @@ async fn handle_sync<T: WasiHostAccess>(
                 mount_idx,
                 handle,
                 rel_path,
+                is_dir,
+                rights_base,
                 ..
             }) => {
                 let m = &state.mounts[*mount_idx];
@@ -299,6 +308,7 @@ async fn handle_sync<T: WasiHostAccess>(
                     *handle,
                     rel_path.clone(),
                     m.writable,
+                    !is_dir && rights_base & rights::FD_WRITE != 0,
                 )
             }
         }
@@ -317,7 +327,8 @@ async fn handle_sync<T: WasiHostAccess>(
         handle,
         data_only,
     };
-    match dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await? {
+    let write_at = held_writes.then_some("sync");
+    match dispatch_fs_at(caller, mount_idx, req, vec![rel_path], write_at).await? {
         Ok(_) => {
             if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd)
             {

@@ -558,7 +558,10 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
     let handles = store.data().wasi.open_handles_in_fd_order();
     for info in handles {
         if info.is_inline {
-            let _ = store.data_mut().wasi.close_inline_fd(info.fd, commit);
+            store
+                .data_mut()
+                .wasi
+                .close_inline_fd_at_exit(info.fd, commit);
         } else {
             let req = HostRequest::Fs(FsRequest::Close {
                 mount_id: info.mount_id,
@@ -567,7 +570,13 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
                 at_exit: true,
             });
             let fut = store.data().yield_raw(req);
-            let _ = fut.await;
+            if let HostReply::Fs {
+                result: Err(err), ..
+            } = fut.await
+                && commit
+            {
+                store.data_mut().wasi.record_exit_close(info.fd, &err);
+            }
             store.data_mut().wasi.remove_fd_after_host_close(info.fd);
         }
     }
@@ -578,15 +587,9 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
 /// leaving the descriptor dirty for the next turn when the per-turn file-call budget is exhausted.
 pub(crate) async fn flush_dirty_host_handles(store: &mut Store<StoreState>) {
     let dirty = store.data().wasi.dirty_host_handles();
-    for (fd, mount_id, handle, mount_guest, rel_path) in dirty {
-        if !store.data_mut().wasi.try_charge_file_call("write") {
-            store.data_mut().wasi.record_ending_refused(
-                &mount_guest,
-                &rel_path,
-                wasiverse_wasi_p1::Errno::Io,
-                "exit",
-                "limit",
-            );
+    for (fd, mount_id, handle, _, _) in dirty {
+        if !store.data_mut().wasi.try_charge_file_call("sync") {
+            store.data_mut().wasi.record_turn_end_limit(fd);
             continue;
         }
         let req = HostRequest::Fs(FsRequest::Sync {
@@ -595,8 +598,14 @@ pub(crate) async fn flush_dirty_host_handles(store: &mut Store<StoreState>) {
             data_only: false,
         });
         let fut = store.data().yield_raw(req);
-        if let HostReply::Fs { result: Ok(_), .. } = fut.await {
-            store.data_mut().wasi.mark_fd_clean(fd);
+        match fut.await {
+            HostReply::Fs { result: Ok(_), .. } => store.data_mut().wasi.mark_fd_clean(fd),
+            HostReply::Fs {
+                result: Err(err), ..
+            } => {
+                store.data_mut().wasi.record_turn_end_sync(fd, &err);
+            }
+            _ => {}
         }
     }
 }

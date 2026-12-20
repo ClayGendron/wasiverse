@@ -149,7 +149,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Writes to a file the program still has open reach the provider when the program exits, with any status, and a stop at a limit throws them away. A provider's methods may be `async def` in `run_async`. The result's `files` counts the calls each method answered.
+A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Writes to a file the program still has open reach the provider when the program exits, with any status, and a stop at a limit throws them away. A provider's methods may be `async def` in `run_async`. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
 
 ## Tools
 
@@ -318,6 +318,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `OutputChunk` | `stream`, `data`, and `truncated` |
 | `Display` | `data`, a dictionary of the display's forms by media type, `truncated`, `stdout_at`, and `stderr_at` |
 | `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
+| `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
 | `Wasiverse` | A store, with every function above as a method |
 
 In `wasiverse.tools`, `tool` makes a tool, `Tool` is one, `ToolCall` is what a gate sees, `ToolRecord` and `ToolOutcome` are the record, and `stubs(tools)` renders tools for a prompt.

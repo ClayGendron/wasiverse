@@ -166,7 +166,7 @@ class HandleFileProvider(Protocol):
     def mkdir(self, path: str) -> Any: ...
     def remove(self, path: str) -> Any: ...
     def rmdir(self, path: str) -> Any: ...
-    def rename(self, old_path: str, new_path: str) -> Any: ...
+    def rename(self, src: str, dst: str) -> Any: ...
 
 
 @dataclass(frozen=True)
@@ -205,7 +205,9 @@ class Mount:
 
 @dataclass(frozen=True)
 class FileFault:
-    """One mount provider call that raised an unexpected exception or bad answer."""
+    """One file call that your code answered wrongly: `method` is the file call, `path` the path
+    in the sandbox, and `error` the reason. For a mount served by path, the reason begins with
+    the name of the provider's method that failed."""
 
     method: str
     path: str
@@ -214,7 +216,10 @@ class FileFault:
 
 @dataclass(frozen=True)
 class RefusedWrite:
-    """One write-half operation refused by a mount provider or blocked by limits."""
+    """One write that did not reach its folder. `mount` is the mount's or grant's path in the
+    sandbox, `method` the file call, and `paths` the paths in the sandbox. `at` is where it was
+    refused: `"call"`, `"close"`, `"sync"`, or `"exit"`, at the end of the run or the turn. `cause`
+    is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, or a `"limit"`."""
 
     mount: str
     method: str
@@ -226,9 +231,11 @@ class RefusedWrite:
 
 @dataclass(frozen=True)
 class FileRecord:
-    """Counts of provider calls, recorded faults, and refused writes for a run."""
+    """What a run's or a turn's file calls did. `calls` counts the file calls the program made to
+    its root, grants, and mounts, by name, the calls `max_file_calls` limits. `faults` and
+    `refused` keep the first 1,000 of each, and `refused_total` counts every refused write."""
 
-    calls: Mapping[str, int]
+    calls: Mapping[str, int] = field(default_factory=lambda: types.MappingProxyType({}))
     faults: tuple[FileFault, ...] = ()
     refused: tuple[RefusedWrite, ...] = ()
     refused_total: int = 0
@@ -407,7 +414,7 @@ class Completed:
     stopped: str | None
     fuel_used: int | None
     truncated: tuple[str, ...] = ()
-    files: FileRecord | None = None
+    files: FileRecord = field(default_factory=FileRecord)
     tools: ToolRecord | None = None
     snapshot_memory_sha256: str | None = None
     value: Display | None = None

@@ -84,8 +84,8 @@ def test_a_writable_mount_serves_writes(artifacts_ready: Path) -> None:
     `open(p, "w").close()` one; `"x"` one `stat` and one `write(b"")`, and the file exists while
     it is open; `"a"` one `read` and one `write` of the old bytes then the new; `"r+"` with no
     write one `read`; a write, an `fsync` and a close one content `write`; `mkdir`, `remove`,
-    `rmdir` and `rename` one call each; pandas round-trips a CSV with two writes; the record's
-    counts are the provider's own, and nothing is refused."""
+    `rmdir` and `rename` one call each; pandas round-trips a CSV with two writes; the record
+    counts the program's file calls, and nothing is refused."""
     provider = MemoryProvider()
     done = wasiverse.run(
         "python",
@@ -126,8 +126,19 @@ def test_a_writable_mount_serves_writes(artifacts_ready: Path) -> None:
     ]
     assert provider.tree["/b2.txt"] == b"b\nmore" and "/b.txt" not in provider.tree
     assert provider.tree["/p.csv"] == b"a,b\n1,x\n2,y\n"
-    assert done.files is not None
-    assert dict(done.files.calls) == provider.calls
+    assert dict(done.files.calls) == {
+        "open": 8,
+        "stat_handle": 9,
+        "read_at": 5,
+        "write": 4,
+        "sync": 1,
+        "close": 8,
+        "stat_path": 2,
+        "mkdir": 1,
+        "remove": 1,
+        "rmdir": 1,
+        "rename": 1,
+    }
     assert (done.files.refused, done.files.refused_total) == ((), 0)
 
 
@@ -164,8 +175,9 @@ def test_refused_writes_are_recorded_and_the_program_exits_0(artifacts_ready: Pa
     """A provider that refuses a content `write` with EACCES: the program's `with` block raises
     PermissionError at its close, the program exits 0, and the record names the refusal at
     "close"; a refused fsync is recorded at "sync" and again at the close; a refused create
-    fails the open and is recorded at "open"; a refused `stat` at a writing open records
-    nothing; a refused `mkdir` and `rename` are recorded at "call". `refused_total` counts each."""
+    fails the open and is recorded at the call; a refused `stat` at a writing open fails that
+    open, which is recorded at the call too; a refused `mkdir` and `rename` are recorded at
+    "call". Each names the file call and the paths in the sandbox. `refused_total` counts each."""
     provider = MemoryProvider()
 
     def content_refused(path: str, data: bytes) -> Errno | None:
@@ -195,14 +207,14 @@ def test_refused_writes_are_recorded_and_the_program_exits_0(artifacts_ready: Pa
         "rename": 2,
     }
     a = Errno.EACCES
-    assert done.files is not None
     assert done.files.refused == (
-        RefusedWrite("/work", "write", ("/denied.txt",), a, "close", "refused"),
-        RefusedWrite("/work", "write", ("/sync.txt",), a, "sync", "refused"),
-        RefusedWrite("/work", "write", ("/sync.txt",), a, "close", "refused"),
-        RefusedWrite("/work", "write", ("/create.txt",), a, "open", "refused"),
-        RefusedWrite("/work", "mkdir", ("/nomk",), a, "call", "refused"),
-        RefusedWrite("/work", "rename", ("/a.txt", "/norename"), a, "call", "refused"),
+        RefusedWrite("/work", "close", ("/work/denied.txt",), a, "close", "refused"),
+        RefusedWrite("/work", "sync", ("/work/sync.txt",), a, "sync", "refused"),
+        RefusedWrite("/work", "close", ("/work/sync.txt",), a, "close", "refused"),
+        RefusedWrite("/work", "open", ("/work/create.txt",), a, "call", "refused"),
+        RefusedWrite("/work", "open", ("/work/stat.txt",), a, "call", "refused"),
+        RefusedWrite("/work", "mkdir", ("/work/nomk",), a, "call", "refused"),
+        RefusedWrite("/work", "rename", ("/work/a.txt", "/work/norename"), a, "call", "refused"),
     ), done.files.refused
     assert done.files.refused_total == len(done.files.refused)
     assert done.files.faults == ()
@@ -462,13 +474,12 @@ def test_a_failed_write_back_at_the_ending_is_recorded(artifacts_ready: Path) ->
         "/3.txt",
     ]
     assert (provider.tree["/3.txt"] or b"").startswith(b"bytes of ")
-    assert done.files is not None
     assert done.files.refused == (
-        RefusedWrite("/work", "write", ("/1.txt",), Errno.EIO, "exit", "refused"),
-        RefusedWrite("/work", "write", ("/2.txt",), Errno.EIO, "exit", "fault"),
+        RefusedWrite("/work", "close", ("/work/1.txt",), Errno.EIO, "exit", "refused"),
+        RefusedWrite("/work", "close", ("/work/2.txt",), Errno.EIO, "exit", "fault"),
     )
     assert [(f.method, f.path, f.error) for f in done.files.faults] == [
-        ("write", "/2.txt", "ValueError: the store broke")
+        ("close", "/work/2.txt", "write: ValueError: the store broke")
     ]
 
 
@@ -640,8 +651,8 @@ def test_a_writable_mount_answers_as_a_writable_grant_does(
         assert (done.exit_code, done.stderr) == (0, b""), done
         results[side] = {name: (value, listing) for name, value, listing in json.loads(done.stdout)}
         if side == "mount":
-            assert done.files is not None and done.files.faults == ()
-            assert {r.at for r in done.files.refused} <= {"open", "call"}
+            assert done.files.faults == ()
+            assert {r.at for r in done.files.refused} <= {"call"}
             assert sorted(p.name for p in tree.iterdir()) == ["a.txt", "b.txt", "d", "e"]
         assert list(ro.iterdir()) == []
         assert sorted(p.name for p in w2.iterdir()) == ["mv.txt"]

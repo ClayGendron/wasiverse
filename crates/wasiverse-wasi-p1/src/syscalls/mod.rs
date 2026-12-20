@@ -99,13 +99,17 @@ pub(crate) fn record_mount_rofs(
     paths: Vec<String>,
 ) -> Errno {
     let mount_path = state.mounts[mount_idx].guest_path.clone();
+    let paths = paths
+        .iter()
+        .map(|p| state.sandbox_path(mount_idx, p))
+        .collect();
     state.file_record_mut().record_refused(
         &mount_path,
         method,
         paths,
         Errno::Perm,
-        "mount",
-        "read-only mount",
+        "call",
+        "read-only",
     );
     Errno::Perm
 }
@@ -233,6 +237,25 @@ pub(crate) async fn dispatch_fs<T: WasiHostAccess>(
     record_paths: Vec<String>,
     is_write: bool,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
+    dispatch_fs_at(
+        caller,
+        mount_idx,
+        req,
+        record_paths,
+        is_write.then_some("call"),
+    )
+    .await
+}
+
+/// Charge and send a call, as `dispatch_fs` does, which keeps the program's writes at
+/// `write_at` when it names a place: `"call"`, `"close"`, or `"sync"`.
+pub(crate) async fn dispatch_fs_at<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    mount_idx: usize,
+    req: FsRequest,
+    record_paths: Vec<String>,
+    write_at: Option<&str>,
+) -> WasmtimeResult<Result<FsReply, Errno>> {
     check_interrupted_before_host(caller, mount_idx)?;
     let count_calls = caller.data().wasi().mounts[mount_idx].count_calls;
     if count_calls
@@ -243,17 +266,21 @@ pub(crate) async fn dispatch_fs<T: WasiHostAccess>(
     {
         return Err(WasmtimeError::new(exit));
     }
-    send_fs(caller, mount_idx, req, record_paths, is_write).await
+    send_fs(caller, mount_idx, req, record_paths, write_at).await
 }
 
 /// Close a handle whose descriptor has already left the table. Nothing else would close it,
 /// so the close is sent whatever has stopped the run since: it is neither refused at the
 /// file-call limit nor held back by the interrupt, which is read after it as after any call.
+///
+/// `held_writes` says the descriptor was a file open to write, so a close that commits hands
+/// its writes over, and its failure records them as refused at the close.
 pub(crate) async fn close_removed_handle<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     mount_idx: usize,
     req: FsRequest,
     record_paths: Vec<String>,
+    held_writes: bool,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
     if caller.data().wasi().mounts[mount_idx].count_calls {
         caller
@@ -261,17 +288,20 @@ pub(crate) async fn close_removed_handle<T: WasiHostAccess>(
             .wasi_mut()
             .try_charge_file_call(req.method_name());
     }
-    send_fs(caller, mount_idx, req, record_paths, false).await
+    let commits = matches!(req, FsRequest::Close { commit: true, .. });
+    let write_at = (commits && held_writes).then_some("close");
+    send_fs(caller, mount_idx, req, record_paths, write_at).await
 }
 
 /// Send a call that has been charged, read the interrupt after a call on a served mount, and
-/// record what a failure says.
+/// record what a failure says. `write_at` names where the call keeps the program's writes,
+/// `"call"`, `"close"`, or `"sync"`, and is `None` for a call that keeps none.
 async fn send_fs<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     mount_idx: usize,
     req: FsRequest,
     record_paths: Vec<String>,
-    is_write: bool,
+    write_at: Option<&str>,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
     let method = req.method_name();
     let raw = dispatch_raw(caller, mount_idx, req).await;
@@ -281,29 +311,13 @@ async fn send_fs<T: WasiHostAccess>(
     match raw {
         Ok(reply) => Ok(Ok(reply)),
         Err(fs_err) => {
-            let mount_path = caller.data().wasi().mounts[mount_idx].guest_path.clone();
-            if fs_err.is_fault {
-                let first_path = record_paths.first().cloned().unwrap_or_default();
-                caller.data_mut().wasi_mut().file_record_mut().record_fault(
-                    method,
-                    &first_path,
-                    fs_err.message.clone(),
-                );
-            }
-            if is_write && matches!(fs_err.errno, Errno::Rofs | Errno::Acces | Errno::Perm) {
-                caller
-                    .data_mut()
-                    .wasi_mut()
-                    .file_record_mut()
-                    .record_refused(
-                        &mount_path,
-                        method,
-                        record_paths,
-                        fs_err.errno,
-                        "backend",
-                        &fs_err.message,
-                    );
-            }
+            caller.data_mut().wasi_mut().record_failure(
+                mount_idx,
+                method,
+                &record_paths,
+                &fs_err,
+                write_at,
+            );
             Ok(Err(fs_err.errno))
         }
     }
