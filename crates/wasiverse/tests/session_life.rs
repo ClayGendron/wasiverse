@@ -387,6 +387,40 @@ fn a_serve_in_flight_refuses_every_call_at_once() {
     assert!(entered.try_recv().is_err(), "the shutdown called the host");
 }
 
+/// Once a close is asked for, the session takes no call but its own turn's: what it would refuse
+/// as busy it refuses as the ended session it is becoming, since no wait would let the call in.
+/// So a thread whose parked turn a close from another thread took over, and answered, is told
+/// the session ended when it answers, never to wait for the close's step.
+#[test]
+fn a_call_refused_as_busy_once_a_close_was_asked_for_is_refused_as_ended() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let (host, held) = held_host();
+    let mut opts = SessionOptions::default();
+    opts.on_host_call = Some(host);
+    let s = Arc::new(wv.open_session("life", opts).unwrap());
+    let runner = Arc::clone(&s);
+    let running = std::thread::spawn(move || runner.run("dwait", turn()));
+    assert_eq!(held.next(), b"wait");
+    s.request_close();
+    let probe = Arc::clone(&s);
+    let answers = at_once("a call once a close was asked for", move || {
+        (
+            probe.start("x", turn()).unwrap_err(),
+            probe.step().unwrap_err(),
+            probe.answer(Answer::HostCall(None)).unwrap_err(),
+            probe.snapshot().unwrap_err(),
+        )
+    });
+    ended(answers.0, "closed");
+    ended(answers.1, "closed");
+    ended(answers.2, "closed");
+    ended(answers.3, "closed");
+    held.release.send(()).unwrap();
+    let _ = running.join().unwrap();
+    assert_eq!(s.ended_reason(), Some(SessionEnd::Closed));
+}
+
 #[test]
 fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code() {
     let store = TempDir::new().unwrap();

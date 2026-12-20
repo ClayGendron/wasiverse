@@ -347,7 +347,7 @@ true
 | `ERR_WASIVERSE_DOWNLOAD_FAILED` | A download could not reach a program's file, or could not write it to the store |
 | `ERR_WASIVERSE_NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `ERR_WASIVERSE_SESSION_ENDED` | A turn on a session that has ended |
-| `ERR_WASIVERSE_SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
+| `ERR_WASIVERSE_SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made. Once a close is under way, the session throws `ERR_WASIVERSE_SESSION_ENDED` instead |
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `ERR_WASIVERSE_SNAPSHOT_FAILED` | A snapshot the program could not take |
 | `ERR_WASIVERSE_INVALID` | A wrong argument or option |

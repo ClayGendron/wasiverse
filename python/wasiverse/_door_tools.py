@@ -276,17 +276,21 @@ class _Call:
         """Answer the run `answer` (timeout or cancelled) and leave the call running, unless it
         has filled its result already. Done under the lock the call's end takes, so the front
         door counts the call before it hears that the call ended."""
-        with self._lock:
-            if self.finished or self.filled.is_set():
-                return False
-            getattr(run, answer)()
-            self.abandoned = True
-        task, loop = self.task, self.loop
-        if task is not None and loop is not None:
-            try:
-                loop.call_soon_threadsafe(task.cancel)
-            except BaseException:
-                pass
+        try:
+            with self._lock:
+                if self.finished or self.filled.is_set():
+                    return False
+                # Left running even when the answer is refused: a close from another thread that
+                # took the turn over answered the call itself, as this answer would have.
+                self.abandoned = True
+                getattr(run, answer)()
+        finally:
+            task, loop = self.task, self.loop
+            if self.abandoned and task is not None and loop is not None:
+                try:
+                    loop.call_soon_threadsafe(task.cancel)
+                except BaseException:
+                    pass
         return True
 
 
@@ -450,9 +454,13 @@ class DoorTools:
         if how is None:
             task.result().answer(run)
             return
-        getattr(run, how)()
-        task.add_done_callback(lambda _t: self._running.ended())
-        task.cancel()
+        try:
+            getattr(run, how)()
+        finally:
+            # Left running even when the answer is refused: a close from another thread that
+            # took the turn over answered the call itself, as this answer would have.
+            task.add_done_callback(lambda _t: self._running.ended())
+            task.cancel()
 
     async def _awaited(self, waiting: asyncio.Future[Any], limit: float | None) -> str | None:
         """Wait for `waiting` within `limit` seconds, looking at the turn's cancel in slices, so
