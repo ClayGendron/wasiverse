@@ -492,6 +492,8 @@ impl Wasiverse {
     /// Start a module of the caller's own as [`Wasiverse::run_wasm`] does, and hand back the run
     /// to step by hand.
     pub fn start_wasm(&self, wasm: &[u8], args: &[&str], opts: RunOptions) -> Result<Run, Error> {
+        // Nothing stops a compile once it starts, so the call's time limit runs from here.
+        let began = Instant::now();
         if !opts.import_path.is_empty() || opts.local_imports {
             return Err(crate::options::invalid(
                 "import_path= and local_imports= are for the Python program alone",
@@ -517,12 +519,14 @@ impl Wasiverse {
         };
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         crate::lower::refuse_module_call(&crate::lower::Call::of_run(&opts, &argv))?;
+        crate::lower::check_wasm_limits(wasm, &opts)?;
         let engine = self.engine_for(&opts.determinism)?;
         let links_door = opts.allow_host_call;
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
         let pre = engine.prepare_arbitrary_wasm(wasm, links_door)?;
+        started.spend(began.elapsed());
         let judge = self.judge(GrantJudgeContext::default(), started.scratch.as_ref());
         let (mounts, guard) = engine.prepare_host_grants(&started.grants, &judge)?;
         started.cfg.mounts.extend(mounts);
@@ -640,13 +644,10 @@ impl Started {
             .deadline
             .and_then(|d| Instant::now().checked_add(d));
         let machine = engine.start_step_machine(pre, self.cfg)?;
-        Ok(Run::new(
-            machine,
-            guard,
-            self.setup,
-            self.callbacks,
-            self.scratch,
-        ))
+        Ok(
+            Run::new(machine, guard, self.setup, self.callbacks, self.scratch)
+                .out_of_time(self.out_of_time),
+        )
     }
 }
 

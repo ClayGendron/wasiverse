@@ -275,6 +275,9 @@ _COUNTED_LIMITS = (
     "max_host_call_bytes",
     "max_tool_request_bytes",
     "max_open_files",
+    "max_wasm_bytes",
+    "max_wasm_blocks",
+    "max_wasm_block_locals",
 )
 
 

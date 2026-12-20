@@ -1,3 +1,6 @@
+| `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
+| `--max-wasm-blocks <n>` | With `--wasm`, the most blocks, loops, and ifs one function may hold, or `none` | 10,000 |
+| `--max-wasm-block-locals <n>` | With `--wasm`, the most one function's blocks times its locals may come to, or `none` | 1,000,000 |
 # The Command
 
 `wasiverse` is a command that runs the catalog's programs in the sandbox from your shell. It also downloads and checks programs, lists them, and prints their manuals. It is one native binary with nothing else to install. `pip`, `uv tool`, `pipx`, `cargo install`, and the install script put `wasiverse` on your path. With npm, run it as `npx wasiverse`. [Install](install.md) lists the routes.
@@ -56,7 +59,7 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--seed <64 hex digits>` | Seeds the random bytes the program reads | your system's random source |
 | `--virtual-clock` | Gives the program a clock that only it moves | your machine's clocks |
 | `--no-download` | Runs only a program already downloaded | off |
-| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program | none |
+| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program. The file is trusted to compile, as [The Sandbox](sandbox.md#limits) explains | none |
 | `--store <path>` | Runs from another store. `WASIVERSE_STORE` does the same | your platform's folder |
 | `--cache-dir <path>` | Keeps compiled programs in another folder. `WASIVERSE_CACHE` does the same | your platform's folder |
 | `--json` | Prints one JSON object with the output and the counters | off |

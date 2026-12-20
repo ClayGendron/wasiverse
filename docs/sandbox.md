@@ -265,6 +265,8 @@ open files -> OSError: [Errno 33] No file descriptors available: '/notes/10.txt'
 file calls -> out of file calls
 ```
 
+A WebAssembly file of your own is compiled before it runs, and no limit stops the compile. Three more limits refuse such a file before it is compiled, with an error that names the limit. `max_wasm_bytes` is the largest file, 128 MiB by default. `max_wasm_blocks` is the most blocks, loops, and ifs one function may hold, 10,000 by default. `max_wasm_block_locals` is the most one function's blocks times its locals may come to, its parameters among them, 1,000,000 by default. The Python program wasiverse ships is well under all three. The time the compile takes counts against the time limit. A compile that uses all of it ends the call with `stopped` set to `timeout`, and none of the program runs. [The Security Model](security.md#what-the-sandbox-does-not-guard) says what these limits leave unbounded.
+
 [Running in Production](production.md) gives a starting set of limits, with the reason for each.
 
 ## What a Program Sees

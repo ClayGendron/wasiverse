@@ -168,6 +168,7 @@ const KEYS = {
   wasm: new Set([
     ...COMMON_KEYS.filter((k) => k !== "importPath" && k !== "localImports"),
     ...RUN_KEYS,
+    "maxWasmBytes", "maxWasmBlocks", "maxWasmBlockLocals",
   ]),
   session: new Set([...COMMON_KEYS, "snapshot", "idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]),
   turn: new Set(["stdin", "timeoutMs", "maxFuel", "maxOutputBytes", "outputKeep", "onOutput", "signal"]),
@@ -257,6 +258,9 @@ function prepareOptions(options, kind) {
     native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = checkText(o.entrypoint, "entrypoint");
     native.allowHostCall = o.allowHostCall;
+    for (const key of ["maxWasmBytes", "maxWasmBlocks", "maxWasmBlockLocals"]) {
+      if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
+    }
   }
   assertNoBigInt(native, "options");
   const text = jsonOf(native);

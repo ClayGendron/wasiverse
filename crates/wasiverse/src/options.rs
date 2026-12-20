@@ -352,6 +352,15 @@ pub struct RunOptions {
     /// A snapshot to start from. The program's catalog entry must have snapshots, and the
     /// engine refuses one another program made.
     pub snapshot: Option<Snapshot>,
+    /// The largest WebAssembly file of the caller's own that `run_wasm` compiles, in bytes;
+    /// `None` for no limit. Nothing stops a compile once it starts, so these three refuse a file
+    /// before it does. A catalog program is not measured.
+    pub max_wasm_bytes: Option<usize>,
+    /// The most blocks, loops, and ifs one function of such a file may hold; `None` for no limit.
+    pub max_wasm_blocks: Option<u64>,
+    /// The most of one function's blocks times its locals, its parameters among them; `None`
+    /// for no limit. The compiler's work on a function grows with this product.
+    pub max_wasm_block_locals: Option<u64>,
 }
 
 impl Default for RunOptions {
@@ -387,6 +396,9 @@ impl Default for RunOptions {
             cancel: None,
             determinism: Determinism::default(),
             snapshot: None,
+            max_wasm_bytes: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BYTES),
+            max_wasm_blocks: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BLOCKS),
+            max_wasm_block_locals: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BLOCK_LOCALS),
         }
     }
 }

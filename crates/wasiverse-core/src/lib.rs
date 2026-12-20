@@ -25,6 +25,7 @@ pub mod process;
 pub mod session;
 pub mod snapshot;
 pub mod step;
+pub mod wasm_limits;
 
 use crate::cache::{ArbitraryWasmCache, CacheConfig, DEFAULT_ARBITRARY_LRU_BYTES, ModuleCache};
 use crate::config::{PoolConfig, RunConfig, SessionConfig};
@@ -254,8 +255,10 @@ impl SandboxEngine {
         drive_sync(&mut machine, handler)
     }
 
-    /// Compile and pre-link an arbitrary untrusted `.wasm` binary through the process-private
+    /// Compile and pre-link a WebAssembly file of the caller's own through the process-private
     /// in-memory LRU cache (never persisted to disk `.cwasm`), enforcing strict import validation.
+    /// The file is trusted to compile. Nothing here stops the compile: not a deadline, a memory
+    /// limit, or a cancel. [`wasm_limits::check_wasm_limits`] refuses a file before it gets here.
     pub fn prepare_arbitrary_wasm(
         &self,
         wasm_bytes: &[u8],
@@ -269,8 +272,9 @@ impl SandboxEngine {
         self.prepare_module(&module, allow_host_call)
     }
 
-    /// Compile and run an arbitrary untrusted `.wasm` binary through the process-private in-memory
-    /// LRU cache (never persisted to disk `.cwasm`), enforcing strict import validation.
+    /// Compile and run a WebAssembly file of the caller's own, as
+    /// [`SandboxEngine::prepare_arbitrary_wasm`] compiles it: trusted to compile, then run under
+    /// every limit of `config`.
     pub fn run_wasm<F>(
         &self,
         wasm_bytes: &[u8],

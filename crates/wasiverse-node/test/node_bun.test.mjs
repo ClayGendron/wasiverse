@@ -203,6 +203,62 @@ testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   assert.equal(proc.signal, null, "child must exit naturally without timeout kill");
 });
 
+// One `_start` with `locals` i64 locals and `loops` empty loops. The compiler's work on it grows
+// with its loops times its locals.
+function loopsAndLocals(locals, loops) {
+  const leb = (n) => {
+    const out = [];
+    do {
+      let byte = n & 0x7f;
+      n >>>= 7;
+      if (n !== 0) byte |= 0x80;
+      out.push(byte);
+    } while (n !== 0);
+    return out;
+  };
+  const section = (id, body) => [id, ...leb(body.length), ...body];
+  const body = [1, ...leb(locals), 0x7e];
+  for (let i = 0; i < loops; i += 1) body.push(0x03, 0x40, 0x41, 0x00, 0x0d, 0x00, 0x0b);
+  body.push(0x0b);
+  const exports = [0x02, 0x06, ...Buffer.from("_start"), 0x00, 0x00, 0x06, ...Buffer.from("memory"), 0x02, 0x00];
+  return Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, [0x01, 0x60, 0x00, 0x00]),
+    ...section(3, [0x01, 0x00]),
+    ...section(5, [0x01, 0x00, 0x01]),
+    ...section(7, exports),
+    ...section(10, [0x01, ...leb(body.length), ...body]),
+  ]);
+}
+
+testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async () => {
+  const wv = freshFront();
+  const refused = (wasm, options, words) =>
+    assert.throws(
+      () => wv.runWasm(wasm, ["m"], options),
+      (err) => err.code === "ERR_WASIVERSE_INVALID" && err.message.includes(words)
+    );
+  const started = Date.now();
+  refused(loopsAndLocals(3000, 3000), {}, "over max_wasm_block_locals (1000000)");
+  refused(loopsAndLocals(0, 10001), {}, "over max_wasm_blocks (10000)");
+  assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
+  const small = loopsAndLocals(10, 10);
+  refused(small, { maxWasmBytes: 100 }, "over max_wasm_bytes (100)");
+  refused(small, { maxWasmBlocks: 9 }, "over max_wasm_blocks (9)");
+  refused(small, { maxWasmBlockLocals: 99 }, "over max_wasm_block_locals (99)");
+  await assert.rejects(
+    wv.runWasmAsync(small, ["m"], { maxWasmBlocks: 9 }),
+    (err) => err.code === "ERR_WASIVERSE_INVALID"
+  );
+  assert.throws(() => wv.run("python", [], { maxWasmBytes: 1 }), /unknown option 'maxWasmBytes'/);
+  const lifted = wv.runWasm(small, ["m"], {
+    maxWasmBytes: small.length,
+    maxWasmBlocks: null,
+    maxWasmBlockLocals: null,
+  });
+  assert.equal(lifted.exitCode, 0);
+});
+
 testCase("a_front_door_recovers_after_trap_fuel_exhaustion_and_abort_cancel", async () => {
   const wv = freshFront();
   const trapWasm = loadWasm("trap_unreachable");

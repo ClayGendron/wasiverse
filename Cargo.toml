@@ -53,6 +53,8 @@ zstd = "0.13"
 libc = "0.2"
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization"] }
 wat = "1"
+# The parser Wasmtime reads modules with, for the read that measures a module before it is compiled.
+wasmparser = { version = "0.263", default-features = false, features = ["std"] }
 tempfile = "3"
 
 [profile.release]

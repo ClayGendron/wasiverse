@@ -23,6 +23,7 @@ use crate::tools::{
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use wasiverse_core::error::Termination;
 use wasiverse_core::grants::ActiveGrantGuard;
 use wasiverse_core::step::{
     CancelHandle as EngineCancel, HostReply, HostRequest, RunOutput, Step, StepMachine,
@@ -778,6 +779,7 @@ pub struct Run {
     host: HostSide,
     callbacks: Callbacks,
     done: bool,
+    out_of_time: bool,
     _scratch: Option<Scratch>,
 }
 
@@ -799,8 +801,16 @@ impl Run {
             host,
             callbacks,
             done: false,
+            out_of_time: false,
             _scratch: scratch,
         }
+    }
+
+    /// The compile of a file of the caller's own took the whole time limit. The program is
+    /// given no fuel, so none of it runs, and the stop it reports is the time limit's.
+    pub(crate) fn out_of_time(mut self, out_of_time: bool) -> Self {
+        self.out_of_time = out_of_time;
+        self
     }
 
     /// Run the program until it asks for something the caller answers, or until it ends.
@@ -835,8 +845,11 @@ impl Run {
                     }
                 }
                 Step::Yielded { .. } => {}
-                Step::Done(out) => {
+                Step::Done(mut out) => {
                     self.done = true;
+                    if self.out_of_time && out.termination == Termination::OutOfFuel {
+                        out.termination = Termination::Deadline;
+                    }
                     return Ok(Next::Done(completed(
                         out,
                         self.host.snapshot_memory_sha256(),

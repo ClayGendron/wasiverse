@@ -414,6 +414,9 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err(invalid("allowHostCall must be true or false")),
         },
+        max_wasm_bytes: limit_usize(o, "maxWasmBytes", d.max_wasm_bytes)?,
+        max_wasm_blocks: limit(o, "maxWasmBlocks", d.max_wasm_blocks)?,
+        max_wasm_block_locals: limit(o, "maxWasmBlockLocals", d.max_wasm_block_locals)?,
         ..d
     })
 }

@@ -298,6 +298,14 @@ export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPat
   /** Let a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`; its
    * requests are then told there is no host. */
   allowHostCall?: boolean;
+  /** The largest file compiled, in bytes. Default 128 MiB. Nothing stops a compile once it
+   * starts, so these three refuse a file before it does. */
+  maxWasmBytes?: number | null;
+  /** The most blocks, loops, and ifs one function may hold. Default 10,000. */
+  maxWasmBlocks?: number | null;
+  /** The most of one function's blocks times its locals, its parameters among them. Default
+   * 1,000,000. */
+  maxWasmBlockLocals?: number | null;
 }
 
 export interface SessionOptions extends CommonOptions {

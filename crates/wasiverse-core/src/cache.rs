@@ -716,8 +716,9 @@ fn verify_sidecar_for_file(
     Ok((true, has_start_section))
 }
 
-/// Process-private byte-bounded in-memory LRU cache for arbitrary untrusted `.wasm` modules.
-/// Never writes untrusted modules to the persistent disk `.cwasm` cache.
+/// Process-private byte-bounded in-memory LRU cache for WebAssembly files of the caller's own.
+/// Such a file is trusted to compile: no limit stops the compile. It is never written to the
+/// disk `.cwasm` cache.
 pub struct ArbitraryWasmCache {
     #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     max_bytes: usize,

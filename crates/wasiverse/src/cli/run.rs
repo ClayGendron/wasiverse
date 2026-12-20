@@ -48,6 +48,10 @@ Options:
     --max-stdin-bytes <N>      Standard input limit, bytes
     --max-file-calls <N>       File-call limit
     --max-open-files <N>       Open-file limit
+    --max-wasm-bytes <N|none>  With --wasm, the largest file compiled, bytes
+    --max-wasm-blocks <N|none> With --wasm, the most blocks one function may hold
+    --max-wasm-block-locals <N|none>  With --wasm, the most of one function's blocks times
+                               its locals
     --seed <hex64>             Seed the program's random numbers
     --virtual-clock            Give the program a clock that only it moves
     --store <path>             The program store ($WASIVERSE_STORE)
@@ -72,6 +76,9 @@ struct RunOpts {
     max_stdin_bytes: usize,
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
+    max_wasm_bytes: Option<usize>,
+    max_wasm_blocks: Option<u64>,
+    max_wasm_block_locals: Option<u64>,
     grants: Vec<HostGrant>,
     root: Option<PathBuf>,
     cwd: Option<String>,
@@ -102,6 +109,9 @@ fn default_run_opts() -> RunOpts {
         max_stdin_bytes: DEFAULT_MAX_STDIN_BYTES,
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
+        max_wasm_bytes: RunOptions::default().max_wasm_bytes,
+        max_wasm_blocks: RunOptions::default().max_wasm_blocks,
+        max_wasm_block_locals: RunOptions::default().max_wasm_block_locals,
         grants: Vec::new(),
         root: None,
         cwd: None,
@@ -154,6 +164,18 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
         b'a'..=b'f' => Ok(b - b'a' + 10),
         b'A'..=b'F' => Ok(b - b'A' + 10),
         _ => Err("--seed contains non-hexadecimal character".to_string()),
+    }
+}
+
+/// A compile limit's value: a positive integer, or `none` for no limit.
+fn compile_limit(args: &[String], idx: &mut usize, name: &str) -> Result<Option<u64>, String> {
+    let value = next_val(args, idx, name)?;
+    if value == "none" {
+        return Ok(None);
+    }
+    match value.parse::<u64>() {
+        Ok(n) if n > 0 => Ok(Some(n)),
+        _ => Err(format!("{name} must be a positive integer or none")),
     }
 }
 
@@ -217,6 +239,18 @@ fn apply_limit_flag(
                 return Err("--max-open-files must be positive".to_string());
             }
             opts.max_open_files = Some(n);
+        }
+        "--max-wasm-bytes" => {
+            opts.max_wasm_bytes = compile_limit(args, idx, "--max-wasm-bytes")?
+                .map(usize::try_from)
+                .transpose()
+                .map_err(|_| "--max-wasm-bytes is too large")?;
+        }
+        "--max-wasm-blocks" => {
+            opts.max_wasm_blocks = compile_limit(args, idx, "--max-wasm-blocks")?;
+        }
+        "--max-wasm-block-locals" => {
+            opts.max_wasm_block_locals = compile_limit(args, idx, "--max-wasm-block-locals")?;
         }
         _ => return Ok(false),
     }
@@ -400,6 +434,9 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
         max_output_bytes: opts.max_output_bytes,
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
+        max_wasm_bytes: opts.max_wasm_bytes,
+        max_wasm_blocks: opts.max_wasm_blocks,
+        max_wasm_block_locals: opts.max_wasm_block_locals,
         determinism,
         ..RunOptions::default()
     }

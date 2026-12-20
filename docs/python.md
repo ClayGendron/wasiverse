@@ -1,3 +1,5 @@
+`run_wasm` also takes three limits on the file it compiles, `max_wasm_bytes`, `max_wasm_blocks`, and `max_wasm_block_locals`. A file over one is refused with `ValueError` before it is compiled. `None` lifts one. The file is trusted to compile, since no other limit stops the compile, as [The Sandbox](sandbox.md#limits) explains.
+
 # Python
 
 The `wasiverse` package runs the catalog's programs from Python. The catalog is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.

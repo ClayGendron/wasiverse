@@ -791,6 +791,9 @@ pub(crate) fn run_options(
             .then(|| OnOutput::new(|_| {})),
         determinism: shared.determinism,
         snapshot: shared.snapshot,
+        max_wasm_bytes: named(d, "max_wasm_bytes", own.max_wasm_bytes)?,
+        max_wasm_blocks: named(d, "max_wasm_blocks", own.max_wasm_blocks)?,
+        max_wasm_block_locals: named(d, "max_wasm_block_locals", own.max_wasm_block_locals)?,
         ..own
     })
 }

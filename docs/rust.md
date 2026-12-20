@@ -1,3 +1,6 @@
+| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
+| `max_wasm_blocks` | The most blocks, loops, and ifs one function of that file may hold | 10,000 |
+| `max_wasm_block_locals` | The most one function's blocks times its locals may come to | 1,000,000 |
 # Rust
 
 The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the list of programs built into the crate. This page goes from adding it to tools, sessions, and results, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
@@ -483,7 +486,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `download_with(&[..], DownloadFrom, progress)` | Downloads from the release, a mirror, or a folder, and reports the bytes fetched |
 | `run(program, &args, RunOptions)` | Runs a program and returns a `Completed` |
 | `start(program, &args, RunOptions)` | Begins a run and returns a `Run` to step by hand |
-| `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly file of your own. `args` starts with its name |
+| `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly file of your own. `args` starts with its name. The file is trusted to compile, as [The Sandbox](sandbox.md#limits) explains |
 | `start_wasm(&wasm, &args, RunOptions)` | Begins a run of a WebAssembly file of your own and returns a `Run` |
 | `open_session(program, SessionOptions)` | Opens a session |
 | `make_snapshot(program, from, SessionOptions)` | Runs code in a new session and returns its `Snapshot` |

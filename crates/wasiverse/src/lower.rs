@@ -715,6 +715,29 @@ pub(crate) fn pre_copy_cap(
     }
 }
 
+/// Refuse a WebAssembly file of the caller's own that is over a compile limit of `opts`, before
+/// anything compiles it, with a message that names the limit.
+pub(crate) fn check_wasm_limits(wasm: &[u8], opts: &RunOptions) -> Result<(), Error> {
+    let positive = |name: &str| {
+        crate::options::invalid(format!("{name} must be positive, or None for no limit"))
+    };
+    if opts.max_wasm_bytes == Some(0) {
+        return Err(positive("max_wasm_bytes"));
+    }
+    if opts.max_wasm_blocks == Some(0) {
+        return Err(positive("max_wasm_blocks"));
+    }
+    if opts.max_wasm_block_locals == Some(0) {
+        return Err(positive("max_wasm_block_locals"));
+    }
+    let limits = wasiverse_core::wasm_limits::WasmLimits {
+        max_bytes: opts.max_wasm_bytes,
+        max_blocks: opts.max_wasm_blocks,
+        max_block_locals: opts.max_wasm_block_locals,
+    };
+    wasiverse_core::wasm_limits::check_wasm_limits(wasm, &limits).map_err(crate::options::invalid)
+}
+
 /// A run's options, lowered for the engine, until the module is prepared.
 pub(crate) struct Started {
     pub(crate) cfg: RunConfig,
@@ -724,9 +747,26 @@ pub(crate) struct Started {
     pub(crate) setup: HostSetup,
     pub(crate) callbacks: Callbacks,
     pub(crate) scratch: Option<Scratch>,
+    /// The compile took the whole time limit, so the run reports a timeout.
+    pub(crate) out_of_time: bool,
 }
 
 impl Started {
+    /// Take `spent` from the time limit. When none is left, the program gets no fuel, so none
+    /// of it runs, and the run reports the time limit as its stop.
+    pub(crate) fn spend(&mut self, spent: std::time::Duration) {
+        let Some(limit) = self.cfg.deadline else {
+            return;
+        };
+        match limit.checked_sub(spent).filter(|left| !left.is_zero()) {
+            Some(left) => self.cfg.deadline = Some(left),
+            None => {
+                self.cfg.max_fuel = Some(0);
+                self.out_of_time = true;
+            }
+        }
+    }
+
     pub(crate) fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
         let results = opts
             .results
@@ -801,6 +841,7 @@ impl Started {
             setup,
             callbacks,
             scratch,
+            out_of_time: false,
         })
     }
 }
