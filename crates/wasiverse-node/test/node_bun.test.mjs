@@ -1703,6 +1703,114 @@ testCase("a_buffer_the_library_hands_over_holds_those_bytes_alone", async () => 
   for (const what of ["host call", "output", "tool bytes"]) assert.ok(seen.has(what), what);
 });
 
+// A provider may keep every Buffer the adapter gives it, and the Buffer its `read` returned: the
+// adapter never changes one after, whatever the program does to the file next. A buffer the file
+// fills exactly is given as it is at a sync, so a later write must copy it first.
+testCase("a_buffer_a_provider_was_given_or_gave_never_changes_after", () => {
+  const kept = [];
+  const files = new Map([["/r", Buffer.from("read-only-bytes-of-the-provider")]]);
+  const provider = keepingProvider(files, (p, data) => kept.push([data, Buffer.from(data)]));
+  const m = drivenMount(provider);
+  const unchanged = (when) => {
+    for (const [buffer, was] of kept) assert.deepEqual(buffer, was, when);
+  };
+  kept.push([files.get("/r"), Buffer.from(files.get("/r"))]);
+  const r = m.open("/r");
+  m.write(r, "X", 0);
+  unchanged("a write over a file's first byte");
+  const steps = [
+    ["a write that fills the buffer exactly", (h) => m.write(h, "a".repeat(64), 0)],
+    ["a write over the first byte", (h) => m.write(h, "B", 0)],
+    ["a write over the last byte", (h) => m.write(h, "C", 63)],
+    ["an append past the buffer", (h) => m.write(h, "D".repeat(100))],
+    ["a cut", (h) => m.size(h, 20)],
+    ["a cut to the same length", (h) => m.size(h, 20)],
+    ["a grow by a cut", (h) => m.size(h, 300)],
+    ["a far write", (h) => m.write(h, "E", 5000)],
+    ["a write that fills the buffer exactly again", (h) => m.write(h, "F".repeat(8192 - 5001), 5001)],
+    ["a write over the first byte again", (h) => m.write(h, "G", 0)],
+  ];
+  for (const h of [m.open("/w", { create: true, truncate: true }), r]) {
+    for (const [what, step] of steps) {
+      step(h);
+      unchanged(what);
+      m.sync(h);
+      unchanged(`${what}, synced`);
+    }
+    m.close(h);
+    unchanged("the close");
+  }
+  assert.ok(kept.length >= 2 * steps.length, `${kept.length} buffers kept`);
+});
+
+// A file cut short and grown again, by a far write or a cut that lengthens it, reads zeros
+// between its old end and its new bytes: never bytes it held before the cut, and never another
+// file's. The pool small Buffers share is filled with a marker, as old bytes of another file.
+testCase("a_cut_file_grown_again_reads_zeros_in_the_gap", () => {
+  const MARK = 0x4d;
+  const pool = () => {
+    for (let i = 0; i < 256; i += 1) Buffer.from("M".repeat(31));
+  };
+  const zerosFrom = (b, from, to, what) => {
+    const at = b.subarray(from, to).findIndex((x) => x !== 0);
+    assert.equal(at, -1, `${what}: byte ${from + at} is ${b[from + at]}`);
+  };
+  const m = drivenMount(keepingProvider());
+  for (const [length, cut] of [[100, 10], [100, 40], [120, 63], [3000, 10], [3000, 800], [1 << 20, 10], [1 << 20, 300000]]) {
+    for (const grow of ["far write", "cut that lengthens", "far write in room"]) {
+      const what = `${length} bytes cut to ${cut}, grown by a ${grow}`;
+      pool();
+      const h = m.open(`/f${length}-${cut}`, { create: true, truncate: true });
+      m.write(h, Buffer.alloc(length, MARK), 0);
+      m.size(h, cut);
+      pool();
+      const end = grow === "far write in room" ? length - 1 : 1 << 20;
+      if (grow === "cut that lengthens") m.size(h, end);
+      else m.write(h, "z", end);
+      const bytes = m.read(h, 0, (1 << 20) + 1);
+      assert.equal(bytes.length, grow === "cut that lengthens" ? end : end + 1, what);
+      assert.ok(bytes.subarray(0, cut).every((x) => x === MARK), what);
+      zerosFrom(bytes, cut, end, what);
+      m.close(h, false);
+    }
+  }
+});
+
+// Writes that end one byte under, at, and one byte over each size the buffer doubles to land
+// where they are written, in each of two files that grow in turn, and nowhere else: each file
+// reads as a plain copy of its writes says, and neither changes the other.
+testCase("writes_at_each_doubling_land_in_their_own_file_alone", () => {
+  const m = drivenMount(keepingProvider());
+  const model = { a: Buffer.alloc(0), b: Buffer.alloc(0) };
+  const handle = { a: m.open("/a", { create: true, truncate: true }), b: m.open("/b", { create: true, truncate: true }) };
+  const put = (name, at, data) => {
+    m.write(handle[name], data, at);
+    const next = Buffer.alloc(Math.max(model[name].length, at + data.length));
+    model[name].copy(next);
+    data.copy(next, at);
+    model[name] = next;
+  };
+  const same = (what) => {
+    for (const name of ["a", "b"]) assert.deepEqual(m.read(handle[name], 0, 1 << 18), model[name], `${name}: ${what}`);
+  };
+  let fill = 1;
+  for (let size = 64; size <= 1 << 16; size *= 2) {
+    for (const end of [size - 1, size, size + 1]) {
+      for (const name of ["a", "b"]) {
+        fill = (fill % 250) + 1;
+        const len = Math.min(end, 7 + (fill % 50));
+        put(name, end - len, Buffer.alloc(len, fill));
+        same(`a write ending at ${end}`);
+      }
+    }
+    for (const name of ["a", "b"]) {
+      m.sync(handle[name]);
+      put(name, 0, Buffer.from([fill]));
+    }
+    same(`a write at 0 after a sync at ${size}`);
+  }
+});
+
 testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {
   if (process.versions.bun) {
     console.log("NOTE: worker_threads N-API teardown test verified on Node 22 (skipped on Bun)");
