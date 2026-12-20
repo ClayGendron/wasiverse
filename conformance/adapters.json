@@ -1011,6 +1011,19 @@
         "stdout": "True\nTrue\nTrue\nTrue\n",
         "faults": []
       }
+    },
+    {
+      "id": "a_file_whose_text_is_an_errno_name_reads_as_that_text",
+      "files": {
+        "/t": "ENOENT",
+        "/u": "EIO"
+      },
+      "read_as_text": true,
+      "code": "print(open('/w/t').read(), open('/w/u').read())\n",
+      "expect": {
+        "stdout": "ENOENT EIO\n",
+        "faults": []
+      }
     }
   ]
 }

@@ -223,9 +223,36 @@ const ERRNO_NAMES = {
   EXDEV: "Xdev",
 };
 
-// Each errno a mount's code may throw, by its name: `throw Object.assign(new Error(m), { code:
-// Errno.ENOENT })`. Node's own file errors carry the same names.
-const Errno = Object.freeze(Object.fromEntries(Object.keys(ERRNO_NAMES).map((k) => [k, k])));
+// Each errno a mount's code may give a file call. Each is one frozen value, compared by identity,
+// so no text a provider returns, such as a file's, is ever taken for an errno. Its string form is
+// its name, so a thrown error may carry it as its `code`, as Node's own file errors carry the
+// name: `throw Object.assign(new Error(m), { code: Errno.ENOENT })`. Only the library makes one.
+const MAKING = Symbol("making an Errno");
+class Errno {
+  constructor(making, name) {
+    if (making !== MAKING) throw invalid("an Errno is one of the library's, such as Errno.ENOENT");
+    this.name = name;
+    Object.freeze(this);
+  }
+
+  toString() {
+    return this.name;
+  }
+
+  toJSON() {
+    return this.name;
+  }
+}
+for (const name of Object.keys(ERRNO_NAMES)) {
+  Object.defineProperty(Errno, name, { value: new Errno(MAKING, name), enumerable: true });
+}
+Object.freeze(Errno.prototype);
+Object.freeze(Errno);
+
+// Whether a value a provider returned is one of the library's errnos.
+function isErrno(value) {
+  return value instanceof Errno && Errno[value.name] === value;
+}
 
 // The library's name for the errno an error names in `code`, or undefined when it names none
 // of them. An error that names one is an answer the program gets, and any other is a fault.
@@ -315,6 +342,7 @@ function errnoCode(name) {
 module.exports = {
   ERROR_CODES,
   Errno,
+  isErrno,
   invalid,
   normalizeError,
   errorMessageOf,

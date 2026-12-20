@@ -48,6 +48,8 @@ class Tree {
     this.rootIsFile = Boolean(c.root_is_file);
     // The time each `stat` gives, in nanoseconds, a BigInt since it is past 2^53.
     this.time = c.mtime_ns === undefined ? {} : { mtimeNs: BigInt(c.mtime_ns) };
+    // Whether `read` gives a file's text as a string, as JavaScript code often holds it.
+    this.readAsText = Boolean(c.read_as_text);
     // The errno each lookup returns, rather than throws, by method and path.
     this.returns = new Map((c.returns || []).map(([m, p, name]) => [`${m} ${p}`, Errno[name]]));
   }
@@ -102,7 +104,7 @@ class Tree {
     if (this.returns.has(`read ${p}`)) return this.returns.get(`read ${p}`);
     if (this.folders.has(p)) throw fail("EISDIR");
     if (!this.fileBytes.has(p)) throw fail("ENOENT");
-    return this.fileBytes.get(p);
+    return this.readAsText ? this.fileBytes.get(p).toString("latin1") : this.fileBytes.get(p);
   }
 
   write(p, data) {

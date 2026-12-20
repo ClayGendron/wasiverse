@@ -11,6 +11,7 @@ const {
   madeHere,
   codeOf,
   FAULT,
+  isErrno,
   Errno,
   ownOptions,
   refuseUnknown,
@@ -324,13 +325,11 @@ function readAnswer(name, value, check) {
   }
 }
 
-// A returned `Errno` is that error, from every function, as in Python. So a `read` whose file
-// holds the bare text of an `Errno` name gives it as bytes. The functions that change what a
-// provider holds return nothing, and any other value they return is ignored.
+// A returned `Errno` is that error, from every function, as in Python. An `Errno` is a value of
+// its own, so a string a provider returns is always data, never an errno. The functions that
+// change what a provider holds return nothing, and any other value they return is ignored.
 function answered(name, value) {
-  if (typeof value === "string" && Object.hasOwn(Errno, value)) {
-    throw fsErr(`${name} returned ${value}`, value);
-  }
+  if (isErrno(value)) throw fsErr(`${name} returned ${value.name}`, value.name);
   return value;
 }
 

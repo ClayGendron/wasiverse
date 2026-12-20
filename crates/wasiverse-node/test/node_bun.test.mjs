@@ -1942,7 +1942,13 @@ testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switc
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);
   assert.equal(Object.keys(Errno).length, 23);
-  assert.equal(Errno.EXDEV, "EXDEV");
+  // An errno is one frozen value, compared by identity, whose string form is its name. Only the
+  // library makes one, so no other value is taken for it.
+  assert.equal(String(Errno.EXDEV), "EXDEV");
+  assert.equal(Errno.EXDEV.name, "EXDEV");
+  assert.ok(Object.isFrozen(Errno.EXDEV) && Object.isFrozen(Errno));
+  assert.notEqual(Errno.EXDEV, "EXDEV");
+  assert.throws(() => new Errno({}, "EXDEV"), (err) => err instanceof TypeError);
   for (const [call, message] of [
     [() => runWasm(loadWasm("exit_code"), ["0"], { fuel: 10 }), "unknown option 'fuel'"],
     [() => runWasm(loadWasm("exit_code"), ["0"], { host: () => null }), "unknown option 'host'"],

@@ -85,9 +85,9 @@ A mount is a folder whose files come from your code. `new Mount(source, sandboxP
 
 - `stat(path)` returns `{ kind, size, mtimeNs }`, where `kind` is `"file"` or `"dir"`. The size and the time are 0 when left out.
 - `list(path)` returns the folder's entries, each `{ name, kind }`.
-- `read(path)` returns the file's bytes, as a `Buffer` or a string.
+- `read(path)` returns the file's bytes, as a `Buffer` or a string. A string is always the file's text.
 
-Paths are relative to the mount and begin with `/`. A function that throws an error whose `code` is one of `Errno`'s names gives the program that error. `Errno.ENOENT` is a missing file, and any other error reaches it as `EIO`. `stat` answers `"dir"` for every folder your paths imply, even where a flat store keeps no entry for it. Otherwise a program's `..` and `chdir` there fail.
+Paths are relative to the mount and begin with `/`. A function that returns an `Errno`, or throws an error whose `code` is one or its name, gives the program that error. Each `Errno` is a value of its own, so a string you return is never taken for one. `Errno.ENOENT` is a missing file, and any other error reaches it as `EIO`. `stat` answers `"dir"` for every folder your paths imply, even where a flat store keeps no entry for it. Otherwise a program's `..` and `chdir` there fail.
 
 ```js
 import { Errno, Mount, run } from "wasiverse";
