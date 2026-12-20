@@ -603,7 +603,7 @@ wasiverse::SessionEnd
     Error
     Forked
     SnapshotError
-    CwdNotEntered(String)
+    #[non_exhaustive] CwdNotEntered { line: String }
 wasiverse::SessionOptions
   #[derive(Debug, Clone)]
   #[non_exhaustive]
@@ -719,7 +719,7 @@ wasiverse::StopReason
     Cancelled
     MemoryLimitExceeded
     UncaughtException
-    Trap(String)
+    #[non_exhaustive] Trap { message: String }
 wasiverse::StoreError
   #[derive(Debug)]
   pub struct StoreError(_)

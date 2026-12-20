@@ -325,7 +325,7 @@ A stopped program has no exit code. Python returns `None`, Node and Bun return `
 | `"uncaught exception"` | A WebAssembly exception that nothing caught |
 | A trap's text | A trap stopped the program. The table below gives the common ones |
 
-Any other value of `stopped` is a trap's text, in the engine's words. Rust gives it as `StopReason::Trap`, with the text.
+Any other value of `stopped` is a trap's text, in the engine's words. Rust gives it as `StopReason::Trap`, whose `message` is the text.
 
 | A trap's text | Why the program stopped |
 |---|---|

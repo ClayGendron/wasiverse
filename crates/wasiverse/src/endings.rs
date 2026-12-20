@@ -22,9 +22,14 @@ pub enum StopReason {
     MemoryLimitExceeded,
     /// `uncaught exception`: a WebAssembly exception that nothing caught.
     UncaughtException,
-    /// Any other trap, or another reason the engine stopped the program, in the engine's words,
-    /// such as `stack overflow`.
-    Trap(String),
+    /// Any other trap, or another reason the engine stopped the program. Its word is the
+    /// engine's message, such as `stack overflow`. Only the library makes one, so the case may
+    /// gain a field: an arm that names it ends with `..`.
+    #[non_exhaustive]
+    Trap {
+        /// The engine's words for the trap, which `as_str` gives.
+        message: String,
+    },
 }
 
 wasiverse_wasi_p1::words!(StopReason {
@@ -34,7 +39,7 @@ wasiverse_wasi_p1::words!(StopReason {
     Cancelled => "cancelled",
     MemoryLimitExceeded => "memory limit exceeded",
     UncaughtException => "uncaught exception",
-}, StopReason::Trap(text) => text);
+}, StopReason::Trap { message, .. } => message);
 
 impl StopReason {
     /// Why `termination` stopped the program, or `None` when the program exited.
@@ -47,7 +52,9 @@ impl StopReason {
             Termination::OutOfFileCalls => Self::OutOfFileCalls,
             Termination::MemoryLimitExceeded => Self::MemoryLimitExceeded,
             Termination::UncaughtException => Self::UncaughtException,
-            Termination::Trap(text) => Self::Trap(text.clone()),
+            Termination::Trap(text) => Self::Trap {
+                message: text.clone(),
+            },
         })
     }
 }
@@ -77,9 +84,15 @@ pub enum SessionEnd {
     Forked,
     /// `snapshot error`: the program was stopped while a snapshot was made, and could not go on.
     SnapshotError,
-    /// The first turn could not enter the session's working directory, and ran no code. The text
-    /// is the program's one line, which begins `wasiverse: cannot enter working directory`.
-    CwdNotEntered(String),
+    /// The first turn could not enter the session's working directory, and ran no code. Its word
+    /// is the program's one line. Only the library makes one, so the case may gain a field: an
+    /// arm that names it ends with `..`.
+    #[non_exhaustive]
+    CwdNotEntered {
+        /// The program's one line, which begins `wasiverse: cannot enter working directory`, and
+        /// which `as_str` gives.
+        line: String,
+    },
 }
 
 wasiverse_wasi_p1::words!(SessionEnd {
@@ -91,7 +104,7 @@ wasiverse_wasi_p1::words!(SessionEnd {
     Error => "error",
     Forked => "forked",
     SnapshotError => "snapshot error",
-}, SessionEnd::Stopped(stop) => stop.as_str(), SessionEnd::CwdNotEntered(line) => line);
+}, SessionEnd::Stopped(stop) => stop.as_str(), SessionEnd::CwdNotEntered { line, .. } => line);
 
 // A function of the crate's and not a `From` impl, so the core's type stays out of the public
 // API.
@@ -108,7 +121,7 @@ impl SessionEnd {
             CoreEnd::Error => Self::Error,
             CoreEnd::Forked => Self::Forked,
             CoreEnd::SnapshotError => Self::SnapshotError,
-            CoreEnd::CwdNotEntered(line) => Self::CwdNotEntered(line.clone()),
+            CoreEnd::CwdNotEntered(line) => Self::CwdNotEntered { line: line.clone() },
         }
     }
 }
@@ -191,7 +204,9 @@ mod tests {
 
     #[test]
     fn a_trap_and_a_line_give_their_own_text() {
-        let trap = StopReason::Trap("stack overflow".to_string());
+        let trap = StopReason::Trap {
+            message: "stack overflow".to_string(),
+        };
         assert_eq!(trap.to_string(), "stack overflow");
         let stopped = SessionEnd::Stopped(StopReason::OutOfFuel);
         assert_eq!(stopped.as_str(), "out of fuel");

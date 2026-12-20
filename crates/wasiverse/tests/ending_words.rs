@@ -5,7 +5,10 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use wasiverse::{RefusedAt, RefusedCause, SessionEnd, ShutdownOutcome, StopReason};
+use wasiverse::{
+    Cache, RefusedAt, RefusedCause, RunOptions, SessionEnd, ShutdownOutcome, StopReason, Wasiverse,
+    WasiverseOptions,
+};
 
 /// The home of each set: the page, and the first cell of its table's header.
 const HOMES: [(&str, &str); 5] = [
@@ -76,15 +79,37 @@ fn each_table_of_ending_words_holds_the_words_the_library_gives() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A trap is made by the library, as the program stops, and a caller only reads it: the arm that
+/// names it ends with `..`, so its fields can grow.
 #[test]
 fn a_case_that_carries_text_is_not_a_word() {
-    assert!(
-        StopReason::ALL
-            .iter()
-            .all(|w| !matches!(w, StopReason::Trap(_)))
-    );
-    let carried = SessionEnd::Stopped(StopReason::Trap("stack overflow".to_string()));
-    assert_eq!(carried.as_str(), "stack overflow");
-    assert_eq!(carried.to_string(), "stack overflow");
+    let store = tempfile::TempDir::new().unwrap();
+    let wv = Wasiverse::with_options({
+        let mut o = WasiverseOptions::default();
+        o.store = Some(store.path().to_path_buf());
+        o.cache = Cache::Off;
+        o
+    })
+    .unwrap();
+    let wasm = wat::parse_file(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/fixtures/trap_unreachable.wat"),
+    )
+    .unwrap();
+    let done = wv
+        .run_wasm(&wasm, &["trap"], RunOptions::default())
+        .unwrap();
+    let stop = done.stopped.expect("the trap stopped the program");
+    let message = match &stop {
+        StopReason::Trap { message, .. } => message.clone(),
+        other => panic!("not a trap: {other:?}"),
+    };
+    assert_eq!(message, "wasm `unreachable` instruction executed");
+    assert_eq!(stop.as_str(), message);
+    assert_eq!(stop.to_string(), message);
+    assert!(!StopReason::ALL.contains(&stop));
+    let carried = SessionEnd::Stopped(stop);
+    assert_eq!(carried.as_str(), message);
+    assert_eq!(carried.to_string(), message);
     assert!(!SessionEnd::ALL.contains(&carried));
 }
