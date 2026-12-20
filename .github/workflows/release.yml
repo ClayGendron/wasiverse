@@ -1855,7 +1855,8 @@ jobs:
               tests_wasiverse/test_tools_a_program_calls.py \
               tests_wasiverse/test_host_door_and_provider_faults.py \
               tests_wasiverse/test_escapes_through_paths_and_links.py \
-              tests_wasiverse/test_numpy_and_pandas_answer_as_natively.py
+              tests_wasiverse/test_numpy_and_pandas_answer_as_natively.py \
+              tests_wasiverse/test_a_program_cannot_exhaust_its_host.py
           else
             uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
           fi

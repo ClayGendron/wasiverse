@@ -854,6 +854,8 @@ def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any])
             break
     named = re.findall(r"tests_wasiverse/(test_\w+\.py)", "\n".join(run))
     assert len(named) >= 5, named
+    # A program that tries to exhaust its host is held, on the downloaded set too.
+    assert "test_a_program_cannot_exhaust_its_host.py" in named
     assert [n for n in named if not (REPO_ROOT / "tests_wasiverse" / n).is_file()] == []
 
 
