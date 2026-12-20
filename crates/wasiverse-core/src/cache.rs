@@ -229,6 +229,13 @@ fn built_in_catalog_pins(pin: &PinnedPrecompiled<'_>) -> Result<(), CoreError> {
     )))
 }
 
+/// Why an entry is opened: to load it, or only to answer whether a load would use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Load,
+    Ask,
+}
+
 /// Process-local compiled module cache backed by guarded file-backed `.cwasm` mapping.
 pub struct ModuleCache {
     engine_hash: String,
@@ -278,7 +285,10 @@ impl ModuleCache {
         )]
     }
 
-    /// Read-only check whether a verified cached module already exists in memory or on disk.
+    /// Whether a module for the program is in memory, or on disk where a load would use it. It
+    /// writes nothing. An entry its record's stamp names is not read; one it does not name, as in
+    /// a copied cache, counts only with `trust_copied_cache`, and is then read whole to check it,
+    /// with its record left as it was for a load to write again.
     pub fn has_cached_for(&self, program_sha256: &str) -> bool {
         if self.in_memory.lock().unwrap().contains_key(program_sha256) {
             return true;
@@ -293,7 +303,7 @@ impl ModuleCache {
         self.candidate_filenames(program_sha256)
             .iter()
             .any(|filename| {
-                self.open_entry(&resolved_dir, filename, program_sha256)
+                self.open_entry(&resolved_dir, filename, program_sha256, Purpose::Ask)
                     .is_ok()
             })
     }
@@ -313,6 +323,9 @@ impl ModuleCache {
     /// run reads nothing, or, where the folder may not be written, every run reads it. Even then a
     /// file whose bytes or program differ from its record is compiled again.
     ///
+    /// A question, `Purpose::Ask`, writes nothing, and by default it reads no file the stamp
+    /// does not name: it only says that a load would not use one.
+    ///
     /// None of this guards against whoever may write the cache folder: such a writer can write an
     /// entry and a record whose stamp names it. The folder must be its owner's alone, which the
     /// folder's own check holds before any entry is opened.
@@ -321,6 +334,7 @@ impl ModuleCache {
         resolved_dir: &Path,
         filename: &str,
         program_sha256: &str,
+        purpose: Purpose,
     ) -> std::io::Result<File> {
         let allow_system = self.config.allow_system_cache;
         let file = open_verified_cache_file(resolved_dir, filename, allow_system)?;
@@ -361,6 +375,10 @@ impl ModuleCache {
         if says("file=") == Some(stamp.as_str()) {
             return Ok(file);
         }
+        let stale = "it is not the file its record was written with";
+        if purpose == Purpose::Ask && !self.config.trust_copied_cache {
+            return Err(refused(stale));
+        }
         let mut file = file;
         let digest = record.split_whitespace().next().unwrap_or("");
         let matches = blake3_of_file(&mut file)? == digest;
@@ -369,11 +387,14 @@ impl ModuleCache {
                 "it is a copy of the file its record was written with, and a copied cache is \
                  used only when the caller trusts it"
             } else {
-                "it is not the file its record was written with"
+                stale
             }));
         }
         if !matches {
             return Err(refused("it is not the bytes its record names"));
+        }
+        if purpose == Purpose::Ask {
+            return Ok(file);
         }
         // The stamp is written again so the next run trusts the file without a read. A folder
         // that may not be written, such as an image's layer, keeps the old one, and the entry is
@@ -520,7 +541,7 @@ impl ModuleCache {
         };
 
         for filename in self.candidate_filenames(program_sha256) {
-            match self.open_entry(&resolved_dir, &filename, program_sha256) {
+            match self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Load) {
                 Ok(mut file) => {
                     let has_start = if self.config.verify_blake3_on_load {
                         match verify_sidecar_for_file(&resolved_dir, &filename, &mut file) {
@@ -1105,5 +1126,20 @@ mod tests {
         assert!(first && second);
         assert_eq!(hashed(), read + 2 * size);
         assert_eq!(after, before);
+    }
+
+    /// Asking whether a program is cached writes nothing. By default it reads no copied entry
+    /// and calls a copy absent; with the caller's trust it reads the copy and says yes.
+    #[test]
+    fn asking_whether_a_copy_is_cached_writes_nothing() {
+        let filled = Filled::new();
+        let copied = filled.copy("copied");
+        let before = record(&copied);
+        let read = hashed();
+        assert!(!cache(&filled.engine, &copied, false).has_cached_for(&filled.sha));
+        assert_eq!(hashed(), read, "a question read the entry");
+        assert!(cache(&filled.engine, &copied, true).has_cached_for(&filled.sha));
+        assert_eq!(record(&copied), before, "a question wrote the record");
+        assert!(cache(&filled.engine, &filled.first(), false).has_cached_for(&filled.sha));
     }
 }
