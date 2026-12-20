@@ -3554,6 +3554,84 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
   }
 });
 
+// The memory mounts of a run or a session hold at most `maxStagedBytes` together: their starting
+// files, read-only or writable, and the program's writes. The program, shared with the Python
+// and Rust checks, sets the sizes of files in `/m` from a script and writes each errno as a byte.
+testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
+  const wasm = loadWasm("memory_budget");
+  const LIMIT = 1000;
+  const EFBIG = 22;
+  // A read-only mount refuses a create with EPERM.
+  const EPERM = 63;
+  const mount = (files, at = "/m", writable = true) =>
+    new Mount(new MemorySource(files), at, { writable });
+  const run = (script, mounts, limit = LIMIT) => {
+    const done = runWasm(wasm, ["budget", script], { mounts, maxStagedBytes: limit });
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    return [...done.stdout];
+  };
+  // A write past the limit fails with EFBIG.
+  assert.deepEqual(run("a6b6", [mount({})]), [0, EFBIG]);
+  assert.deepEqual(run("a9b9", [mount({})], null), [0, 0]);
+  const async = await runWasmAsync(wasm, ["budget", "a6b6"], {
+    mounts: [mount({})],
+    maxStagedBytes: LIMIT,
+  });
+  assert.deepEqual([...async.stdout], [0, EFBIG]);
+  // Starting files at the limit are taken, and leave no room.
+  for (const writable of [true, false]) {
+    const out = run("a1", [mount({ s: "x".repeat(LIMIT) }, "/m", writable)]);
+    assert.deepEqual(out, [writable ? EFBIG : EPERM], String(writable));
+  }
+  // Starting files past the limit are refused before the run.
+  for (const writable of [true, false]) {
+    throwsWith(
+      () => run("a1", [mount({ s: "x".repeat(LIMIT + 1) }, "/m", writable)]),
+      ERROR_CODES.INVALID,
+      "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
+        "max_staged_bytes allows"
+    );
+  }
+  // Two memory mounts share the limit.
+  const half = "x".repeat(LIMIT / 2);
+  assert.deepEqual(run("", [mount({ s: half }), mount({ s: half }, "/n")]), []);
+  throwsWith(
+    () => run("", [mount({ s: half }, "/m", false), mount({ s: half + "x" }, "/n")]),
+    ERROR_CODES.INVALID,
+    "mounts[1] at '/n': its starting files hold 501 bytes, and 1001 with those of the memory " +
+      "mounts before it, more than the 1000 that max_staged_bytes allows"
+  );
+  assert.deepEqual(run("a6", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [0]);
+  assert.deepEqual(run("a7", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [EFBIG]);
+
+  // A session's turns share the one limit: what a turn wrote is still held in the next.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-budget-"));
+  try {
+    const manifestPath = path.join(dir, "catalog.toml");
+    fs.writeFileSync(
+      manifestPath,
+      CATALOG_HEAD + catalogEntry(dir, "budget", "", true, false, "reactor", wasm)
+    );
+    const wv = storeFront({ dir, manifestPath });
+    const sess = wv.openSession("budget", { mounts: [mount({})], maxStagedBytes: LIMIT });
+    const turns = ["a6", "b6", "a0", "b6"].map((script) => [...sess.run(script).stdout]);
+    sess.close();
+    assert.deepEqual(turns, [[0], [EFBIG], [0], [0]]);
+    throwsWith(
+      () =>
+        wv.openSession("budget", {
+          mounts: [mount({ s: "x".repeat(LIMIT + 1) })],
+          maxStagedBytes: LIMIT,
+        }),
+      ERROR_CODES.INVALID,
+      "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
+        "max_staged_bytes allows"
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;

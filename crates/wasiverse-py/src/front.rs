@@ -777,6 +777,7 @@ pub(crate) fn run_options(
     opts.max_file_calls = named(d, "max_file_calls", own.max_file_calls)?;
     opts.max_open_files = named(d, "max_open_files", own.max_open_files)?;
     opts.max_host_call_bytes = named(d, "max_host_call_bytes", own.max_host_call_bytes)?;
+    opts.max_staged_bytes = named(d, "max_staged_bytes", own.max_staged_bytes)?;
     opts.on_host_call = shared.host;
     opts.tools = shared.tools;
     opts.gate = shared.gate;

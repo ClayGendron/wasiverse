@@ -160,6 +160,8 @@ RUN_LIMITS = {
     "max_file_calls": 10_000,
     "max_open_files": 1024,
     "max_host_call_bytes": 1 << 20,
+    # The engine's own default, which it works out from the memory limit.
+    "max_staged_bytes": None,
     "max_tool_requests": 1000,
     "max_tool_request_bytes": 16 << 20,
 }

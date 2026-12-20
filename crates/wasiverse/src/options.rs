@@ -376,11 +376,13 @@ pub struct RunOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_call_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together, counted in one limit, files open
-    /// on a mount the caller serves included. `None` for the default: the smaller of
-    /// `max_memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
-    /// bytes are the host's memory, not the program's: a value named here is not bounded by
-    /// `max_memory_bytes`. Unlike other limits, `None` is never "no bound".
+    /// The most bytes the memory mounts may hold together, read-only or writable: their starting
+    /// files, the program's writes to them, and a zip mount's unpacked files. A write past it
+    /// fails with EFBIG, and starting files past it are refused before any work. `None` for the
+    /// default: the smaller of `max_memory_bytes` and 64 MiB, so what a program stages stays
+    /// within what it may use. Staged bytes are the host's memory, not the program's: a value
+    /// named here is not bounded by `max_memory_bytes`. Unlike other limits, `None` is never "no
+    /// bound".
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub on_host_call: Option<OnHostCall>,
@@ -494,11 +496,13 @@ pub struct SessionOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_call_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together, counted in one limit, files open
-    /// on a mount the caller serves included. `None` for the default: the smaller of
-    /// `max_memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
-    /// bytes are the host's memory, not the program's: a value named here is not bounded by
-    /// `max_memory_bytes`. Unlike other limits, `None` is never "no bound".
+    /// The most bytes the memory mounts may hold together, read-only or writable: their starting
+    /// files, the program's writes to them, and a zip mount's unpacked files. A write past it
+    /// fails with EFBIG, and starting files past it are refused before any work. `None` for the
+    /// default: the smaller of `max_memory_bytes` and 64 MiB, so what a program stages stays
+    /// within what it may use. Staged bytes are the host's memory, not the program's: a value
+    /// named here is not bounded by `max_memory_bytes`. Unlike other limits, `None` is never "no
+    /// bound".
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub on_host_call: Option<OnHostCall>,
@@ -524,7 +528,7 @@ pub struct SessionOptions {
 /// The staged-bytes default's ceiling.
 const STAGED_CEILING: usize = 64 << 20;
 
-/// The bytes the writable mounts may hold together: `max_staged_bytes`, or the smaller of the
+/// The bytes the memory mounts may hold together: `max_staged_bytes`, or the smaller of the
 /// memory limit and 64 MiB.
 fn staged_bytes_limit(max_staged_bytes: Option<usize>, max_memory_bytes: Option<usize>) -> usize {
     max_staged_bytes
@@ -532,7 +536,7 @@ fn staged_bytes_limit(max_staged_bytes: Option<usize>, max_memory_bytes: Option<
 }
 
 impl RunOptions {
-    /// The bytes the run's writable mounts may hold together, the default resolved.
+    /// The bytes the run's memory mounts may hold together, the default resolved.
     pub fn staged_bytes_limit(&self) -> usize {
         staged_bytes_limit(self.max_staged_bytes, self.max_memory_bytes)
     }
@@ -543,7 +547,7 @@ impl RunOptions {
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(600);
 
 impl SessionOptions {
-    /// The bytes the session's writable mounts may hold together, the default resolved.
+    /// The bytes the session's memory mounts may hold together, the default resolved.
     pub fn staged_bytes_limit(&self) -> usize {
         staged_bytes_limit(self.max_staged_bytes, self.max_memory_bytes)
     }

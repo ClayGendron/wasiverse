@@ -435,6 +435,8 @@ pub(crate) struct Call<'a> {
     pub(crate) gate: Option<&'a Gate>,
     pub(crate) host: Option<&'a OnHostCall>,
     pub(crate) limits: Limits,
+    /// The bytes the memory mounts may hold together, the default resolved.
+    pub(crate) staged_bytes: usize,
     /// Whether the call starts from a snapshot.
     pub(crate) from_snapshot: bool,
 }
@@ -457,6 +459,7 @@ impl<'a> Call<'a> {
             gate: opts.gate.as_ref(),
             host: opts.on_host_call.as_ref(),
             limits: Limits::of_run(opts),
+            staged_bytes: opts.staged_bytes_limit(),
             from_snapshot: opts.snapshot.is_some(),
         }
     }
@@ -478,6 +481,7 @@ impl<'a> Call<'a> {
             gate: opts.gate.as_ref(),
             host: opts.on_host_call.as_ref(),
             limits: Limits::of_session(opts),
+            staged_bytes: opts.staged_bytes_limit(),
             from_snapshot: opts.snapshot.is_some(),
         }
     }
@@ -498,7 +502,8 @@ const MAX_SNAPSHOT_CODE_BYTES: usize = 16 << 20;
 /// 5. limits that cannot hold, then code for a snapshot past 16 MiB;
 /// 6. a NUL in an argument;
 /// 7. env keys and values;
-/// 8. the root's path, then each grant and each mount by its sandbox path;
+/// 8. the root's path, then each grant and each mount by its sandbox path, then the bytes each
+///    memory mount's starting files hold;
 /// 9. the working directory: its spelling, `PWD` in env, and what serves it;
 /// 10. for Python, a grant, a mount or a working directory at or under its library folder.
 ///
@@ -571,6 +576,7 @@ fn refuse_options(call: &Call<'_>, code: Option<&str>) -> Result<(), Error> {
     }
     check_env(call.env)?;
     check_layout(call.root, call.grants, call.mounts)?;
+    check_memory_mounts(call.mounts, call.staged_bytes)?;
     let root = call.root.map(|_| "/");
     let served = root
         .into_iter()
@@ -689,6 +695,37 @@ fn check_mount(
         return Err(invalid(format!(
             "mounts[{i}]: '{p}' is already mounted by mounts[{j}]"
         )));
+    }
+    Ok(())
+}
+
+/// Refuse memory mounts whose starting files hold more than `staged_bytes` together. The engine holds each memory mount's files in the
+/// host's memory, read-only or writable, in one budget for the run or the session that the
+/// program's writes to them share, so their starting files count against it. Taking them past
+/// it would leave a writable mount no room for any write, with no word to the caller.
+fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Error> {
+    let mut total = 0usize;
+    for (i, m) in mounts.iter().enumerate() {
+        let MountSource::Memory(files) = &m.source else {
+            continue;
+        };
+        let own = files
+            .values()
+            .map(Vec::len)
+            .fold(0usize, usize::saturating_add);
+        total = total.saturating_add(own);
+        if total > staged_bytes {
+            let before = if total == own {
+                String::new()
+            } else {
+                format!(", and {total} with those of the memory mounts before it")
+            };
+            return Err(invalid(format!(
+                "mounts[{i}] at '{}': its starting files hold {own} bytes{before}, more than the \
+                 {staged_bytes} that max_staged_bytes allows",
+                m.sandbox_path
+            )));
+        }
     }
     Ok(())
 }
@@ -858,6 +895,10 @@ impl Started {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "memory_mount_tests.rs"]
+mod memory_mount_tests;
 
 #[cfg(test)]
 mod tests {
