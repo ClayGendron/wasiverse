@@ -22,7 +22,9 @@ use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_store::ArtifactStore;
-use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
+use wasiverse_wasi_p1::{
+    MAX_NAME_BYTES, MAX_PATH_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
+};
 
 /// The program's argument that turns on Python's local imports.
 const LOCAL_IMPORTS_FLAG: &str = "-Xhost-local-imports";
@@ -709,11 +711,12 @@ fn check_mount(
     Ok(())
 }
 
-/// Refuse a memory mount whose names would lose a file, and memory mounts whose starting files
-/// hold more than `staged_bytes` together. The engine holds each memory mount's files in the
-/// host's memory, read-only or writable, under one limit for the run or the session, which the
-/// program's writes to them share, so their starting files count against it. Taking them past
-/// it would leave a writable mount no room for any write, with no word to the caller.
+/// Refuse a memory mount whose names would lose a file, or whose paths in the sandbox are too
+/// long for a program to open, and memory mounts whose starting files hold more than
+/// `staged_bytes` together. The engine holds each memory mount's files in the host's memory,
+/// read-only or writable, under one limit for the run or the session, which the program's writes
+/// to them share, so their starting files count against it. Taking them past it would leave a
+/// writable mount no room for any write, with no word to the caller.
 fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Error> {
     let mut total = 0usize;
     for (i, m) in mounts.iter().enumerate() {
@@ -721,6 +724,22 @@ fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Erro
             continue;
         };
         memory_names(files).map_err(|why| invalid(format!("mounts[{i}]: memory {why}")))?;
+        // A path's length depends on the mount's own, so it is checked here and not with the
+        // names. A program can open no file or folder whose path is longer.
+        let at = m.sandbox_path.as_str();
+        for (key, bytes) in files {
+            let folder = key.ends_with('/') && bytes.is_empty();
+            let name = memory_name(key, folder).unwrap_or(key);
+            let len = at.trim_end_matches('/').len() + 1 + name.len();
+            if len > MAX_PATH_BYTES {
+                let kind = if folder { "folder" } else { "file" };
+                return Err(invalid(format!(
+                    "mounts[{i}] at '{at}': memory {kind} {} makes a path of {len} bytes, more \
+                     than the {MAX_PATH_BYTES} a path may hold",
+                    quoted(key)
+                )));
+            }
+        }
         let own = files
             .values()
             .map(Vec::len)
@@ -747,7 +766,8 @@ fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Erro
 /// one trailing `/`. A key whose file or folder the mount would lose is refused, in words that
 /// name it: an empty name, one with an empty, `.`, or `..` part, a file's that ends in `/`, one
 /// with a NUL, a backslash, or a colon, two keys of one file, and a file that another key makes
-/// a folder. A memory source in Python and Node holds to the same rules, in the same words.
+/// a folder, and one with a part longer than a program can open. A memory source in Python and
+/// Node holds to the same rules, in the same words.
 pub(crate) fn memory_names(
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
@@ -787,7 +807,8 @@ pub(crate) fn memory_names(
 }
 
 /// A memory mount's name for `key`, or the words that refuse it. A program cannot reach a name
-/// with a NUL or a backslash, and a colon is refused as a mount the caller serves refuses it.
+/// with a NUL or a backslash, or with a part longer than the file layer opens, and a colon is
+/// refused as a mount the caller serves refuses it.
 /// The rules a served mount keeps for Windows' device names and for a last dot or space are not
 /// kept here: a memory mount is joined onto no host folder, and a program may make such a name
 /// in one itself.
@@ -796,16 +817,19 @@ fn memory_name(key: &str, folder: bool) -> Result<&str, String> {
     if folder {
         name = name.strip_suffix('/').unwrap_or(name);
     }
+    let long = name.split('/').map(str::len).find(|&n| n > MAX_NAME_BYTES);
     let reason = if name.is_empty() {
-        "is empty"
+        "is empty".to_string()
     } else if !folder && name.ends_with('/') {
-        "ends in a slash, which names a folder"
+        "ends in a slash, which names a folder".to_string()
     } else if name.contains(['\0', '\\', ':']) {
-        "holds a NUL, a backslash, or a colon"
+        "holds a NUL, a backslash, or a colon".to_string()
     } else if name.split('/').any(str::is_empty) {
-        "has an empty part"
+        "has an empty part".to_string()
     } else if name.split('/').any(|part| part == "." || part == "..") {
-        r#"has a "." or ".." part"#
+        r#"has a "." or ".." part"#.to_string()
+    } else if let Some(n) = long {
+        format!("has a part of {n} bytes, more than the {MAX_NAME_BYTES} a part may hold")
     } else {
         return Ok(name);
     };

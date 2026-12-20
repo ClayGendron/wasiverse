@@ -19,6 +19,16 @@ const {
   checkSwitch,
 } = require("./errors.cjs");
 
+// The function that loads the addon, which the package's entry hands over, so that a name's
+// limits are read from the engine itself.
+let loadNative = () => {
+  throw new Error("the addon's loader was not handed over");
+};
+
+function useNative(load) {
+  loadNative = load;
+}
+
 // What each memory source holds, kept apart from the object the caller sees, so that no change
 // to the object, or to the bytes it hands out, reaches a mount.
 const heldBy = new WeakMap();
@@ -28,7 +38,8 @@ const quoted = (name) => JSON.stringify(name);
 
 // A memory source's name for `key`, without its one leading `/`, or a folder's one trailing
 // `/`; refused when the mount could not serve a file or folder by it. A program cannot reach a
-// name with a NUL or a backslash, and a colon is refused as a served mount refuses it.
+// name with a NUL or a backslash, or with a part longer than the engine opens, and a colon is
+// refused as a served mount refuses it.
 function memoryName(key, folder) {
   let name = key.startsWith("/") ? key.slice(1) : key;
   if (folder && name.endsWith("/")) name = name.slice(0, -1);
@@ -39,6 +50,11 @@ function memoryName(key, folder) {
   else if (/[\0\\:]/.test(name)) reason = "holds a NUL, a backslash, or a colon";
   else if (parts.includes("")) reason = "has an empty part";
   else if (parts.includes(".") || parts.includes("..")) reason = 'has a "." or ".." part';
+  else {
+    const most = loadNative().MAX_NAME_BYTES;
+    const long = parts.map((part) => Buffer.byteLength(part, "utf8")).find((n) => n > most);
+    if (long !== undefined) reason = `has a part of ${long} bytes, more than the ${most} a part may hold`;
+  }
   if (reason !== null) {
     throw invalid(`a MemorySource's ${folder ? "folder" : "file"} ${quoted(key)} ${reason}`);
   }
@@ -1122,4 +1138,5 @@ module.exports = {
   MemorySource,
   Mount,
   prepareMounts,
+  useNative,
 };

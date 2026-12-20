@@ -209,7 +209,10 @@ class MemorySource:
     to text, kept as UTF-8, and `dirs` names empty folders. A path may begin with one `/`, and a
     folder may end with one. A name the mount would lose is refused here, with `ValueError`: an
     empty one, one with an empty, `.`, or `..` part, a file's that ends in `/`, one with a NUL, a
-    backslash, or a colon, two that name one file, and a file that another name makes a folder.
+    backslash, or a colon, one with a part longer than a program can open, two that name one
+    file, and a file that another name makes a folder.
+    A name whose whole path is longer than a program can open is refused when a run or a
+    session starts with it mounted.
     The source copies what it is given, so a change to it after never reaches a mount. A
     writable mount keeps the program's writes for the run or the session alone."""
 
@@ -289,7 +292,8 @@ def _quoted(name: str) -> str:
 def _memory_name(key: str, *, folder: bool) -> str:
     """A memory source's name for `key`, without its one leading `/`, or a folder's one trailing
     `/`; refused when the mount could not serve a file or folder by it. A program cannot reach
-    a name with a NUL or a backslash, and a colon is refused as a served mount refuses it."""
+    a name with a NUL or a backslash, or with a part longer than the engine opens, and a colon is
+    refused as a served mount refuses it."""
     kind = "folder" if folder else "file"
     name = key[1:] if key.startswith("/") else key
     if folder and name.endswith("/"):
@@ -305,6 +309,14 @@ def _memory_name(key: str, *, folder: bool) -> str:
         reason = "has an empty part"
     elif any(part in (".", "..") for part in name.split("/")):
         reason = 'has a "." or ".." part'
+    else:
+        # The process module imports this one, so it is imported when a name is first checked.
+        from wasiverse._process import process
+
+        most = process().load_native().MAX_NAME_BYTES
+        long = next((n for n in map(len, name.encode("utf-8").split(b"/")) if n > most), None)
+        if long is not None:
+            reason = f"has a part of {long} bytes, more than the {most} a part may hold"
     if reason is not None:
         raise ValueError(f"a MemorySource's {kind} {_quoted(key)} {reason}")
     return name

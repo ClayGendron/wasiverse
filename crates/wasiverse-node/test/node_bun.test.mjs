@@ -4025,17 +4025,21 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
 
 // The names a memory source takes, row by row, the same rows Python and Rust check, each given
 // as a plain object and as a `Map`. A name that holds is kept in its normal form, and a refused
-// one is named in the refusal.
+// one is named in the refusal. A name whose path is too long for a program to open is refused
+// when a run starts with it mounted, and a program opens and reads the longest names that hold.
 testCase("a_memory_source_keeps_every_name_it_takes", () => {
   const rows = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "conformance", "memory_sources.json"), "utf8")
   ).rows;
+  const wasm = loadWasm("read_named");
   for (const row of rows) {
-    for (const files of [{ ...row.files }, new Map(Object.entries(row.files))]) {
+    const entries = Object.entries(row.files);
+    const dirs = row.dirs;
+    for (const files of [Object.fromEntries(entries), new Map(entries)]) {
       const given = `${row.id} as ${files instanceof Map ? "a Map" : "an object"}`;
       if (row.refused !== undefined) {
         assert.throws(
-          () => new MemorySource(files, row.dirs),
+          () => new MemorySource(files, dirs),
           (err) => {
             assert.ok(err instanceof TypeError, given);
             assert.equal(err.code, ERROR_CODES.INVALID, given);
@@ -4045,12 +4049,21 @@ testCase("a_memory_source_keeps_every_name_it_takes", () => {
         );
         continue;
       }
-      const source = new MemorySource(files, row.dirs);
+      const source = new MemorySource(files, dirs);
+      const mounts = () => [new Mount(source, row.at)];
+      if (row.refused_at_start !== undefined) {
+        throwsWith(() => runWasm(wasm, ["read"], { mounts: mounts() }), ERROR_CODES.INVALID, row.refused_at_start);
+        continue;
+      }
       const kept = Object.fromEntries(
         Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
       );
       assert.deepEqual(kept, row.keeps.files, given);
       assert.deepEqual([...source.dirs], row.keeps.dirs, given);
+      for (const [name, text] of Object.entries(row.opens ?? {})) {
+        const done = runWasm(wasm, ["read", name], { mounts: mounts() });
+        assert.deepEqual([done.exitCode, done.stdout.toString("utf8")], [0, text], given);
+      }
     }
   }
 });

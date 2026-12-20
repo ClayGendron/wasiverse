@@ -353,6 +353,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("NativeNotSupported", py.get_type::<NativeNotSupported>())?;
     m.add("NativePoolExhausted", py.get_type::<NativePoolExhausted>())?;
+    m.add("MAX_NAME_BYTES", wasiverse::internal::MAX_NAME_BYTES)?;
     m.add_function(wrap_pyfunction!(native_stats, m)?)?;
     m.add_function(wrap_pyfunction!(front_session::native_settled_limits, m)?)?;
     m.add_function(wrap_pyfunction!(front::deterministic_preset, m)?)?;

@@ -27,6 +27,9 @@ pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 pub use wasiverse_store::ArtifactStore;
+/// The longest part of a name, in bytes, that a program can open: a binding's memory source
+/// refuses a longer one when it is made.
+pub use wasiverse_wasi_p1::MAX_NAME_BYTES;
 
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
 /// alias it does: what a binding raises for a manual of a name it does not know.

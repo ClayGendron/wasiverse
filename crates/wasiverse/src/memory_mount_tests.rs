@@ -1,5 +1,5 @@
-//! A memory mount's names and the bytes it may hold. The rows of `conformance/memory_sources.json` and the program
-//! `memory_budget.wat` are the same ones the Python and Node checks use.
+//! A memory mount's names and the bytes it may hold. The rows of `conformance/memory_sources.json` and the programs
+//! `memory_budget.wat` and `read_named.wat` are the same ones the Python and Node checks use.
 
 use crate::lower::memory_names;
 use crate::{
@@ -43,19 +43,62 @@ fn strings(v: &serde_json::Value) -> BTreeSet<String> {
     }
 }
 
+/// The program that opens the file its argument names in `/m` and writes its bytes, or exits
+/// with the errno.
+fn read_named() -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../wasiverse-node/test/fixtures/read_named.wat");
+    wat::parse_file(path).unwrap()
+}
+
 #[test]
 fn each_row_holds_or_is_refused_by_name() {
     let doc: serde_json::Value = serde_json::from_str(ROWS).unwrap();
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path(), None);
+    let wasm = read_named();
     for row in doc["rows"].as_array().unwrap() {
         let id = row["id"].as_str().unwrap();
-        let held = memory_names(&row_files(row));
-        match row.get("refused") {
-            Some(words) => assert_eq!(held.unwrap_err(), words.as_str().unwrap(), "{id}"),
-            None => {
-                let (files, dirs) = held.unwrap();
-                assert_eq!(files, strings(&row["keeps"]["files"]), "{id}");
-                assert_eq!(dirs, strings(&row["keeps"]["dirs"]), "{id}");
+        let files = row_files(row);
+        let held = memory_names(&files);
+        let at = row["at"].as_str().unwrap_or("/m");
+        let mount = || vec![Mount::read_only(MountSource::Memory(files.clone()), at)];
+        if let Some(words) = row.get("refused") {
+            assert_eq!(held.unwrap_err(), words.as_str().unwrap(), "{id}");
+            continue;
+        }
+        let (kept_files, kept_dirs) = held.unwrap();
+        if let Some(words) = row.get("refused_at_start") {
+            match wv.run_wasm(
+                &wasm,
+                &["read"],
+                RunOptions {
+                    mounts: mount(),
+                    ..RunOptions::default()
+                },
+            ) {
+                Err(Error::Invalid { message, .. }) => {
+                    assert_eq!(message, words.as_str().unwrap(), "{id}")
+                }
+                other => panic!("{id}: not refused as invalid: {other:?}"),
             }
+            continue;
+        }
+        assert_eq!(kept_files, strings(&row["keeps"]["files"]), "{id}");
+        assert_eq!(kept_dirs, strings(&row["keeps"]["dirs"]), "{id}");
+        for (name, text) in row
+            .get("opens")
+            .and_then(|o| o.as_object())
+            .into_iter()
+            .flatten()
+        {
+            let opts = RunOptions {
+                mounts: mount(),
+                ..RunOptions::default()
+            };
+            let done = wv.run_wasm(&wasm, &["read", name], opts).unwrap();
+            assert_eq!(done.exit_code, Some(0), "{id}");
+            assert_eq!(done.stdout, text.as_str().unwrap().as_bytes(), "{id}");
         }
     }
 }
@@ -257,3 +300,4 @@ sha256 = "{sha}"
         other => panic!("not refused as invalid: {:?}", other.map(|_| ())),
     }
 }
+

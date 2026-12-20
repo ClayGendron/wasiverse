@@ -26,7 +26,7 @@ const {
   fsError,
   describeError,
 } = require("./lib/errors.cjs");
-const { MemorySource, Mount, prepareMounts } = require("./lib/mounts.cjs");
+const { MemorySource, Mount, prepareMounts, useNative } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
   "./lib/tools.cjs"
 );
@@ -50,6 +50,8 @@ function testCatalog(path) {
   }
   return path;
 }
+
+useNative(loadNative);
 
 function loadNative() {
   if (cachedNative) return cachedNative;

@@ -69,6 +69,11 @@ pub struct NativeWasiverse {
     inner: Arc<Wasiverse>,
 }
 
+/// The longest part of a name, in bytes, that a program can open: a memory source refuses a
+/// longer one when it is made.
+#[napi]
+pub const MAX_NAME_BYTES: u32 = wasiverse::internal::MAX_NAME_BYTES as u32;
+
 /// Present only in an addon built with the test switches, which a package that ships lacks.
 #[cfg(feature = "test-switches")]
 #[napi]
