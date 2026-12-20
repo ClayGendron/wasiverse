@@ -1811,6 +1811,36 @@ testCase("writes_at_each_doubling_land_in_their_own_file_alone", () => {
   }
 });
 
+// A program that cuts a file and writes past the cut, a thousand times, moves the file a few times
+// in all, not once a pair, wherever it cuts. Each cut is chosen from the buffer's size, as a
+// program can compute it, just under each fraction of the buffer a rule could give room back at.
+testCase("a_file_cut_and_written_again_is_not_moved_at_each_pair", () => {
+  const real = Buffer.alloc;
+  for (const fraction of [2, 3, 4, 8]) {
+    const m = drivenMount(keepingProvider());
+    const h = m.open("/t", { create: true, truncate: true });
+    m.size(h, 1 << 20);
+    m.write(h, "x");
+    const room = () => m.adapter.handles.get(h).buf.length;
+    let made = 0;
+    Buffer.alloc = (size, ...rest) => {
+      made += size;
+      return real.call(Buffer, size, ...rest);
+    };
+    try {
+      for (let i = 0; i < 1000; i += 1) {
+        const cut = Math.max(Math.ceil(room() / fraction) - 1, 0);
+        m.size(h, cut);
+        m.write(h, "ab", cut);
+      }
+    } finally {
+      Buffer.alloc = real;
+    }
+    assert.ok(made <= 4 << 20, `cuts at 1/${fraction}: ${made} bytes made for a file of at most 1 MiB`);
+    m.close(h, false);
+  }
+});
+
 testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {
   if (process.versions.bun) {
     console.log("NOTE: worker_threads N-API teardown test verified on Node 22 (skipped on Bun)");

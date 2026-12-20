@@ -865,8 +865,8 @@ class PathMountAdapter {
   // Make `h.buf` hold `need` bytes, and own every byte from `from` on, before a change there.
   // It grows by doubling, so a file written in small pieces is copied a few times in all, not
   // once a write. It grows no larger than the bound on staged bytes, which the file's length
-  // never passes, and holds at most twice the file, so the open files hold at most about twice
-  // that bound together.
+  // never passes. It holds at most twice the file as the file grows, and four times it once the
+  // file is cut, so the open files hold at most about four times that bound together.
   _makeRoom(h, need, from) {
     const room = h.buf.length;
     if (need <= room && from >= h.shared) return;
@@ -948,10 +948,11 @@ class PathMountAdapter {
       this._reserveHandleBytes(h.held, nextSize);
       if (nextSize >= h.len) {
         this._makeRoom(h, nextSize, h.len);
-      } else if (2 * nextSize < h.buf.length) {
-        // A file cut to less than half its buffer gives the room back, so the buffer stays
-        // within twice the file.
-        this._moveTo(h, nextSize, nextSize);
+      } else if (4 * nextSize < h.buf.length) {
+        // A file cut to less than a quarter of its buffer gives room back, keeping twice its new
+        // length. A grow doubles the buffer and a cut halves it at the least, so no program can
+        // make each cut and each write after it move the whole file.
+        this._moveTo(h, 2 * nextSize, nextSize);
       } else if (nextSize < h.shared) {
         this._moveTo(h, h.buf.length, nextSize);
       } else {
