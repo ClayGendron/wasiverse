@@ -531,6 +531,22 @@ def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
     ]
 
 
+def test_the_separation_check_finds_wasi_python_in_its_own_folder(tmp_path: Path) -> None:
+    root = _planted(
+        tmp_path,
+        {
+            "wasi-python/tests/harness/paths.py": "",
+            "wasi-python/src/wasi_python/__init__.py": "",
+            "scripts/a.py": "# held equal to wasi-python/tests/harness/paths.py\n",
+            "release/b.py": "from harness import paths\n",
+        },
+    )
+    assert separation_hits(root, kept_apart(root)) == [
+        "release/b.py:1: imports a module of wasi-python's tests",
+        "scripts/a.py:1: reads wasi-python's code or tests",
+    ]
+
+
 def test_the_separation_check_fails_where_it_finds_nothing_to_look_for(tmp_path: Path) -> None:
     root = _planted(tmp_path, {"scripts/a.py": "# wasi-python/tests/harness/paths.py\n"})
     with pytest.raises(AssertionError, match="the check would look for nothing"):
