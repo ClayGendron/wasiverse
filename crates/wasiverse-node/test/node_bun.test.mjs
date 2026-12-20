@@ -344,11 +344,13 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.ok(unnamed.files.faults.length >= 1, "a code outside the set is a fault");
   assert.equal(unnamed.files.faults[0].error, "stat: Error: EWHATEVER");
 
-  // A stat whose kind is neither "file" nor "dir", or that names it the old way, is a fault
-  // that says so, not a file.
+  // A stat whose kind is neither "file" nor "dir", that names it the old way, or that names
+  // none, is a fault that says so, not a file, as Python's `Stat` takes no stat without one.
   for (const [stat, said] of [
     [{ kind: "folder" }, 'not "folder"'],
     [{ fileType: "dir" }, "not fileType"],
+    [{ size: 3 }, "names its kind"],
+    [{ kind: "dir", size: 2n ** 63n }, "size"],
   ]) {
     const odd = new Mount({ stat: () => stat, list: () => [], read: () => Buffer.alloc(0) }, "/");
     const res = await runWasmAsync(statWasm, [], { mounts: [odd] });
@@ -683,17 +685,24 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   );
   await runWasmAsync(writeWasm, ["prog"], { mounts: [servedMount] });
 
-  // A stat's inode number and size past 32 bits reach the program exactly, up to the largest
-  // integer a number holds, in a blocking run and an async one.
+  // A stat's size past 32 bits reaches the program exactly, up to the largest integer a number
+  // holds, in a blocking run and an async one. The inode number is the adapter's, the low 53
+  // bits of the SHA-256 of the path, as in Python: a stat names a kind, a size, and a time, and
+  // an `inode`, an `nlink`, or another time it gives is not read.
   const statWasm = loadWasm("stat_inode");
   const wide = new Mount(
     {
-      stat: (p) => (p === "/" ? { kind: "dir" } : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1 }),
+      stat: (p) =>
+        p === "/"
+          ? { kind: "dir" }
+          : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1, nlink: 5, atimeNs: 7 },
       list: () => [{ name: "a", kind: "file" }],
       read: () => Buffer.alloc(0),
     },
     "/"
   );
+  const digest = crypto.createHash("sha256").update("/a").digest();
+  const pathIno = digest.readBigUInt64LE(0) & (2n ** 53n - 1n);
   for (const done of [
     runWasm(statWasm, ["stat"], { mounts: [wide] }),
     await runWasmAsync(statWasm, ["stat"], { mounts: [wide] }),
@@ -701,7 +710,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
     assert.equal(done.exitCode, 0);
     assert.deepEqual(
       [done.stdout.readBigUInt64LE(0), done.stdout.readBigUInt64LE(8)],
-      [2n ** 53n - 1n, 2n ** 40n + 3n]
+      [pathIno, 2n ** 40n + 3n]
     );
   }
   assert.deepEqual(statted, ["/out.txt"], "an open that empties the file asks stat of it alone");

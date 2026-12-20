@@ -106,7 +106,7 @@ done = run("python", ["-c", "print(sum(range(10)))"], **limits)
 
 A mount is a folder whose files come from your code. Write a provider, an object with three methods, and pass it in a `Mount` with the path where the program sees it.
 
-- `stat(path)` returns a `Stat`, with the kind, `"file"` or `"dir"`, and the size.
+- `stat(path)` returns a `Stat`, with the kind, `"file"` or `"dir"`, the size, and `mtime_ns`, the time it was changed. The size and the time are 0 when left out.
 - `list(path)` returns the folder's entries as `(name, kind)` pairs.
 - `read(path)` returns the file's bytes.
 

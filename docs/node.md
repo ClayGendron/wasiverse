@@ -83,7 +83,7 @@ process.stdout.write(done.stdout);
 
 A mount is a folder whose files come from your code. `new Mount(source, sandboxPath)` serves one at the path where the program sees it. A path source is an object with three functions.
 
-- `stat(path)` returns `{ kind, size }`, where `kind` is `"file"` or `"dir"`.
+- `stat(path)` returns `{ kind, size, mtimeNs }`, where `kind` is `"file"` or `"dir"`. The size and the time are 0 when left out.
 - `list(path)` returns the folder's entries, each `{ name, kind }`.
 - `read(path)` returns the file's bytes, as a `Buffer` or a string.
 
@@ -127,7 +127,7 @@ A writable mount, `new Mount(source, path, { writable: true })`, also takes `wri
 
 Two other sources need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
 
-Every number your mount answers with is a count from 0 to 2^64 - 1: a stat's `size`, `inode`, `nlink`, and times, an open's handle, a write's length, and a listing's inode numbers. Give a whole number up to 2^53 - 1, or a `BigInt` up to 2^64 - 1. A time in nanoseconds since 1970 is past 2^53, so give it as a `BigInt`, as a `{ handle }` mount receives one. Any other value, such as a fraction, `NaN`, a string, or a whole number past 2^53 - 1 that a number cannot hold exactly, is your mount's fault. The call it answered fails with EIO and is recorded as a fault, and the run or the session goes on.
+Every number your mount answers with is a count from 0 to 2^64 - 1: a stat's `size` and `mtimeNs`, an open's handle, a write's length, and a listing's inode numbers. Give a whole number up to 2^53 - 1, or a `BigInt` up to 2^64 - 1. A time in nanoseconds since 1970 is past 2^53, so give it as a `BigInt`, as a `{ handle }` mount receives one. Any other value, such as a fraction, `NaN`, a string, or a whole number past 2^53 - 1 that a number cannot hold exactly, is your mount's fault. The call it answered fails with EIO and is recorded as a fault, and the run or the session goes on.
 
 ## Tools
 

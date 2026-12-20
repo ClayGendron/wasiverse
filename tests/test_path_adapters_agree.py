@@ -16,9 +16,10 @@ the record, a cancel set inside a provider call, a path whose last part is `.`, 
 colon, every errno a provider may raise, what a `write` returns, a root that `stat` calls a
 file, the inode a rename keeps, a listing of a removed folder, a truncating open beside another
 open file, a read-only mount, the creates, mkdirs, removes, and renames Linux refuses, which
-reach no method that changes anything, and an open that asks for a folder. The program's
-output, the calls each provider was asked in their order, the providers' trees after the run,
-and the run's file record must be the same in both, and the same each way it runs.
+reach no method that changes anything, an open that asks for a folder, and what a stat gives
+and what the adapter makes. The program's output, the calls each provider was asked in their
+order, the providers' trees after the run, and the run's file record must be the same in
+both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -89,6 +90,8 @@ class Tree:
         self.cancel = cancel
         self.write_returns: Any = case.get("write_returns")
         self.root_is_file: bool = case.get("root_is_file", False)
+        # The time each `stat` gives, in nanoseconds; digits in the case, since it is past 2^53.
+        self.mtime_ns = int(case.get("mtime_ns", "0"))
 
     def _asked(self, *entry: str) -> Errno | None:
         """Log the call, and give the trouble the case sets for its path: EACCES for a denied
@@ -130,11 +133,11 @@ class Tree:
         if trouble is not None:
             return trouble
         if path == "/" and self.root_is_file:
-            return Stat("file")
+            return Stat("file", mtime_ns=self.mtime_ns)
         if path in self.dirs:
-            return Stat("dir")
+            return Stat("dir", mtime_ns=self.mtime_ns)
         if path in self.files:
-            return Stat("file", len(self.files[path]))
+            return Stat("file", len(self.files[path]), mtime_ns=self.mtime_ns)
         return Errno.ENOENT
 
     def list(self, path: str) -> list[tuple[str, str]] | Errno:
@@ -363,7 +366,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 33
+    assert len(ids) == len(set(ids)) == 34
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

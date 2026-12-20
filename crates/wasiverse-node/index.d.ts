@@ -115,22 +115,22 @@ export interface Determinism {
   canonicalizeNans?: boolean;
 }
 
-/** What a path provider's `stat` returns, as Python's `Stat`. */
+/**
+ * What a path provider's `stat` returns, as Python's `Stat` does. It names a kind, a size, 0
+ * when left out, and a time in nanoseconds since 1970, 0 when left out. The adapter makes the
+ * inode number and the link count, and gives the time as the access and change times too.
+ */
 export interface Stat {
-  /** `"file"` or `"dir"`, as Python names them; a file when left out. */
-  kind?: "file" | "dir";
-  size?: number;
-  atimeNs?: number;
-  mtimeNs?: number;
-  ctimeNs?: number;
-  inode?: number;
-  nlink?: number;
+  /** `"file"` or `"dir"`, as Python names them. */
+  kind: "file" | "dir";
+  size?: number | bigint;
+  mtimeNs?: number | bigint;
 }
 
 export interface PathListEntry {
   name: string;
-  /** `"file"` or `"dir"`, as Python names them; a file when left out. */
-  kind?: "file" | "dir";
+  /** `"file"` or `"dir"`, as Python names them. */
+  kind: "file" | "dir";
 }
 
 /** Files a mount holds in memory, by path, with empty folders. */

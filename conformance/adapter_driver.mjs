@@ -41,6 +41,8 @@ class Tree {
     this.controller = controller;
     this.writeReturns = c.write_returns;
     this.rootIsFile = Boolean(c.root_is_file);
+    // The time each `stat` gives, in nanoseconds, a BigInt since it is past 2^53.
+    this.time = c.mtime_ns === undefined ? {} : { mtimeNs: BigInt(c.mtime_ns) };
   }
 
   // Log the call, and throw the trouble the case sets for its path: EACCES for a denied path,
@@ -73,9 +75,9 @@ class Tree {
 
   stat(p) {
     this.asked(["stat", p]);
-    if (p === "/" && this.rootIsFile) return { kind: "file" };
-    if (this.folders.has(p)) return { kind: "dir" };
-    if (this.fileBytes.has(p)) return { kind: "file", size: this.fileBytes.get(p).length };
+    if (p === "/" && this.rootIsFile) return { kind: "file", ...this.time };
+    if (this.folders.has(p)) return { kind: "dir", ...this.time };
+    if (this.fileBytes.has(p)) return { kind: "file", size: this.fileBytes.get(p).length, ...this.time };
     throw fail("ENOENT");
   }
 

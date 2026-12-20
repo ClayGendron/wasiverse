@@ -126,34 +126,38 @@ function pathIno(pathKey) {
   return (digest[6] & 0x1f) * 2 ** 48 + digest.readUIntLE(0, 6) || 1;
 }
 
-// Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", and a file when
-// left out; any other value is the mount's mistake, and the call it answered fails as a fault.
+// Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", as Python's
+// `Stat` and its listing's pairs must name it. Any other value, or none, is the mount's mistake,
+// and the call it answered fails as a fault.
 function isDirKind(info) {
   const kind = info ? info.kind : undefined;
-  if (kind === undefined || kind === "file") {
-    if (info && info.fileType !== undefined) {
-      throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
-    }
-    return false;
-  }
+  if (kind === "file") return false;
   if (kind === "dir") return true;
+  if (kind === undefined && info && info.fileType !== undefined) {
+    throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
+  }
+  if (kind === undefined) throw new TypeError("a stat names its kind, \"file\" or \"dir\"");
   throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
 }
 
-// A stat's counts go to the addon as the provider gave them, so a value no count can be, such
-// as NaN, a fraction, or a string, is the provider's fault and not read as some other number.
+// A stat names a kind, a size, and a time, as Python's `Stat` does. The adapter makes the rest:
+// the inode number, which it keeps across a rename, one link, since a provider serves no links,
+// and the time as each of the three. Its counts go to the addon as the provider gave them, so a
+// value no count can be, such as NaN, a fraction, or a string, is the provider's fault and not
+// read as some other number.
 function makeStat(info, ino) {
   const isDir = isDirKind(info);
   const given = info || {};
+  const time = given.mtimeNs ?? 0;
   return {
     dev: 1,
-    ino: given.inode || ino,
+    ino,
     file_type: isDir ? "Directory" : "RegularFile",
-    nlink: given.nlink ?? 1,
+    nlink: 1,
     size: given.size ?? 0,
-    atim_ns: given.atimeNs ?? 0,
-    mtim_ns: given.mtimeNs ?? 0,
-    ctim_ns: given.ctimeNs ?? 0,
+    atim_ns: time,
+    mtim_ns: time,
+    ctim_ns: time,
   };
 }
 
@@ -213,8 +217,14 @@ function namedFault(name, err) {
   return Object.assign(fsErr(`${name}: ${describeError(err)}`, "EIO"), { [FAULT]: true });
 }
 
+// A size past 2^63 - 1 is the provider's mistake, as in Python, since a program reads a file's
+// size as a signed number.
 function checkedStat(st) {
   isDirKind(st);
+  const size = st.size ?? 0;
+  if (typeof size === "bigint" ? size >= 2n ** 63n : size >= 2 ** 63) {
+    throw new TypeError(`a stat's size is less than 2^63, not ${size}`);
+  }
   return st;
 }
 
