@@ -298,6 +298,18 @@ function checkArray(value, where) {
   if (!isPlainArray(value)) throw invalid(`${where} must be an array`);
 }
 
+// What `build` returns, or, when the text it builds is longer than one JavaScript string may
+// hold, a refusal with a code that says which text was too long. The runtime's own error for it
+// has no code, and is kept as the cause.
+function withinOneString(build, what) {
+  try {
+    return build();
+  } catch (err) {
+    if (!(err instanceof RangeError) || err.code !== undefined) throw err;
+    throw Object.assign(invalid(`${what} is too long for one JavaScript string`, RangeError), { cause: err });
+  }
+}
+
 // Refuse what JSON text would write as something else, as `jsonText` does.
 function sendable(value, where) {
   jsonText(value, where);
@@ -542,6 +554,7 @@ module.exports = {
   sendable,
   isObjectPrototype,
   jsonText,
+  withinOneString,
   MAX_DEPTH,
   ownValue,
   hasTestSwitches,

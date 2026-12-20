@@ -7,6 +7,7 @@ const {
   describeError,
   own,
   jsonText,
+  withinOneString,
   MAX_DEPTH,
   isObjectPrototype,
   refuseUnknown,
@@ -41,6 +42,9 @@ const TOOL_KEYS = new Set([
 // Each tool's schemas as the JSON text written when it was made.
 const schemaTexts = new WeakMap();
 
+// A schema as JSON text, refused with a code when it is too long for one string.
+const schemaText = (schema, where) => withinOneString(() => jsonText(schema, where), where);
+
 // A tool a program may call: its name, its description, the schema its arguments must fit, and
 // the function that answers. `timeoutMs` bounds how long an async run waits for the function.
 class Tool {
@@ -60,8 +64,8 @@ class Tool {
     // change to the caller's object, or a getter, never changes what was checked.
     const outputGiven = spec.outputSchema !== undefined && spec.outputSchema !== null;
     schemaTexts.set(this, {
-      input: jsonText(inputSchema, `${name}: inputSchema`),
-      output: outputGiven ? jsonText(spec.outputSchema, `${name}: outputSchema`) : undefined,
+      input: schemaText(inputSchema, `${name}: inputSchema`),
+      output: outputGiven ? schemaText(spec.outputSchema, `${name}: outputSchema`) : undefined,
     });
     if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
       checkMillis(spec.timeoutMs, `${name}: timeoutMs`, `${name}: timeoutMs must be a positive number`);

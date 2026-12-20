@@ -19,6 +19,7 @@ const {
   ownOptions,
   checkPlain,
   jsonText,
+  withinOneString,
   ownValue,
   hasTestSwitches,
   refuseUnknown,
@@ -28,7 +29,16 @@ const {
   fsError,
   describeError,
 } = require("./lib/errors.cjs");
-const { MemorySource, Mount, prepareMounts, checkSendable, base64Chars, useNative } = require("./lib/mounts.cjs");
+const {
+  MemorySource,
+  Mount,
+  prepareMounts,
+  checkSendable,
+  sendableChars,
+  OTHER_OPTIONS_ROOM,
+  base64Chars,
+  useNative,
+} = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
   "./lib/tools.cjs"
 );
@@ -266,12 +276,13 @@ function checkTexts(list, name) {
   return [...list];
 }
 
-function prepareOptions(options, kind) {
+// The options of a run, a session, or a snapshot as the addon reads them, and the caller's
+// handlers. `what` names the call in a refusal of what it would send.
+function prepareOptions(options, kind, what = kind === "session" ? "a session" : "a run") {
   const o = ownOptions(options, OPTIONS_NAMES[kind]);
   checkKeys(o, kind);
   // The input is read first, so that it is checked with the memory mounts it is sent beside.
   const stdin = kind === "session" ? undefined : stdinOf(o.stdin);
-  const what = kind === "session" ? "a session" : "a run";
   const mounts = prepareMounts(o.mounts, { stdin, what, limit: testSendableChars ?? undefined });
   const tools = prepareTools(o.tools);
   // The run's own record, with no prototype, so `outputFailed` and the rest are read as its own.
@@ -318,7 +329,6 @@ function prepareOptions(options, kind) {
       native.shutdownTimeoutMs = checkMillis(o.shutdownTimeoutMs, "shutdownTimeoutMs", wrong, true);
     }
   } else {
-    native.stdinB64 = stdin?.toString("base64");
     native.outputKeep = checkOutputKeep(o.outputKeep);
     native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = checkText(o.entrypoint, "entrypoint");
@@ -328,7 +338,7 @@ function prepareOptions(options, kind) {
     }
   }
   assertNoBigInt(native, "options");
-  const text = jsonOf(native);
+  const text = optionsText(native, what, { mounts, stdin });
   mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(text));
   return { native: text, handlers };
 }
@@ -350,7 +360,43 @@ function checkEnv(env) {
 // reads. Every value has been checked and copied by then; the walk refuses anything that was
 // not, and a number JSON cannot hold is never written as `null`.
 function jsonOf(native) {
-  return jsonText(native, "options");
+  return withinOneString(() => jsonText(native, "options"), "the options");
+}
+
+// The options as the JSON text the addon reads, as `jsonOf` writes them, with the memory files'
+// bytes and stdin, the parts that can come near the longest string, written last. The rest is
+// written first, an option at a time, and what the whole text would take is checked by lengths,
+// so a text past the longest string, whatever made it long, is refused with a code that names
+// the largest option before the large parts are built. The rest has room beside the most the
+// memory files and stdin may take, and may use more where they take less.
+function optionsText(native, what, { mounts, stdin }) {
+  const most = (testSendableChars ?? sendableChars()) + OTHER_OPTIONS_ROOM;
+  const piece = (key, value) =>
+    withinOneString(() => `${JSON.stringify(key)}:${jsonText(value, `options.${key}`)}`, `options.${key} of ${what}`);
+  const pieces = new Map();
+  for (const key of Object.keys(native)) {
+    if (native[key] !== undefined) pieces.set(key, piece(key, native[key]));
+  }
+  // The braces, a comma between each two options, and stdin's key and quotes.
+  let rest = 2 + Math.max(0, pieces.size - 1) + (stdin === undefined ? 0 : ',"stdinB64":""'.length);
+  for (const text of pieces.values()) rest += text.length;
+  const large = (mounts?.fileChars ?? 0) + (stdin === undefined ? 0 : base64Chars(stdin.length));
+  if (rest + large > most) {
+    const [key, text] = [...pieces].reduce((a, b) => (b[1].length > a[1].length ? b : a));
+    throw invalid(
+      `${what} would send the engine ${rest + large} characters of text, more than the ${most} that ` +
+        `one JavaScript string may hold: the memory files and stdin take ${large}, and the other ` +
+        `options ${rest}, of which ${key} takes ${text.length}. Pass less in ${key}, or serve a large ` +
+        "input or file from a provider of your own.",
+      RangeError
+    );
+  }
+  if (mounts) {
+    mounts.writeFiles();
+    pieces.set("mounts", piece("mounts", native.mounts));
+  }
+  if (stdin !== undefined) pieces.set("stdinB64", piece("stdinB64", stdin.toString("base64")));
+  return withinOneString(() => `{${[...pieces.values()].join(",")}}`, `the options of ${what}`);
 }
 
 // The output callback, which receives each piece of output as `{ stream, data, truncated }`.
@@ -366,7 +412,6 @@ function prepareTurn(options, session) {
   const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
   checkSendable({ stdin: stdinChars }, "a turn", testSendableChars ?? undefined);
   const native = {
-    stdinB64: stdin?.toString("base64"),
     timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
@@ -375,7 +420,7 @@ function prepareTurn(options, session) {
   };
   assertNoBigInt(native, "options");
   const handlers = Object.assign(Object.create(null), session, { onOutput, outputFailed: false });
-  return { native: jsonOf(native), handlers };
+  return { native: optionsText(native, "a turn", { stdin }), handlers };
 }
 
 function takeSnapshot(options, what) {
@@ -1169,7 +1214,7 @@ class Wasiverse {
     }
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
     const { native } = prepareOptions(rest, "session");
-    const whatText = jsonText(what, "makeSnapshot's source");
+    const whatText = withinOneString(() => jsonText(what, "makeSnapshot's source"), "makeSnapshot's source");
     return new Snapshot(
       rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),
       this

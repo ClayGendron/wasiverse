@@ -2761,6 +2761,16 @@ testCase("an_input_too_large_to_send_is_refused_naming_stdin", () => {
         throwsWith(() => session.run("1", { stdin: big }), ERROR_CODES.INVALID, words("a turn", n));
         assert.ok(Date.now() - started < 2000, "the refusal came from the lengths, before any text was built");
       }
+      // Each stdin within 50 bytes of the one whose base64 fits one string but whose options do
+      // not is refused with a code, from its length alone.
+      const edge = 402_653_163;
+      const big = Buffer.alloc(edge + 50);
+      const started = Date.now();
+      for (let n = edge - 50; n <= edge + 50; n += 1) {
+        throwsWith(() => wv.runWasm(loadWasm("exit_code"), ["m"], { stdin: big.subarray(0, n) }), ERROR_CODES.INVALID, words("a run", n));
+        throwsWith(() => session.run("1", { stdin: big.subarray(0, n) }), ERROR_CODES.INVALID, words("a turn", n));
+      }
+      assert.ok(Date.now() - started < 5000, "each refusal came from the lengths");
     } finally {
       session.close();
     }
@@ -5769,6 +5779,65 @@ testCase("what_is_sent_as_one_string_is_checked_against_one_limit_before_any_tex
       } finally {
         session.close();
       }
+    } finally {
+      fs.rmSync(store.dir, { recursive: true, force: true });
+    }
+  } finally {
+    api[LIMIT] = null;
+  }
+});
+
+// The other options share the one string with the memory files and stdin. What they take is
+// counted with those before the files and stdin are written, so a text past the longest string,
+// whatever made it long, is refused with a code that names the largest option, and nothing
+// past it is built.
+testCase("the_other_options_count_toward_the_one_string_sent", () => {
+  const LIMIT = Symbol.for("wasiverse.testSendableChars");
+  const api = createRequire(import.meta.url)(CJS_PATH);
+  const wasm = loadWasm("exit_code");
+  // The limit a check sets on the memory files and stdin, and the room the rest keep beside it.
+  const most = 4000 + 2 ** 20;
+  const refusal = (what, key) => (err) => {
+    assert.equal(err.code, ERROR_CODES.INVALID, err.stack);
+    assert.match(
+      err.message,
+      new RegExp(
+        `^${what} would send the engine \\d+ characters of text, more than the ${most} that one ` +
+          "JavaScript string may hold: the memory files and stdin take \\d+, and the other " +
+          `options \\d+, of which ${key} takes \\d+\\. Pass less in ${key}, or serve a large input or ` +
+          "file from a provider of your own\\.$"
+      )
+    );
+    return true;
+  };
+  const totalOf = (fn) => {
+    try {
+      fn();
+    } catch (err) {
+      return Number(/send the engine (\d+)/.exec(err.message)[1]);
+    }
+    return assert.fail("not refused");
+  };
+  const stdin = Buffer.alloc(3000);
+  const big = "x".repeat(2 * 2 ** 20);
+  api[LIMIT] = 4000;
+  try {
+    assert.throws(() => runWasm(wasm, ["m"], { stdin, env: { BIG: big } }), refusal("a run", "env"));
+    const described = tool({ name: "t", description: big, inputSchema: { type: "object" }, fn: () => 1 });
+    assert.throws(() => runWasm(wasm, ["m"], { stdin, tools: [described] }), refusal("a run", "tools"));
+    // At the edge a run is sent, and one character more is refused.
+    const run = (n) => () => runWasm(wasm, ["m"], { stdin, env: { BIG: "x".repeat(n) } });
+    const fits = most - (totalOf(run(2 ** 21)) - 2 ** 21);
+    assert.ok(run(fits)() instanceof Completed);
+    assert.throws(run(fits + 1), refusal("a run", "env"));
+    assert.equal(totalOf(run(fits + 1)), most + 1);
+    const store = sessionStore();
+    try {
+      const mounts = [new Mount(new MemorySource({ s: Buffer.alloc(2000) }), "/m")];
+      assert.throws(
+        () => storeFront(store).openSession("toy", { mounts, env: { BIG: big } }),
+        refusal("a session", "env")
+      );
     } finally {
       fs.rmSync(store.dir, { recursive: true, force: true });
     }

@@ -250,16 +250,17 @@ class MemorySource {
     }
     // What the files and folders take of a run's text, counted once here, so that a run checks
     // what it would send by lengths alone: each file as ["name","base64"] and each folder as
-    // "name", in a list with commas between.
+    // "name", in a list with commas between. `fileNames` is the files' part of `names`.
     const listed = (count) => Math.max(0, count - 1);
-    let names = listed(kept.size) + listed(folders.size);
+    let fileNames = listed(kept.size);
     let bytes = 0;
     for (const [name, data] of kept) {
-      names += JSON.stringify(name).length + '[,""]'.length;
+      fileNames += JSON.stringify(name).length + '[,""]'.length;
       bytes += base64Chars(data.length);
     }
+    let names = fileNames + listed(folders.size);
     for (const name of folders.keys()) names += JSON.stringify(name).length;
-    const sent = Object.freeze({ files: bytes, names });
+    const sent = Object.freeze({ files: bytes, names, fileNames });
     heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]), sent });
     Object.freeze(this);
   }
@@ -1530,11 +1531,15 @@ function checkSendable(sent, what, limit = sendableChars()) {
 // share the run's bound on its writable mounts, which the library resolves and the caller sets
 // on the budget before the run starts. What the memory mounts send, with `stdin`, the bytes of
 // the input sent beside them, is checked against `limit` characters before any text is built,
-// and refused as what `what` would send.
+// and refused as what `what` would send. The memory files are left out of `native` until
+// `writeFiles` is called, so the rest of the options can be measured first; `fileChars` is what
+// they will add to the text.
 function prepareMounts(mounts, { stdin, what = "a run", limit } = {}) {
   const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
+  const memory = [];
+  let fileChars = 0;
   const given = mounts === undefined || mounts === null ? [] : mounts;
   if (!Array.isArray(given)) throw invalid("mounts must be an array of Mount");
   for (const m of given) {
@@ -1545,14 +1550,11 @@ function prepareMounts(mounts, { stdin, what = "a run", limit } = {}) {
   for (const m of given) {
     if (m.kind === "memory") {
       const held = heldOf(m.source);
-      const files = [...held.files].map(([name, bytes]) => [name, bytes.toString("base64")]);
-      native.push({
-        kind: "memory",
-        sandboxPath: m.sandboxPath,
-        writable: m.writable,
-        dirs: [...held.dirs],
-        files,
-      });
+      const { sandboxPath, writable } = m;
+      const entry = { kind: "memory", sandboxPath, writable, dirs: [...held.dirs], files: [] };
+      native.push(entry);
+      memory.push([entry, held.files]);
+      fileChars += held.sent.fileNames + held.sent.files;
       continue;
     }
     const adapter =
@@ -1562,7 +1564,12 @@ function prepareMounts(mounts, { stdin, what = "a run", limit } = {}) {
     served.set(m.sandboxPath, adapter);
     native.push({ kind: "served", sandboxPath: m.sandboxPath, writable: m.writable });
   }
-  return { native, served, budget };
+  const writeFiles = () => {
+    for (const [entry, files] of memory) {
+      entry.files = [...files].map(([name, bytes]) => [name, bytes.toString("base64")]);
+    }
+  };
+  return { native, served, budget, fileChars, writeFiles };
 }
 
 module.exports = {
@@ -1571,6 +1578,7 @@ module.exports = {
   prepareMounts,
   checkSendable,
   sendableChars,
+  OTHER_OPTIONS_ROOM,
   base64Chars,
   useNative,
 };
