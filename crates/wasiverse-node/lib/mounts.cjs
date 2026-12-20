@@ -269,7 +269,8 @@ class HandleAdapter {
     this.handle = handle;
   }
 
-  // A promise is left for the run to refuse, since a blocking run cannot wait for it. A returned
+  // A blocking run cannot wait for a promise, so one is that call's fault, as a path provider's
+  // is, and its rejection is caught here, so it never fires as an unhandled one. A returned
   // `Errno`, from any copy of the library, is that error, as from a path provider's function.
   dispatchSync(req) {
     const { request, answer } = requestFor(req, Object.prototype);
@@ -280,7 +281,21 @@ class HandleAdapter {
     } catch (err) {
       throw thrownBy(err);
     }
-    return thenOf(reply) ? reply : handleReply(req, answered("handle", reply));
+    let then;
+    try {
+      then = thenOf(reply);
+    } catch (err) {
+      throw readingFault(err, "handle: ");
+    }
+    if (then) {
+      try {
+        Reflect.apply(then, reply, [undefined, () => {}]);
+      } catch {
+        // A `then` that throws has no rejection to catch.
+      }
+      throw providerFault("handle: returned a promise, and a blocking run cannot wait for one: use runAsync");
+    }
+    return handleReply(req, answered("handle", reply));
   }
 
   async dispatchAsync(req) {

@@ -5592,6 +5592,115 @@ function throwingAnswers(wv, armed) {
   };
 }
 
+// An async provider by handle is asked one call at a time, at a cancel and at a leave as in a
+// run: a call the cancel cut short is awaited before the first close, and a leave's closes are
+// made one at a time, each awaited, all before the caller's promise settles.
+testCase("an_async_provider_is_asked_one_call_at_a_time_at_a_cancel_and_a_leave", async () => {
+  const wv = freshFront();
+  for (const how of ["cancel", "leave"]) {
+    const log = [];
+    const counts = { now: 0, most: 0 };
+    const ac = new AbortController();
+    let tripped = false;
+    const inner = trioHandles(log, (entry) => {
+      if (entry !== "write a") return;
+      tripped = true;
+      if (how === "cancel") ac.abort();
+    }).source.handle;
+    const mount = new Mount(
+      {
+        handle: async (req) => {
+          counts.now += 1;
+          counts.most = Math.max(counts.most, counts.now);
+          try {
+            const reply = inner(req);
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return reply;
+          } finally {
+            counts.now -= 1;
+          }
+        },
+      },
+      "/work",
+      { writable: true },
+    );
+    if (how === "leave") throwingAnswers(wv, () => tripped);
+    try {
+      const run = wv.runWasmAsync(loadWasm("run_trio"), ["trio"], { mounts: [mount], signal: ac.signal });
+      if (how === "cancel") assert.equal((await run).stopped, "cancelled");
+      else await assert.rejects(run, /an internal error/);
+    } finally {
+      delete wv._startWasm;
+    }
+    const row = `${how}: ${JSON.stringify(log)}`;
+    assert.equal(counts.now, 0, `every call settled before the caller's promise: ${row}`);
+    assert.equal(counts.most, 1, row);
+    assert.deepEqual(log.slice(log.indexOf("write a") + 1), ["close a keeps=false"], row);
+  }
+});
+
+// A close that rejects at a cancel or a leave, blocking or async, never fires as an unhandled
+// rejection: each such promise has its rejection caught.
+testCase("a_close_that_rejects_at_a_cancel_or_a_leave_is_never_an_unhandled_rejection", async () => {
+  const wasmPath = path.join(tmpWasmDir, "run_trio_child.wasm");
+  fs.writeFileSync(wasmPath, loadWasm("run_trio"));
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-front-"));
+  const url = (p) => JSON.stringify(pathToFileURL(p).href);
+  const script = `
+    import fs from "node:fs";
+    import { Errno, Mount, Wasiverse } from ${url(path.resolve(__dirname, "../index.mjs"))};
+    let unhandled = 0;
+    process.on("unhandledRejection", () => { unhandled += 1; });
+    const wasm = fs.readFileSync(${JSON.stringify(wasmPath)});
+    const wv = new Wasiverse({ store: ${JSON.stringify(storeDir)}, disableCache: true });
+    const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+    let armed = false;
+    const ac = new AbortController();
+    const reply = (req) => {
+      const kind = Object.keys(req)[0];
+      if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+      if (kind === "Open") return { Opened: { handle: 1, stat } };
+      if (kind === "StatHandle") return { Stat: stat };
+      if (kind === "Write") { armed = true; if (cancels) ac.abort(); return { Written: req.Write.data.length }; }
+      return "Unit";
+    };
+    let cancels = false;
+    const handle = (asynchronous) => (req) => {
+      if (req.Close) return Promise.reject(new Error("the close failed"));
+      return asynchronous ? Promise.resolve(reply(req)) : reply(req);
+    };
+    const start = wv._startWasm.bind(wv);
+    wv._startWasm = (...args) => {
+      const got = start(...args);
+      const answer = got.stepper.answer.bind(got.stepper);
+      got.stepper.answer = (...a) => { if (armed && !cancels) throw new Error("left"); return answer(...a); };
+      return got;
+    };
+    const mount = (asynchronous) => new Mount({ handle: handle(asynchronous) }, "/work", { writable: true });
+    try { wv.runWasm(wasm, ["trio"], { mounts: [mount(false)] }); } catch {}
+    armed = false;
+    try { await wv.runWasmAsync(wasm, ["trio"], { mounts: [mount(true)] }); } catch {}
+    armed = false;
+    cancels = true;
+    const done = await wv.runWasmAsync(wasm, ["trio"], { mounts: [mount(true)], signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 50));
+    console.log(JSON.stringify({ unhandled, stopped: done.stopped, faults: done.files.faults.length }));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 120000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    assert.equal(seen.unhandled, 0, JSON.stringify(seen));
+    assert.equal(seen.stopped, "cancelled", JSON.stringify(seen));
+  } finally {
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;

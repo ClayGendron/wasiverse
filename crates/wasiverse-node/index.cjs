@@ -675,6 +675,9 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
       try {
         const out = await race(() => adapter.dispatchAsync(ev.request), keepsNothing ? null : fileSignal, limitMs);
         if (out.stopped) {
+          // A cancel's closes come next, and the mount is never asked twice at once, so the
+          // call the cancel cut short is awaited first. Its rejection is caught here.
+          if (out.stopped === "cancelled") await out.pending.catch(() => {});
           return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         }
         return { kind: "file", reply: out.value };
@@ -763,6 +766,30 @@ function leaveRun(stepper, handlers, serve = (ev) => wire(serveSync(ev, handlers
   } catch {
     // The run had already ended.
   }
+}
+
+// The closes of an async call's leave. The addon asks for each on the JavaScript thread, which
+// cannot await there, so each is answered at once and kept. `made` then makes them one at a
+// time, each awaited before the next, so the mount is never asked twice at once, and the
+// caller's promise settles only after the last. A close that fails is let go, since the call
+// has no result to hold it, and its rejection is caught, so it never fires as an unhandled one.
+function closesLater(handlers) {
+  const kept = [];
+  return {
+    serve(ev) {
+      kept.push(ev);
+      return wire({ kind: "file", reply: "Unit" });
+    },
+    async made() {
+      for (const ev of kept.splice(0)) {
+        try {
+          await handlers.served.get(ev.mount).dispatchAsync(ev.request);
+        } catch {
+          // The leave's error is the one the caller sees.
+        }
+      }
+    },
+  };
 }
 
 // One signal that aborts when either `a` or `b` does, and the function that stops listening.
@@ -909,7 +936,9 @@ class Session {
       // never asked twice at once.
       return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn(), signal);
     } catch (err) {
-      this._abandon(handlers.serveClosing);
+      const closes = closesLater(handlers);
+      this._abandon(closes.serve);
+      await closes.made();
       throw err;
     } finally {
       either.release();
@@ -1071,7 +1100,9 @@ class Wasiverse {
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
     } catch (err) {
-      leaveRun(stepper, handlers);
+      const closes = closesLater(handlers);
+      leaveRun(stepper, handlers, closes.serve);
+      await closes.made();
       throw err;
     } finally {
       stepper.close();
@@ -1099,7 +1130,9 @@ class Wasiverse {
     try {
       return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
     } catch (err) {
-      leaveRun(stepper, handlers);
+      const closes = closesLater(handlers);
+      leaveRun(stepper, handlers, closes.serve);
+      await closes.made();
       throw err;
     } finally {
       stepper.close();
