@@ -180,18 +180,18 @@ export declare class MemorySource {
 
 /** A mount served by path: the handlers the program's file calls reach. */
 export interface FileProvider {
-  stat(path: string): Stat | Promise<Stat>;
-  list(path: string): PathListEntry[] | Promise<PathListEntry[]>;
-  read(path: string): Buffer | Uint8Array | string | Promise<Buffer | Uint8Array | string>;
+  stat(path: string): Stat | Errno | Promise<Stat | Errno>;
+  list(path: string): PathListEntry[] | Errno | Promise<PathListEntry[] | Errno>;
+  read(path: string): Buffer | Uint8Array | string | Errno | Promise<Buffer | Uint8Array | string | Errno>;
 }
 
 /** A writable mount served by path: a `FileProvider` that also keeps the program's writes. */
 export interface WritableFileProvider extends FileProvider {
-  write(path: string, data: Buffer): void | Promise<void>;
-  mkdir(path: string): void | Promise<void>;
-  remove(path: string): void | Promise<void>;
-  rmdir(path: string): void | Promise<void>;
-  rename(oldPath: string, newPath: string): void | Promise<void>;
+  write(path: string, data: Buffer): void | Errno | Promise<void | Errno>;
+  mkdir(path: string): void | Errno | Promise<void | Errno>;
+  remove(path: string): void | Errno | Promise<void | Errno>;
+  rmdir(path: string): void | Errno | Promise<void | Errno>;
+  rename(oldPath: string, newPath: string): void | Errno | Promise<void | Errno>;
 }
 
 /** A mount served by open handle: one function answers each file request as the engine writes it. */
@@ -627,33 +627,67 @@ export declare function catalog(): Program[];
 export declare function manual(name: string): string | null;
 /** The tool protocol's version, as the program sees it. */
 export declare const PROTOCOL_VERSION: 1;
-/** The errors a mount's code may give a file call, as `code` on what it throws; any other is
- * `EIO`. `EOPNOTSUPP` is read as `ENOTSUP`. */
-export declare const Errno: Readonly<{
-  EACCES: "EACCES";
-  EBADF: "EBADF";
-  EBUSY: "EBUSY";
-  ECANCELED: "ECANCELED";
-  EDQUOT: "EDQUOT";
-  EEXIST: "EEXIST";
-  EFBIG: "EFBIG";
-  EINVAL: "EINVAL";
-  EIO: "EIO";
-  EISDIR: "EISDIR";
-  ELOOP: "ELOOP";
-  ENAMETOOLONG: "ENAMETOOLONG";
-  ENOENT: "ENOENT";
-  ENOSPC: "ENOSPC";
-  ENOSYS: "ENOSYS";
-  ENOTDIR: "ENOTDIR";
-  ENOTEMPTY: "ENOTEMPTY";
-  ENOTSUP: "ENOTSUP";
-  EPERM: "EPERM";
-  EROFS: "EROFS";
-  ESTALE: "ESTALE";
-  ETIMEDOUT: "ETIMEDOUT";
-  EXDEV: "EXDEV";
-}>;
+/** The name of an `Errno`, as a thrown error's `code` and the file record spell it. */
+export type ErrnoName =
+  | "EACCES"
+  | "EBADF"
+  | "EBUSY"
+  | "ECANCELED"
+  | "EDQUOT"
+  | "EEXIST"
+  | "EFBIG"
+  | "EINVAL"
+  | "EIO"
+  | "EISDIR"
+  | "ELOOP"
+  | "ENAMETOOLONG"
+  | "ENOENT"
+  | "ENOSPC"
+  | "ENOSYS"
+  | "ENOTDIR"
+  | "ENOTEMPTY"
+  | "ENOTSUP"
+  | "EPERM"
+  | "EROFS"
+  | "ESTALE"
+  | "ETIMEDOUT"
+  | "EXDEV";
+
+/**
+ * The errors a mount's code may give a file call. Each is one frozen value, compared by
+ * identity, so a string a mount returns is always data. Return one from any method, or throw an
+ * error whose `code` is one or its name; any other error is `EIO`. `EOPNOTSUPP` is read as
+ * `ENOTSUP`. `String(Errno.ENOENT)` is `"ENOENT"`.
+ */
+export declare class Errno {
+  private constructor();
+  readonly name: ErrnoName;
+  toString(): ErrnoName;
+  toJSON(): ErrnoName;
+  static readonly EACCES: Errno;
+  static readonly EBADF: Errno;
+  static readonly EBUSY: Errno;
+  static readonly ECANCELED: Errno;
+  static readonly EDQUOT: Errno;
+  static readonly EEXIST: Errno;
+  static readonly EFBIG: Errno;
+  static readonly EINVAL: Errno;
+  static readonly EIO: Errno;
+  static readonly EISDIR: Errno;
+  static readonly ELOOP: Errno;
+  static readonly ENAMETOOLONG: Errno;
+  static readonly ENOENT: Errno;
+  static readonly ENOSPC: Errno;
+  static readonly ENOSYS: Errno;
+  static readonly ENOTDIR: Errno;
+  static readonly ENOTEMPTY: Errno;
+  static readonly ENOTSUP: Errno;
+  static readonly EPERM: Errno;
+  static readonly EROFS: Errno;
+  static readonly ESTALE: Errno;
+  static readonly ETIMEDOUT: Errno;
+  static readonly EXDEV: Errno;
+}
 export declare function stats(): Stats;
 /** The library's deterministic preset for a 32-byte seed: every field fixed. */
 export declare function deterministic(seed: Buffer | Uint8Array): Required<Determinism>;

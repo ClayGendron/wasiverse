@@ -72,6 +72,15 @@ function freshFront(options = {}) {
   return new Wasiverse({ store: storeDir, disableCache: true, ...options });
 }
 
+// The handlers a writable mount served by path needs beside `write`, each answering EPERM, for a
+// test whose program only reads and writes files.
+const refusingChanges = {
+  mkdir: () => Errno.EPERM,
+  remove: () => Errno.EPERM,
+  rmdir: () => Errno.EPERM,
+  rename: () => Errno.EPERM,
+};
+
 const tests = [];
 function testCase(name, fn) {
   tests.push({ name, fn });
@@ -352,6 +361,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
         write: async (p, data) => {
           rwStore.set(p, Buffer.from(data));
         },
+        ...refusingChanges,
       },
       "/",
       { writable: true }
@@ -401,12 +411,16 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.equal(unnamed.files.faults[0].error, "stat: Error: EWHATEVER");
 
   // A stat whose kind is neither "file" nor "dir", that names it the old way, or that names
-  // none, is a fault that says so, not a file, as Python's `Stat` takes no stat without one.
+  // none, is a fault that says so, not a file, as Python's `Stat` takes no stat without one. So
+  // is a stat with a key a stat does not take, or a null count, as Python's `Stat` refuses them.
   for (const [stat, said] of [
     [{ kind: "folder" }, 'not "folder"'],
     [{ fileType: "dir" }, "not fileType"],
     [{ size: 3 }, "names its kind"],
     [{ kind: "dir", size: 2n ** 63n }, "size"],
+    [{ kind: "file", inode: 5 }, "not inode"],
+    [{ kind: "file", nlink: 2 }, "not nlink"],
+    [{ kind: "file", size: null }, "not null"],
   ]) {
     const odd = new Mount({ stat: () => stat, list: () => [], read: () => Buffer.alloc(0) }, "/");
     const res = await runWasmAsync(statWasm, [], { mounts: [odd] });
@@ -446,7 +460,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
       JSON.stringify(options)
     );
   }
-  assert.equal(new Mount(pathHandlers, "/", { writable: true }).writable, true);
+  assert.equal(new Mount({ ...pathHandlers, ...refusingChanges, write() {} }, "/", { writable: true }).writable, true);
   assert.equal(new Mount(pathHandlers, "/", { writable: null }).writable, false);
   assert.equal(new Mount(pathHandlers, "/", Object.create({ writable: true })).writable, false);
   Object.prototype.writable = true;
@@ -456,6 +470,15 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   } finally {
     delete Object.prototype.writable;
   }
+
+  // A writable mount served by path needs every handler that changes a file. One left out is
+  // refused before any run, as in Python, rather than met as EPERM by the program.
+  const { rename: _rename, ...noRename } = { ...pathHandlers, write() {}, mkdir() {}, remove() {}, rmdir() {}, rename() {} };
+  assert.throws(
+    () => new Mount(noRename, "/w", { writable: true }),
+    (err) => err instanceof TypeError && err.message === "writable mount '/w' needs the handlers rename"
+  );
+  assert.equal(new Mount(noRename, "/w").writable, false);
 
   // A source that is none of the three forms, or a mount that is not a Mount, is refused.
   assert.throws(
@@ -763,6 +786,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
       write: async (p, data) => {
         written.push([p, Buffer.from(data).toString("utf8")]);
       },
+      ...refusingChanges,
     },
     "/",
     { writable: true }
@@ -772,14 +796,14 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   // A stat's size past 32 bits reaches the program exactly, up to the largest integer a number
   // holds, in a blocking run and an async one. The inode number is the adapter's, the low 53
   // bits of the SHA-256 of the path, as in Python: a stat names a kind, a size, and a time, and
-  // an `inode`, an `nlink`, or another time it gives is not read.
+  // the adapter makes the rest.
   const statWasm = loadWasm("stat_inode");
   const wide = new Mount(
     {
       stat: (p) =>
         p === "/"
           ? { kind: "dir" }
-          : { kind: "file", size: 2 ** 40 + 3, inode: 2 ** 53 - 1, nlink: 5, atimeNs: 7 },
+          : { kind: "file", size: 2 ** 40 + 3 },
       list: () => [{ name: "a", kind: "file" }],
       read: () => Buffer.alloc(0),
     },
@@ -819,6 +843,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
       write: async (p, data) => {
         refusedWrites.push([p, Buffer.from(data).toString("utf8")]);
       },
+      ...refusingChanges,
     },
     "/",
     { writable: true }
@@ -1268,6 +1293,7 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
       write: async (p, data) => {
         smallFiles.set(p, Buffer.from(data));
       },
+      ...refusingChanges,
     },
     "/",
     { writable: true }
@@ -1942,7 +1968,13 @@ testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switc
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);
   assert.equal(Object.keys(Errno).length, 23);
-  assert.equal(Errno.EXDEV, "EXDEV");
+  // An errno is one frozen value, compared by identity, whose string form is its name. Only the
+  // library makes one, so no other value is taken for it.
+  assert.equal(String(Errno.EXDEV), "EXDEV");
+  assert.equal(Errno.EXDEV.name, "EXDEV");
+  assert.ok(Object.isFrozen(Errno.EXDEV) && Object.isFrozen(Errno));
+  assert.notEqual(Errno.EXDEV, "EXDEV");
+  assert.throws(() => new Errno({}, "EXDEV"), (err) => err instanceof TypeError);
   for (const [call, message] of [
     [() => runWasm(loadWasm("exit_code"), ["0"], { fuel: 10 }), "unknown option 'fuel'"],
     [() => runWasm(loadWasm("exit_code"), ["0"], { host: () => null }), "unknown option 'host'"],
@@ -2271,6 +2303,7 @@ testCase("a_close_serves_the_callers_mount_as_a_turn_that_is_not_async_does", as
       read: (p) => files.get(p),
       write: (p, data) =>
         later ? new Promise((resolve) => setTimeout(() => resolve(keep(p, data)), 0)) : keep(p, data),
+      ...refusingChanges,
     };
     return { files, mount: new Mount(handlers, "/w", { writable: true }) };
   };
@@ -2486,6 +2519,10 @@ testCase("an_exit_or_a_garbage_collection_runs_the_shutdown_and_cannot_serve_a_m
             list: () => [],
             read: () => Buffer.alloc(0),
             write: (p, data) => fs.writeFileSync(out + "/written", Buffer.from(data)),
+            mkdir: () => {},
+            remove: () => {},
+            rmdir: () => {},
+            rename: () => {},
           },
           "/w",
           { writable: true },

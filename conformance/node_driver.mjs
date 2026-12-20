@@ -74,6 +74,24 @@ function makeWritableMount(initFiles, sandboxPath) {
       const k = p.replace(/^\/+/, "");
       store.set(k, Buffer.from(data));
     },
+    // A writable mount needs every handler that changes a file. Each answers as Python's own
+    // writable provider in run_conformance.py does.
+    mkdir(p) {
+      throw Object.assign(new Error(p), { code: "EEXIST" });
+    },
+    remove(p) {
+      const k = p.replace(/^\/+/, "");
+      if (!store.delete(k)) throw Object.assign(new Error(p), { code: "ENOENT" });
+    },
+    rmdir(p) {
+      throw Object.assign(new Error(p), { code: "ENOENT" });
+    },
+    rename(oldPath, newPath) {
+      const o = oldPath.replace(/^\/+/, "");
+      if (!store.has(o)) throw Object.assign(new Error(oldPath), { code: "ENOENT" });
+      store.set(newPath.replace(/^\/+/, ""), store.get(o));
+      store.delete(o);
+    },
   };
   return { mount: new Mount(handlers, sandboxPath, { writable: true }), store };
 }

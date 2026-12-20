@@ -215,7 +215,7 @@ impl Wasiverse {
     /// A `Wasiverse` over the store, the catalog and the cache `opts` name.
     pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error> {
         let store = match &opts.store {
-            Some(dir) => ArtifactStore::embedded_at(dir.clone())?,
+            Some(dir) => ArtifactStore::embedded_at(dir.clone()).map_err(Error::from_store)?,
             None => crate::store::default_store()?,
         };
         let store = match opts.catalog {
@@ -663,7 +663,7 @@ fn download_failed(program: &str, e: wasiverse_store::Error) -> Error {
             program: program.to_string(),
             reason,
         },
-        other => other.into(),
+        other => Error::from_store(other),
     }
 }
 

@@ -97,6 +97,9 @@ class Tree:
         self.root_is_file: bool = case.get("root_is_file", False)
         # The time each `stat` gives, in nanoseconds; digits in the case, since it is past 2^53.
         self.mtime_ns = int(case.get("mtime_ns", "0"))
+        # The answer each call gives in place of its own, by method and path, such as a stat
+        # with no kind or a listing with a name `..`, each a fault in both libraries.
+        self.answers: dict[str, Any] = case.get("answers", {})
         # The errno each lookup returns, rather than raises, by method and path.
         self.returns = {(m, path): Errno[name] for m, path, name in case.get("returns", [])}
 
@@ -141,6 +144,8 @@ class Tree:
         trouble = self._asked("stat", path)
         if trouble is not None:
             return trouble
+        if f"stat {path}" in self.answers:
+            return _bad_answer(self.answers[f"stat {path}"])  # type: ignore[no-any-return]
         if path == "/" and self.root_is_file:
             return Stat("file", mtime_ns=self.mtime_ns)
         if path in self.dirs:
@@ -153,6 +158,8 @@ class Tree:
         trouble = self._asked("list", path)
         if trouble is not None:
             return trouble
+        if f"list {path}" in self.answers:
+            return _bad_answer(self.answers[f"list {path}"])  # type: ignore[no-any-return]
         if path in self.files:
             return Errno.ENOTDIR
         if path not in self.dirs:
@@ -266,6 +273,23 @@ class AsyncTree(Tree):
         return Tree.rename(self, old_path, new_path)
 
 
+class _StatWithAKey(Stat):
+    """A stat that carries a key a stat does not take, as a Node stat with an `inode` would."""
+
+
+def _bad_answer(spec: Any) -> Any:
+    """The answer a case sets for one call, as Python spells it: `null` is None, a stat is an
+    object of `kind`, `size`, `mtime`, and `extra`, and a listing is a list of entries, each a
+    `[name, kind]` pair, or with a third item for a key an entry does not take."""
+    if spec is None:
+        return None
+    if isinstance(spec, list):
+        return [tuple(entry) for entry in spec]
+    kind = None if spec.get("kind") == "$absent" else spec.get("kind")
+    made = _StatWithAKey if spec.get("extra") else Stat
+    return made(kind, spec.get("size", 0), mtime_ns=spec.get("mtime", 0))  # type: ignore[arg-type]
+
+
 class Handles:
     """A provider that serves by handle, at `/h`, which logs each call's name and paths and
     finds nothing, as Node's does."""
@@ -326,7 +350,12 @@ def python_row(case_id: str, mode: str) -> dict[str, Any]:
             for r in done.files.refused
         ],
         "refused_total": done.files.refused_total,
-        "faults": [[f.method, f.path, f.error] for f in done.files.faults],
+        # A case whose faults come from a provider's own mistakes holds each fault's method and
+        # path. Each library words the reason in its own terms, such as a Python type's name.
+        "faults": [
+            [f.method, f.path] if case.get("faults_by_place") else [f.method, f.path, f.error]
+            for f in done.files.faults
+        ],
     }
 
 
@@ -375,7 +404,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 39
+    assert len(ids) == len(set(ids)) == 44
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

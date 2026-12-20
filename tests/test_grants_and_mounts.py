@@ -479,6 +479,59 @@ def test_a_memory_source_takes_paths_to_bytes_or_text_alone() -> None:
             MemorySource(files, dirs=dirs)  # type: ignore[arg-type]
 
 
+class _NestedHandles(_SimpleHandleProvider):
+    """The same provider over two folders that each hold a file named `x`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.files = {"/d/x": bytearray(b"dx"), "/e/x": bytearray(b"ex")}
+        self.dirs = {"/", "/d", "/e"}
+
+    def open(self, path: str, **kw: Any) -> tuple[int, wasiverse.Stat] | wasiverse.Errno:  # type: ignore[override]
+        if path in self.dirs:
+            h = self._next
+            self._next += 1
+            self._handles[h] = (path, True)
+            return h, wasiverse.Stat("dir")
+        return super().open(path, **kw)
+
+    def readdir_page(
+        self, handle: int, cursor: str | None = None, max_entries: int = 256
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        at, _ = self._handles[handle]
+        inside = [p for p in sorted(self.dirs | set(self.files)) if p != at]
+        names = [
+            (p.rsplit("/", 1)[1], "dir" if p in self.dirs else "file")
+            for p in inside
+            if p.rsplit("/", 1)[0] == at.rstrip("/")
+        ]
+        return names, None
+
+    def stat_path(
+        self, path: str, *, follow_symlinks: bool = True
+    ) -> wasiverse.Stat | wasiverse.Errno:
+        if path in self.dirs:
+            return wasiverse.Stat("dir")
+        return super().stat_path(path, follow_symlinks=follow_symlinks)
+
+
+def test_a_handle_mount_gives_each_file_one_inode_from_its_full_path(artifacts_ready: Path) -> None:
+    """A file's stat, its open handle's stat, and its folder's listing give one inode number,
+    made from its full path, so two files of one name in two folders get two numbers."""
+    code = (
+        "import os\n"
+        "for p in ('/m/d/x', '/m/e/x', '/m/d'):\n"
+        "    fd = os.open(p, os.O_RDONLY)\n"
+        "    parent, name = p.rsplit('/', 1)\n"
+        "    listed = [e.inode() for e in os.scandir(parent) if e.name == name]\n"
+        "    print(os.stat(p).st_ino == os.fstat(fd).st_ino == listed[0])\n"
+        "print(os.stat('/m/d/x').st_ino != os.stat('/m/e/x').st_ino)\n"
+    )
+    done = wasiverse.run("python", ["-c", code], mounts=[wasiverse.Mount(_NestedHandles(), "/m")])
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    assert done.stdout == b"True\nTrue\nTrue\nTrue\n"
+
+
 def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:

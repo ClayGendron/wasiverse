@@ -139,7 +139,7 @@ fn main() -> Result<(), wasiverse::Error> {
 ```
 
 ```text
-stopped: Some("out of fuel")
+stopped: Some(OutOfFuel)
 exit code: None
 ```
 

@@ -365,11 +365,11 @@ fn turn_that_runs_forever(chat: &mut Conversation) -> Result<(), Error> {
 ```text
 stopped by a limit: out of fuel
 exit code: None
-session ended: Some("out of fuel")
+session ended: Some(Stopped(OutOfFuel))
 the session has ended: out of fuel
 ```
 
-The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The time limit and the limit on file calls read the same way, as `"timeout"` and `"out of file calls"`.
+The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The time limit and the limit on file calls read the same way, as `Timeout` and `OutOfFileCalls`. Each has a word too, which `as_str()` gives, such as `"out of fuel"`.
 
 A turn stopped at a limit, by a cancel, or by a trap ends the session. The limits are its time, its fuel, and its file calls. A trap is a fault in the program, such as `stack overflow`. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. A turn whose code only raises an error does not end the session.
 
@@ -446,7 +446,7 @@ fn close(chat: Conversation) {
 ```
 
 ```text
-Some("closed")
+Some(Closed)
 ```
 
 Dropping a `Session` closes it too. A loop that serves many conversations keeps each session in a map by conversation, and closes each one when its conversation ends.

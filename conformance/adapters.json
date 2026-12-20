@@ -999,6 +999,156 @@
           ]
         ]
       }
+    },
+    {
+      "id": "a_file_has_one_inode_from_its_full_path_by_stat_by_handle_and_by_listing",
+      "files": {
+        "/d/x": "dx",
+        "/e/x": "ex"
+      },
+      "code": "import os\nfor p in ('/w/d/x', '/w/e/x', '/w/d'):\n    fd = os.open(p, os.O_RDONLY)\n    parent, name = p.rsplit('/', 1)\n    listed = [e.inode() for e in os.scandir(parent) if e.name == name]\n    print(os.stat(p).st_ino == os.fstat(fd).st_ino == listed[0])\n    os.close(fd)\nprint(os.stat('/w/d/x').st_ino != os.stat('/w/e/x').st_ino)\n",
+      "expect": {
+        "stdout": "True\nTrue\nTrue\nTrue\n",
+        "faults": []
+      }
+    },
+    {
+      "id": "a_file_whose_text_is_an_errno_name_reads_as_that_text",
+      "files": {
+        "/t": "ENOENT",
+        "/u": "EIO"
+      },
+      "read_as_text": true,
+      "code": "print(open('/w/t').read(), open('/w/u').read())\n",
+      "expect": {
+        "stdout": "ENOENT EIO\n",
+        "faults": []
+      }
+    },
+    {
+      "id": "a_stat_names_a_kind_takes_no_other_key_no_null_and_a_size_under_2_63",
+      "files": {
+        "/nokind": "x",
+        "/extra": "x",
+        "/nullsize": "x",
+        "/nulltime": "x",
+        "/null": "x",
+        "/huge": "x"
+      },
+      "faults_by_place": true,
+      "answers": {
+        "stat /nokind": {
+          "kind": "$absent",
+          "size": 3
+        },
+        "stat /extra": {
+          "kind": "file",
+          "size": 1,
+          "extra": true
+        },
+        "stat /nullsize": {
+          "kind": "file",
+          "size": null
+        },
+        "stat /nulltime": {
+          "kind": "file",
+          "mtime": null
+        },
+        "stat /null": null,
+        "stat /huge": {
+          "kind": "file",
+          "size": 9223372036854775808
+        }
+      },
+      "code": "import os\nfor p in ('nokind', 'extra', 'nullsize', 'nulltime', 'null', 'huge'):\n    try:\n        os.stat('/w/' + p)\n        print(p, 'ok')\n    except OSError as e:\n        print(p, e.errno)\n",
+      "expect": {
+        "stdout": "nokind 29\nextra 29\nnullsize 29\nnulltime 29\nnull 29\nhuge 29\n"
+      }
+    },
+    {
+      "id": "a_root_stat_of_2_63_bytes_is_a_fault",
+      "files": {
+        "/a": "x"
+      },
+      "faults_by_place": true,
+      "answers": {
+        "stat /": {
+          "kind": "dir",
+          "size": 9223372036854775808
+        }
+      },
+      "code": "import os\ntry:\n    os.listdir('/w')\n    print('ok')\nexcept OSError as e:\n    print(e.errno)\n",
+      "expect": {
+        "stdout": "29\n"
+      }
+    },
+    {
+      "id": "a_listing_is_entries_with_a_plain_name_once_each_and_no_other_key",
+      "files": {
+        "/a/k": "",
+        "/b/k": "",
+        "/c/k": "",
+        "/d/k": "",
+        "/e/k": "",
+        "/f/k": "",
+        "/g/k": "",
+        "/h/k": ""
+      },
+      "faults_by_place": true,
+      "answers": {
+        "list /a": null,
+        "list /b": [
+          [
+            "..",
+            "file"
+          ]
+        ],
+        "list /c": [
+          [
+            "x/y",
+            "file"
+          ]
+        ],
+        "list /d": [
+          [
+            "x",
+            "file"
+          ],
+          [
+            "x",
+            "file"
+          ]
+        ],
+        "list /e": [
+          [
+            "",
+            "file"
+          ]
+        ],
+        "list /f": [
+          [
+            "x",
+            "file",
+            "extra"
+          ]
+        ],
+        "list /g": [
+          [
+            "x\u0000y",
+            "file"
+          ]
+        ],
+        "list /h": [
+          [
+            ".",
+            "dir"
+          ]
+        ]
+      },
+      "code": "import os\nfor p in 'abcdefgh':\n    try:\n        print(p, sorted(os.listdir('/w/' + p)))\n    except OSError as e:\n        print(p, e.errno)\n",
+      "expect": {
+        "stdout": "a 29\nb 29\nc 29\nd 29\ne 29\nf 29\ng 29\nh 29\n"
+      }
     }
   ]
 }

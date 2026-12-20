@@ -1152,6 +1152,9 @@ class _HandleMountAdapter:
         self.provider = cast("HandleFileProvider", mount.source)
         self.guest = mount.sandbox_path
         self.writable = mount.writable
+        # The path each open handle was opened at, so its stat and its folder's listing give
+        # inode numbers from full paths, the same numbers a stat by path gives.
+        self._opened_at: dict[int, str] = {}
 
     def _invoke_op(self, req: dict[str, Any]) -> tuple[str, str, Any]:
         op: str = req["op"]
@@ -1198,16 +1201,20 @@ class _HandleMountAdapter:
                 ),
             )
         if op == "stat_handle":
-            return op, "", p.stat_handle(int(req["handle"]))
+            handle = int(req["handle"])
+            return op, self._opened_at.get(handle, ""), p.stat_handle(handle)
         if op == "sync":
             return op, "", p.sync(int(req["handle"]), data_only=bool(req["data_only"]))
         if op == "close":
-            return op, "", p.close(int(req["handle"]), commit=bool(req["commit"]))
+            handle = int(req["handle"])
+            self._opened_at.pop(handle, None)
+            return op, "", p.close(handle, commit=bool(req["commit"]))
         if op == "readdir_page":
+            handle = int(req["handle"])
             return (
                 op,
-                "",
-                p.readdir_page(int(req["handle"]), req["cursor"], int(req["max_entries"])),
+                self._opened_at.get(handle, ""),
+                p.readdir_page(handle, req["cursor"], int(req["max_entries"])),
             )
         if op == "stat_path":
             return op, path, p.stat_path(path, follow_symlinks=bool(req["follow_symlinks"]))
@@ -1237,6 +1244,7 @@ class _HandleMountAdapter:
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(stat_obj).__name__}"
                 )
             st["ino"] = _path_ino(path)
+            self._opened_at[int(handle)] = path
             return {"seq": seq, "kind": "fs", "reply": "opened", "handle": int(handle), "stat": st}
         if op == "read_at":
             return {"seq": seq, "kind": "fs", "reply": "bytes", "data": bytes(res)}
@@ -1248,11 +1256,11 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
                 )
-            st["ino"] = _path_ino(path or str(seq))
+            st["ino"] = _path_ino(path)
             return {"seq": seq, "kind": "fs", "reply": "stat", "stat": st}
         if op == "readdir_page":
             entries, next_cursor = res
-            norm = [(n, k, _path_ino(n)) for n, k in entries]
+            norm = [(n, k, _path_ino(f"{path.rstrip('/')}/{n}")) for n, k in entries]
             return {
                 "seq": seq,
                 "kind": "fs",

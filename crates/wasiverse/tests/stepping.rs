@@ -307,6 +307,56 @@ fn a_provider_is_given_no_link_target_with_a_colon_a_backslash_or_a_nul() {
     }
 }
 
+/// A mount whose every stat and open gives a file of 2^63 bytes, a size no program can read.
+struct HugeFile;
+
+impl HandleFileProvider for HugeFile {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let stat = wasiverse::FileStat::regular(7, 1 << 63, 0);
+        match request {
+            FsRequest::StatPath { .. } | FsRequest::StatHandle { .. } => Ok(FsReply::Stat(stat)),
+            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle::new(1, stat))),
+            _ => Ok(FsReply::Unit),
+        }
+    }
+}
+
+#[test]
+fn a_stat_of_2_63_bytes_or_more_is_the_mounts_fault() {
+    let wv = front_door();
+    // The program stats `a` by path, then opens it, and exits with the sum of the two errnos.
+    // Each call must fail with EIO, which is 29, so the sum is 58.
+    let program = wat::parse_str(
+        r#"(module
+          (import "wasi_snapshot_preview1" "path_filestat_get"
+            (func $stat (param i32 i32 i32 i32 i32) (result i32)))
+          (import "wasi_snapshot_preview1" "path_open"
+            (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+          (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 16) "a")
+          (func (export "_start")
+            (call $exit
+              (i32.add
+                (call $stat (i32.const 3) (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64))
+                (call $open (i32.const 3) (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 0)
+                  (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 32))))))"#,
+    )
+    .unwrap();
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![Mount::read_only(
+        MountSource::Provider(Arc::new(HugeFile)),
+        "/work",
+    )];
+    let done = wv.run_wasm(&program, &["stat"], opts).unwrap();
+    assert_eq!(done.exit_code, Some(58), "{done:?}");
+    assert!(
+        done.files.faults.iter().all(|f| f.error.contains("2^63")) && done.files.faults.len() == 2,
+        "{:?}",
+        done.files.faults
+    );
+}
+
 #[test]
 fn a_cancelled_handle_stops_a_run_that_starts_after() {
     let wv = front_door();

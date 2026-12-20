@@ -232,7 +232,6 @@ wasiverse::Error
     pub fn code(&self) -> &'static str
     impl From<CoreError> for Error
     impl From<std::io::Error> for Error
-    impl From<wasiverse_store::Error> for Error
     impl fmt::Debug for Error
     impl fmt::Display for Error
     impl std::error::Error for Error
@@ -352,10 +351,26 @@ wasiverse::FsRequest = wasiverse_wasi_p1::FsRequest
     #[non_exhaustive] Readlink { mount_id: MountId, path: String }
     #[non_exhaustive] Symlink { mount_id: MountId, target: String, link_path: String }
     #[non_exhaustive] Link { mount_id: MountId, old_path: String, new_path: String, follow_symlinks: bool }
-    #[doc(hidden)] pub fn close(mount_id: MountId, handle: FsHandle, commit: bool) -> Self
-    #[doc(hidden)] pub fn sync(mount_id: MountId, handle: FsHandle, data_only: bool) -> Self
+    pub fn close(mount_id: MountId, handle: FsHandle, commit: bool) -> Self
+    pub fn link(mount_id: MountId, old_path: impl Into<String>, new_path: impl Into<String>, follow_symlinks: bool) -> Self
     pub fn method_name(&self) -> &'static str
+    pub fn mkdir(mount_id: MountId, path: impl Into<String>) -> Self
     pub fn mount_id(&self) -> u32
+    pub fn open(mount_id: MountId, path: impl Into<String>, folder_only: bool, follow_symlinks: bool, open_flags: OpenFlags, access: AccessMode, fd_flags: FdFlags) -> Self
+    pub fn read_at(mount_id: MountId, handle: FsHandle, offset: u64, max_bytes: usize) -> Self
+    pub fn readdir_page(mount_id: MountId, handle: FsHandle, cursor: Option<String>, max_entries: usize) -> Self
+    pub fn readlink(mount_id: MountId, path: impl Into<String>) -> Self
+    pub fn remove(mount_id: MountId, path: impl Into<String>) -> Self
+    pub fn rename(mount_id: MountId, old_path: impl Into<String>, new_path: impl Into<String>) -> Self
+    pub fn rmdir(mount_id: MountId, path: impl Into<String>) -> Self
+    pub fn set_flags(mount_id: MountId, handle: FsHandle, fd_flags: FdFlags) -> Self
+    pub fn set_size(mount_id: MountId, handle: FsHandle, size: u64) -> Self
+    pub fn set_times(mount_id: MountId, path: Option<String>, handle: Option<FsHandle>, follow_symlinks: bool, atim: TimeSpec, mtim: TimeSpec) -> Self
+    pub fn stat_handle(mount_id: MountId, handle: FsHandle) -> Self
+    pub fn stat_path(mount_id: MountId, path: impl Into<String>, follow_symlinks: bool) -> Self
+    pub fn symlink(mount_id: MountId, target: impl Into<String>, link_path: impl Into<String>) -> Self
+    pub fn sync(mount_id: MountId, handle: FsHandle, data_only: bool) -> Self
+    pub fn write(mount_id: MountId, handle: FsHandle, target: WriteTarget, data: impl Into<Vec<u8>>) -> Self
 wasiverse::Gate
   #[derive(Clone)]
   pub struct Gate(_)
@@ -590,7 +605,6 @@ wasiverse::SessionEnd
     Forked
     SnapshotError
     CwdNotEntered(String)
-    impl From<&CoreEnd> for SessionEnd
 wasiverse::SessionOptions
   #[derive(Debug, Clone)]
   #[non_exhaustive]
@@ -632,7 +646,6 @@ wasiverse::ShutdownOutcome
     Finished
     Stopped
     Skipped
-    impl From<&CoreShutdown> for ShutdownOutcome
 wasiverse::Snapshot
   #[derive(Debug, Clone)]
   pub struct Snapshot

@@ -65,7 +65,7 @@ A turn on a session that has ended fails with `SESSION_ENDED`. The error carries
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |
 | `error` | A turn failed with an error of wasiverse's or of your own code's, which the call raised, and the program could not go on. A panic in a turn's step, or in your code that answers it, is one |
-| `forked` | The session was closed, or dropped, in a child process forked after it opened. The child's copy ends with nothing run, and the parent's session is whole |
+| `forked` | The session was closed, or dropped, in a child process forked after it opened. The child's copy ends with nothing run, and the parent's session is whole. Only Rust reports it. In Python a forked child's `close()` gives `closed`, and a turn there raises `RuntimeError`. Node does not fork |
 | `snapshot error` | Making a snapshot failed after the program had begun it, as when the program was stopped while it got ready. The snapshot call failed with the reason, and the session could not go on |
 | The program's line, such as `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd`, and ran no code |
 

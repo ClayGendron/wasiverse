@@ -42,7 +42,7 @@ EAST
 WEST
 ```
 
-`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `stopped` as `"cancelled"`, one of [every value of `stopped`](results.md#every-value-of-stopped).
+`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`, and only `runAsync`, `runWasmAsync`, and a session's `runAsync` read it. The blocking calls take it and do not look at it. A run it stops reports `stopped` as `"cancelled"`, one of [every value of `stopped`](results.md#every-value-of-stopped).
 
 ## Grants and Limits
 
@@ -77,11 +77,11 @@ process.stdout.write(done.stdout);
 
 A mount is a folder whose files come from your code. `new Mount(source, sandboxPath)` serves one at the path where the program sees it. Its `source` is the mount's provider. A provider that serves by path is an object with three functions.
 
-- `stat(path)` returns a `Stat`, `{ kind, size, mtimeNs }`, where `kind` is `"file"` or `"dir"` and must be given. The size and the time are 0 when left out.
-- `list(path)` returns the folder's entries, each `{ name, kind }`.
-- `read(path)` returns the file's bytes, as a `Buffer` or a string.
+- `stat(path)` returns a `Stat`, `{ kind, size, mtimeNs }`, where `kind` is `"file"` or `"dir"` and must be given. The size and the time are 0 when left out. Any other key, a `null` size or time, or a size of 2^63 or more, is your mount's fault, as Python's `Stat` refuses them. So is a `stat` that returns `null`.
+- `list(path)` returns the folder's entries, an array of `{ name, kind }`, with no other key. A name is the file's own, once in the listing. One that is empty, `.`, `..`, holds a `/` or a NUL, or is past 255 bytes, is your mount's fault, and so is `null` for the listing.
+- `read(path)` returns the file's bytes, as a `Buffer` or a string. A string is always the file's text.
 
-Paths are relative to the mount and begin with `/`. A function that throws an error whose `code` is one of `Errno`'s names gives the program that error, so `Errno.ENOENT` is a missing file. Any other error is a fault. The program gets `EIO`, and the result's `files` records the fault. `stat` answers `"dir"` for every folder your paths imply, even where a flat store keeps no entry for it. Otherwise a program's `..` and `chdir` there fail.
+Paths are relative to the mount and begin with `/`. A function that returns an `Errno`, or throws an error whose `code` is one or its name, gives the program that error, so `Errno.ENOENT` is a missing file. Each `Errno` is a value of its own, so a string you return is never taken for one. Any other error is a fault. The program gets `EIO`, and the result's `files` records the fault. `stat` answers `"dir"` for every folder your paths imply, even where a flat store keeps no entry for it. Otherwise a program's `..` and `chdir` there fail.
 
 ```js
 import { Errno, Mount, run } from "wasiverse";
@@ -117,9 +117,9 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where a folder must be empty. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes or syncs the file. Those to a file still open reach it when the program exits or a session's turn ends. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. In a session's `runAsync`, a call whose promise has not settled is answered as cancelled when the turn's `signal` aborts or its time limit passes, and the turn goes on without it. So your provider may be asked for its next call while the earlier promise is pending, and two of your calls can be in flight at once, both on JavaScript's thread. When this comes as the turn hands its open files over, the turn is not stopped and the session stays open. The record names each write whose call was cancelled, refused at `"end"` with cause `"denied"` and the errno ECANCELED, though its promise may still settle and the write reach your provider. So treat a cancelled call as one that may have finished, and do not assume your calls never overlap once a signal aborts or a time limit passes. A close of the session waits for a pending call instead. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
+A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. One without them all is refused when the `Mount` is made, with `ERR_WASIVERSE_INVALID`. A provider that cannot rename returns `Errno.EXDEV`, as two disks do, and a program that moves a file with Python's `shutil.move` then copies it and removes the old one. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. To learn it, each call first asks `stat`, and `list` where a folder must be empty. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes or syncs the file. Those to a file still open reach it when the program exits or a session's turn ends. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. In `run` and a session's `run` the time limit does not stop a function of yours that is still answering. The program is stopped once it returns, so a function's own time is yours to bound. In a session's `runAsync`, a call whose promise has not settled is answered as cancelled when the turn's `signal` aborts or its time limit passes, and the turn goes on without it. So your provider may be asked for its next call while the earlier promise is pending, and two of your calls can be in flight at once, both on JavaScript's thread. When this comes as the turn hands its open files over, the turn is not stopped and the session stays open. The record names each write whose call was cancelled, refused at `"end"` with cause `"denied"` and the errno ECANCELED, though its promise may still settle and the write reach your provider. So treat a cancelled call as one that may have finished, and do not assume your calls never overlap once a signal aborts or a time limit passes. A close of the session waits for a pending call instead. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
 
-Two other providers need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
+Two other providers need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. Its files are copied to the run as text when the run starts, and that costs several times their size for a moment. A 64 MiB file raised the process's memory by about 600 MiB. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
 
 A handle provider gets each request in the form Rust's [`FsRequest`](https://docs.rs/wasiverse/latest/wasiverse/enum.FsRequest.html) takes in JSON. The request is an object with one key, the operation's name, such as `Open`, `ReadAt`, `Write`, `Close`, `StatPath`, or `ReaddirPage`. Its value holds the operation's fields by their Rust names, such as `{ ReadAt: { mount_id, handle, offset, max_bytes } }`. The function returns the matching [`FsReply`](https://docs.rs/wasiverse/latest/wasiverse/enum.FsReply.html) in the same form, such as `{ Opened: { handle, stat } }`. It may return a promise in `runAsync`. To fail a request, throw an `Error` whose `code` names an errno, such as `"ENOENT"`. Any other error reaches the program as `EIO`, and the file record counts it as a fault. The handle form is for code that keeps its own file table. A provider by path suits most code.
 
@@ -430,7 +430,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `onHostCall` | Your function that answers each host call. It takes the request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none | yes | yes |
 | `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB | yes | yes |
 | `onOutput` | Receives each piece of output as it is written, as an `OutputChunk` | none | no | yes |
-| `signal` | An `AbortSignal` that stops the run | none | no | yes |
+| `signal` | An `AbortSignal` that stops the run, in `runAsync` and `runWasmAsync`. One aborted before the run starts stops it before any of its code runs | none | no | yes |
 | `snapshot` | A `Snapshot` to start from | none | yes | no |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs, as `Determinism` | none | yes | yes |
 | `results` | Keep Python's last value and its displays in the `Completed` | `false` | yes | yes |
@@ -466,7 +466,7 @@ A file over one of the three `maxWasm` limits is refused before it is compiled, 
 | `lifetimeMs` | How long the session may live from its opening, or `null` for no limit | none |
 | `shutdownTimeoutMs` | How long the program's own shutdown may take at a close. It takes no `null` | 5,000 |
 
-The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. Garbage collection or the process's exit may close a session. Its shutdown still runs. It cannot call your JavaScript, so each file call to a mount you serve fails with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls. The turn hands its own writes to your mount before the shutdown runs.
+The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. The shutdown runs on JavaScript's thread, so one close can hold that thread for up to `shutdownTimeoutMs`. Garbage collection or the process's exit may close a session. Its shutdown still runs. It cannot call your JavaScript, so each file call to a mount you serve fails with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls. The turn hands its own writes to your mount before the shutdown runs.
 
 ### Options of a Turn
 
@@ -480,7 +480,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `maxOutputBytes` | Bytes kept of each output stream | the session's |
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `onOutput` | Receives each piece of output as it is written | none |
-| `signal` | An `AbortSignal` that stops the turn. A cancelled turn ends the session, as any stopped turn does. A signal aborted before the turn starts stops it before any of its code runs | none |
+| `signal` | An `AbortSignal` that stops the turn, in `session.runAsync`. A cancelled turn ends the session, as any stopped turn does, whether the signal was aborted before the turn or during it. One aborted before stops the turn before any of its code runs. The next turn throws `ERR_WASIVERSE_SESSION_ENDED` with the reason `cancelled` | none |
 
 ### Options of a Store
 
@@ -511,11 +511,13 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | Type | What it holds |
 |---|---|
 | `Grant` | A folder of your machine. `hostPath` names it, `sandboxPath` is where the program sees it, and `writable` lets the program write there |
-| `Mount` | `new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. `writable` is `true` or `false`, and `false` when left out. Any other value, or any other key, is refused. It keeps `source`, `sandboxPath`, `writable`, and `kind`, which is `"memory"` for a `MemorySource`, `"paths"` for a `FileProvider`, and `"handles"` for a `HandleFileProvider` |
+| `Mount` | `new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. `writable` is `true` or `false`, and `false` when left out. Any other value, or any other key, is refused. A writable mount served by path needs `write`, `mkdir`, `remove`, `rmdir`, and `rename`, and one left out is refused here. It keeps `source`, `sandboxPath`, `writable`, and `kind`, which is `"memory"` for a `MemorySource`, `"paths"` for a `FileProvider`, and `"handles"` for a `HandleFileProvider` |
 | `MemorySource` | `new MemorySource(files, dirs)` serves files from memory. `files` maps each path to its content, a `Buffer`, a `Uint8Array`, or a string, and `dirs` lists the empty folders |
 | `FileProvider` | A folder your code serves by path. `stat(path)` returns a `Stat`, `list(path)` returns the folder's entries, each a `PathListEntry`, and `read(path)` returns the file's bytes |
 | `WritableFileProvider` | A `FileProvider` that also keeps the program's writes, with `write(path, data)`, `mkdir(path)`, `remove(path)`, `rmdir(path)`, and `rename(oldPath, newPath)` |
 | `HandleFileProvider` | `handle(request)` answers every file call by open handle, for code that keeps its own file table. Each request and its answer take the JSON form of the Rust crate's, as [Mounts](#mounts) says |
+| `Errno` | The errors a mount's function may give a file call, each a frozen value of its own, compared by identity: `EACCES`, `EBADF`, `EBUSY`, `ECANCELED`, `EDQUOT`, `EEXIST`, `EFBIG`, `EINVAL`, `EIO`, `EISDIR`, `ELOOP`, `ENAMETOOLONG`, `ENOENT`, `ENOSPC`, `ENOSYS`, `ENOTDIR`, `ENOTEMPTY`, `ENOTSUP`, `EPERM`, `EROFS`, `ESTALE`, `ETIMEDOUT`, and `EXDEV`. Return one from any method, or throw an error whose `code` is one or its name. Any other error is `EIO`. A thrown EOPNOTSUPP is read as `ENOTSUP`. `name`, `toString()`, and `toJSON()` give its name, so `Errno.ENOENT.name` is `"ENOENT"`. A string a mount returns is never one |
+| `ErrnoName` | The name of an `Errno`, as a thrown error's `code` and the file record spell it, a union of strings |
 | `Stat` | What `stat` returns. `kind` is `"file"` or `"dir"`, and a stat with none is a fault. `size` is the file's size, and `mtimeNs` the time it was changed, in nanoseconds since 1970. Each is 0 when left out |
 | `PathListEntry` | One entry of a folder. `name` is its name, and `kind` is `"file"` or `"dir"` |
 
@@ -562,5 +564,4 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | Constant | What it holds |
 |---|---|
 | `ERROR_CODES` | The error codes by name, such as `ERROR_CODES.UNKNOWN_PROGRAM` |
-| `Errno` | The errors a mount's function may throw, by name, as the `code` of what it throws: `EACCES`, `EBADF`, `EBUSY`, `ECANCELED`, `EDQUOT`, `EEXIST`, `EFBIG`, `EINVAL`, `EIO`, `EISDIR`, `ELOOP`, `ENAMETOOLONG`, `ENOENT`, `ENOSPC`, `ENOSYS`, `ENOTDIR`, `ENOTEMPTY`, `ENOTSUP`, `EPERM`, `EROFS`, `ESTALE`, `ETIMEDOUT`, and `EXDEV`. EOPNOTSUPP is read as `ENOTSUP` |
 | `PROTOCOL_VERSION` | The version of the tool protocol, 1 |

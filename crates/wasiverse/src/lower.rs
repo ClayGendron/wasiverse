@@ -262,9 +262,11 @@ fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<
     // against its pin before a word of them is trusted.
     // A set with no MANIFEST names no feature.
     let text = match entry.file_by_role("manifest") {
-        Some(file) if store.local_path_for(entry, file).exists() => {
-            Some(store.read_verified(entry, file)?)
-        }
+        Some(file) if store.local_path_for(entry, file).exists() => Some(
+            store
+                .read_verified(entry, file)
+                .map_err(Error::from_store)?,
+        ),
         _ => None,
     };
     let named = text
@@ -278,7 +280,7 @@ fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<
     if named {
         return Ok(());
     }
-    Err(Error::from(wasiverse_store::Error::Artifact(
+    Err(Error::from_store(wasiverse_store::Error::Artifact(
         "the Python set's MANIFEST does not name local-imports on its x-host-features line; \
          local_imports needs a Python set built with it"
             .to_string(),

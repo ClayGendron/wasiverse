@@ -111,6 +111,30 @@ impl fmt::Debug for Mount {
 
 /// The caller's own file system for a mount: it answers each file operation the program makes
 /// under the mount, with paths relative to it.
+///
+/// A test hands a provider requests it builds with their constructors, as the engine would.
+///
+/// ```
+/// use wasiverse::{Errno, FileStat, FsError, FsReply, FsRequest, HandleFileProvider};
+///
+/// struct OneFile;
+///
+/// impl HandleFileProvider for OneFile {
+///     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+///         match request {
+///             FsRequest::StatPath { path, .. } if path == "a.txt" => {
+///                 Ok(FsReply::Stat(FileStat::regular(7, 5, 0)))
+///             }
+///             _ => Err(FsError::errno(Errno::NoEnt)),
+///         }
+///     }
+/// }
+///
+/// let found = OneFile.serve(FsRequest::stat_path(0, "a.txt", true));
+/// assert!(matches!(found, Ok(FsReply::Stat(stat)) if stat.size == 5));
+/// let missing = OneFile.serve(FsRequest::stat_path(0, "b.txt", true));
+/// assert_eq!(missing.unwrap_err().errno, Errno::NoEnt);
+/// ```
 pub trait HandleFileProvider: Send + Sync {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>;
 }

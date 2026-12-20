@@ -11,6 +11,7 @@ const {
   madeHere,
   codeOf,
   FAULT,
+  isErrno,
   Errno,
   ownOptions,
   refuseUnknown,
@@ -32,6 +33,9 @@ class MemorySource {
     Object.freeze(this);
   }
 }
+
+// The handlers a writable mount served by path needs beyond `stat`, `list`, and `read`.
+const CHANGING_METHODS = ["write", "mkdir", "remove", "rmdir", "rename"];
 
 // The options a `Mount` takes.
 const MOUNT_KEYS = new Set(["writable"]);
@@ -63,6 +67,12 @@ class Mount {
       this.kind = "handles";
     } else if (["stat", "list", "read"].every((m) => typeof source[m] === "function")) {
       this.kind = "paths";
+      // A writable mount served by path needs every method that changes a file, so one left out
+      // is refused before any run, as in Python, not met as EPERM by the program.
+      const missing = CHANGING_METHODS.filter((m) => typeof source[m] !== "function");
+      if (this.writable && missing.length > 0) {
+        throw invalid(`writable mount '${sandboxPath}' needs the handlers ${missing.join(", ")}`);
+      }
     } else {
       throw invalid(
         `mount '${sandboxPath}' needs a MemorySource, the handlers stat, list and read, or a handle function`
@@ -291,10 +301,32 @@ function namedFault(name, err) {
   return thrownBy(err, `${name}: `);
 }
 
-// A size past 2^63 - 1 is the provider's mistake, as in Python, since a program reads a file's
-// size as a signed number.
+// The keys a stat takes, and the keys a listing's entry takes, as Python's `Stat` and its
+// listing's pairs take them.
+const STAT_KEYS = new Set(["kind", "size", "mtimeNs"]);
+const ENTRY_KEYS = new Set(["name", "kind"]);
+
+// Each key of a provider's object that is not one of `known` is the provider's mistake, a fault
+// that names it, as Python's `Stat` refuses one and as an options object refuses one.
+function refuseOtherKeys(value, known, what) {
+  for (const key of Object.keys(value)) {
+    if (!known.has(key)) throw new TypeError(`${what} takes ${[...known].join(", ")}, not ${key}`);
+  }
+}
+
+// A stat, as Python's `Stat` takes one: an object of a kind, a size, and a time and no other key.
+// A size or a time left out is 0, and one given as null is the mount's mistake. A size past
+// 2^63 - 1 is too, since a program reads a file's size as a signed number.
 function checkedStat(st) {
+  if (st === null || typeof st !== "object" || Array.isArray(st)) {
+    throw new TypeError('a stat names its kind, "file" or "dir"');
+  }
+  // A stat that names its kind by the old key is told so, by the kind's own check below.
+  if (st.kind !== undefined || st.fileType === undefined) refuseOtherKeys(st, STAT_KEYS, "a stat");
   isDirKind(st);
+  for (const key of ["size", "mtimeNs"]) {
+    if (st[key] === null) throw new TypeError(`a stat's ${key} is a count, not null`);
+  }
   const size = st.size ?? 0;
   if (typeof size === "bigint" ? size >= 2n ** 63n : size >= 2 ** 63) {
     throw new TypeError(`a stat's size is less than 2^63, not ${size}`);
@@ -307,7 +339,7 @@ function checkedStat(st) {
 function checkedStatAt(pathKey) {
   if (pathKey !== "/") return checkedStat;
   return (st) => {
-    if (!isDirKind(st)) {
+    if (!isDirKind(checkedStat(st))) {
       throw Object.assign(fsErr("stat: bad answer: the root is a file", "EIO"), { [FAULT]: true });
     }
     return st;
@@ -324,13 +356,11 @@ function readAnswer(name, value, check) {
   }
 }
 
-// A returned `Errno` is that error, from every function, as in Python. So a `read` whose file
-// holds the bare text of an `Errno` name gives it as bytes. The functions that change what a
-// provider holds return nothing, and any other value they return is ignored.
+// A returned `Errno` is that error, from every function, as in Python. An `Errno` is a value of
+// its own, so a string a provider returns is always data, never an errno. The functions that
+// change what a provider holds return nothing, and any other value they return is ignored.
 function answered(name, value) {
-  if (typeof value === "string" && Object.hasOwn(Errno, value)) {
-    throw fsErr(`${name} returned ${value}`, value);
-  }
+  if (isErrno(value)) throw fsErr(`${name} returned ${value.name}`, value.name);
   return value;
 }
 
@@ -340,9 +370,33 @@ function parentOf(pathKey) {
   return at <= 0 ? "/" : pathKey.slice(0, at);
 }
 
+// A listing, as Python takes one: an array of entries, each a name and a kind and no other key.
+// A name is the program's own name for the file. It is not empty, `.`, or `..`, holds no `/` and
+// no NUL, is whole UTF-16, is at most 255 bytes as UTF-8, and is in the listing once.
 function checkedList(items) {
-  for (const entry of items || []) isDirKind(entry);
-  return items || [];
+  if (!Array.isArray(items)) throw new TypeError(`a listing is an array of entries, not ${items}`);
+  const seen = new Set();
+  for (const entry of items) {
+    if (entry === null || typeof entry !== "object") throw new TypeError("a listing's entry is { name, kind }");
+    refuseOtherKeys(entry, ENTRY_KEYS, "a listing's entry");
+    isDirKind(entry);
+    const name = entry.name;
+    if (
+      typeof name !== "string" ||
+      name === "" ||
+      name === "." ||
+      name === ".." ||
+      name.includes("/") ||
+      name.includes("\0") ||
+      !name.isWellFormed() ||
+      Buffer.byteLength(name, "utf8") > 255 ||
+      seen.has(name)
+    ) {
+      throw new TypeError(`a listing's entry has the name ${JSON.stringify(name)}`);
+    }
+    seen.add(name);
+  }
+  return items;
 }
 
 class PathMountAdapter {

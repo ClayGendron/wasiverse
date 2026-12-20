@@ -337,13 +337,31 @@ pub(crate) async fn dispatch_raw<T: WasiHostAccess>(
         exec_inline(&fs, &req)
     } else {
         match yield_to_host(caller, WasiHostRequest::Fs(req)).await {
-            WasiHostReply::Fs(res) => res,
+            WasiHostReply::Fs(res) => sized(res),
             _ => Err(FsError::fault(
                 Errno::Io,
                 "host driver returned mismatched reply for filesystem request",
             )),
         }
     }
+}
+
+/// A host's reply, with a stat whose size is 2^63 or more made the mount's fault. A program
+/// reads a size as a signed number, so such a size would reach it as a negative one. Every
+/// mount a host serves answers through here, in each library and by path or by handle.
+fn sized(res: Result<FsReply, FsError>) -> Result<FsReply, FsError> {
+    let size = match &res {
+        Ok(FsReply::Stat(st)) => st.size,
+        Ok(FsReply::Opened(o)) => o.stat.size,
+        _ => return res,
+    };
+    if size > i64::MAX as u64 {
+        return Err(FsError::fault(
+            Errno::Io,
+            format!("bad answer: a stat's size is less than 2^63, not {size}"),
+        ));
+    }
+    res
 }
 
 /// Directory descriptor metadata used by relative `path_*` syscalls.
