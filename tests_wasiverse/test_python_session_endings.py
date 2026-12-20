@@ -677,3 +677,49 @@ def test_a_shutdown_at_process_exit_still_writes_to_a_mount(
     log = tmp_path / "writes.log"
     assert _child(AT_EXIT_MOUNT, str(log)) == ["exiting"]
     assert "/late.txt b'late'" in log.read_text().splitlines(), log.read_text()
+
+
+LEFT_OPEN_UNDER_PYTEST = r"""
+import wasiverse
+
+FOLDER = {folder!r}
+kept = []
+
+
+def test_leaves_a_session_open():
+    s = wasiverse.open_session(
+        "python", grants=[wasiverse.Grant(FOLDER, "/g", writable=True)], shutdown_timeout_s=60
+    )
+    s.run("import atexit\ndef h():\n    open('/g/ran.txt', 'w').write('ran')\natexit.register(h)\n")
+    kept.append(s)
+"""
+
+
+@pytest.mark.parametrize("faulthandler", [True, False], ids=["faulthandler", "no-faulthandler"])
+def test_a_session_left_open_at_the_end_of_a_pytest_run_ends_quietly(
+    artifacts_ready: Path, tmp_path: Path, faulthandler: bool
+) -> None:
+    """pytest turns faulthandler off as its run ends, which puts back the handler the engine's
+    went in front of. A session still open then is closed at exit with its shutdown skipped,
+    the safer outcome, and nothing is written to the run's output. Without faulthandler the
+    shutdown runs."""
+    folder = tmp_path / "g"
+    folder.mkdir()
+    (tmp_path / "test_left_open.py").write_text(LEFT_OPEN_UNDER_PYTEST.format(folder=str(folder)))
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    plugins = [] if faulthandler else ["-p", "no:faulthandler"]
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *plugins],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+        timeout=300,
+        cwd=tmp_path,
+        env={**os.environ},
+    )
+    assert done.returncode == 0, (done.stdout[-1500:], done.stderr[-1500:])
+    assert done.stderr == "", done.stderr
+    assert "1 passed" in done.stdout, done.stdout
+    assert "Error" not in done.stdout and "Traceback" not in done.stdout, done.stdout
+    assert (folder / "ran.txt").exists() is not faulthandler
