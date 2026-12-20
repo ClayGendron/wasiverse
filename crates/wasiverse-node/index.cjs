@@ -564,7 +564,7 @@ function race(work, signal, limitMs) {
 // The answer to an event off the JavaScript thread's step, awaiting the caller's functions within
 // the time the run gives the event. A gate or a tool stopped early is answered with how it
 // stopped and the work it left running.
-async function serveAsync(ev, handlers, signal, limitMs) {
+async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
   switch (ev.kind) {
     case "output": {
       const deliver = outputCallback(ev, handlers);
@@ -588,7 +588,7 @@ async function serveAsync(ev, handlers, signal, limitMs) {
     case "file": {
       const adapter = handlers.served.get(ev.mount);
       try {
-        const out = await race(() => adapter.dispatchAsync(ev.request), signal, limitMs);
+        const out = await race(() => adapter.dispatchAsync(ev.request), fileSignal, limitMs);
         if (out.stopped) {
           return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         }
@@ -628,7 +628,7 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
   }
 }
 
-async function driveAsync(stepper, handlers, signal, cancel) {
+async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal) {
   const onAbort = () => cancel();
   const running = stepper.runningCalls();
   if (signal) {
@@ -644,7 +644,7 @@ async function driveAsync(stepper, handlers, signal, cancel) {
         throw normalizeError(err);
       }
       if (ev.kind === "done") return new Completed(ev.result);
-      const answer = await serveAsync(ev, handlers, signal, stepper.waitMs);
+      const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
       const { pending, ...rest } = answer;
       rethrow(() => stepper.answer(wire(rest)));
@@ -767,6 +767,9 @@ class Session {
     const serve = (ev) => wire(serveSync(ev, this._handlers));
     try {
       return driveSync(this._native, handlers, () => this._native.stepSync(serve));
+    } catch (err) {
+      this._abandon(handlers);
+      throw err;
     } finally {
       this._ended();
     }
@@ -777,11 +780,23 @@ class Session {
     const handlers = this._start(code, options);
     const either = eitherSignal(signal, this._closing.signal);
     try {
-      return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn());
+      // A close takes effect between file calls: one in flight is awaited, so the mount is
+      // never asked twice at once.
+      return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn(), signal);
+    } catch (err) {
+      this._abandon(handlers);
+      throw err;
     } finally {
       either.release();
       this._ended();
     }
+  }
+
+  // A turn's event is always either answered or abandoned by the thread that holds it, and no
+  // path leaves it neither. A driver that throws answers its event no more, so it is given up:
+  // the turn ends here, and the session with it.
+  _abandon(handlers) {
+    this._native.abandon((ev) => wire(serveSync(ev, handlers)));
   }
 
   snapshot() {

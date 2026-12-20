@@ -513,10 +513,12 @@ fn run_or_end<T, R>(inner: &Mutex<Option<T>>, f: impl FnOnce() -> Result<R>) -> 
 }
 
 /// Run `f` on `session`. A panic in it ends the session, which then says it has ended, and the
-/// panic is an error. A session left as the panic left it could hold a turn no one will answer.
+/// panic is an error. A session left as the panic left it could hold a turn no one will answer,
+/// so the event the turn waits on is given up, as the caller that holds it will answer it no
+/// more.
 fn session_or_end<R>(session: &Session, f: impl FnOnce() -> Result<R>) -> Result<R> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
-        let _ = catch_unwind(AssertUnwindSafe(|| session.request_close()));
+        let _ = catch_unwind(AssertUnwindSafe(|| session.abandon()));
         Err(ended_by_panic("session", &*payload))
     })
 }
@@ -829,6 +831,7 @@ impl NativeSession {
     pub fn answer(&self, answer: String) -> Result<()> {
         let answer = answer_of(&answer_json(&answer)?)?;
         session_or_end(&self.session, || {
+            planted("answer");
             self.session.answer(answer).map_err(lib_err)
         })
     }
@@ -856,6 +859,16 @@ impl NativeSession {
         let server: options::Server =
             std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
         options::serving(self.owner, server, || self.session.request_close());
+    }
+
+    /// Give up the event the last step handed JavaScript, which it will never answer: the turn
+    /// ends here, and the session with it. `serve` answers each file call the turn's end makes
+    /// to a mount JavaScript serves.
+    #[napi(catch_unwind)]
+    pub fn abandon(&self, env: Env, serve: JsFunction) {
+        let server: options::Server =
+            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
+        options::serving(self.owner, server, || self.session.abandon());
     }
 }
 

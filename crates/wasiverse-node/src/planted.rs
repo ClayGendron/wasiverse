@@ -22,7 +22,8 @@ pub fn planted(at: &str) {
 #[cfg(feature = "test-panic")]
 static PLANTED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Make the next call that reaches `at` panic: `start`, or `step` for a run's or a turn's step.
+/// Make the next call that reaches `at` panic: `start`, `step` for a run's or a turn's step, or
+/// `answer` for a turn's answer.
 /// Only JavaScript calls it, so a Rust test build has no use for it.
 #[cfg(all(feature = "test-panic", not(test)))]
 #[napi_derive::napi(catch_unwind)]

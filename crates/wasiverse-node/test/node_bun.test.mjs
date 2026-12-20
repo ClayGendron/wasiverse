@@ -2253,7 +2253,9 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
   const manifestPath = path.join(dir, "catalog.toml");
   fs.writeFileSync(
     manifestPath,
-    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+    CATALOG_HEAD +
+      catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")) +
+      catalogEntry(dir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
   );
   const wv = storeFront({ dir, manifestPath });
   // A writable mount whose provider logs each write in `writes`.
@@ -2362,6 +2364,52 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
     assert.deepEqual(writes, [["/out.txt", ""], ["/out.txt", "saved"]], run);
     assert.equal(most, 1, run);
     assert.equal(sess.endedReason, "closed", run);
+  }
+  // The same, with two files to hand over and an async write, under runAsync: the close comes
+  // inside the first file's write. The second file's write waits for the first, and both are
+  // kept.
+  {
+    const calls = [];
+    let active = 0;
+    let most = 0;
+    let sess = null;
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
+        write: async (p, data) => {
+          active += 1;
+          most = Math.max(most, active);
+          const text = Buffer.from(data).toString();
+          if (text === "A") sess.close();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          calls.push([p, text]);
+          active -= 1;
+        },
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      },
+      "/work",
+      { writable: true },
+    );
+    sess = wv.openSession("duo", { mounts: [mount] });
+    await assert.rejects(sess.runAsync("n"), { code: "ERR_WASIVERSE_SESSION_ENDED" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(most, 1, JSON.stringify(calls));
+    assert.deepEqual(
+      calls.filter(([, text]) => text),
+      [
+        ["/a.txt", "A"],
+        ["/b.txt", "B"],
+      ],
+    );
+    assert.equal(sess.endedReason, "closed");
   }
 });
 
@@ -3037,6 +3085,12 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
     return;
   }
   const store = sessionStore();
+  const scribeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const scribeCatalog = path.join(scribeDir, "catalog.toml");
+  fs.writeFileSync(
+    scribeCatalog,
+    CATALOG_HEAD + catalogEntry(scribeDir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
   const script = `
     import { createRequire } from "node:module";
     import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
@@ -3078,6 +3132,45 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       }
       s.close();
     }
+    // A panic as JavaScript answers a turn's file event, which the turn then waits on: the event
+    // is given up, so the session ends with the panic and is not left busy.
+    const scribe = new Wasiverse({
+      store: ${JSON.stringify(scribeDir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(scribeCatalog)},
+    });
+    const { Mount, stats } = api;
+    const opened = stats().sessionsOpen;
+    for (const how of ["run", "runAsync"]) {
+      const mount = new Mount(
+        {
+          stat: (p) => {
+            if (p === "/") return { kind: "dir" };
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          },
+          list: () => [],
+          read: () => Buffer.alloc(0),
+          write: () => {},
+          mkdir: () => {},
+          remove: () => {},
+          rmdir: () => {},
+          rename: () => {},
+        },
+        "/work",
+        { writable: true },
+      );
+      const s = scribe.openSession("scribe", { mounts: [mount] });
+      await attempt("answer " + how, "answer", () => s[how]("n"));
+      seen["answer " + how + " ended"] = s.endedReason;
+      try {
+        s.run("n");
+        seen["answer " + how + " after"] = "returned";
+      } catch (err) {
+        seen["answer " + how + " after"] = tell(err);
+      }
+      s.close();
+    }
+    seen["answer sessions left open"] = stats().sessionsOpen - opened;
     seen["a session after"] = wv.openSession("toy").run("one;").stdout.toString();
     console.log(JSON.stringify(seen));
   `;
@@ -3100,9 +3193,19 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       assert.equal(seen[`session ${how} ended`], "closed");
       assert.deepEqual(seen[`session ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
     }
+    for (const how of ["run", "runAsync"]) {
+      assert.deepEqual(seen[`answer ${how}`], [
+        ERROR_CODES.RUNTIME,
+        "an internal error ended the session: a panic planted at answer",
+      ]);
+      assert.equal(seen[`answer ${how} ended`], "closed");
+      assert.deepEqual(seen[`answer ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
+    }
+    assert.equal(seen["answer sessions left open"], 0);
     assert.equal(seen["a session after"], "one;");
   } finally {
     fs.rmSync(store.dir, { recursive: true, force: true });
+    fs.rmSync(scribeDir, { recursive: true, force: true });
   }
 });
 
