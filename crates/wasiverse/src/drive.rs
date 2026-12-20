@@ -855,8 +855,12 @@ impl Run {
                 Step::Yielded { .. } => {}
                 Step::Done(mut out) => {
                     self.done = true;
+                    // The compile took the whole time limit. The run ends as any timeout does,
+                    // with no fuel figure, so a call reports the same whether its module was
+                    // compiled before or in this call.
                     if self.out_of_time && out.termination == Termination::OutOfFuel {
                         out.termination = Termination::Deadline;
+                        out.fuel_used = None;
                     }
                     return Ok(Next::Done(completed(
                         out,

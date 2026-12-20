@@ -279,7 +279,7 @@ fn the_time_a_compile_takes_counts_against_the_time_limit() {
             done.exit_code,
             done.fuel_used
         ),
-        (Some("timeout"), None, Some(0))
+        (Some("timeout"), None, None)
     );
     // A compiled file is kept, so a second call has the whole limit for the program.
     let again = wv
@@ -532,4 +532,32 @@ fn each_default_limit_lets_a_file_at_it_run_and_refuses_one_over() {
         &module(&[(0, 6)], None, false, &[], &at),
         "over max_wasm_branch_values (30000000)",
     );
+}
+
+/// A run that times out reports the same result whether its time went to the compile or to the
+/// program: a module compiled in this call and one compiled before end alike.
+#[test]
+fn a_timeout_in_the_compile_reports_what_a_timeout_in_the_program_reports() {
+    let wv = front_door();
+    // Slow to compile, and it never ends once it runs.
+    let mut code = rep(b"\x03\x40\x41\x00\x0d\x00\x0b", 1_000);
+    code.extend_from_slice(b"\x03\x40\x0c\x00\x0b");
+    code.extend(reads(100));
+    let wasm = module(&[], None, false, &[(100, I64)], &code);
+    let with_limit = |ms: u64| {
+        let mut opts = RunOptions::default();
+        opts.timeout = Some(Duration::from_millis(ms));
+        wv.run_wasm(&wasm, &["m"], opts).unwrap()
+    };
+    let mut cold = with_limit(1);
+    let mut warm = with_limit(100);
+    assert_eq!(
+        cold.stopped.as_ref().map(StopReason::as_str),
+        Some("timeout")
+    );
+    // The program ran when warm, so it held its memory. When cold, there was no program yet.
+    assert!(warm.peak_memory_bytes > 0);
+    cold.peak_memory_bytes = 0;
+    warm.peak_memory_bytes = 0;
+    assert_eq!(format!("{cold:?}"), format!("{warm:?}"));
 }

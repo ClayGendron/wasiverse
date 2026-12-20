@@ -166,7 +166,7 @@ def test_the_time_a_compile_takes_counts_against_the_time_limit() -> None:
         (run_wasm_through_async, _blocks_and_locals(1501, 1500)),
     ):
         done = run(wasm, timeout_s=0.01, max_wasm_branch_locals=None)
-        assert (done.stopped, done.exit_code, done.fuel_used) == ("timeout", None, 0)
+        assert (done.stopped, done.exit_code, done.fuel_used) == ("timeout", None, None)
     # Once compiled, the file is kept, so the same call has the whole limit for the program.
     again = wasiverse.run_wasm(slow, timeout_s=5, max_wasm_branch_locals=None)
     assert (again.stopped, again.exit_code) == (None, 0)
