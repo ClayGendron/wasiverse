@@ -629,10 +629,12 @@ fn a_lifetime_that_passes_while_the_caller_serves_the_hand_over_keeps_what_was_h
 }
 
 /// A mount that serves `a.txt` as handle 1 and `b.txt` as handle 2, and logs, with its thread,
-/// each write, sync, and close that reaches it by the file's name.
+/// each write, sync, and close that reaches it by the file's name. It panics at the call
+/// `panic_at` names, once that call is logged.
 #[derive(Default)]
 struct Ledger {
     log: Mutex<Vec<(String, std::thread::ThreadId)>>,
+    panic_at: Option<&'static str>,
 }
 
 impl Ledger {
@@ -672,6 +674,9 @@ impl HandleFileProvider for Ledger {
         if let Some(entry) = entry {
             let me = std::thread::current().id();
             self.log.lock().unwrap().push((entry, me));
+        }
+        if self.panic_at.is_some_and(|at| at == Self::call(&request)) {
+            panic!("a mount that panics at {}", Self::call(&request));
         }
         match request {
             FsRequest::Open { path, .. } => {
@@ -791,5 +796,53 @@ fn an_abandon_keeps_what_was_handed_over_and_closes_the_rest_without_their_write
                 "{at}"
             );
         }
+    }
+}
+
+#[test]
+fn a_mount_that_panics_ends_the_session_and_is_called_no_more() {
+    // A panic in the caller's mount unwinds through the turn to the caller, and the turn's open
+    // files go with it. No file is closed: a close would call the mount that panicked again,
+    // and a second panic while the first unwinds would end the process. The session ends
+    // `error`, its shutdown skipped.
+    for at in ["write a", "write b", "sync a", "sync b"] {
+        let ledger = Arc::new(Ledger {
+            panic_at: Some(at),
+            ..Ledger::default()
+        });
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let session = wv
+            .open_session("duet", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(
+                    MountSource::Provider(ledger.clone()),
+                    "/work",
+                )];
+                opts
+            })
+            .unwrap();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            session.run("n", TurnOptions::default())
+        }));
+        assert!(ran.is_err(), "{at}: the panic reached the caller");
+        let log = ledger.entries();
+        assert_eq!(log.last().map(String::as_str), Some(at), "{at}: {log:?}");
+        assert!(!log.iter().any(|e| e.starts_with("close")), "{at}: {log:?}");
+        assert_eq!(
+            session.ended_reason().as_ref().map(SessionEnd::as_str),
+            Some("error"),
+            "{at}"
+        );
+        assert_eq!(
+            session.shutdown_outcome(),
+            Some(ShutdownOutcome::Skipped),
+            "{at}"
+        );
+        drop(session);
+        assert!(
+            !ledger.entries().iter().any(|e| e.starts_with("close")),
+            "{at}"
+        );
     }
 }
