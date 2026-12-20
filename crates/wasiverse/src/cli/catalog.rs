@@ -6,10 +6,45 @@ use crate::args::{format_bytes, load_manifest, next_val};
 use crate::output::{self, errln};
 use serde_json::json;
 use std::path::PathBuf;
-use wasiverse_catalog::{CatalogManifest, ExecModel};
+use wasiverse_catalog::{
+    ArtifactFile, CatalogManifest, ExecModel, ProgramEntry, current_host_platform,
+};
 
 const CATALOG_USAGE: &str = "Usage: wasiverse catalog [--json] [--catalog <path>]";
 const MANUAL_USAGE: &str = "Usage: wasiverse manual <name>";
+
+/// The files a download fetches on this machine: every platform-independent file and the one
+/// precompiled module for this host's portable profile, when the program has a primary file and
+/// the catalog pins a matching module.
+fn host_files(entry: &ProgramEntry) -> impl Iterator<Item = &ArtifactFile> {
+    let precompiled = entry
+        .primary_guest_file()
+        .and_then(|_| entry.precompiled_for(current_host_platform(), "portable"));
+    entry
+        .files
+        .iter()
+        .filter(|f| f.role != "cwasm")
+        .chain(precompiled)
+}
+
+fn host_download_bytes(entry: &ProgramEntry) -> u64 {
+    host_files(entry)
+        .map(|f| f.compressed_size_bytes.unwrap_or(f.size_bytes))
+        .fold(0u64, u64::saturating_add)
+}
+
+fn host_unpacked_bytes(entry: &ProgramEntry) -> u64 {
+    host_files(entry)
+        .map(|f| f.size_bytes)
+        .fold(0u64, u64::saturating_add)
+}
+
+fn host_roles(entry: &ProgramEntry) -> Vec<&str> {
+    let mut roles: Vec<&str> = host_files(entry).map(|f| f.role.as_str()).collect();
+    roles.sort_unstable();
+    roles.dedup();
+    roles
+}
 
 pub fn cmd_catalog(args: &[String]) -> u8 {
     let mut json_mode = false;
@@ -62,16 +97,14 @@ pub fn print_catalog_table(manifest: &CatalogManifest, to_stderr: bool) -> Resul
             ExecModel::Command => "command",
             ExecModel::Reactor => "reactor",
         };
-        let dl = format_bytes(p.total_download_bytes());
-        let unp = format_bytes(p.total_unpacked_bytes());
+        let dl = format_bytes(host_download_bytes(p));
+        let unp = format_bytes(host_unpacked_bytes(p));
         let aliases = if p.aliases.is_empty() {
             "-".to_string()
         } else {
             p.aliases.join(",")
         };
-        let mut roles: Vec<&str> = p.files.iter().map(|f| f.role.as_str()).collect();
-        roles.sort_unstable();
-        roles.dedup();
+        let roles = host_roles(p);
         let role_str = if roles.is_empty() {
             "-".to_string()
         } else {
@@ -96,9 +129,7 @@ fn print_catalog_json(manifest: &CatalogManifest) -> Result<(), u8> {
         .programs_by_tier()
         .into_iter()
         .map(|p| {
-            let mut roles: Vec<&str> = p.files.iter().map(|f| f.role.as_str()).collect();
-            roles.sort_unstable();
-            roles.dedup();
+            let roles = host_roles(p);
             json!({
                 "name": p.name,
                 "tier": p.tier,
@@ -110,8 +141,8 @@ fn print_catalog_json(manifest: &CatalogManifest) -> Result<(), u8> {
                 },
                 "aliases": p.aliases,
                 "roles": roles,
-                "download_bytes": p.total_download_bytes(),
-                "unpacked_bytes": p.total_unpacked_bytes(),
+                "download_bytes": host_download_bytes(p),
+                "unpacked_bytes": host_unpacked_bytes(p),
                 "tools": p.tools,
                 "sessions": p.sessions,
                 "snapshots": p.snapshots,

@@ -1715,3 +1715,271 @@ fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits(
         }
     }
 }
+
+/// `wasiverse catalog` reports the download and unpacked sizes for this machine, never the sum of
+/// every platform's or non-primary role's precompiled modules.
+#[test]
+fn catalog_sizes_count_this_platforms_files_alone() {
+    let tmp = TempDir::new().unwrap();
+    let manifest_path = tmp.path().join("artifacts.toml");
+    let host = wasiverse_catalog::current_host_platform();
+    let other = if host == "linux-x86_64" {
+        "macos-aarch64"
+    } else {
+        "linux-x86_64"
+    };
+    let digest = "0".repeat(64);
+    let mib = 1024 * 1024u64;
+    let half = 512 * 1024u64;
+    let toml = format!(
+        r#"schema_version = 1
+release_tag = "wasiverse-v0.1.0"
+wasmtime_version = "51.0.2"
+base_url = "https://example.invalid/releases"
+
+[[programs]]
+name = "demo"
+tier = 1
+version = "1.0.0"
+license = "Apache-2.0"
+exec_model = "reactor"
+sessions = true
+snapshots = true
+tools = false
+description = "demo"
+
+[[programs.files]]
+role = "snapshot"
+asset_name = "demo-snapshot.wasm"
+local_path = "demo/demo-snapshot.wasm"
+sha256 = "{digest}"
+size_bytes = {snap_sz}
+
+[[programs.files]]
+role = "plain"
+asset_name = "demo.wasm.zst"
+local_path = "demo/demo.wasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {plain_sz}
+compressed_size_bytes = {half}
+
+[[programs.files]]
+role = "notices"
+asset_name = "demo-notices.zip"
+local_path = "demo/demo-notices.zip"
+sha256 = "{digest}"
+size_bytes = {half}
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "demo-snapshot-{host}-portable.cwasm.zst"
+local_path = "demo/demo-snapshot-{host}-portable.cwasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {host_cwasm_unp}
+compressed_size_bytes = {host_cwasm_dl}
+platform = "{host}"
+cpu_profile = "portable"
+guest_role = "snapshot"
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "demo-{host}-portable.cwasm.zst"
+local_path = "demo/demo-{host}-portable.cwasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {extra_unp}
+compressed_size_bytes = {extra_dl}
+platform = "{host}"
+cpu_profile = "portable"
+guest_role = "plain"
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "demo-snapshot-{other}-portable.cwasm.zst"
+local_path = "demo/demo-snapshot-{other}-portable.cwasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {other_unp}
+compressed_size_bytes = {other_dl}
+platform = "{other}"
+cpu_profile = "portable"
+guest_role = "snapshot"
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "demo-snapshot-{host}-native.cwasm.zst"
+local_path = "demo/demo-snapshot-{host}-native.cwasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {native_unp}
+compressed_size_bytes = {native_dl}
+platform = "{host}"
+cpu_profile = "native"
+guest_role = "snapshot"
+
+[[programs]]
+name = "otheronly"
+tier = 2
+version = "1.0.0"
+license = "Apache-2.0"
+exec_model = "command"
+sessions = false
+snapshots = false
+tools = false
+description = "otheronly"
+
+[[programs.files]]
+role = "plain"
+asset_name = "otheronly.wasm.zst"
+local_path = "otheronly/otheronly.wasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {plain_sz}
+compressed_size_bytes = {half}
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "otheronly-{other}-portable.cwasm.zst"
+local_path = "otheronly/otheronly-{other}-portable.cwasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {other_unp}
+compressed_size_bytes = {other_dl}
+platform = "{other}"
+cpu_profile = "portable"
+guest_role = "plain"
+
+[[programs]]
+name = "noprimary"
+tier = 3
+version = "1.0.0"
+license = "Apache-2.0"
+exec_model = "command"
+sessions = false
+snapshots = false
+tools = false
+description = "noprimary"
+
+[[programs.files]]
+role = "notices"
+asset_name = "noprimary-notices.zip"
+local_path = "noprimary/noprimary-notices.zip"
+sha256 = "{digest}"
+size_bytes = {half}
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "noprimary-{host}-portable.cwasm.zst"
+local_path = "noprimary/noprimary-{host}-portable.cwasm"
+sha256 = "{digest}"
+compressed_sha256 = "{digest}"
+size_bytes = {other_unp}
+compressed_size_bytes = {other_dl}
+platform = "{host}"
+cpu_profile = "portable"
+"#,
+        snap_sz = 2 * mib,
+        plain_sz = mib,
+        host_cwasm_unp = 4 * mib,
+        host_cwasm_dl = mib,
+        extra_unp = 8 * mib,
+        extra_dl = 2 * mib,
+        other_unp = 16 * mib,
+        other_dl = 4 * mib,
+        native_unp = 32 * mib,
+        native_dl = 8 * mib,
+    );
+    std::fs::write(&manifest_path, toml).unwrap();
+
+    // Expected for `demo`: snapshot (2 MiB) + plain (0.5 MiB dl / 1 MiB unp) + notices (0.5 MiB)
+    // + one matching snapshot portable cwasm for this host (1 MiB dl / 4 MiB unp) = 4.0 MiB / 7.5 MiB.
+    let want_demo_dl = 2 * mib + half + half + mib;
+    let want_demo_unp = 2 * mib + mib + half + 4 * mib;
+    // Expected for `otheronly`: only its non-cwasm file (0.5 MiB dl / 1.0 MiB unp).
+    let want_other_dl = half;
+    let want_other_unp = mib;
+    // Expected for `noprimary`: only notices (0.5 MiB / 0.5 MiB); without a primary program file,
+    // a download never fetches the precompiled module.
+    let want_noprimary_dl = half;
+    let want_noprimary_unp = half;
+
+    let want_demo_row = format!(
+        "{:<10} {:<4} {:<10} {:<10} {:<10} {:<24} {}",
+        "demo", 1, "reactor", "4.0 MiB", "7.5 MiB", "-", "cwasm,notices,plain,snapshot"
+    );
+    let want_other_row = format!(
+        "{:<10} {:<4} {:<10} {:<10} {:<10} {:<24} {}",
+        "otheronly", 2, "command", "512.0 KiB", "1.0 MiB", "-", "plain"
+    );
+    let want_noprimary_row = format!(
+        "{:<10} {:<4} {:<10} {:<10} {:<10} {:<24} {}",
+        "noprimary", 3, "command", "512.0 KiB", "512.0 KiB", "-", "notices"
+    );
+
+    let table = cmd()
+        .args(["catalog", "--catalog", manifest_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(table.status.code(), Some(0), "{}", text(&table.stderr));
+    let out = text(&table.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.get(1), Some(&want_demo_row.as_str()), "{lines:?}");
+    assert_eq!(lines.get(2), Some(&want_other_row.as_str()), "{lines:?}");
+    assert_eq!(
+        lines.get(3),
+        Some(&want_noprimary_row.as_str()),
+        "{lines:?}"
+    );
+
+    // Bare `wasiverse download` prints the same host-scoped table on stderr.
+    let bare = cmd()
+        .args(["download", "--catalog", manifest_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(bare.status.code(), Some(2));
+    let bare_err = text(&bare.stderr);
+    assert!(bare_err.contains(&want_demo_row), "{bare_err}");
+    assert!(bare_err.contains(&want_other_row), "{bare_err}");
+    assert!(bare_err.contains(&want_noprimary_row), "{bare_err}");
+
+    let json_out = cmd()
+        .args([
+            "catalog",
+            "--json",
+            "--catalog",
+            manifest_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&json_out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let programs = doc["programs"].as_array().unwrap();
+    let demo_json = programs.iter().find(|p| p["name"] == "demo").unwrap();
+    assert_eq!(demo_json["download_bytes"].as_u64(), Some(want_demo_dl));
+    assert_eq!(demo_json["unpacked_bytes"].as_u64(), Some(want_demo_unp));
+    assert_eq!(
+        demo_json["roles"],
+        serde_json::json!(["cwasm", "notices", "plain", "snapshot"])
+    );
+    let other_json = programs.iter().find(|p| p["name"] == "otheronly").unwrap();
+    assert_eq!(other_json["download_bytes"].as_u64(), Some(want_other_dl));
+    assert_eq!(other_json["unpacked_bytes"].as_u64(), Some(want_other_unp));
+    assert_eq!(other_json["roles"], serde_json::json!(["plain"]));
+    let noprimary_json = programs.iter().find(|p| p["name"] == "noprimary").unwrap();
+    assert_eq!(
+        noprimary_json["download_bytes"].as_u64(),
+        Some(want_noprimary_dl)
+    );
+    assert_eq!(
+        noprimary_json["unpacked_bytes"].as_u64(),
+        Some(want_noprimary_unp)
+    );
+    assert_eq!(noprimary_json["roles"], serde_json::json!(["notices"]));
+}
