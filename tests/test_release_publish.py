@@ -63,7 +63,14 @@ def npm_release_files(tmp: Path, root: Path = NODE) -> tuple[ModuleType, Path, s
     return npm, folder, sums
 
 
-NPM_NOT_OURS = "npm's SLSA provenance for @wasiverse/native-linux-x86_64@0.1.0 does not name"
+# The version every package of the release carries: the workspace's. The scripts read it from the
+# tree, so what they say is held to it here and not to one release's number.
+VERSION = str(
+    tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"][
+        "version"
+    ]
+)
+NPM_NOT_OURS = f"npm's SLSA provenance for @wasiverse/native-linux-x86_64@{VERSION} does not name"
 PYPI_NOT_OURS = "wasiverse-1.0.0-cp311-abi3-win_amd64.whl's provenance does not name"
 
 
@@ -110,8 +117,8 @@ def test_npm_publishes_every_package_the_root_last_and_reads_each_back(tmp_path:
 @pytest.mark.parametrize(
     ("fault", "needle"),
     [
-        ("digest", "npm serves @wasiverse/native-linux-x86_64@0.1.0 with integrity sha512-"),
-        ("provenance", "npm holds no provenance for @wasiverse/native-linux-x86_64@0.1.0"),
+        ("digest", f"npm serves @wasiverse/native-linux-x86_64@{VERSION} with integrity sha512-"),
+        ("provenance", f"npm holds no provenance for @wasiverse/native-linux-x86_64@{VERSION}"),
         ("missing", "npm, asked for @wasiverse/native-linux-x86_64, answered 404"),
         # A provenance made by another repository, at another ref or by another workflow file.
         ("repository", NPM_NOT_OURS),
@@ -478,8 +485,8 @@ def test_crates_are_published_in_order_and_read_back(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("fault", "needle"),
     [
-        ("digest", "crates.io gives wasiverse-catalog 0.1.0 the checksum"),
-        ("missing", "crates.io, asked for wasiverse-catalog 0.1.0, answered 404"),
+        ("digest", f"crates.io gives wasiverse-catalog {VERSION} the checksum"),
+        ("missing", f"crates.io, asked for wasiverse-catalog {VERSION}, answered 404"),
     ],
 )
 def test_crates_read_back_fails_naming_the_crate(tmp_path: Path, fault: str, needle: str) -> None:
@@ -495,7 +502,7 @@ def test_crates_skip_the_same_bytes_and_stop_on_others(tmp_path: Path) -> None:
     assert code == 0 and "wasiverse-catalog" not in uploads, lines
     code, lines, uploads, _ = crates_case(tmp_path / "other", held="other")
     assert code == 1 and uploads == []
-    assert lines[-1].startswith("FAIL: wasiverse-catalog-0.1.0.crate is on"), lines
+    assert lines[-1].startswith(f"FAIL: wasiverse-catalog-{VERSION}.crate is on"), lines
     assert sha256(b"another build") in lines[-1]
 
 
@@ -504,25 +511,25 @@ def test_each_crate_is_read_by_its_exact_name(tmp_path: Path) -> None:
     meta = metadata()
     names = [crates.tarball_name(c, v) for c, v in crates.crate_set(meta)]
     assert names == [
-        "wasiverse-catalog-0.1.0.crate",
-        "wasiverse-store-0.1.0.crate",
-        "wasiverse-wasi-p1-0.1.0.crate",
-        "wasiverse-core-0.1.0.crate",
-        "wasiverse-0.1.0.crate",
+        f"wasiverse-catalog-{VERSION}.crate",
+        f"wasiverse-store-{VERSION}.crate",
+        f"wasiverse-wasi-p1-{VERSION}.crate",
+        f"wasiverse-core-{VERSION}.crate",
+        f"wasiverse-{VERSION}.crate",
     ]
     # wasiverse-core's tarball is there and wasiverse's is not: a pattern would take the core's.
     lines = []
     for name in names:
         data = name.encode()
-        if name != "wasiverse-0.1.0.crate":
+        if name != f"wasiverse-{VERSION}.crate":
             (tmp_path / name).write_bytes(data)
         lines.append(f"{sha256(data)}  {name}\n")
     common = load("publish_common")
-    with pytest.raises(common.Wrong, match="wasiverse-0.1.0.crate is not in"):
+    with pytest.raises(common.Wrong, match=re.escape(f"wasiverse-{VERSION}.crate is not in")):
         crates.Release(tmp_path, "".join(lines), meta)
     out: list[str] = []
     assert crates.publish(tmp_path, "".join(lines), meta, api="http://127.0.0.1:9", out=out.append)
-    assert out == [f"FAIL: wasiverse-0.1.0.crate is not in {tmp_path}"]
+    assert out == [f"FAIL: wasiverse-{VERSION}.crate is not in {tmp_path}"]
 
 
 def test_the_crate_set_refuses_a_crate_out_of_order() -> None:
