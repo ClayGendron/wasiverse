@@ -1220,6 +1220,13 @@ class _HandleMountAdapter:
         # same number a stat by path gives.
         self._inos: dict[str, int] = {}
         self._held: dict[int, str] = {}
+        # The number each handle keeps whose file a rename replaced, so the open file keeps its
+        # own, as on a disk, while its path takes the moved file's.
+        self._replaced: dict[int, int] = {}
+
+    def _taken(self, ino: int) -> bool:
+        """Whether a path or an open file the table holds has the number `ino`."""
+        return ino in self._held or ino in self._replaced.values()
 
     def _ino(self, path: str) -> int:
         """The inode number of the file at `path`."""
@@ -1227,15 +1234,15 @@ class _HandleMountAdapter:
         if ino is not None:
             return ino
         ino = _path_ino(path)
-        if ino in self._held:
+        if self._taken(ino):
             ino = self._fresh_ino(path)
             self._hold_ino(path, ino)
         return ino
 
     def _fresh_ino(self, path: str) -> int:
-        """A number for `path` that the table holds for no path."""
+        """A number for `path` that the table holds for no path and no open file."""
         k = 1
-        while (ino := _path_ino(f"{path}\x00{k}")) in self._held:
+        while self._taken(ino := _path_ino(f"{path}\x00{k}")):
             k += 1
         return ino
 
@@ -1249,6 +1256,10 @@ class _HandleMountAdapter:
         path each of those handles names."""
         src_prefix = f"{src}/"
         dst_prefix = f"{dst}/"
+        # A file open at `dst`, or under it, that the move replaces keeps the number it had.
+        for handle, at in self._opened_at.items():
+            if (at == dst or at.startswith(dst_prefix)) and handle not in self._replaced:
+                self._replaced[handle] = self._ino(at)
         moved = {dst: self._ino(src)}
         for path in [*self._inos, *self._opened_at.values()]:
             if path.startswith(src_prefix):
@@ -1317,6 +1328,7 @@ class _HandleMountAdapter:
         if op == "close":
             handle = int(req["handle"])
             self._opened_at.pop(handle, None)
+            self._replaced.pop(handle, None)
             return op, "", p.close(handle, commit=bool(req["commit"]))
         if op == "readdir_page":
             handle = int(req["handle"])
@@ -1372,7 +1384,8 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
                 )
-            st["ino"] = self._ino(path)
+            kept = self._replaced.get(int(req["handle"])) if op == "stat_handle" else None
+            st["ino"] = self._ino(path) if kept is None else kept
             return {"seq": seq, "kind": "fs", "reply": "stat", "stat": st}
         if op == "readdir_page":
             entries, next_cursor = res

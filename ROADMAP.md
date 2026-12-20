@@ -212,12 +212,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._requireHandle`, `crates/wasiverse-node/lib/mounts.cjs:checkedList`.
 - **Breaking.** A program sees a different errno, and narrowing Python's rule refuses providers that work today.
 
-### A Python handle open at a rename's destination keeps its own inode
-
-- **Today.** The handle adapter moves the path of each handle open at a rename's source. A handle open at the destination keeps that path, so its `fstat` reports the inode of the file moved over it.
-- **Wanted.** A handle at the destination keeps the number of the file it opened.
-- **Where.** `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`.
-
 ### An emptying open on a path provider whose stat refuses
 
 - **Today.** An open with create and truncate asks `stat` first. When `stat` answers EACCES, the open fails, though `write` would take the file. A write-only folder no longer works.

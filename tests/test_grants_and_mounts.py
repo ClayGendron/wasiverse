@@ -638,6 +638,35 @@ def test_a_renamed_open_file_on_a_handle_mount_takes_its_new_paths_inode(
     assert b"after" not in provider.files["/log.1"]
 
 
+REPLACE_OVER_AN_OPEN_FILE = (
+    "import os\n"
+    "fb = os.open('/m/b', os.O_RDONLY)\n"
+    "b0 = os.fstat(fb).st_ino\n"
+    "a0 = os.stat('/m/a').st_ino\n"
+    "os.replace('/m/a', '/m/b')\n"
+    "print(os.fstat(fb).st_ino == b0, os.stat('/m/b').st_ino == a0, a0 != b0)\n"
+    "os.close(fb)\n"
+    "fb = os.open('/m/b', os.O_RDONLY)\n"
+    "print(os.fstat(fb).st_ino == a0)\n"
+)
+
+
+def test_a_file_open_where_a_rename_lands_keeps_its_own_inode(artifacts_ready: Path) -> None:
+    """A file open at the path a rename replaces keeps its own inode number, and the path takes
+    the moved file's, on a mount served by handle as on one served by path, as on a disk."""
+    handles = _RenamingHandles()
+    handles.files.update({"/a": b"new", "/b": b"old"})
+    paths = _MemProvider({"/a": b"new", "/b": b"old"})
+    for provider in (paths, handles):
+        done = wasiverse.run(
+            "python",
+            ["-c", REPLACE_OVER_AN_OPEN_FILE],
+            mounts=[wasiverse.Mount(provider, "/m", writable=True)],
+        )
+        assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+        assert done.stdout == b"True True True\nTrue\n", (provider, done.stdout)
+
+
 def test_a_method_that_changes_files_is_typed_to_return_none_or_an_errno() -> None:
     """A type checker refuses a provider whose change returns what its last call gave, such as
     the count `Path.write_bytes` returns, as the adapter refuses it when it runs. A write by
