@@ -2638,6 +2638,36 @@ testCase("a_lone_surrogate_is_refused_by_the_option_that_holds_it", () => {
   fs.rmSync(store.dir, { recursive: true, force: true });
 });
 
+// An answer's `pending` is read as the answer's own: one a change to `Object.prototype` lends
+// every object never says a call still runs has ended.
+testCase("a_pending_on_object_prototype_ends_no_call_left_running", () => {
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { tool, runWasmAsync, stats } = api;
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "tool_frames.wasm"))};
+    let release;
+    const held = tool({ name: "held", description: "Held.", inputSchema: { type: "object" }, timeoutMs: 20,
+      fn: () => new Promise((resolve) => (release = resolve)) });
+    const echo = tool({ name: "echo", description: "Echo.", inputSchema: { type: "object" }, fn: () => 1 });
+    const frame = (id, name) => JSON.stringify({ v: 1, id, op: "call", tool: name, args: {} }) + "\\n";
+    const before = stats().toolCallsLeftRunning;
+    let after;
+    Object.prototype.pending = { then(ended) { ended(); } };
+    try {
+      await runWasmAsync(wasm, ["t"], { stdin: frame(1, "held") + frame(2, "echo") + frame(3, "echo"), tools: [held, echo] });
+      after = stats().toolCallsLeftRunning;
+    } finally {
+      delete Object.prototype.pending;
+    }
+    release(1);
+    console.log(JSON.stringify({ left: after - before }));
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: REPO_ROOT, timeout: 60000, encoding: "utf8" });
+  assert.equal(proc.signal, null, proc.stderr);
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.deepEqual(JSON.parse(proc.stdout.trim().split("\n").pop()), { left: 1 });
+});
+
 // An option a call does not take is refused by name, in every options object, and a value of
 // the wrong type is refused, never passed over as if it were left out.
 testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
