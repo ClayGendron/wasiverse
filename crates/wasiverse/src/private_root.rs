@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use wasiverse_core::grants::PrivateRoots;
 use wasiverse_core::platform::{
-    OwnPrivateDir, create_held_lock, create_private_dir, lock_mark, take_free_lock,
+    OwnPrivateDir, create_held_lock, create_private_dir, lock_mark, remove_empty_dir,
+    take_free_lock,
 };
 
 /// The start of every private root's folder name.
@@ -170,7 +171,7 @@ impl Drop for Scratch {
             if had_lock {
                 let _ = std::fs::remove_file(self.folder.join(LOCK));
             }
-            let _ = std::fs::remove_dir(&self.folder);
+            let _ = remove_empty_dir(&self.folder);
         }
     }
 }
@@ -284,7 +285,7 @@ impl Left {
         drop(lock);
         let _ = folder.remove_file(LOCK);
         drop(folder);
-        let _ = std::fs::remove_dir(&path);
+        let _ = remove_empty_dir(&path);
     }
 }
 

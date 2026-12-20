@@ -21,10 +21,11 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_NAME_NORMALIZED,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FILE_WRITE_EA, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-    GetVolumePathNameW, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_LIST_DIRECTORY,
+    FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, GetDriveTypeW,
+    GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumePathNameW, OPEN_EXISTING,
+    READ_CONTROL, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
@@ -743,9 +744,10 @@ fn open_own_lock_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// A folder of this user's alone, held open from the moment it is checked. The handle does not
-/// share the right to delete, so the folder cannot be renamed, moved, or removed while it is
-/// held, and its path names the folder that was checked for as long as the handle is open.
+/// A folder of this user's alone, held open from the moment it is checked. The handle asks to
+/// list the folder, so Windows applies its sharing to every later open, and it does not share
+/// the right to delete. So the folder cannot be renamed, moved, or removed while it is held, and
+/// its path names the folder that was checked for as long as the handle is open.
 pub struct OwnPrivateDir {
     _handle: OwnedHandle,
     path: PathBuf,
@@ -768,7 +770,9 @@ impl OwnPrivateDir {
         let raw = unsafe {
             CreateFileW(
                 wide.as_ptr(),
-                READ_CONTROL,
+                // An open that asks only for the security information is left out of sharing,
+                // so it would keep no one from renaming the folder.
+                FILE_LIST_DIRECTORY | READ_CONTROL,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
@@ -825,6 +829,28 @@ impl OwnPrivateDir {
     }
 }
 
+/// Remove the empty folder at `path`. Another process's sweep may hold the folder for a moment
+/// while it looks at it, and an open that does not share the right to delete makes the removal
+/// fail until it is closed, so a failure is tried again for a short while before it is given.
+pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::remove_dir(path) {
+            Err(e)
+                if tries < 50
+                    && !matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                    ) =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The name the last part of `path` has on the disk: the long name, whatever spelling `path`
 /// used. `None` when it cannot be read.
 #[allow(unsafe_code)]
@@ -874,4 +900,28 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
         return Some(PathBuf::from(format!(r"\\{unc}")));
     }
     Some(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text)))
+}
+
+#[cfg(test)]
+mod own_private_dir_tests {
+    use super::OwnPrivateDir;
+
+    #[test]
+    fn a_held_folder_cannot_be_renamed_until_it_is_let_go() {
+        let base = tempfile::tempdir().expect("a folder");
+        let folder = base.path().join("held");
+        let moved = base.path().join("moved");
+        std::fs::create_dir(&folder).expect("a folder");
+        std::fs::create_dir(folder.join("root")).expect("a folder");
+        let held = OwnPrivateDir::open(&folder).expect("held");
+        assert!(
+            std::fs::rename(&folder, &moved).is_err(),
+            "a held folder was renamed"
+        );
+        // What is inside can still be removed while the folder is held.
+        held.remove_tree("root").expect("removed");
+        assert!(!folder.join("root").exists());
+        drop(held);
+        std::fs::rename(&folder, &moved).expect("renamed once let go");
+    }
 }

@@ -385,6 +385,19 @@ pub fn make_private_dirs(
     }
 }
 
+/// Remove the empty folder at `path`, waiting a little on Windows for another process that
+/// holds it for a moment to let it go.
+pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::remove_empty_dir(path)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_dir(path)
+    }
+}
+
 /// The name `path`'s last part has on the disk, which may differ from how `path` spells it, as a
 /// Windows short name does. `None` when it cannot be read.
 pub fn real_name(path: &Path) -> Option<String> {
