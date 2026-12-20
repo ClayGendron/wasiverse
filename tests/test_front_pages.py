@@ -329,9 +329,7 @@ def kept_apart(root: Path) -> list[str]:
     return [
         p
         for p in tracked(root)
-        if not p.startswith(WASI_PYTHON_HOME)
-        and p not in APART_EXCUSED
-        and (root / p).is_file()
+        if not p.startswith(WASI_PYTHON_HOME) and p not in APART_EXCUSED and (root / p).is_file()
     ]
 
 
@@ -507,7 +505,7 @@ def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
             "wasi-python/src/wasi_python/__init__.py": "",
             "wasi-python/tests/test_c.py": 'import wasi_python\nopen("../scripts/x")\n',
             "tests/test_b.py": "import wasi_python\n",
-            "tests/conftest.py": '# tests/conftest.py and tests/checks are wasiverse\'s own\n',
+            "tests/conftest.py": "# tests/conftest.py and tests/checks are wasiverse's own\n",
             "release/c.py": 'ROOT = "wasi-python/tests/checks/test_a.py"\n',
             "release/d.py": 'ROOT / "wasi-python" / "src"\n',
             "crates/d/README.md": "see run_legacy_parity.py\n",

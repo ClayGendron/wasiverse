@@ -1240,8 +1240,7 @@ def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, An
     assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
     # The Windows signature check runs under both PowerShells here too, a skip failing.
     assert (
-        "tests/test_release_signing.py::"
-        "test_verify_windows_judges_status_signer_and_timestamp"
+        "tests/test_release_signing.py::test_verify_windows_judges_status_signer_and_timestamp"
     ) in ps1[0]["run"]
     # The checks need no Python binding, so the leg builds none, and it has room to run them.
     assert "maturin" not in text and "third_party_notices" not in text
