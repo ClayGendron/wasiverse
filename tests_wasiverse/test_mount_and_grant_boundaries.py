@@ -262,11 +262,12 @@ def test_a_missing_name_with_a_trailing_slash_is_no_such_file(
 
 
 class _Tree:
-    """A writable source by path with the file `/f` and the empty folder `/d`."""
+    """A writable source by path with the file `/f` and the folder `/d`, which holds the empty
+    folder `/d/e`."""
 
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {"/f": b"x"}
-        self.dirs: set[str] = {"/", "/d"}
+        self.dirs: set[str] = {"/", "/d", "/d/e"}
 
     def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
         if path in self.dirs:
@@ -319,11 +320,11 @@ for row in sys.argv[1:]:
 
 def _answers(where: str, tmp_path: Path, rows: list[str]) -> list[str]:
     """What each of `rows`, an `os` call and its paths, answers in a program, on a writable
-    grant or a writable mount served by path, either at `/w` over a file `f` and an empty
-    folder `d`. No row changes the tree."""
+    grant or a writable mount served by path, either at `/w` over a file `f` and a folder `d`
+    that holds the empty folder `e`. No row changes the tree."""
     if where == "grant":
         (tmp_path / "f").write_bytes(b"x")
-        (tmp_path / "d").mkdir()
+        (tmp_path / "d" / "e").mkdir(parents=True)
         options: dict[str, Any] = {"grants": [wasiverse.Grant(tmp_path, "/w", writable=True)]}
     else:
         source = _Tree()
@@ -332,8 +333,9 @@ def _answers(where: str, tmp_path: Path, rows: list[str]) -> list[str]:
     assert done.exit_code == 0, done
     if where == "grant":
         assert sorted(p.name for p in tmp_path.iterdir()) == ["d", "f"]
+        assert [p.name for p in (tmp_path / "d").iterdir()] == ["e"]
     else:
-        assert (source.files, source.dirs) == ({"/f": b"x"}, {"/", "/d"})
+        assert (source.files, source.dirs) == ({"/f": b"x"}, {"/", "/d", "/d/e"})
     return done.stdout.decode().split()
 
 
@@ -408,3 +410,19 @@ def test_a_climb_out_of_a_name_that_is_no_folder_fails_as_on_linux(
         "ENOENT",
         "OK",
     ]
+
+
+@pytest.mark.parametrize("where", ["grant", "source"])
+def test_a_last_dot_dot_names_a_folder_that_is_already_there(
+    artifacts_ready: Path, tmp_path: Path, where: str
+) -> None:
+    """A last `..` names the folder it climbs to, so it is never made, unlinked, moved, or
+    removed: rename is EBUSY, rmdir ENOTEMPTY, unlink EISDIR, and mkdir EEXIST."""
+    rows = [
+        "rename,/w/d/e/..,/w/g",
+        "rename,/w/f,/w/d/e/..",
+        "rmdir,/w/d/e/..",
+        "unlink,/w/d/e/..",
+        "mkdir,/w/d/e/..",
+    ]
+    assert _answers(where, tmp_path, rows) == ["EBUSY", "EBUSY", "ENOTEMPTY", "EISDIR", "EEXIST"]

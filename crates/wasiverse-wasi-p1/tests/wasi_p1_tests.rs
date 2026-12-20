@@ -3982,12 +3982,13 @@ fn assert_tree_unchanged(fs: &Arc<dyn HandleFs>) {
     }
 }
 
-/// A memory tree with the file `f`, the folder `d`, the links `ld`, `lf`, and `out`, and `dang`,
-/// a link to a name that is not there.
+/// A memory tree with the file `f`, the folder `d`, the folder `p` that holds the folder `q`,
+/// the links `ld`, `lf`, and `out`, and `dang`, a link to a name that is not there.
 fn memfs_dot_tree() -> Arc<dyn HandleFs> {
     let fs = MemFs::new(true, 1024 * 1024);
     fs.add_file_bytes("f", b"x".to_vec());
     fs.add_dir("d");
+    fs.add_dir("p/q");
     let fs = fs.into_arc();
     fs.symlink("d", "ld").unwrap();
     fs.symlink("f", "lf").unwrap();
@@ -4059,7 +4060,8 @@ fn a_path_whose_last_part_is_dot_names_a_folder_on_a_host_folder() {
 }
 
 /// Each path call on a last part a Linux host answers by a rule of its own, in `/w` over a file
-/// `f` and an empty folder `d`, where `new` is not there.
+/// `f`, an empty folder `d`, and a folder `p` that holds the folder `q`, where `new` is not
+/// there.
 const LAST_PART_ROWS: &[DotRow] = &[
     // Unlink never removes a folder. A last `/` asks for one, so a folder there is EISDIR, any
     // other name ENOTDIR, and a missing name ENOENT. A last `.` first looks through the name as
@@ -4138,6 +4140,25 @@ const LAST_PART_ROWS: &[DotRow] = &[
     ("link", &["f/../f", "h"], Errno::NotDir),
     ("link", &["f", "f/../h"], Errno::NotDir),
     ("symlink", &["t", "f/../s"], Errno::NotDir),
+    // A last `..` names the folder it climbs to, which is already there, so it is answered as
+    // a last `.` is: never made, unlinked, linked, moved, or replaced. Rmdir is ENOTEMPTY, as
+    // the folder holds the one the path climbed out of.
+    ("open", &["p/q/.."], Errno::Success),
+    ("stat", &["p/q/.."], Errno::Success),
+    ("create", &["p/q/.."], Errno::IsDir),
+    ("readlink", &["p/q/.."], Errno::Inval),
+    ("mkdir", &["p/q/.."], Errno::Exist),
+    ("unlink", &["p/q/.."], Errno::IsDir),
+    ("rmdir", &["p/q/.."], Errno::NotEmpty),
+    ("rmdir", &["p/q/../"], Errno::NotEmpty),
+    ("rmdir", &["d/.."], Errno::NotEmpty),
+    ("rename", &["p/q/..", "g"], Errno::Busy),
+    ("rename", &["f", "p/q/.."], Errno::Busy),
+    ("rename", &["d", "p/q/.."], Errno::Busy),
+    ("link", &["f", "p/q/.."], Errno::Exist),
+    ("link", &["f", "d/.."], Errno::Exist),
+    ("link", &["p/q/..", "h"], Errno::Perm),
+    ("symlink", &["t", "p/q/.."], Errno::Exist),
 ];
 
 /// The same over the links `ld` to `d`, `lf` to `f`, and `dang` to a name that is not there.
@@ -4171,13 +4192,23 @@ const LINK_LAST_PART_ROWS: &[DotRow] = &[
     ("unlink", &["lf/../f"], Errno::NotDir),
 ];
 
+/// Check that the rows left `p` and `q` as they were, and the tree `assert_tree_unchanged`
+/// checks.
+fn assert_folders_unchanged(fs: &Arc<dyn HandleFs>) {
+    assert_eq!(
+        fs.stat_path("p/q", false).unwrap().file_type,
+        FileType::Directory
+    );
+    assert_tree_unchanged(fs);
+}
+
 /// Check that the rows left the links and what they point to as they were.
 fn assert_links_unchanged(fs: &Arc<dyn HandleFs>) {
     for link in ["ld", "lf", "dang"] {
         let st = fs.stat_path(link, false).unwrap();
         assert_eq!(st.file_type, FileType::SymbolicLink, "{link}");
     }
-    assert_tree_unchanged(fs);
+    assert_folders_unchanged(fs);
 }
 
 #[test]
@@ -4214,6 +4245,7 @@ fn a_last_part_is_answered_as_a_linux_host_answers_it_on_a_host_folder() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("f"), b"x").unwrap();
     std::fs::create_dir(tmp.path().join("d")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("p/q")).unwrap();
     let fs = HostDirFs::open_ambient(tmp.path(), true)
         .unwrap()
         .into_arc();
@@ -4233,7 +4265,7 @@ fn a_last_part_is_answered_as_a_linux_host_answers_it_on_a_host_folder() {
         );
         assert_links_unchanged(&fs);
     }
-    assert_tree_unchanged(&fs);
+    assert_folders_unchanged(&fs);
 }
 
 /// A writable mount the caller serves at `/remote`.

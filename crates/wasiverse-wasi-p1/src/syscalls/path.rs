@@ -370,16 +370,17 @@ async fn stat_type<T: WasiHostAccess>(
     )
 }
 
-/// The errno for a new name whose path names a folder, by a last `/` or `.`: a new name is
-/// never made there. A name that is there is EEXIST. A last `.` looks through the name to the
-/// folder it names, so a file there is ENOTDIR. A last `/` alone looks at the name itself, so
-/// any name there, a link that points nowhere too, is EEXIST. A missing name is ENOENT.
+/// The errno for a new name whose path names a folder, by a last `/`, `.`, or `..`: a new name
+/// is never made there. A name that is there is EEXIST. A last `.` or `..` looks through the
+/// name to the folder it names, so a file there is ENOTDIR. A last `/` alone looks at the name
+/// itself, so any name there, a link that points nowhere too, is EEXIST. A missing name is
+/// ENOENT.
 async fn new_name_naming_a_folder<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     ctx: &DirContext,
     resolved: &ResolvedPath,
 ) -> WasmtimeResult<Errno> {
-    let found = if resolved.last_is_dot {
+    let found = if resolved.last_is_dots() {
         named_folder(caller, ctx, resolved).await?
     } else {
         stat_of(caller, ctx, resolved, false).await?.map(|_| ())
@@ -814,9 +815,9 @@ async fn handle_path_create_directory<T: WasiHostAccess>(
     if resolved.rel.is_empty() {
         return Ok(Errno::Exist.as_i32());
     }
-    // A last `.` names a folder that is already there, which the path joined without it would
-    // otherwise create.
-    if resolved.last_is_dot {
+    // A last `.` or `..` names a folder that is already there, which the path joined without
+    // it would otherwise create.
+    if resolved.last_is_dots() {
         let e = match named_folder(caller, &ctx, &resolved).await? {
             Ok(()) => Errno::Exist,
             Err(e) => e,
@@ -867,10 +868,11 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
         return Ok(e.as_i32());
     }
     // A path that names a folder is never one to unlink: a folder there is EISDIR, anything
-    // else ENOTDIR, and a missing name ENOENT. A last `.` looks through a link to the folder
-    // it names, but a last `/` alone looks at the name itself, so a link there is ENOTDIR.
+    // else ENOTDIR, and a missing name ENOENT. A last `.` or `..` looks through a link to the
+    // folder it names, but a last `/` alone looks at the name itself, so a link there is
+    // ENOTDIR.
     if resolved.trailing_slash {
-        let e = match is_folder(caller, &ctx, &resolved, resolved.last_is_dot).await? {
+        let e = match is_folder(caller, &ctx, &resolved, resolved.last_is_dots()).await? {
             Ok(()) => Errno::IsDir,
             Err(e) => e,
         };
@@ -926,10 +928,12 @@ async fn handle_path_remove_directory<T: WasiHostAccess>(
         return Ok(e.as_i32());
     }
     // A folder cannot remove itself through its own `.`, which the path joined without it
-    // would otherwise remove. This holds at the mount's own root as anywhere else.
-    if resolved.last_is_dot {
+    // would otherwise remove. This holds at the mount's own root as anywhere else. A last `..`
+    // names a folder that holds the one the path climbed out of, so it is never empty.
+    if resolved.last_is_dots() {
         let e = match named_folder(caller, &ctx, &resolved).await? {
-            Ok(()) => Errno::Inval,
+            Ok(()) if resolved.last_is_dot => Errno::Inval,
+            Ok(()) => Errno::NotEmpty,
             Err(e) => e,
         };
         return Ok(e.as_i32());
@@ -1009,11 +1013,12 @@ async fn handle_path_rename<T: WasiHostAccess>(
     {
         return Ok(Errno::Busy.as_i32());
     }
-    // A folder named by its own `.` is in use as the path's folder, so it is neither moved nor
-    // replaced. A side that names no folder says so first.
-    if old_res.last_is_dot || new_res.last_is_dot {
+    // A folder named by its own `.`, or by a `..` out of a folder in it, is in use as the
+    // path's folder, so it is neither moved nor replaced. A side that names no folder says so
+    // first.
+    if old_res.last_is_dots() || new_res.last_is_dots() {
         for (ctx, res) in [(&old_ctx, &old_res), (&new_ctx, &new_res)] {
-            if res.last_is_dot
+            if res.last_is_dots()
                 && let Err(e) = named_folder(caller, ctx, res).await?
             {
                 return Ok(e.as_i32());

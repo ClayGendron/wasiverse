@@ -10,16 +10,27 @@ pub struct ResolvedPath {
     pub rel: String,
     /// Absolute guest path (`mount_guest + "/" + rel`), bounded to `MAX_PATH_BYTES`.
     pub guest_abs: String,
-    /// True if the caller's raw path ends with `/` or its last part is `.`: either way it names
-    /// a folder, so a target that is not one is `ENOTDIR`.
+    /// True if the caller's raw path ends with `/` or its last part is `.` or `..`: either way
+    /// it names a folder, so a target that is not one is `ENOTDIR`.
     pub trailing_slash: bool,
     /// True if the raw path's last part is `.`. It names a folder that is already there, so it
     /// is never one to create, remove, or rename.
     pub last_is_dot: bool,
+    /// True if the raw path's last part is `..`. It names the folder it climbs to, which is
+    /// already there, so it too is never one to create, remove, or rename.
+    pub last_is_dotdot: bool,
     /// Each name a `..` climbs out of, as its path inside the mount and its guest path. A `..`
     /// names the parent of a folder only, so each must be looked up and found to be a folder
     /// before the path means anything.
     pub climbed: Vec<(String, String)>,
+}
+
+impl ResolvedPath {
+    /// True if the raw path's last part is `.` or `..`, so it names a folder that is already
+    /// there.
+    pub fn last_is_dots(&self) -> bool {
+        self.last_is_dot || self.last_is_dotdot
+    }
 }
 
 /// Normalize a guest preopen path such as `"/"`, `"/work/"`, or `"work"` into canonical form.
@@ -83,8 +94,10 @@ pub fn resolve_guest_path(
     }
 
     // The parts are joined without the `.`, so the folder it names is kept as a fact here.
-    let last_is_dot = raw.trim_end_matches('/').rsplit('/').next() == Some(".");
-    let trailing_slash = raw.ends_with('/') || last_is_dot;
+    let last_part = raw.trim_end_matches('/').rsplit('/').next();
+    let last_is_dot = last_part == Some(".");
+    let last_is_dotdot = last_part == Some("..");
+    let trailing_slash = raw.ends_with('/') || last_is_dot || last_is_dotdot;
     let mut parts: Vec<&str> = if dir_rel.is_empty() {
         Vec::new()
     } else {
@@ -140,6 +153,7 @@ pub fn resolve_guest_path(
         guest_abs,
         trailing_slash,
         last_is_dot,
+        last_is_dotdot,
         climbed,
     })
 }
@@ -276,10 +290,20 @@ mod tests {
         );
         let slash = resolve_guest_path("/w", "", b"a.txt/", &[]).unwrap();
         assert!(slash.trailing_slash && !slash.last_is_dot);
-        // `..` keeps its meaning: it climbs, and names no folder of its own here.
-        for raw in ["d/..", "d/x/..", "a.txt", "a.txt/..."] {
+        // A last `..` climbs, and names the folder it climbs to.
+        for raw in ["d/..", "d/x/..", "d/../", "d/./.."] {
             let r = resolve_guest_path("/w", "", raw.as_bytes(), &[]).unwrap();
-            assert!(!r.trailing_slash && !r.last_is_dot, "{raw}");
+            assert!(
+                r.trailing_slash && !r.last_is_dot && r.last_is_dotdot,
+                "{raw}"
+            );
+        }
+        for raw in ["a.txt", "a.txt/...", "a.txt/..x", "d/../a.txt"] {
+            let r = resolve_guest_path("/w", "", raw.as_bytes(), &[]).unwrap();
+            assert!(
+                !r.trailing_slash && !r.last_is_dot && !r.last_is_dotdot,
+                "{raw}"
+            );
         }
         let back = resolve_guest_path("/w", "", b"a.txt/../d/.", &[]).unwrap();
         assert_eq!((back.rel.as_str(), back.last_is_dot), ("d", true));
