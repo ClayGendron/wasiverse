@@ -118,8 +118,9 @@ impl Snapshot {
 
     /// Check that the snapshot was made by `program` (a catalog name), from the binary and the
     /// library whose SHA-256 digests are given, and that its memory fits `memory_limit`. Another
-    /// program's snapshot is refused by name before any digest is compared.
-    pub fn check(
+    /// program's snapshot is refused by name before any digest is compared. A caller checks a
+    /// snapshot with `Wasiverse::check_snapshot`, which reads the digests from the store.
+    pub(crate) fn check(
         &self,
         program: &str,
         wasm_sha256: &str,

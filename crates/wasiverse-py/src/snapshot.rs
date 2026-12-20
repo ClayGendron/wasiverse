@@ -9,8 +9,8 @@ use pyo3::prelude::*;
 use std::path::PathBuf;
 use wasiverse::{Error, Snapshot};
 
-/// What a snapshot's own `load`, `save` or `check` refused, as the Python exception the library
-/// raises for it. These three say a file that does not match, and a folder a live session may
+/// What a snapshot's own `load` or `save` refused, as the Python exception the library raises
+/// for it. These two say a file that does not match, and a folder a live session may
 /// write to, by the reason alone, as they always have; the front door's message, which a start
 /// from a snapshot raises, names the kind first. Every other error is raised as the front
 /// door's is anywhere.
@@ -65,18 +65,5 @@ impl NativeSnapshot {
             .allow_threads(move || Snapshot::load_with_max_bytes(&target, max_bytes))
             .map_err(refused)?;
         Ok(Self { inner: snap })
-    }
-
-    #[pyo3(signature = (program, wasm_sha256, library_sha256, memory_limit=None))]
-    pub fn check(
-        &self,
-        program: &str,
-        wasm_sha256: &str,
-        library_sha256: &str,
-        memory_limit: Option<usize>,
-    ) -> PyResult<()> {
-        self.inner
-            .check(program, wasm_sha256, library_sha256, memory_limit)
-            .map_err(refused)
     }
 }

@@ -325,19 +325,8 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     let loaded = loaded.unwrap();
     assert_eq!(loaded.origin(), made.origin());
     assert_eq!(loaded.memory(), made.memory());
-    wv.check_snapshot(&loaded).unwrap();
-    let (binary, library) = (&origin.wasm_sha256, &origin.library_sha256);
-    let checked: Result<(), Error> = loaded.check("toy", binary, library, None);
+    let checked: Result<(), Error> = wv.check_snapshot(&loaded);
     checked.unwrap();
-
-    let another: Error = loaded.check("python", binary, library, None).unwrap_err();
-    assert_eq!(another.code(), "SNAPSHOT_MISMATCH");
-    let too_big: Error = loaded.check("toy", binary, library, Some(1)).unwrap_err();
-    assert_eq!(too_big.code(), "INVALID");
-    assert!(
-        too_big.to_string().ends_with("exceeds the memory limit 1"),
-        "{too_big}"
-    );
     std::fs::write(&path, b"not a snapshot\n").unwrap();
     let damaged: Error = Snapshot::load(&path).unwrap_err();
     let Error::SnapshotMismatch { reason } = &damaged else {

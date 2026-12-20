@@ -10,6 +10,7 @@ pins the catalog to the built programs is on, the examples run against that cata
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -121,3 +122,45 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
         assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"
     if name == "figures":
         assert (work / "sales.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+CRATE_SOURCES = REPO_ROOT / "crates" / "wasiverse" / "src"
+# A row of the page's Types table that lists a type's members, and nothing else.
+MEMBER_ROW = re.compile(r"^\| `(\w+)` \| ((?:`\w+`, )+and `\w+`) \|$", re.M)
+
+
+def _without_comments_and_strings(source: str) -> str:
+    """The source with comments and the text of string literals blanked, so braces balance."""
+    source = re.sub(r"//[^\n]*", "", source)
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', source)
+
+
+def _members(type_name: str) -> set[str]:
+    """The public methods of `type_name`'s own `impl` blocks and the public fields of its
+    struct, in the crate's source."""
+    found: set[str] = set()
+    head = re.compile(
+        rf"^(?:impl(?:<[^>]*>)? {type_name}\b[^{{;]*|pub struct {type_name}\b[^{{;]*)\{{", re.M
+    )
+    for path in CRATE_SOURCES.rglob("*.rs"):
+        source = _without_comments_and_strings(path.read_text(encoding="utf-8"))
+        for start in head.finditer(source):
+            depth, at = 1, start.end()
+            while depth:
+                depth += {"{": 1, "}": -1}.get(source[at], 0)
+                at += 1
+            body = source[start.end() : at]
+            found |= set(re.findall(r"^    pub fn (\w+)", body, re.M))
+            found |= set(re.findall(r"^    pub (\w+):", body, re.M))
+    return found
+
+
+def test_each_member_the_types_table_lists_is_public_on_that_type() -> None:
+    """A row of the Types table that lists a type's methods and fields names only ones a caller
+    can reach on that type."""
+    rows = MEMBER_ROW.findall(PAGE.read_text(encoding="utf-8"))
+    assert {name for name, _ in rows} >= {"Session", "Completed", "Grant"}, rows
+    missing = {
+        name: sorted(set(re.findall(r"`(\w+)`", listed)) - _members(name)) for name, listed in rows
+    }
+    assert {name: gone for name, gone in missing.items() if gone} == {}

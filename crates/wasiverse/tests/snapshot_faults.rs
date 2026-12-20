@@ -81,9 +81,12 @@ fn a_snapshot_over_a_limit_is_refused_as_invalid_not_as_a_mismatch() {
     let size = made.memory().len();
     let limit = size - 1;
 
-    let over = made
-        .check("life", &sha256_hex(&life()), "", Some(limit))
-        .unwrap_err();
+    let start = SessionOptions {
+        max_memory_bytes: Some(limit),
+        snapshot: Some(made.clone()),
+        ..SessionOptions::default()
+    };
+    let over = wv.open_session("life", start).err().unwrap();
     too_large(
         over,
         &format!("snapshot memory size {size} exceeds the memory limit {limit}"),

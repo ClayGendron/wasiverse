@@ -535,7 +535,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
-| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `check`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
+| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
 | `Run` | `step`, `answer`, `finish`, `cancel_handle`, `running_calls`, the tool calls left running, and `wait_limit`, how long you may wait on a gate or a tool before you answer `Answer::Timeout` |
 | `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` with the `program` and the `wasiverse_version` that made it |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
