@@ -642,8 +642,12 @@ jobs:
     needs: [plan-lane, stage1-manifest-and-attest]
     if: needs.plan-lane.outputs.lane == 'full'
     runs-on: ubuntu-24.04
-    # The builds, all of wasiverse's tests on four workers, then the program and session cases.
-    timeout-minutes: 120
+    # Release builds of the Python package, the command, and the Node addon take about eight
+    # minutes. All of wasiverse's tests on four workers take CI's binding job about twenty without
+    # the guests, and here every guest's checks run too; then the program and session cases. Three
+    # hours, as the guest build has, leaves room for a slow runner. A hang costs an hour more of a
+    # runner; a limit too short costs the whole release run.
+    timeout-minutes: 180
     permissions:
       contents: read
     steps:
@@ -1837,8 +1841,12 @@ jobs:
             # tests read it, and a test that would skip for want of it fails instead.
             PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
             [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing downloaded Python set at ${PY_SET_DIR}" >&2; exit 1; }
+            # The set's files by name, so the copy neither stops at a folder the store keeps
+            # beside them nor passes over a file the set lacks.
             mkdir -p build/artifacts
-            cp "$PY_SET_DIR"/* build/artifacts/
+            for f in MANIFEST SHA256SUMS python-snapshot.wasm python.wasm python-stdlib.zip python-notices.zip; do
+              cp "${PY_SET_DIR}/${f}" build/artifacts/
+            done
             WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run --no-sync pytest -q \
               tests_wasiverse/test_python_session_turns.py \
               tests_wasiverse/test_python_snapshots.py \

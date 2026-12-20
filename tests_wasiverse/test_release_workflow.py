@@ -764,7 +764,10 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
     ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s["run"]]
     assert len(ps1) == 1
     assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
-    guests = scripts(job(wf, "test-built-guests"))
+    built = job(wf, "test-built-guests")
+    # Three release builds, the whole suite, and the program and session cases.
+    assert int(built["timeout-minutes"]) >= 180
+    guests = scripts(built)
     assert in_order(
         guests,
         "release/catalog_without_precompiled.py incoming/stage1-manifest/artifacts.toml"
@@ -832,9 +835,17 @@ def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any])
         gate,
         'wasiverse.download("python")',
         'PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"',
-        'cp "$PY_SET_DIR"/* build/artifacts/',
+        'cp "${PY_SET_DIR}/${f}" build/artifacts/',
         "WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run --no-sync pytest -q",
     )
+    # Each file of the set by name: a glob would stop at a folder, and pass over a missing file.
+    names = gate[gate.index("for f in ") : gate.index('cp "${PY_SET_DIR}/${f}"')]
+    files = names.removeprefix("for f in ").split(";", 1)[0].split()
+    assert sorted(files) == sorted(
+        ["MANIFEST", "SHA256SUMS", "python-snapshot.wasm", "python.wasm"]
+        + ["python-stdlib.zip", "python-notices.zip"]
+    )
+    assert '"$PY_SET_DIR"/*' not in gate
     # The command and its continued lines, up to the first line that does not end in `\`.
     run: list[str] = []
     for line in gate[gate.index("WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run") :].splitlines():
