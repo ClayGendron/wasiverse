@@ -700,11 +700,17 @@ pub fn make_private_dirs(
     Ok(id)
 }
 
-/// Whether `folder` is on a fixed drive of this machine, whose locks this machine keeps.
+/// Whether `folder` is on a fixed drive of this machine, whose locks this machine keeps. The
+/// drive is the one the folder is really on, with every link and junction on the way resolved,
+/// since a folder reached through a link may be on a network share. A folder whose real path
+/// cannot be read is not judged to be on one.
 #[allow(unsafe_code)]
 pub fn on_fixed_drive(folder: &Path) -> bool {
     const DRIVE_FIXED: u32 = 3;
-    let wide = wide_null(folder);
+    let Some(real) = real_path(folder) else {
+        return false;
+    };
+    let wide = wide_null(&real);
     let mut volume = [0u16; 1024];
     // SAFETY: `wide` is NUL-terminated UTF-16, and `volume` is a writable buffer of the length
     // given.
@@ -904,7 +910,14 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod own_private_dir_tests {
-    use super::OwnPrivateDir;
+    use super::{OwnPrivateDir, on_fixed_drive};
+
+    #[test]
+    fn the_temporary_folder_is_on_a_fixed_drive_and_a_missing_one_is_not_judged() {
+        let base = tempfile::tempdir().expect("a folder");
+        assert!(on_fixed_drive(base.path()));
+        assert!(!on_fixed_drive(&base.path().join("missing")));
+    }
 
     #[test]
     fn a_held_folder_cannot_be_renamed_until_it_is_let_go() {
