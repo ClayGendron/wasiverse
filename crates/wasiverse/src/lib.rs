@@ -13,7 +13,8 @@
 //! The types of a file request and of its reply, such as [`FsRequest`], [`FileStat`], and
 //! [`DirPage`], come from the crate's file layer and are this crate's API: they change only as
 //! the rest of it does. A provider builds its answers with their constructors, and a `match` on
-//! a request or its parts ends with an arm for the rest.
+//! a request or its parts ends with an arm for the rest. An arm that names a request's fields
+//! ends with `..`, since a request can gain a field.
 //!
 //! ```toml
 //! [dependencies]
@@ -400,6 +401,95 @@ struct OptionsCanGrow;
 /// ```
 #[cfg(doctest)]
 struct FileTypesCanGrow;
+
+/// The fields of a request, an event, or an error the library makes can grow too: an arm that
+/// names them ends with `..`, and only the library builds one.
+///
+/// ```
+/// use wasiverse::{Error, Event, Feature, FsRequest};
+///
+/// fn close(request: &FsRequest) -> Option<bool> {
+///     match request {
+///         FsRequest::Close { commit, .. } => Some(*commit),
+///         _ => None,
+///     }
+/// }
+/// fn mount(event: &Event) -> Option<&str> {
+///     match event {
+///         Event::File { mount, .. } => Some(mount),
+///         _ => None,
+///     }
+/// }
+/// fn name(err: &Error) -> Option<&str> {
+///     match err {
+///         Error::UnknownProgram { name, .. } => Some(name),
+///         Error::SessionEnded { reason, .. } => Some(reason),
+///         _ => None,
+///     }
+/// }
+/// fn with(feature: &Feature) -> usize {
+///     match feature {
+///         Feature::Sessions { with, .. } => with.len(),
+///         _ => 0,
+///     }
+/// }
+/// # let _ = (close, mount, name, with);
+/// ```
+///
+/// ```compile_fail,E0638
+/// fn close(request: &wasiverse::FsRequest) -> bool {
+///     match request {
+///         wasiverse::FsRequest::Close { mount_id, handle, commit } => *commit,
+///         _ => false,
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0638
+/// fn mount(event: &wasiverse::Event) -> Option<&str> {
+///     match event {
+///         wasiverse::Event::File { mount, request } => Some(mount),
+///         _ => None,
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0638
+/// fn ended(err: &wasiverse::Error) -> Option<&str> {
+///     match err {
+///         wasiverse::Error::SessionEnded { reason } => Some(reason),
+///         _ => None,
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0638
+/// fn with(feature: &wasiverse::Feature) -> usize {
+///     match feature {
+///         wasiverse::Feature::Sessions { with } => with.len(),
+///         _ => 0,
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0639
+/// let request = wasiverse::FsRequest::Close { mount_id: 0, handle: 1, commit: true };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let err = wasiverse::Error::NotDownloaded { program: "jq".into() };
+/// ```
+///
+/// A caller still builds the errors a tool, a gate, or a check returns.
+///
+/// ```
+/// let failed = wasiverse::Error::ToolError { message: "no such row".into() };
+/// let denied = wasiverse::Error::ToolDenied { message: "not today".into() };
+/// let invalid = wasiverse::Error::Invalid { message: "empty".into() };
+/// # let _ = (failed, denied, invalid);
+/// ```
+#[cfg(doctest)]
+struct VariantFieldsCanGrow;
 
 /// A callback keeps its function to itself: a caller makes one with `new` and hands it over,
 /// so the crate may change how it holds the function.

@@ -223,6 +223,7 @@ pub trait HandleFs: Send + Sync {
 pub enum FsRequest {
     /// Open `path`. `folder_only` asks for a folder, as `O_DIRECTORY` or a last `/` does, and
     /// `follow_symlinks` whether a link at its end is followed.
+    #[non_exhaustive]
     Open {
         mount_id: MountId,
         path: String,
@@ -233,6 +234,7 @@ pub enum FsRequest {
         fd_flags: FdFlags,
     },
     /// Read at most `max_bytes` of an open file, from `offset`.
+    #[non_exhaustive]
     ReadAt {
         mount_id: MountId,
         handle: FsHandle,
@@ -240,6 +242,7 @@ pub enum FsRequest {
         max_bytes: usize,
     },
     /// Write `data` to an open file, where `target` says.
+    #[non_exhaustive]
     Write {
         mount_id: MountId,
         handle: FsHandle,
@@ -247,20 +250,24 @@ pub enum FsRequest {
         data: Vec<u8>,
     },
     /// Make an open file `size` bytes long.
+    #[non_exhaustive]
     SetSize {
         mount_id: MountId,
         handle: FsHandle,
         size: u64,
     },
     /// Change how an open file is written.
+    #[non_exhaustive]
     SetFlags {
         mount_id: MountId,
         handle: FsHandle,
         fd_flags: FdFlags,
     },
     /// The details of an open file.
+    #[non_exhaustive]
     StatHandle { mount_id: MountId, handle: FsHandle },
     /// Make an open file's writes last; with `data_only`, its bytes alone.
+    #[non_exhaustive]
     Sync {
         mount_id: MountId,
         handle: FsHandle,
@@ -269,12 +276,14 @@ pub enum FsRequest {
     /// Close an open file. `commit` is whether its writes are kept. A close the end of the run
     /// or the session makes is the same request as the program's own, since a provider does the
     /// same for both. It keeps the writes or drops them, as `commit` says.
+    #[non_exhaustive]
     Close {
         mount_id: MountId,
         handle: FsHandle,
         commit: bool,
     },
     /// List an open folder: at most `max_entries`, from `cursor`, the last page's `next_cursor`.
+    #[non_exhaustive]
     ReaddirPage {
         mount_id: MountId,
         handle: FsHandle,
@@ -282,24 +291,30 @@ pub enum FsRequest {
         max_entries: usize,
     },
     /// The details of `path`.
+    #[non_exhaustive]
     StatPath {
         mount_id: MountId,
         path: String,
         follow_symlinks: bool,
     },
     /// Make the folder `path`.
+    #[non_exhaustive]
     Mkdir { mount_id: MountId, path: String },
     /// Remove the file `path`.
+    #[non_exhaustive]
     Remove { mount_id: MountId, path: String },
     /// Remove the empty folder `path`.
+    #[non_exhaustive]
     Rmdir { mount_id: MountId, path: String },
     /// Move `old_path` to `new_path`.
+    #[non_exhaustive]
     Rename {
         mount_id: MountId,
         old_path: String,
         new_path: String,
     },
     /// Set the times of `path`, or of an open file.
+    #[non_exhaustive]
     SetTimes {
         mount_id: MountId,
         path: Option<String>,
@@ -309,14 +324,17 @@ pub enum FsRequest {
         mtim: TimeSpec,
     },
     /// The target of the link `path`.
+    #[non_exhaustive]
     Readlink { mount_id: MountId, path: String },
     /// Make a link at `link_path` to `target`.
+    #[non_exhaustive]
     Symlink {
         mount_id: MountId,
         target: String,
         link_path: String,
     },
     /// Give the file `old_path` the name `new_path` as well.
+    #[non_exhaustive]
     Link {
         mount_id: MountId,
         old_path: String,
@@ -326,6 +344,28 @@ pub enum FsRequest {
 }
 
 impl FsRequest {
+    /// The close the engine sends for a handle left open at a run's end. A provider answers a
+    /// request and never builds one, so this is the engine's alone.
+    #[doc(hidden)]
+    pub fn close(mount_id: MountId, handle: FsHandle, commit: bool) -> Self {
+        Self::Close {
+            mount_id,
+            handle,
+            commit,
+        }
+    }
+
+    /// The sync the engine sends before it keeps a handle's writes. The engine's alone, as
+    /// [`FsRequest::close`] is.
+    #[doc(hidden)]
+    pub fn sync(mount_id: MountId, handle: FsHandle, data_only: bool) -> Self {
+        Self::Sync {
+            mount_id,
+            handle,
+            data_only,
+        }
+    }
+
     /// The mount the request is for.
     pub fn mount_id(&self) -> u32 {
         match self {

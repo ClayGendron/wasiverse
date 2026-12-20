@@ -224,7 +224,7 @@ fn a_javascript_session_keeps_its_declarations_echoes_and_refuses_a_static_impor
     );
     assert_eq!(out(&turn(&mut s, "process.exit(2)")), (Some(2), "", ""));
     assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
-    let Err(Error::SessionEnded { reason }) = s.run("1", TurnOptions::default()) else {
+    let Err(Error::SessionEnded { reason, .. }) = s.run("1", TurnOptions::default()) else {
         panic!("a turn after process.exit must be refused");
     };
     assert_eq!(reason, "quit");
@@ -346,7 +346,7 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         s.run("1", TurnOptions::default()).unwrap_err()
     };
     assert!(
-        matches!(&refused, Error::SessionEnded { reason } if reason == line),
+        matches!(&refused, Error::SessionEnded { reason, .. } if reason == line),
         "{program}: {refused:?}"
     );
     let ended = s.ended_reason();

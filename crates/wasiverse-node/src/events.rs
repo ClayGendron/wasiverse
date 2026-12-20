@@ -6,7 +6,9 @@ use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, invalid, js_co
 use serde_json::{Value, json};
 use wasiverse::results::{Display, DisplayData};
 use wasiverse::tools::{ToolCall, ToolRecord, Value as ToolValue};
-use wasiverse::{Answer, Completed, Errno, Error, Event, FsError, FsReply, Next, OutputStream};
+use wasiverse::{
+    Answer, Completed, Errno, Error, Event, FsError, FsReply, FsRequest, Next, OutputStream,
+};
 
 fn stream_name(s: OutputStream) -> &'static str {
     match s {
@@ -108,6 +110,15 @@ fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
 }
 
 /// What a step came to, for JavaScript.
+/// A file event as JavaScript reads it: the mount's name and the request.
+pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
+    json!({
+        "kind": "file",
+        "mount": mount,
+        "request": request,
+    })
+}
+
 pub fn next_json(next: Next) -> Value {
     match next {
         Next::Done(done) => json!({ "kind": "done", "result": completed_json(done) }),
@@ -123,14 +134,12 @@ fn event_json(event: Event) -> Value {
             "bytesB64": b64_encode(&chunk.data),
             "truncated": chunk.truncated,
         }),
-        Event::HostCall { request } => json!({ "kind": "raw", "requestB64": b64_encode(&request) }),
-        Event::File { mount, request } => json!({
-            "kind": "file",
-            "mount": mount,
-            "request": request,
-        }),
-        Event::Gate { call } => json!({ "kind": "gate", "call": call_json(&call) }),
-        Event::Tool { call } => json!({ "kind": "tool", "call": call_json(&call) }),
+        Event::HostCall { request, .. } => {
+            json!({ "kind": "raw", "requestB64": b64_encode(&request) })
+        }
+        Event::File { mount, request, .. } => file_event_json(&mount, &request),
+        Event::Gate { call, .. } => json!({ "kind": "gate", "call": call_json(&call) }),
+        Event::Tool { call, .. } => json!({ "kind": "tool", "call": call_json(&call) }),
         _ => json!({ "kind": "unknown" }),
     }
 }

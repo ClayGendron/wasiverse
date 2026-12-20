@@ -14,7 +14,7 @@ mod snapshots;
 mod worker;
 
 use crate::convert::{MAX_JS_SAFE_INTEGER, coded_error, invalid, lib_err, options_of, text};
-use crate::events::{answer_of, next_json};
+use crate::events::{answer_of, file_event_json, next_json};
 use crate::planted::planted;
 use crate::process::{acquire_worker_pool, begin_env_task};
 use crate::snapshots::NativeSnapshot;
@@ -29,8 +29,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::RunningCalls;
 use wasiverse::{
-    Answer, Cache, CancelHandle, Catalog, Errno, Event, FsError, FsReply, FsRequest, Next, Run,
-    Session, SnapshotFrom, Wasiverse, WasiverseOptions,
+    Answer, Cache, CancelHandle, Catalog, Errno, FsError, FsReply, FsRequest, Next, Run, Session,
+    SnapshotFrom, Wasiverse, WasiverseOptions,
 };
 
 /// The bytes the writable mounts of a run or a session with these options may hold together;
@@ -926,10 +926,7 @@ fn serve_by_call(
     request: FsRequest,
 ) -> std::result::Result<FsReply, FsError> {
     let fault = |e: napi::Error| FsError::fault(Errno::Io, e.reason);
-    let event = next_json(Next::Event(Event::File {
-        mount: mount.to_string(),
-        request,
-    }));
+    let event = file_event_json(mount, &request);
     let arg = env.to_js_value(&event).map_err(fault)?;
     let out = serve.call(None, &[arg]).map_err(fault)?;
     let answer: String = env.from_js_value(out).map_err(fault)?;
@@ -951,8 +948,8 @@ mod tests {
 
     impl Stepper for Toy {
         fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
-            Err(wasiverse::Error::SessionEnded {
-                reason: "toy".into(),
+            Err(wasiverse::Error::Invalid {
+                message: "toy".into(),
             })
         }
         fn wait_limit(&self) -> Option<std::time::Duration> {

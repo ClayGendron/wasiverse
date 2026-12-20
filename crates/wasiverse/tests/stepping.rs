@@ -63,7 +63,7 @@ fn a_run_steps_on_a_worker_thread_and_is_answered_on_another() {
         run = back;
         match next.unwrap() {
             Next::Done(done) => break done,
-            Next::Event(Event::HostCall { request }) => {
+            Next::Event(Event::HostCall { request, .. }) => {
                 events.push(request.clone());
                 let mut reply = b"pong:".to_vec();
                 reply.extend_from_slice(&request);

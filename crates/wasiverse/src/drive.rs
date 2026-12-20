@@ -38,15 +38,19 @@ use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
 #[non_exhaustive]
 pub enum Event {
     /// The program sent a raw request. Answer with [`Answer::HostCall`].
+    #[non_exhaustive]
     HostCall { request: Vec<u8> },
     /// A tool call that passed its checks waits for the gate. Answer with [`Answer::Gate`].
+    #[non_exhaustive]
     Gate { call: ToolCall },
     /// A tool call the gate allowed, or that has no gate, waits for its tool. Answer with
     /// [`Answer::Tool`], or with [`Answer::Timeout`] or [`Answer::Cancelled`] when the caller
     /// stopped waiting for it.
+    #[non_exhaustive]
     Tool { call: ToolCall },
     /// A file operation under a mount the caller serves, by the mount's `sandbox_path`. Answer
     /// with [`Answer::File`].
+    #[non_exhaustive]
     File { mount: String, request: FsRequest },
     /// Output as it was written, when the options ask for it with `on_output`. It needs no answer.
     Output(OutputChunk),

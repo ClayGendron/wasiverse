@@ -10,6 +10,8 @@
 use std::error::Error as _;
 use std::time::Duration;
 
+use serde_json::json;
+
 use wasiverse::tools::{self, Value};
 use wasiverse::{
     AccessMode, DirEntry, DirPage, Errno, FdFlags, FileStat, FileType, FsError, FsReply, FsRequest,
@@ -182,62 +184,60 @@ impl HandleFileProvider for OneFile {
     }
 }
 
+/// A request as the engine sends it. A provider answers requests and never builds one, so the
+/// test reads each from the form it crosses to a binding in.
+fn request(wire: serde_json::Value) -> FsRequest {
+    serde_json::from_value(wire).expect("a request's wire form")
+}
+
 #[test]
 fn a_mount_of_the_readers_own_is_written_from_the_crates_names_alone() {
     let mount = OneFile;
-    let folder = mount.serve(FsRequest::StatPath {
-        mount_id: 0,
-        path: String::new(),
-        follow_symlinks: true,
-    });
+    let folder = mount.serve(request(
+        json!({"StatPath": {"mount_id": 0, "path": "", "follow_symlinks": true}}),
+    ));
     assert_eq!(folder, Ok(FsReply::Stat(stat(FileType::Directory, 1, 0))));
-    let page = mount.serve(FsRequest::ReaddirPage {
-        mount_id: 0,
-        handle: 1,
-        cursor: None,
-        max_entries: 16,
-    });
+    let page = mount.serve(request(
+        json!({"ReaddirPage": {"mount_id": 0, "handle": 1, "cursor": null, "max_entries": 16}}),
+    ));
     let Ok(FsReply::DirPage(page)) = page else {
         panic!("not a page of entries: {page:?}");
     };
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].name, "hello.txt");
     assert_eq!(page.next_cursor, None);
-    let opened = mount.serve(FsRequest::Open {
-        mount_id: 0,
-        path: "hello.txt".to_string(),
-        folder_only: false,
-        follow_symlinks: true,
-        open_flags: OpenFlags::default(),
-        access: AccessMode::ReadOnly,
-        fd_flags: FdFlags::default(),
-    });
+    let opened = mount.serve(request(json!({"Open": {
+        "mount_id": 0,
+        "path": "hello.txt",
+        "folder_only": false,
+        "follow_symlinks": true,
+        "open_flags": OpenFlags::default(),
+        "access": AccessMode::ReadOnly,
+        "fd_flags": FdFlags::default(),
+    }})));
     let Ok(FsReply::Opened(OpenedHandle { handle, stat, .. })) = opened else {
         panic!("not opened: {opened:?}");
     };
     assert_eq!((handle, stat.size), (7, 6));
-    let read = mount.serve(FsRequest::ReadAt {
-        mount_id: 0,
-        handle,
-        offset: 2,
-        max_bytes: 64,
-    });
+    let read = mount.serve(request(
+        json!({"ReadAt": {"mount_id": 0, "handle": handle, "offset": 2, "max_bytes": 64}}),
+    ));
     assert_eq!(read, Ok(FsReply::Bytes(b"llo\n".to_vec())));
-    let written = mount.serve(FsRequest::Write {
-        mount_id: 0,
-        handle,
-        target: WriteTarget::Append,
-        data: b"x".to_vec(),
-    });
+    let written = mount.serve(request(json!({"Write": {
+        "mount_id": 0,
+        "handle": handle,
+        "target": WriteTarget::Append,
+        "data": b"x".to_vec(),
+    }})));
     assert_eq!(written.unwrap_err().errno, Errno::Rofs);
-    let touched = mount.serve(FsRequest::SetTimes {
-        mount_id: 0,
-        path: Some("hello.txt".to_string()),
-        handle: None,
-        follow_symlinks: true,
-        atim: TimeSpec::Now,
-        mtim: TimeSpec::Omit,
-    });
+    let touched = mount.serve(request(json!({"SetTimes": {
+        "mount_id": 0,
+        "path": "hello.txt",
+        "handle": null,
+        "follow_symlinks": true,
+        "atim": TimeSpec::Now,
+        "mtim": TimeSpec::Omit,
+    }})));
     assert_eq!(touched.unwrap_err().errno, Errno::Rofs);
 }
 
@@ -317,7 +317,7 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     checked.unwrap();
     std::fs::write(&path, b"not a snapshot\n").unwrap();
     let damaged: Error = Snapshot::load(&path).unwrap_err();
-    let Error::SnapshotMismatch { reason } = &damaged else {
+    let Error::SnapshotMismatch { reason, .. } = &damaged else {
         panic!("not a mismatch: {damaged:?}");
     };
     assert_eq!(reason, "file is not a valid snapshot (bad magic header)");

@@ -115,10 +115,6 @@ fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalog() {
         .run_wasm(b"\0asm\x01\0\0\0", &[], RunOptions::default())
         .unwrap_err();
     assert_eq!(err.code(), "RUNTIME", "{err}");
-    let ended = Error::SessionEnded {
-        reason: "idle".into(),
-    };
-    assert_eq!(ended.code(), "SESSION_ENDED");
 }
 
 /// A download installs a compiled module only where it may keep one: the built-in catalog's
@@ -147,7 +143,7 @@ fn a_program_not_downloaded_is_not_run_and_says_how_to_get_it() {
     let err = wv
         .run("jaq", &["-n", "1"], RunOptions::default())
         .unwrap_err();
-    assert!(matches!(err, Error::NotDownloaded { ref program } if program == "jq"));
+    assert!(matches!(err, Error::NotDownloaded { ref program, .. } if program == "jq"));
     assert!(err.to_string().contains("wasiverse download jq"), "{err}");
     assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
     // What `fn main() -> Result<(), wasiverse::Error>` prints when it returns this error.

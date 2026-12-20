@@ -586,11 +586,7 @@ async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
             if !commit {
                 store.data_mut().wasi.record_stopped_writes(info.fd);
             }
-            let req = HostRequest::Fs(FsRequest::Close {
-                mount_id: info.mount_id,
-                handle: info.handle,
-                commit,
-            });
+            let req = HostRequest::Fs(FsRequest::close(info.mount_id, info.handle, commit));
             let fut = store.data().yield_raw(req);
             if let HostReply::Fs {
                 result: Err(err), ..
@@ -606,11 +602,7 @@ async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
     // own close of the preopen does. It has left the table, so no ending closes it again.
     let preopens = store.data_mut().wasi.take_host_preopen_dir_handles();
     for (mount_id, handle) in preopens {
-        let req = HostRequest::Fs(FsRequest::Close {
-            mount_id,
-            handle,
-            commit: false,
-        });
+        let req = HostRequest::Fs(FsRequest::close(mount_id, handle, false));
         let fut = store.data().yield_raw(req);
         let _ = fut.await;
     }
@@ -626,11 +618,7 @@ async fn flush_dirty_host_handles(store: &mut Store<StoreState>) {
             store.data_mut().wasi.record_turn_end_limit(fd);
             continue;
         }
-        let req = HostRequest::Fs(FsRequest::Sync {
-            mount_id,
-            handle,
-            data_only: false,
-        });
+        let req = HostRequest::Fs(FsRequest::sync(mount_id, handle, false));
         let fut = store.data().yield_raw(req);
         match fut.await {
             HostReply::Fs { result: Ok(_), .. } => store.data_mut().wasi.mark_fd_clean(fd),

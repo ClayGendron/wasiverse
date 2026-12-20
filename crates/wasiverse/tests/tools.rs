@@ -104,11 +104,11 @@ fn a_stepped_run_hands_out_the_gate_then_the_tool_and_records_each_frame() {
     let done = loop {
         match run.step().unwrap() {
             Next::Done(done) => break done,
-            Next::Event(Event::Gate { call }) => {
+            Next::Event(Event::Gate { call, .. }) => {
                 seen.push(format!("gate {} {}", call.seq, call.tool.name()));
                 run.answer(Answer::Gate(Ok(true))).unwrap();
             }
-            Next::Event(Event::Tool { call }) => {
+            Next::Event(Event::Tool { call, .. }) => {
                 seen.push(format!(
                     "tool {} {:?}",
                     call.seq,
@@ -643,7 +643,7 @@ fn a_stepped_run_with_four_calls_left_running_refuses_the_next_until_one_ends() 
     let done = loop {
         match run.step().unwrap() {
             Next::Done(done) => break done,
-            Next::Event(Event::Tool { call }) => {
+            Next::Event(Event::Tool { call, .. }) => {
                 tools_seen.push(call.seq);
                 let answer = if call.seq <= 4 {
                     Answer::Timeout

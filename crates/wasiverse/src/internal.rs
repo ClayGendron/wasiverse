@@ -28,6 +28,21 @@ pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 pub use wasiverse_store::ArtifactStore;
 
+/// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
+/// alias it does: what a binding raises for a manual of a name it does not know.
+pub fn unknown_name(wv: &Wasiverse, name: &str) -> Error {
+    Error::UnknownProgram {
+        name: name.to_string(),
+        known: store(wv)
+            .manifest()
+            .alias_map()
+            .keys()
+            .map(|k| k.to_string())
+            .collect(),
+        listed: crate::KnownNames::NamesAndAliases,
+    }
+}
+
 /// A catalog a caller parsed itself, from the form it was given.
 pub fn catalog(manifest: CatalogManifest) -> Catalog {
     Catalog::from_manifest(manifest)

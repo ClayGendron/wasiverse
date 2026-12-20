@@ -164,7 +164,7 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
         (Some(7), Some(SessionEnd::Quit))
     );
     assert!(s.shutdown_outcome().is_some());
-    let Err(Error::SessionEnded { reason }) = s.run("three;", TurnOptions::default()) else {
+    let Err(Error::SessionEnded { reason, .. }) = s.run("three;", TurnOptions::default()) else {
         panic!("a turn after the session quit must be refused");
     };
     assert_eq!(reason, "quit");
@@ -348,7 +348,7 @@ fn the_package_listing_is_pythons_and_refuses_another_name() {
     );
     assert!(matches!(
         wv.packages("python3"),
-        Err(Error::NotDownloaded { ref program }) if program == "python"
+        Err(Error::NotDownloaded { ref program, .. }) if program == "python"
     ));
 }
 
@@ -741,7 +741,7 @@ fn an_idle_session_ends_at_its_idle_time_with_no_call_and_skips_its_shutdown() {
     assert_eq!(s.ended_reason(), Some(SessionEnd::Idle));
     assert_eq!(s.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
     let err = s.run("x", TurnOptions::default()).unwrap_err();
-    assert!(matches!(err, wasiverse::Error::SessionEnded { ref reason } if reason == "idle"));
+    assert!(matches!(err, wasiverse::Error::SessionEnded { ref reason, .. } if reason == "idle"));
 }
 
 /// A provider that counts the calls it is given and serves none.

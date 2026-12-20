@@ -164,7 +164,7 @@ fn at_once<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static
 fn busy(err: Error, words: &str) {
     assert_eq!(err.code(), "SESSION_BUSY", "{err:?}");
     assert!(
-        matches!(&err, Error::SessionBusy { message } if message == words),
+        matches!(&err, Error::SessionBusy { message, .. } if message == words),
         "{err:?}"
     );
     assert_eq!(err.to_string(), words);
@@ -180,7 +180,7 @@ fn wrong_moment(err: Error, words: &str) {
 
 fn ended(err: Error, reason: &str) {
     assert!(
-        matches!(&err, Error::SessionEnded { reason: r } if r == reason),
+        matches!(&err, Error::SessionEnded { reason: r, .. } if r == reason),
         "{err:?}"
     );
 }
@@ -222,7 +222,7 @@ fn an_open_session_refuses_a_step_an_answer_and_a_snapshot_before_its_first_turn
     let err = s.snapshot().unwrap_err();
     assert_eq!(err.code(), "SNAPSHOT_FAILED");
     assert!(
-        matches!(&err, Error::SnapshotFailed { reason, message, completed: None }
+        matches!(&err, Error::SnapshotFailed { reason, message, completed: None, .. }
             if reason == "no turn"
             && message == "a snapshot needs a turn that returned: run a turn first"),
         "{err:?}"
@@ -274,7 +274,7 @@ fn a_parked_turn_refuses_a_second_turn_and_a_snapshot_as_busy() {
     s.start("dhello", turn()).unwrap();
     assert!(matches!(
         s.step().unwrap(),
-        Next::Event(Event::HostCall { ref request }) if request == b"hello"
+        Next::Event(Event::HostCall { ref request, .. }) if request == b"hello"
     ));
     busy(s.start("x", turn()).unwrap_err(), TURN_RUNNING);
     busy(s.snapshot().unwrap_err(), TURN_RUNNING);

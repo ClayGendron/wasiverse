@@ -42,8 +42,10 @@ pub fn error_to_py(err: Error) -> PyErr {
     let message = err.to_string();
     // One map, on the front door's stable code; the details are the variant's fields.
     match (err.code(), err) {
-        ("SESSION_ENDED", Error::SessionEnded { reason }) => NativeSessionEnded::new_err(reason),
-        ("SESSION_BUSY", Error::SessionBusy { message }) => NativeSessionBusy::new_err(message),
+        ("SESSION_ENDED", Error::SessionEnded { reason, .. }) => {
+            NativeSessionEnded::new_err(reason)
+        }
+        ("SESSION_BUSY", Error::SessionBusy { message, .. }) => NativeSessionBusy::new_err(message),
         (
             "SNAPSHOT_FAILED",
             Error::SnapshotFailed {
@@ -191,16 +193,9 @@ impl NativeWasiverse {
     /// The manual of any name the catalog answers to, whether or not it is installed. A name it
     /// does not answer to is refused with every name and alias it does.
     fn manual(&self, name: &str) -> PyResult<&'static str> {
-        self.inner.manual(name).ok_or_else(|| {
-            let names = wasiverse::internal::store(&self.inner)
-                .manifest()
-                .alias_map();
-            error_to_py(Error::UnknownProgram {
-                name: name.to_string(),
-                known: names.keys().map(|k| k.to_string()).collect(),
-                listed: wasiverse::KnownNames::NamesAndAliases,
-            })
-        })
+        self.inner
+            .manual(name)
+            .ok_or_else(|| error_to_py(wasiverse::internal::unknown_name(&self.inner, name)))
     }
 
     /// Open a session of the catalog program `program`. `serve` answers the file operations
@@ -522,11 +517,11 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
             d.set_item("kind", "done")?;
             d.set_item("output", completed_to_py(py, done)?)?;
         }
-        Next::Event(Event::HostCall { request }) => {
+        Next::Event(Event::HostCall { request, .. }) => {
             d.set_item("kind", "raw")?;
             d.set_item("request", PyBytes::new(py, &request))?;
         }
-        Next::Event(Event::File { mount, request }) => {
+        Next::Event(Event::File { mount, request, .. }) => {
             d.set_item("kind", "fs")?;
             d.set_item("mount", mount)?;
             d.set_item("request", host_request_to_py(py, request)?)?;
@@ -537,11 +532,11 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
             d.set_item("data", PyBytes::new(py, &chunk.data))?;
             d.set_item("truncated", chunk.truncated)?;
         }
-        Next::Event(Event::Gate { call }) => {
+        Next::Event(Event::Gate { call, .. }) => {
             d.set_item("kind", "gate")?;
             front_tools::call_to_py(py, &d, &call)?;
         }
-        Next::Event(Event::Tool { call }) => {
+        Next::Event(Event::Tool { call, .. }) => {
             d.set_item("kind", "tool")?;
             front_tools::call_to_py(py, &d, &call)?;
         }

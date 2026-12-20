@@ -212,20 +212,20 @@ wasiverse::Errno = wasiverse_wasi_p1::Errno
 wasiverse::Error
   #[non_exhaustive]
   pub enum Error
-    UnknownProgram { name: String, known: Vec<String>, listed: KnownNames }
-    NotDownloaded { program: String }
-    DownloadFailed { program: String, reason: String }
-    NotSupported { program: String, feature: Feature }
-    SessionEnded { reason: String }
-    SessionBusy { message: String }
-    SnapshotMismatch { reason: String }
-    SnapshotFailed { reason: String, message: String, completed: Option<Box<SnapshotOutput>> }
+    #[non_exhaustive] UnknownProgram { name: String, known: Vec<String>, listed: KnownNames }
+    #[non_exhaustive] NotDownloaded { program: String }
+    #[non_exhaustive] DownloadFailed { program: String, reason: String }
+    #[non_exhaustive] NotSupported { program: String, feature: Feature }
+    #[non_exhaustive] SessionEnded { reason: String }
+    #[non_exhaustive] SessionBusy { message: String }
+    #[non_exhaustive] SnapshotMismatch { reason: String }
+    #[non_exhaustive] SnapshotFailed { reason: String, message: String, completed: Option<Box<SnapshotOutput>> }
     ToolError { message: String }
     ToolDenied { message: String }
     Invalid { message: String }
     InvalidState { message: String }
-    Prepare { program: String, step: PrepareStep, reason: String }
-    InvalidGrant { message: String }
+    #[non_exhaustive] Prepare { program: String, step: PrepareStep, reason: String }
+    #[non_exhaustive] InvalidGrant { message: String }
     Store(StoreError)
     Engine(EngineError)
     Io(std::io::Error)
@@ -240,10 +240,10 @@ wasiverse::Event
   #[derive(Debug)]
   #[non_exhaustive]
   pub enum Event
-    HostCall { request: Vec<u8> }
-    Gate { call: ToolCall }
-    Tool { call: ToolCall }
-    File { mount: String, request: FsRequest }
+    #[non_exhaustive] HostCall { request: Vec<u8> }
+    #[non_exhaustive] Gate { call: ToolCall }
+    #[non_exhaustive] Tool { call: ToolCall }
+    #[non_exhaustive] File { mount: String, request: FsRequest }
     Output(OutputChunk)
 wasiverse::FdFlags = wasiverse_wasi_p1::FdFlags
   #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,8 +258,8 @@ wasiverse::Feature
   #[derive(Debug, Clone, PartialEq, Eq)]
   #[non_exhaustive]
   pub enum Feature
-    Sessions { with: Vec<String> }
-    Snapshots { use_: SnapshotUse, with: Vec<String> }
+    #[non_exhaustive] Sessions { with: Vec<String> }
+    #[non_exhaustive] Snapshots { use_: SnapshotUse, with: Vec<String> }
     Packages
 wasiverse::FileFault = wasiverse_wasi_p1::FileFault
   #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,24 +332,26 @@ wasiverse::FsRequest = wasiverse_wasi_p1::FsRequest
   #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
   #[non_exhaustive]
   pub enum FsRequest
-    Open { mount_id: MountId, path: String, folder_only: bool, follow_symlinks: bool, open_flags: OpenFlags, access: AccessMode, fd_flags: FdFlags }
-    ReadAt { mount_id: MountId, handle: FsHandle, offset: u64, max_bytes: usize }
-    Write { mount_id: MountId, handle: FsHandle, target: WriteTarget, data: Vec<u8> }
-    SetSize { mount_id: MountId, handle: FsHandle, size: u64 }
-    SetFlags { mount_id: MountId, handle: FsHandle, fd_flags: FdFlags }
-    StatHandle { mount_id: MountId, handle: FsHandle }
-    Sync { mount_id: MountId, handle: FsHandle, data_only: bool }
-    Close { mount_id: MountId, handle: FsHandle, commit: bool }
-    ReaddirPage { mount_id: MountId, handle: FsHandle, cursor: Option<String>, max_entries: usize }
-    StatPath { mount_id: MountId, path: String, follow_symlinks: bool }
-    Mkdir { mount_id: MountId, path: String }
-    Remove { mount_id: MountId, path: String }
-    Rmdir { mount_id: MountId, path: String }
-    Rename { mount_id: MountId, old_path: String, new_path: String }
-    SetTimes { mount_id: MountId, path: Option<String>, handle: Option<FsHandle>, follow_symlinks: bool, atim: TimeSpec, mtim: TimeSpec }
-    Readlink { mount_id: MountId, path: String }
-    Symlink { mount_id: MountId, target: String, link_path: String }
-    Link { mount_id: MountId, old_path: String, new_path: String, follow_symlinks: bool }
+    #[non_exhaustive] Open { mount_id: MountId, path: String, folder_only: bool, follow_symlinks: bool, open_flags: OpenFlags, access: AccessMode, fd_flags: FdFlags }
+    #[non_exhaustive] ReadAt { mount_id: MountId, handle: FsHandle, offset: u64, max_bytes: usize }
+    #[non_exhaustive] Write { mount_id: MountId, handle: FsHandle, target: WriteTarget, data: Vec<u8> }
+    #[non_exhaustive] SetSize { mount_id: MountId, handle: FsHandle, size: u64 }
+    #[non_exhaustive] SetFlags { mount_id: MountId, handle: FsHandle, fd_flags: FdFlags }
+    #[non_exhaustive] StatHandle { mount_id: MountId, handle: FsHandle }
+    #[non_exhaustive] Sync { mount_id: MountId, handle: FsHandle, data_only: bool }
+    #[non_exhaustive] Close { mount_id: MountId, handle: FsHandle, commit: bool }
+    #[non_exhaustive] ReaddirPage { mount_id: MountId, handle: FsHandle, cursor: Option<String>, max_entries: usize }
+    #[non_exhaustive] StatPath { mount_id: MountId, path: String, follow_symlinks: bool }
+    #[non_exhaustive] Mkdir { mount_id: MountId, path: String }
+    #[non_exhaustive] Remove { mount_id: MountId, path: String }
+    #[non_exhaustive] Rmdir { mount_id: MountId, path: String }
+    #[non_exhaustive] Rename { mount_id: MountId, old_path: String, new_path: String }
+    #[non_exhaustive] SetTimes { mount_id: MountId, path: Option<String>, handle: Option<FsHandle>, follow_symlinks: bool, atim: TimeSpec, mtim: TimeSpec }
+    #[non_exhaustive] Readlink { mount_id: MountId, path: String }
+    #[non_exhaustive] Symlink { mount_id: MountId, target: String, link_path: String }
+    #[non_exhaustive] Link { mount_id: MountId, old_path: String, new_path: String, follow_symlinks: bool }
+    #[doc(hidden)] pub fn close(mount_id: MountId, handle: FsHandle, commit: bool) -> Self
+    #[doc(hidden)] pub fn sync(mount_id: MountId, handle: FsHandle, data_only: bool) -> Self
     pub fn method_name(&self) -> &'static str
     pub fn mount_id(&self) -> u32
 wasiverse::Gate

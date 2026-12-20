@@ -923,6 +923,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
                     open_flags,
                     access,
                     fd_flags,
+                    ..
                 } => {
                     assert_eq!(mount_id, 7);
                     backend
@@ -941,6 +942,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
                     handle,
                     target,
                     data,
+                    ..
                 } => {
                     assert_eq!(mount_id, 7);
                     backend.write(handle, target, &data).map(FsReply::Written)
@@ -950,6 +952,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
                     handle,
                     offset,
                     max_bytes,
+                    ..
                 } => {
                     assert_eq!(mount_id, 7);
                     backend
