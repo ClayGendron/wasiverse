@@ -250,15 +250,27 @@ class _Staging:
 
 # What a fault for a change that returned a value tells its provider: the change was made before
 # the value was read, and the program was told it failed. Most such values are what the last
-# call of the method gave, such as the count `Path.write_bytes` returns.
-_CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand."
+# call of the method gave, such as the count `Path.write_bytes` returns. The record keeps a
+# reason's first 200 characters, so each such reason is short enough to keep this advice after
+# the longest method and type it names.
+_CHANGE_MAY_STAND = "The program got EIO, but the change may stand."
 
 
-def _change_returned(what: str) -> str:
-    """The reason a method that changes files returned `what`, which is no answer."""
+def _shortened(text: str) -> str:
+    """`text`, as a reason names it: its first 40 characters, and "..." when it is longer."""
+    return f"{text[:40]}..." if len(text) > 40 else text
+
+
+def _kind(value: Any) -> str:
+    """The name of `value`'s type, as a reason names it."""
+    return _shortened(type(value).__name__)
+
+
+def _change_returned(value: Any) -> str:
+    """The reason a method that changes files returned `value`, which is no answer."""
     return (
-        f"returned {what}, {_CHANGE_MAY_STAND} A method that changes files returns None or an "
-        "Errno, not the value its last call gave."
+        f"returned {_kind(value)}. {_CHANGE_MAY_STAND} Return None or an Errno, not what the last "
+        "call gave."
     )
 
 
@@ -426,7 +438,7 @@ class _PathMountAdapter:
         if type(res) is Errno:
             return res
         if res is not None:
-            self._fault(method, _change_returned(type(res).__name__))
+            self._fault(method, _change_returned(res))
             return Errno.EIO
         return None
 
@@ -1180,7 +1192,7 @@ def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
     provider's fault, or `None` when it is an answer. Each method's value is taken as it is and
     never made into another: a count is not read as that many bytes, nor `None` as a link's
     target, nor `False` as a change made."""
-    kind = type(res).__name__
+    kind = _kind(res)
     if op == "read_at":
         if isinstance(res, (bytes, bytearray, memoryview)):
             return None
@@ -1194,14 +1206,14 @@ def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
         if isinstance(res, int) and not isinstance(res, bool):
             if 0 <= res <= given:
                 return None
-            kind = f"the count {int(res)}"
+            kind = _shortened(f"the count {int(res)}")
         return (
-            f"returned {kind}, {_CHANGE_MAY_STAND} A write returns the count of bytes it wrote, an "
-            f"int from 0 to the {given} it was given, or an Errno."
+            f"returned {kind}. {_CHANGE_MAY_STAND} Return the bytes written, an int from 0 to "
+            f"{given}, or an Errno."
         )
     if op in _HANDLE_VALUE_OPS or res is None:
         return None
-    return _change_returned(kind)
+    return _change_returned(res)
 
 
 class _HandleMountAdapter:

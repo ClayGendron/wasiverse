@@ -453,8 +453,7 @@ function handleReply(req, reply) {
   if (UNIT_REPLIES.has(kind)) {
     if (reply === undefined || reply === null || reply === "Unit") return "Unit";
     throw providerFault(
-      `handle: returned ${describedReply(reply)} for ${kind}, ${CHANGE_MAY_STAND} A request that changes ` +
-        `files is answered with nothing or an Errno, ${RETURN_NOTHING}`
+      `handle: returned ${describedReply(reply)} for ${kind}. ${CHANGE_MAY_STAND} ${RETURN_NOTHING}`
     );
   }
   if ((reply === undefined || reply === null) && Object.hasOwn(VALUE_REPLIES, kind)) {
@@ -517,7 +516,7 @@ function byteValues(bytes) {
   if (!Array.isArray(bytes)) {
     if (bytes === null || typeof bytes !== "object") throw refused(describedReply(bytes));
     const named = refusedKind(bytes, "Uint8Array");
-    throw refused(named.startsWith("an ") ? named : `an object of type ${named}`);
+    throw refused(named.startsWith("an ") ? named : `an object of type ${shortened(String(named))}`);
   }
   // A hole is no byte, and never one a change to `Array.prototype` lends.
   try {
@@ -597,8 +596,7 @@ function checkVariant(kind, reply, keys) {
 // the record.
 function replyShape(reply, keys) {
   if (keys.length === 0) return describedReply(reply);
-  const named = keys.join(", ");
-  return `{ ${named.length > 40 ? `${named.slice(0, 40)}...` : named} }`;
+  return `{ ${shortened(keys.join(", "))} }`;
 }
 
 // The keys a handle provider's stat, open, listing, and listing's entry take, the engine's own,
@@ -617,7 +615,9 @@ function isWireObject(value) {
 // `known`, so none is dropped without a word. The reason names the key and the keys taken.
 function refuseOtherHandleKeys(value, known, what) {
   const extra = Object.keys(value).find((key) => !known.has(key));
-  if (extra !== undefined) throw providerFault(`handle: ${what} takes ${[...known].join(", ")}, not ${extra}`);
+  if (extra !== undefined) {
+    throw providerFault(`handle: ${what} takes ${[...known].join(", ")}, not ${shortened(extra)}`);
+  }
 }
 
 // Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { handle, stat } }`,
@@ -645,8 +645,8 @@ function checkWritten(reply, given) {
   }
   if (!shaped) {
     throw providerFault(
-      `handle: returned ${describedReply(reply)} for Write, ${CHANGE_MAY_STAND} A write is answered with ` +
-        "{ Written: n }, the count of bytes it wrote, or an Errno."
+      `handle: returned ${describedReply(reply)} for Write. ${CHANGE_MAY_STAND} Answer { Written: n }, ` +
+        "n the bytes it wrote, or an Errno."
     );
   }
   const whole =
@@ -655,8 +655,8 @@ function checkWritten(reply, given) {
       : false;
   if (!whole) {
     throw providerFault(
-      `handle: answered Write with a count of ${describedReply(count)}, not a whole number from 0 to the ` +
-        `${given} bytes it was given, ${CHANGE_MAY_STAND}`
+      `handle: Write's count was ${describedReply(count)}. ${CHANGE_MAY_STAND} Answer a whole number of bytes ` +
+        `from 0 to ${given}.`
     );
   }
 }
@@ -920,7 +920,7 @@ const ENTRY_KEYS = new Set(["name", "kind"]);
 // that names it, as Python's `Stat` refuses one and as an options object refuses one.
 function refuseOtherKeys(value, known, what) {
   for (const key of Object.keys(value)) {
-    if (!known.has(key)) throw new TypeError(`${what} takes ${[...known].join(", ")}, not ${key}`);
+    if (!known.has(key)) throw new TypeError(`${what} takes ${[...known].join(", ")}, not ${shortened(key)}`);
   }
 }
 
@@ -983,14 +983,13 @@ function answered(name, value) {
   const like = lookalikeErrno(value, name !== "read");
   if (like !== undefined) {
     throw providerFault(
-      `${name}: returned ${like}, which is not an Errno: return one of the library's Errno, or ` +
-        `throw an error whose code is the errno's name`
+      `${name}: returned ${like}, which is not an Errno. Return an Errno, or throw an error whose code ` +
+        "is its name."
     );
   }
   if (CHANGING_METHODS.includes(name) && value !== undefined && value !== null) {
     throw providerFault(
-      `${name}: returned ${described(value)}, ${CHANGE_MAY_STAND} A method that changes files returns ` +
-        `nothing or an Errno, ${RETURN_NOTHING}`
+      `${name}: returned ${described(value)}. ${CHANGE_MAY_STAND} ${RETURN_NOTHING}`
     );
   }
   return value;
@@ -998,9 +997,11 @@ function answered(name, value) {
 
 // What a fault for a change that returned a value tells its provider: the change was made before
 // the value was read, and the program was told it failed. Most such values come from an arrow
-// function whose body is the change itself, such as `map.set(p, d)`.
-const CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand.";
-const RETURN_NOTHING = "so return undefined, as an arrow function with a block body does.";
+// function whose body is the change itself, such as `map.set(p, d)`, where a block body,
+// `{ map.set(p, d); }`, returns nothing. The record keeps a reason's first 200 characters, so
+// each such reason is short enough to keep this advice after the longest value it names.
+const CHANGE_MAY_STAND = "The program got EIO, but the change may stand.";
+const RETURN_NOTHING = "Return nothing or an Errno, as a block body does.";
 
 // What a value that reads as an errno but is not one is, as a fault names it: an object whose
 // own `name` or `code` is an errno's name, such as a structured clone of an `Errno`, an error
@@ -1031,21 +1032,34 @@ function namesErrno(text) {
 }
 
 // A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
+// Text, a long number, and a type's name are cut, so a reason that names one fits the record.
 function described(value) {
   switch (typeof value) {
     case "string":
-      return `the text ${JSON.stringify(value.length > 40 ? `${value.slice(0, 40)}...` : value)}`;
+      return `the text ${quotedShort(value)}`;
     case "number":
     case "bigint":
     case "boolean":
-      return `the ${typeof value} ${String(value)}`;
+      return `the ${typeof value} ${shortened(String(value))}`;
     case "object":
-      return value === null ? "null" : `an object of type ${kindOf(value)}`;
+      return value === null ? "null" : `an object of type ${shortened(String(kindOf(value)))}`;
     case "undefined":
       return "nothing";
     default:
       return `a ${typeof value}`;
   }
+}
+
+// `text`, as a reason names it: its first 40 characters, and "..." when it is longer.
+function shortened(text) {
+  return text.length > 40 ? `${text.slice(0, 40)}...` : text;
+}
+
+// `text` quoted as JSON, its first 40 characters and "..." when the quoted text is longer than
+// 44, so a text of escapes is cut as any other.
+function quotedShort(text) {
+  const quoted = JSON.stringify(text);
+  return quoted.length > 44 ? `${quoted.slice(0, 40)}..."` : quoted;
 }
 
 // A fault of the provider's, whose message is the reason the record keeps.
@@ -1089,7 +1103,8 @@ function checkedList(items) {
       Buffer.byteLength(name, "utf8") > 255 ||
       seen.has(name)
     ) {
-      throw new TypeError(`a listing's entry has the name ${JSON.stringify(name)}`);
+      const shown = typeof name === "string" ? quotedShort(name) : JSON.stringify(name);
+      throw new TypeError(`a listing's entry has the name ${shown}`);
     }
     seen.add(name);
     out.push(entry);

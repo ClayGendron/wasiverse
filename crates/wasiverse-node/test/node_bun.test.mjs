@@ -3696,8 +3696,8 @@ testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", asy
     assert.deepEqual(
       await served(undefined)({ Write: { handle: 1, target: "Append", data: [1] } }),
       fault(
-        "handle: returned nothing for Write, so the program was told EIO, though your change may stand. " +
-          "A write is answered with { Written: n }, the count of bytes it wrote, or an Errno."
+        "handle: returned nothing for Write. The program got EIO, but the change may stand. " +
+          "Answer { Written: n }, n the bytes it wrote, or an Errno."
       )
     );
     assert.deepEqual({ ...(await served({ Stat: stat })(byPath)).reply.Stat }, stat);
@@ -3722,8 +3722,8 @@ testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", asy
     // `read` it is the file's text.
     const notErrno = (name) =>
       fault(
-        `${name}: returned the text "EACCES", which is not an Errno: return one of the library's Errno, or ` +
-          "throw an error whose code is the errno's name"
+        `${name}: returned the text "EACCES", which is not an Errno. Return an Errno, or throw an error ` +
+          "whose code is its name."
       );
     const json = returning(undefined);
     json.stat = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : "EACCES");
@@ -3741,7 +3741,7 @@ testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", asy
 
     // `length`, which the Errno class holds as its own, names no errno.
     const written = await servedBy(here, returning("length"), CHANGE_REQUESTS.mkdir, how);
-    assert.ok(written.message.startsWith('mkdir: returned the text "length", so the program was told EIO'), written.message);
+    assert.ok(written.message.startsWith('mkdir: returned the text "length". The program got EIO'), written.message);
 
     // A listing's entry with no kind, or of another kind, is called an entry, not a stat.
     for (const [entry, said] of [
@@ -3801,13 +3801,11 @@ testCase("a_blocking_call_never_calls_a_thenable_s_then", async () => {
 // what to return. The change stands in the provider's store, as the reason says.
 testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_what_to_return", async () => {
   const here = libraryCopy(false);
-  const stands = "so the program was told EIO, though your change may stand.";
+  const stands = "The program got EIO, but the change may stand.";
   const byPath = (name, what) =>
-    `${name}: returned ${what}, ${stands} A method that changes files returns nothing or an Errno, ` +
-    "so return undefined, as an arrow function with a block body does.";
+    `${name}: returned ${what}. ${stands} Return nothing or an Errno, as a block body does.`;
   const byHandle = (kind, what) =>
-    `handle: returned ${what} for ${kind}, ${stands} A request that changes files is answered with ` +
-    "nothing or an Errno, so return undefined, as an arrow function with a block body does.";
+    `handle: returned ${what} for ${kind}. ${stands} Return nothing or an Errno, as a block body does.`;
   for (const how of ["sync", "async"]) {
     const files = new Map([["/a", Buffer.from("a")]]);
     const dirs = new Set(["/", "/d"]);
@@ -3854,8 +3852,8 @@ testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_wha
     assert.deepEqual(
       await ask(writeRequest),
       fault(
-        `handle: returned an object of type Map for Write, ${stands} A write is answered with ` +
-          "{ Written: n }, the count of bytes it wrote, or an Errno."
+        `handle: returned an object of type Map for Write. ${stands} Answer { Written: n }, n the bytes it ` +
+          "wrote, or an Errno."
       )
     );
     assert.equal(String(held.get("/f")), "hi!", "the write stands");
@@ -3870,10 +3868,7 @@ testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_wha
       written = () => ({ Written: count });
       assert.deepEqual(
         await ask(writeRequest),
-        fault(
-          `handle: answered Write with a count of ${what}, not a whole number from 0 to the 3 bytes ` +
-            `it was given, ${stands}`
-        ),
+        fault(`handle: Write's count was ${what}. ${stands} Answer a whole number of bytes from 0 to 3.`),
         String(count)
       );
     }
@@ -4050,6 +4045,82 @@ testCase("a_handle_listing_and_open_take_their_own_keys", async () => {
     assert.deepEqual((await served({ DirPage: { entries: [entry] } }, list)).reply.DirPage.entries.length, 1);
     assert.equal((await served({ Opened: { handle: 1, stat } }, open)).reply.Opened.handle, 1);
   }
+});
+
+// The record keeps a fault's first 200 characters, so each reason a provider's wrong answer gives
+// says what came, and what to return, within them. Each is built here at its longest: the
+// longest method or request, a type, a key, and a name of 300 characters, which a reason cuts,
+// the longest errno, and the largest count.
+testCase("every_reason_for_a_provider_s_wrong_answer_fits_the_record", async () => {
+  const here = libraryCopy(false);
+  const RECORD = 200;
+  const long = "L".repeat(300);
+  const Long = { [long]: class {} }[long];
+  const longest = Object.keys(Errno).reduce((a, b) => (b.length > a.length ? b : a));
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const entry = { name: "x", ino: 3, file_type: "RegularFile" };
+  const fits = (got, end, what) => {
+    assert.equal(got.is_fault, true, `${what}: ${JSON.stringify(got)}`);
+    assert.ok(got.message.length <= RECORD, `${what} is ${got.message.length} long: ${got.message}`);
+    assert.ok(got.message.endsWith(end), `${what} ends ${JSON.stringify(end)}: ${got.message}`);
+  };
+  const byHandle = async (reply, request) => {
+    const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h", { writable: true })]).served.get("/h");
+    try {
+      return { reply: adapter.dispatchSync(request) };
+    } catch (err) {
+      return here.errors.fsError(err);
+    }
+  };
+  const fields = { mount_id: 1, handle: 1, path: "a", size: 0, old_path: "a", new_path: "b", target: "Append" };
+
+  // A path provider's change, and a value that names an errno but is none, from any function.
+  for (const name of Object.keys(CHANGE_REQUESTS)) {
+    fits(await servedBy(here, returning(new Long()), CHANGE_REQUESTS[name], "sync"), "as a block body does.", name);
+    fits(await servedBy(here, returning(10n ** 99n), CHANGE_REQUESTS[name], "sync"), "as a block body does.", name);
+    const errnoLike = Object.assign(new Long(), { code: longest });
+    fits(await servedBy(here, returning(errnoLike), CHANGE_REQUESTS[name], "sync"), "whose code is its name.", name);
+  }
+  // A path provider's stat and listing.
+  const keyed = returning(undefined);
+  keyed.stat = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : { kind: "file", [long]: 1 });
+  fits(await servedBy(here, keyed, { StatPath: { path: "/a", follow_symlinks: true } }, "sync"), "...", "stat key");
+  for (const [item, end] of [
+    [{ name: long, kind: "file" }, '..."'],
+    [{ name: "x", kind: "file", [long]: 1 }, "..."],
+  ]) {
+    const listing = returning(undefined);
+    listing.list = () => [item];
+    fits(await servedBy(here, listing, CHANGE_REQUESTS.rmdir, "sync"), end, "listing");
+  }
+
+  // A handle provider's change, write, and answer of another variant.
+  for (const kind of ["SetSize", "SetFlags", "Sync", "Close", "Mkdir", "Remove", "Rmdir", "Rename", "SetTimes", "Symlink", "Link"]) {
+    fits(await byHandle(new Long(), { [kind]: fields }), "as a block body does.", kind);
+  }
+  const write = { Write: { ...fields, data: { length: Number.MAX_SAFE_INTEGER } } };
+  fits(await byHandle(new Long(), write), "or an Errno.", "write");
+  fits(await byHandle({ Written: 10n ** 99n }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");
+  fits(await byHandle({ Written: new Long() }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");
+  for (const kind of ["Open", "ReadAt", "StatHandle", "StatPath", "ReaddirPage", "Readlink"]) {
+    fits(await byHandle(new Long(), { [kind]: { ...fields, offset: 0, max_bytes: 1 } }), "or an Errno", kind);
+    fits(await byHandle({ [long]: 1 }, { [kind]: { ...fields, offset: 0, max_bytes: 1 } }), "or an Errno", kind);
+  }
+  // A handle provider's bytes, text, and keys. A read's bad byte is named by its place, which
+  // takes at most ten digits more than the first.
+  const read = { ReadAt: { ...fields, offset: 0, max_bytes: 1 } };
+  fits(await byHandle({ Bytes: new Long() }, read), `an object of type ${long.slice(0, 40)}...`, "bytes");
+  const item = await byHandle({ Bytes: [new Long()] }, read);
+  fits({ ...item, message: item.message + "0".repeat(9) }, "0".repeat(9), "a byte");
+  fits(await byHandle({ LinkTarget: new Long() }, { Readlink: fields }), "...", "link");
+  const list = { ReaddirPage: { ...fields, cursor: null, max_entries: 1 } };
+  fits(await byHandle({ DirPage: { entries: [{ ...entry, name: new Long() }] } }, list), "...", "name");
+  fits(await byHandle({ DirPage: { entries: [long] } }, list), '..."', "entry");
+  fits(await byHandle({ DirPage: { entries: [{ ...entry, [long]: 1 }] } }, list), "...", "entry key");
+  fits(await byHandle({ DirPage: { entries: [], [long]: 1 } }, list), "...", "page key");
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, ...fields } };
+  fits(await byHandle({ Opened: { handle: 1, stat, [long]: 1 } }, open), "...", "open key");
+  fits(await byHandle({ Opened: { handle: 1, stat: { ...stat, [long]: 1 } } }, open), "...", "stat key");
 });
 
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {

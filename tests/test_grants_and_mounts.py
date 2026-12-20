@@ -820,20 +820,20 @@ EACH_HANDLE_CALL = (
     "t('sync', lambda: os.fsync(fd))\n"
     "t('close', lambda: os.close(fd))\n"
 )
-CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand."
+CHANGE_MAY_STAND = "The program got EIO, but the change may stand."
 
 
 def _change_fault(method: str, kind: str) -> str:
     return (
-        f"{method}: returned {kind}, {CHANGE_MAY_STAND} A method that changes files returns None "
-        "or an Errno, not the value its last call gave."
+        f"{method}: returned {kind}. {CHANGE_MAY_STAND} Return None or an Errno, not what the last "
+        "call gave."
     )
 
 
 def _write_fault(what: str) -> str:
     return (
-        f"write: returned {what}, {CHANGE_MAY_STAND} A write returns the count of bytes it wrote, "
-        "an int from 0 to the 2 it was given, or an Errno."
+        f"write: returned {what}. {CHANGE_MAY_STAND} Return the bytes written, an int from 0 to 2, "
+        "or an Errno."
     )
 
 
@@ -920,6 +920,37 @@ def test_a_handle_provider_that_answers_rightly_is_answered(artifacts_ready: Pat
     assert done.stdout.decode().split() == [w for n in EACH_HANDLE_WORDS for w in (n, "ok")]
     assert done.files.faults == ()
     assert provider.files["/r"] == b"r"
+
+
+# The record keeps a fault's first 200 characters.
+RECORD = 200
+_LONG = "L" * 300
+_Long = type(_LONG, (), {})
+
+
+def test_every_reason_for_a_providers_wrong_answer_fits_the_record() -> None:
+    """Each reason a provider's wrong answer gives says what came and what to return within the
+    record's 200 characters. Each is built here at its longest: the longest method, a type whose
+    name is 300 characters, which a reason cuts, and the largest count and size."""
+    from wasiverse import _mounts
+
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(_AnswersWrongly({}), "/m", writable=True))
+
+    def fits(reason: str, end: str) -> None:
+        assert len(reason) <= RECORD, (len(reason), reason)
+        assert reason.endswith(end), reason
+
+    for method in ("write", "mkdir", "remove", "rmdir", "rename"):
+        fits(f"{method}: {_mounts._change_returned(_Long())}", "not what the last call gave.")
+    request = {"data": range(2**53), "handle": 1}
+    for op in ("mkdir", "remove", "rmdir", "rename", "set_size", "set_flags", "sync", "close"):
+        reply = adapter._encode_result(1, op, "/a", _Long(), request)
+        fits(reply["message"], "not what the last call gave.")
+    for answer in (_Long(), 10**100, -(10**100)):
+        reply = adapter._encode_result(1, "write", "/a", answer, request)
+        fits(reply["message"], f"from 0 to {2**53}, or an Errno.")
+    for op, end in (("read_at", "bytes or an Errno"), ("readlink", "a str or an Errno")):
+        fits(adapter._encode_result(1, op, "/a", _Long(), request)["message"], end)
 
 
 EACH_HANDLE_WORDS = (
