@@ -140,11 +140,12 @@ function toWire(value) {
 // A failure as the native answer carries it: a tool's error and a refusal keep their kind and
 // message; anything else is a fault the program reads as an internal error.
 function refusal(err) {
-  // A denial is a `ToolError` too, so it is asked first.
-  if (err instanceof ToolDenied) return { kind: "denied", message: err.message };
-  if (err instanceof ToolError) return { kind: "tool_error", message: err.message };
-  // Reading what was thrown never throws, whatever it is.
+  // Reading what was thrown never throws, whatever it is: a proxy, or a getter that throws, is
+  // a fault.
   try {
+    // A denial is a `ToolError` too, so it is asked first.
+    if (err instanceof ToolDenied) return { kind: "denied", message: String(err.message) };
+    if (err instanceof ToolError) return { kind: "tool_error", message: String(err.message) };
     return {
       kind: "fault",
       message: err && typeof err === "object" && "message" in err ? String(err.message) : String(err),

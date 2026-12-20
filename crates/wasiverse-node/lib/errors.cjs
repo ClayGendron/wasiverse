@@ -77,10 +77,14 @@ function normalizeError(err) {
 }
 
 function errorMessageOf(err) {
-  if (err && typeof err === "object" && "message" in err && err.message !== undefined) {
-    return String(err.message);
+  try {
+    if (err && typeof err === "object" && "message" in err && err.message !== undefined) {
+      return String(err.message);
+    }
+    return String(err);
+  } catch {
+    return describeError(err);
   }
-  return String(err);
 }
 
 function toBuffer(input) {
@@ -204,8 +208,18 @@ const Errno = Object.freeze(Object.fromEntries(Object.keys(ERRNO_NAMES).map((k) 
 // The library's name for the errno an error names in `code`, or undefined when it names none
 // of them. An error that names one is an answer the program gets, and any other is a fault.
 function namedErrno(err) {
-  const raw = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  const raw = codeOf(err);
   return ERRNO_NAMES[raw === "EOPNOTSUPP" ? "ENOTSUP" : raw];
+}
+
+// The code a thrown value names, upper-cased, or "" when it names none. A value whose code
+// cannot be read, a proxy or a getter that throws, names none, so it is a fault.
+function codeOf(err) {
+  try {
+    return err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  } catch {
+    return "";
+  }
 }
 
 // What a fault's reason says of the error, as Python says it of an exception: the error's type
@@ -235,8 +249,13 @@ const FAULT = Symbol("wasiverse.fault");
 
 // The answer the engine gets for an error from a mount's code: the errno it names, or a fault.
 function fsError(err) {
-  if (err && typeof err === "object" && err[FAULT] === true) {
-    return { errno: "Io", message: String(err.message), is_fault: true };
+  // Reading what was thrown never throws: a value that cannot be read is a fault.
+  try {
+    if (err && typeof err === "object" && err[FAULT] === true) {
+      return { errno: "Io", message: String(err.message), is_fault: true };
+    }
+  } catch {
+    return { errno: "Io", message: describeError(err), is_fault: true };
   }
   const errno = namedErrno(err);
   if (errno) return { errno, message: errorMessageOf(err), is_fault: false };
@@ -244,13 +263,23 @@ function fsError(err) {
 }
 
 function mapJsErrno(err) {
-  const raw = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  const raw = codeOf(err);
   const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
   return ERRNO_NAMES[code] || "Io";
 }
 
+// The errors the library makes itself, so an error a provider's value raised is told from them.
+const MADE = new WeakSet();
+
 function fsErr(message, code) {
-  return Object.assign(new Error(message), { code });
+  const err = Object.assign(new Error(message), { code });
+  MADE.add(err);
+  return err;
+}
+
+// Whether the library made this error. Asking never reads the value, so it never throws.
+function madeHere(err) {
+  return (err !== null && typeof err === "object") || typeof err === "function" ? MADE.has(err) : false;
 }
 
 const ERRNO_CODES = Object.fromEntries(Object.entries(ERRNO_NAMES).map(([code, name]) => [name, code]));
@@ -282,4 +311,6 @@ module.exports = {
   mapJsErrno,
   errnoCode,
   fsErr,
+  madeHere,
+  codeOf,
 };

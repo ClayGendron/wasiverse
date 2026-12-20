@@ -384,8 +384,15 @@ function rawAnswer(out) {
   return { kind: "raw", responseB64: toBuffer(out).toString("base64") };
 }
 
+// A tool's value as its answer. Any exception reading it raises, a getter, a proxy's trap, or a
+// `toJSON` that throws, is the tool's fault, whatever it throws, and fails that call alone.
 function toolAnswer(value) {
-  return { kind: "tool", valueJson: toWire(value) };
+  try {
+    if (dropped(value)) return { kind: "tool", error: { kind: "fault", message: `the tool ${NEEDS_ASYNC}` } };
+    return { kind: "tool", valueJson: toWire(value) };
+  } catch (err) {
+    return { kind: "tool", error: { kind: "fault", message: `its answer cannot be read: ${describeError(err)}` } };
+  }
 }
 
 // Deliver one output chunk; a callback that fails stops the deliveries that follow.
@@ -474,11 +481,7 @@ function serveSync(ev, handlers) {
     case "tool":
       try {
         const call = callOf(ev, handlers);
-        const value = call.tool.fn(call.arguments);
-        if (dropped(value)) {
-          return { kind: "tool", error: { kind: "fault", message: `the tool ${NEEDS_ASYNC}` } };
-        }
-        return toolAnswer(value);
+        return toolAnswer(call.tool.fn(call.arguments));
       } catch (err) {
         return { kind: "tool", error: refusal(err) };
       }

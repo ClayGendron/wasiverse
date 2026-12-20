@@ -7,7 +7,9 @@ const {
   mapJsErrno,
   fsErr,
   describeError,
-  namedErrno,
+  errorMessageOf,
+  madeHere,
+  codeOf,
   FAULT,
   Errno,
 } = require("./errors.cjs");
@@ -68,14 +70,23 @@ class HandleAdapter {
 
   // A promise is left for the run to refuse, since a blocking run cannot wait for it.
   dispatchSync(req) {
-    const reply = this.handle(req);
-    return reply !== null && typeof reply === "object" && typeof reply.then === "function"
-      ? reply
-      : toWire(reply);
+    let reply;
+    try {
+      reply = this.handle(req);
+    } catch (err) {
+      throw thrownBy(err);
+    }
+    return thenOf(reply) ? reply : toWire(reply);
   }
 
   async dispatchAsync(req) {
-    return toWire(await this.handle(req));
+    let reply;
+    try {
+      reply = await settled(this.handle(req));
+    } catch (err) {
+      throw thrownBy(err);
+    }
+    return toWire(reply);
   }
 
   // The caller's function keeps what it holds itself.
@@ -88,12 +99,56 @@ function badAnswer(what) {
   return Object.assign(fsErr(`bad answer: ${what}`, "EIO"), { [FAULT]: true });
 }
 
+// A fault for an exception the library's own reading of a provider's value raised: a getter, a
+// proxy's trap, a `toJSON`, or an iterator that throws. Whatever it is, the program gets EIO.
+function readingFault(err, prefix = "") {
+  if (madeHere(err)) return err;
+  return Object.assign(fsErr(`${prefix}${describeError(err)}`, "EIO"), { [FAULT]: true });
+}
+
+// What a provider threw, as the library's own error: one that names an errno is that answer, and
+// any other, or one whose code cannot be read, is a fault. The copy is read once, here.
+function thrownBy(err, prefix = "") {
+  if (madeHere(err)) return err;
+  const raw = codeOf(err);
+  const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
+  if (Object.hasOwn(Errno, code)) return fsErr(errorMessageOf(err), code);
+  return Object.assign(fsErr(`${prefix}${describeError(err)}`, "EIO"), { [FAULT]: true });
+}
+
+// A reply's `then` when it is a function, or null. A `then` that cannot be read is a fault.
+function thenOf(reply) {
+  if (reply === null || (typeof reply !== "object" && typeof reply !== "function")) return null;
+  try {
+    const then = reply.then;
+    return typeof then === "function" ? then : null;
+  } catch (err) {
+    throw badAnswer(`its then cannot be read: ${describeError(err)}`);
+  }
+}
+
+// The value a reply settles to. Its `then` is read once, so a getter cannot answer twice.
+function settled(reply) {
+  const then = thenOf(reply);
+  if (!then) return reply;
+  return new Promise((resolve, reject) => Reflect.apply(then, reply, [resolve, reject]));
+}
+
+// A reply as the addon reads it. Any exception the copy raises is the mount's fault.
+function toWire(value) {
+  try {
+    return copyReply(value, 0);
+  } catch (err) {
+    throw readingFault(err, "bad answer: it cannot be read: ");
+  }
+}
+
 // A reply as the addon reads it: a copy of its plain values. A number must be finite, and a
 // BigInt from 0 to 2^64 - 1 goes as `{"$bigint": "<digits>"}`, since the bridge cannot carry
 // one. The addon then reads each number as its field takes it. A function, a symbol, a BigInt
 // out of range, or a reply nested past any reply's depth is the mount's fault, and so is any
 // value the addon cannot read, so no answer of a mount can end the run or the process.
-function toWire(value, depth = 0) {
+function copyReply(value, depth) {
   if (depth > 16) throw badAnswer("nested too deep");
   switch (typeof value) {
     case "number":
@@ -107,10 +162,18 @@ function toWire(value, depth = 0) {
       return value;
     case "object": {
       if (value === null) return null;
-      if (Array.isArray(value)) return value.map((item) => toWire(item, depth + 1));
+      if (Array.isArray(value)) {
+        // A hole is no value, not a zero: an array of bytes with one is the mount's fault.
+        const out = new Array(value.length);
+        for (let i = 0; i < value.length; i++) {
+          if (!Object.hasOwn(value, i)) throw badAnswer("an array with a hole");
+          out[i] = copyReply(value[i], depth + 1);
+        }
+        return out;
+      }
       const out = {};
       for (const [key, item] of Object.entries(value)) {
-        if (item !== undefined) out[key] = toWire(item, depth + 1);
+        if (item !== undefined) out[key] = copyReply(item, depth + 1);
       }
       return out;
     }
@@ -213,8 +276,7 @@ class StagingBudget {
 // the program's answer, and any other is a fault whose reason names the method, as the record
 // keeps it.
 function namedFault(name, err) {
-  if (namedErrno(err)) return err;
-  return Object.assign(fsErr(`${name}: ${describeError(err)}`, "EIO"), { [FAULT]: true });
+  return thrownBy(err, `${name}: `);
 }
 
 // A size past 2^63 - 1 is the provider's mistake, as in Python, since a program reads a file's
@@ -238,6 +300,16 @@ function checkedStatAt(pathKey) {
     }
     return st;
   };
+}
+
+// A provider's answer, read and checked. An exception the reading raises is the mount's fault.
+function readAnswer(name, value, check) {
+  const out = answered(name, value);
+  try {
+    return check(out);
+  } catch (err) {
+    throw readingFault(err, `${name}: `);
+  }
 }
 
 // A returned `Errno` is that error, from every function, as in Python. So a `read` whose file
@@ -360,19 +432,23 @@ class PathMountAdapter {
 
   // Call the provider's method `name`, and check its answer, in a sync run.
   _ask(name, args, check = (v) => v) {
+    let value;
     try {
-      return check(answered(name, this.h[name](...args)));
+      value = this.h[name](...args);
     } catch (err) {
       throw namedFault(name, err);
     }
+    return readAnswer(name, value, check);
   }
 
   async _askAsync(name, args, check = (v) => v) {
+    let value;
     try {
-      return check(answered(name, await this.h[name](...args)));
+      value = await settled(this.h[name](...args));
     } catch (err) {
       throw namedFault(name, err);
     }
+    return readAnswer(name, value, check);
   }
 
   // A removed file's open handles keep their bytes for the program but are not written back,
@@ -497,12 +573,26 @@ class PathMountAdapter {
     this.handles.clear();
   }
 
+  // Any exception that is not the library's own was raised by reading a provider's answer, and
+  // is the mount's fault.
   dispatchSync(req) {
-    return toWire(this._dispatchSync(req));
+    let reply;
+    try {
+      reply = this._dispatchSync(req);
+    } catch (err) {
+      throw readingFault(err);
+    }
+    return toWire(reply);
   }
 
   async dispatchAsync(req) {
-    return toWire(await this._dispatchAsync(req));
+    let reply;
+    try {
+      reply = await this._dispatchAsync(req);
+    } catch (err) {
+      throw readingFault(err);
+    }
+    return toWire(reply);
   }
 
   _dispatchSync(req) {

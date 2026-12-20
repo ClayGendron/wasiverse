@@ -955,6 +955,100 @@ testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async ()
   }
 });
 
+// Whatever a mount answers or throws, reading it never throws out of the turn: an array with a
+// hole, or a thrown value whose `code` or prototype cannot be read, fails the call it answered
+// with EIO as the mount's fault, and the session's next turn runs. A child runs the turns, so an
+// abort is seen as the child's signal.
+testCase("no_answer_or_thrown_value_of_a_mount_leaves_a_session_busy", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { Wasiverse, Mount } = api;
+    const wv = new Wasiverse({
+      store: ${JSON.stringify(dir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(manifestPath)},
+    });
+    const stat = () => ({ dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+    const holed = [];
+    holed[2] = 1;
+    const unreadable = (message) => new Proxy({}, {
+      get() { throw new Error(message); },
+      getPrototypeOf() { throw new Error(message); },
+      has() { throw new Error(message); },
+      ownKeys() { throw new Error(message); },
+    });
+    const badOpen = {
+      "a hole": () => ({ Opened: { handle: 7, stat: { ...stat(), size: holed } } }),
+      "a code getter that throws": () => { throw { get code() { throw new Error("code getter"); } }; },
+      "a proxy that throws": () => { throw unreadable("trap"); },
+      "a reply that is a proxy": () => unreadable("trap"),
+    };
+    const seen = {};
+    for (const [name, open] of Object.entries(badOpen)) {
+      for (const firstAsync of [false, true]) {
+        let bad = true;
+        const written = [];
+        const mount = new Mount({
+          handle: (req) => {
+            const kind = Object.keys(req)[0];
+            const p = req[kind];
+            if (kind === "StatPath") return { Stat: { ...stat(), file_type: "Directory" } };
+            if (kind === "Open") {
+              if (bad) { bad = false; return open(); }
+              return { Opened: { handle: 7, stat: stat() } };
+            }
+            if (kind === "StatHandle") return { Stat: stat() };
+            if (kind === "Write") { written.push(Buffer.from(p.data).toString()); return { Written: p.data.length }; }
+            return "Unit";
+          },
+        }, "/work", { writable: true });
+        const sess = wv.openSession("scribe", { mounts: [mount] });
+        const key = name + (firstAsync ? " async" : " sync");
+        try {
+          const first = firstAsync ? await sess.runAsync("n") : sess.run("n");
+          const second = firstAsync ? sess.run("n") : await sess.runAsync("n");
+          seen[key] = [first.exitCode, first.files.faults.map((f) => f.error), second.exitCode,
+            second.files.faults.length, written, sess.endedReason];
+        } catch (err) {
+          seen[key] = ["threw", err.code, String(err.message).slice(0, 200)];
+        } finally {
+          sess.close();
+        }
+      }
+    }
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
+    assert.equal(proc.status, 0, proc.stderr);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    for (const name of ["a hole", "a code getter that throws", "a proxy that throws", "a reply that is a proxy"]) {
+      for (const how of ["sync", "async"]) {
+        const got = seen[`${name} ${how}`];
+        assert.equal(got[0], 0, `${name} ${how}: ${JSON.stringify(got)}`);
+        assert.equal(got[1].length, 1, `${name} ${how}: ${JSON.stringify(got)}`);
+        assert.deepEqual(got.slice(2), [0, 0, ["saved"], null], `${name} ${how}: ${JSON.stringify(got)}`);
+      }
+    }
+    for (const how of ["sync", "async"]) {
+      assert.match(seen[`a hole ${how}`][1][0], /an array with a hole/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
   const fuelWasm = loadWasm("fuel_loop");
 
@@ -2516,7 +2610,16 @@ testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
 testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
   const script = `
     import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
-    const { tool, runWasm, runWasmAsync } = api;
+    const { tool, runWasm, runWasmAsync, ToolError } = api;
+    const unreadable = () => new Proxy({}, {
+      get() { throw new ToolError("a trap"); },
+      getPrototypeOf() { throw new ToolError("a trap"); },
+      has() { throw new ToolError("a trap"); },
+      ownKeys() { throw new ToolError("a trap"); },
+      getOwnPropertyDescriptor() { throw new ToolError("a trap"); },
+    });
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
     const wasm = ${JSON.stringify(path.join(tmpWasmDir, "tool_frames.wasm"))};
     const call = JSON.stringify({ v: 1, id: 1, op: "call", tool: "give", args: {} }) + "\\n";
     const give = (fn) => tool({ name: "give", description: "Give.", inputSchema: { type: "object" }, fn });
@@ -2544,6 +2647,16 @@ testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
       "an error that cannot be read": () => {
         throw Object.create(null);
       },
+      "a thrown proxy": () => {
+        throw unreadable();
+      },
+      "a thrown message getter": () => {
+        throw { get message() { throw new ToolError("a getter"); } };
+      },
+      "a proxy": () => ({ inside: unreadable() }),
+      "a revoked proxy": () => [revoked.proxy],
+      "a getter that throws": () => ({ get x() { throw new ToolError("a getter"); } }),
+      "a toJSON that throws": () => ({ toJSON() { throw new ToolError("toJSON"); } }),
     };
     const seen = {};
     for (const [name, fn] of Object.entries(values)) {
@@ -2563,6 +2676,7 @@ testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
     const gate = (fn) => ({ stdin: call, tools: [give(() => 1)], gate: fn });
     for (const [name, fn] of Object.entries({
       "gate throws what cannot be read": () => { throw Object.create(null); },
+      "gate throws a proxy": () => { throw unreadable(); },
       "gate leaves a BigInt on the prototype": () => { Object.prototype.planted = 1n; return true; },
     })) {
       try {
@@ -2591,7 +2705,9 @@ testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
     ok: false,
     error: { kind: "tool_error", message: "give failed (internal error)" },
   });
-  for (const name of ["function", "symbol", "nan", "infinity", "nested nan", "cyclic", "deep", "an error that cannot be read"]) {
+  for (const name of ["function", "symbol", "nan", "infinity", "nested nan", "cyclic", "deep",
+    "an error that cannot be read", "a thrown proxy", "a thrown message getter", "a proxy",
+    "a revoked proxy", "a getter that throws", "a toJSON that throws"]) {
     for (const how of ["sync", "async"]) {
       assert.deepEqual(seen[`${name} ${how}`], [0, failed, true], `${name} ${how}`);
     }
@@ -2605,6 +2721,7 @@ testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
     assert.equal(seen[`huge string ${how}`][0], 0, `huge string ${how}: ${seen[`huge string ${how}`]}`);
   }
   assert.deepEqual(seen["gate throws what cannot be read"], [0, false]);
+  assert.deepEqual(seen["gate throws a proxy"], [0, false]);
   assert.deepEqual(seen["gate leaves a BigInt on the prototype"], [0, true]);
 });
 
