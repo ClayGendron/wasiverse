@@ -325,6 +325,77 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
   assert.equal(lifted.exitCode, 0);
 });
 
+// Each message the engine writes with an option's name names it as Node spells it, and the
+// caller's own text in the message, a path, a key, or a schema's keyword, comes back as it was
+// given, whatever option names, quotes, or apostrophes it holds.
+testCase("a_message_names_options_as_node_spells_them_and_keeps_the_callers_text", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-names-"));
+  const plain = loadWasm("exit_code");
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(manifestPath, CATALOG_HEAD + catalogEntry(dir, "python", "", false, false, "plain", plain));
+  const wv = storeFront({ dir, manifestPath });
+  const python = (args, options) => () => wv.run("python", args, options);
+  const wasm = (options) => () => wv.runWasm(plain, ["m"], options);
+  const tmp = os.tmpdir();
+  const withSchema = (name, inputSchema) => ({
+    tools: [tool({ name, description: "T.", inputSchema, fn: () => 1 })],
+  });
+  const own = "the runner checks; pass validatesInput: true if the tool checks its own input";
+  for (const [refused, message] of [
+    [python([], { importPath: ["/it's/max_memory_bytes"] }), "importPath[0] '/it's/max_memory_bytes': no grant serves it"],
+    [python([], { importPath: ["it's/import_path"] }), "importPath[0]: must be absolute, got 'it's/import_path'"],
+    [
+      python([], { importPath: ["/lib/a'b", "/lib/a'b"], grants: [{ hostPath: tmp, sandboxPath: "/lib" }] }),
+      "importPath[1]: duplicate importPath '/lib/a'b'",
+    ],
+    [
+      python(["-Xhost-local-imports"], {}),
+      "argv may not begin with -Xhost-local-imports: pass localImports: true instead",
+    ],
+    [python(["-Xhost-results"], {}), "argv may not pass -Xhost-results before the program: pass results: true instead"],
+    [
+      python([], { results: true, onHostCall: () => null }),
+      "results and onHostCall cannot be used together: the displays come through the import that " +
+        "onHostCall answers; pass one",
+    ],
+    [wasm({ results: true }), "results is for the Python program alone, not a WebAssembly file of your own"],
+    [
+      wasm({ grants: [{ hostPath: tmp, sandboxPath: "it's/max_memory_bytes" }] }),
+      "grants[0]: sandboxPath must be absolute, got 'it's/max_memory_bytes'",
+    ],
+    [
+      wasm({ mounts: [new Mount(new MemorySource({}), "it's/sandbox_path")] }),
+      "mounts[0]: sandboxPath must be absolute, got 'it's/sandbox_path'",
+    ],
+    [wasm({ env: { "it's max_memory_bytes=": "v" } }), "invalid env key 'it's max_memory_bytes='"],
+    [
+      wasm({ env: { "it's_max_memory_bytes": "a\0'max_wasm_bytes'" } }),
+      "env['it's_max_memory_bytes'] must not contain a NUL character",
+    ],
+    [
+      wasm(withSchema("t", { type: "object", properties: { a: { type: "string", "it's max_memory_bytes'": 1 } } })),
+      `t: input schema: #/properties/a: the keyword 'it's max_memory_bytes'' is outside the subset ${own}`,
+    ],
+    [
+      wasm(withSchema("max_memory_bytes", { type: "object", properties: { a: { type: "string", pattern: "x" } } })),
+      `max_memory_bytes: input schema: #/properties/a: the keyword 'pattern' is outside the subset ${own} ` +
+        "(pattern stays refused: a regular expression run on a program's text can backtrack without end)",
+    ],
+    [
+      wasm(withSchema("t", { type: "object", properties: { a: { type: "number", multipleOf: -1 } } })),
+      "t: input schema: #/properties/a: multipleOf must be a positive integer for the runner to check it; " +
+        "pass validatesInput: true if the tool checks it",
+    ],
+    [
+      wasm({ mounts: [new Mount(new MemorySource({ s: "xx" }), "/it's/max_staged_bytes")], maxStagedBytes: 1 }),
+      "mounts[0] at '/it's/max_staged_bytes': its starting files hold 2 bytes, more than the 1 that " +
+        "maxStagedBytes allows",
+    ],
+  ]) {
+    throwsWith(refused, ERROR_CODES.INVALID, message);
+  }
+});
+
 testCase("a_front_door_recovers_after_trap_fuel_exhaustion_and_abort_cancel", async () => {
   const wv = freshFront();
   const trapWasm = loadWasm("trap_unreachable");
@@ -725,7 +796,7 @@ testCase("a_wrong_grant_or_limit_is_refused_by_name_before_the_module_is_compile
     [
       { grants: [{ hostPath: tmp, sandboxPath: "lib" }] },
       ERROR_CODES.INVALID,
-      "grants[0]: sandbox_path must be absolute, got 'lib'",
+      "grants[0]: sandboxPath must be absolute, got 'lib'",
     ],
     [
       {
