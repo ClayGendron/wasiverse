@@ -2509,6 +2509,105 @@ testCase("a_number_no_limit_can_hold_is_refused_and_the_process_lives", () => {
   }
 });
 
+// A tool's answer or a gate's that has no JSON form, and an answer read while a tool has left
+// `Object.prototype` changed, fail that call alone: the program reads the tool's internal error,
+// the record keeps the fault, and the process and the run go on. A child runs the calls, so an
+// abort is seen as the child's signal.
+testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
+  const script = `
+    import api from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const { tool, runWasm, runWasmAsync } = api;
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "tool_frames.wasm"))};
+    const call = JSON.stringify({ v: 1, id: 1, op: "call", tool: "give", args: {} }) + "\\n";
+    const give = (fn) => tool({ name: "give", description: "Give.", inputSchema: { type: "object" }, fn });
+    const cyclic = { a: 1 };
+    cyclic.self = cyclic;
+    let deep = 1;
+    for (let i = 0; i < 20000; i++) deep = [deep];
+    const values = {
+      function: () => () => 1,
+      symbol: () => Symbol("s"),
+      nan: () => NaN,
+      infinity: () => Infinity,
+      "nested nan": () => ({ n: [1, -Infinity] }),
+      cyclic: () => cyclic,
+      deep: () => deep,
+      "huge string": () => "x".repeat(64 << 20),
+      "a BigInt on the prototype": () => {
+        Object.prototype.planted = 1n;
+        return 1;
+      },
+      "an object on the prototype": () => {
+        Object.prototype.planted = { nested: 1 };
+        return 1;
+      },
+      "an error that cannot be read": () => {
+        throw Object.create(null);
+      },
+    };
+    const seen = {};
+    for (const [name, fn] of Object.entries(values)) {
+      for (const how of ["sync", "async"]) {
+        try {
+          const run = how === "sync" ? runWasm : runWasmAsync;
+          const done = await run(wasm, ["t"], { stdin: call, tools: [give(fn)] });
+          const line = done.stdout.toString().split("\\n")[0];
+          seen[name + " " + how] = [done.exitCode, line.slice(0, 200), done.tools.outcomes[0].fault !== null];
+        } catch (err) {
+          seen[name + " " + how] = ["threw", err.code, String(err.message).slice(0, 200)];
+        } finally {
+          delete Object.prototype.planted;
+        }
+      }
+    }
+    const gate = (fn) => ({ stdin: call, tools: [give(() => 1)], gate: fn });
+    for (const [name, fn] of Object.entries({
+      "gate throws what cannot be read": () => { throw Object.create(null); },
+      "gate leaves a BigInt on the prototype": () => { Object.prototype.planted = 1n; return true; },
+    })) {
+      try {
+        const done = runWasm(wasm, ["t"], gate(fn));
+        seen[name] = [done.exitCode, JSON.parse(done.stdout.toString().split("\\n")[0]).ok];
+      } catch (err) {
+        seen[name] = ["threw", err.code, String(err.message).slice(0, 200)];
+      } finally {
+        delete Object.prototype.planted;
+      }
+    }
+    console.log(JSON.stringify(seen));
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: REPO_ROOT,
+    timeout: 120000,
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  });
+  assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr.slice(-2000)}`);
+  assert.equal(proc.status, 0, proc.stderr.slice(-2000));
+  const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+  const failed = JSON.stringify({
+    v: 1,
+    id: 1,
+    ok: false,
+    error: { kind: "tool_error", message: "give failed (internal error)" },
+  });
+  for (const name of ["function", "symbol", "nan", "infinity", "nested nan", "cyclic", "deep", "an error that cannot be read"]) {
+    for (const how of ["sync", "async"]) {
+      assert.deepEqual(seen[`${name} ${how}`], [0, failed, true], `${name} ${how}`);
+    }
+  }
+  for (const name of ["a BigInt on the prototype", "an object on the prototype"]) {
+    for (const how of ["sync", "async"]) {
+      assert.deepEqual(seen[`${name} ${how}`], [0, JSON.stringify({ v: 1, id: 1, ok: true, value: 1 }), false], `${name} ${how}`);
+    }
+  }
+  for (const how of ["sync", "async"]) {
+    assert.equal(seen[`huge string ${how}`][0], 0, `huge string ${how}: ${seen[`huge string ${how}`]}`);
+  }
+  assert.deepEqual(seen["gate throws what cannot be read"], [0, false]);
+  assert.deepEqual(seen["gate leaves a BigInt on the prototype"], [0, true]);
+});
+
 // A panic in the addon is an error of the call with the library's code for any other failure,
 // the run or the session it happened in ends, and the process lives. The panic is planted by an
 // addon built with the `test-panic` feature; one built without it skips this check, unless

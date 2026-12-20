@@ -1,6 +1,6 @@
 "use strict";
 
-const { ERROR_CODES, invalid, checkMillis } = require("./errors.cjs");
+const { ERROR_CODES, invalid, checkMillis, describeError } = require("./errors.cjs");
 
 // A tool's failure the program reads as the tool's own error, with this message.
 class ToolError extends Error {
@@ -95,24 +95,43 @@ function fromWire(text) {
   });
 }
 
-// A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`.
+// A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`. A
+// value JSON has no form for, a number that is not finite, a function or a symbol where JSON
+// would write `null`, or a value that holds itself, throws, and the call fails as the tool's
+// fault, so no answer is changed on its way to the program.
 function toWire(value) {
+  const holding = new Set();
   const walk = (v) => {
     if (typeof v === "bigint") return { $bigint: v.toString() };
+    if (typeof v === "number" && !Number.isFinite(v)) {
+      throw new TypeError(`${v} has no JSON form`);
+    }
+    if (typeof v === "function" || typeof v === "symbol") {
+      throw new TypeError(`a ${typeof v} has no JSON form`);
+    }
+    if (v && typeof v === "object") {
+      if (holding.has(v)) throw new TypeError("a value that holds itself has no JSON form");
+      holding.add(v);
+      try {
+        return walkObject(v);
+      } finally {
+        holding.delete(v);
+      }
+    }
+    return v === undefined ? null : v;
+  };
+  const walkObject = (v) => {
     if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
       return { $bytes: Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64") };
     }
     if (Array.isArray(v)) return v.map(walk);
-    if (v && typeof v === "object") {
-      if (typeof v.toJSON === "function") return walk(v.toJSON());
-      // JSON drops `undefined` and functions; the tag shape is read from what remains.
-      const kept = Object.entries(v).filter(([, item]) => item !== undefined && typeof item !== "function");
-      if (kept.length === 1 && TAGS.includes(kept[0][0])) {
-        return { $object: [[kept[0][0], walk(kept[0][1])]] };
-      }
-      return Object.fromEntries(kept.map(([k, item]) => [k, walk(item)]));
+    if (typeof v.toJSON === "function") return walk(v.toJSON());
+    // JSON drops `undefined` and functions; the tag shape is read from what remains.
+    const kept = Object.entries(v).filter(([, item]) => item !== undefined && typeof item !== "function");
+    if (kept.length === 1 && TAGS.includes(kept[0][0])) {
+      return { $object: [[kept[0][0], walk(kept[0][1])]] };
     }
-    return v === undefined ? null : v;
+    return Object.fromEntries(kept.map(([k, item]) => [k, walk(item)]));
   };
   return JSON.stringify(walk(value));
 }
@@ -123,8 +142,15 @@ function refusal(err) {
   // A denial is a `ToolError` too, so it is asked first.
   if (err instanceof ToolDenied) return { kind: "denied", message: err.message };
   if (err instanceof ToolError) return { kind: "tool_error", message: err.message };
-  const message = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
-  return { kind: "fault", message };
+  // Reading what was thrown never throws, whatever it is.
+  try {
+    return {
+      kind: "fault",
+      message: err && typeof err === "object" && "message" in err ? String(err.message) : String(err),
+    };
+  } catch {
+    return { kind: "fault", message: describeError(err) };
+  }
 }
 
 // The tools of an options object, checked, as the native options carry them.

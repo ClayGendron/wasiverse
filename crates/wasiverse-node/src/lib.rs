@@ -13,7 +13,7 @@ mod process;
 mod snapshots;
 mod worker;
 
-use crate::convert::{coded_error, invalid, lib_err, text};
+use crate::convert::{MAX_JS_SAFE_INTEGER, coded_error, invalid, lib_err, text};
 use crate::events::{answer_of, next_json};
 use crate::planted::planted;
 use crate::process::{acquire_worker_pool, begin_env_task};
@@ -641,8 +641,8 @@ impl NativeRun {
     }
 
     #[napi(catch_unwind)]
-    pub fn answer(&self, answer: Value) -> Result<()> {
-        let answer = answer_of(&answer)?;
+    pub fn answer(&self, answer: String) -> Result<()> {
+        let answer = answer_of(&answer_json(&answer)?)?;
         run_or_end(&self.stepped.inner, || {
             self.stepped.with(|run| run.answer(answer).map_err(lib_err))
         })
@@ -817,8 +817,8 @@ impl NativeSession {
     }
 
     #[napi(catch_unwind)]
-    pub fn answer(&self, answer: Value) -> Result<()> {
-        let answer = answer_of(&answer)?;
+    pub fn answer(&self, answer: String) -> Result<()> {
+        let answer = answer_of(&answer_json(&answer)?)?;
         session_or_end(&self.session, || {
             self.session.answer(answer).map_err(lib_err)
         })
@@ -850,6 +850,46 @@ impl NativeSession {
     }
 }
 
+/// JavaScript's answer, sent as JSON text so that nothing but what the answer holds as its own
+/// reaches the addon, and no value JSON cannot carry reaches the conversion of a JavaScript value.
+fn answer_json(text: &str) -> Result<Value> {
+    serde_json::from_str(text)
+        .map(as_javascript_numbers)
+        .map_err(|e| {
+            coded_error(
+                "ERR_WASIVERSE_PROTOCOL",
+                format!("an answer that is not JSON: {e}"),
+            )
+        })
+}
+
+/// Every integer past 2^53 - 1 as the float it was in JavaScript. JSON text writes such a number
+/// as digits, but a JavaScript number never holds it exactly, so the answer reads it as the
+/// number JavaScript had, and a count past what a number holds stays a fault. A larger count
+/// comes tagged as a BigInt's digits.
+fn as_javascript_numbers(v: Value) -> Value {
+    match v {
+        Value::Number(n) if n.as_u64().is_some_and(|u| u > MAX_JS_SAFE_INTEGER) => {
+            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MAX))
+                .map_or(Value::Number(n), Value::Number)
+        }
+        Value::Number(n)
+            if n.as_i64()
+                .is_some_and(|i| i.unsigned_abs() > MAX_JS_SAFE_INTEGER) =>
+        {
+            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MIN))
+                .map_or(Value::Number(n), Value::Number)
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(as_javascript_numbers).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, as_javascript_numbers(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// Answer a file call at a close by calling `serve` with the call as a turn's file event, and
 /// reading its answer as a turn's. A call that fails, or an answer that is not a file's, is the
 /// mount's fault.
@@ -866,8 +906,8 @@ fn serve_by_call(
     }));
     let arg = env.to_js_value(&event).map_err(fault)?;
     let out = serve.call(None, &[arg]).map_err(fault)?;
-    let answer: Value = env.from_js_value(out).map_err(fault)?;
-    match answer_of(&answer).map_err(fault)? {
+    let answer: String = env.from_js_value(out).map_err(fault)?;
+    match answer_of(&answer_json(&answer).map_err(fault)?).map_err(fault)? {
         Answer::File(result) => result,
         _ => Err(FsError::fault(
             Errno::Io,
@@ -896,6 +936,15 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             true
         }
+    }
+
+    #[test]
+    fn an_answer_reads_a_number_past_2_53_as_the_float_javascript_held() {
+        let v = answer_json(r#"{"n": 1152921504606846976, "m": -1152921504606846976, "k": 7}"#)
+            .unwrap();
+        assert!(v["n"].is_f64() && v["m"].is_f64(), "{v}");
+        assert_eq!(v["k"].as_u64(), Some(7));
+        assert!(answer_json("{").is_err());
     }
 
     #[test]

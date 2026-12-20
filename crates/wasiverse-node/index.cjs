@@ -16,6 +16,7 @@ const {
   assertNoBigInt,
   errnoCode,
   fsError,
+  describeError,
 } = require("./lib/errors.cjs");
 const { MemorySource, Mount, prepareMounts } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -376,6 +377,35 @@ function outputCallback(ev, handlers) {
   return () => cb(chunk);
 }
 
+// The failure an answer of `kind` is sent as when it cannot be sent itself: the call it answers
+// fails as the caller's code failing would make it fail, and the run goes on.
+function faultOf(kind, message) {
+  switch (kind) {
+    case "file":
+      return { kind, error: { errno: "Io", message, is_fault: true } };
+    case "raw":
+      return { kind, responseB64: null };
+    default:
+      return { kind, error: { kind: "fault", message } };
+  }
+}
+
+// A string with each lone surrogate made U+FFFD, as a string reaches the addon in any other way.
+function wellFormed(_key, value) {
+  return typeof value === "string" && typeof value.toWellFormed === "function" ? value.toWellFormed() : value;
+}
+
+// An answer as the JSON text the addon reads. JSON carries only what the answer holds as its own,
+// never what a change to \`Object.prototype\` adds, and a value it cannot carry fails the call it
+// answers.
+function wire(answer) {
+  try {
+    return JSON.stringify(answer, wellFormed);
+  } catch (err) {
+    return JSON.stringify(faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`));
+  }
+}
+
 // The answer to an event on the JavaScript thread, or null for one that needs none.
 function serveSync(ev, handlers) {
   switch (ev.kind) {
@@ -525,7 +555,7 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
     const ev = rethrow(step);
     if (ev.kind === "done") return new Completed(ev.result);
     const answer = serveSync(ev, handlers);
-    if (answer !== null) rethrow(() => stepper.answer(answer));
+    if (answer !== null) rethrow(() => stepper.answer(wire(answer)));
   }
 }
 
@@ -547,8 +577,8 @@ async function driveAsync(stepper, handlers, signal, cancel) {
       if (ev.kind === "done") return new Completed(ev.result);
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs);
       if (answer === null) continue;
-      const { pending, ...wire } = answer;
-      rethrow(() => stepper.answer(wire));
+      const { pending, ...rest } = answer;
+      rethrow(() => stepper.answer(wire(rest)));
       if (pending) pending.then(() => running.ended(), () => running.ended());
     }
   } finally {
@@ -665,7 +695,7 @@ class Session {
   // file calls there, as at a close.
   run(code, options) {
     const handlers = this._start(code, options);
-    const serve = (ev) => serveSync(ev, this._handlers);
+    const serve = (ev) => wire(serveSync(ev, this._handlers));
     try {
       return driveSync(this._native, handlers, () => this._native.stepSync(serve));
     } finally {
@@ -699,7 +729,7 @@ class Session {
   // async.
   close() {
     const handlers = this._handlers;
-    this._native.close((ev) => serveSync(ev, handlers));
+    this._native.close((ev) => wire(serveSync(ev, handlers)));
     this._closing.abort();
     this._ended();
   }
