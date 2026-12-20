@@ -432,6 +432,36 @@ def test_the_crate_set_refuses_a_crate_out_of_order() -> None:
         crates.crate_set(meta)
 
 
+def test_every_crate_pins_a_published_crate_to_its_exact_version() -> None:
+    # A crate of the set may change in any release, so a crate that needs one names its exact
+    # version: no other 0.1.x of a part may be mixed with this release of the whole.
+    meta = metadata()
+    order = load("crates_release").ORDER
+    published = {p["name"]: p["version"] for p in meta["packages"] if p["name"] in order}
+    loose = [
+        f"{p['name']} needs {d['name']} at {d['req']}"
+        for p in meta["packages"]
+        for d in p["dependencies"]
+        if d["name"] in published and d["req"] != f"={published[d['name']]}"
+    ]
+    assert loose == []
+
+
+def test_the_crate_set_refuses_a_part_not_pinned_to_its_exact_version() -> None:
+    crates = load("crates_release")
+    meta = metadata()
+    crates.crate_set(meta)
+    for package in meta["packages"]:
+        if package["name"] == "wasiverse":
+            for dep in package["dependencies"]:
+                if dep["name"] == "wasiverse-core":
+                    dep["req"] = "^0.1.0"
+    with pytest.raises(
+        crates.SetError, match=r"wasiverse needs wasiverse-core at \^0\.1\.0, not exactly =0\.1\.0"
+    ):
+        crates.crate_set(meta)
+
+
 def test_crates_rehearsal_passes() -> None:
     done = run_script("crates_release", "rehearse")
     assert done.returncode == 0, done.stdout + done.stderr

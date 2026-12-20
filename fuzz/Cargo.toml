@@ -8,6 +8,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-wasiverse-core = { path = "../crates/wasiverse-core" }
-wasiverse-wasi-p1 = { path = "../crates/wasiverse-wasi-p1" }
+wasiverse-core = { workspace = true, default-features = true }
+wasiverse-wasi-p1 = { workspace = true }
 wat = { workspace = true }

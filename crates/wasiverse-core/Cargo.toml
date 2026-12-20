@@ -22,8 +22,8 @@ os-fs = ["wasiverse-wasi-p1/os-fs"]
 all-arch = ["wasmtime/all-arch"]
 
 [dependencies]
-wasiverse-catalog = { version = "0.1.0", path = "../wasiverse-catalog" }
-wasiverse-wasi-p1 = { version = "0.1.0", path = "../wasiverse-wasi-p1" }
+wasiverse-catalog = { workspace = true }
+wasiverse-wasi-p1 = { workspace = true }
 wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "gc", "gc-drc", "async"] }
 thiserror = { workspace = true }
 serde = { workspace = true }

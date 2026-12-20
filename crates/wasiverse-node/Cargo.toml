@@ -15,7 +15,7 @@ doctest = false
 
 [dependencies]
 # The front door alone: it runs, steps and serves every program this binding offers.
-wasiverse = { version = "0.1.0", path = "../wasiverse", default-features = false, features = ["download", "cranelift", "os-fs", "pooling", "cache"] }
+wasiverse = { workspace = true, features = ["download", "cranelift", "os-fs", "pooling", "cache"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 napi = { version = "2", default-features = false, features = ["napi9", "serde-json"] }

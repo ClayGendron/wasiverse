@@ -18,7 +18,7 @@ default = ["download"]
 download = ["dep:ureq", "dep:zstd"]
 
 [dependencies]
-wasiverse-catalog = { version = "0.1.0", path = "../wasiverse-catalog" }
+wasiverse-catalog = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 ureq = { workspace = true, optional = true }

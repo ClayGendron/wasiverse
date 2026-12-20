@@ -20,4 +20,4 @@ extension-module = ["pyo3/extension-module"]
 pyo3 = { workspace = true }
 # The front door alone, with the parts of the engine the extension is built with: the compiler,
 # the host file system, pooled instances and the compile cache.
-wasiverse = { version = "0.1.0", path = "../wasiverse", default-features = false, features = ["download", "cranelift", "os-fs", "pooling", "cache"] }
+wasiverse = { workspace = true, features = ["download", "cranelift", "os-fs", "pooling", "cache"] }

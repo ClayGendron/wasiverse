@@ -11,7 +11,10 @@ The set is the five crates the workspace publishes, in the order each needs the 
 `wasiverse-catalog`, `wasiverse-store`, `wasiverse-wasi-p1`, `wasiverse-core`, and `wasiverse`.
 Their versions come from `cargo metadata` (read from `--metadata`, else run offline). A crate the
 workspace would publish that is not in the set, a crate of the set the workspace does not publish,
-or a crate that needs one published after it, stops the script before anything is published.
+a crate that needs one published after it, or a crate that needs another of the set at any
+requirement but its exact version (`=0.1.0`), stops the script before anything is published. The
+four crates under `wasiverse` are its parts and may change in any release, so no other version of
+a part may be mixed with this one.
 `names` prints each crate's tarball name, `<crate>-<version>.crate`, one per line in that order;
 the release's build copies exactly those files, and every step after reads them by that name, never
 by a pattern: `wasiverse-*.crate` would also match `wasiverse-core-<version>.crate`.
@@ -91,6 +94,12 @@ def crate_set(metadata: dict[str, Any]) -> list[tuple[str, str]]:
         for dep in packages[name].get("dependencies") or []:
             if dep.get("path") and dep.get("kind") != "dev" and dep["name"] not in ORDER[:at]:
                 problems.append(f"{name} needs {dep['name']}, which is not published before it")
+            if dep["name"] in packages and dep["name"] in ORDER and dep.get("kind") != "dev":
+                exact = f"={packages[dep['name']]['version']}"
+                if dep.get("req") != exact:
+                    problems.append(
+                        f"{name} needs {dep['name']} at {dep.get('req')}, not exactly {exact}"
+                    )
     if problems:
         raise SetError("; ".join(problems))
     return [(name, str(packages[name]["version"])) for name in ORDER]
