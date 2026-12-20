@@ -1228,6 +1228,42 @@ testCase("a_handle_is_the_same_number_in_every_request_and_one_past_2_53_is_a_fa
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// A blocking call cannot see a signal aborted while it runs, but one aborted before it starts
+// stops it as a cancel does: a one-shot run runs nothing, and a turn ends its session.
+testCase("a_signal_aborted_before_a_blocking_call_stops_it_before_it_runs", () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const aborted = () => {
+    const abort = new AbortController();
+    abort.abort();
+    return abort.signal;
+  };
+  const seen = {};
+  const stoppedBefore = (done, what) => { seen[what] = [done.exitCode, done.stopped, done.fuelUsed]; };
+  try {
+    stoppedBefore(wv.runWasm(loadWasm("exit_code"), ["0"], { signal: aborted() }), "runWasm");
+    stoppedBefore(runWasm(loadWasm("exit_code"), ["0"], { signal: aborted() }), "the module's runWasm");
+    stoppedBefore(wv.run("plain", ["0"], { signal: aborted() }), "run");
+    assert.equal(wv.runWasm(loadWasm("exit_code"), ["0"], { signal: new AbortController().signal }).exitCode, 42);
+    const sess = wv.openSession("toy");
+    assert.equal(sess.run("one;").exitCode, 0);
+    stoppedBefore(sess.run("one;", { signal: aborted() }), "a session's run");
+    seen.endedReason = sess.endedReason;
+    const before = [null, "cancelled", null];
+    assert.deepEqual(seen, {
+      runWasm: before,
+      "the module's runWasm": before,
+      run: before,
+      "a session's run": before,
+      endedReason: "cancelled",
+    });
+    throwsWith(() => sess.run("one;"), ERROR_CODES.SESSION_ENDED, "the session has ended: cancelled");
+    assert.throws(() => wv.run("toy", [], { signal: {} }), (err) => err.message === "signal must be an AbortSignal");
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
 // A mount's answer that cannot be read fails the call it answered, and the session goes on to
 // serve the next turn's calls.
 testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async () => {

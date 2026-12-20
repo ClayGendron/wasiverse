@@ -825,10 +825,14 @@ class Session {
 
   // A quit ends the turn with the program's shutdown, and a mount the caller serves answers its
   // file calls there, as at a close.
+  // A blocking turn cannot see its signal aborted while it runs, but one aborted before it starts
+  // stops the turn before its code runs, as `runAsync` does.
   run(code, options) {
+    const signal = checkSignal(ownValue(options, "signal"));
     const handlers = this._start(code, options);
     const serve = (ev) => wire(serveSync(ev, this._handlers));
     try {
+      if (signal?.aborted) this._native.cancelTurn();
       return driveSync(this._native, handlers, () => this._native.stepSync(serve));
     } catch (err) {
       this._abandon(handlers);
@@ -986,9 +990,13 @@ class Wasiverse {
   }
 
   // Run a downloaded catalog program by name or alias, and wait for it to end.
+  // A signal aborted before the call starts stops the run before it runs anything; one aborted
+  // while it runs cannot be seen until it returns.
   run(program, args, options) {
+    const signal = checkSignal(ownValue(options, "signal"));
     const { stepper, handlers } = this._start(program, args, options);
     try {
+      if (signal?.aborted) stepper.cancel();
       return driveSync(stepper, handlers);
     } finally {
       stepper.close();
@@ -1006,9 +1014,12 @@ class Wasiverse {
   }
 
   // Run a WebAssembly module of the caller's own; `args` is the list it sees, its name first.
+  // A signal aborted before the call starts stops the run, as for `run`.
   runWasm(wasm, args, options) {
+    const signal = checkSignal(ownValue(options, "signal"));
     const { stepper, handlers } = this._startWasm(wasm, args, options);
     try {
+      if (signal?.aborted) stepper.cancel();
       return driveSync(stepper, handlers);
     } finally {
       stepper.close();
