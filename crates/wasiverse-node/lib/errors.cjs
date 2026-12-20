@@ -151,6 +151,22 @@ function ownOptions(value, what = "options") {
   return own(value);
 }
 
+// Each key of an object the caller gave that is not one of `known` is refused by name, so a
+// misspelt option never passes as one left out.
+function refuseUnknown(o, known, prefix = "") {
+  for (const key of Object.keys(o)) {
+    if (!known.has(key)) throw invalid(`${prefix}unknown option '${key}'`);
+  }
+}
+
+// A switch: true or false, or `undefined` or `null` for its default. Any other value is refused,
+// never read as true or false by how it looks.
+function checkSwitch(value, name, fallback = false) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "boolean") throw invalid(`${name} must be true or false`);
+  return value;
+}
+
 // The value of `key` that `value` holds as its own, or undefined.
 function ownValue(value, key) {
   return value !== null && typeof value === "object" && Object.hasOwn(value, key) ? value[key] : undefined;
@@ -307,6 +323,8 @@ module.exports = {
   own,
   ownOptions,
   ownValue,
+  refuseUnknown,
+  checkSwitch,
   assertNoBigInt,
   mapJsErrno,
   errnoCode,

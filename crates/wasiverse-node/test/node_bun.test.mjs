@@ -1388,6 +1388,48 @@ testCase("a_time_limit_past_a_timers_reach_still_waits", async () => {
   }
 });
 
+// An option a call does not take is refused by name, in every options object, and a value of
+// the wrong type is refused, never passed over as if it were left out.
+testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type", () => {
+  const store = sessionStore();
+  const wv = storeFront(store);
+  const wasm = loadWasm("exit_code");
+  const t = (extra) => tool({ name: "t", description: "d", inputSchema: {}, fn: () => 1, ...extra });
+  const host = { hostPath: tmpWasmDir, sandboxPath: "/g" };
+  try {
+    for (const [call, message] of [
+      [() => wv.runWasm(wasm, ["0"], { onStdout: () => {}, timeoutMS: 5 }), "output comes to onOutput(chunk), whose chunk.stream says which stream"],
+      [() => wv.runWasm(wasm, ["0"], { timeoutMS: 5, onStderr: () => {} }), "unknown option 'timeoutMS'"],
+      [() => wv.runWasm(wasm, ["0"], { determinism: { onStdout: 1, sortReadir: true } }), "unknown option 'determinism.onStdout'"],
+      [() => new Wasiverse({ onStdout: 1, stroe: "/x" }), "unknown option 'onStdout'"],
+      [() => wv.runWasm(wasm, ["0"], { grants: [{ ...host, writeable: true }] }), "unknown option 'grants[0].writeable'"],
+      [() => t({ timeoutMS: 5 }), "t: unknown option 'timeoutMS'"],
+      [() => wv.makeSnapshot("toy", { code: "one;", pakages: [] }), "unknown option 'pakages'"],
+      [() => wv.openSession("toy").run("one;", { onStdout: () => {} }), "output comes to onOutput(chunk), whose chunk.stream says which stream"],
+      [() => wv.runWasm(wasm, ["0"], { cwd: 5 }), "cwd must be a string"],
+      [() => wv.runWasm(wasm, ["0"], { entrypoint: 5 }), "entrypoint must be a string"],
+      [() => wv.runWasm(wasm, ["0"], { outputKeep: 1 }), 'outputKeep must be "head" or "tail"'],
+      [() => wv.runWasm(wasm, ["0"], { localImports: 1 }), "unknown option 'localImports'"],
+      [() => wv.run("toy", [], { localImports: "yes" }), "localImports must be true or false"],
+      [() => wv.runWasm(wasm, ["0"], { grants: [{ ...host, writable: "false" }] }), "grants[0].writable must be true or false"],
+      [() => new Wasiverse({ disableCache: "no" }), "disableCache must be true or false"],
+      [() => new Wasiverse({ pooling: 1 }), "pooling must be true or false"],
+      [() => t({ readOnly: "yes" }), "t: readOnly must be true or false"],
+      [() => t({ validatesInput: 1 }), "t: validatesInput must be true or false"],
+      [() => wv.makeSnapshot("toy", { code: 1n }), "makeSnapshot's code must be a string"],
+      [() => wv.makeSnapshot("toy", { packages: [1n] }), "packages must be an array of strings, or null"],
+    ]) {
+      assert.throws(
+        call,
+        (err) => err.code === ERROR_CODES.INVALID && err.message === message,
+        message
+      );
+    }
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
 testCase("a_tool_past_its_time_limit_is_answered_timeout_in_an_async_run", async () => {
   const wasm = loadWasm("tool_frames");
   const slow = tool({

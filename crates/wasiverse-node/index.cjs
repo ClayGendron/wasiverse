@@ -16,6 +16,8 @@ const {
   own,
   ownOptions,
   ownValue,
+  refuseUnknown,
+  checkSwitch,
   assertNoBigInt,
   errnoCode,
   fsError,
@@ -104,7 +106,11 @@ function checkGrants(grants) {
     if (typeof g.hostPath !== "string" || typeof g.sandboxPath !== "string") {
       throw invalid(`grants[${i}] needs hostPath and sandboxPath strings`);
     }
-    return { hostPath: g.hostPath, sandboxPath: g.sandboxPath, writable: Boolean(g.writable) };
+    for (const key of Object.keys(g)) {
+      if (!GRANT_KEYS.has(key)) throw invalid(`unknown option 'grants[${i}].${key}'`);
+    }
+    const writable = checkSwitch(g.writable, `grants[${i}].writable`);
+    return { hostPath: g.hostPath, sandboxPath: g.sandboxPath, writable };
   });
 }
 
@@ -153,6 +159,8 @@ const COMMON_KEYS = [
   "tools", "gate", "determinism", "results", "figures",
 ];
 const RUN_KEYS = ["stdin", "outputKeep", "onOutput", "signal", "entrypoint", "allowHostCall"];
+const GRANT_KEYS = new Set(["hostPath", "sandboxPath", "writable"]);
+const SNAPSHOT_FROM_KEYS = new Set(["code", "packages"]);
 const KEYS = {
   run: new Set([...COMMON_KEYS, ...RUN_KEYS, "snapshot"]),
   // A module of the caller's own starts from no snapshot and has no Python import path.
@@ -170,11 +178,31 @@ const KEYS = {
   ]),
 };
 
+// The calls whose output streams come to `onOutput`, where a stream's own callback is pointed
+// there by name.
+const OUTPUT_KINDS = new Set(["run", "wasm", "session", "turn"]);
+
 function checkKeys(o, kind, prefix = "") {
-  if (o.onStdout !== undefined || o.onStderr !== undefined) return;
   for (const key of Object.keys(o)) {
-    if (!KEYS[kind].has(key)) throw invalid(`unknown option '${prefix}${key}'`);
+    if (KEYS[kind].has(key)) continue;
+    if (OUTPUT_KINDS.has(kind) && (key === "onStdout" || key === "onStderr")) {
+      throw invalid("output comes to onOutput(chunk), whose chunk.stream says which stream");
+    }
+    throw invalid(`unknown option '${prefix}${key}'`);
   }
+}
+
+// A text option, or `undefined` when left out.
+function checkText(value, name) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw invalid(`${name} must be a string`);
+  return value;
+}
+
+function checkOutputKeep(value) {
+  if (value === undefined || value === null) return undefined;
+  if (value !== "head" && value !== "tail") throw invalid('outputKeep must be "head" or "tail"');
+  return value;
 }
 
 function prepareOptions(options, kind) {
@@ -191,10 +219,10 @@ function prepareOptions(options, kind) {
   };
   const native = {
     env: checkEnv(o.env),
-    cwd: o.cwd,
+    cwd: checkText(o.cwd, "cwd"),
     root: o.root,
     importPath: o.importPath,
-    localImports: o.localImports,
+    localImports: o.localImports === undefined ? undefined : checkSwitch(o.localImports, "localImports"),
     grants: checkGrants(o.grants),
     mounts: mounts.native,
     maxMemoryBytes: normalizeU64Opt(o.maxMemoryBytes, "maxMemoryBytes"),
@@ -224,9 +252,9 @@ function prepareOptions(options, kind) {
     }
   } else {
     native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
-    native.outputKeep = o.outputKeep;
+    native.outputKeep = checkOutputKeep(o.outputKeep);
     native.streamOutput = handlers.onOutput !== null;
-    native.entrypoint = o.entrypoint;
+    native.entrypoint = checkText(o.entrypoint, "entrypoint");
     native.allowHostCall = o.allowHostCall;
   }
   assertNoBigInt(native, "options");
@@ -254,9 +282,6 @@ function jsonOf(native) {
 
 // The output callback, which receives each piece of output as `{ stream, data, truncated }`.
 function checkOutput(o) {
-  if (o.onStdout !== undefined || o.onStderr !== undefined) {
-    throw invalid("output comes to onOutput(chunk), whose chunk.stream says which stream");
-  }
   return checkFunction(o.onOutput, "onOutput");
 }
 
@@ -269,7 +294,7 @@ function prepareTurn(options, session) {
     timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
-    outputKeep: o.outputKeep,
+    outputKeep: checkOutputKeep(o.outputKeep),
     streamOutput: onOutput !== null,
   };
   assertNoBigInt(native, "options");
@@ -826,8 +851,8 @@ class Wasiverse {
           jsonOf({
             store: o.store,
             cacheDir: o.cacheDir,
-            disableCache: Boolean(o.disableCache),
-            pooling: Boolean(o.pooling),
+            disableCache: checkSwitch(o.disableCache, "disableCache"),
+            pooling: checkSwitch(o.pooling, "pooling"),
             testCatalogPath: testCatalog(ownTestCatalog(options) ?? testCatalogPath),
             protected: protectedDirs,
           })
@@ -925,9 +950,20 @@ class Wasiverse {
       throw invalid("makeSnapshot takes { code } or { packages }");
     }
     const given = own(from);
+    refuseUnknown(given, SNAPSHOT_FROM_KEYS);
     const what = {};
-    if (given.code !== undefined) what.code = given.code;
-    if (given.packages !== undefined) what.packages = given.packages;
+    if (given.code !== undefined) {
+      if (typeof given.code !== "string") throw invalid("makeSnapshot's code must be a string");
+      what.code = given.code;
+    }
+    if (given.packages !== undefined) {
+      const list = given.packages;
+      const strings =
+        list === null ||
+        (Array.isArray(list) && Object.keys(list).length === list.length && list.every((p) => typeof p === "string"));
+      if (!strings) throw invalid("packages must be an array of strings, or null");
+      what.packages = list === null ? null : [...list];
+    }
     const { image, rest } = takeSnapshot(options);
     const { native } = prepareOptions(rest, "session");
     const whatText = jsonOf(what);

@@ -1,6 +1,14 @@
 "use strict";
 
-const { ERROR_CODES, invalid, checkMillis, describeError, own } = require("./errors.cjs");
+const {
+  ERROR_CODES,
+  invalid,
+  checkMillis,
+  describeError,
+  own,
+  refuseUnknown,
+  checkSwitch,
+} = require("./errors.cjs");
 
 // A tool's failure the program reads as the tool's own error, with this message.
 class ToolError extends Error {
@@ -22,6 +30,9 @@ class ToolDenied extends ToolError {
 }
 
 const HINTS = ["readOnly", "destructive", "idempotent", "openWorld"];
+const TOOL_KEYS = new Set([
+  "name", "description", "inputSchema", "outputSchema", "fn", "timeoutMs", "validatesInput", ...HINTS,
+]);
 
 // A tool a program may call: its name, its description, the schema its arguments must fit, and
 // the function that answers. `timeoutMs` bounds how long an async run waits for the function.
@@ -36,6 +47,7 @@ class Tool {
       throw invalid(`${name}: inputSchema must be an object`);
     }
     if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
+    refuseUnknown(spec, TOOL_KEYS, `${name}: `);
     if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
       checkMillis(spec.timeoutMs, `${name}: timeoutMs`, `${name}: timeoutMs must be a positive number`);
     }
@@ -45,8 +57,8 @@ class Tool {
     this.outputSchema = spec.outputSchema ?? null;
     this.fn = fn;
     this.timeoutMs = spec.timeoutMs ?? null;
-    this.validatesInput = Boolean(spec.validatesInput);
-    for (const hint of HINTS) this[hint] = Boolean(spec[hint]);
+    this.validatesInput = checkSwitch(spec.validatesInput, `${name}: validatesInput`);
+    for (const hint of HINTS) this[hint] = checkSwitch(spec[hint], `${name}: ${hint}`);
     Object.freeze(this);
   }
 
