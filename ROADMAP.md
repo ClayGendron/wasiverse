@@ -382,11 +382,11 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** Each reason names the type it got, as Python's do, and an errno this version does not know is named as one.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:described`, `crates/wasiverse-node/lib/mounts.cjs:checkedStat`, `crates/wasiverse-node/lib/mounts.cjs:lookalikeErrno`.
 
-### The record after a stop inside a write
+### The record after a stop inside a call
 
-- **Today.** When the caller's signal or the time limit lands inside an async write, two calls are in flight on JavaScript's thread. The record names both syncs `ECANCELED` and refused, though both writes reached the mount.
-- **Wanted.** No second call starts after a stop, and the record names what the mount took.
-- **Where.** `crates/wasiverse-node/index.cjs:driveAsync`.
+- **Today.** In `runAsync`, the caller's signal or the time limit that lands inside a call ends the race before the call settles. The library then awaits the call, but records it `ECANCELED` and refused even when the provider applied it. So a committing close or a write the mount took is named refused, with cause `denied`.
+- **Wanted.** An answer that settles within the grace is kept, and the record names what the mount took.
+- **Where.** `crates/wasiverse-node/index.cjs:race`, `crates/wasiverse-node/index.cjs:serveAsync`, `crates/wasiverse-node/index.cjs:driveAsync`.
 
 ### The addon, its loader, and its types
 
@@ -512,9 +512,27 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A mount's panic leaves a healthy mount's files closed
 
-- **Today.** A panic in a mount Rust serves closes nothing, by design. A second, healthy mount's open files get no close either, in a turn and in the shutdown. A panic in a shutdown's close panics out of `close()`, `run` at a quit, a drop between turns, and `abandon()`. The process lives, and the mount that panicked is not called again.
+- **Today.** A panic in a mount Rust serves closes nothing on any mount while it unwinds, by design. So a second, healthy mount's open files get no close, in a turn and in the shutdown. A panic in a close made as a shutdown panics out of `close()`, `run` at a quit, a drop between turns, and an `abandon()` or a drop once the turn has finished. The process lives. The provider that panicked is not called again in the session, at any path it is mounted at. Only a caller that steps by hand, catches its own panic, and keeps the session gets the healthy mount's closes, with `commit` false, at its drop.
 - **Wanted.** The healthy mount's files close with `commit` false, and the panic reaches the caller as an error.
 - **Where.** `crates/wasiverse/src/session.rs:shut_down`, `crates/wasiverse/src/session.rs:finish_closed`.
+
+### A leave during a cancel's closes sends each close once
+
+- **Today.** In Node's `runAsync`, a caller whose code throws while it answers a close made after a cancel leaves the run. The leave then sends a second close with `commit` false for the file whose close it was answering. The page tells a provider to treat a close of a handle it no longer holds as done.
+- **Wanted.** The leave skips a handle whose close was answered, so each file gets one close.
+- **Where.** `crates/wasiverse/src/drive.rs:Run::leave`, `crates/wasiverse/src/drive.rs:HostSide::closed_answer`.
+
+### Staged bytes after a Node one-shot panic are freed at once
+
+- **Today.** A panic in the addon that ends a Node one-shot run leaves the path adapter holding its staged bytes and handles until garbage collection. The budget belongs to that call alone, so no later run is short of room.
+- **Wanted.** The adapter is ended as the call throws, and its bytes go at once.
+- **Where.** `crates/wasiverse-node/index.cjs:Wasiverse.run`, `crates/wasiverse-node/index.cjs:Wasiverse.runAsync`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter.end`.
+
+### A time limit in a turn's hand-over stops the turn
+
+- **Today.** In Node's `runAsync`, a time limit that lands while an async provider serves a finished turn's hand-over, or a one-shot run's closes at its exit, cuts the call short after the grace, and that mount is called no more. The hand-over goes on with the other mounts while the cut-off call is still pending, so their syncs and committing closes overlap it. The turn returns with `stopped` null.
+- **Wanted.** The turn is stopped `timeout`, as a cancel in the hand-over stops it `cancelled`. Each file still open is closed with `commit` false.
+- **Where.** `crates/wasiverse-node/index.cjs:serveAsync`, `crates/wasiverse-core/src/session.rs:SessionMachine`.
 
 ### An idle or lifetime ending lets go of staged bytes at once
 
@@ -525,8 +543,8 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 ### An async handle provider in Python is told of its files at an abandon
 
 - **Today.** A Python `async def` handle provider gets no close for any open file at a Ctrl-C, a timeout, or a cancel. Its handles are never released. The page says it is told nothing.
-- **Wanted.** Each open file gets one close with `commit` false, awaited.
-- **Where.** `python/wasiverse/_session.py` (`_door_abort`), `python/wasiverse/_mounts.py:_HandleMountAdapter`.
+- **Wanted.** Each open file gets one close with `commit` false, awaited one at a time under a bounded drain. The drain awaits the shielded closes again at each cancel, and cuts off a close that has not returned by its bound. A plain `asyncio.shield` is not sound: a second cancel ends the caller's wait while the closes go on after the caller has left, and a close that never returns holds the leave.
+- **Where.** `python/wasiverse/_session.py` (`_door_abort`), `python/wasiverse/_drive.py` (`drain`, `_drive_async`), `python/wasiverse/_mounts.py:_HandleMountAdapter`.
 
 ### The pages state the races at an ending
 
