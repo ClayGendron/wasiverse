@@ -1,12 +1,30 @@
 # Your First Run in Python
 
-In this tutorial you run Python code in the sandbox from a Python script. You give the program a folder to read and a folder to write, watch the sandbox refuse what you did not give it, stop a program that never ends, and check a result the way a service should. It takes about ten minutes.
+In this tutorial you run Python in a sandbox from a Python script. You install wasiverse and download Python. You run one line, give the program a folder to read and one to write, and see the sandbox refuse what you did not grant. You stop a loop that never ends, and you learn to check a result. It takes about ten minutes.
 
-You need Python 3.11 or later, with `pip install wasiverse` or `uv add wasiverse` done. Write each step into one script, `first_run.py`, below the step before it, and run the script after each step.
+This lesson is also written for [Node and Bun](first-run-node.md) and [Rust](first-run-rust.md).
+
+You need Python 3.11 or later and a network connection for the one download. [Install](#install) installs wasiverse with `pip install wasiverse`. The first step downloads Python with `wasiverse.download("python")`.
+
+## Install
+
+Make a folder for the tutorial, and install the package.
+
+```sh
+mkdir first-run
+cd first-run
+pip install wasiverse
+```
+
+With uv, run `uv init` and then `uv add wasiverse` in place of the last line, and run the script below with `uv run`.
+
+Make a file named `first_run.py` in the folder. Each step below adds code to the end of that file. Run it after each step with `python first_run.py`. The script runs from the start each time. The output under each step is what that step adds.
 
 ## Run One Line
 
-A program's files are not part of the package. `download` fetches the Python program once, checks every file, and keeps it for later runs. `run` runs it and returns the result.
+wasiverse runs programs built as WebAssembly, and the package holds none of them. `download` fetches a program once into the store, a folder on your machine. It checks each file against the hash its release pins. A later call finds the files there and fetches nothing.
+
+`run` takes the program's name and its arguments. Here the arguments are `-c` and one line of Python. `run` waits for the program to end and returns its result.
 
 ```python
 import wasiverse
@@ -14,18 +32,22 @@ import wasiverse
 # fetch Python once, then run one line of it
 wasiverse.download("python")
 done = wasiverse.run("python", ["-c", "print(6 * 7)"])
-print(done.exit_code, done.stdout.decode(), end="")
+print(done.stdout.decode(), end="")
+print("exit code:", done.exit_code)
 ```
 
 ```text
-0 42
+42
+exit code: 0
 ```
 
-The program exited with status 0 and printed `42`. Its output comes back as bytes, which is why the script decodes it.
+The line ran inside the sandbox. It could reach none of your files and no network. `stdout` holds what the program printed, as bytes, which is why the script decodes it. `exit_code` is its exit status.
 
-## Give It a Folder
+## Give the Program Folders
 
-The program has no files of yours until you grant a folder. Here it reads a sales file from one folder and writes its total into another. The first folder is read-only. The second is writable.
+A program sees none of your files until you grant it a folder. A grant names your folder and the path where the program sees it. A grant is read-only unless it says `writable=True`.
+
+This step makes a folder `data` that holds a CSV of sales, and a folder `out` for the result. The program reads the CSV, totals it, prints the total, and writes it to `/out/total.txt`. Then your script reads the file the program wrote.
 
 ```python
 from pathlib import Path
@@ -47,19 +69,19 @@ print("total", total)
 grants = [Grant("data", "/data"), Grant("out", "/out", writable=True)]
 done = wasiverse.run("python", ["-c", code], grants=grants)
 print(done.stdout.decode(), end="")
-print("on your machine:", Path("out/total.txt").read_text())
+print("out/total.txt holds", Path("out/total.txt").read_text())
 ```
 
 ```text
 total 245
-on your machine: 245
+out/total.txt holds 245
 ```
 
-The program saw your `data` folder at `/data` and your `out` folder at `/out`. What it wrote in `/out` is in `out/total.txt` on your machine.
+The program saw your `data` folder as `/data`, and your `out` folder as `/out`. What it wrote to `/out` is in your `out` folder.
 
 ## See What It Cannot Do
 
-Now ask for two things you did not give: a write to the read-only folder, and a file outside every grant.
+Now ask for two things you did not give. The first is a write to `/data`, which the program may only read. The second is `/etc/passwd`, a path outside every grant.
 
 ```python
 # a write to a read-only folder, and a file no grant holds
@@ -73,52 +95,63 @@ PermissionError: [Errno 63] Operation not permitted: '/data/sales.csv'
 FileNotFoundError: [Errno 44] No such file or directory: '/etc/passwd'
 ```
 
-The write was refused, and your file is unchanged. `/etc/passwd` is not hidden from the program. For the program it does not exist, because no grant holds it.
+Each program raised an error and printed it on its standard error, `stderr`. The write was refused, and your file is unchanged. `/etc/passwd` is not hidden from the program. For the program it does not exist, because no grant holds it.
 
-## Stop a Program That Never Ends
+## Stop a Loop That Never Ends
 
-A program can loop forever. Fuel counts the instructions a program runs. Set a fuel limit, and the program stops at that count, on any machine.
+A program can run forever. `max_fuel` limits the instructions a program may run. A billion is enough to start Python and run a short script. The loop below uses up the rest, and the sandbox stops the program where it stands.
 
 ```python
-# a loop that never ends stops at the fuel limit
-done = wasiverse.run("python", ["-c", "while True: pass"], max_fuel=50_000_000)
-print(done.exit_code, done.stopped)
+# a loop that never ends, stopped after a billion instructions
+done = wasiverse.run("python", ["-c", "while True: pass"], max_fuel=1_000_000_000)
+print("stopped:", done.stopped)
+print("exit code:", done.exit_code)
 ```
 
 ```text
-None out of fuel
+stopped: out of fuel
+exit code: None
 ```
 
-A stopped program has no exit code. `stopped` says why it was stopped.
+`stopped` says why the sandbox stopped the program. `exit_code` is `None`, because the program never exited. Fuel counts instructions, not time, so the loop stops at the same point on a fast machine and a slow one.
 
 ## Check the Result
 
-A result is a success only when three things hold. The program was not stopped, it exited with status 0, and none of its output was cut at the output limit. Check all three.
+A program that fails does not make `run` raise. Its result says what went wrong, in three fields.
+
+- `stopped` is `None` when nothing stopped the program.
+- `exit_code` is 0 when the program exited without an error.
+- `truncated` is empty when no output passed its limit.
+
+Check all three before you trust what a program printed. This step runs three programs. The first goes well. The second raises an error. The third prints more than a limit of 10 bytes, set with `max_output_bytes`.
 
 ```python
-def succeeded(done: wasiverse.Completed) -> bool:
+# a run went well when nothing stopped it, it exited 0, and no output was cut
+def went_well(done: wasiverse.Completed) -> bool:
     return done.stopped is None and done.exit_code == 0 and not done.truncated
 
 
-print(succeeded(wasiverse.run("python", ["-c", "print(6 * 7)"])))
-print(succeeded(done))
+fine = wasiverse.run("python", ["-c", "print('done')"])
+raised = wasiverse.run("python", ["-c", "1 / 0"])
+cut = wasiverse.run("python", ["-c", "print('x' * 100)"], max_output_bytes=10)
+for name, done in [("fine", fine), ("raised", raised), ("cut", cut)]:
+    print(f"{name}:", went_well(done), done.stopped, done.exit_code, done.truncated)
 ```
 
 ```text
-True
-False
+fine: True None 0 ()
+raised: False None 1 ()
+cut: False None 0 ('stdout',)
 ```
 
-The first run succeeded. The second is the loop you stopped.
+The second program raised `ZeroDivisionError`, so Python exited with status 1. The third exited with status 0, and yet its output was cut. An exit status alone would have missed it.
 
 ## What You Did
 
-You ran Python in the sandbox, gave it one folder to read and one to write, saw it refused everything else, stopped a runaway loop with fuel, and checked a result in full.
+You downloaded Python once and ran it in a sandbox. You granted it one folder to read and one to write. You saw it refused a write to the read-only folder and a file outside every grant. You stopped a loop with a fuel limit. You checked a fine run, a raised error, and a cut run on their three fields.
 
-- [Build an Agent Loop](agent-loop.md) puts a model in the loop.
-- [Give a Program Files](files.md) and [Set Limits](limits.md) go further with what you did here.
-- [Python](python.md) lists every function and option.
+[Build an Agent Loop in Python](agent-loop.md) puts a model in the loop. [Give a Program Files](files.md) and [Set Limits](limits.md) go further with what you did here. [Python](python.md) lists every function and option, and [Grants and Limits](sandbox.md#limits) gives each limit's default.
 
 ## In One Line
 
-`run` starts a program with only the folders you grant, under limits you set, and a result is a success only when it was not stopped, exited 0, and was not cut.
+Download a program once, run it with only the folders it needs and a fuel limit, and trust a result only when `stopped` is `None`, `exit_code` is 0, and `truncated` is empty.

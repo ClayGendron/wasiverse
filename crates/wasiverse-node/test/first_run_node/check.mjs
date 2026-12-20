@@ -2,8 +2,10 @@
 const wentWell = (done) =>
   done.stopped === null && done.exitCode === 0 && done.truncated.length === 0;
 
-const long = run("python", ["-c", "print('x' * 100)"], { maxOutputBytes: 10 });
-console.log("cut:", long.truncated.join(", "), "and exit code:", long.exitCode);
-for (const [name, done] of Object.entries({ first, totaled, refused, runaway, long })) {
-  console.log(name, wentWell(done));
+const fine = run("python", ["-c", "print('done')"]);
+const raised = run("python", ["-c", "1 / 0"]);
+const cut = run("python", ["-c", "print('x' * 100)"], { maxOutputBytes: 10 });
+for (const [name, done] of Object.entries({ fine, raised, cut })) {
+  const { stopped, exitCode, truncated } = done;
+  console.log(`${name}:`, wentWell(done), stopped, exitCode, JSON.stringify(truncated));
 }

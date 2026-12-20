@@ -50,7 +50,7 @@ EXAMPLES = {
 LESSONS = {
     "first-run-node.md": (
         "first_run_node",
-        ("download", "first_line", "folders", "refused", "fuel", "check"),
+        ("first_line", "folders", "refused", "fuel", "check"),
         ("python",),
     ),
     "agent-loop-node.md": (

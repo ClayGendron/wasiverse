@@ -1,16 +1,17 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
+// a file to read, and a folder to write in
 mkdirSync("data", { recursive: true });
-mkdirSync("out", { recursive: true });
 writeFileSync("data/sales.csv", "region,amount\neast,165\nwest,80\n");
+mkdirSync("out", { recursive: true });
 
 const code = `
-rows = open("/data/sales.csv").read().splitlines()[1:]
-total = sum(int(row.split(",")[1]) for row in rows)
+import csv
+rows = list(csv.DictReader(open("/data/sales.csv")))
+total = sum(int(row["amount"]) for row in rows)
 open("/out/total.txt", "w").write(str(total))
 print("total", total)
 `;
-// data is read-only, and out is writable
 const grants = [
   { hostPath: "data", sandboxPath: "/data" },
   { hostPath: "out", sandboxPath: "/out", writable: true },

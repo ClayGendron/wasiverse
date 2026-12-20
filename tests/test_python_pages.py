@@ -41,11 +41,11 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("3646f3ab4ad9", NEW, None),
     ],
     "first-run.md": [
-        ("69e7de4e1a8c", NEW, None),
-        ("6aae01def74b", AFTER, None),
+        ("cc54c55faff0", NEW, None),
+        ("1dc9ff28d22d", AFTER, None),
         ("051338b30594", AFTER, None),
-        ("242e507840f5", AFTER, None),
-        ("d8bdb35b53a0", AFTER, None),
+        ("8390a185b119", AFTER, None),
+        ("3d19a3e41c14", AFTER, None),
     ],
     "python.md": [
         ("17bfc841c656", NEW, None),
