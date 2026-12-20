@@ -1,6 +1,6 @@
 # A Run or a Session
 
-An agent works in steps. The model writes some code, reads what it printed, and writes the next piece. You decide how each step runs. It can be a fresh run, a turn in a session, or a turn in a copy made from a snapshot.
+An agent works in steps. The model writes some code, reads what it printed, and writes the next piece. It loads data in one step, looks at it in the next, and builds on what it found. A run starts a program, runs it to the end, and throws its memory away. That suits a one-off task. If every step starts from nothing, every step pays to load the data again. You decide how each step runs. It can be a fresh run, a turn in a session, or a turn in a copy made from a snapshot.
 
 This page does one task all three ways and measures each one. The measure is fuel, the count of WebAssembly instructions a program runs. Fuel counts work, not time, and it comes out the same on a fast machine and a slow one. Some of Python's packages draw random bytes as they load, and their work depends on those bytes. A run that imports pandas can differ by a few hundred thousand instructions from the last one.
 

@@ -48,11 +48,35 @@ It is not Node.js, V8, or Bun. It provides a curated set of their interfaces.
 
 There is no npm and no lookup of a package by name in `node_modules`. A script imports other files by path.
 
+### A JavaScript Session
+
+A JavaScript turn is a global script, and it may use top-level `await`. `let`, `const`, `class`, and `function` declarations carry to later turns. The last expression's value prints as `console.log` prints it, and a declaration prints nothing. Timers and promises finish inside the turn.
+
+A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead.
+
+A turn's exit status follows Node's rules.
+
+- An uncaught error or an unhandled rejection gives the turn status 1, and the session goes on.
+- `process.exitCode` set in a turn is that turn's status.
+- A timer that throws prints its error and gives the turn status 1. The turn's other timers still run.
+- `process.exit(n)` ends the session.
+- A top-level `await` that never settles ends the session too, with status 13.
+
+A turn reads its own standard input with `require("fs").readFileSync(0, "utf8")` or `process.stdin.readAllSync()`.
+
+Open the session as `bun` to run TypeScript turns, where `const n: number = 6; n * 7` prints `42`.
+
 ## Perl
 
 `perl` is Perl 5.42.3 with its core modules and core XS extensions, plus `Cpanel::JSON::XS`, `JSON::MaybeXS`, `Text::CSV_XS`, `Text::CSV`, `MIME::Base64`, and `Algorithm::Diff`. One-liners with `-n`, `-p`, `-l`, `-a`, and `-0` work as they do natively. Use it for text processing and for scripts a model already knows in Perl.
 
 It refuses processes, signals, and timers. `fork`, `exec`, `system`, backticks, pipe opens, and `%SIG` handlers die with an error that names the sandbox. It cannot load compiled extensions at run time. Only the XS modules built in are available. It never loads a `.pmc` file in place of a module's `.pm` source.
+
+### A Perl Session
+
+A Perl turn is code in package `main`, as with `perl -e`. Subs, `our` variables, package variables, loaded modules, and open handles carry to later turns. A top-level `my` lasts one turn, and so does a `package` statement. Use `our` or a package variable to keep a value. Nothing is echoed. Print what you want to see.
+
+`strict` and `warnings` are off unless a turn turns them on. `die` prints its error and gives Perl's exit status, 255 by default, and the session goes on. `exit` ends the session, and `END` blocks run when the session closes.
 
 ## jq
 
@@ -127,6 +151,25 @@ A program loads the files beside it by its own language's rule, through any gran
 - `-L <folder>` adds a folder that every import searches after its `search` key.
 - A path such as `"./helper"` with no `search` key is looked for in those folders, not beside the file.
 - With no `-L`, jq also looks in `$HOME/.jq`, or, with no `HOME`, in a folder named `~/.jq` under the working directory.
+
+## Calling Tools From a Program
+
+Code in the Python, JavaScript, and Perl programs can call tools. Each calls them in its own language, with the same checks, the same gate, and the same record.
+
+| Program | Import the tools | Call one | List them |
+|---|---|---|---|
+| `python` | `from host import tools` | `tools.list_invoices("EMEA")` | `help(tools)` |
+| `js` | `const { tools } = require("wasiverse:host")` | `tools.list_invoices({ region: "EMEA" })` | `tools.help()` |
+| `perl` | `use Host::Tools;` | `Host::Tools->list_invoices(region => "EMEA")` | `Host::Tools->help` |
+
+In JavaScript, a call is synchronous and returns the tool's value. A failure throws a `ToolError` with a `.kind`, and a call the gate denies throws `ToolDenied`. Both come from `wasiverse:host`. In Perl, a call returns the value, such as a hash reference, and a failure dies with a `Host::Tools::Error` object that has `->kind` and `->message`.
+
+The tools object has a few names of its own, such as `help` and `call`. A tool may share one of them. `tools.help()` and `Host::Tools->help` still list the tools. `call` reaches any tool by its name, as `tools.call("help", { topic: "x" })` in JavaScript or `Host::Tools->call("help", topic => "x")` in Perl.
+
+- In JavaScript the object keeps `help`, `call`, `then`, `toJSON`, and the names every object has.
+- In Perl the package keeps `help`, `call`, and its other subs, which `manual("perl")` lists.
+
+Python, Node, Bun, and Rust can each offer tools, in their own style. [Tools](tools.md) shows how, and the [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages list the names.
 
 ## Manuals
 

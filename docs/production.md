@@ -290,16 +290,20 @@ Closing sessions does not stop a run. To stop a run in progress, cancel it. For 
 
 wasiverse holds a program to the grants and limits you give it. Choosing them is your job, and so are the things outside the sandbox. [Security Model](security.md) explains why each matters. Before you serve real users, do each of these.
 
-- **Pass only the environment a program needs.** A program's environment is empty unless you pass `env`. Never pass a secret in it.
+- **Set limits for your load.** Fuel has no limit by default, the time limit is 60 seconds, and memory is 1 GiB. Choose each for the work you expect, as [Set Limits](limits.md) shows.
+- **Pass only the environment a program needs.** A program's environment is empty unless you pass `env`. Never pass a secret in it. [A Call's Environment](security.md#a-calls-environment) names the variables that load code.
 - **Grant the smallest folders you can, read-only.** Make a grant writable only when the program must write, and point it at a folder made for that run.
 - **Check what a granted folder holds.** A hard link in a granted folder serves its file wherever that file lives, and a writable grant can change it.
-- **Treat what a program leaves behind as untrusted.** A file or a symbolic link it wrote in a writable folder is the model's work. Read it as you read the model's code, and do not follow its links.
+- **Treat what a program leaves behind as untrusted.** A file or a symbolic link it wrote in a writable folder is the model's work. Read it as you read the model's code. Open its files with a call that does not follow symbolic links.
 - **Limit the disk a writable grant can fill.** wasiverse counts file calls, not bytes written. Put a writable grant on a volume with a quota, or check its size after each run.
-- **Keep each tool's rights small.** A tool runs in your application with your application's rights. Give it only what its job needs, and put your policy in a gate.
-- **Read what a tool returns before it reaches a model.** A tool's answer can carry text from outside, and a model may follow instructions in it.
-- **Keep the store, the cache, and saved snapshots where only the service's user can write.**
+- **Keep each tool's rights small.** A tool runs in your application with your application's rights. Give it only what its job needs, check what each argument means, and put your policy in a gate.
+- **Give each tool a timeout, and write it so that it can stop on its own.** wasiverse cannot stop it for you.
+- **Read what comes out before it acts on anything.** A program's output, its files, and a tool's answer are text a model or a person will read. A tool's answer can carry text from outside, and a model may follow instructions in it.
+- **Keep the store, the cache, and saved snapshots where only the service's user can write.** A snapshot file carries no signature. Load only a snapshot your own service wrote.
+- **Draw secrets fresh in each copy.** A generator object made before a snapshot repeats its numbers in every session started from it. `os.urandom`, `secrets`, and the `random` module's own functions do not repeat.
 - **Download a new release and make a new snapshot in the same build.**
 - **Limit how many programs run at once, and close sessions you are done with.**
+- **Keep wasiverse up to date.** Only the newest release is supported.
 
 ## In One Line
 

@@ -70,7 +70,7 @@ The sandbox is a wall between the program and your application. Everything above
 - **Output and tool buffers.** Each output stream is held in your process up to `max_output_bytes`. With no output limit, all of it is held. Tool requests are held up to `max_tool_request_bytes` in a run, and one tool answer up to 16 MiB.
 - **Your disk.** Nothing limits the bytes a program writes to a writable grant. A write counts one file call for each 64 KiB it moves. One call can still set a file's size, to 10 GiB or more.
 - **Your tools.** A tool runs in your application, with your application's rights. The schema checks an argument's shape, such as a string or an integer, and not its meaning. A path, an address, or an amount that fits the schema still needs your check. A tool's return value goes back into the program, and from there it often reaches a model. Text a tool fetched from elsewhere can carry instructions aimed at that model. A gate that fails with an error of its own denies the call. It fails closed.
-- **A tool still running at the time limit.** When the time limit passes during a tool call, the program stops and your function does not. In Python and Rust the function runs on in its own thread until it returns, and its result is dropped. In an async Node run, wasiverse stops waiting for the promise, and the promise runs on. While 4 such calls are still running in one run or session, in any library, the next tool call is answered as timed out at once. A sync Node run calls the tool on the JavaScript thread and cannot stop it.
+- **A tool still running at the time limit.** When the time limit passes during a tool call, the program stops and your function does not. In Python and Rust the function runs on in its own thread until it returns, and its result is dropped. In an async Node run, wasiverse stops waiting for the promise, and the promise runs on. While 4 such calls are still running in one run or session, in any library, the next tool call is answered as timed out at once. A gate still running past a tool's timeout counts as one of the four. While 64 are left running across the process, every run's next call is answered the same way. The process's counters give the number left running. A sync Node run calls the tool on the JavaScript thread and cannot stop it.
 - **Links in granted folders.** A hard link is the file itself, wherever else it is linked. A grant serves a hard-linked file, and a writable grant changes it in every place it is linked. A program can also make a symbolic link in a writable folder, with a relative target such as `../secret.txt`. The sandbox refuses to follow it out. The link stays on your disk, and your own code may follow it later.
 - **Snapshot files.** A snapshot holds the program's whole memory. `Snapshot.load` checks that the file is a regular file, not a link, owned by you, and writable by no one else. It checks the format, the size, and a SHA-256 digest of the memory that the file itself carries. A session started from it checks that the snapshot names the downloaded program's files. The digest finds a damaged file. It does not prove who wrote the file. Anyone who can write the file can write a new digest too. A changed snapshot can make the program do anything the program can do, with the grants, mounts, and tools of the session it starts.
 - **Mount providers.** A provider is your code, and it runs in your application. wasiverse resolves each path before a provider sees it. The path is inside the mount, with no `.` or `..` part and no doubled slash. A symbolic link's target is passed as the program wrote it, and it may hold `..` or begin with `/`.
@@ -79,19 +79,7 @@ The sandbox is a wall between the program and your application. Everything above
 
 ## What You Must Still Do
 
-The wall holds the program. These steps guard what stands on your side of it.
-
-- **Set limits for your load.** Fuel has no limit by default, the time limit is 60 seconds, and memory is 1 GiB. Choose each for the work you expect. Limit how many runs and sessions you start at once, and close each session when its conversation ends.
-- **Grant the least.** Grant the smallest folder that does the job, read-only where you can. Check that a granted folder holds no hard link to a file outside it.
-- **Give writes a place that can fill.** Nothing limits the bytes a program writes under a writable grant. Put the grant on a volume with a quota, or check its size after each run. Treat what a program leaves there as untrusted. Open its files with a call that does not follow symbolic links.
-- **Treat each tool as a way into your application.** Check what each argument means. Put your policy in a gate. Give a tool a timeout, and write it so that it can stop on its own. wasiverse cannot stop it for you.
-- **Treat what comes out as untrusted.** A program's output, its files, and a tool's answer are text a model or a person will read. Check them before they act on anything.
-- **Keep snapshots where only you can write.** A snapshot file carries no signature. Load only a snapshot your own service wrote, and keep it where no one else can write.
-- **Draw secrets fresh in each copy.** A generator object made before a snapshot repeats its numbers in every session started from it. `os.urandom`, `secrets`, and the `random` module's own functions do not repeat.
-- **Pass only the environment a program needs.** [A Call's Environment](#a-calls-environment) names the variables that load code.
-- **Keep wasiverse up to date.** Only the newest release is supported.
-
-[Running in Production](production.md) gathers these steps with a starting set of limits.
+The wall holds the program. Some steps that guard what stands on your side of it are yours. [What Remains Yours](production.md#what-remains-yours) lists each one.
 
 ## Reporting a Vulnerability
 

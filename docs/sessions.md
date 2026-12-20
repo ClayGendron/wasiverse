@@ -1,8 +1,6 @@
 # Sessions and Snapshots
 
-A run starts a program, runs it to the end, and throws its memory away. That suits a one-off task. An agent that works in steps wants more. It loads data in one step, looks at it in the next, and builds on what it found. If every step starts from nothing, every step pays to load the data again.
-
-A session keeps one interpreter alive across calls. Each call is a turn, one piece of code run in the session. A turn sees every variable, import, and function that earlier turns left in memory.
+This page shows how to keep a program's memory across the steps of an agent, and how to start each conversation already loaded. A session keeps one interpreter alive across calls. Each call is a turn, one piece of code run in the session. A turn sees every variable, import, and function that earlier turns left in memory.
 
 Sessions work with `python`, `js`, and `perl`. The other programs start fresh on every run. [A Run or a Session](run-or-session.md) does one task as runs, as a session, and as copies from a snapshot, and compares what each costs in fuel.
 
@@ -39,7 +37,7 @@ A turn can take its own time, fuel, and output limits, its own standard input, a
 
 ## JavaScript and Perl
 
-A JavaScript turn is a global script, and it may use top-level `await`. `let`, `const`, `class`, and `function` declarations carry to later turns. The last expression's value prints as `console.log` prints it, and a declaration prints nothing. Timers and promises finish inside the turn.
+In a JavaScript session, declarations carry to later turns, and the last expression's value prints.
 
 ```python
 import wasiverse
@@ -54,21 +52,9 @@ with wasiverse.open_session("js") as session:
 12
 ```
 
-A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead.
+[A JavaScript Session](programs.md#a-javascript-session) gives a turn's rules, its exit status among them.
 
-A turn's exit status follows Node's rules.
-
-- An uncaught error or an unhandled rejection gives the turn status 1, and the session goes on.
-- `process.exitCode` set in a turn is that turn's status.
-- A timer that throws prints its error and gives the turn status 1. The turn's other timers still run.
-- `process.exit(n)` ends the session.
-- A top-level `await` that never settles ends the session too, with status 13.
-
-A turn reads its own standard input with `require("fs").readFileSync(0, "utf8")` or `process.stdin.readAllSync()`.
-
-Open the session as `bun` to run TypeScript turns, where `const n: number = 6; n * 7` prints `42`.
-
-A Perl turn is code in package `main`, as with `perl -e`. Subs, `our` variables, package variables, loaded modules, and open handles carry to later turns. A top-level `my` lasts one turn, and so does a `package` statement. Use `our` or a package variable to keep a value. Nothing is echoed. Print what you want to see.
+In a Perl session, `our` variables and subs carry to later turns, and a top-level `my` does not.
 
 ```python
 import wasiverse
@@ -85,7 +71,7 @@ with wasiverse.open_session("perl") as session:
 gone
 ```
 
-`strict` and `warnings` are off unless a turn turns them on. `die` prints its error and gives Perl's exit status, 255 by default, and the session goes on. `exit` ends the session, and `END` blocks run when the session closes.
+[A Perl Session](programs.md#a-perl-session) gives a turn's rules, its exit status among them.
 
 ## Snapshots
 
@@ -240,19 +226,7 @@ except wasiverse.SessionEnded as error:
 the session has ended: idle
 ```
 
-An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it. [When a Run Fails](when-a-run-fails.md) lists every reason a session ends.
-
-## In Every Library
-
-| | Python | Node and Bun | Rust |
-|---|---|---|---|
-| Open a session | `open_session(program)` | `openSession(program)` | `wv.open_session(program, SessionOptions)` |
-| Run a turn | `session.run(code)` | `session.run(code)` | `session.run(code, TurnOptions)` |
-| Take a snapshot | `session.snapshot()` | `session.snapshot()` | `session.snapshot()` |
-| Start from one | `snapshot=` | `{ snapshot }` | `SessionOptions { snapshot, .. }` |
-| Idle limit | `idle_timeout_s` | `idleTimeoutMs` | `idle_timeout` |
-| Lifetime limit | `lifetime_s` | `lifetimeMs` | `lifetime` |
-| End it | `session.close()` | `session.close()` | `session.close()` |
+An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. The [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages give each library's names for a session's calls and limits.
 
 ## In One Line
 

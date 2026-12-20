@@ -51,6 +51,25 @@ Change the call to a write. At step 3, wasiverse finds the grant, sees that it i
 
 Every file call takes this path. The program never touches your disk. It asks wasiverse, and wasiverse answers from the grants you gave.
 
+## Following One Tool Call
+
+Follow `tools.send_reminder(email, 300)` from a program, a call to a tool that sends a payment reminder.
+
+1. The program's `tools` module turns the call into a request, a small JSON object that names the tool and its arguments.
+2. The request leaves the sandbox through the one import wasiverse gives a program for tools, and arrives in wasiverse.
+3. wasiverse checks the request. It must be well formed, name a tool you offered, and carry arguments that match the tool's input schema. `amount` must be an integer, and `"a lot"` is refused before your function runs.
+4. wasiverse asks your gate, if you gave one.
+5. wasiverse calls your function with the checked arguments.
+6. The return value goes back to the program as JSON, and `send_reminder` returns `"sent"`.
+
+A failure at any step comes back to the program as an exception it can catch. [Tools](tools.md) shows one.
+
+### One Program, Many Calls
+
+Agents commonly use tools one at a time. The model asks for one call, waits for the result, reads it, and asks for the next. Ten steps take ten round trips through the model.
+
+With wasiverse, the model can write one program that calls every tool it needs, with loops and conditions between the calls. The program runs once. The model reads one result.
+
 ## The Network
 
 WASI has calls for sending and receiving on a network socket. wasiverse answers each one with "not supported". There is no option that changes the answer.
