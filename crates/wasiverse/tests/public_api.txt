@@ -230,7 +230,6 @@ wasiverse::Error
     Engine(EngineError)
     Io(std::io::Error)
     pub fn code(&self) -> &'static str
-    impl From<CoreError> for Error
     impl From<std::io::Error> for Error
     impl fmt::Debug for Error
     impl fmt::Display for Error

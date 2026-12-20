@@ -139,7 +139,7 @@ pub fn check_cwd<'a>(
     env: &BTreeMap<String, String>,
     served: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), Error> {
-    wasiverse_core::cwd::check_cwd(cwd, env, served).map_err(Error::from)
+    wasiverse_core::cwd::check_cwd(cwd, env, served).map_err(Error::from_core)
 }
 
 /// Refuse in a forked copy of a process whose engine had started, in the words every other
@@ -149,13 +149,13 @@ pub fn check_cwd<'a>(
 pub fn check_not_forked() -> Result<(), Error> {
     wasiverse_core::process::process()
         .check_not_forked()
-        .map_err(Error::from)
+        .map_err(Error::from_core)
 }
 
 /// The refusal a forked child is given, for a binding that knows by its own record that a run
 /// or a session is another process's.
 pub fn fork_refusal() -> Error {
-    Error::from(wasiverse_core::error::CoreError::ForkAfterEngine)
+    Error::from_core(wasiverse_core::error::CoreError::ForkAfterEngine)
 }
 
 /// The process's counters, as [`Wasiverse::stats`] gives them, for a binding that reads them

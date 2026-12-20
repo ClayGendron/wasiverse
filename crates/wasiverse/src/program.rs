@@ -330,7 +330,9 @@ fn prepare_guest(
         .map_err(|e| failed(PrepareStep::Module, e.to_string()))?;
     let mut judge = judge.clone();
     judge.artifacts_dirs.push(store.root().to_path_buf());
-    let (grant_mounts, grant_guard) = engine.prepare_host_grants(grants, &judge)?;
+    let (grant_mounts, grant_guard) = engine
+        .prepare_host_grants(grants, &judge)
+        .map_err(Error::from_core)?;
     let argv0 = if entry.name == "python" {
         PYTHON_ARGV0.to_string()
     } else {

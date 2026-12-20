@@ -956,7 +956,7 @@ def test_a_close_during_the_turns_hand_over_leaves_the_mount_to_the_caller(
 
 class InterruptingSource(LoggingSource):
     """A `LoggingSource` whose first write with bytes raises `KeyboardInterrupt`, as Ctrl-C
-    landing in the caller's code does."""
+    landing in the caller's code does. A finished turn's sync of a file calls that write."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -977,58 +977,244 @@ class AsyncInterruptingSource(InterruptingSource):
         InterruptingSource.write(self, path, data)
 
 
-@pytest.mark.parametrize("way", ["run", "run_async", "run_async with an async provider"])
-def test_a_turn_its_caller_leaves_by_an_interrupt_ends_with_the_session(
-    artifacts_ready: Path, way: str
+class StagingHandles:
+    """A provider by handle that stages each file's writes and keeps them only at a close that
+    commits, so `files` shows what it kept. Its first call of the method `interrupt` names
+    raises `KeyboardInterrupt`: `write` while the program runs, or `sync` as a finished turn
+    hands its files over. `log` names each write, sync, and close it is given."""
+
+    def __init__(self, interrupt: str) -> None:
+        self.files: dict[str, bytes] = {}
+        self.staged: dict[int, tuple[str, bytearray]] = {}
+        self.log: list[tuple[str, str, object]] = []
+        self.interrupt = interrupt
+        self.next = 1
+
+    def _maybe_interrupt(self, method: str, path: str) -> None:
+        if method == self.interrupt:
+            self.interrupt = ""
+            self.log.append(("interrupted", path, method))
+            raise KeyboardInterrupt
+
+    def open(self, path: str, **flags: Any) -> tuple[int, wasiverse.Stat]:
+        handle, self.next = self.next, self.next + 1
+        if path == "/":
+            self.staged[handle] = ("/", bytearray())
+            return handle, wasiverse.Stat("dir")
+        self.files.setdefault(path, b"")
+        self.staged[handle] = (path, bytearray(self.files[path]))
+        return handle, wasiverse.Stat("file", len(self.files[path]))
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        return bytes(self.staged[handle][1][offset : offset + max_bytes])
+
+    def write(
+        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
+    ) -> int:
+        path, buf = self.staged[handle]
+        self._maybe_interrupt("write", path)
+        at = len(buf) if append or offset is None else offset
+        buf[at : at + len(data)] = data
+        self.log.append(("write", path, bytes(data)))
+        return len(data)
+
+    def set_size(self, handle: int, size: int) -> None:
+        del self.staged[handle][1][size:]
+
+    def set_flags(self, handle: int, *, append: bool = False, nonblock: bool = False) -> None:
+        return None
+
+    def stat_handle(self, handle: int) -> wasiverse.Stat:
+        path, buf = self.staged[handle]
+        return wasiverse.Stat("dir" if path == "/" else "file", len(buf))
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        path = self.staged[handle][0]
+        self._maybe_interrupt("sync", path)
+        self.log.append(("sync", path, None))
+
+    def close(self, handle: int, *, commit: bool = True) -> None:
+        path, buf = self.staged.pop(handle)
+        if path != "/":
+            self.log.append(("close", path, commit))
+            if commit:
+                self.files[path] = bytes(buf)
+
+    def readdir_page(
+        self, handle: int, cursor: str | None = None, max_entries: int = 256
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        return [], None
+
+    def stat_path(
+        self, path: str, *, follow_symlinks: bool = True
+    ) -> wasiverse.Stat | wasiverse.Errno:
+        if path == "/":
+            return wasiverse.Stat("dir")
+        if path in self.files:
+            return wasiverse.Stat("file", len(self.files[path]))
+        return wasiverse.Errno.ENOENT
+
+    def mkdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+    def remove(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+    def rmdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+    def rename(self, src: str, dst: str) -> wasiverse.Errno:
+        return wasiverse.Errno.EPERM
+
+
+class AsyncStagingHandles(StagingHandles):
+    """The same, with a `write`, a `sync`, and a `close` that are coroutines."""
+
+    async def write(  # type: ignore[override]
+        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
+    ) -> int:
+        return StagingHandles.write(self, handle, data, offset=offset, append=append)
+
+    async def sync(self, handle: int, *, data_only: bool = False) -> None:  # type: ignore[override]
+        StagingHandles.sync(self, handle, data_only=data_only)
+
+    async def close(self, handle: int, *, commit: bool = True) -> None:  # type: ignore[override]
+        StagingHandles.close(self, handle, commit=commit)
+
+
+def _staged(s: wasiverse.Session) -> tuple[int, int]:
+    """The bytes a session's path adapter stages, and the open files it keeps."""
+    dispatcher: Any = s._dispatcher  # type: ignore[attr-defined]
+    adapter = dispatcher._adapters[1]
+    return dispatcher.staging.staged_bytes, len(getattr(adapter, "_handles", {}))
+
+
+INTERRUPTS = {
+    "a path provider, under run": (InterruptingSource, "run"),
+    "a path provider, under run_async": (InterruptingSource, "run_async"),
+    "an async def path provider": (AsyncInterruptingSource, "run_async"),
+    "a handle provider, in its sync, under run": (lambda: StagingHandles("sync"), "run"),
+    "a handle provider, in its sync, under run_async": (
+        lambda: StagingHandles("sync"),
+        "run_async",
+    ),
+    "a handle provider, in its write as the program runs": (
+        lambda: StagingHandles("write"),
+        "run",
+    ),
+    "an async def handle provider, in its sync": (
+        lambda: AsyncStagingHandles("sync"),
+        "run_async",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(INTERRUPTS))
+def test_a_turn_its_caller_leaves_by_an_interrupt_keeps_only_what_was_handed_over(
+    artifacts_ready: Path, case: str
 ) -> None:
-    """Ctrl-C lands in the caller's code for the first of two files a finished turn hands over.
-    The caller answers that call no more, so the session ends `closed` as the interrupt is
-    raised, and a later turn finds it ended. The interrupted call fails. The rest of the
-    hand-over, each file's close included, is served as a close's is, as a blocking run does,
-    so a blocking mount keeps both files, and an `async def` one cannot be awaited for them."""
-    source = AsyncInterruptingSource() if "async provider" in way else InterruptingSource()
+    """Ctrl-C lands in the caller's code for the first of two files, as the finished turn hands
+    them over, or in the program's first write. The caller answers that call no more, so the
+    session ends `closed` as the interrupt is raised, and a later turn finds it ended. Nothing
+    was fully handed over, so neither file keeps the turn's bytes: no more is written or synced,
+    a provider by handle is told to close each file with no commit, and a path provider is
+    asked for nothing, its staged bytes let go of."""
+    make, way = INTERRUPTS[case]
+    source: Any = make()
     opened = wasiverse.stats()["sessions_open"]
     s = wasiverse.open_session("python", mounts=[wasiverse.Mount(source, "/w", writable=True)])
     s.run("x = 1")
     with pytest.raises(KeyboardInterrupt):
-        if way.startswith("run_async"):
+        if way == "run_async":
             asyncio.run(s.run_async(TWO_FILES_LEFT_OPEN))
         else:
             s.run(TWO_FILES_LEFT_OPEN)
-    assert s.ended_reason == "closed"
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "skipped")
     assert wasiverse.stats()["sessions_open"] == opened
     with pytest.raises(wasiverse.SessionEnded):
         s.run("1")
-    if "async provider" in way:
-        assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
+    assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
+    after = source.log[[e[0] for e in source.log].index("interrupted") + 1 :]
+    if isinstance(source, AsyncStagingHandles):
+        # Its close cannot be awaited on the thread that leaves, so it is told nothing.
+        assert after == [], source.log
+    elif isinstance(source, StagingHandles):
+        assert after == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
+        assert source.staged == {}, source.log
     else:
-        assert source.files == {"/a.txt": b"turn wrote a", "/b.txt": b"turn wrote b"}, source.log
+        assert after == [], source.log
+        assert _staged(s) == (0, 0)
 
 
-def test_a_turn_a_timeout_cancels_while_the_program_runs_ends_with_the_session(
-    artifacts_ready: Path,
+class StallingSource(AsyncLoggingSource):
+    """An async path provider whose first write with bytes waits far past any test's time."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.armed = True
+
+    async def write(self, path: str, data: bytes) -> None:  # type: ignore[override]
+        if data and self.armed:
+            self.armed = False
+            self.log.append(("stalled", path, bytes(data)))
+            await asyncio.sleep(60)
+        await super().write(path, data)
+
+
+class StallingHandles(AsyncStagingHandles):
+    """An async provider by handle whose first sync waits far past any test's time."""
+
+    async def sync(self, handle: int, *, data_only: bool = False) -> None:  # type: ignore[override]
+        if self.interrupt == "sync":
+            self.interrupt = ""
+            self.log.append(("stalled", self.staged[handle][0], None))
+            await asyncio.sleep(60)
+        await super().sync(handle, data_only=data_only)
+
+
+SPINS = TWO_FILES_LEFT_OPEN + "while True: pass\n"
+TIMEOUTS = {
+    "a path provider, as the program runs": (LoggingSource, SPINS),
+    "a handle provider, as the program runs": (lambda: StagingHandles(""), SPINS),
+    "an async def path provider, as the program runs": (AsyncLoggingSource, SPINS),
+    "an async def path provider, as the turn hands its files over": (
+        StallingSource,
+        TWO_FILES_LEFT_OPEN,
+    ),
+    "an async def handle provider, as the turn hands its files over": (
+        lambda: StallingHandles("sync"),
+        TWO_FILES_LEFT_OPEN,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(TIMEOUTS))
+def test_a_turn_a_timeout_cancels_ends_with_the_session_and_keeps_none_of_its_files(
+    artifacts_ready: Path, case: str
 ) -> None:
-    """`asyncio.wait_for` gives up on a turn whose program spins with a mount file open. The
-    timeout stops the program, so its writes are thrown away, and the session ends `closed`
-    as the timeout is raised."""
-    source = AsyncLoggingSource()
+    """`asyncio.wait_for` gives up on a turn with two mount files open, while its program spins
+    or while an async provider waits in the turn's hand-over. The session ends `closed` as the
+    timeout is raised, and neither file keeps the turn's bytes: a provider by handle that can be
+    called on the leaving thread is told to close each with no commit, and a path provider's
+    staged bytes are let go of."""
+    make, code = TIMEOUTS[case]
+    source: Any = make()
     opened = wasiverse.stats()["sessions_open"]
     s = wasiverse.open_session("python", mounts=[wasiverse.Mount(source, "/w", writable=True)])
     s.run("x = 1")
-    code = (
-        "import os\n"
-        "fd = os.open('/w/a.txt', os.O_WRONLY | os.O_CREAT)\n"
-        "os.write(fd, b'held')\n"
-        "while True: pass\n"
-    )
 
     async def turn() -> None:
         await asyncio.wait_for(s.run_async(code), 2)
 
     with pytest.raises(TimeoutError):
         asyncio.run(turn())
-    assert s.ended_reason == "closed"
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "skipped")
     assert wasiverse.stats()["sessions_open"] == opened
     with pytest.raises(wasiverse.SessionEnded):
         s.run("1")
-    assert source.files == {"/a.txt": b""}, source.log
+    assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
+    if type(source) is StagingHandles:
+        closes = [e for e in source.log if e[0] == "close"]
+        assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
+    elif not isinstance(source, StagingHandles):
+        assert _staged(s) == (0, 0)

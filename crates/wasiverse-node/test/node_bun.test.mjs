@@ -2489,6 +2489,73 @@ testCase("a_turn_hands_its_open_files_writes_over_unless_it_is_stopped", async (
   }
 });
 
+// A mount served by handle for the duo program: `a.txt` is handle 1 and `b.txt` handle 2. It
+// logs each sync and close by the file's name, and calls `onSync` with the name before a sync.
+function duoHandles(log, onSync = () => {}) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const name = (h) => (h === 1 ? "a" : "b");
+  return new Mount(
+    {
+      handle: (req) => {
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+        if (kind === "Open") return { Opened: { handle: p.path.endsWith("a.txt") ? 1 : 2, stat } };
+        if (kind === "StatHandle") return { Stat: stat };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "Sync") {
+          onSync(name(p.handle));
+          log.push(`sync ${name(p.handle)}`);
+        }
+        if (kind === "Close") log.push(`close ${name(p.handle)} keeps=${p.commit}`);
+        return "Unit";
+      },
+    },
+    "/work",
+    { writable: true },
+  );
+}
+
+// An error thrown out of the driver as the turn hands its two files over, here by the answer to
+// the sync of `a`, gives the turn's event up. What was handed over before is kept, and nothing
+// was: so no more is synced, each file is closed with no commit, and the shutdown is skipped.
+testCase("a_turn_its_driver_leaves_by_a_thrown_error_keeps_only_what_was_handed_over", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-duo-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  try {
+    for (const how of ["run", "runAsync"]) {
+      const log = [];
+      let armed = false;
+      const sess = wv.openSession("duo", { mounts: [duoHandles(log, (f) => { armed = f === "a"; })] });
+      const answer = sess._native.answer.bind(sess._native);
+      // The error is thrown before the addon is reached, so no barrier in the addon sees it,
+      // and the session's own abandon alone ends the turn.
+      sess._native.answer = (...args) => {
+        if (armed) {
+          armed = false;
+          throw new Error("an internal error");
+        }
+        return answer(...args);
+      };
+      await assert.rejects(async () => sess[how]("n"), /an internal error/);
+      assert.deepEqual(
+        [sess.endedReason, sess.shutdownOutcome],
+        ["closed", "skipped"],
+        `${how}: ${JSON.stringify(log)}`,
+      );
+      assert.deepEqual(log, ["sync a", "close a keeps=false", "close b keeps=false"], how);
+      assert.throws(() => sess.run("n"), { code: "ERR_WASIVERSE_SESSION_ENDED" });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // A session that the process's exit or a garbage collection closes still runs its shutdown, which
 // writes `seen` to a granted folder. JavaScript cannot be called there, so a mount the caller
 // serves gets none of the program's file calls. The garbage collection is Node's alone.
@@ -3169,7 +3236,9 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
   const scribeCatalog = path.join(scribeDir, "catalog.toml");
   fs.writeFileSync(
     scribeCatalog,
-    CATALOG_HEAD + catalogEntry(scribeDir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+    CATALOG_HEAD +
+      catalogEntry(scribeDir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")) +
+      catalogEntry(scribeDir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
   );
   const script = `
     import { createRequire } from "node:module";
@@ -3250,6 +3319,52 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       }
       s.close();
     }
+    // The same as the turn hands its two files over: the panic lands at the answer to the sync
+    // of a.txt. Nothing was fully handed over, so each file is closed with no commit. In "run
+    // alone" the session's own abandon after a thrown error is taken away, so what the panic's
+    // barrier does is seen by itself.
+    const duo = new Wasiverse({
+      store: ${JSON.stringify(scribeDir)},
+      disableCache: true,
+      [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(scribeCatalog)},
+    });
+    const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+    for (const pass of ["run", "runAsync", "run alone"]) {
+      const how = pass === "runAsync" ? "runAsync" : "run";
+      const log = [];
+      const name = (h) => (h === 1 ? "a" : "b");
+      const mount = new Mount(
+        {
+          handle: (req) => {
+            const kind = Object.keys(req)[0];
+            const p = req[kind];
+            if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+            if (kind === "Open") return { Opened: { handle: p.path.endsWith("a.txt") ? 1 : 2, stat } };
+            if (kind === "StatHandle") return { Stat: stat };
+            if (kind === "Write") return { Written: p.data.length };
+            if (kind === "Sync") {
+              if (name(p.handle) === "a") native.plantPanic("answer");
+              log.push("sync " + name(p.handle));
+            }
+            if (kind === "Close") log.push("close " + name(p.handle) + " keeps=" + p.commit);
+            return "Unit";
+          },
+        },
+        "/work",
+        { writable: true },
+      );
+      const s = duo.openSession("duo", { mounts: [mount] });
+      if (pass === "run alone") s._abandon = () => {};
+      try {
+        await s[how]("n");
+        seen["duo " + pass] = "returned";
+      } catch (err) {
+        seen["duo " + pass] = tell(err);
+      }
+      seen["duo " + pass + " ended"] = [s.endedReason, s.shutdownOutcome];
+      seen["duo " + pass + " log"] = log;
+      s.close();
+    }
     seen["answer sessions left open"] = stats().sessionsOpen - opened;
     seen["a session after"] = wv.openSession("toy").run("one;").stdout.toString();
     console.log(JSON.stringify(seen));
@@ -3280,6 +3395,14 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
       ]);
       assert.equal(seen[`answer ${how} ended`], "closed");
       assert.deepEqual(seen[`answer ${how} after`], [ERROR_CODES.SESSION_ENDED, "the session has ended: closed"]);
+    }
+    for (const how of ["run", "runAsync", "run alone"]) {
+      assert.deepEqual(seen[`duo ${how}`], [
+        ERROR_CODES.RUNTIME,
+        "an internal error ended the session: a panic planted at answer",
+      ]);
+      assert.deepEqual(seen[`duo ${how} ended`], ["closed", "skipped"], how);
+      assert.deepEqual(seen[`duo ${how} log`], ["sync a", "close a keeps=false", "close b keeps=false"], how);
     }
     assert.equal(seen["answer sessions left open"], 0);
     assert.equal(seen["a session after"], "one;");
@@ -3428,6 +3551,145 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
     process.off("warning", listen);
     fs.rmSync(store.dir, { recursive: true, force: true });
     fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+// The names a memory source takes, row by row, the same rows Python and Rust check. A name that
+// holds is kept in its normal form, and a refused one is named in the refusal.
+testCase("a_memory_source_keeps_every_name_it_takes", () => {
+  const rows = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "conformance", "memory_sources.json"), "utf8")
+  ).rows;
+  for (const row of rows) {
+    if (row.refused !== undefined) {
+      assert.throws(
+        () => new MemorySource(row.files, row.dirs),
+        (err) => {
+          assert.ok(err instanceof TypeError, row.id);
+          assert.equal(err.code, ERROR_CODES.INVALID, row.id);
+          assert.equal(err.message, `a MemorySource's ${row.refused}`, row.id);
+          return true;
+        }
+      );
+      continue;
+    }
+    const source = new MemorySource(row.files, row.dirs);
+    const kept = Object.fromEntries(
+      Object.entries(source.files).map(([name, bytes]) => [name, bytes.toString("utf8")])
+    );
+    assert.deepEqual(kept, row.keeps.files, row.id);
+    assert.deepEqual([...source.dirs], row.keeps.dirs, row.id);
+  }
+});
+
+// A memory source takes a Buffer, a Uint8Array, or a string for a file, and copies it once, so
+// a change the caller makes after, to the object or to the bytes, never reaches a mount.
+testCase("a_memory_source_copies_what_it_is_given_and_refuses_other_content", () => {
+  const bytes = Buffer.from("before");
+  const view = new Uint8Array([49, 50]);
+  const files = { b: bytes, v: view, t: "\u00e9" };
+  const dirs = ["d"];
+  const source = new MemorySource(files, dirs);
+  bytes.write("after!");
+  view[0] = 57;
+  files.g = "new";
+  dirs.push("e");
+  source.files.b.write("again!");
+  const kept = Object.fromEntries(
+    Object.entries(source.files).map(([name, held]) => [name, held.toString("utf8")])
+  );
+  assert.deepEqual(kept, { b: "before", v: "12", t: "\u00e9" });
+  assert.deepEqual([...source.dirs], ["d"]);
+  assert.ok(Object.isFrozen(source.files) && Object.isFrozen(source.dirs));
+  for (const [value, kind] of [
+    [1, "number"],
+    [null, "null"],
+    [new ArrayBuffer(1), "ArrayBuffer"],
+    [[1], "Array"],
+  ]) {
+    throwsWith(
+      () => new MemorySource({ "a/b": value }),
+      ERROR_CODES.INVALID,
+      `a MemorySource's file "a/b" must be a Buffer, a Uint8Array, or a string, not ${kind}`
+    );
+  }
+});
+
+// The memory mounts of a run or a session hold at most `maxStagedBytes` together: their starting
+// files, read-only or writable, and the program's writes. The program, shared with the Python
+// and Rust checks, sets the sizes of files in `/m` from a script and writes each errno as a byte.
+testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
+  const wasm = loadWasm("memory_budget");
+  const LIMIT = 1000;
+  const EFBIG = 22;
+  // A read-only mount refuses a create with EPERM.
+  const EPERM = 63;
+  const mount = (files, at = "/m", writable = true) =>
+    new Mount(new MemorySource(files), at, { writable });
+  const run = (script, mounts, limit = LIMIT) => {
+    const done = runWasm(wasm, ["budget", script], { mounts, maxStagedBytes: limit });
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    return [...done.stdout];
+  };
+  // A write past the limit fails with EFBIG.
+  assert.deepEqual(run("a6b6", [mount({})]), [0, EFBIG]);
+  assert.deepEqual(run("a9b9", [mount({})], null), [0, 0]);
+  const async = await runWasmAsync(wasm, ["budget", "a6b6"], {
+    mounts: [mount({})],
+    maxStagedBytes: LIMIT,
+  });
+  assert.deepEqual([...async.stdout], [0, EFBIG]);
+  // Starting files at the limit are taken, and leave no room.
+  for (const writable of [true, false]) {
+    const out = run("a1", [mount({ s: "x".repeat(LIMIT) }, "/m", writable)]);
+    assert.deepEqual(out, [writable ? EFBIG : EPERM], String(writable));
+  }
+  // Starting files past the limit are refused before the run.
+  for (const writable of [true, false]) {
+    throwsWith(
+      () => run("a1", [mount({ s: "x".repeat(LIMIT + 1) }, "/m", writable)]),
+      ERROR_CODES.INVALID,
+      "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
+        "max_staged_bytes allows"
+    );
+  }
+  // Two memory mounts share the limit.
+  const half = "x".repeat(LIMIT / 2);
+  assert.deepEqual(run("", [mount({ s: half }), mount({ s: half }, "/n")]), []);
+  throwsWith(
+    () => run("", [mount({ s: half }, "/m", false), mount({ s: half + "x" }, "/n")]),
+    ERROR_CODES.INVALID,
+    "mounts[1] at '/n': its starting files hold 501 bytes, and 1001 with those of the memory " +
+      "mounts before it, more than the 1000 that max_staged_bytes allows"
+  );
+  assert.deepEqual(run("a6", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [0]);
+  assert.deepEqual(run("a7", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [EFBIG]);
+
+  // A session's turns share the one limit: what a turn wrote is still held in the next.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-budget-"));
+  try {
+    const manifestPath = path.join(dir, "catalog.toml");
+    fs.writeFileSync(
+      manifestPath,
+      CATALOG_HEAD + catalogEntry(dir, "budget", "", true, false, "reactor", wasm)
+    );
+    const wv = storeFront({ dir, manifestPath });
+    const sess = wv.openSession("budget", { mounts: [mount({})], maxStagedBytes: LIMIT });
+    const turns = ["a6", "b6", "a0", "b6"].map((script) => [...sess.run(script).stdout]);
+    sess.close();
+    assert.deepEqual(turns, [[0], [EFBIG], [0], [0]]);
+    throwsWith(
+      () =>
+        wv.openSession("budget", {
+          mounts: [mount({ s: "x".repeat(LIMIT + 1) })],
+          maxStagedBytes: LIMIT,
+        }),
+      ERROR_CODES.INVALID,
+      "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
+        "max_staged_bytes allows"
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -96,6 +96,11 @@ def test_the_names_read_for_are_those_the_switches_are_spelled_with() -> None:
         assert any(n in name for n in names), name
     node = (REPO_ROOT / "crates/wasiverse-node/src/lib.rs").read_text(encoding="utf-8")
     assert "pub const TEST_SWITCHES" in node and "TEST_SWITCHES" in names
+    # The addon exports `plant_panic` by its JavaScript name, which a check calls.
+    planted = (REPO_ROOT / "crates/wasiverse-node/src/planted.rs").read_text(encoding="utf-8")
+    checks = (REPO_ROOT / "crates/wasiverse-node/test/node_bun.test.mjs").read_text("utf-8")
+    assert "pub fn plant_panic(" in planted and "native.plantPanic(" in checks
+    assert "plantPanic" in names
 
 
 @pytest.mark.parametrize("kind", ["command", "wheel", "npm package"])
@@ -148,17 +153,28 @@ GATED = {
 }
 
 
-def test_every_use_of_the_feature_is_known_and_its_names_are_read_for() -> None:
-    """A switch added under the feature is seen here: the uses are counted in every source file
-    that ships, and each name a known use keeps is in the check's list."""
+# The same for the Node addon's feature that lets a check plant a panic.
+PANIC_GATED = {
+    "crates/wasiverse-node/src/planted.rs": (4, ("a panic planted at",)),
+}
+
+
+@pytest.mark.parametrize(
+    ("feature", "gated"), [("test-switches", GATED), ("test-panic", PANIC_GATED)]
+)
+def test_every_use_of_the_feature_is_known_and_its_names_are_read_for(
+    feature: str, gated: dict[str, tuple[int, tuple[str, ...]]]
+) -> None:
+    """A switch added under a feature made for tests is seen here: the uses are counted in every
+    source file that ships, and each name a known use keeps is in the check's list."""
     found: dict[str, int] = {}
     for path in sorted((REPO_ROOT / "crates").glob("*/src/**/*.rs")):
-        count = path.read_text(encoding="utf-8").count('feature = "test-switches"')
+        count = path.read_text(encoding="utf-8").count(f'feature = "{feature}"')
         if count:
             found[path.relative_to(REPO_ROOT).as_posix()] = count
-    assert found == {path: count for path, (count, _) in GATED.items()}
+    assert found == {path: count for path, (count, _) in gated.items()}
     names = {n.decode() for n in script().NAMES}
-    for path, (_, kept) in GATED.items():
+    for path, (_, kept) in gated.items():
         for name in kept:
             assert name in names, (path, name)
             assert name in (REPO_ROOT / path).read_text(encoding="utf-8"), (path, name)

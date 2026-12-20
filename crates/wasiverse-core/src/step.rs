@@ -254,6 +254,8 @@ pub struct StoreState {
     pub(crate) deadline_instant: Option<Instant>,
     pub(crate) fuel_budget: Arc<AtomicU64>,
     pub(crate) fuel_remaining: Arc<AtomicU64>,
+    /// The caller gave up the event it held for the turn under way, shared with the session.
+    pub(crate) abandoned: Arc<AtomicBool>,
 }
 
 impl StoreState {
@@ -278,6 +280,23 @@ impl StoreState {
             deadline_instant: None,
             fuel_budget: Arc::new(AtomicU64::new(0)),
             fuel_remaining: Arc::new(AtomicU64::new(0)),
+            abandoned: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Whether the caller gave up the event it held for the turn under way.
+    pub(crate) fn event_given_up(&self) -> bool {
+        self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// The ending the program's open files go by now: `ending`, until the caller gives up the
+    /// turn's event, and [`Ending::Stopped`] from then on, since what the caller never answered
+    /// was never handed over.
+    pub(crate) fn files_go_by(&self, ending: Ending) -> Ending {
+        if self.event_given_up() {
+            Ending::Stopped
+        } else {
+            ending
         }
     }
 
@@ -377,6 +396,10 @@ impl WasiHostAccess for StoreState {
             return Err(wasmtime::Error::new(EpochStop::Deadline));
         }
         Ok(())
+    }
+
+    fn event_given_up(&self) -> bool {
+        StoreState::event_given_up(self)
     }
 }
 
@@ -556,11 +579,12 @@ pub(crate) fn restore_memory_image(
 
 /// Do with the files the program left open what `ending` does with them, by the one rule in
 /// [`Ending::files`].
+/// A caller that gives up the turn's event as the files are handed over changes the rule for
+/// each file not yet handed over, so each loop reads it again for every file.
 pub(crate) async fn end_open_files(store: &mut Store<StoreState>, ending: Ending) {
-    match ending.files() {
-        FileAction::Commit => finish_open_handles(store, true).await,
-        FileAction::Discard => finish_open_handles(store, false).await,
-        FileAction::Sync => flush_dirty_host_handles(store).await,
+    match store.data().files_go_by(ending).files() {
+        FileAction::Commit | FileAction::Discard => finish_open_handles(store, ending).await,
+        FileAction::Sync => flush_dirty_host_handles(store, ending).await,
         FileAction::Leave => leave_open_files(store, ending),
     }
 }
@@ -572,11 +596,12 @@ pub(crate) fn leave_open_files(store: &mut Store<StoreState>, ending: Ending) {
     store.data_mut().wasi.close_all_inline_handles(false);
 }
 
-/// Flush or discard all open descriptors in ascending descriptor order, then close each folder
-/// handle a preopen on a served mount opened for the program.
-async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
+/// Flush or discard all open descriptors in ascending descriptor order, as `ending` says for
+/// each, then close each folder handle a preopen on a served mount opened for the program.
+async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) {
     let handles = store.data().wasi.open_handles_in_fd_order();
     for info in handles {
+        let commit = store.data().files_go_by(ending).files() == FileAction::Commit;
         if info.is_inline {
             store
                 .data_mut()
@@ -586,11 +611,9 @@ async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
             if !commit {
                 store.data_mut().wasi.record_stopped_writes(info.fd);
             }
-            let req = HostRequest::Fs(FsRequest::close(info.mount_id, info.handle, commit));
-            let fut = store.data().yield_raw(req);
             if let HostReply::Fs {
                 result: Err(err), ..
-            } = fut.await
+            } = close_on_host(store.data(), info.mount_id, info.handle, commit).await
                 && commit
             {
                 store.data_mut().wasi.record_exit_close(info.fd, &err);
@@ -602,18 +625,35 @@ async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
     // own close of the preopen does. It has left the table, so no ending closes it again.
     let preopens = store.data_mut().wasi.take_host_preopen_dir_handles();
     for (mount_id, handle) in preopens {
-        let req = HostRequest::Fs(FsRequest::close(mount_id, handle, false));
-        let fut = store.data().yield_raw(req);
-        let _ = fut.await;
+        let _ = close_on_host(store.data(), mount_id, handle, false).await;
     }
+}
+
+/// Close `handle` on its mount, keeping its writes when `commit` says so, and give the answer.
+/// A caller that gives up the turn's event while this close waits on it never lets the close
+/// reach the mount, so the handle is closed again, keeping nothing, and the mount can let go of
+/// it. That second answer changes nothing.
+async fn close_on_host(state: &StoreState, mount_id: u32, handle: u64, commit: bool) -> HostReply {
+    let given_up_before = state.event_given_up();
+    let req = HostRequest::Fs(FsRequest::close(mount_id, handle, commit));
+    let reply = state.yield_raw(req).await;
+    if !given_up_before && state.event_given_up() {
+        let again = HostRequest::Fs(FsRequest::close(mount_id, handle, false));
+        let _ = state.yield_raw(again).await;
+    }
+    reply
 }
 
 /// Flush dirty open writable host-mount handles at the end of a clean session turn while keeping
 /// descriptors open across turns. Respects `max_file_calls`, recording a `limit` refusal and
 /// leaving the descriptor dirty for the next turn when the per-turn file-call budget is exhausted.
-async fn flush_dirty_host_handles(store: &mut Store<StoreState>) {
+/// A file `ending` no longer syncs is left open, for the session's end to close.
+async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending) {
     let dirty = store.data().wasi.dirty_host_handles();
     for (fd, mount_id, handle, _, _) in dirty {
+        if store.data().files_go_by(ending).files() != FileAction::Sync {
+            break;
+        }
         if !store.data_mut().wasi.try_charge_file_call("sync") {
             store.data_mut().wasi.record_turn_end_limit(fd);
             continue;

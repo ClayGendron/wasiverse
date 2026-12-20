@@ -106,14 +106,15 @@ impl Snapshot {
     /// Load a saved snapshot as [`Snapshot::load`] does, refusing one whose memory would be
     /// larger than `max_bytes` before any of it is read.
     pub fn load_with_max_bytes(path: &Path, max_bytes: Option<usize>) -> Result<Self, Error> {
-        let engine = wasiverse_core::snapshot::Snapshot::load_with_max_bytes(path, max_bytes)?;
+        let engine = wasiverse_core::snapshot::Snapshot::load_with_max_bytes(path, max_bytes)
+            .map_err(Error::from_core)?;
         Ok(Self::of(engine))
     }
 
     /// Save the snapshot to `path` with owner-only permissions, replacing any file there in one
     /// step. A folder a live session may write to is refused.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
-        Ok(self.engine.save(path)?)
+        self.engine.save(path).map_err(Error::from_core)
     }
 
     /// Check that the snapshot was made by `program` (a catalog name), from the binary and the
@@ -127,9 +128,9 @@ impl Snapshot {
         library_sha256: &str,
         memory_limit: Option<usize>,
     ) -> Result<(), Error> {
-        Ok(self
-            .engine
-            .check(program, wasm_sha256, library_sha256, memory_limit)?)
+        self.engine
+            .check(program, wasm_sha256, library_sha256, memory_limit)
+            .map_err(Error::from_core)
     }
 }
 

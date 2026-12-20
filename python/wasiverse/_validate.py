@@ -297,7 +297,8 @@ def _check_limits(p: Mapping[str, Any]) -> dict[str, Any]:
     if fuel is not None:
         named["max_fuel"] = fuel
     # Unlike the other limits, `None` here is the default bound, never no bound, so it is sent
-    # as an omission. The caller's mounts are held to it in Python.
+    # as an omission. The memory mounts are held to it by the engine, and the mounts the
+    # caller's code serves by path in Python.
     staged = _check_count("max_staged_bytes", p.get("max_staged_bytes"))
     if staged is not None:
         named["max_staged_bytes"] = staged

@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "about": "The names a memory source takes, the same in Python, Node, and Rust. Each row gives a source's files, by name to text, and its empty folders. A row that holds is given with the names the source keeps: one leading slash is dropped from each, and a folder's one trailing slash too, and a folder named twice is kept once. A row that is refused is given with the end of the refusal's words, which name the key. Rust takes a folder as a key that ends in a slash and holds no bytes, so each folder of a refused row is spelt with its slash, as Rust's key would be.",
+  "rows": [
+    {
+      "id": "plain_names_and_their_normal_forms_hold",
+      "files": { "a.txt": "1", "/b.txt": "2", "sub/c.txt": "3", "CON": "4", "a.": "5", "x y": "6" },
+      "dirs": ["/e", "f/", "/g/", "sub", "e"],
+      "keeps": {
+        "files": { "a.txt": "1", "b.txt": "2", "sub/c.txt": "3", "CON": "4", "a.": "5", "x y": "6" },
+        "dirs": ["e", "f", "g", "sub"]
+      }
+    },
+    { "id": "an_empty_name", "files": { "": "1" }, "dirs": [], "refused": "file \"\" is empty" },
+    { "id": "a_slash_alone", "files": { "/": "1" }, "dirs": [], "refused": "file \"/\" is empty" },
+    {
+      "id": "a_file_whose_name_ends_in_a_slash",
+      "files": { "d/": "lost" },
+      "dirs": [],
+      "refused": "file \"d/\" ends in a slash, which names a folder"
+    },
+    {
+      "id": "a_name_that_climbs",
+      "files": { "../x": "1" },
+      "dirs": [],
+      "refused": "file \"../x\" has a \".\" or \"..\" part"
+    },
+    {
+      "id": "a_name_with_a_dot_part",
+      "files": { "a/./b": "1" },
+      "dirs": [],
+      "refused": "file \"a/./b\" has a \".\" or \"..\" part"
+    },
+    {
+      "id": "a_name_with_an_empty_part",
+      "files": { "a//b": "1" },
+      "dirs": [],
+      "refused": "file \"a//b\" has an empty part"
+    },
+    {
+      "id": "two_leading_slashes",
+      "files": { "//a": "1" },
+      "dirs": [],
+      "refused": "file \"//a\" has an empty part"
+    },
+    {
+      "id": "a_nul",
+      "files": { "a\u0000b": "1" },
+      "dirs": [],
+      "refused": "file \"a\\u0000b\" holds a NUL, a backslash, or a colon"
+    },
+    {
+      "id": "a_backslash",
+      "files": { "a\\b": "1" },
+      "dirs": [],
+      "refused": "file \"a\\\\b\" holds a NUL, a backslash, or a colon"
+    },
+    {
+      "id": "a_colon",
+      "files": { "c:x": "1" },
+      "dirs": [],
+      "refused": "file \"c:x\" holds a NUL, a backslash, or a colon"
+    },
+    {
+      "id": "two_keys_of_one_file",
+      "files": { "/a": "slash", "a": "plain" },
+      "dirs": [],
+      "refused": "file \"a\" names the same file as \"/a\""
+    },
+    {
+      "id": "a_file_another_file_makes_a_folder",
+      "files": { "x": "file", "x/y": "inner" },
+      "dirs": [],
+      "refused": "file \"x\" is also a folder, by \"x/y\""
+    },
+    {
+      "id": "a_file_and_a_folder_of_one_name",
+      "files": { "x": "file" },
+      "dirs": ["x/"],
+      "refused": "file \"x\" is also a folder, by \"x/\""
+    },
+    {
+      "id": "a_file_a_folder_makes_a_folder",
+      "files": { "a": "file" },
+      "dirs": ["a/b/"],
+      "refused": "file \"a\" is also a folder, by \"a/b/\""
+    },
+    {
+      "id": "a_folder_of_no_name",
+      "files": {},
+      "dirs": ["/"],
+      "refused": "folder \"/\" is empty"
+    },
+    {
+      "id": "a_folder_that_climbs",
+      "files": {},
+      "dirs": ["a/../b/"],
+      "refused": "folder \"a/../b/\" has a \".\" or \"..\" part"
+    },
+    {
+      "id": "a_folder_with_an_empty_part",
+      "files": {},
+      "dirs": ["a//"],
+      "refused": "folder \"a//\" has an empty part"
+    },
+    {
+      "id": "a_folder_with_a_colon",
+      "files": {},
+      "dirs": ["c:/"],
+      "refused": "folder \"c:/\" holds a NUL, a backslash, or a colon"
+    }
+  ]
+}

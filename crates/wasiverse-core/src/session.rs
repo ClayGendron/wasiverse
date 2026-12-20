@@ -47,7 +47,7 @@ use crate::step::{
 };
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -165,6 +165,9 @@ pub struct SessionMachine {
     counted_open: bool,
     /// A close asked for during a turn or a snapshot, done when it returns.
     close_requested: bool,
+    /// The caller gave up the event it held for the turn under way, shared with the store, whose
+    /// open files go by [`Ending::Stopped`] from then on.
+    abandoned: Arc<AtomicBool>,
     /// The reason the session ends with once the shutdown under way returns.
     stopping_reason: Option<SessionEnd>,
     /// The session has an entry in its timer's queue, or the timer holds it to look at.
@@ -229,6 +232,7 @@ impl SessionMachine {
             cancel.flag(),
             ticker.clone(),
         );
+        let abandoned = Arc::clone(&state.abandoned);
         let mut store = Store::new(&engine, state);
         store.limiter(|s| &mut s.limiter);
         arm_store_epoch(&mut store, config.default_deadline);
@@ -313,6 +317,7 @@ impl SessionMachine {
             entering_cwd,
             turn_ends_at_lifetime: false,
             close_requested: false,
+            abandoned,
             stopping_reason: None,
             queued: false,
             grant_guard: None,
@@ -604,6 +609,17 @@ impl SessionMachine {
         }
     }
 
+    /// Begin a close for a caller that gives up the event it holds for the turn under way, and
+    /// will answer no more. From here the turn's open files go by [`Ending::Stopped`]: what the
+    /// caller answered before is kept, and every file still open is closed without its writes.
+    /// The turn's end runs no shutdown. With no turn under way this is [`Self::begin_close`].
+    pub fn begin_abandon(&mut self) -> Closing {
+        if self.phase == SessionPhase::InTurn {
+            self.abandoned.store(true, Ordering::Release);
+        }
+        self.begin_close()
+    }
+
     /// Move the session to [`SessionPhase::Stopping`], to end as `reason`, and hand back its
     /// shutdown with the store.
     fn begin_shutdown(&mut self, reason: SessionEnd) -> ShutdownWork {
@@ -618,6 +634,7 @@ impl SessionMachine {
             fuel: self.default_fuel_limit,
             slice: self.fuel_slice,
             cancel: self.cancel.clone(),
+            unrun: None,
         }
     }
 
@@ -639,7 +656,7 @@ impl SessionMachine {
         if let Some(live) = live.as_mut() {
             // Whatever is still open here no other ending dealt with: the session ended with
             // none of its program running.
-            leave_open_files(&mut live.store, Ending::Abandoned);
+            leave_open_files(&mut live.store, Ending::Lapsed);
         }
         let grant_guard = self.grant_guard.take();
         self.ended_reason = Some(reason);
@@ -926,6 +943,18 @@ impl SessionMachine {
         }
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
+        if self.abandoned.load(Ordering::Acquire) {
+            // The caller gave the turn up. The session ends as a close would end it after this
+            // turn, an exit or a quit as itself, but the shutdown never runs, and the files the
+            // turn left open are closed by the abandon's own row.
+            let reason = match finished.ending.after_close() {
+                AfterClose::AsTheTurnEnded => finished.fatal_reason.unwrap_or(SessionEnd::Closed),
+                AfterClose::Shutdown | AfterClose::EndNow => SessionEnd::Closed,
+            };
+            let mut work = self.begin_shutdown(reason);
+            work.unrun = Some(Ending::Stopped);
+            return (finished.output, Some(work));
+        }
         if self.close_requested {
             match finished.ending.after_close() {
                 AfterClose::Shutdown => {
@@ -1026,6 +1055,8 @@ pub struct ShutdownWork {
     fuel: Option<u64>,
     slice: u64,
     cancel: CancelHandle,
+    /// The ending the open files go by when the program's shutdown is not to run at all.
+    unrun: Option<Ending>,
 }
 
 /// How a shutdown went, for [`SessionMachine::end_shutdown`].
@@ -1047,15 +1078,20 @@ impl ShutdownWork {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
-        let outcome = match self.live {
-            None => ShutdownOutcome::Skipped,
-            Some(live) if self.timeout.is_zero() => {
-                // The program has no time to shut down, but each handle it holds on a served
-                // mount is still closed, uncommitted, as at any other end.
-                close_open_handles(live, &self.slot, host_handler);
+        let unrun = match self.unrun {
+            Some(ending) => Some(ending),
+            None => self.timeout.is_zero().then_some(Ending::ClosedUnrun),
+        };
+        let outcome = match (self.live, unrun) {
+            (None, _) => ShutdownOutcome::Skipped,
+            (Some(live), Some(ending)) => {
+                // The program has no time to shut down, or its caller gave its turn up, but
+                // each handle it holds on a served mount is still closed, uncommitted, as at
+                // any other end.
+                close_open_handles(live, &self.slot, host_handler, ending);
                 ShutdownOutcome::Skipped
             }
-            Some(live) => {
+            (Some(live), None) => {
                 // A sleep in the shutdown is a real wait, cut at the shutdown's own bound or by
                 // a cancel, whatever the handler does with the requests it is handed.
                 let until = Instant::now().checked_add(self.timeout);
@@ -1083,16 +1119,20 @@ impl ShutdownWork {
     }
 }
 
-/// Close every handle `live` holds, uncommitted, without running any of the program, and drop
-/// the store after.
-fn close_open_handles<F>(mut live: LiveInstance, slot: &SharedStepSlot, host_handler: &mut F)
-where
+/// Close every handle `live` holds as `ending` says, uncommitted, without running any of the
+/// program, and drop the store after.
+fn close_open_handles<F>(
+    mut live: LiveInstance,
+    slot: &SharedStepSlot,
+    host_handler: &mut F,
+    ending: Ending,
+) where
     F: FnMut(u64, HostRequest) -> HostReply,
 {
     let _ = poll_sync_future(
         slot,
         Box::pin(async move {
-            end_open_files(&mut live.store, Ending::ClosedUnrun).await;
+            end_open_files(&mut live.store, ending).await;
             Ok(())
         }),
         host_handler,

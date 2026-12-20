@@ -350,7 +350,8 @@ impl FsRequest {
     /// Open `path` on the mount `mount_id`. `folder_only` asks for a folder, `follow_symlinks`
     /// whether a link at the path's end is followed, `open_flags` what the open asks beyond
     /// reading and writing, `access` whether it reads, writes, or both, and `fd_flags` how the
-    /// open file is written.
+    /// open file is written. An empty `path` names the mount's root, which the engine opens as
+    /// a folder, to read.
     pub fn open(
         mount_id: MountId,
         path: impl Into<String>,
@@ -505,7 +506,9 @@ impl FsRequest {
 
     /// Set the times of `path`, or of the open file `handle`, on the mount `mount_id`.
     /// `follow_symlinks` is whether a link at the path's end is followed, `atim` what the time
-    /// it was last read becomes, and `mtim` what the time its bytes last changed becomes.
+    /// it was last read becomes, and `mtim` what the time its bytes last changed becomes. The
+    /// engine sends exactly one of `path` and `handle`. For the mount's root it sends an empty
+    /// `path` and no handle.
     pub fn set_times(
         mount_id: MountId,
         path: Option<String>,
@@ -683,6 +686,12 @@ pub trait WasiHostAccess: Send {
     /// can exit cleanly.
     fn check_interrupted(&self) -> wasmtime::Result<()> {
         Ok(())
+    }
+
+    /// Whether the caller gave up the turn's event. A close given up while it waited never
+    /// reached the mount, so it is sent again, keeping nothing.
+    fn event_given_up(&self) -> bool {
+        false
     }
 }
 

@@ -14,7 +14,7 @@ use crate::results::ResultHost;
 use crate::snapshot::Snapshot;
 use crate::tools::ToolHost;
 use crate::tools::{Gate, Tool};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
@@ -62,28 +62,38 @@ pub(crate) fn grants(grants: &[Grant]) -> Vec<HostGrant> {
 }
 
 /// The engine's mounts for the caller's, and the table of those the caller serves. Their sandbox
-/// paths were checked with the call's other options, before any work.
+/// paths were checked with the call's other options, before any work. A memory mount's files
+/// are copied, since the options keep them.
 pub(crate) fn mounts(
     mounts: &[Mount],
+    staged_bytes: usize,
+) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
+    owned_mounts(mounts.to_vec(), staged_bytes)
+}
+
+/// The engine's mounts, as [`mounts`] gives them, from mounts the caller no longer needs. A
+/// memory mount's files move into the engine, so a run holds no second copy of them.
+pub(crate) fn owned_mounts(
+    mounts: Vec<Mount>,
     staged_bytes: usize,
 ) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
     let budget = StagedByteBudget::new(staged_bytes);
     let mut specs = Vec::with_capacity(mounts.len());
     let mut table = ProviderTable::default();
-    for (i, m) in mounts.iter().enumerate() {
-        let backend = match &m.source {
+    for (i, m) in mounts.into_iter().enumerate() {
+        let backend = match m.source {
             MountSource::Memory(files) => {
                 let mem = MemFs::with_budget(m.writable, budget.clone());
                 for (path, bytes) in files {
                     match path.strip_suffix('/') {
                         Some(dir) => mem.add_dir(dir.trim_start_matches('/')),
-                        None => mem.add_file_bytes(path.trim_start_matches('/'), bytes.clone()),
+                        None => mem.add_file_bytes(path.trim_start_matches('/'), bytes),
                     }
                 }
                 MountBackend::Inline(mem.into_arc())
             }
             MountSource::Zip(path) => {
-                let bytes = std::fs::read(path)
+                let bytes = std::fs::read(&path)
                     .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
                 let zip = ZipFs::from_bytes_with_budget(bytes, budget.clone())
                     .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
@@ -93,7 +103,7 @@ pub(crate) fn mounts(
                 let mount_id = u32::try_from(i + 1).unwrap_or(u32::MAX);
                 table
                     .by_id
-                    .insert(mount_id, (m.sandbox_path.clone(), Arc::clone(provider)));
+                    .insert(mount_id, (m.sandbox_path.clone(), provider));
                 MountBackend::Host { mount_id }
             }
         };
@@ -435,6 +445,8 @@ pub(crate) struct Call<'a> {
     pub(crate) gate: Option<&'a Gate>,
     pub(crate) host: Option<&'a OnHostCall>,
     pub(crate) limits: Limits,
+    /// The bytes the memory mounts may hold together, the default resolved.
+    pub(crate) staged_bytes: usize,
     /// Whether the call starts from a snapshot.
     pub(crate) from_snapshot: bool,
 }
@@ -457,6 +469,7 @@ impl<'a> Call<'a> {
             gate: opts.gate.as_ref(),
             host: opts.on_host_call.as_ref(),
             limits: Limits::of_run(opts),
+            staged_bytes: opts.staged_bytes_limit(),
             from_snapshot: opts.snapshot.is_some(),
         }
     }
@@ -478,6 +491,7 @@ impl<'a> Call<'a> {
             gate: opts.gate.as_ref(),
             host: opts.on_host_call.as_ref(),
             limits: Limits::of_session(opts),
+            staged_bytes: opts.staged_bytes_limit(),
             from_snapshot: opts.snapshot.is_some(),
         }
     }
@@ -498,7 +512,8 @@ const MAX_SNAPSHOT_CODE_BYTES: usize = 16 << 20;
 /// 5. limits that cannot hold, then code for a snapshot past 16 MiB;
 /// 6. a NUL in an argument;
 /// 7. env keys and values;
-/// 8. the root's path, then each grant and each mount by its sandbox path;
+/// 8. the root's path, then each grant and each mount by its sandbox path, then each memory
+///    mount's names and the bytes its starting files hold;
 /// 9. the working directory: its spelling, `PWD` in env, and what serves it;
 /// 10. for Python, a grant, a mount or a working directory at or under its library folder.
 ///
@@ -571,6 +586,7 @@ fn refuse_options(call: &Call<'_>, code: Option<&str>) -> Result<(), Error> {
     }
     check_env(call.env)?;
     check_layout(call.root, call.grants, call.mounts)?;
+    check_memory_mounts(call.mounts, call.staged_bytes)?;
     let root = call.root.map(|_| "/");
     let served = root
         .into_iter()
@@ -693,6 +709,115 @@ fn check_mount(
     Ok(())
 }
 
+/// Refuse a memory mount whose names would lose a file, and memory mounts whose starting files
+/// hold more than `staged_bytes` together. The engine holds each memory mount's files in the
+/// host's memory, read-only or writable, in one budget for the run or the session that the
+/// program's writes to them share, so their starting files count against it. Taking them past
+/// it would leave a writable mount no room for any write, with no word to the caller.
+fn check_memory_mounts(mounts: &[Mount], staged_bytes: usize) -> Result<(), Error> {
+    let mut total = 0usize;
+    for (i, m) in mounts.iter().enumerate() {
+        let MountSource::Memory(files) = &m.source else {
+            continue;
+        };
+        memory_names(files).map_err(|why| invalid(format!("mounts[{i}]: memory {why}")))?;
+        let own = files
+            .values()
+            .map(Vec::len)
+            .fold(0usize, usize::saturating_add);
+        total = total.saturating_add(own);
+        if total > staged_bytes {
+            let before = if total == own {
+                String::new()
+            } else {
+                format!(", and {total} with those of the memory mounts before it")
+            };
+            return Err(invalid(format!(
+                "mounts[{i}] at '{}': its starting files hold {own} bytes{before}, more than the \
+                 {staged_bytes} that max_staged_bytes allows",
+                m.sandbox_path
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The names a memory mount keeps for its files and its folders. A key that ends in `/` and
+/// holds no bytes names a folder. Each name drops its key's one leading `/`, and a folder's its
+/// one trailing `/`. A key whose file or folder the mount would lose is refused, in words that
+/// name it: an empty name, one with an empty, `.`, or `..` part, a file's that ends in `/`, one
+/// with a NUL, a backslash, or a colon, two keys of one file, and a file that another key makes
+/// a folder. A memory source in Python and Node holds to the same rules, in the same words.
+pub(crate) fn memory_names(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut folders: BTreeMap<&str, &str> = BTreeMap::new();
+    for (key, bytes) in files {
+        let folder = key.ends_with('/') && bytes.is_empty();
+        let name = memory_name(key, folder)?;
+        if folder {
+            folders.entry(name).or_insert(key);
+        } else if let Some(first) = keys.insert(name, key) {
+            return Err(format!(
+                "file {} names the same file as {}",
+                quoted(key),
+                quoted(first)
+            ));
+        }
+    }
+    // A folder named twice loses nothing, but a file that is also a folder loses its bytes.
+    let mut made_folders: BTreeMap<&str, &str> = BTreeMap::new();
+    for (name, key) in keys.iter().chain(folders.iter()) {
+        for (at, _) in name.match_indices('/') {
+            made_folders.entry(&name[..at]).or_insert(key);
+        }
+    }
+    for (name, key) in &keys {
+        if let Some(by) = folders.get(name).or_else(|| made_folders.get(name)) {
+            return Err(format!(
+                "file {} is also a folder, by {}",
+                quoted(key),
+                quoted(by)
+            ));
+        }
+    }
+    let names = |m: BTreeMap<&str, &str>| m.into_keys().map(str::to_string).collect();
+    Ok((names(keys), names(folders)))
+}
+
+/// A memory mount's name for `key`, or the words that refuse it. A program cannot reach a name
+/// with a NUL or a backslash, and a colon is refused as a mount the caller serves refuses it.
+/// The rules a served mount keeps for Windows' device names and for a last dot or space are not
+/// kept here: a memory mount is joined onto no host folder, and a program may make such a name
+/// in one itself.
+fn memory_name(key: &str, folder: bool) -> Result<&str, String> {
+    let mut name = key.strip_prefix('/').unwrap_or(key);
+    if folder {
+        name = name.strip_suffix('/').unwrap_or(name);
+    }
+    let reason = if name.is_empty() {
+        "is empty"
+    } else if !folder && name.ends_with('/') {
+        "ends in a slash, which names a folder"
+    } else if name.contains(['\0', '\\', ':']) {
+        "holds a NUL, a backslash, or a colon"
+    } else if name.split('/').any(str::is_empty) {
+        "has an empty part"
+    } else if name.split('/').any(|part| part == "." || part == "..") {
+        r#"has a "." or ".." part"#
+    } else {
+        return Ok(name);
+    };
+    let kind = if folder { "folder" } else { "file" };
+    Err(format!("{kind} {} {reason}", quoted(key)))
+}
+
+/// A name as a memory mount's refusals give it, the same in each library: as JSON spells it.
+fn quoted(name: &str) -> String {
+    serde_json::to_string(name).unwrap_or_else(|_| format!("{name:?}"))
+}
+
 /// Whether a writable `/` serves `/tmp`: a root, with no grant or mount of `/tmp` of its own.
 pub(crate) fn root_serves_tmp(root: Option<&Root>, grants: &[Grant], mounts: &[Mount]) -> bool {
     root.is_some()
@@ -780,7 +905,7 @@ impl Started {
         }
     }
 
-    pub(crate) fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
+    pub(crate) fn new(mut opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
         let results = opts
             .results
             .is_on()
@@ -793,8 +918,10 @@ impl Started {
                 opts.max_tool_request_bytes,
             )
         });
-        let (mounts, providers) = crate::lower::mounts(&opts.mounts, opts.staged_bytes_limit())?;
         let writable_home = root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
+        let staged_bytes = opts.staged_bytes_limit();
+        let (mounts, providers) =
+            crate::lower::owned_mounts(std::mem::take(&mut opts.mounts), staged_bytes)?;
         let (root_grant, scratch) = crate::lower::root(opts.root.as_ref())?;
         let mut grants: Vec<_> = root_grant.into_iter().collect();
         grants.extend(crate::lower::grants(&opts.grants));
@@ -858,6 +985,10 @@ impl Started {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "memory_mount_tests.rs"]
+mod memory_mount_tests;
 
 #[cfg(test)]
 mod tests {

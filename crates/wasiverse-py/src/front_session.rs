@@ -62,6 +62,7 @@ pub(crate) fn session_options(
     opts.max_file_calls = named(d, "max_file_calls", own.max_file_calls)?;
     opts.max_open_files = named(d, "max_open_files", own.max_open_files)?;
     opts.max_host_call_bytes = named(d, "max_host_call_bytes", own.max_host_call_bytes)?;
+    opts.max_staged_bytes = named(d, "max_staged_bytes", own.max_staged_bytes)?;
     opts.on_host_call = shared.host;
     opts.tools = shared.tools;
     opts.gate = shared.gate;
@@ -87,6 +88,7 @@ macro_rules! limits_into {
         $out.set_item("max_file_calls", $opts.max_file_calls)?;
         $out.set_item("max_open_files", $opts.max_open_files)?;
         $out.set_item("max_host_call_bytes", $opts.max_host_call_bytes)?;
+        $out.set_item("max_staged_bytes", $opts.max_staged_bytes)?;
         $out.set_item("max_tool_requests", $opts.max_tool_requests)?;
         $out.set_item("max_tool_request_bytes", $opts.max_tool_request_bytes)?;
     };

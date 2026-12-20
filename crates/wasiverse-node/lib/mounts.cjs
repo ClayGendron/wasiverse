@@ -18,8 +18,42 @@ const {
   checkSwitch,
 } = require("./errors.cjs");
 
+// What each memory source holds, kept apart from the object the caller sees, so that no change
+// to the object, or to the bytes it hands out, reaches a mount.
+const heldBy = new WeakMap();
+
+// A name as a memory source's refusals give it, the same in each library.
+const quoted = (name) => JSON.stringify(name);
+
+// A memory source's name for `key`, without its one leading `/`, or a folder's one trailing
+// `/`; refused when the mount could not serve a file or folder by it. A program cannot reach a
+// name with a NUL or a backslash, and a colon is refused as a served mount refuses it.
+function memoryName(key, folder) {
+  let name = key.startsWith("/") ? key.slice(1) : key;
+  if (folder && name.endsWith("/")) name = name.slice(0, -1);
+  let reason = null;
+  const parts = name.split("/");
+  if (!name) reason = "is empty";
+  else if (!folder && name.endsWith("/")) reason = "ends in a slash, which names a folder";
+  else if (/[\0\\:]/.test(name)) reason = "holds a NUL, a backslash, or a colon";
+  else if (parts.includes("")) reason = "has an empty part";
+  else if (parts.includes(".") || parts.includes("..")) reason = 'has a "." or ".." part';
+  if (reason !== null) {
+    throw invalid(`a MemorySource's ${folder ? "folder" : "file"} ${quoted(key)} ${reason}`);
+  }
+  return name;
+}
+
+// What a value is, as a refusal names it.
+function kindOf(value) {
+  if (value === null) return "null";
+  if (typeof value !== "object") return typeof value;
+  return (value.constructor && value.constructor.name) || "object";
+}
+
 // Files held in memory, by path, with empty folders. A caller makes one to mount files from
-// memory, so that no object of its own is taken for one by the shape it happens to have.
+// memory, so that no object of its own is taken for one by the shape it happens to have. A
+// name the mount would lose is refused here, and the bytes are copied once.
 class MemorySource {
   constructor(files, dirs) {
     if (!files || typeof files !== "object" || Array.isArray(files)) {
@@ -28,9 +62,64 @@ class MemorySource {
     if (dirs !== undefined && !Array.isArray(dirs)) {
       throw invalid("a MemorySource's dirs must be an array of paths");
     }
-    this.files = Object.freeze({ ...files });
-    this.dirs = Object.freeze([...(dirs || [])]);
+    const kept = new Map();
+    const keys = new Map();
+    for (const [key, data] of Object.entries(files)) {
+      let bytes;
+      if (typeof data === "string") bytes = Buffer.from(data, "utf8");
+      else if (data instanceof Uint8Array) bytes = Buffer.from(data);
+      else {
+        throw invalid(
+          `a MemorySource's file ${quoted(key)} must be a Buffer, a Uint8Array, or a string, not ${kindOf(data)}`
+        );
+      }
+      const name = memoryName(key, false);
+      if (keys.has(name)) {
+        throw invalid(
+          `a MemorySource's file ${quoted(key)} names the same file as ${quoted(keys.get(name))}`
+        );
+      }
+      keys.set(name, key);
+      kept.set(name, bytes);
+    }
+    const folders = new Map();
+    for (const d of dirs || []) {
+      if (typeof d !== "string") {
+        throw invalid(`a MemorySource's folder must be a string, not ${kindOf(d)}`);
+      }
+      const name = memoryName(d, true);
+      if (!folders.has(name)) folders.set(name, d);
+    }
+    // A folder named twice loses nothing, but a file that is also a folder loses its bytes.
+    const madeFolders = new Map();
+    for (const [name, key] of [...keys, ...folders]) {
+      const parts = name.split("/");
+      for (let n = 1; n < parts.length; n += 1) {
+        const folder = parts.slice(0, n).join("/");
+        if (!madeFolders.has(folder)) madeFolders.set(folder, key);
+      }
+    }
+    for (const [name, key] of keys) {
+      const by = folders.has(name) ? folders.get(name) : madeFolders.get(name);
+      if (by !== undefined) {
+        throw invalid(`a MemorySource's file ${quoted(key)} is also a folder, by ${quoted(by)}`);
+      }
+    }
+    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]) });
     Object.freeze(this);
+  }
+
+  // Each file's name within the mount, with no leading `/`, and a copy of its bytes.
+  get files() {
+    const { files } = heldBy.get(this);
+    return Object.freeze(
+      Object.fromEntries([...files].map(([name, bytes]) => [name, Buffer.from(bytes)]))
+    );
+  }
+
+  // The empty folders, by name within the mount, with no leading or trailing `/`.
+  get dirs() {
+    return heldBy.get(this).dirs;
   }
 }
 
@@ -889,15 +978,13 @@ function prepareMounts(mounts) {
   for (const m of mounts) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
     if (m.kind === "memory") {
-      const files = Object.entries(m.source.files).map(([rel, data]) => [
-        rel,
-        toBuffer(data).toString("base64"),
-      ]);
+      const held = heldBy.get(m.source);
+      const files = [...held.files].map(([name, bytes]) => [name, bytes.toString("base64")]);
       native.push({
         kind: "memory",
         sandboxPath: m.sandboxPath,
         writable: m.writable,
-        dirs: [...m.source.dirs],
+        dirs: [...held.dirs],
         files,
       });
       continue;

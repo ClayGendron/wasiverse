@@ -396,8 +396,9 @@ pub struct SnapshotOutput {
     pub stopped: Option<crate::StopReason>,
 }
 
-impl From<CoreError> for Error {
-    fn from(e: CoreError) -> Self {
+impl Error {
+    /// The error a caller reads for the engine's `e`.
+    pub(crate) fn from_core(e: CoreError) -> Self {
         match e {
             CoreError::SessionEnded { reason } => Self::SessionEnded { reason },
             CoreError::SnapshotMismatch(reason) => Self::SnapshotMismatch { reason },
@@ -468,7 +469,7 @@ mod snapshot_failed_tests {
 
     #[test]
     fn a_snapshot_refused_for_an_open_file_carries_no_output() {
-        let refused = Error::from(CoreError::SnapshotFailed {
+        let refused = Error::from_core(CoreError::SnapshotFailed {
             reason: "open file".to_string(),
             message: "a file is open".to_string(),
             output: None,
@@ -492,7 +493,7 @@ mod snapshot_too_large_tests {
     #[test]
     fn a_snapshot_over_a_limit_is_invalid_in_its_own_words() {
         let words = "snapshot memory size 131072 exceeds the memory limit 65536";
-        let refused = Error::from(CoreError::SnapshotTooLarge(words.to_string()));
+        let refused = Error::from_core(CoreError::SnapshotTooLarge(words.to_string()));
         assert_eq!(refused.code(), "INVALID");
         assert!(
             matches!(&refused, Error::Invalid { message } if message == words),
@@ -507,7 +508,7 @@ mod engine_kind_tests {
     use super::*;
 
     fn engine(e: CoreError) -> EngineError {
-        match Error::from(e) {
+        match Error::from_core(e) {
             Error::Engine(e) => e,
             other => panic!("not an engine error: {other:?}"),
         }

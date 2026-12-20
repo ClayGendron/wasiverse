@@ -3,8 +3,9 @@
     python3 -I release/no_test_feature.py <file>...
 
 A build with the cargo feature `test-switches` has switches made for tests alone, such as the
-one that lets a catalog of the caller's own put compiled code into a compile cache. Each switch
-has a name a build without the feature holds nowhere, so each binary is read for every name.
+one that lets a catalog of the caller's own put compiled code into a compile cache. A Node addon
+built with `test-panic` can be made to panic by a check. Each switch has a name a build without
+its feature holds nowhere, so each binary is read for every name.
 Each binary must also hold the core's refusal of a compiled program the built-in catalog does
 not pin, which a build with the feature compiles out, so a switch the names miss is still seen.
 
@@ -26,15 +27,19 @@ from pathlib import Path
 
 # The name of each test switch, as a build with the feature holds it: the command's option, the
 # Python extension's download, any reset of the process's counters, and the Node addon's key for
-# a test catalog and its mark that it has the switches. A new switch gets onto this list when it
-# is put under the feature: the release tests count every use of the feature in the sources, by
-# file, and fail on a count they do not know until its name is here and the count is recorded.
+# a test catalog and its mark that it has the switches. Then the Node addon's function that
+# plants a panic, and the panic's own words, which only `test-panic` compiles in. A new switch
+# gets onto this list when it is put under a feature: the release tests count every use of each
+# feature in the sources, by file, and fail on a count they do not know until its name is here
+# and the count is recorded.
 NAMES = (
     b"test-catalog-modules",
     b"test_catalog_modules",
     b"reset_stats_for_test",
     b"testCatalogPath",
     b"TEST_SWITCHES",
+    b"plantPanic",
+    b"a panic planted at",
 )
 # The core's refusal of a compiled program the built-in catalog does not pin. Only a build without
 # the feature compiles it in, so its absence shows the feature as no name in the list can.

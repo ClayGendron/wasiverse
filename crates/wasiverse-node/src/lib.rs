@@ -831,13 +831,27 @@ impl NativeSession {
         step_on_worker(&mut env, &pool, self.cancel_handle(), step)
     }
 
+    /// Answer the event the last step handed JavaScript. `serve` answers each file call a panic
+    /// here makes as it gives the event up, so the turn's end closes the files on the mounts
+    /// JavaScript serves, as an abandon from JavaScript does.
     #[napi(catch_unwind)]
-    pub fn answer(&self, answer: String) -> Result<()> {
+    pub fn answer(&self, env: Env, answer: String, serve: Option<JsFunction>) -> Result<()> {
         let answer = answer_of(&answer_json(&answer)?)?;
-        session_or_end(&self.session, || {
-            planted("answer");
-            self.session.answer(answer).map_err(lib_err)
-        })
+        let answered = || {
+            session_or_end(&self.session, || {
+                planted("answer");
+                self.session.answer(answer).map_err(lib_err)
+            })
+        };
+        match serve {
+            Some(serve) => {
+                let server: options::Server = std::rc::Rc::new(move |mount, request| {
+                    serve_by_call(&env, &serve, mount, request)
+                });
+                options::serving(self.owner, server, answered)
+            }
+            None => answered(),
+        }
     }
 
     #[napi(catch_unwind)]

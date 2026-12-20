@@ -833,7 +833,11 @@ impl Run {
             if let Some(cap) = self.host.take_door_cap() {
                 self.machine.set_max_host_request_bytes(Some(cap));
             }
-            let step = self.machine.step(reply).inspect_err(|_| self.done = true)?;
+            let step = self
+                .machine
+                .step(reply)
+                .inspect_err(|_| self.done = true)
+                .map_err(Error::from_core)?;
             match step {
                 Step::NeedsHost {
                     seq,

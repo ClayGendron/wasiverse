@@ -27,6 +27,71 @@ fn scribe() -> Vec<u8> {
     wat::parse_file(path).unwrap()
 }
 
+/// A session program whose turn opens `/work/a.txt` and writes "A" to it, then opens
+/// `/work/b.txt` and writes "B" to it, and ends as the turn's first byte says: `n` returns
+/// with both files open, `x` calls `proc_exit(3)`, and `q` quits.
+fn duet() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_prestat_get" (func $prestat_get (param i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_prestat_dir_name"
+    (func $prestat_name (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 4096))
+  (data (i32.const 64) "a.txt")
+  (data (i32.const 72) "b.txt")
+  (data (i32.const 80) "A")
+  (data (i32.const 88) "B")
+  (func (export "_initialize"))
+  (func (export "host_alloc") (param $len i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap (i32.add (local.get $ptr) (local.get $len)))
+    (local.get $ptr))
+  (func (export "checkpoint") (param $mode i32) (result i32) (i32.const 0))
+  (func (export "shutdown") (result i32) (i32.const 0))
+  (func $work (result i32)
+    (local $fd i32)
+    (local.set $fd (i32.const 3))
+    (block $found
+      (loop $next
+        (if (i32.eqz (call $prestat_get (local.get $fd) (i32.const 200)))
+          (then
+            (if (i32.eq (i32.load (i32.const 204)) (i32.const 5))
+              (then
+                (drop (call $prestat_name (local.get $fd) (i32.const 220) (i32.const 5)))
+                (br_if $found
+                  (i32.and
+                    (i32.eq (i32.load (i32.const 220)) (i32.const 0x726f772f))
+                    (i32.eq (i32.load8_u (i32.const 224)) (i32.const 107))))))))
+        (local.set $fd (i32.add (local.get $fd) (i32.const 1)))
+        (br_if $next (i32.lt_u (local.get $fd) (i32.const 32)))
+        (unreachable)))
+    (local.get $fd))
+  (func $put (param $name i32) (param $data i32)
+    (local $fd i32)
+    (drop (call $path_open (call $work) (i32.const 0) (local.get $name) (i32.const 5)
+      (i32.const 9) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 24)))
+    (local.set $fd (i32.load (i32.const 24)))
+    (i32.store (i32.const 0) (local.get $data))
+    (i32.store (i32.const 4) (i32.const 1))
+    (drop (call $fd_write (local.get $fd) (i32.const 0) (i32.const 1) (i32.const 16))))
+  (func (export "turn") (param $ptr i32) (param $len i32) (result i32)
+    (local $ch i32)
+    (local.set $ch (i32.load8_u (local.get $ptr)))
+    (call $put (i32.const 64) (i32.const 80))
+    (call $put (i32.const 72) (i32.const 88))
+    (if (i32.eq (local.get $ch) (i32.const 120)) (then (call $proc_exit (i32.const 3))))
+    (if (i32.eq (local.get $ch) (i32.const 113)) (then (return (i32.const 263))))
+    (i32.const 0)))"#,
+    )
+    .unwrap()
+}
+
 /// A mount that keeps each write and logs what reaches it: a sync, and each close with whether
 /// it keeps the file's writes.
 #[derive(Default)]
@@ -58,39 +123,47 @@ impl HandleFileProvider for Kept {
 }
 
 fn front_door(store: &Path) -> Wasiverse {
-    let scribe = scribe();
-    let toml = format!(
-        r#"schema_version = 1
+    front_door_of(store, &[("scribe", scribe()), ("duet", duet())])
+}
+
+/// A front door whose catalog holds `programs`, each a session program by its name.
+fn front_door_of(store: &Path, programs: &[(&str, Vec<u8>)]) -> Wasiverse {
+    let mut toml = r#"schema_version = 1
 release_tag = "v0.1.0"
 wasmtime_version = "51.0"
 base_url = "https://example.invalid"
-
+"#
+    .to_string();
+    for (name, wasm) in programs {
+        toml.push_str(&format!(
+            r#"
 [[programs]]
-name = "scribe"
+name = "{name}"
 aliases = []
 version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
 license = "MIT"
-upstream = "scribe 1.0"
+upstream = "{name} 1.0"
 tools = false
 sessions = true
 snapshots = false
 
 [[programs.files]]
 role = "reactor"
-asset_name = "scribe.wasm"
-local_path = "scribe/scribe.wasm"
+asset_name = "{name}.wasm"
+local_path = "{name}/{name}.wasm"
 size_bytes = {size}
 sha256 = "{sha}"
 "#,
-        size = scribe.len(),
-        sha = sha256_hex(&scribe),
-    );
-    let dir = store.join("v0.1.0").join("scribe");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("scribe.wasm"), &scribe).unwrap();
+            size = wasm.len(),
+            sha = sha256_hex(wasm),
+        ));
+        let dir = store.join("v0.1.0").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{name}.wasm")), wasm).unwrap();
+    }
     Wasiverse::with_options({
         let mut o = WasiverseOptions::default();
         o.store = Some(store.to_path_buf());
@@ -463,7 +536,8 @@ fn a_close_while_the_caller_serves_a_parked_write_leaves_the_mount_to_the_caller
 fn a_session_dropped_with_its_turn_parked_on_a_file_event_closes_the_turns_files() {
     // The caller holds the turn's file event and lets the session go without answering it,
     // whether or not it asked for a close first. No caller is left to end the turn, so the drop
-    // ends it, and the mount gets its close for the file the turn holds open.
+    // gives the event up, as an abandon does: the mount gets a close for the file the turn
+    // holds open, and the close keeps none of the writes the mount was not yet given.
     for close_first in [false, true] {
         let probe = Arc::new(Probe::default());
         let (_store, _wv, session) = probe_session(probe.clone());
@@ -473,10 +547,7 @@ fn a_session_dropped_with_its_turn_parked_on_a_file_event_closes_the_turns_files
         }
         drop(session);
         let log = probe.kept.0.lock().unwrap().clone();
-        assert!(
-            log.last().is_some_and(|l| l.starts_with("close")),
-            "{close_first}: {log:?}"
-        );
+        assert_eq!(log, ["close keeps=false"], "{close_first}");
     }
 }
 
@@ -499,14 +570,16 @@ fn probe_session_living(probe: Arc<Probe>, lifetime: Duration) -> (TempDir, Wasi
 fn a_turn_whose_caller_abandons_its_file_event_ends_with_the_session_at_once() {
     // The caller gives up the event it holds, whether or not a close was asked for first. The
     // turn ends here, on this thread, and the session with it. The abandoned call is answered
-    // cancelled without reaching the mount. A program still running is stopped, so its writes
-    // are thrown away. What a program that had finished still hands over is served here, as at
-    // a close after the turn, and an exit ends the session as the exit does.
-    let rows: [(&str, &str, &[&str], &str); 4] = [
+    // cancelled, and the file it was for is closed without its writes, so a close that would
+    // have kept them is sent again to keep none, and so is one a stop made. A program still
+    // running is stopped. One that had finished hands nothing more over, and its shutdown is
+    // skipped. An exit or a quit ends the session as it does.
+    let rows: [(&str, &str, &[&str], &str); 5] = [
         ("z", "write", &["close keeps=false"], "closed"),
-        ("n", "sync", &["close keeps=true"], "closed"),
-        ("q", "sync", &["close keeps=true"], "quit"),
-        ("x", "close", &[], "exit"),
+        ("n", "sync", &["close keeps=false"], "closed"),
+        ("q", "sync", &["close keeps=false"], "quit"),
+        ("x", "close", &["close keeps=false"], "exit"),
+        ("t", "close", &["close keeps=false"], "closed"),
     ];
     for close_first in [false, true] {
         for (code, park, log, reason) in rows {
@@ -524,6 +597,7 @@ fn a_turn_whose_caller_abandons_its_file_event_ends_with_the_session_at_once() {
                 Some(reason),
                 "{code}"
             );
+            assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
             assert_eq!(*probe.kept.0.lock().unwrap(), log, "{code} {close_first}");
             let me = std::thread::current().id();
             assert!(
@@ -552,4 +626,223 @@ fn a_lifetime_that_passes_while_the_caller_serves_the_hand_over_keeps_what_was_h
     step_to_end(&session, &probe);
     assert_eq!(session.ended_reason(), Some(SessionEnd::Lifetime));
     assert_eq!(*probe.kept.0.lock().unwrap(), ["sync"]);
+}
+
+/// A mount that serves `a.txt` as handle 1 and `b.txt` as handle 2, and logs, with its thread,
+/// each write, sync, and close that reaches it by the file's name. It panics at the call
+/// `panic_at` names, once that call is logged.
+#[derive(Default)]
+struct Ledger {
+    log: Mutex<Vec<(String, std::thread::ThreadId)>>,
+    panic_at: Option<&'static str>,
+}
+
+impl Ledger {
+    fn name(handle: u64) -> &'static str {
+        if handle == 1 { "a" } else { "b" }
+    }
+
+    /// The method and the file name of `request`, as the log gives them.
+    fn call(request: &FsRequest) -> String {
+        match request {
+            FsRequest::Write { handle, .. } => format!("write {}", Self::name(*handle)),
+            FsRequest::Sync { handle, .. } => format!("sync {}", Self::name(*handle)),
+            FsRequest::Close { handle, .. } => format!("close {}", Self::name(*handle)),
+            other => other.method_name().to_string(),
+        }
+    }
+
+    fn entries(&self) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.0.clone())
+            .collect()
+    }
+}
+
+impl HandleFileProvider for Ledger {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let entry = match &request {
+            FsRequest::Close { commit, .. } => {
+                Some(format!("{} keeps={commit}", Self::call(&request)))
+            }
+            FsRequest::Write { .. } | FsRequest::Sync { .. } => Some(Self::call(&request)),
+            _ => None,
+        };
+        if let Some(entry) = entry {
+            let me = std::thread::current().id();
+            self.log.lock().unwrap().push((entry, me));
+        }
+        if self.panic_at.is_some_and(|at| at == Self::call(&request)) {
+            panic!("a mount that panics at {}", Self::call(&request));
+        }
+        match request {
+            FsRequest::Open { path, .. } => {
+                let handle = if path.ends_with("a.txt") { 1 } else { 2 };
+                Ok(FsReply::Opened(wasiverse::OpenedHandle::new(
+                    handle,
+                    wasiverse::FileStat::regular(handle, 0, 0),
+                )))
+            }
+            FsRequest::StatHandle { handle, .. } => {
+                Ok(FsReply::Stat(wasiverse::FileStat::regular(handle, 0, 0)))
+            }
+            FsRequest::Write { data, .. } => Ok(FsReply::Written(data.len() as u64)),
+            FsRequest::Sync { .. } | FsRequest::Close { .. } => Ok(FsReply::Unit),
+            _ => Err(FsError::errno(Errno::NoSys)),
+        }
+    }
+}
+
+/// How the caller lets go of a turn whose file event it holds.
+#[derive(Clone, Copy, Debug)]
+enum LetGo {
+    Abandon,
+    Drop,
+}
+
+#[test]
+fn an_abandon_keeps_what_was_handed_over_and_closes_the_rest_without_their_writes() {
+    // The turn holds two files, `a` and `b`. The caller gives up the turn's file event for the
+    // call named, by an abandon or by a drop. What the caller answered before is kept. The file
+    // whose call it gave up, and each file not yet reached, is closed with no commit, on this
+    // thread, and nothing more is written or synced. A close that would have committed is sent
+    // again to commit nothing. The shutdown is skipped, and an exit or a quit ends the session
+    // as it does.
+    let rows: [(&str, &str, &[&str], SessionEnd); 7] = [
+        ("n", "write a", &["close a keeps=false"], SessionEnd::Closed),
+        (
+            "n",
+            "write b",
+            &["close a keeps=false", "close b keeps=false"],
+            SessionEnd::Closed,
+        ),
+        (
+            "n",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+            SessionEnd::Closed,
+        ),
+        (
+            "n",
+            "sync b",
+            &["close a keeps=false", "close b keeps=false"],
+            SessionEnd::Closed,
+        ),
+        (
+            "q",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+            SessionEnd::Quit,
+        ),
+        (
+            "x",
+            "close a",
+            &["close a keeps=false", "close b keeps=false"],
+            SessionEnd::Exit,
+        ),
+        ("x", "close b", &["close b keeps=false"], SessionEnd::Exit),
+    ];
+    for how in [LetGo::Abandon, LetGo::Drop] {
+        for (code, park, after, reason) in rows.clone() {
+            let ledger = Arc::new(Ledger::default());
+            let store = TempDir::new().unwrap();
+            let wv = front_door(store.path());
+            let session = wv
+                .open_session("duet", {
+                    let mut opts = SessionOptions::default();
+                    opts.mounts = vec![Mount::writable(
+                        MountSource::Provider(ledger.clone()),
+                        "/work",
+                    )];
+                    opts
+                })
+                .unwrap();
+            session.start(code, TurnOptions::default()).unwrap();
+            loop {
+                match session.step().unwrap() {
+                    Next::Event(Event::File { request, .. }) if Ledger::call(&request) == park => {
+                        break;
+                    }
+                    Next::Event(Event::File { request, .. }) => {
+                        session.answer(Answer::File(ledger.serve(request))).unwrap();
+                    }
+                    Next::Event(_) => {}
+                    Next::Done(_) => panic!("{code}: the turn ended before {park}"),
+                }
+            }
+            let before = ledger.log.lock().unwrap().len();
+            let at = format!("{how:?} {code} at {park}");
+            match how {
+                LetGo::Abandon => {
+                    session.abandon();
+                    assert_eq!(session.ended_reason(), Some(reason), "{at}");
+                    assert_eq!(
+                        session.shutdown_outcome(),
+                        Some(ShutdownOutcome::Skipped),
+                        "{at}"
+                    );
+                }
+                LetGo::Drop => drop(session),
+            }
+            assert_eq!(ledger.entries()[before..], *after, "{at}");
+            let me = std::thread::current().id();
+            assert!(
+                ledger.log.lock().unwrap()[before..]
+                    .iter()
+                    .all(|e| e.1 == me),
+                "{at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mount_that_panics_ends_the_session_and_is_called_no_more() {
+    // A panic in the caller's mount unwinds through the turn to the caller, and the turn's open
+    // files go with it. No file is closed: a close would call the mount that panicked again,
+    // and a second panic while the first unwinds would end the process. The session ends
+    // `error`, its shutdown skipped.
+    for at in ["write a", "write b", "sync a", "sync b"] {
+        let ledger = Arc::new(Ledger {
+            panic_at: Some(at),
+            ..Ledger::default()
+        });
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let session = wv
+            .open_session("duet", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(
+                    MountSource::Provider(ledger.clone()),
+                    "/work",
+                )];
+                opts
+            })
+            .unwrap();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            session.run("n", TurnOptions::default())
+        }));
+        assert!(ran.is_err(), "{at}: the panic reached the caller");
+        let log = ledger.entries();
+        assert_eq!(log.last().map(String::as_str), Some(at), "{at}: {log:?}");
+        assert!(!log.iter().any(|e| e.starts_with("close")), "{at}: {log:?}");
+        assert_eq!(
+            session.ended_reason().as_ref().map(SessionEnd::as_str),
+            Some("error"),
+            "{at}"
+        );
+        assert_eq!(
+            session.shutdown_outcome(),
+            Some(ShutdownOutcome::Skipped),
+            "{at}"
+        );
+        drop(session);
+        assert!(
+            !ledger.entries().iter().any(|e| e.starts_with("close")),
+            "{at}"
+        );
+    }
 }

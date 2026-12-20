@@ -170,11 +170,16 @@ export interface PathListEntry {
   kind: "file" | "dir";
 }
 
-/** Files a mount holds in memory, by path, with empty folders. */
+/**
+ * Files a mount holds in memory, by path, with empty folders. A path may begin with one `/`,
+ * and a folder may end with one. A name the mount would lose is refused with
+ * `ERR_WASIVERSE_INVALID`, and the bytes are copied once, when the source is made.
+ */
 export declare class MemorySource {
   constructor(files: Record<string, Buffer | Uint8Array | string>, dirs?: string[]);
-  readonly files: Readonly<Record<string, Buffer | Uint8Array | string>>;
-  /** Empty folders, by path. */
+  /** Each file's name within the mount, with no leading `/`, and a copy of its bytes. */
+  readonly files: Readonly<Record<string, Buffer>>;
+  /** Empty folders, by name within the mount, with no leading or trailing `/`. */
   readonly dirs: readonly string[];
 }
 

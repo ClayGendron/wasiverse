@@ -625,8 +625,14 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
     const ev = rethrow(step);
     if (ev.kind === "done") return new Completed(ev.result);
     const answer = serveSync(ev, handlers);
-    if (answer !== null) rethrow(() => stepper.answer(wire(answer)));
+    if (answer !== null) rethrow(() => answerWith(stepper, handlers, wire(answer)));
   }
+}
+
+// Answer an event. A session's handlers name the function that serves its mounts if the answer
+// gives the turn up, as a panic in the addon does, so its files are still closed there.
+function answerWith(stepper, handlers, wired) {
+  return handlers.serveClosing ? stepper.answer(wired, handlers.serveClosing) : stepper.answer(wired);
 }
 
 async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal) {
@@ -648,7 +654,7 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
       const { pending, ...rest } = answer;
-      rethrow(() => stepper.answer(wire(rest)));
+      rethrow(() => answerWith(stepper, handlers, wire(rest)));
       if (pending) pending.then(() => running.ended(), () => running.ended());
     }
   } finally {
@@ -758,6 +764,7 @@ class Session {
     if (typeof code !== "string") throw invalid("run takes the code, a string");
     const { native, handlers } = prepareTurn(options, this._handlers);
     rethrow(() => this._native.startTurn(code, native));
+    handlers.serveClosing = (ev) => wire(serveSync(ev, handlers));
     return handlers;
   }
 
@@ -797,7 +804,7 @@ class Session {
   // path leaves it neither. A driver that throws answers its event no more, so it is given up:
   // the turn ends here, and the session with it.
   _abandon(handlers) {
-    this._native.abandon((ev) => wire(serveSync(ev, handlers)));
+    this._native.abandon(handlers.serveClosing);
   }
 
   snapshot() {
