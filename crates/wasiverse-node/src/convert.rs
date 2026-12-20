@@ -689,7 +689,8 @@ mod tests {
         options.cache = wasiverse::Cache::Off;
         let wv = Wasiverse::with_options(options).unwrap();
         let small = module_of_blocks(1);
-        let costly = module_of_blocks(1000);
+        // Empty blocks reach an estimated cost of 2 at 9,487 branches, over a limit of 1.
+        let costly = module_of_blocks(10_000);
         let host = || Some(OnHostCall::new(|_| None));
         let tool = |schema: &str| {
             Tool::builder("t", "T.", ToolValue::parse(schema).unwrap(), |_| {
