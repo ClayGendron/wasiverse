@@ -493,6 +493,20 @@ struct FileTypesCanGrow;
 #[cfg(doctest)]
 struct VariantFieldsCanGrow;
 
+/// A run moves between threads and is not shared between them: one thread steps it at a time.
+///
+/// ```
+/// fn moved<T: Send>() {}
+/// moved::<wasiverse::Run>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn shared<T: Sync>() {}
+/// shared::<wasiverse::Run>();
+/// ```
+#[cfg(doctest)]
+struct ARunMovesAndIsNotShared;
+
 /// A callback keeps its function to itself: a caller makes one with `new` and hands it over,
 /// so the crate may change how it holds the function.
 ///
