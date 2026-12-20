@@ -27,6 +27,7 @@ from tests_wasiverse._fixtures import (
     find_built_guests,
     require_built_guest,
 )
+from tests_wasiverse._hostile_programs import run_child
 
 __all__ = ["_wasiverse_test_env"]
 
@@ -304,34 +305,48 @@ def test_perl_calls_the_callers_tools_by_name(perl: str) -> None:
 # Edges both programs share
 
 
+# The program's module under another engine, with every import of the host's answered 0. It is
+# run in a child, since a second engine in the tests' own process takes the fault handlers and
+# wasiverse then refuses every later run there.
+NO_MEMORY_FOR_THE_TURN = r"""
+import sys, wasmtime
+program, module_path, stderr_path = sys.argv[1:]
+engine = wasmtime.Engine()
+module = wasmtime.Module.from_file(engine, module_path)
+linker = wasmtime.Linker(engine)
+linker.define_wasi()
+for imp in module.imports:
+    if imp.module != "wasi_snapshot_preview1":
+        linker.define_func(imp.module, imp.name, imp.type, lambda *a: 0)
+store = wasmtime.Store(engine)
+config = wasmtime.WasiConfig()
+config.stderr_file = stderr_path
+config.argv = [program]
+store.set_wasi(config)
+exports = linker.instantiate(store, module).exports(store)
+exports["_initialize"](store)
+print(exports["turn"](store, 0, 5))
+"""
+
+
 @pytest.mark.parametrize("program", ["js", "perl"])
 def test_a_turn_the_host_had_no_memory_for_is_the_programs_own_out_of_memory(
     program: str, tmp_path: Path
 ) -> None:
     """A null buffer with a length above zero means the host had no memory for the turn's code;
     the program reports its own out-of-memory error and refuses nothing."""
-    import wasmtime
-
     files = {"js": "js-reactor.wasm", "perl": "perl-reactor.wasm"}
     require_built_guest(program, (files[program],))
-    engine = wasmtime.Engine()
-    module = wasmtime.Module.from_file(engine, str(GUESTS_DIR / files[program]))
-    linker = wasmtime.Linker(engine)
-    linker.define_wasi()
-    for imp in module.imports:
-        if imp.module != "wasi_snapshot_preview1":
-            linker.define_func(imp.module, imp.name, imp.type, lambda *a: 0)
-    store = wasmtime.Store(engine)
-    config = wasmtime.WasiConfig()
-    config.stderr_file = str(tmp_path / "stderr")
-    config.argv = [program]
-    store.set_wasi(config)
-    exports = linker.instantiate(store, module).exports(store)
-    exports["_initialize"](store)
-    status = exports["turn"](store, 0, 5)
+    done = run_child(
+        NO_MEMORY_FOR_THE_TURN,
+        program,
+        str(GUESTS_DIR / files[program]),
+        str(tmp_path / "stderr"),
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
     said = (tmp_path / "stderr").read_bytes()
-    assert (status, said) == (
-        1,
+    assert (done.stdout.strip(), said) == (
+        "1",
         {"js": b"InternalError: out of memory\n", "perl": b"Out of memory!\n"}[program],
     )
 
