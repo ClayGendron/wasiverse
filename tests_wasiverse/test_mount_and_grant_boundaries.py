@@ -383,3 +383,28 @@ def test_rmdir_of_a_folder_through_its_own_dot_is_einval_at_the_mount_root_too(
     else."""
     rows = ["rmdir,/w/.", "rmdir,/w/d/."]
     assert _answers(where, tmp_path, rows) == ["EINVAL", "EINVAL"]
+
+
+@pytest.mark.parametrize("where", ["grant", "source"])
+def test_a_climb_out_of_a_name_that_is_no_folder_fails_as_on_linux(
+    artifacts_ready: Path, tmp_path: Path, where: str
+) -> None:
+    """A `..` names the parent of a folder only. After a file it is ENOTDIR, and after a
+    missing name ENOENT, for every call and wherever it falls in the path. After a folder it
+    climbs as before."""
+    rows = [
+        "stat,/w/f/..",
+        "stat,/w/new/..",
+        "listdir,/w/f/../d",
+        "unlink,/w/f/../f",
+        "mkdir,/w/new/../d",
+        "stat,/w/d/../f",
+    ]
+    assert _answers(where, tmp_path, rows) == [
+        "ENOTDIR",
+        "ENOENT",
+        "ENOTDIR",
+        "ENOTDIR",
+        "ENOENT",
+        "OK",
+    ]

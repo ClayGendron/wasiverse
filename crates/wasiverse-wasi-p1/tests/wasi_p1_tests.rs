@@ -4112,6 +4112,32 @@ const LAST_PART_ROWS: &[DotRow] = &[
     ("rmdir", &["./"], Errno::Inval),
     ("rmdir", &["./."], Errno::Inval),
     ("rmdir", &["d/./"], Errno::Inval),
+    // A `..` names the parent of a folder only. After a file it is ENOTDIR and after a missing
+    // name ENOENT, for every call and wherever it falls in the path, though the path joined
+    // without it names something that is there. After a folder it climbs.
+    ("open", &["f/.."], Errno::NotDir),
+    ("open", &["f/../"], Errno::NotDir),
+    ("open", &["new/.."], Errno::NoEnt),
+    ("open", &["f/../f"], Errno::NotDir),
+    ("open", &["d/../f"], Errno::Success),
+    ("create", &["f/../g"], Errno::NotDir),
+    ("stat", &["f/.."], Errno::NotDir),
+    ("stat", &["new/../f"], Errno::NoEnt),
+    ("stat", &["d/new/.."], Errno::NoEnt),
+    ("stat", &["d/../d/../f/../f"], Errno::NotDir),
+    ("stat_nofollow", &["f/../f"], Errno::NotDir),
+    ("utime", &["f/.."], Errno::NotDir),
+    ("readlink", &["f/../f"], Errno::NotDir),
+    ("mkdir", &["f/.."], Errno::NotDir),
+    ("mkdir", &["f/../e"], Errno::NotDir),
+    ("unlink", &["f/../f"], Errno::NotDir),
+    ("rmdir", &["f/../d"], Errno::NotDir),
+    ("rmdir", &["new/../d"], Errno::NoEnt),
+    ("rename", &["f/../f", "g"], Errno::NotDir),
+    ("rename", &["f", "new/../g"], Errno::NoEnt),
+    ("link", &["f/../f", "h"], Errno::NotDir),
+    ("link", &["f", "f/../h"], Errno::NotDir),
+    ("symlink", &["t", "f/../s"], Errno::NotDir),
 ];
 
 /// The same over the links `ld` to `d`, `lf` to `f`, and `dang` to a name that is not there.
@@ -4138,6 +4164,11 @@ const LINK_LAST_PART_ROWS: &[DotRow] = &[
     ("link", &["ld/", "h"], Errno::Perm),
     ("link", &["lf/", "h"], Errno::NotDir),
     ("link", &["dang/", "h"], Errno::NoEnt),
+    // A name before a `..` is looked at through a link, as every name before a path's last is.
+    ("stat", &["lf/.."], Errno::NotDir),
+    ("stat", &["dang/.."], Errno::NoEnt),
+    ("open", &["ld/../f"], Errno::Success),
+    ("unlink", &["lf/../f"], Errno::NotDir),
 ];
 
 /// Check that the rows left the links and what they point to as they were.

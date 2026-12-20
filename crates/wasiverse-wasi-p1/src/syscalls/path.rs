@@ -324,12 +324,43 @@ async fn stat_of<T: WasiHostAccess>(
     resolved: &ResolvedPath,
     follow: bool,
 ) -> WasmtimeResult<Result<FileType, Errno>> {
+    stat_type(caller, ctx, &resolved.rel, &resolved.guest_abs, follow).await
+}
+
+/// Whether each name a `..` in the path climbs out of is a folder, looked at through a link as
+/// every name before a path's last is. A `..` names the parent of a folder only, so after a
+/// file it is ENOTDIR and after a missing name ENOENT, though the path joined without it may
+/// name something that is there.
+async fn climbs_out_of_folders<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    resolved: &ResolvedPath,
+) -> WasmtimeResult<Result<(), Errno>> {
+    for (rel, guest_abs) in &resolved.climbed {
+        match stat_type(caller, ctx, rel, guest_abs, true).await? {
+            Ok(FileType::Directory) => {}
+            Ok(_) => return Ok(Err(Errno::NotDir)),
+            Err(e) => return Ok(Err(e)),
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// The type of the name at `rel`, looked at through a last link when `follow` is set, or the
+/// lookup's own error.
+async fn stat_type<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    rel: &str,
+    guest_abs: &str,
+    follow: bool,
+) -> WasmtimeResult<Result<FileType, Errno>> {
     let req = FsRequest::StatPath {
         mount_id: ctx.mount_id,
-        path: resolved.rel.clone(),
+        path: rel.to_string(),
         follow_symlinks: follow,
     };
-    let paths = vec![resolved.guest_abs.clone()];
+    let paths = vec![guest_abs.to_string()];
     Ok(
         match dispatch_fs(caller, ctx.mount_idx, req, paths, false).await? {
             Ok(FsReply::Stat(st)) => Ok(st.file_type),
@@ -431,6 +462,9 @@ async fn handle_path_open<T: WasiHostAccess>(
     let (wants_write, access) = open_access_mode(args.req_base, open_flags, fd_flags);
     let wasi = caller.data_mut().wasi_mut();
     if let Err(e) = validate_open_access(wasi, &ctx, &resolved.guest_abs, open_flags, wants_write) {
+        return Ok(e.as_i32());
+    }
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
         return Ok(e.as_i32());
     }
 
@@ -597,6 +631,9 @@ async fn handle_path_filestat_get<T: WasiHostAccess>(
         Ok(r) => r,
         Err(e) => return Ok(e.as_i32()),
     };
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+        return Ok(e.as_i32());
+    }
     let follow = (flags & lookupflags::SYMLINK_FOLLOW) != 0 || resolved.trailing_slash;
     let req = FsRequest::StatPath {
         mount_id: ctx.mount_id,
@@ -656,6 +693,9 @@ async fn handle_path_filestat_set_times<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_FILESTAT_SET_TIMES) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+        return Ok(e.as_i32());
+    }
     // The file system is handed the path without its last `/` or `.`, so it would set the times
     // of a file the path cannot name.
     if resolved.trailing_slash
@@ -709,6 +749,9 @@ async fn handle_path_readlink<T: WasiHostAccess>(
         Ok(r) => r,
         Err(e) => return Ok(e.as_i32()),
     };
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+        return Ok(e.as_i32());
+    }
     // A path that names a folder names what a link points to, never the link: a folder is no
     // link, and anything else is not the folder the path asks for.
     if resolved.trailing_slash {
@@ -765,6 +808,9 @@ async fn handle_path_create_directory<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_CREATE_DIRECTORY) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+        return Ok(e.as_i32());
+    }
     if resolved.rel.is_empty() {
         return Ok(Errno::Exist.as_i32());
     }
@@ -816,6 +862,9 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
     }
     if (ctx.rights_base & rights::PATH_UNLINK_FILE) == 0 {
         return Ok(Errno::NotCapable.as_i32());
+    }
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+        return Ok(e.as_i32());
     }
     // A path that names a folder is never one to unlink: a folder there is EISDIR, anything
     // else ENOTDIR, and a missing name ENOENT. A last `.` looks through a link to the folder
@@ -872,6 +921,9 @@ async fn handle_path_remove_directory<T: WasiHostAccess>(
     }
     if (ctx.rights_base & rights::PATH_REMOVE_DIRECTORY) == 0 {
         return Ok(Errno::NotCapable.as_i32());
+    }
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+        return Ok(e.as_i32());
     }
     // A folder cannot remove itself through its own `.`, which the path joined without it
     // would otherwise remove. This holds at the mount's own root as anywhere else.
@@ -943,6 +995,12 @@ async fn handle_path_rename<T: WasiHostAccess>(
         || (new_ctx.rights_base & rights::PATH_RENAME_TARGET) == 0
     {
         return Ok(Errno::NotCapable.as_i32());
+    }
+    if let Err(e) = climbs_out_of_folders(caller, &old_ctx, &old_res).await? {
+        return Ok(e.as_i32());
+    }
+    if let Err(e) = climbs_out_of_folders(caller, &new_ctx, &new_res).await? {
+        return Ok(e.as_i32());
     }
     if old_res.rel.is_empty()
         || new_res.rel.is_empty()
@@ -1207,6 +1265,9 @@ async fn handle_path_symlink<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_SYMLINK) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
+    if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+        return Ok(e.as_i32());
+    }
     if resolved.trailing_slash {
         return Ok(new_name_naming_a_folder(caller, &ctx, &resolved)
             .await?
@@ -1269,6 +1330,12 @@ async fn handle_path_link<T: WasiHostAccess>(
         || (new_ctx.rights_base & rights::PATH_LINK_TARGET) == 0
     {
         return Ok(Errno::NotCapable.as_i32());
+    }
+    if let Err(e) = climbs_out_of_folders(caller, &old_ctx, &old_res).await? {
+        return Ok(e.as_i32());
+    }
+    if let Err(e) = climbs_out_of_folders(caller, &new_ctx, &new_res).await? {
+        return Ok(e.as_i32());
     }
     // The old name is looked up first, through a link when its path names a folder. A folder
     // is never linked, but a new name that cannot be made says so first.

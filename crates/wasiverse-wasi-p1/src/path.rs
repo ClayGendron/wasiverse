@@ -16,6 +16,10 @@ pub struct ResolvedPath {
     /// True if the raw path's last part is `.`. It names a folder that is already there, so it
     /// is never one to create, remove, or rename.
     pub last_is_dot: bool,
+    /// Each name a `..` climbs out of, as its path inside the mount and its guest path. A `..`
+    /// names the parent of a folder only, so each must be looked up and found to be a folder
+    /// before the path means anything.
+    pub climbed: Vec<(String, String)>,
 }
 
 /// Normalize a guest preopen path such as `"/"`, `"/work/"`, or `"work"` into canonical form.
@@ -87,6 +91,11 @@ pub fn resolve_guest_path(
         dir_rel.split('/').filter(|s| !s.is_empty()).collect()
     };
     let base_depth = parts.len();
+    let mut climbed = Vec::new();
+    // Whether the last part kept was named just now, not climbed back to. A `..` right after
+    // a name must look it up. One after another `..` climbs to a name the path has already
+    // walked through to reach a folder, so that name is one.
+    let mut named_last = false;
 
     for seg in raw.split('/') {
         if seg.is_empty() || seg == "." {
@@ -96,9 +105,16 @@ pub fn resolve_guest_path(
             if parts.len() <= base_depth {
                 return Err(Errno::Perm);
             }
+            if named_last {
+                let rel = parts.join("/");
+                let guest_abs = join_guest_abs(mount_guest_path, &parts);
+                climbed.push((rel, guest_abs));
+            }
             parts.pop();
+            named_last = false;
             continue;
         }
+        named_last = true;
         if seg.len() > MAX_NAME_BYTES {
             return Err(Errno::NameTooLong);
         }
@@ -124,6 +140,7 @@ pub fn resolve_guest_path(
         guest_abs,
         trailing_slash,
         last_is_dot,
+        climbed,
     })
 }
 
@@ -266,5 +283,22 @@ mod tests {
         }
         let back = resolve_guest_path("/w", "", b"a.txt/../d/.", &[]).unwrap();
         assert_eq!((back.rel.as_str(), back.last_is_dot), ("d", true));
+    }
+
+    #[test]
+    fn each_name_a_climb_leaves_is_kept_to_be_looked_up() {
+        let climbed = |dir: &str, raw: &str| {
+            let r = resolve_guest_path("/w", dir, raw.as_bytes(), &[]).unwrap();
+            r.climbed
+                .into_iter()
+                .map(|(rel, abs)| format!("{rel}={abs}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(climbed("", "a.txt/.."), ["a.txt=/w/a.txt"]);
+        assert_eq!(climbed("", "a/b/../../c"), ["a/b=/w/a/b"]);
+        assert_eq!(climbed("", "a/../b/./../c"), ["a=/w/a", "b=/w/b"]);
+        assert_eq!(climbed("sub", "x/.."), ["sub/x=/w/sub/x"]);
+        assert!(climbed("", "a.txt").is_empty());
+        assert!(climbed("", "a/./b/").is_empty());
     }
 }
