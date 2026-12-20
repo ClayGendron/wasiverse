@@ -396,15 +396,18 @@ The command, the npm package, and the Python wheel are prebuilt for each platfor
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
 
-`cargo install wasiverse` and the Rust crate compile from source. They build on each platform above. This release supports no other platform.
+`cargo install wasiverse` and the Rust crate compile from source. They build on each platform above. On another platform that Rust and Wasmtime support, `cargo install wasiverse` builds the command from source. No prebuilt file serves it.
 
 ## The Documentation
 
-The documentation is at [claygendron.github.io/wasiverse](https://claygendron.github.io/wasiverse/). Start with the page for the library you use.
+The documentation is at [claygendron.github.io/wasiverse](https://claygendron.github.io/wasiverse/). Start with Your First Run, in [Python](https://claygendron.github.io/wasiverse/first-run/), [Node and Bun](https://claygendron.github.io/wasiverse/first-run-node/), or [Rust](https://claygendron.github.io/wasiverse/first-run-rust/).
 
+- [Build an Agent Loop](https://claygendron.github.io/wasiverse/agent-loop/) puts a model, a session, and tools together, in Python, [Node and Bun](https://claygendron.github.io/wasiverse/agent-loop-node/), and [Rust](https://claygendron.github.io/wasiverse/agent-loop-rust/).
 - [Install](https://claygendron.github.io/wasiverse/install/) covers every way to install and how to check a download.
-- [Python](https://claygendron.github.io/wasiverse/python/), [Node and Bun](https://claygendron.github.io/wasiverse/node/), and [The command](https://claygendron.github.io/wasiverse/cli/) describe each library and the command.
+- [Give a Program Files](https://claygendron.github.io/wasiverse/files/), [Set Limits](https://claygendron.github.io/wasiverse/limits/), [Offer Tools](https://claygendron.github.io/wasiverse/tools/), and [Keep a Session](https://claygendron.github.io/wasiverse/sessions/) show the common tasks.
+- [Python](https://claygendron.github.io/wasiverse/python/), [Node and Bun](https://claygendron.github.io/wasiverse/node/), [Rust](https://claygendron.github.io/wasiverse/rust/), and [The command](https://claygendron.github.io/wasiverse/cli/) list each library's names and the command's options.
 - [Programs](https://claygendron.github.io/wasiverse/programs/) describes each program and how it differs from the native tool.
+- [Grants and Limits](https://claygendron.github.io/wasiverse/sandbox/), [Results and Errors](https://claygendron.github.io/wasiverse/results/), and [The Store and the Cache](https://claygendron.github.io/wasiverse/store/) give the rules every library shares.
 - [Security model](https://claygendron.github.io/wasiverse/security/) says what the sandbox guards and how.
 - [Tool protocol](https://claygendron.github.io/wasiverse/tool-protocol/) describes the messages a program and your application exchange when a program calls a tool.
 
