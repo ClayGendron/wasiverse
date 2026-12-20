@@ -87,8 +87,8 @@ class PoolExhausted(RuntimeError):
 class SessionEnded(RuntimeError):
     """Raised when a session operation is attempted after the session has ended."""
 
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
+    def __init__(self, reason: SessionEnd) -> None:
+        self.reason: SessionEnd = reason
         super().__init__(f"the session has ended: {reason}")
 
 
