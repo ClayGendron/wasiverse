@@ -280,8 +280,12 @@ function copyReply(value, depth) {
         }
         return out;
       }
-      const out = {};
+      // A key is copied as it is, onto an object with no prototype, so a key named `__proto__`
+      // is a key like any other. A key that is not well-formed text cannot be sent, and the reply
+      // is the mount's fault; a key changed to make it so could be read as another.
+      const out = Object.create(null);
       for (const [key, item] of Object.entries(value)) {
+        if (!key.isWellFormed()) throw badAnswer("a key holds a lone surrogate");
         if (item !== undefined) out[key] = copyReply(item, depth + 1);
       }
       return out;

@@ -652,8 +652,8 @@ impl NativeRun {
     }
 
     #[napi(catch_unwind)]
-    pub fn answer(&self, answer: String) -> Result<()> {
-        let answer = answer_of(&answer_json(&answer)?)?;
+    pub fn answer(&self, kind: String, answer: String) -> Result<()> {
+        let answer = read_answer(&kind, &answer)?;
         run_or_end(&self.stepped.inner, || {
             self.stepped.with(|run| run.answer(answer).map_err(lib_err))
         })
@@ -835,8 +835,14 @@ impl NativeSession {
     /// here makes as it gives the event up, so the turn's end closes the files on the mounts
     /// JavaScript serves, as an abandon from JavaScript does.
     #[napi(catch_unwind)]
-    pub fn answer(&self, env: Env, answer: String, serve: Option<JsFunction>) -> Result<()> {
-        let answer = answer_of(&answer_json(&answer)?)?;
+    pub fn answer(
+        &self,
+        env: Env,
+        kind: String,
+        answer: String,
+        serve: Option<JsFunction>,
+    ) -> Result<()> {
+        let answer = read_answer(&kind, &answer)?;
         let answered = || {
             session_or_end(&self.session, || {
                 planted("answer");
@@ -887,6 +893,44 @@ impl NativeSession {
         let server: options::Server =
             std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
         options::serving(self.owner, server, || self.session.abandon());
+    }
+}
+
+/// JavaScript's answer to the event of `kind` it was handed. An answer that cannot be read, for
+/// any reason, is that event's fault, so the turn goes on and nothing is left waiting: a file call
+/// fails with EIO and a recorded fault, a tool or a gate call fails as one that threw, and a host
+/// call gets no answer. Only an event of no kind this package answers is an error.
+fn read_answer(kind: &str, text: &str) -> Result<Answer> {
+    let why = match answer_json(text).and_then(|v| answer_of(&v)) {
+        Ok(answer) if answers(kind, &answer) => return Ok(answer),
+        Ok(_) => "it answers another kind of event".to_string(),
+        Err(e) => e.reason,
+    };
+    let message = format!("an answer that cannot be read: {why}");
+    match kind {
+        "file" => Ok(Answer::File(Err(FsError::fault(Errno::Io, message)))),
+        "tool" => Ok(Answer::Tool(Err(wasiverse::Error::Invalid { message }))),
+        "gate" => Ok(Answer::Gate(Err(wasiverse::Error::Invalid { message }))),
+        "raw" => Ok(Answer::HostCall(None)),
+        other => Err(coded_error(
+            "ERR_WASIVERSE_PROTOCOL",
+            format!("an answer to an event of no kind this package answers: {other:?}"),
+        )),
+    }
+}
+
+/// Whether `answer` is one an event of `kind` takes.
+fn answers(kind: &str, answer: &Answer) -> bool {
+    let stopped = matches!(
+        answer,
+        Answer::Timeout | Answer::Cancelled | Answer::Ended { .. }
+    );
+    match answer {
+        Answer::File(_) => kind == "file",
+        Answer::HostCall(_) => kind == "raw",
+        Answer::Gate(_) => kind == "gate",
+        Answer::Tool(_) => kind == "tool",
+        _ => stopped && (kind == "gate" || kind == "tool"),
     }
 }
 
@@ -982,6 +1026,50 @@ mod tests {
         assert!(v["n"].is_f64() && v["m"].is_f64(), "{v}");
         assert_eq!(v["k"].as_u64(), Some(7));
         assert!(answer_json("{").is_err());
+    }
+
+    /// No text JavaScript sends as an answer is an error: one that cannot be read is the fault of
+    /// the event that waits, so the turn goes on and nothing is left parked for good.
+    #[test]
+    fn an_answer_that_cannot_be_read_is_the_waiting_events_fault() {
+        let huge = format!("{{\"kind\":\"file\",\"reply\":\"{}\"", "x".repeat(8 << 20));
+        let garbage = [
+            "",
+            "not json",
+            "{",
+            "[]",
+            "5",
+            "{\"kind\":5}",
+            "{\"kind\":\"nothing\"}",
+            "{\"kind\":\"raw\",\"responseB64\":\"***\"}",
+            "{\"kind\":\"file\",\"reply\":{\"Stat\":{\"x\\ud800\":1}}}",
+            huge.as_str(),
+        ];
+        let other = r#"{"kind":"gate","allow":true}"#;
+        for text in garbage.iter().copied().chain([other]) {
+            for kind in ["file", "tool", "raw"] {
+                let read = read_answer(kind, text);
+                let faulted = match (kind, read) {
+                    ("file", Ok(Answer::File(Err(e)))) => e.is_fault,
+                    ("tool", Ok(Answer::Tool(Err(wasiverse::Error::Invalid { .. })))) => true,
+                    ("raw", Ok(Answer::HostCall(None))) => true,
+                    _ => false,
+                };
+                assert!(faulted, "{kind}: {}", &text[..text.len().min(60)]);
+            }
+        }
+        for text in garbage {
+            let gated = matches!(
+                read_answer("gate", text),
+                Ok(Answer::Gate(Err(wasiverse::Error::Invalid { .. })))
+            );
+            assert!(gated, "gate: {}", &text[..text.len().min(60)]);
+        }
+        assert!(matches!(
+            read_answer("gate", other),
+            Ok(Answer::Gate(Ok(true)))
+        ));
+        assert!(read_answer("nothing", "{}").is_err());
     }
 
     #[test]

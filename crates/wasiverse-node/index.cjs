@@ -625,14 +625,14 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync()) {
     const ev = rethrow(step);
     if (ev.kind === "done") return new Completed(ev.result);
     const answer = serveSync(ev, handlers);
-    if (answer !== null) rethrow(() => answerWith(stepper, handlers, wire(answer)));
+    if (answer !== null) rethrow(() => answerWith(stepper, handlers, ev.kind, wire(answer)));
   }
 }
 
 // Answer an event. A session's handlers name the function that serves its mounts if the answer
 // gives the turn up, as a panic in the addon does, so its files are still closed there.
-function answerWith(stepper, handlers, wired) {
-  return handlers.serveClosing ? stepper.answer(wired, handlers.serveClosing) : stepper.answer(wired);
+function answerWith(stepper, handlers, kind, wired) {
+  return handlers.serveClosing ? stepper.answer(kind, wired, handlers.serveClosing) : stepper.answer(kind, wired);
 }
 
 async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal) {
@@ -654,7 +654,7 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
       const { pending, ...rest } = answer;
-      rethrow(() => answerWith(stepper, handlers, wire(rest)));
+      rethrow(() => answerWith(stepper, handlers, ev.kind, wire(rest)));
       if (pending) pending.then(() => running.ended(), () => running.ended());
     }
   } finally {

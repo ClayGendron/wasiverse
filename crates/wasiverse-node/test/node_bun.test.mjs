@@ -1308,6 +1308,7 @@ testCase("no_answer_or_thrown_value_of_a_mount_leaves_a_session_busy", () => {
       "a code getter that throws": () => { throw { get code() { throw new Error("code getter"); } }; },
       "a proxy that throws": () => { throw unreadable("trap"); },
       "a reply that is a proxy": () => unreadable("trap"),
+      "a key with a lone surrogate": () => ({ Opened: { handle: 7, stat: { ...stat(), ["x\\ud800"]: 1 } } }),
     };
     const seen = {};
     for (const [name, open] of Object.entries(badOpen)) {
@@ -1353,7 +1354,10 @@ testCase("no_answer_or_thrown_value_of_a_mount_leaves_a_session_busy", () => {
     assert.equal(proc.signal, null, `the process ended by ${proc.signal}: ${proc.stderr}`);
     assert.equal(proc.status, 0, proc.stderr);
     const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
-    for (const name of ["a hole", "a code getter that throws", "a proxy that throws", "a reply that is a proxy"]) {
+    for (const name of [
+      "a hole", "a code getter that throws", "a proxy that throws", "a reply that is a proxy",
+      "a key with a lone surrogate",
+    ]) {
       for (const how of ["sync", "async"]) {
         const got = seen[`${name} ${how}`];
         assert.equal(got[0], 0, `${name} ${how}: ${JSON.stringify(got)}`);
@@ -1363,6 +1367,7 @@ testCase("no_answer_or_thrown_value_of_a_mount_leaves_a_session_busy", () => {
     }
     for (const how of ["sync", "async"]) {
       assert.match(seen[`a hole ${how}`][1][0], /an array with a hole/);
+      assert.match(seen[`a key with a lone surrogate ${how}`][1][0], /a key holds a lone surrogate/);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
