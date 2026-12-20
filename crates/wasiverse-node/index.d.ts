@@ -337,6 +337,11 @@ export interface FileFault {
   error: string;
 }
 
+/**
+ * One write that did not reach its folder. `at` is `"call"`, `"close"`, `"sync"`, or `"exit"`, at
+ * the end of the run or the turn. `cause` is `"read-only"`, `"refused"` by the folder, a `"fault"`
+ * of your code, a `"limit"`, or `"stopped"`, a write a stop threw away.
+ */
 export interface RefusedWrite {
   mount: string;
   method: string;
@@ -346,7 +351,11 @@ export interface RefusedWrite {
   cause: string;
 }
 
-/** Counts of provider calls, recorded faults, and refused writes. */
+/**
+ * What a run's or a turn's file calls did. `calls` counts the file calls the program made to its
+ * root, grants, and mounts, by name. `faults` and `refused` keep the first 1,000 of each, and
+ * `refusedTotal` counts every refused write.
+ */
 export interface FileRecord {
   calls: Record<string, number>;
   faults: FileFault[];

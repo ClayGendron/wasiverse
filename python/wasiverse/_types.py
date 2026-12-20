@@ -221,7 +221,8 @@ class RefusedWrite:
     """One write that did not reach its folder. `mount` is the mount's or grant's path in the
     sandbox, `method` the file call, and `paths` the paths in the sandbox. `at` is where it was
     refused: `"call"`, `"close"`, `"sync"`, or `"exit"`, at the end of the run or the turn. `cause`
-    is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, or a `"limit"`."""
+    is `"read-only"`, `"refused"` by the folder, a `"fault"` of your code, a `"limit"`, or
+    `"stopped"`, a write a stop threw away."""
 
     mount: str
     method: str
