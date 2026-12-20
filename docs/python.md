@@ -249,7 +249,7 @@ done = wv.run("python", ["-c", "print('hello')"])
 
 `ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` limits one call of a tool, and a call past it reaches the program as `ToolTimeout`. While four calls are left running past their limits, the run refuses further calls until one ends.
 
-A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
+A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [Results and Errors](results.md#every-value-of-stopped) lists every value of `stopped`.
 
 ## Reference
 

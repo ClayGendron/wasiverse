@@ -460,7 +460,7 @@ NOT_DOWNLOADED
 
 `Error` is marked `#[non_exhaustive]`, and a `match` on it needs a last arm for the rest. Its message is a sentence. A `main` that returns it prints the message and the variant's name.
 
-A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
+A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [Results and Errors](results.md#every-value-of-stopped) lists every value of `stopped`.
 
 ## Stepping a Run by Hand
 

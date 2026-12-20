@@ -246,26 +246,7 @@ file calls -> out of file calls
 
 A stopped program has no exit code. Python returns `None`, Node and Bun return `null`, and Rust returns `None`.
 
-### Every Value of `stopped`
-
-`stopped` is set only when the program was stopped. A program that exits, with any status, leaves it empty.
-
-| `stopped` | Why the program stopped |
-|---|---|
-| `"timeout"` | The time limit passed |
-| `"out of fuel"` | The compute limit was reached |
-| `"out of file calls"` | The file-call limit was reached |
-| `"cancelled"` | You cancelled the run |
-| `"memory limit exceeded"` | The program could not go on after the memory limit refused it more |
-| `"stack overflow"` | The program used up its stack, as in runaway recursion |
-| `"out of bounds memory access"` | The program read or wrote outside its own memory |
-| `"integer divide by zero"` | The program divided an integer by zero |
-| ``"wasm `unreachable` instruction executed"`` | The program reached code its compiler marked as never reached, as `abort()` does |
-| `"uncaught exception"` | A WebAssembly exception that nothing caught |
-| `"wasm trap: "` and a description | Any other WebAssembly trap, in Wasmtime's words |
-| Other text | The engine stopped the run for another reason, such as a WebAssembly file that breaks WASI's rules. The text is the error's first line |
-
-A cancel is a set `cancel` event in Python's `run`, an `AbortSignal` in Node and Bun, and a `CancelHandle` in Rust. A cancelled `run_async` task in Python raises `asyncio.CancelledError` instead of returning. [When a Run Fails](when-a-run-fails.md) says what to do about each one.
+[Results and Errors](results.md#every-value-of-stopped) lists every value of `stopped`, and what each one means.
 
 ## The Same Names in Every Library
 

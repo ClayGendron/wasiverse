@@ -1,7 +1,8 @@
 """The reference pages say what the code has. Each check reads a page's tables and prose and
 compares them with the code they describe: the Python package's public record, the command's
-help, and the catalog. No page is generated. A name the code gains and a page leaves out fails
-here, and so does a name a page keeps after the code drops it.
+help, the error codes and stop reasons of the three libraries, and the catalog. No page is
+generated. A name the code gains and a page leaves out fails here, and so does a name a page
+keeps after the code drops it.
 
 These read files alone: they import no `wasiverse` and need nothing built.
 """
@@ -16,7 +17,29 @@ from tests._fixtures import DOCS_DIR, REPO_ROOT
 
 RECORD = REPO_ROOT / "tests" / "public_api.txt"
 CLI_SOURCES = REPO_ROOT / "crates" / "wasiverse" / "src" / "cli"
+NODE_ERRORS = REPO_ROOT / "crates" / "wasiverse-node" / "lib" / "errors.cjs"
+RUST_ERRORS = REPO_ROOT / "crates" / "wasiverse" / "src" / "error.rs"
+CORE_ERRORS = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "error.rs"
 CATALOG = REPO_ROOT / "manifests" / "artifacts.toml"
+PLATFORM = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "platform"
+FRONT_DOOR = REPO_ROOT / "crates" / "wasiverse" / "src" / "front_door.rs"
+
+# Where a variable may be read: the engine and its libraries, and the install scripts.
+VARIABLE_SOURCES = (
+    *sorted((REPO_ROOT / "crates").glob("*/src/**/*.rs")),
+    *sorted((REPO_ROOT / "crates" / "wasiverse-node" / "lib").glob("*.cjs")),
+    REPO_ROOT / "crates" / "wasiverse-node" / "index.cjs",
+    *sorted((REPO_ROOT / "python" / "wasiverse").glob("*.py")),
+    REPO_ROOT / "release" / "install" / "install.sh",
+    REPO_ROOT / "release" / "install" / "install.ps1",
+)
+
+# Names that look like variables and are not read from a caller's environment: the target the
+# build bakes into the command, a warning's code, and a name the Windows install script sets and
+# clears at once so that other programs reread the user's path.
+NOT_VARIABLES = frozenset(
+    {"WASIVERSE_BUILD_TARGET", "WASIVERSE_CACHE_NOT_USED", "WASIVERSE_INSTALL_PATH_CHANGED"}
+)
 
 # Python's own exceptions a page may name beside the package's.
 BUILTIN_ERRORS = frozenset({"TypeError", "ValueError", "RuntimeError", "OSError"})
@@ -338,6 +361,94 @@ def test_the_help_is_read_whole() -> None:
 
 
 # ---------------------------------------------------------------------------------------------
+# Results and errors, in every library
+
+
+def node_codes() -> dict[str, str]:
+    """The Node package's error codes, by their short name."""
+    text = NODE_ERRORS.read_text(encoding="utf-8")
+    body = text[text.index("const ERROR_CODES") : text.index("});")]
+    return dict(re.findall(r'^\s+(\w+): "(ERR_WASIVERSE_\w+)",$', body, re.M))
+
+
+def rust_codes() -> set[str]:
+    text = RUST_ERRORS.read_text(encoding="utf-8")
+    body = text[text.index("pub fn code(&self)") :]
+    body = body[: body.index("\n    }\n")]
+    return set(re.findall(r'"([A-Z_]+)"', body))
+
+
+def rust_variants() -> set[str]:
+    text = RUST_ERRORS.read_text(encoding="utf-8")
+    body = text[text.index("pub enum Error {") :]
+    body = body[: body.index("\n}\n")]
+    return set(re.findall(r"^    (\w+)\b", body, re.M))
+
+
+def stop_reasons() -> set[str]:
+    """The reasons for a stop that the engine writes itself."""
+    text = CORE_ERRORS.read_text(encoding="utf-8")
+    body = text[text.index("pub fn trapped_string") :]
+    body = body[: body.index("\n    }\n")]
+    return set(re.findall(r'Some\("([^"]+)"\.to_string\(\)\)', body))
+
+
+def results_page_findings(text: str, rec: Record) -> list[str]:
+    """Each way the results page and the three libraries disagree."""
+    found: list[str] = []
+    codes = node_codes()
+    rows = table_rows(section(text, "Errors in Every Library"))
+    if not rows:
+        return ["no table under Errors in Every Library"]
+    by_code: dict[str, list[str]] = {}
+    for row in rows:
+        names = spans(row[0])
+        if len(row) < 5 or not names:
+            found.append(f"a row with no code: {row[0]}")
+            continue
+        by_code[names[0]] = row
+    for code in sorted(set(codes) - set(by_code)):
+        found.append(f"error code not in the table: {code}")
+    for code in sorted(set(by_code) - set(codes)):
+        found.append(f"the table names a code no library has: {code}")
+    for code in sorted(rust_codes() - set(codes)):
+        found.append(f"a Rust code that Node does not have: {code}")
+    variants = rust_variants()
+    for code, row in sorted(by_code.items()):
+        _, python, node, rust, _ = row[:5]
+        if code in codes and f"`{codes[code]}`" not in node:
+            found.append(f"{code}: the Node cell does not name {codes[code]}")
+        for name in IDENT.findall(" ".join(spans(python))):
+            if name not in rec.exceptions | BUILTIN_ERRORS:
+                found.append(f"{code}: the Python cell names no exception: {name}")
+        for name in re.findall(r"Error::(\w+)", rust):
+            if name not in variants:
+                found.append(f"{code}: the Rust cell names no variant: Error::{name}")
+
+    stops = {
+        s.strip('"')
+        for r in table_rows(section(text, "Every Value of `stopped`"))
+        for s in spans(r[0])[:1]
+    }
+    for reason in sorted(stop_reasons() - stops):
+        found.append(f"a stop reason not in the table: {reason}")
+    return found
+
+
+def test_the_results_page_names_every_error_and_stop_reason() -> None:
+    path = DOCS_DIR / "results.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    assert results_page_findings(text, record()) == []
+
+
+def test_the_codes_are_read_whole() -> None:
+    assert len(node_codes()) >= 19
+    assert {"UNKNOWN_PROGRAM", "RUNTIME", "POOL_EXHAUSTED"} <= rust_codes()
+    assert {"UnknownProgram", "Engine", "Io"} <= rust_variants()
+    assert {"out of fuel", "timeout", "cancelled", "uncaught exception"} <= stop_reasons()
+
+
+# ---------------------------------------------------------------------------------------------
 # The programs
 
 
@@ -387,3 +498,88 @@ def test_the_programs_page_is_the_catalogs() -> None:
 def test_a_wrong_program_row_is_found() -> None:
     text = page("programs.md").replace("| 3.15.2 |", "| 3.15.1 |", 1)
     assert "python: version 3.15.1, and the catalog has 3.15.2" in programs_page_findings(text)
+
+
+def test_a_missing_code_and_stop_reason_are_found() -> None:
+    text = (DOCS_DIR / "results.md").read_text(encoding="utf-8")
+    text = text.replace("| `PROTOCOL` |", "| `PROTO` |").replace('`"out of fuel"`', '`"no fuel"`')
+    found = results_page_findings(text, record())
+    assert "error code not in the table: PROTOCOL" in found
+    assert "a stop reason not in the table: out of fuel" in found
+
+
+# ---------------------------------------------------------------------------------------------
+# The store, the cache, and the environment
+
+
+def variables_read() -> set[str]:
+    """Every `WASIVERSE_` name the code quotes or a script expands, error codes left out."""
+    found: set[str] = set()
+    pattern = re.compile(r"""(?:["'$]|\$\{|\$env:)(WASIVERSE_[A-Z][A-Z_]*)""")
+    for path in VARIABLE_SOURCES:
+        found.update(pattern.findall(path.read_text(encoding="utf-8")))
+    return found - NOT_VARIABLES
+
+
+def _joined(body: str) -> str:
+    """The path a chain of `.join("...")` calls builds."""
+    return "/".join(re.findall(r'\.join\("([^"]+)"\)', body))
+
+
+def default_folders() -> dict[tuple[str, str], str]:
+    """Each platform's default store and cache, below its home or its local app data."""
+    posix = (PLATFORM / "posix.rs").read_text(encoding="utf-8")
+    windows = (PLATFORM / "windows.rs").read_text(encoding="utf-8")
+    folders = {}
+    for kind, fn in (("store", "default_artifacts_dir"), ("cache", "default_cache_dir")):
+        body = posix[posix.index(f"pub fn {fn}()") :]
+        body = body[: body.index("\n}\n")]
+        mac, linux = body.split('#[cfg(not(target_os = "macos"))]')
+        folders[("macOS", kind)] = "~/" + _joined(mac)
+        folders[("Linux", kind)] = "~/" + _joined(linux[linux.index("let home") :])
+        body = windows[windows.index(f"pub fn {fn}()") :]
+        body = body[: body.index("\n}\n")]
+        folders[("Windows", kind)] = "%LOCALAPPDATA%/" + _joined(body)
+    return folders
+
+
+def store_page_findings(text: str) -> list[str]:
+    """Each way the store page and the code disagree."""
+    found: list[str] = []
+    rows = table_rows(section(text, "Environment Variables"))
+    named = {w for r in rows for s in spans(r[0]) for w in re.findall(r"WASIVERSE_\w+", s)}
+    for name in sorted(variables_read() - named):
+        found.append(f"a variable the code reads is not on the page: {name}")
+    for name in sorted(named - variables_read()):
+        found.append(f"the page names a variable no code reads: {name}")
+    for (platform, kind), folder in sorted(default_folders().items()):
+        lines = section(text, "The Store" if kind == "store" else "The Cache")
+        header = next((line for line in lines if line.startswith("| |")), "")
+        rows = table_rows(lines)
+        columns = [c.strip() for c in header.strip().strip("|").split("|")]
+        if platform not in columns or not rows:
+            found.append(f"no {platform} column for the {kind}")
+            continue
+        shown = spans(rows[0][columns.index(platform)])
+        if [s.replace("\\", "/") for s in shown] != [folder]:
+            found.append(f"the {kind} on {platform} is {shown}, and the code has {folder}")
+    rust = FRONT_DOOR.read_text(encoding="utf-8")
+    for name in sorted(span_words(text) & {"default_store_folder", "default_cache_folder"}):
+        if f"pub fn {name}(" not in rust:
+            found.append(f"Rust has no {name}")
+    for name in ("default_store_folder", "default_cache_folder", "on_cache_warning"):
+        if f"pub fn {name}(" in rust and name not in span_words(text):
+            found.append(f"Rust's {name} is not on the page")
+    return found
+
+
+def test_the_store_page_names_every_variable_and_folder() -> None:
+    path = DOCS_DIR / "store.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    assert store_page_findings(text) == []
+
+
+def test_the_folders_and_variables_are_read_whole() -> None:
+    assert default_folders()[("Linux", "store")] == "~/.local/share/wasiverse/store"
+    assert {"WASIVERSE_STORE", "WASIVERSE_CACHE", "WASIVERSE_INSTALL_DIR"} <= variables_read()
+    assert not any(name.endswith("_RUNTIME") for name in variables_read())

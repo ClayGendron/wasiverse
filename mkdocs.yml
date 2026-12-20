@@ -65,6 +65,8 @@ nav:
       - Programs: programs.md
       - Python and Its Packages: python-packages.md
       - The Sandbox: sandbox.md
+      - Results and Errors: results.md
+      - The Store and the Cache: store.md
       - Tool Protocol: tool-protocol.md
   - Explanation:
       - How It Works: how-it-works.md

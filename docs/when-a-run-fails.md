@@ -143,7 +143,7 @@ Every value `stopped` can hold is in this table.
 | `"uncaught exception"` | A WebAssembly file of your own, run with `run_wasm`, threw a WebAssembly exception that nothing caught | Fix the file |
 | Any other text | Another trap, named by Wasmtime's message | Read the message. The program reached a state WebAssembly refuses |
 
-[The Sandbox](sandbox.md#every-value-of-stopped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`.
+[Results and Errors](results.md#every-value-of-stopped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`.
 
 A run you cancel with `run_async` ends differently. Cancel its task, and the `await` raises `asyncio.CancelledError` instead of returning a result.
 

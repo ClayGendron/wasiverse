@@ -362,7 +362,7 @@ A call also fails with `ERR_WASIVERSE_RUNTIME`, and runs no program code, when y
 
 `ToolError` and `ToolDenied` carry the codes `ERR_WASIVERSE_TOOL_ERROR` and `ERR_WASIVERSE_TOOL_DENIED`. A `ToolDenied` is a `ToolError` that the program reads as a denial. Your tool or gate throws them. The program receives them, and the call does not fail.
 
-An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `closed`, `idle`, or `quit`. An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
+An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `closed`, `idle`, or `quit`. An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [Results and Errors](results.md#every-value-of-stopped) lists every value of `stopped`.
 
 ## Reference
 

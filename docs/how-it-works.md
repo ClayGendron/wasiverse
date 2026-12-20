@@ -75,7 +75,7 @@ A limit holds because it is checked at the only places the resource can be used.
 
 A program can fail in two ways. It can exit with an error, as a Python script does when an exception goes uncaught. It can also be stopped. A limit or a cancel stops it, and so does a trap. A trap is a fault of the program's own, a point where WebAssembly refuses to go on, such as reading memory outside its block.
 
-Either way, the program ends and your call returns a result. The result holds the exit code, the output, and, for a program that was stopped, why. A stopped program has no exit code, and `stopped` holds the reason, such as `"stack overflow"` or ``"wasm `unreachable` instruction executed"``. [The Sandbox](sandbox.md#every-value-of-stopped) lists every reason. Your application keeps running, and its next call runs as usual. [When a Run Fails](when-a-run-fails.md) says how to read the result.
+Either way, the program ends and your call returns a result. The result holds the exit code, the output, and, for a program that was stopped, why. A stopped program has no exit code, and `stopped` holds the reason, such as `"stack overflow"` or ``"wasm `unreachable` instruction executed"``. [Results and Errors](results.md#every-value-of-stopped) lists every reason. Your application keeps running, and its next call runs as usual. [When a Run Fails](when-a-run-fails.md) says how to read the result.
 
 ## Starting Quickly
 
