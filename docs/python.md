@@ -153,7 +153,7 @@ q2.txt revenue 3606
 
 A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. Each call first asks `stat`, and `list` where a folder must be empty, as [Mounts](sandbox.md#mounts) lists. An open that creates or empties a file writes the empty file at once. The program's other writes reach `write` when it closes the file, and those to a file still open reach it when the program exits, with any status. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Node. A provider's methods may be `async def` in `run_async`. A task cancelled while the run hands its open files over at the end can leave some of them written and others not, and the cancelled call returns no record. The result's `files` records the run's file calls, the calls your provider failed, and the writes that did not reach it, as [the file record](sandbox.md#the-file-record) says.
 
-A mount needs no provider when its files are held in memory. `MemorySource(files, dirs)` takes a mapping of each path within the mount to its bytes or its text, kept as UTF-8, and the paths of empty folders. Pass it as a mount's source, as in `Mount(MemorySource({"/q1.txt": b"revenue 3632\n"}), "/reports")`. A writable one keeps the program's writes for the run or the session. Your mapping never changes. Node's `MemorySource` and Rust's `MountSource::Memory` serve the same files.
+A mount needs no provider when its files are held in memory. `MemorySource(files, dirs)` takes a mapping of each path within the mount to its bytes or its text, kept as UTF-8, and the paths of empty folders. Pass it as a mount's source, as in `Mount(MemorySource({"/q1.txt": b"revenue 3632\n"}), "/reports")`. A writable one keeps the program's writes for the run or the session. Your mapping never changes. Node's `MemorySource` and Rust's `MountSource::Memory` serve the same files. A name the mount would lose is refused here with `ValueError`, and the files count against `max_staged_bytes`, as [Memory Sources](sandbox.md#memory-sources) says.
 
 ## Tools
 
@@ -289,7 +289,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `output_keep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `max_file_calls` | File-call limit | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
-| `max_staged_bytes` | Limit on the bytes your mounts hold in memory together, across all of them. `None` gives the default, not no limit | the smaller of `max_memory_bytes` and 64 MiB |
+| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, and apart, on the bytes your path providers' open files hold. `None` gives the default, not no limit | the smaller of `max_memory_bytes` and 64 MiB |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `max_tool_requests` | Limit on tool requests | 1,000 |
@@ -314,7 +314,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, `displays_truncated`, true when a display was cut or refused for want of room, and `peak_memory_bytes`, the most memory the program held |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `source`, a `MemorySource` or the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"memory"`, `"paths"`, or `"handles"` by where the files come from |
-| `MemorySource` | `files`, each path within the mount and its bytes, and `dirs`, the empty folders, a mount held in memory |
+| `MemorySource` | `files`, each file's name within the mount, with no leading `/`, and its bytes, and `dirs`, the empty folders by name, a mount held in memory |
 | `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended_reason` |
 | `Snapshot` | `save(path)`, `Snapshot.load(path)`, and `origin`, a `SnapshotOrigin` that names the program that made it |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |

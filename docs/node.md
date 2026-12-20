@@ -125,7 +125,7 @@ q2.txt revenue 3606
 
 A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A call that Linux refuses, such as a file made under a file or a folder renamed onto a file, reaches none of them, and the program gets Linux's errno. Each call first asks `stat`, and `list` where a folder must be empty, as [Mounts](sandbox.md#mounts) lists. An open that creates or empties a file writes the empty file at once. The program's other writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes the file, and those to a file still open reach it when the program exits. A stop at a limit throws those away, and leaves an emptied or new file empty. [Mounts](sandbox.md#mounts) gives every rule, the same in Python. The functions may return promises in `runAsync`. The result's `files` records the run's file calls, the calls your functions failed, and the writes that did not reach them, as [the file record](sandbox.md#the-file-record) says.
 
-Two other sources need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
+Two other sources need no functions of this shape. `new MemorySource(files, dirs)` serves files from memory, by path, with empty folders. An object of yours is never taken for one, whatever its properties. A name the mount would lose is refused when the source is made, the bytes are copied then, and the files count against `maxStagedBytes`, as [Memory Sources](sandbox.md#memory-sources) says. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
 
 Every number your mount answers with is a count from 0 to 2^64 - 1: a stat's `size` and `mtimeNs`, an open's handle, a write's length, and a listing's inode numbers. Give a whole number up to 2^53 - 1, or a `BigInt` up to 2^64 - 1. A time in nanoseconds since 1970 is past 2^53, so give it as a `BigInt`, as a `{ handle }` mount receives one. Any other value, such as a fraction, `NaN`, a string, or a whole number past 2^53 - 1 that a number cannot hold exactly, is your mount's fault. So is an array of bytes with a hole, which is no byte, not a zero, and any answer or thrown error the library cannot read, such as a getter or a proxy that throws. The call it answered fails with EIO and is recorded as a fault, and the run or the session goes on.
 
@@ -402,7 +402,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `maxFileCalls` | File-call limit | 10,000 |
 | `maxOpenFiles` | Limit on files open at once | 1,024 |
-| `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `maxMemoryBytes` if smaller |
+| `maxStagedBytes` | Bytes the memory mounts hold together, and apart, the bytes your path handlers' open files hold in your process's memory | 64 MiB, or `maxMemoryBytes` if smaller |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `maxToolRequests` | Tool-call limit | 1,000 |
