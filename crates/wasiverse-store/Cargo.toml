@@ -9,9 +9,9 @@ homepage.workspace = true
 rust-version.workspace = true
 documentation = "https://docs.rs/wasiverse-store"
 readme = "README.md"
-keywords = ["webassembly", "wasi", "sandbox", "catalog"]
+keywords = ["wasiverse"]
 categories = ["wasm"]
-description = "The store of wasiverse's programs: finding, downloading and verifying their pinned files."
+description = "Where wasiverse keeps its programs' files, downloads them, and checks each against its pin. A part of wasiverse that may change in any release, so depend on wasiverse."
 
 [features]
 default = ["download"]

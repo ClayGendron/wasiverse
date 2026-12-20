@@ -9,9 +9,9 @@ homepage.workspace = true
 rust-version.workspace = true
 documentation = "https://docs.rs/wasiverse-wasi-p1"
 readme = "README.md"
-keywords = ["webassembly", "wasi", "sandbox", "filesystem"]
+keywords = ["wasiverse"]
 categories = ["wasm", "filesystem"]
-description = "Pure-Rust 46-function WASI preview1 layer with handle-based virtual filesystems and deterministic boundary controls."
+description = "The WASI preview1 layer of wasiverse, with its file systems, clocks, and randomness. A part of wasiverse that may change in any release, so depend on wasiverse."
 
 [features]
 default = []

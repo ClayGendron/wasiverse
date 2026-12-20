@@ -4,6 +4,9 @@
 //! `wasiverse-core` re-exports its `wasmtime` dependency (`pub use wasmtime;`) so Rust embedders
 //! link a single Wasmtime runtime, signal handler, Rayon pool, and `EpochTicker` without pulling
 //! Tokio, `wasmtime-wasi`, `pyo3`, or `napi`.
+//!
+//! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
+//! and it may change in any release. Depend on `wasiverse` instead.
 
 pub use wasiverse_catalog as manifest;
 pub use wasiverse_wasi_p1 as wasi_p1;

@@ -9,9 +9,9 @@ homepage.workspace = true
 rust-version.workspace = true
 documentation = "https://docs.rs/wasiverse-core"
 readme = "README.md"
-keywords = ["webassembly", "wasi", "sandbox", "wasmtime"]
+keywords = ["wasiverse"]
 categories = ["wasm", "virtualization"]
-description = "Zero-Tokio fiber step-machine WebAssembly sandbox engine for wasiverse."
+description = "The sandbox engine of wasiverse, on Wasmtime. A part of wasiverse that may change in any release, so depend on wasiverse."
 
 [features]
 default = ["cranelift", "pooling", "cache", "os-fs"]

@@ -4,6 +4,9 @@
 //!
 //! This is the one crate of wasiverse that opens a network connection, and only with its
 //! `download` feature. The engine, which runs a program, links no network client.
+//!
+//! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
+//! and it may change in any release. Depend on `wasiverse` instead.
 
 #[cfg(feature = "download")]
 pub mod download;

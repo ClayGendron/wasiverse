@@ -2,7 +2,7 @@
 
 The store of the programs wasiverse runs: where their files are kept, how they are downloaded, and how each is checked against its pinned SHA-256 digest. The catalog itself is `wasiverse-catalog`, which this crate re-exports.
 
-It is a part of the `wasiverse` crate and command.
+This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it, and it may change in any release. Depend on `wasiverse` instead.
 
 - Source: https://github.com/ClayGendron/wasiverse
 

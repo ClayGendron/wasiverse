@@ -3,6 +3,9 @@
 //!
 //! Kept as a leaf crate so updating guest artifact hashes never forces recompilation of the
 //! sandbox engine or its Wasmtime dependency graph.
+//!
+//! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
+//! and it may change in any release. Depend on `wasiverse` instead.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

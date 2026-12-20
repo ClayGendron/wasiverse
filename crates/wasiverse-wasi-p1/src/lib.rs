@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 //! Pure-Rust 46-function WASI preview1 implementation with handle-based virtual filesystems,
 //! deterministic boundary controls, and host-yield step-machine support.
+//!
+//! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
+//! and it may change in any release. Depend on `wasiverse` instead.
 
 pub mod determinism;
 pub mod fs;

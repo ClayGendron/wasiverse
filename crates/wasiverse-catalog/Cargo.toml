@@ -9,9 +9,9 @@ homepage.workspace = true
 rust-version.workspace = true
 documentation = "https://docs.rs/wasiverse-catalog"
 readme = "README.md"
-keywords = ["webassembly", "wasi", "sandbox", "catalog"]
+keywords = ["wasiverse"]
 categories = ["wasm"]
-description = "Pinned guest catalog manifest and SHA-256 metadata for wasiverse."
+description = "The catalog of wasiverse's programs, with their pinned SHA-256 digests and manuals. A part of wasiverse that may change in any release, so depend on wasiverse."
 
 [dependencies]
 serde = { workspace = true }
