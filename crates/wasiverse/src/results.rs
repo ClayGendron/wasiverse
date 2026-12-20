@@ -203,6 +203,9 @@ impl ResultHost {
     pub(crate) fn admit(&mut self, length: usize) -> Option<Vec<u8>> {
         let spent = self.records >= RECORDS;
         if self.room.is_none() && !spent {
+            // With no room set nothing caps a copy, so no frame comes here uncopied. Were one
+            // to, the call fails, and the run says a display was lost.
+            self.kept.cut = true;
             return None;
         }
         let bound = self.bound(spent);
@@ -617,6 +620,14 @@ mod tests {
             routed(alone.frame(br#"{"v":1,"id":1,"op":"list"}"#)),
             r#"{"v":1,"id":1,"ok":false,"error":{"kind":"protocol","message":"this run has no tools: the embedder passed none"}}"#
         );
+    }
+
+    #[test]
+    fn a_frame_refused_uncopied_with_no_room_set_counts_as_a_display_cut() {
+        let mut host = ResultHost::new(None, false);
+        assert_eq!(host.pre_copy_cap(None), None);
+        assert!(host.admit(5000).is_none());
+        assert!(host.kept().cut);
     }
 
     #[test]
