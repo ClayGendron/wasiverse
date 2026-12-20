@@ -141,12 +141,10 @@ fn populate_fs_handle_meta_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyR
             mount_id,
             handle,
             commit,
-            at_exit,
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
             d.set_item("commit", commit)?;
-            d.set_item("at_exit", at_exit)?;
         }
         FsRequest::ReaddirPage {
             mount_id,

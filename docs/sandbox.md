@@ -112,6 +112,8 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - An error your code raises or throws that names an errno, EIO among them, is the program's answer. The errnos are the 23 that `Errno` names, EBADF and ELOOP among them, the same in Python and Node. Any other error is a fault, and the program gets EIO.
 - `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing. Returning an `Errno` is the same as raising or throwing it, in Python and in Node. Any other value they return is ignored.
 
+A provider that serves a mount by handle is asked to close an open file by the file's handle and `commit`. With `commit` it keeps the file's writes, and without it drops them. A close the end of a run or a session makes is asked the same way as the program's own, in Python, Node, and Rust, since a provider does the same for both.
+
 A provider's `stat` answers `"dir"` for every folder its paths imply. A provider over a flat store, such as an object store with a key `/d/x.txt` and no key `/d`, must still answer `/d` as a folder. Otherwise a program's `..` out of `/d` and a `chdir` into it fail.
 
 ## The File Record

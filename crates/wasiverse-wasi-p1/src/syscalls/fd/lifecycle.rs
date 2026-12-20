@@ -186,7 +186,6 @@ async fn handle_fd_close<T: WasiHostAccess>(
                     mount_id,
                     handle,
                     commit: false,
-                    at_exit: false,
                 };
                 let _ = close_removed_handle(caller, mount_idx, req, vec![], false).await?;
             }
@@ -205,7 +204,6 @@ async fn handle_fd_close<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: true,
-                at_exit: false,
             };
             let held_writes = !is_dir && rights_base & rights::FD_WRITE != 0;
             match close_removed_handle(caller, mount_idx, req, vec![rel_path], held_writes).await? {
@@ -255,7 +253,6 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: true,
-                at_exit: false,
             };
             let held_writes = !is_dir && rights_base & rights::FD_WRITE != 0;
             let _ =
@@ -271,7 +268,6 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: false,
-                at_exit: false,
             };
             let _ = close_removed_handle(caller, mount_idx, req, vec![], false).await?;
         }

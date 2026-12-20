@@ -711,6 +711,42 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   ]);
 });
 
+// A mount served by handle, which keeps each request it is given and takes every open and write.
+function keepingHandles(requests) {
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 0, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  return new Mount(
+    {
+      handle: (req) => {
+        requests.push(req);
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (kind === "StatPath") return { Stat: { ...stat, file_type: "Directory" } };
+        if (kind === "Open") return { Opened: { handle: 7, stat } };
+        if (kind === "StatHandle") return { Stat: stat };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "ReadAt") return { Bytes: [] };
+        return "Unit";
+      },
+    },
+    "/",
+    { writable: true }
+  );
+}
+
+// A close names the file and whether its writes are kept. A handle mount can do nothing more
+// with a close that the ending of the run made, so it is told nothing more.
+testCase("a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_more", async () => {
+  const writeWasm = loadWasm("write_and_trap");
+  for (const sync of [true, false]) {
+    const requests = [];
+    const options = { mounts: [keepingHandles(requests)] };
+    const done = sync ? runWasm(writeWasm, ["prog"], options) : await runWasmAsync(writeWasm, ["prog"], options);
+    assert.equal(done.exitCode, 0);
+    const closes = requests.filter((r) => r.Close).map((r) => Object.keys(r.Close).sort());
+    assert.deepEqual(closes, [["commit", "handle", "mount_id"]], JSON.stringify(requests));
+  }
+});
+
 // Every number in a mount's answer is a count from 0 to 2^64 - 1. A whole number up to
 // 2^53 - 1 and a BigInt up to 2^64 - 1 are read exactly. Any other value, a fraction, a whole
 // number past 2^53 - 1, a negative, a string, a BigInt out of range, a function, or a symbol, is

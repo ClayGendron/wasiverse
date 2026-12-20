@@ -571,7 +571,6 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
                 mount_id: info.mount_id,
                 handle: info.handle,
                 commit,
-                at_exit: true,
             });
             let fut = store.data().yield_raw(req);
             if let HostReply::Fs {
@@ -592,7 +591,6 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
             mount_id,
             handle,
             commit: false,
-            at_exit: true,
         });
         let fut = store.data().yield_raw(req);
         let _ = fut.await;

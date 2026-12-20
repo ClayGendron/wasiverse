@@ -762,6 +762,76 @@ fn the_record_names_a_write_to_a_read_only_mount_as_refused_at_the_call() {
     );
 }
 
+/// A file the caller serves, which keeps each request it is given as the JSON a Node mount reads,
+/// and takes every open and write.
+struct KeepsRequests(Mutex<Vec<serde_json::Value>>);
+
+impl HandleFileProvider for KeepsRequests {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(serde_json::to_value(&request).unwrap());
+        match request {
+            FsRequest::Open { .. } => Ok(FsReply::Opened(wasiverse::OpenedHandle {
+                handle: 1,
+                stat: wasiverse::FileStat::regular(1, 0, 0),
+            })),
+            FsRequest::StatHandle { .. } => {
+                Ok(FsReply::Stat(wasiverse::FileStat::regular(1, 0, 0)))
+            }
+            FsRequest::Write { data, .. } => Ok(FsReply::Written(data.len() as u64)),
+            FsRequest::ReadAt { .. } => Ok(FsReply::Bytes(Vec::new())),
+            _ => Ok(FsReply::Unit),
+        }
+    }
+}
+
+/// The names of the fields of each request named `kind` that `requests` holds, and of each
+/// field of those fields that is itself a set of fields.
+fn field_names(requests: &[serde_json::Value], kind: &str) -> Vec<Vec<String>> {
+    requests
+        .iter()
+        .filter_map(|r| r.get(kind))
+        .map(|fields| {
+            let mut names = Vec::new();
+            for (name, value) in fields.as_object().unwrap() {
+                names.push(name.clone());
+                if let Some(inner) = value.as_object() {
+                    names.extend(inner.keys().map(|k| format!("{name}.{k}")));
+                }
+            }
+            names.sort();
+            names
+        })
+        .collect()
+}
+
+#[test]
+fn a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_more() {
+    let wv = front_door();
+    for close in [true, false] {
+        let provider = Arc::new(KeepsRequests(Mutex::new(Vec::new())));
+        let opts = RunOptions {
+            mounts: vec![Mount {
+                sandbox_path: "/work".to_string(),
+                writable: true,
+                source: MountSource::Provider(provider.clone()),
+            }],
+            ..RunOptions::default()
+        };
+        let done = wv.run_wasm(&write_then(close), &["w"], opts).unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        let requests = provider.0.lock().unwrap();
+        // The program's own close, or the close of the file it left open at its exit.
+        assert_eq!(
+            field_names(&requests, "Close"),
+            [["commit", "handle", "mount_id"]],
+            "{requests:?}"
+        );
+    }
+}
+
 #[test]
 fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
     let store = tempfile::TempDir::new().unwrap();

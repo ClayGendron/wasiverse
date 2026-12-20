@@ -545,7 +545,6 @@ async fn close_abandoned_handle<T: WasiHostAccess>(
             mount_id,
             handle,
             commit: false,
-            at_exit: false,
         },
     )
     .await;

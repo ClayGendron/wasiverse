@@ -256,13 +256,13 @@ pub enum FsRequest {
         handle: FsHandle,
         data_only: bool,
     },
-    /// Close an open file. `commit` is whether its writes are kept, and `at_exit` whether the
-    /// run or the turn is ending.
+    /// Close an open file. `commit` is whether its writes are kept. A close the end of the run
+    /// or the session makes is the same request as the program's own, since a provider does the
+    /// same for both. It keeps the writes or drops them, as `commit` says.
     Close {
         mount_id: MountId,
         handle: FsHandle,
         commit: bool,
-        at_exit: bool,
     },
     /// List an open folder: at most `max_entries`, from `cursor`, the last page's `next_cursor`.
     ReaddirPage {
