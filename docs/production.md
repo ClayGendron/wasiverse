@@ -2,7 +2,7 @@
 
 A service that runs a model's code has a life with five parts. You build it, you deploy it, it starts, it answers requests, and it shuts down. wasiverse asks something of you at each one. This page follows one service through all five.
 
-The service answers questions about a sales table. A model writes pandas code for each question, and the service runs that code in Python and sends back what it printed. The examples are in Python. Each section links the same calls in [Node and Bun](node.md#reference) and [Rust](rust.md#reference) where they differ.
+The service answers questions about a sales table. A model writes pandas code for each question, and the service runs that code in Python and sends back what it printed. The examples are in Python. Node and Rust readers who have not run wasiverse yet can start with [Your First Run in Node and Bun](first-run-node.md) or [in Rust](first-run-rust.md). Each section links the same calls in [Node and Bun](node.md#reference) and [Rust](rust.md#reference) where they differ.
 
 ## Install the Programs When You Build
 

@@ -497,6 +497,8 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `manual(name)` | Returns a program's manual, or `None` for an unknown name |
 | `stats()` | Returns the process's counters |
 
+`run_wasm` and `start_wasm` compile the file before the program starts, and the time, fuel, and memory limits start with the program. So give them only modules you trust to compile, or bound their size first.
+
 ### Fields of `RunOptions`
 
 | Field | What it does | Default |

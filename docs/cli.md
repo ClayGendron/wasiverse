@@ -33,7 +33,7 @@ Four options mean the same in every subcommand that takes them.
 | `--store <path>` | Uses another store. `WASIVERSE_STORE` does the same | your platform's folder |
 | `--cache-dir <path>` | Keeps compiled programs in another folder. `WASIVERSE_CACHE` does the same | your platform's folder |
 | `--system-cache` | Uses the system's shared compile cache, `/usr/local/share/wasiverse/cache` on Linux and macOS, and `%ProgramData%\wasiverse\cache` on Windows. An administrator fills it, and others may read it. `--cache-dir` wins over it | off |
-| `--catalog <path>` | Reads the programs from a catalog file of your own in place of the built-in one. Such a catalog installs no compiled program into the default cache or the system cache | the built-in catalog |
+| `--catalog <path>` | Reads the programs from a catalog file of your own in place of the built-in one. Such a catalog installs no compiled program into the default cache or the system cache. A catalog file, `artifacts.toml`, is for the version of wasiverse that made it, and its format is not a promise between versions | the built-in catalog |
 
 ## Run
 

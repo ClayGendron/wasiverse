@@ -1,6 +1,6 @@
 # Set Limits
 
-Every run stops at limits. Each limit has a default, which [Limits](sandbox.md#limits) lists. This page shows how to choose your own for code a model wrote, how to measure what your work needs, and how to make a run repeatable. The examples are in Python. Node, Bun, and Rust take the same limits under their own names, as [The Same Names in Every Library](sandbox.md#the-same-names-in-every-library) lists. Each section ends with links to the same step in Node and Bun and in Rust.
+Every run stops at limits. Each limit has a default, which [Limits](sandbox.md#limits) lists. This page shows how to choose your own for code a model wrote, how to measure what your work needs, and how to make a run repeatable. The examples are in Python. Node, Bun, and Rust take the same limits under their own names, as [The Same Names in Every Library](sandbox.md#the-same-names-in-every-library) lists. Each section ends with links to the same step in Node and Bun and in Rust. Node and Rust readers who have not run wasiverse yet can start with [Your First Run in Node and Bun](first-run-node.md) or [in Rust](first-run-rust.md).
 
 ## A Starting Set
 

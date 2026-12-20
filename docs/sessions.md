@@ -206,7 +206,7 @@ Plan for the end in three steps.
 2. **Start again from a snapshot.** An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it, as [Snapshots](#snapshots) shows.
 3. **Close each session yourself.** Call `close()`, or leave a `with` block, when the conversation ends. Do it on a thread you choose if a mount you serve must not be called on the garbage collector's thread or at the process's exit.
 
-A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off. A session has no lifetime limit unless you set one.
+A session with no turn for 15 minutes ends. This keeps a forgotten session from holding its program's memory. The bytes held for files the program left open on a mount you serve are let go of when your code next uses the session, or drops it. Set the idle limit when you open the session, or turn it off. A session has no lifetime limit unless you set one.
 
 ```python
 import time

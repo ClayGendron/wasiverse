@@ -1,6 +1,6 @@
 # Give a Program Files
 
-A program starts with no files. This page shows how to give it a folder from your machine, a folder to write in, a folder your code serves, and modules of your own. The examples are in Python. Node, Bun, and Rust take the same options under their own names, as [The Same Names in Every Library](sandbox.md#the-same-names-in-every-library) lists. Each section ends with links to the same step in Node and Bun and in Rust.
+A program starts with no files. This page shows how to give it a folder from your machine, a folder to write in, a folder your code serves, and modules of your own. The examples are in Python. Node, Bun, and Rust take the same options under their own names, as [The Same Names in Every Library](sandbox.md#the-same-names-in-every-library) lists. Each section ends with links to the same step in Node and Bun and in Rust. Node and Rust readers who have not run wasiverse yet can start with [Your First Run in Node and Bun](first-run-node.md) or [in Rust](first-run-rust.md).
 
 ## Grant a Folder
 

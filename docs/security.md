@@ -31,14 +31,7 @@ Python can import a module from two kinds of file. A `.py` file is source, the c
 
 `local_imports` lets a Python script import the files beside it. With it on, wasiverse reads code from a program's own folders as source alone. The code that runs is the code a reader sees. With it off, the script's own folder is not on the import path.
 
-These are the rules in full.
-
-- With `local_imports` off, the one exception is a script that is itself a folder or a zip. It runs with itself first on the path and is read with its bytecode files, as CPython reads it.
-- With `local_imports` on, every folder outside the import path the run started with, and outside the folders under those entries, is read from `.py` source alone. That covers the program's folder, its packages, a script that is a folder, and a folder the program adds to `sys.path` itself.
-- A bytecode file in `__pycache__`, or a lone `.pyc`, in such a folder is never loaded. A module kept only as a `.pyc` there does not import.
-- The standard library, the `import_path` entries, and the folders under them are read as before, bytecode included.
-- A zip archive is one file and is read as CPython reads it.
-- The program writes no bytecode.
+[Options of a Run](python.md#options-of-a-run) on the Python page gives the rules in full.
 
 The sandbox, the limits, and the grants are the same with the switch on or off. Turn it on only where whoever names the program may trust the files in its folder.
 
@@ -48,7 +41,7 @@ A run's environment is part of its program. `PERL5LIB`, `PERLLIB`, and `PERL5OPT
 
 ## Limits
 
-Every run has limits, enforced in Rust.
+Every run has limits, enforced in Rust. Two parts are held in the library's own language. Python and Node count the bytes staged for a mount your code serves by path. Node's `runAsync` times its wait for a function of yours with a JavaScript timer.
 
 - **Fuel and time limits.** Wasmtime counts instructions as fuel and stops a runaway loop at an exact count. A time limit is enforced by stopping the program, even while it sleeps or waits on a tool. A WebAssembly file with a `start` function has its fuel set before that function runs.
 - **Memory, output, and files.** Each program's memory is capped by a limiter that refuses growth past `max_memory_bytes`. Standard output and standard error are each kept up to `max_output_bytes`, from the start or from the end. File calls and open files are counted exactly.
@@ -72,6 +65,7 @@ The sandbox is a wall between the program and your application. Everything above
 - **Your tools.** A tool runs in your application, with your application's rights. The schema checks an argument's shape, such as a string or an integer, and not its meaning. A path, an address, or an amount that fits the schema still needs your check. A tool's return value goes back into the program, and from there it often reaches a model. Text a tool fetched from elsewhere can carry instructions aimed at that model. A gate that fails with an error of its own denies the call. It fails closed.
 - **A tool still running at the time limit.** When the time limit passes during a tool call, the program stops and your function does not. In Python and Rust the function runs on in its own thread until it returns, and its result is dropped. In an async Node run, wasiverse stops waiting for the promise, and the promise runs on. While 4 such calls are still running in one run or session, in any library, the next tool call is answered as timed out at once. A gate still running past a tool's timeout counts as one of the four. While 64 are left running across the process, every run's next call is answered the same way. The process's counters give the number left running. A sync Node run calls the tool on the JavaScript thread and cannot stop it.
 - **Links in granted folders.** A hard link is the file itself, wherever else it is linked. A grant serves a hard-linked file, and a writable grant changes it in every place it is linked. A program can also make a symbolic link in a writable folder, with a relative target such as `../secret.txt`. The sandbox refuses to follow it out. The link stays on your disk, and your own code may follow it later.
+- **The compile of a WebAssembly file of your own.** `run_wasm` compiles the file before the program starts, and the run's limits start with the program. [When a Run Fails](when-a-run-fails.md#the-program-was-stopped) says what to give it.
 - **Snapshot files.** A snapshot holds the program's whole memory. `Snapshot.load` checks that the file is a regular file, not a link, owned by you, and writable by no one else. It checks the format, the size, and a SHA-256 digest of the memory that the file itself carries. A session started from it checks that the snapshot names the downloaded program's files. The digest finds a damaged file. It does not prove who wrote the file. Anyone who can write the file can write a new digest too. A changed snapshot can make the program do anything the program can do, with the grants, mounts, and tools of the session it starts.
 - **Mount providers.** A provider is your code, and it runs in your application. wasiverse resolves each path before a provider sees it. The path is inside the mount, with no `.` or `..` part and no doubled slash. A symbolic link's target is passed as the program wrote it, and it may hold `..` or begin with `/`.
 - **Random numbers.** By default a program's random bytes come from your operating system's random source. A `determinism` seed replaces them with a ChaCha20 stream, and two runs with the same seed draw the same bytes. A fork of a snapshot copies its memory, random state included. Each fork reseeds Python's `random` and NumPy's global generator, JavaScript's `Math.random`, and Perl's `rand`. A generator object made before the snapshot, such as `random.Random()`, is copied with its state, and every fork draws the same numbers from it. Python's string hash seed is fixed. `secrets` and `os.urandom` read fresh bytes on every call. Forks under the same `determinism` seed draw the same numbers.

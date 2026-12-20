@@ -1,6 +1,6 @@
 # Get Values and Figures Back
 
-A model often wants to see a result, not only printed text. The Python program can return the value of its last expression, each display it shows, and each Matplotlib figure as a PNG. This page shows how, in Python. Node, Bun, and Rust take the same options under their own names, as [In Node, Bun, and Rust](#in-node-bun-and-rust) shows.
+A model often wants to see a result, not only printed text. The Python program can return the value of its last expression, each display it shows, and each Matplotlib figure as a PNG. This page shows how, in Python. Node, Bun, and Rust take the same options under their own names, as [In Node, Bun, and Rust](#in-node-bun-and-rust) shows. Node and Rust readers who have not run wasiverse yet can start with [Your First Run in Node and Bun](first-run-node.md) or [in Rust](first-run-rust.md).
 
 ## Get the Last Value
 

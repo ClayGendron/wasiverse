@@ -319,6 +319,15 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 
 `open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. It still calls your mounts, on the thread that closes the session, as a blocking run does. That may be the garbage collector's, or the process's exit, with the GIL held. A method that is `async def` cannot be awaited there, so its mount gets none of the shutdown's writes. A turn that quits hands its own writes over before the shutdown runs. What the shutdown prints is dropped. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
+`local_imports` reads the program's own folders from source alone, as [Imports From Your Folders](security.md#imports-from-your-folders) explains. These are its rules in full.
+
+- With `local_imports` off, the script's own folder is not on the import path. The one exception is a script that is itself a folder or a zip. It runs with itself first on the path and is read with its bytecode files, as CPython reads it.
+- With `local_imports` on, every folder outside the import path the run started with, and outside the folders under those entries, is read from `.py` source alone. That covers the program's folder, its packages, a script that is a folder, and a folder the program adds to `sys.path` itself.
+- A bytecode file in `__pycache__`, or a lone `.pyc`, in such a folder is never loaded. A module kept only as a `.pyc` there does not import.
+- The standard library, the `import_path` entries, and the folders under them are read as before, bytecode included.
+- A zip archive is one file and is read as CPython reads it.
+- The program writes no bytecode.
+
 ### Types
 
 | Type | What it holds |

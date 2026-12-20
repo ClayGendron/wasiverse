@@ -397,7 +397,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` | no | yes |
 | `maxFileCalls` | File-call limit | 10,000 | yes | yes |
 | `maxOpenFiles` | Limit on files open at once | 1,024 | yes | yes |
-| `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `maxMemoryBytes` if smaller | yes | yes |
+| `maxStagedBytes` | Bytes the writable mounts hold, in your process's memory. The `MemorySource` mounts share one such limit, and the mounts your functions serve share another | 64 MiB, or `maxMemoryBytes` if smaller | yes | yes |
 | `tools` | Tools the program may call | none | yes | yes |
 | `gate` | Your function that sees each tool call first, as a `ToolCall` | none | yes | yes |
 | `maxToolRequests` | Limit on tool requests | 1,000 | yes | yes |

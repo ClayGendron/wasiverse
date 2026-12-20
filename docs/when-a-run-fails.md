@@ -4,7 +4,7 @@ You called `run`, and something went wrong. Either a result came back that is no
 
 When the program fails, the call still succeeds. wasiverse started the program, the program ran and ended badly, and the result tells you how. When the call raises, the program never ran, or a session can no longer take a turn. This page shows how to read a result, lists every way a run stops with what to do about each, and every error a call raises. [Set Limits](limits.md) shows how to choose limits.
 
-The examples are in Python. The [Node and Bun](node.md#errors) and [Rust](rust.md#errors) libraries return the same result and raise the same errors under their own names.
+The examples are in Python. The [Node and Bun](node.md#errors) and [Rust](rust.md#errors) libraries return the same result and raise the same errors under their own names. Node and Rust readers who have not run wasiverse yet can start with [Your First Run in Node and Bun](first-run-node.md) or [in Rust](first-run-rust.md).
 
 ## Read the Result First
 
@@ -147,6 +147,8 @@ This table gives what to do about each common value. [Every Value of `stopped`](
 
 [Results and Errors](results.md#every-value-of-stopped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`. A run, or a turn, stopped for any of these reasons ends its session too.
 
+A WebAssembly file of your own, passed to `run_wasm`, is compiled before the program starts. The time, fuel, and memory limits start with the program, so they do not bound the compile. A file made to compile slowly holds the call for as long as its compile takes. Give `run_wasm` only modules you trust to compile, or bound their size before you pass them.
+
 A run you cancel with `run_async` ends differently. Cancel its task, and the `await` raises `asyncio.CancelledError` instead of returning a result.
 
 ## The Program Was Refused Something
@@ -269,19 +271,21 @@ next turn -> SessionEnded (timeout)
 snapshot -> SnapshotFailed (open file)
 ```
 
-| Error | When | What to do |
-|---|---|---|
-| `UnknownProgram` | No program in the catalog has the name | Use a name from `wasiverse.catalog()` |
-| `NotDownloaded` | The program is in the catalog and not in the store, or its files do not match their pins | Run `wasiverse.download(name)` first. Its message names the command |
-| `DownloadFailed` | A download could not reach a program's file, or could not write it to the store. Its message names the file and the reason | Check the network, the mirror, or the folder, and the room in the store. Then download again |
-| `NotSupported` | The program has no sessions, snapshots, tools, or package listing | Use `run` for that program. Only `python`, `js`, and `perl` have sessions |
-| `SessionEnded` | A turn on a session that has ended. Its `reason` says why | Open a new session, from a snapshot if you have one. [Why a Session Ends](results.md#why-a-session-ends) lists the reasons |
-| `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made, from a tool or another thread | Wait for the turn or the snapshot to return. A session does one thing at a time |
-| `SnapshotFailed` | A snapshot could not be made. Its `reason` says why, such as `no turn`, `open file`, `exit`, `timeout`, or `out of fuel` | For `no turn`, run one turn of the session before the snapshot. For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |
-| `SnapshotMismatch` | A snapshot given to another program, or to a program whose files have changed | Make the snapshot again with the program you run |
-| `ValueError` | A grant whose folder does not exist, a sandbox path that is not absolute, a `cwd` that no grant serves, or a limit out of range, such as `max_memory_bytes` over 4 GiB | Fix the call |
-| `TypeError` | An argument of the wrong type, such as a string where the arguments should be a list | Fix the call |
-| `RuntimeError` naming a signal | Your process set a handler for a fault signal, as `faulthandler.enable()` does, after wasiverse's engine started, or made a second WebAssembly engine after it | Set the handler, or make the other engine, before the first wasiverse call, or run the other engine in another process. [A Signal Handler of Your Own](results.md#a-signal-handler-of-your-own) says why |
+[Errors in Every Library](results.md#errors-in-every-library) says when each error is raised. This table says what to do about each.
+
+| Error | What to do |
+|---|---|
+| `UnknownProgram` | Use a name from `wasiverse.catalog()` |
+| `NotDownloaded` | Run `wasiverse.download(name)` first. Its message names the command |
+| `DownloadFailed` | Its message names the file and the reason. Check the network, the mirror, or the folder, and the room in the store. Then download again |
+| `NotSupported` | Use `run` for that program. Only `python`, `js`, and `perl` have sessions |
+| `SessionEnded` | Open a new session, from a snapshot if you have one. [Why a Session Ends](results.md#why-a-session-ends) lists the reasons |
+| `SessionBusy` | Wait for the turn or the snapshot to return. A session does one thing at a time, so a tool or another thread cannot start a second |
+| `SnapshotFailed` | For `no turn`, run one turn of the session before the snapshot. For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |
+| `SnapshotMismatch` | Make the snapshot again with the program you run |
+| `ValueError` | Fix the call. A grant's folder must exist, a sandbox path must be absolute, a `cwd` must be one a grant serves, and a limit must be in range. `max_memory_bytes` over 4 GiB is out of range |
+| `TypeError` | Fix the call. An argument has the wrong type, such as a string where the arguments should be a list |
+| `RuntimeError` naming a signal | Set your handler for a fault signal, or make another WebAssembly engine, before the first wasiverse call, or run the other engine in another process. [A Signal Handler of Your Own](results.md#a-signal-handler-of-your-own) says why |
 
 `SessionEnded` carries the reason the session ended, and `session.ended_reason` holds the same reason, or `None` while the session is open. [Why a Session Ends](results.md#why-a-session-ends) lists every reason. In Python, `closed` follows a call of `close()` or the end of a `with` block, and `idle` and `lifetime` follow `idle_timeout_s` and `lifetime_s`.
 
