@@ -1281,3 +1281,24 @@ fn the_memory_limit_is_named_in_bytes_and_the_run_reports_its_peak() {
         .unwrap();
     assert_eq!(old.status.code(), Some(2), "{}", text(&old.stderr));
 }
+
+/// A time limit too long to hold is a usage error, not a crash.
+#[test]
+fn a_time_limit_too_long_to_hold_is_refused_as_a_usage_error() {
+    let tmp = TempDir::new().unwrap();
+    let wasm = tmp.path().join("exit0.wasm");
+    std::fs::write(&wasm, guest_wasm(0)).unwrap();
+    for secs in ["1e300", "1e20"] {
+        let out = cmd()
+            .args(["run", "--timeout-s", secs, "--wasm"])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("--timeout-s"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+}

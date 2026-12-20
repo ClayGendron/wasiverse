@@ -42,7 +42,7 @@ EAST
 WEST
 ```
 
-`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`, and only `runAsync`, `runWasmAsync`, and a session's `runAsync` read it. The blocking calls take it and do not look at it. A run it stops reports `stopped` as `"cancelled"`, one of [every value of `stopped`](results.md#every-value-of-stopped).
+`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A blocking `run`, `runWasm`, or session `run` stops at once for a signal already aborted, but cannot see one aborted while it runs. Use the async call for that. A run it stops reports `stopped` as `"cancelled"`, one of [every value of `stopped`](results.md#every-value-of-stopped).
 
 ## Grants and Limits
 
@@ -174,7 +174,7 @@ wasiverse checks every call's arguments against the schema before your function 
 
 An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A value JSON cannot carry, such as `NaN`, a function, or an object that holds itself, fails the call, as an error the tool throws does. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
 
-Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to deny the call. `timeoutMs` in a tool's spec limits one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Offer Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools. [Calling Tools From a Program](programs.md#calling-tools-from-a-program) shows the call in each program that has tools.
+Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to deny the call. A call whose arguments hold a key named `__proto__` fails as a `ToolError` before your function is called, since a merge in your function could change a prototype with that key. `timeoutMs` in a tool's spec limits one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Offer Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools. [Calling Tools From a Program](programs.md#calling-tools-from-a-program) shows the call in each program that has tools.
 
 ## Results and Figures
 
@@ -414,7 +414,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `grants` | Folders of your machine, each a `Grant` | none | yes | yes |
 | `mounts` | Folders served from memory or by your code, each a `Mount` | none | yes | yes |
 | `cwd` | The folder the program starts in | `/` | yes | yes |
-| `root` | A writable folder the program sees as `/`, `true` for a private one, as [A Folder as `/`](sandbox.md#a-folder-as) explains | `false` | yes | yes |
+| `root` | A writable folder the program sees as `/`, given as its path, or `true` for a private one, as [A Folder as `/`](sandbox.md#a-folder-as) explains. For a file URL, pass `fileURLToPath(url)` | `false` | yes | yes |
 | `timeoutMs` | Time limit, in milliseconds, or `null` for none | 60,000 | yes | yes |
 | `maxFuel` | Compute limit, in instructions | none | yes | yes |
 | `maxMemoryBytes` | Memory limit | 1 GiB | yes | yes |
@@ -430,7 +430,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `onHostCall` | Your function that answers each host call. It takes the request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none | yes | yes |
 | `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB | yes | yes |
 | `onOutput` | Receives each piece of output as it is written, as an `OutputChunk` | none | no | yes |
-| `signal` | An `AbortSignal` that stops the run, in `runAsync` and `runWasmAsync`. One aborted before the run starts stops it before any of its code runs | none | no | yes |
+| `signal` | An `AbortSignal` that stops the run. One aborted before the run starts stops it before any of its code runs. `run` and `runWasm` hold JavaScript's thread, so they see no abort while they run. `runAsync` and `runWasmAsync` do | none | no | yes |
 | `snapshot` | A `Snapshot` to start from | none | yes | no |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs, as `Determinism` | none | yes | yes |
 | `results` | Keep Python's last value and its displays in the `Completed` | `false` | yes | yes |
@@ -438,9 +438,9 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `importPath` | Folders the Python program imports from | none | yes | no |
 | `localImports` | Let a Python script import the files beside it | `false` | yes | no |
 
-An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`. So is a key a grant, a tool, `determinism`, or `makeSnapshot`'s source does not take. A switch, such as `writable` or `disableCache`, takes `true` or `false` alone. Each options object, grant, and tool is read by the keys it holds as its own. A key it inherits, from its prototype or from `Object.prototype`, is ignored.
+Every options object, and every one inside it, must be a plain object, made with `{}` or with no prototype. A class's instance, an object made from another, a `Map`, or bytes are refused by name, with `ERR_WASIVERSE_INVALID`. An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`. So is a key a grant, a tool, `determinism`, or `makeSnapshot`'s source does not take. `run` and `openSession` refuse `entrypoint` and `allowHostCall` this way, since only a WebAssembly file of your own takes them. A switch, such as `writable` or `disableCache`, takes `true` or `false` alone. Each options object, grant, and tool is read by the keys it holds as its own. A key it inherits, from its prototype or from `Object.prototype`, is ignored.
 
-`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A count above 2^64 - 1, a time above 2^64 seconds, and a time that is not a finite number are refused with `ERR_WASIVERSE_INVALID`. A time limit past 2^31 - 1 milliseconds, the longest a Node timer waits, still waits as long as it says. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
+`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A limit that cannot be 0, such as `timeoutMs`, `maxMemoryBytes`, or `maxOpenFiles`, is refused at 0 with `ERR_WASIVERSE_INVALID`. Its message names the option as you wrote it. A count above 2^64 - 1, a time above 2^64 seconds, and a time that is not a finite number are refused with `ERR_WASIVERSE_INVALID`. A time limit past 2^31 - 1 milliseconds, the longest a Node timer waits, still waits as long as it says. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
 
 ### Options of a WebAssembly File
 
@@ -451,10 +451,11 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 | `entrypoint` | Where the file starts. `"command"` is its `_start`, `"reactor"` calls `_initialize` and then its `run` export, and any other name calls the export of that name | `"command"` |
 | `allowHostCall` | Lets a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`. Its requests are then told there is no host | `false` |
 | `maxWasmBytes` | The largest file compiled | 128 MiB |
-| `maxWasmBlocks` | The most blocks, loops, and ifs one function of the file may hold | 10,000 |
-| `maxWasmBlockLocals` | The most one function's blocks times its locals may come to | 1,000,000 |
+| `maxWasmBranches` | The most branches one function of the file may hold, as [Limits](sandbox.md#limits) counts them | 25,000 |
+| `maxWasmBranchLocals` | The most one function's branches times its locals may come to | 1,500,000 |
+| `maxWasmBranchValues` | The most one function's branches times the values its blocks take, give, or catch may come to | 30,000,000 |
 
-A file over one of the three `maxWasm` limits is refused before it is compiled, with `ERR_WASIVERSE_INVALID` and a message that names the limit as Python and Rust name it, such as `max_wasm_bytes`. `null` lifts the limit. The file is trusted to compile, since no other limit stops the compile, as [Limits](sandbox.md#limits) explains. A path that cannot be read is refused with `ERR_WASIVERSE_INVALID`, and the message "cannot read the WebAssembly file", the path, and the reason.
+A file over one of the four `maxWasm` limits is refused before it is compiled, with `ERR_WASIVERSE_INVALID` and a message that names the limit as Python and Rust name it, such as `max_wasm_bytes`. `null` lifts the limit. The file is trusted to compile, since no other limit stops the compile, as [Limits](sandbox.md#limits) explains. A path that cannot be read is refused with `ERR_WASIVERSE_INVALID`, and the message "cannot read the WebAssembly file", the path, and the reason.
 
 ### Options of a Session
 
@@ -464,7 +465,7 @@ A file over one of the three `maxWasm` limits is refused before it is compiled, 
 |---|---|---|
 | `idleTimeoutMs` | How long the session may go with no turn before it ends, or `null` for no limit | 900,000, which is 15 minutes |
 | `lifetimeMs` | How long the session may live from its opening, or `null` for no limit | none |
-| `shutdownTimeoutMs` | How long the program's own shutdown may take at a close. It takes no `null` | 5,000 |
+| `shutdownTimeoutMs` | How long the program's own shutdown may take at a close. `null` gives the default | 5,000 |
 
 The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](results.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. The shutdown runs on JavaScript's thread, so one close can hold that thread for up to `shutdownTimeoutMs`. Garbage collection or the process's exit may close a session. Its shutdown still runs. It cannot call your JavaScript, so each file call to a mount you serve fails with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls. The turn hands its own writes to your mount before the shutdown runs.
 
@@ -480,7 +481,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `maxOutputBytes` | Bytes kept of each output stream | the session's |
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `onOutput` | Receives each piece of output as it is written | none |
-| `signal` | An `AbortSignal` that stops the turn, in `session.runAsync`. A cancelled turn ends the session, as any stopped turn does, whether the signal was aborted before the turn or during it. One aborted before stops the turn before any of its code runs. The next turn throws `ERR_WASIVERSE_SESSION_ENDED` with the reason `cancelled` | none |
+| `signal` | An `AbortSignal` that stops the turn. A cancelled turn ends the session, as any stopped turn does. One aborted before the turn stops it before any of its code runs, in `session.run` and `session.runAsync`. Only `session.runAsync` sees one aborted while the turn runs. The next turn throws `ERR_WASIVERSE_SESSION_ENDED` with the reason `cancelled` | none |
 
 ### Options of a Store
 

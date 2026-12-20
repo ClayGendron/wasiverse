@@ -11,6 +11,7 @@ use crate::options::{SessionOptions, TurnOptions, invalid_state};
 use crate::private_root::Scratch;
 use crate::program;
 use crate::snapshot::Snapshot;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -688,12 +689,25 @@ impl Session {
     /// Nothing else of the caller's is called: a tool or a gate is answered cancelled, and a
     /// host call fails.
     fn finish_closed(&self, turn: &mut Turn, mut event: Option<Event>) -> Stepped {
+        // The mounts that panicked here. Each call to one fails from then on without reaching
+        // it, so a mount that panics at one file's close leaves the rest to be let go of
+        // unwritten, and the panic ends neither the close nor the process.
+        let mut panicked: Vec<String> = Vec::new();
         loop {
             let answer = match event.take().or_else(|| turn.host.take_event()) {
                 Some(Event::Output(_)) => None,
                 Some(Event::File { mount, request }) => Some(Answer::File(
                     match self.callbacks.providers.provider_at(&mount) {
-                        Some(provider) => provider.serve(request),
+                        Some(_) if panicked.contains(&mount) => Err(FsError::errno(Errno::Io)),
+                        Some(provider) => {
+                            let served = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                                provider.serve(request)
+                            }));
+                            served.unwrap_or_else(|_| {
+                                panicked.push(mount);
+                                Err(FsError::errno(Errno::Io))
+                            })
+                        }
                         None => Err(FsError::errno(Errno::NoSys)),
                     },
                 )),
@@ -823,7 +837,8 @@ impl Session {
     /// holds an event, a file call above all, that it will not answer: an error of its own, an
     /// interrupt, or a timeout. [`Session::run`] calls it when serving an event fails. A turn's
     /// event is always either answered or abandoned by the thread that holds it, and no path
-    /// leaves it neither.
+    /// leaves it neither. Only the thread that holds the event may call this: from any other,
+    /// the event's answer and the abandon's closes could reach a mount at once.
     ///
     /// The event is answered as a closed session answers it, and a program still running is
     /// stopped. An abandon keeps what was fully handed over before it and throws away the rest:
@@ -1057,6 +1072,18 @@ impl Drop for Unwinding<'_> {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // A panic unwinds through the caller, perhaps from a mount the caller serves by
+            // hand. No mount is called while it unwinds, since a second panic there would end
+            // the process. The session ends `error` with its shutdown skipped, as a panic in a
+            // mount `run` serves ends it, and what it held is let go of unwritten.
+            let mut slot = self.slot();
+            if slot.with(|m| m.ended().is_none()) {
+                slot.with(|m| m.abort_in_flight_turn(CoreEnd::Error));
+            }
+            slot.work = Work::Idle;
+            return;
+        }
         // No other thread holds the session now, so nothing is in flight to wait for.
         if self.machine.with(|m| m.ended().is_none()) {
             self.close_and(false, Closer::Holder);

@@ -1218,3 +1218,41 @@ def test_a_turn_a_timeout_cancels_ends_with_the_session_and_keeps_none_of_its_fi
         assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
     elif not isinstance(source, StagingHandles):
         assert _staged(s) == (0, 0)
+
+
+def test_a_timeout_at_the_last_files_hand_over_runs_no_shutdown_and_commits_nothing(
+    artifacts_ready: Path,
+) -> None:
+    """The turn holds `/h/x.txt` on a blocking provider by handle and `/w/a.txt` on an async
+    path provider, which waits in the turn's hand-over of `a`, the last file it hands over. A
+    timeout of the caller's own gives the turn up there. The sync of `x` was answered before,
+    so it stays with its provider, and `x` is then closed with no commit. Nothing is
+    committed after the caller left, and the shutdown does not run."""
+    handles = StagingHandles("")
+    stalling = StallingSource()
+    s = wasiverse.open_session(
+        "python",
+        mounts=[
+            wasiverse.Mount(handles, "/h", writable=True),
+            wasiverse.Mount(stalling, "/w", writable=True),
+        ],
+    )
+    s.run("x = 1")
+    code = (
+        "import os\n"
+        "x = os.open('/h/x.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "os.write(x, b'turn wrote x')\n"
+        "a = os.open('/w/a.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "os.write(a, b'turn wrote a')\n"
+    )
+
+    async def turn() -> None:
+        await asyncio.wait_for(s.run_async(code), 2)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(turn())
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "skipped")
+    assert [e for e in handles.log if e[0] == "close"] == [("close", "/x.txt", False)], handles.log
+    assert handles.files == {"/x.txt": b""}, handles.log
+    assert stalling.files == {"/a.txt": b""}, stalling.log
+    assert _staged(s) == (0, 0)

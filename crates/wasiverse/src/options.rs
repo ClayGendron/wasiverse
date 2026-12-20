@@ -411,14 +411,21 @@ pub struct RunOptions {
     /// engine refuses one another program made.
     pub snapshot: Option<Snapshot>,
     /// The largest WebAssembly file of the caller's own that `run_wasm` compiles, in bytes;
-    /// `None` for no limit. Nothing stops a compile once it starts, so these three refuse a file
+    /// `None` for no limit. Nothing stops a compile once it starts, so these four refuse a file
     /// before it does. A catalog program is not measured.
     pub max_wasm_bytes: Option<usize>,
-    /// The most blocks, loops, and ifs one function of such a file may hold; `None` for no limit.
-    pub max_wasm_blocks: Option<u64>,
-    /// The most of one function's blocks times its locals, its parameters among them; `None`
+    /// The most branches one function of such a file may hold; `None` for no limit. A branch is
+    /// a place where the compiled function may jump: each block, loop, if, else, try_table,
+    /// catch, br, br_if, br_on_null, br_on_non_null, br_table target, call_indirect, and
+    /// table.get, and each call or throw inside a try_table that catches.
+    pub max_wasm_branches: Option<u64>,
+    /// The most of one function's branches times its locals, its parameters among them; `None`
     /// for no limit. The compiler's work on a function grows with this product.
-    pub max_wasm_block_locals: Option<u64>,
+    pub max_wasm_branch_locals: Option<u64>,
+    /// The most of one function's branches times the values its blocks carry, which are the
+    /// values each block, loop, if, and try_table takes and gives and each catch receives;
+    /// `None` for no limit. The compiler's work on a function grows with this product.
+    pub max_wasm_branch_values: Option<u64>,
 }
 
 impl Default for RunOptions {
@@ -455,8 +462,13 @@ impl Default for RunOptions {
             determinism: Determinism::default(),
             snapshot: None,
             max_wasm_bytes: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BYTES),
-            max_wasm_blocks: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BLOCKS),
-            max_wasm_block_locals: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BLOCK_LOCALS),
+            max_wasm_branches: Some(wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BRANCHES),
+            max_wasm_branch_locals: Some(
+                wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BRANCH_LOCALS,
+            ),
+            max_wasm_branch_values: Some(
+                wasiverse_core::wasm_limits::DEFAULT_MAX_WASM_BRANCH_VALUES,
+            ),
         }
     }
 }

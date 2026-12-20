@@ -334,7 +334,7 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 A session ends when you close it, after `idle_timeout` with no turn, or after `lifetime`. [Why a session ends](results.md#why-a-session-ends) lists every reason, and [Handle an Ended Session](sessions.md#handle-an-ended-session) shows how to plan for one. In Rust, a turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`.
 
-A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. A turn you step by hand that waits on a file event you hold ends at your next step instead, and `close()` returns at once. `session.abandon()` gives up the event the last step handed your thread, when your code will never answer it. The turn ends there, on that thread, and the session ends with it. Call it instead of `close()` when your code leaves a turn it steps by hand while it holds an event it will not answer, by an error of its own, an interrupt, or a timeout. `close()` would leave that turn to your code, to answer at its next step. What happens to the open files is in [When a Session Ends](results.md#when-a-session-ends). With no turn between steps, `abandon()` is a close. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. What the shutdown prints is dropped.
+A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread stops a running turn, skips the program's shutdown, and waits for the step to return. `session.request_close()` asks for the same close and returns at once. A turn you step by hand that waits on a file event you hold ends at your next step instead, and `close()` returns at once. `session.abandon()` gives up the event the last step handed your thread, when your code will never answer it. Only the thread that holds the event may call it. The turn ends there, on that thread, and the session ends with it. Call it instead of `close()` when your code leaves a turn it steps by hand while it holds an event it will not answer, by an error of its own, an interrupt, or a timeout. `close()` would leave that turn to your code, to answer at its next step. What happens to the open files is in [When a Session Ends](results.md#when-a-session-ends). With no turn between steps, `abandon()` is a close. The program's shutdown calls none of your tools, gates, or host functions. It still calls your mounts' providers, on the thread that closes or drops the session. What the shutdown prints is dropped.
 
 `TurnOptions` gives one turn its own limits, as [its table](#fields-of-turnoptions) lists. [One session per conversation](sessions.md#one-session-per-conversation) shows the pattern an agent uses.
 
@@ -552,7 +552,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `manual(name)` | Returns a program's manual, or `None` for an unknown name |
 | `stats()` | Returns the process's counters |
 
-`run_wasm` and `start_wasm` compile the file before the program starts. The file is trusted to compile, as [Limits](sandbox.md#limits) explains. The three `max_wasm_` fields of `RunOptions` refuse a file before it is compiled, with `Error::Invalid`.
+`run_wasm` and `start_wasm` compile the file before the program starts. The file is trusted to compile, as [Limits](sandbox.md#limits) explains. The four `max_wasm_` fields of `RunOptions` refuse a file before it is compiled, with `Error::Invalid`.
 
 ### Fields of `RunOptions`
 
@@ -579,7 +579,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `on_host_call` | An `OnHostCall`, your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
 | `allow_host_call` | Lets a WebAssembly file of your own that imports the host call start with no `on_host_call` and no `tools`. Its calls are then told there is no host. Without it, such a file is refused before it starts. A catalog program's entry decides this for it | `false` |
 | `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |
-| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes | the smaller of `max_memory_bytes` and 64 MiB |
+| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, and the files the program opens on a zip mount | the smaller of `max_memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run. One cancelled before the run starts stops it before any of its code runs, with `stopped` set to `Cancelled` | none |
 | `snapshot` | A `Snapshot` to start from | none |
@@ -588,8 +588,9 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
 | `entrypoint` | Where a WebAssembly file of your own starts, for `run_wasm` | its command |
 | `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
-| `max_wasm_blocks` | The most blocks, loops, and ifs one function of that file may hold | 10,000 |
-| `max_wasm_block_locals` | The most one function's blocks times its locals may come to | 1,000,000 |
+| `max_wasm_branches` | The most branches one function of that file may hold, as [Limits](sandbox.md#limits) counts them | 25,000 |
+| `max_wasm_branch_locals` | The most one function's branches times its locals may come to | 1,500,000 |
+| `max_wasm_branch_values` | The most one function's branches times the values its blocks take, give, or catch may come to | 30,000,000 |
 
 `opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `Determinism::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 

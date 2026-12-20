@@ -83,8 +83,9 @@ def test_run_wasm_allows_usr_local_lib_grant_while_python_run_reserves_it(
 
 
 def _blocks_and_locals(n_locals: int, n_loops: int) -> bytes:
-    """One `_start` with `n_locals` i64 locals, `n_loops` empty loops, then a read of each local.
-    The compiler's work on such a function grows with its loops times its locals."""
+    """One `_start` with `n_locals` i64 locals, `n_loops` loops that each hold a `br_if`, then a
+    read of each local. Each loop is two branches. The compiler's work on such a function grows
+    with its branches times its locals."""
     from tests._stored_modules import _section as section
     from tests._stored_modules import _uleb as uleb
 
@@ -106,21 +107,48 @@ def _blocks_and_locals(n_locals: int, n_loops: int) -> bytes:
     )
 
 
+def _blocks_giving_a_value(n_blocks: int) -> bytes:
+    """One `_start` with `n_blocks` blocks side by side, each giving one i32 that is dropped: as
+    many branches as blocks, and as many values as blocks."""
+    from tests._stored_modules import _section as section
+    from tests._stored_modules import _uleb as uleb
+
+    body = b"\x00" + b"\x02\x7f\x41\x00\x0b\x1a" * n_blocks + b"\x0b"
+    return (
+        b"\x00asm\x01\x00\x00\x00"
+        + section(1, b"\x01\x60\x00\x00")
+        + section(3, b"\x01\x00")
+        + section(5, b"\x01\x00\x01")
+        + section(7, b"\x02\x06_start\x00\x00\x06memory\x02\x00")
+        + section(10, b"\x01" + uleb(len(body)) + body)
+    )
+
+
 def test_a_file_over_a_compile_limit_is_refused_before_it_is_compiled() -> None:
     """Compiling is outside the time limit, so a file whose function would make the compiler's
     work grow faster than the file is refused before it is compiled, by the limit it is over."""
     import time
 
     started = time.monotonic()
-    raises_both(ValueError, r"max_wasm_block_locals \(1000000\)", _blocks_and_locals(3000, 3000))
-    raises_both(ValueError, r"max_wasm_blocks \(10000\)", _blocks_and_locals(0, 10_001))
+    raises_both(ValueError, r"max_wasm_branch_locals \(1500000\)", _blocks_and_locals(3000, 3000))
+    raises_both(ValueError, r"max_wasm_branches \(25000\)", _blocks_and_locals(0, 12_501))
     assert time.monotonic() - started < 10, "the refusal came after a compile"
 
     small = _blocks_and_locals(10, 10)
     raises_both(ValueError, r"over max_wasm_bytes \(100\)", small, max_wasm_bytes=100)
-    raises_both(ValueError, r"over max_wasm_blocks \(9\)", small, max_wasm_blocks=9)
-    raises_both(ValueError, r"over max_wasm_block_locals \(99\)", small, max_wasm_block_locals=99)
-    for name in ("max_wasm_bytes", "max_wasm_blocks", "max_wasm_block_locals"):
+    raises_both(ValueError, r"over max_wasm_branches \(9\)", small, max_wasm_branches=9)
+    raises_both(ValueError, r"over max_wasm_branch_locals \(99\)", small, max_wasm_branch_locals=99)
+    carrying = _blocks_giving_a_value(10)
+    raises_both(
+        ValueError, r"over max_wasm_branch_values \(99\)", carrying, max_wasm_branch_values=99
+    )
+    assert run_wasm_both(carrying, max_wasm_branch_values=100).exit_code == 0
+    for name in (
+        "max_wasm_bytes",
+        "max_wasm_branches",
+        "max_wasm_branch_locals",
+        "max_wasm_branch_values",
+    ):
         raises_both(ValueError, name, small, **{name: -1})
         assert run_wasm_both(small, **{name: None}).exit_code == 0
     assert run_wasm_both(small, max_wasm_bytes=len(small)).exit_code == 0
@@ -137,8 +165,8 @@ def test_the_time_a_compile_takes_counts_against_the_time_limit() -> None:
         (wasiverse.run_wasm, slow),
         (run_wasm_through_async, _blocks_and_locals(1501, 1500)),
     ):
-        done = run(wasm, timeout_s=0.01, max_wasm_block_locals=None)
-        assert (done.stopped, done.exit_code, done.fuel_used) == ("timeout", None, 0)
+        done = run(wasm, timeout_s=0.01, max_wasm_branch_locals=None)
+        assert (done.stopped, done.exit_code, done.fuel_used) == ("timeout", None, None)
     # Once compiled, the file is kept, so the same call has the whole limit for the program.
-    again = wasiverse.run_wasm(slow, timeout_s=5, max_wasm_block_locals=None)
+    again = wasiverse.run_wasm(slow, timeout_s=5, max_wasm_branch_locals=None)
     assert (again.stopped, again.exit_code) == (None, 0)

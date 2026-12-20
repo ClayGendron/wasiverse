@@ -107,7 +107,7 @@ fn options(mounts: Vec<Mount>) -> RunOptions {
 /// The errnos the program writes for `script`.
 fn run(wv: &Wasiverse, script: &str, mounts: Vec<Mount>) -> Vec<u8> {
     let done = wv
-        .run_wasm(&program(), &["budget", script], options(mounts))
+        .run_wasm(&program(), &["staged", script], options(mounts))
         .unwrap();
     assert_eq!(
         done.exit_code,
@@ -120,7 +120,7 @@ fn run(wv: &Wasiverse, script: &str, mounts: Vec<Mount>) -> Vec<u8> {
 
 /// The words of the refusal of `mounts`, made before the bytes are read as a module.
 fn refused(wv: &Wasiverse, mounts: Vec<Mount>) -> String {
-    match wv.run_wasm(b"not a module", &["budget"], options(mounts)) {
+    match wv.run_wasm(b"not wasm", &["staged"], options(mounts)) {
         Err(Error::Invalid { message, .. }) => message,
         other => panic!("not refused as invalid: {other:?}"),
     }
@@ -202,22 +202,22 @@ wasmtime_version = "51.0"
 base_url = "https://example.invalid"
 
 [[programs]]
-name = "budget"
+name = "staged"
 aliases = []
 version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
 license = "MIT"
-upstream = "budget 1.0"
+upstream = "staged 1.0"
 tools = false
 sessions = true
 snapshots = false
 
 [[programs.files]]
 role = "reactor"
-asset_name = "budget.wasm"
-local_path = "budget/budget.wasm"
+asset_name = "staged.wasm"
+local_path = "staged/staged.wasm"
 size_bytes = {size}
 sha256 = "{sha}"
 "#,
@@ -225,9 +225,9 @@ sha256 = "{sha}"
         sha = wasiverse_catalog::sha256_hex(&wasm),
     );
     let store = TempDir::new().unwrap();
-    let dir = store.path().join("v0.1.0").join("budget");
+    let dir = store.path().join("v0.1.0").join("staged");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("budget.wasm"), &wasm).unwrap();
+    std::fs::write(dir.join("staged.wasm"), &wasm).unwrap();
     let wv = front_door(store.path(), Some(Catalog::from_toml_str(&toml).unwrap()));
     let opts = |mounts| SessionOptions {
         mounts,
@@ -235,7 +235,7 @@ sha256 = "{sha}"
         ..SessionOptions::default()
     };
     let session = wv
-        .open_session("budget", opts(vec![memory(&[], "/m", true)]))
+        .open_session("staged", opts(vec![memory(&[], "/m", true)]))
         .unwrap();
     let turns: Vec<Vec<u8>> = ["a6", "b6", "a0", "b6"]
         .iter()
@@ -246,7 +246,7 @@ sha256 = "{sha}"
     // third turn empties the file.
     assert_eq!(turns, [vec![0], vec![EFBIG], vec![0], vec![0]]);
     match wv.open_session(
-        "budget",
+        "staged",
         opts(vec![memory(&[("s", LIMIT + 1)], "/m", true)]),
     ) {
         Err(Error::Invalid { message, .. }) => assert_eq!(

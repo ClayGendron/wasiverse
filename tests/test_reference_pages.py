@@ -1065,7 +1065,9 @@ def default_exprs(code: str, struct: str) -> dict[str, str]:
     or for a derived one each field's type's own default."""
     m = re.search(rf"impl Default for {struct} \{{.*?Self \{{\n(.*?)\n\s*\}}\n\s*\}}", code, re.S)
     if m:
-        return dict(re.findall(r"^\s*(\w+): (.+),$", m[1], re.M))
+        # rustfmt wraps a long expression over lines inside its parentheses: rejoin it first.
+        body = re.sub(r",?\s+\)", ")", re.sub(r"\(\s+", "(", m[1]))
+        return dict(re.findall(r"^\s*(\w+): (.+),$", body, re.M))
     return {f: f"<{kind}>::default()" for f, kind in struct_fields(code, struct).items()}
 
 
@@ -1332,8 +1334,8 @@ def test_the_blind_spots_of_the_first_checks_are_found() -> None:
     defaults = [
         changed(
             "node.md",
-            "take at a close. It takes no `null` | 5,000 |",
-            "take at a close. It takes no `null` | 6,000 |",
+            "take at a close. `null` gives the default | 5,000 |",
+            "take at a close. `null` gives the default | 6,000 |",
         ),
         changed(
             "rust.md",

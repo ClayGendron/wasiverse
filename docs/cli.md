@@ -57,8 +57,9 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalog program. The file is trusted to compile, as [Limits](sandbox.md#limits) explains | none |
 | `--entrypoint <name>` | With `--wasm`, starts the WebAssembly file at this export, or `command` or `reactor` | `command` |
 | `--max-wasm-bytes <n>` | With `--wasm`, the largest file compiled, or `none` | 128 MiB |
-| `--max-wasm-blocks <n>` | With `--wasm`, the most blocks, loops, and ifs one function may hold, or `none` | 10,000 |
-| `--max-wasm-block-locals <n>` | With `--wasm`, the most one function's blocks times its locals may come to, or `none` | 1,000,000 |
+| `--max-wasm-branches <n>` | With `--wasm`, the most branches one function may hold, as [Limits](sandbox.md#limits) counts them, or `none` | 25,000 |
+| `--max-wasm-branch-locals <n>` | With `--wasm`, the most one function's branches times its locals may come to, or `none` | 1,500,000 |
+| `--max-wasm-branch-values <n>` | With `--wasm`, the most one function's branches times the values its blocks take, give, or catch may come to, or `none` | 30,000,000 |
 | `--timeout-s <seconds>` | Time limit, in seconds | 60 |
 | `--max-fuel <n>` | Compute limit, in instructions | none |
 | `--max-memory-bytes <n>` | Memory limit, from 1 byte to 4 GiB | 1 GiB |
@@ -83,7 +84,7 @@ When the command cannot write the program's output, it says so and exits 1. A cl
 
 ### Exit Status
 
-The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working directory, exits 125, and one line on standard error says why, such as `wasiverse: the program was stopped (out of fuel)`. A grant the command cannot open, or a `--cwd` that no grant serves, is refused before the program starts, with exit status 1.
+The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working directory, exits 125, and one line on standard error says why, such as `wasiverse: the program was stopped (out of fuel)`. A grant the command cannot open, or a `--cwd` that no grant serves, is refused before the program starts, with exit status 1. So is a `--wasm` file over one of its compile limits. An option the command cannot take, such as an unknown one or a `--timeout-s` too long to hold, exits 2.
 
 ### JSON Output
 

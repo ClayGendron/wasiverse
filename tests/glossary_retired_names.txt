@@ -80,3 +80,13 @@ supports_snapshots
 # Counters.
 snapshots_restored
 snapshotsRestored
+
+# The compile limits, which count a function's branches, not its blocks.
+max_wasm_blocks
+max_wasm_block_locals
+maxWasmBlocks
+maxWasmBlockLocals
+--max-wasm-blocks
+--max-wasm-block-locals
+DEFAULT_MAX_WASM_BLOCKS
+DEFAULT_MAX_WASM_BLOCK_LOCALS

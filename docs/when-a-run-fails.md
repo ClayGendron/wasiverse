@@ -147,7 +147,7 @@ This table gives what to do about each common value. [Every Value of `stopped`](
 
 [Results and Errors](results.md#every-value-of-stopped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`. A run, or a turn, stopped for any of these reasons ends its session too.
 
-A WebAssembly file of your own, passed to `run_wasm`, is compiled before the program starts. The time, fuel, and memory limits start with the program, so they do not bound the compile. A file made to compile slowly holds the call for as long as its compile takes. Give `run_wasm` only modules you trust to compile, or bound their size before you pass them.
+A WebAssembly file of your own, passed to `run_wasm`, is compiled before the program starts, and no limit stops the compile. Its time counts against the time limit once it ends. A compile that uses all of it ends the run as a timeout, with `fuel_used` as `None` and none of the program run. A file made to compile slowly still holds the call for as long as its compile takes. Give `run_wasm` only modules you trust to compile, or bound them with `max_wasm_bytes` and the other compile limits, as [Limits](sandbox.md#limits) explains.
 
 A run you cancel with `run_async` ends differently. Cancel its task, and the `await` raises `asyncio.CancelledError` instead of returning a result.
 

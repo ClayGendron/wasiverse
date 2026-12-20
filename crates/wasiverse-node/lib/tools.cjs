@@ -6,6 +6,7 @@ const {
   checkMillis,
   describeError,
   own,
+  sendable,
   refuseUnknown,
   checkSwitch,
 } = require("./errors.cjs");
@@ -39,7 +40,7 @@ const TOOL_KEYS = new Set([
 class Tool {
   constructor(given) {
     if (!given || typeof given !== "object") throw invalid("tool() takes an object");
-    const spec = own(given);
+    const spec = own(given, "a tool's definition");
     const { name, description, inputSchema, fn } = spec;
     if (typeof name !== "string") throw invalid("a tool's name must be a string");
     if (typeof description !== "string") throw invalid(`${name}: description must be a string`);
@@ -48,6 +49,12 @@ class Tool {
     }
     if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
     refuseUnknown(spec, TOOL_KEYS, `${name}: `);
+    // A schema is sent as JSON text, so it is plain data: no object of the caller's is written by
+    // its own `toJSON`.
+    sendable(inputSchema, `${name}: inputSchema`);
+    if (spec.outputSchema !== undefined && spec.outputSchema !== null) {
+      sendable(spec.outputSchema, `${name}: outputSchema`);
+    }
     if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
       checkMillis(spec.timeoutMs, `${name}: timeoutMs`, `${name}: timeoutMs must be a positive number`);
     }
@@ -93,14 +100,22 @@ function tagShaped(value) {
 
 // An argument value as JavaScript reads it: `{"$bytes": ...}` is a Buffer, `{"$bigint": ...}` a
 // BigInt, and `{"$object": ...}` the program's own object of that shape.
+//
+// A key named `__proto__` is refused, and the call fails as one the tool refused: an ordinary
+// assignment of that key, as a merge in a tool makes, changes an object's prototype, so a
+// program could reach the host's objects through it. No other key is dropped or refused.
 function fromWire(text) {
-  return JSON.parse(text, (_key, value) => {
+  return JSON.parse(text, (key, value) => {
+    if (key === "__proto__") throw new ToolError("the arguments hold a key named __proto__, which is not taken");
     switch (tagShaped(value)) {
       case "$bytes":
         return Buffer.from(value.$bytes, "base64");
       case "$bigint":
         return BigInt(value.$bigint);
       case "$object":
+        if (value.$object.some((entry) => Array.isArray(entry) && entry[0] === "__proto__")) {
+          throw new ToolError("the arguments hold a key named __proto__, which is not taken");
+        }
         return Object.fromEntries(value.$object);
       default:
         return value;

@@ -90,7 +90,12 @@ function errorMessageOf(err) {
 function toBuffer(input) {
   if (Buffer.isBuffer(input)) return input;
   if (input instanceof Uint8Array) {
-    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+    // A view whose memory was moved away, by a transfer, has no bytes to read.
+    try {
+      return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+    } catch {
+      throw invalid("a Uint8Array whose memory was detached has no bytes to read");
+    }
   }
   if (typeof input === "string") return Buffer.from(input, "utf8");
   throw invalid("expected Buffer, Uint8Array, or string");
@@ -137,18 +142,73 @@ function millisOpt(val, name) {
 // The caller's object as its own enumerable keys alone, on an object with no prototype, so no
 // key an object inherits is ever read: not one its prototype gives it, and not one a change to
 // `Object.prototype` adds to every object. Each value is read once.
-function own(value) {
+//
+// Only a plain object is read: one whose prototype is `Object.prototype` or none. A class's
+// instance or an `Object.create(base)` keeps options on its prototype that a copy of its own
+// keys would lose without a word, so it is refused, and so is a Buffer or a typed array, before a
+// single key is listed: listing the keys of 100 MB of bytes runs the process out of memory.
+function own(value, what = "options") {
+  checkPlain(value, what);
   const out = Object.create(null);
   for (const key of Object.keys(value)) out[key] = value[key];
   return out;
 }
 
-// An options object: `undefined` or `null` for none, or an object that is not an array, as its
-// own keys alone.
+// Refuse `value` unless it is a plain object, reading no key of it. A proxy that cannot say its
+// prototype is refused too.
+function checkPlain(value, what) {
+  let plain = false;
+  let bytes = false;
+  try {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      bytes = ArrayBuffer.isView(value);
+      const proto = Object.getPrototypeOf(value);
+      plain = !bytes && (proto === Object.prototype || proto === null);
+    }
+  } catch {
+    plain = false;
+  }
+  if (bytes) throw invalid(`${what} must be a plain object, not bytes`);
+  if (!plain) throw invalid(`${what} must be a plain object`);
+}
+
+// Refuse what JSON text would write as something else: an object that is not plain, a number
+// that is not finite, a function, a symbol, or text that is not well-formed, which the addon
+// cannot read.
+function sendable(value, where) {
+  switch (typeof value) {
+    case "undefined":
+    case "boolean":
+      return;
+    case "number":
+      if (!Number.isFinite(value)) throw invalid(`${where} must be a finite number`);
+      return;
+    case "string":
+      if (!value.isWellFormed()) throw invalid(`${where} holds a lone surrogate, which is not text`);
+      return;
+    case "object": {
+      if (value === null) return;
+      if (Array.isArray(value)) {
+        if (Object.getPrototypeOf(value) !== Array.prototype) throw invalid(`${where} must be an array`);
+        for (let i = 0; i < value.length; i++) sendable(value[i], `${where}[${i}]`);
+        return;
+      }
+      checkPlain(value, where);
+      for (const [key, item] of Object.entries(value)) {
+        if (!key.isWellFormed()) throw invalid(`${where} has a key with a lone surrogate, which is not text`);
+        sendable(item, `${where}.${key}`);
+      }
+      return;
+    }
+    default:
+      throw invalid(`${where} cannot be sent`);
+  }
+}
+
+// An options object: `undefined` or `null` for none, or a plain object, as its own keys alone.
 function ownOptions(value, what = "options") {
   if (value === undefined || value === null) return Object.create(null);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid(`${what} must be an object`);
-  return own(value);
+  return own(value, what);
 }
 
 // Each key of an object the caller gave that is not one of `known` is refused by name, so a
@@ -356,6 +416,8 @@ module.exports = {
   millisOpt,
   own,
   ownOptions,
+  checkPlain,
+  sendable,
   ownValue,
   hasTestSwitches,
   refuseUnknown,

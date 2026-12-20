@@ -477,7 +477,11 @@ class Session:
         on_output: Callable[[OutputChunk], object] | None = None,
         output_keep: Literal["head", "tail"] = "head",
     ) -> Completed:
-        """Execute one turn synchronously in this persistent session."""
+        """Execute one turn synchronously in this persistent session.
+
+        Setting `cancel` stops the turn and ends the session, with the ending `cancelled`. An
+        event already set when the turn starts does the same before any code runs.
+        """
         if cancel is not None and not isinstance(cancel, threading.Event):
             raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
         turn = self._door_turn(
@@ -524,7 +528,7 @@ class Session:
             code, max_fuel, timeout_s, max_output_bytes, stdin, on_output, output_keep, None, True
         )
         try:
-            out = await _drive.drive_async(*turn[:2], executor=executor)
+            out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
         except BaseException as exc:
             self._door_abort(turn, exc)
             raise
