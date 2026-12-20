@@ -1020,6 +1020,14 @@ class _PathMountAdapter:
             st.dirty = False
         return {"seq": seq, "kind": "fs", "reply": "unit"}
 
+    def end(self) -> None:
+        """Let go of each open file and the bytes staged for it. The session or the run has
+        ended, so no file of it is written or closed again."""
+        handles, self._handles = self._handles, {}
+        for st in handles.values():
+            self.rec.release(st.held)
+            st.held = 0
+
     def _close_sync(
         self, seq: int, handle: int, commit: bool, *, at_exit: bool = False
     ) -> dict[str, Any]:
@@ -1328,6 +1336,13 @@ class _MountDispatcher:
                     "writable": m.writable,
                 }
             )
+
+    def end(self) -> None:
+        """Let go of what each mount holds for the program: an ending calls this, whatever the
+        ending was."""
+        for adapter in self._adapters.values():
+            if isinstance(adapter, _PathMountAdapter):
+                adapter.end()
 
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         adapter = self._adapters.get(int(req["mount_id"]))

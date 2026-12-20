@@ -768,6 +768,53 @@ testCase("a_mount_answers_counts_to_2_64_and_any_other_number_is_its_fault", asy
   }
 });
 
+// A session that ends, whatever ended it, lets go of the bytes the path adapter staged for the
+// program's open files. The adapter's own table and count say so.
+testCase("an_ended_session_holds_no_staged_bytes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const endings = [
+    ["idle", { idleTimeoutMs: 300 }, async (sess) => { await sleep(600); return sess.endedReason; }],
+    ["lifetime", { lifetimeMs: 1500 }, async (sess) => { await sleep(1800); return sess.endedReason; }],
+    ["close", {}, async (sess) => { sess.close(); return sess.endedReason; }],
+    ["a stop", {}, async (sess) => { sess.run("f", { timeoutMs: 200 }); return sess.endedReason; }],
+    ["an exit", {}, async (sess) => { sess.run("x"); return sess.endedReason; }],
+    ["an async stop", {}, async (sess) => { await sess.runAsync("f", { timeoutMs: 200 }); return sess.endedReason; }],
+  ];
+  for (const [label, options, end] of endings) {
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          if (p === "/") return { kind: "dir" };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
+        write: () => {},
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      },
+      "/work",
+      { writable: true }
+    );
+    const sess = wv.openSession("scribe", { mounts: [mount], ...options });
+    const adapter = sess._handlers.served.get("/work");
+    assert.equal(sess.run("n").exitCode, 0, label);
+    assert.deepEqual([adapter.handles.size, adapter.budget.usedBytes], [1, 5], label);
+    assert.notEqual(await end(sess), null, label);
+    assert.deepEqual([adapter.handles.size, adapter.budget.usedBytes], [0, 0], label);
+    sess.close();
+  }
+});
+
 // A mount's answer that cannot be read fails the call it answered, and the session goes on to
 // serve the next turn's calls.
 testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async () => {

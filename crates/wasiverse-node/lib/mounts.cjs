@@ -77,6 +77,9 @@ class HandleAdapter {
   async dispatchAsync(req) {
     return toWire(await this.handle(req));
   }
+
+  // The caller's function keeps what it holds itself.
+  end() {}
 }
 
 const U64_MAX = 2n ** 64n - 1n;
@@ -473,6 +476,16 @@ class PathMountAdapter {
     }
     if (kind === "StatHandle") return { Stat: this._requireHandle(p.handle).stat };
     return null;
+  }
+
+  // Let go of each open file and the bytes staged for it. The session or the run has ended, so
+  // no file of it is written or closed again.
+  end() {
+    for (const h of this.handles.values()) {
+      this.budget.release(h.held);
+      h.held = 0;
+    }
+    this.handles.clear();
   }
 
   dispatchSync(req) {
