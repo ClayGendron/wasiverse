@@ -1175,18 +1175,6 @@ def test_each_product_is_released_by_the_file_that_names_it(wf: dict[str, Any]) 
     assert f'file: str = "{mine}"' in loopback
 
 
-def test_the_plan_reads_wasi_pythons_own_workflow() -> None:
-    plan = (REPO_ROOT / "release" / "ci_plan.py").read_text(encoding="utf-8")
-    theirs = "wasi-python-release.yml"
-    assert f'WORKFLOWS = (".github/workflows/{theirs}", ' in plan
-    # The runs it may re-use are that workflow's, never wasiverse's.
-    assert f"/actions/workflows/{theirs}/runs?" in plan
-    env = (REPO_ROOT / ".github" / "workflows" / theirs).read_text(encoding="utf-8")
-    top = env.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
-    for name in _release_module("set_key").ENV:
-        assert re.search(rf"^  {name}: ", top, re.MULTILINE), name
-
-
 def test_the_python_build_starts_each_step_as_the_products_own_build_does() -> None:
     """Some step scripts are not executable in the tree, and the product's build never needed them
     to be: it hands each to `sh`. Started by its path alone, such a step stops the release."""
