@@ -8,12 +8,10 @@ use wasiverse::{Cache, Error, RunOptions, StopReason, Wasiverse, WasiverseOption
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
-    Wasiverse::with_options(WasiverseOptions {
-        store: Some(store.path().to_path_buf()),
-        cache: Cache::Off,
-        ..WasiverseOptions::default()
-    })
-    .unwrap()
+    let mut opts = WasiverseOptions::default();
+    opts.store = Some(store.path().to_path_buf());
+    opts.cache = Cache::Off;
+    Wasiverse::with_options(opts).unwrap()
 }
 
 fn leb(mut n: u64, out: &mut Vec<u8>) {
@@ -91,11 +89,12 @@ fn a_file_over_a_compile_limit_is_refused_before_it_is_compiled() {
 fn each_compile_limit_is_an_option_that_none_lifts() {
     let wv = front_door();
     let small = loops_and_locals(10, 10);
-    let with = |bytes: Option<usize>, blocks: Option<u64>, block_locals: Option<u64>| RunOptions {
-        max_wasm_bytes: bytes,
-        max_wasm_blocks: blocks,
-        max_wasm_block_locals: block_locals,
-        ..RunOptions::default()
+    let with = |bytes: Option<usize>, blocks: Option<u64>, block_locals: Option<u64>| {
+        let mut opts = RunOptions::default();
+        opts.max_wasm_bytes = bytes;
+        opts.max_wasm_blocks = blocks;
+        opts.max_wasm_block_locals = block_locals;
+        opts
     };
     assert_eq!(
         refusal(&wv, &small, with(Some(100), None, None)),
@@ -119,10 +118,8 @@ fn each_compile_limit_is_an_option_that_none_lifts() {
 fn the_time_a_compile_takes_counts_against_the_time_limit() {
     let wv = front_door();
     let slow = loops_and_locals(50, 500);
-    let short = RunOptions {
-        timeout: Some(Duration::from_millis(1)),
-        ..RunOptions::default()
-    };
+    let mut short = RunOptions::default();
+    short.timeout = Some(Duration::from_millis(1));
     let began = Instant::now();
     let done = wv.run_wasm(&slow, &["m"], short).unwrap();
     assert!(
@@ -140,14 +137,11 @@ fn the_time_a_compile_takes_counts_against_the_time_limit() {
     );
     // A compiled file is kept, so a second call has the whole limit for the program.
     let again = wv
-        .run_wasm(
-            &slow,
-            &["m"],
-            RunOptions {
-                timeout: Some(Duration::from_secs(30)),
-                ..RunOptions::default()
-            },
-        )
+        .run_wasm(&slow, &["m"], {
+            let mut opts = RunOptions::default();
+            opts.timeout = Some(Duration::from_secs(30));
+            opts
+        })
         .unwrap();
     assert_eq!((again.stopped, again.exit_code), (None, Some(0)));
 }
@@ -156,16 +150,15 @@ fn the_time_a_compile_takes_counts_against_the_time_limit() {
 fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
     let wv = front_door();
     let module = loops_and_locals(10, 11);
-    let strict = || RunOptions {
-        max_wasm_block_locals: Some(99),
-        ..RunOptions::default()
+    let strict = || {
+        let mut opts = RunOptions::default();
+        opts.max_wasm_block_locals = Some(99);
+        opts
     };
     // On a cold cache the file is over the limit and is refused uncompiled.
     assert!(refusal(&wv, &module, strict()).contains("over max_wasm_block_locals (99)"));
-    let loose = RunOptions {
-        max_wasm_block_locals: None,
-        ..RunOptions::default()
-    };
+    let mut loose = RunOptions::default();
+    loose.max_wasm_block_locals = None;
     assert_eq!(
         wv.run_wasm(&module, &["m"], loose).unwrap().exit_code,
         Some(0)
@@ -177,10 +170,8 @@ fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
         Some(0)
     );
     // The size is checked on every call, a cached file's too.
-    let small = RunOptions {
-        max_wasm_bytes: Some(10),
-        ..RunOptions::default()
-    };
+    let mut small = RunOptions::default();
+    small.max_wasm_bytes = Some(10);
     assert!(refusal(&wv, &module, small).contains("over max_wasm_bytes (10)"));
     // Another front door keeps a cache of its own, so there the file is refused again.
     assert!(refusal(&front_door(), &module, strict()).contains("max_wasm_block_locals (99)"));

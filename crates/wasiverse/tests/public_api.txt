@@ -536,6 +536,9 @@ wasiverse::RunOptions
     pub cancel: Option<CancelHandle>
     pub determinism: Determinism
     pub snapshot: Option<Snapshot>
+    pub max_wasm_bytes: Option<usize>
+    pub max_wasm_blocks: Option<u64>
+    pub max_wasm_block_locals: Option<u64>
     pub fn staged_bytes_limit(&self) -> usize
     impl Default for RunOptions
 wasiverse::Session

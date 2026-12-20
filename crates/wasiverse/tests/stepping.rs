@@ -1123,14 +1123,11 @@ fn a_name_a_windows_folder_reads_as_a_device_never_reaches_a_mount_the_caller_se
     ];
     let cases: Vec<(&str, &str)> = refused.iter().chain(served.iter()).copied().collect();
     let provider = Arc::new(RecordsPaths::default());
-    let opts = RunOptions {
-        mounts: vec![Mount {
-            sandbox_path: "/work".to_string(),
-            writable: true,
-            source: MountSource::Provider(provider.clone()),
-        }],
-        ..RunOptions::default()
-    };
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![Mount::writable(
+        MountSource::Provider(provider.clone()),
+        "/work",
+    )];
     let wv = front_door();
     let done = wv
         .run_wasm(&names_program(&cases), &["names"], opts)
@@ -1159,14 +1156,11 @@ fn a_name_a_windows_folder_reads_as_a_device_never_reaches_a_mount_the_caller_se
     }
 
     // A mount in memory is wasiverse's own and joins no name onto a folder, so it keeps them.
-    let memory = RunOptions {
-        mounts: vec![Mount {
-            sandbox_path: "/work".to_string(),
-            writable: true,
-            source: MountSource::Memory(BTreeMap::new()),
-        }],
-        ..RunOptions::default()
-    };
+    let mut memory = RunOptions::default();
+    memory.mounts = vec![Mount::writable(
+        MountSource::Memory(BTreeMap::new()),
+        "/work",
+    )];
     let kept = wv
         .run_wasm(
             &names_program(&[("mkdir", "CON"), ("mkdir", "trailing.")]),
