@@ -636,6 +636,32 @@ def test_every_package_carries_the_workspaces_version() -> None:
     assert set(root["optionalDependencies"].values()) == {version}
 
 
+def catalog_copy_faults(root: Path) -> list[str]:
+    """What is wrong with the two committed copies of the catalog: one is absent, or they differ."""
+    copies = [root / "manifests" / "artifacts.toml"]
+    copies.append(root / "crates" / "wasiverse-catalog" / "artifacts.toml")
+    absent = [str(c.relative_to(root)) for c in copies if not c.is_file()]
+    if absent:
+        return [f"{name} is absent" for name in absent]
+    if copies[0].read_bytes() != copies[1].read_bytes():
+        return ["the two copies of the catalog differ"]
+    return []
+
+
+def test_the_two_copies_of_the_catalog_are_both_there_and_the_same(tmp_path: Path) -> None:
+    """The crate builds its copy in, and the tests and the release read the other. The crate's
+    own check of the two passes when one is absent, as it must inside a packed crate, so the
+    pair is held here."""
+    assert catalog_copy_faults(ROOT) == []
+    crate = tmp_path / "crates" / "wasiverse-catalog"
+    crate.mkdir(parents=True)
+    (crate / "artifacts.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    assert catalog_copy_faults(tmp_path) == ["manifests/artifacts.toml is absent"]
+    (tmp_path / "manifests").mkdir()
+    (tmp_path / "manifests" / "artifacts.toml").write_text("schema_version = 2\n", encoding="utf-8")
+    assert catalog_copy_faults(tmp_path) == ["the two copies of the catalog differ"]
+
+
 def test_the_published_fields_name_the_new_addresses() -> None:
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     package = cargo["workspace"]["package"]
