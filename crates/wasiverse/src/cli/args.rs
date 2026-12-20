@@ -69,7 +69,7 @@ pub fn resolve_cache_config(
 
 /// Whether a catalog of the caller's own may put the compiled modules it pins into the cache, by
 /// the command's options: only when the switch asks, never into the system cache, and only into a
-/// cache folder named outright. The front door then checks that folder is none of the defaults.
+/// cache folder named outright. The library then checks that folder is none of the defaults.
 /// Only a build made for tests has the switch.
 #[cfg(feature = "test-switches")]
 pub fn custom_manifest_allows_cwasm(

@@ -470,7 +470,7 @@ impl Drop for SnapshotDirGuard {
 pub fn check_test_catalog_cache_dir(cache_path: &Path) -> Result<(), CoreError> {
     let walked_target = walk_host_path(cache_path, true, true).map_err(|e| {
         CoreError::InvalidGrant(format!(
-            "cannot resolve the cache folder '{}' for a test catalog's modules: {e}",
+            "cannot resolve the cache folder '{}' for a test catalog's compiled programs: {e}",
             cache_path.display()
         ))
     })?;
@@ -489,7 +489,7 @@ pub fn check_test_catalog_cache_dir(cache_path: &Path) -> Result<(), CoreError> 
         };
         if paths_overlap(&walked_target, &walked_prot) {
             return Err(CoreError::InvalidGrant(format!(
-                "a test catalog's modules cannot go into a folder that is or overlaps the default cache folder '{}'",
+                "a test catalog's compiled programs cannot go into a folder that is or overlaps the default cache folder '{}'",
                 prot.display()
             )));
         }
