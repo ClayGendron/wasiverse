@@ -258,10 +258,17 @@ impl PythonOptions<'_> {
 /// Refuse local imports for a Python in the store whose start step cannot take them: the store's
 /// files, not the caller's argument, are what fall short.
 fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<(), Error> {
-    let named = entry
-        .file_by_role("manifest")
-        .map(|f| store.local_path_for(entry, f))
-        .and_then(|p| std::fs::read_to_string(p).ok())
+    // The MANIFEST is a file of the store like any other: its bytes are read once and checked
+    // against its pin before a word of them is trusted.
+    // A set with no MANIFEST names no feature.
+    let text = match entry.file_by_role("manifest") {
+        Some(file) if store.local_path_for(entry, file).exists() => {
+            Some(store.read_verified(entry, file)?)
+        }
+        _ => None,
+    };
+    let named = text
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .is_some_and(|text| {
             text.lines().any(|line| {
                 let mut words = line.split_whitespace();
@@ -868,5 +875,42 @@ mod tests {
             Some(6 * 10 + 1024)
         );
         assert_eq!(pre_copy_cap(None, None, own), own);
+    }
+
+    #[test]
+    fn local_imports_read_the_pythons_manifest_only_as_its_pin_says() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pinned: &[u8] = b"x-host-features run\n";
+        let on_disk: &[u8] = b"x-host-features run local-imports\n";
+        let toml = format!(
+            "schema_version = 1\nrelease_tag = \"t\"\nwasmtime_version = \"51.0.2\"\n\
+             base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"python\"\n\
+             tier = 1\nversion = \"3.15.0\"\nlicense = \"x\"\nexec_model = \"command\"\n\
+             description = \"x\"\n\n[[programs.files]]\nrole = \"manifest\"\n\
+             local_path = \"python/MANIFEST\"\nasset_name = \"python-MANIFEST\"\n\
+             sha256 = \"{}\"\nsize_bytes = {}\n",
+            wasiverse_catalog::sha256_hex(pinned),
+            pinned.len()
+        );
+        let store = ArtifactStore::new(
+            dir.path().to_path_buf(),
+            CatalogManifest::from_toml_str(&toml).unwrap(),
+        );
+        let entry = store.manifest().resolve_program("python").unwrap().clone();
+        let at = dir.path().join("t/python/MANIFEST");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+
+        // A changed MANIFEST that names the feature is refused: the store's files are checked
+        // against their pins before a byte of them is used.
+        std::fs::write(&at, on_disk).unwrap();
+        let refused = require_local_imports(&store, &entry).unwrap_err();
+        assert!(
+            refused.to_string().contains("SHA-256 mismatch"),
+            "{refused}"
+        );
+        // The pinned MANIFEST is read, and it does not name the feature.
+        std::fs::write(&at, pinned).unwrap();
+        let refused = require_local_imports(&store, &entry).unwrap_err();
+        assert!(refused.to_string().contains("x-host-features"), "{refused}");
     }
 }

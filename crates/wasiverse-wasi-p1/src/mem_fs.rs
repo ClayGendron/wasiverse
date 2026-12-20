@@ -492,7 +492,12 @@ impl MemFs {
 
     /// Mount a read-only host file directly into the tree without loading its contents into RAM.
     pub fn add_readonly_host_file(&self, path: &str, host_path: PathBuf) -> std::io::Result<()> {
-        let file = File::open(&host_path)?;
+        self.add_readonly_host_handle(path, File::open(&host_path)?)
+    }
+
+    /// Mount a host file already open, read-only, as [`MemFs::add_readonly_host_file`] does. It
+    /// is read through this handle alone, so it stays the file that was opened.
+    pub fn add_readonly_host_handle(&self, path: &str, file: File) -> std::io::Result<()> {
         let meta = file.metadata()?;
         let size = meta.len();
         let mtim_ns = meta

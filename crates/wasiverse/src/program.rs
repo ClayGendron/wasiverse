@@ -223,7 +223,7 @@ pub fn check_snapshot(
         });
     }
     let (guest, library) = verified_guest(store, &entry, true)?;
-    let library_sha256 = library.map(|f| f.sha256).unwrap_or_default();
+    let library_sha256 = library.map(|lib| lib.file.sha256).unwrap_or_default();
     image.check(
         &entry.name,
         &guest.sha256,
@@ -312,7 +312,7 @@ fn prepare_guest(
     let (guest, library) = verified_guest(store, &entry, use_.is_some())?;
     let library_sha256 = library
         .as_ref()
-        .map(|f| f.sha256.clone())
+        .map(|lib| lib.file.sha256.clone())
         .unwrap_or_default();
     if let Some(image) = start {
         image.check(
@@ -355,13 +355,30 @@ fn prepare_guest(
     Ok((prepared, guest.role, provenance))
 }
 
+/// A program's library, checked against its pin, with the handle the check read. The library is
+/// served through that handle, never opened again by its path.
+struct CheckedLibrary {
+    file: DownloadedFile,
+    handle: std::fs::File,
+}
+
+impl CheckedLibrary {
+    /// Another handle to the checked file, at its start.
+    fn reopen(&self) -> std::io::Result<std::fs::File> {
+        use std::io::{Seek, SeekFrom};
+        let mut handle = self.handle.try_clone()?;
+        handle.seek(SeekFrom::Start(0))?;
+        Ok(handle)
+    }
+}
+
 /// Check the files a run or a session of the program reads against their pins, without writing:
 /// the file it loads (a run's or a session's) and the program's library, if it has one.
 fn verified_guest(
     store: &ArtifactStore,
     entry: &ProgramEntry,
     for_session: bool,
-) -> Result<(DownloadedFile, Option<DownloadedFile>), Error> {
+) -> Result<(DownloadedFile, Option<CheckedLibrary>), Error> {
     let failed = |step: PrepareStep, reason: &str| Error::Prepare {
         program: entry.name.clone(),
         step,
@@ -382,7 +399,15 @@ fn verified_guest(
             .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
     };
     let guest = verify(wanted)?;
-    let library = entry.file_by_role("stdlib").map(verify).transpose()?;
+    let library = entry
+        .file_by_role("stdlib")
+        .map(|file| {
+            store
+                .open_verified(entry, file)
+                .map(|(file, handle)| CheckedLibrary { file, handle })
+                .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
+        })
+        .transpose()?;
     Ok((guest, library))
 }
 
@@ -502,7 +527,7 @@ pub(crate) fn sessions_refusal(
 /// at `/usr/local` and an empty `/dev/null`. Other programs have none.
 fn attach_program_library(
     entry: &ProgramEntry,
-    library: Option<&DownloadedFile>,
+    library: Option<&CheckedLibrary>,
     grants: &[HostGrant],
     parts: &mut GuestParts<'_>,
     home: &str,
@@ -519,7 +544,7 @@ fn attach_program_library(
 
 fn attach_python_library(
     entry: &ProgramEntry,
-    stdlib: &DownloadedFile,
+    stdlib: &CheckedLibrary,
     grants: &[HostGrant],
     parts: &mut GuestParts<'_>,
     home: &str,
@@ -532,7 +557,7 @@ fn attach_python_library(
     let zip_name = format!("python{ver_tag}.zip");
     let lib_fs = MemFs::new(false, 256 * 1024 * 1024);
     lib_fs
-        .add_readonly_host_file(&zip_name, stdlib.path.clone())
+        .add_readonly_host_handle(&zip_name, stdlib.reopen().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let guest_home = if grant_overlaps_mount(grants, "/tmp") {
         "/tmp"
@@ -555,9 +580,10 @@ fn attach_python_library(
         MountBackend::Inline(lib_fs.into_arc()),
     ));
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
-    if let Ok(mpl_fs) =
-        ZipFs::from_inner_member_with_budget(&stdlib.path, "matplotlib/mpl-data.zip", shared_budget)
-    {
+    let mpl_fs = stdlib.reopen().ok().and_then(|outer| {
+        ZipFs::from_inner_member_of(outer, "matplotlib/mpl-data.zip", shared_budget).ok()
+    });
+    if let Some(mpl_fs) = mpl_fs {
         parts.mounts.push(MountSpec::builtin(
             format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
             MountBackend::Inline(mpl_fs.into_arc()),
@@ -576,13 +602,18 @@ fn attach_python_library(
 }
 
 fn attach_perl_library(
-    stdlib: &DownloadedFile,
+    stdlib: &CheckedLibrary,
     grants: &[HostGrant],
     mounts: &mut Vec<MountSpec>,
 ) -> Result<(), String> {
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
     if !grant_overlaps_mount(grants, "/usr/local") {
-        let zip_bytes = std::fs::read(&stdlib.path).map_err(|e| e.to_string())?;
+        let mut zip_bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut stdlib.reopen().map_err(|e| e.to_string())?,
+            &mut zip_bytes,
+        )
+        .map_err(|e| e.to_string())?;
         let perl_fs =
             ZipFs::from_bytes_with_budget(zip_bytes, shared_budget).map_err(|e| e.message)?;
         mounts.push(MountSpec::builtin(
@@ -690,5 +721,78 @@ mod tests {
         assert_eq!(utc_from_unix(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_from_unix(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(utc_from_unix(1_797_551_999), "2026-12-17T23:59:59Z");
+    }
+
+    /// A store in `dir` whose catalog pins `files`, each `(role, file name, bytes)`, as the
+    /// files of a program named `name`, with those bytes on disk.
+    fn store_of(dir: &std::path::Path, name: &str, files: &[(&str, &str, &[u8])]) -> ArtifactStore {
+        let mut toml = format!(
+            "schema_version = 1\nrelease_tag = \"t\"\nwasmtime_version = \"51.0.2\"\n\
+             base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"{name}\"\n\
+             tier = 1\nversion = \"3.15.0\"\nlicense = \"x\"\nexec_model = \"command\"\n\
+             description = \"x\"\n"
+        );
+        std::fs::create_dir_all(dir.join("t").join(name)).unwrap();
+        for (role, file, bytes) in files {
+            std::fs::write(dir.join("t").join(name).join(file), bytes).unwrap();
+            toml.push_str(&format!(
+                "\n[[programs.files]]\nrole = \"{role}\"\nlocal_path = \"{name}/{file}\"\n\
+                 asset_name = \"{file}\"\nsha256 = \"{}\"\nsize_bytes = {}\n",
+                wasiverse_catalog::sha256_hex(bytes),
+                bytes.len()
+            ));
+        }
+        let manifest = CatalogManifest::from_toml_str(&toml).unwrap();
+        ArtifactStore::new(dir.to_path_buf(), manifest)
+    }
+
+    #[test]
+    fn the_library_a_run_mounts_is_the_file_whose_pin_was_checked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let checked: &[u8] = b"the library the catalog pins";
+        let store = store_of(
+            dir.path(),
+            "python",
+            &[
+                ("plain", "python.wasm", b"\0asm"),
+                ("stdlib", "lib.zip", checked),
+            ],
+        );
+        let entry = resolve(store.manifest(), "python").unwrap();
+        let (_, library) = verified_guest(&store, &entry, false).unwrap();
+
+        // Another file takes the library's name after its check and before it is mounted.
+        let at = dir.path().join("t/python/lib.zip");
+        std::fs::write(at.with_extension("new"), b"other bytes, put there after").unwrap();
+        std::fs::rename(at.with_extension("new"), &at).unwrap();
+
+        let (mut args, mut env, mut mounts) = (Vec::new(), BTreeMap::new(), Vec::new());
+        let mut parts = GuestParts {
+            args: &mut args,
+            env: &mut env,
+            mounts: &mut mounts,
+            cwd: None,
+            max_memory_bytes: None,
+            writable_home: false,
+        };
+        attach_program_library(&entry, library.as_ref(), &[], &mut parts, "/home").unwrap();
+        let lib = mounts
+            .iter()
+            .find(|m| m.guest_path == "/usr/local/lib")
+            .unwrap();
+        let MountBackend::Inline(fs) = &lib.backend else {
+            panic!("the library is served inline");
+        };
+        let opened = fs
+            .open(
+                "python315.zip",
+                false,
+                true,
+                wasiverse_wasi_p1::OpenFlags::default(),
+                wasiverse_wasi_p1::AccessMode::ReadOnly,
+                wasiverse_wasi_p1::FdFlags::default(),
+            )
+            .unwrap();
+        assert_eq!(fs.read_at(opened.handle, 0, 1024).unwrap(), checked);
     }
 }

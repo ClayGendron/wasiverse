@@ -111,24 +111,48 @@ impl ArtifactStore {
         program: &ProgramEntry,
         file: &ArtifactFile,
     ) -> Result<DownloadedFile, Error> {
+        self.open_verified(program, file)
+            .map(|(checked, _)| checked)
+    }
+
+    /// Check one file of `program` in the store against its pin, and keep the handle the check
+    /// read, at its start. What is read through it is the file that was checked, even when
+    /// another file takes its name after the check.
+    pub fn open_verified(
+        &self,
+        program: &ProgramEntry,
+        file: &ArtifactFile,
+    ) -> Result<(DownloadedFile, File), Error> {
+        use std::io::{Seek, SeekFrom};
+        let path = self.local_path_for(program, file);
+        let mut f = File::open(&path)
+            .map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))?;
+        let actual = sha256_reader(&mut f, &file.asset_name)?;
+        check_pin(program, file, path, actual).and_then(|checked| {
+            f.seek(SeekFrom::Start(0)).map_err(|e| {
+                Error::Artifact(format!("cannot read '{}': {e}", checked.path.display()))
+            })?;
+            Ok((checked, f))
+        })
+    }
+
+    /// The bytes of one file of `program` in the store, read once and checked against its pin.
+    /// At most one byte more than the pinned size is read.
+    pub fn read_verified(
+        &self,
+        program: &ProgramEntry,
+        file: &ArtifactFile,
+    ) -> Result<Vec<u8>, Error> {
+        use std::io::Read;
         let path = self.local_path_for(program, file);
         let f = File::open(&path)
             .map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))?;
-        let actual = sha256_reader(f, &file.asset_name)?;
-        if actual != file.sha256 {
-            return Err(Error::Artifact(format!(
-                "SHA-256 mismatch for '{}': expected {}, got {actual}",
-                path.display(),
-                file.sha256
-            )));
-        }
-        Ok(DownloadedFile {
-            program: program.name.clone(),
-            role: file.role.clone(),
-            path,
-            sha256: actual,
-            size_bytes: file.size_bytes,
-        })
+        let mut bytes = Vec::new();
+        f.take(file.size_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error::Artifact(format!("cannot read '{}': {e}", path.display())))?;
+        let actual = sha256_reader(&bytes[..], &file.asset_name)?;
+        check_pin(program, file, path, actual).map(|_| bytes)
     }
 
     /// Download and SHA-256 verify all pinned files for `program_name` (including matching platform
@@ -302,4 +326,27 @@ impl ArtifactStore {
         }
         Ok(results)
     }
+}
+
+/// The checked file of `program` at `path`, when `actual` is the digest `file` pins.
+fn check_pin(
+    program: &ProgramEntry,
+    file: &ArtifactFile,
+    path: PathBuf,
+    actual: String,
+) -> Result<DownloadedFile, Error> {
+    if actual != file.sha256 {
+        return Err(Error::Artifact(format!(
+            "SHA-256 mismatch for '{}': expected {}, got {actual}",
+            path.display(),
+            file.sha256
+        )));
+    }
+    Ok(DownloadedFile {
+        program: program.name.clone(),
+        role: file.role.clone(),
+        path,
+        sha256: actual,
+        size_bytes: file.size_bytes,
+    })
 }
