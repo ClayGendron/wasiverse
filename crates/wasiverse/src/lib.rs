@@ -12,8 +12,9 @@
 //!
 //! The types of a file request and of its reply, such as [`FsRequest`], [`FileStat`], and
 //! [`DirPage`], come from the crate's file layer and are this crate's API: they change only as
-//! the rest of it does. A provider builds its answers with their constructors, and a `match` on
-//! a request or its parts ends with an arm for the rest. An arm that names a request's fields
+//! the rest of it does. A provider builds its answers with their constructors, and a test of a
+//! provider builds the requests it hands it with theirs, such as [`FsRequest::open`]. A `match`
+//! on a request or its parts ends with an arm for the rest. An arm that names a request's fields
 //! ends with `..`, since a request can gain a field.
 //!
 //! ```toml
@@ -405,7 +406,8 @@ struct OptionsCanGrow;
 struct FileTypesCanGrow;
 
 /// The fields of a request, an event, or an error the library makes can grow too: an arm that
-/// names them ends with `..`, and only the library builds one.
+/// names them ends with `..`. A caller builds a request with its constructor, never by its
+/// fields, and only the library builds an event or one of these errors.
 ///
 /// ```
 /// use wasiverse::{Error, Event, Feature, FsRequest};

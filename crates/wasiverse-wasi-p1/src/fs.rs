@@ -343,10 +343,95 @@ pub enum FsRequest {
     },
 }
 
+// Each kind of request has a constructor, so a caller can hand its own provider a request in a
+// test, as the engine would. A field added to a variant later gets a default here, or a
+// constructor beside this one takes it, so a caller's call keeps compiling.
 impl FsRequest {
-    /// The close the engine sends for a handle left open at a run's end. A provider answers a
-    /// request and never builds one, so this is the engine's alone.
-    #[doc(hidden)]
+    /// Open `path` on the mount `mount_id`. `folder_only` asks for a folder, `follow_symlinks`
+    /// whether a link at the path's end is followed, `open_flags` what the open asks beyond
+    /// reading and writing, `access` whether it reads, writes, or both, and `fd_flags` how the
+    /// open file is written.
+    pub fn open(
+        mount_id: MountId,
+        path: impl Into<String>,
+        folder_only: bool,
+        follow_symlinks: bool,
+        open_flags: OpenFlags,
+        access: AccessMode,
+        fd_flags: FdFlags,
+    ) -> Self {
+        Self::Open {
+            mount_id,
+            path: path.into(),
+            folder_only,
+            follow_symlinks,
+            open_flags,
+            access,
+            fd_flags,
+        }
+    }
+
+    /// Read at most `max_bytes` of the open file `handle` on the mount `mount_id`, from
+    /// `offset`.
+    pub fn read_at(mount_id: MountId, handle: FsHandle, offset: u64, max_bytes: usize) -> Self {
+        Self::ReadAt {
+            mount_id,
+            handle,
+            offset,
+            max_bytes,
+        }
+    }
+
+    /// Write `data` to the open file `handle` on the mount `mount_id`, where `target` says.
+    pub fn write(
+        mount_id: MountId,
+        handle: FsHandle,
+        target: WriteTarget,
+        data: impl Into<Vec<u8>>,
+    ) -> Self {
+        Self::Write {
+            mount_id,
+            handle,
+            target,
+            data: data.into(),
+        }
+    }
+
+    /// Make the open file `handle` on the mount `mount_id` `size` bytes long.
+    pub fn set_size(mount_id: MountId, handle: FsHandle, size: u64) -> Self {
+        Self::SetSize {
+            mount_id,
+            handle,
+            size,
+        }
+    }
+
+    /// Write the open file `handle` on the mount `mount_id` as `fd_flags` says from now on.
+    pub fn set_flags(mount_id: MountId, handle: FsHandle, fd_flags: FdFlags) -> Self {
+        Self::SetFlags {
+            mount_id,
+            handle,
+            fd_flags,
+        }
+    }
+
+    /// The details of the open file `handle` on the mount `mount_id`.
+    pub fn stat_handle(mount_id: MountId, handle: FsHandle) -> Self {
+        Self::StatHandle { mount_id, handle }
+    }
+
+    /// Make the writes of the open file `handle` on the mount `mount_id` last; with
+    /// `data_only`, its bytes alone.
+    pub fn sync(mount_id: MountId, handle: FsHandle, data_only: bool) -> Self {
+        Self::Sync {
+            mount_id,
+            handle,
+            data_only,
+        }
+    }
+
+    /// Close the open file `handle` on the mount `mount_id`. `commit` is whether its writes are
+    /// kept.
     pub fn close(mount_id: MountId, handle: FsHandle, commit: bool) -> Self {
         Self::Close {
             mount_id,
@@ -355,14 +440,124 @@ impl FsRequest {
         }
     }
 
-    /// The sync the engine sends before it keeps a handle's writes. The engine's alone, as
-    /// [`FsRequest::close`] is.
-    #[doc(hidden)]
-    pub fn sync(mount_id: MountId, handle: FsHandle, data_only: bool) -> Self {
-        Self::Sync {
+    /// List the open folder `handle` on the mount `mount_id`: at most `max_entries`, from
+    /// `cursor`, the last page's `next_cursor`, or from the start with `None`.
+    pub fn readdir_page(
+        mount_id: MountId,
+        handle: FsHandle,
+        cursor: Option<String>,
+        max_entries: usize,
+    ) -> Self {
+        Self::ReaddirPage {
             mount_id,
             handle,
-            data_only,
+            cursor,
+            max_entries,
+        }
+    }
+
+    /// The details of `path` on the mount `mount_id`. `follow_symlinks` is whether a link at
+    /// the path's end is followed.
+    pub fn stat_path(mount_id: MountId, path: impl Into<String>, follow_symlinks: bool) -> Self {
+        Self::StatPath {
+            mount_id,
+            path: path.into(),
+            follow_symlinks,
+        }
+    }
+
+    /// Make the folder `path` on the mount `mount_id`.
+    pub fn mkdir(mount_id: MountId, path: impl Into<String>) -> Self {
+        Self::Mkdir {
+            mount_id,
+            path: path.into(),
+        }
+    }
+
+    /// Remove the file `path` on the mount `mount_id`.
+    pub fn remove(mount_id: MountId, path: impl Into<String>) -> Self {
+        Self::Remove {
+            mount_id,
+            path: path.into(),
+        }
+    }
+
+    /// Remove the empty folder `path` on the mount `mount_id`.
+    pub fn rmdir(mount_id: MountId, path: impl Into<String>) -> Self {
+        Self::Rmdir {
+            mount_id,
+            path: path.into(),
+        }
+    }
+
+    /// Move `old_path` to `new_path` on the mount `mount_id`.
+    pub fn rename(
+        mount_id: MountId,
+        old_path: impl Into<String>,
+        new_path: impl Into<String>,
+    ) -> Self {
+        Self::Rename {
+            mount_id,
+            old_path: old_path.into(),
+            new_path: new_path.into(),
+        }
+    }
+
+    /// Set the times of `path`, or of the open file `handle`, on the mount `mount_id`.
+    /// `follow_symlinks` is whether a link at the path's end is followed, `atim` what the time
+    /// it was last read becomes, and `mtim` what the time its bytes last changed becomes.
+    pub fn set_times(
+        mount_id: MountId,
+        path: Option<String>,
+        handle: Option<FsHandle>,
+        follow_symlinks: bool,
+        atim: TimeSpec,
+        mtim: TimeSpec,
+    ) -> Self {
+        Self::SetTimes {
+            mount_id,
+            path,
+            handle,
+            follow_symlinks,
+            atim,
+            mtim,
+        }
+    }
+
+    /// The target of the link `path` on the mount `mount_id`.
+    pub fn readlink(mount_id: MountId, path: impl Into<String>) -> Self {
+        Self::Readlink {
+            mount_id,
+            path: path.into(),
+        }
+    }
+
+    /// Make a link at `link_path` on the mount `mount_id` to `target`.
+    pub fn symlink(
+        mount_id: MountId,
+        target: impl Into<String>,
+        link_path: impl Into<String>,
+    ) -> Self {
+        Self::Symlink {
+            mount_id,
+            target: target.into(),
+            link_path: link_path.into(),
+        }
+    }
+
+    /// Give the file `old_path` on the mount `mount_id` the name `new_path` as well.
+    /// `follow_symlinks` is whether a link at `old_path`'s end is followed.
+    pub fn link(
+        mount_id: MountId,
+        old_path: impl Into<String>,
+        new_path: impl Into<String>,
+        follow_symlinks: bool,
+    ) -> Self {
+        Self::Link {
+            mount_id,
+            old_path: old_path.into(),
+            new_path: new_path.into(),
+            follow_symlinks,
         }
     }
 
