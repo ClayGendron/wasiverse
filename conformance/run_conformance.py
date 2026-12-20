@@ -301,8 +301,11 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
                 writable_providers.append(prov)
                 mounts.append(wasiverse.Mount(prov, m["guest_path"], writable=True))
             else:
+                # A read-only mount's files are held in memory, as Rust's and Node's are.
                 mounts.append(
-                    wasiverse.Mount(_MemProvider(init_files), m["guest_path"], writable=False)
+                    wasiverse.Mount(
+                        wasiverse.MemorySource(init_files), m["guest_path"], writable=False
+                    )
                 )
 
         grant_dirs: list[Path] = []

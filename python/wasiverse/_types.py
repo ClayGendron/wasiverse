@@ -14,7 +14,7 @@ import math
 import operator
 import os
 import types
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -170,6 +170,57 @@ class HandleFileProvider(Protocol):
     def rename(self, old_path: str, new_path: str) -> Any: ...
 
 
+class MemorySource:
+    """Files a mount holds in memory. `files` maps each path within the mount to its bytes, or
+    to text, kept as UTF-8, and `dirs` names empty folders. A writable mount keeps the program's
+    writes for the run or the session alone. The mapping given here never changes."""
+
+    __slots__ = ("_dirs", "_files")
+
+    def __init__(
+        self, files: Mapping[str, bytes | bytearray | memoryview | str], dirs: Iterable[str] = ()
+    ) -> None:
+        if not isinstance(files, Mapping):
+            raise TypeError(
+                f"a MemorySource's files must be a mapping of paths to bytes or text, not "
+                f"{type(files).__name__}"
+            )
+        kept: dict[str, bytes] = {}
+        for path, data in files.items():
+            if not isinstance(path, str):
+                raise TypeError(f"a MemorySource's path must be a str, not {type(path).__name__}")
+            if isinstance(data, str):
+                kept[path] = data.encode("utf-8")
+            elif isinstance(data, (bytes, bytearray, memoryview)):
+                kept[path] = bytes(data)
+            else:
+                raise TypeError(
+                    f"a MemorySource's file {path!r} must be bytes or text, not "
+                    f"{type(data).__name__}"
+                )
+        if isinstance(dirs, (str, bytes)) or not isinstance(dirs, Iterable):
+            raise TypeError(f"a MemorySource's dirs must be paths, not {type(dirs).__name__}")
+        folders = tuple(dirs)
+        for d in folders:
+            if not isinstance(d, str):
+                raise TypeError(f"a MemorySource's folder must be a str, not {type(d).__name__}")
+        self._files = types.MappingProxyType(kept)
+        self._dirs = folders
+
+    @property
+    def files(self) -> Mapping[str, bytes]:
+        """Each file's path within the mount and its bytes."""
+        return self._files
+
+    @property
+    def dirs(self) -> tuple[str, ...]:
+        """The empty folders, by path within the mount."""
+        return self._dirs
+
+    def __repr__(self) -> str:
+        return f"MemorySource({len(self._files)} files, {len(self._dirs)} folders)"
+
+
 @dataclass(frozen=True)
 class Grant:
     """A folder of the host, `host_path`, that a program sees at `sandbox_path`; read-only unless
@@ -182,26 +233,35 @@ class Grant:
 
 @dataclass(frozen=True)
 class Mount:
-    """A folder a program sees at `sandbox_path`, whose files the caller's `source` serves.
+    """A folder a program sees at `sandbox_path`, whose files `source` serves.
 
-    A source answers by path (`FileProvider`, or `WritableFileProvider` for a writable mount),
-    or by open handle (`HandleFileProvider`): one with a `read_at` method is taken as the latter."""
+    A source is a `MemorySource`, or the caller's code, which answers by path (`FileProvider`,
+    or `WritableFileProvider` for a writable mount) or by open handle (`HandleFileProvider`):
+    one with a `read_at` method is taken as the latter."""
 
-    source: FileProvider | HandleFileProvider
+    source: MemorySource | FileProvider | HandleFileProvider
     sandbox_path: str
     writable: bool = field(default=False, kw_only=True)
 
     @property
     def kind(self) -> Literal["memory", "paths", "handles"]:
-        """What the source serves: `"handles"` for one that answers by open handle, `"paths"`
-        for one that answers by path. Python takes no source of files held in memory, so
-        `"memory"` is never returned here; the name is the one every library uses."""
+        """What the source serves: `"memory"` for files held in memory, `"handles"` for code
+        that answers by open handle, and `"paths"` for code that answers by path."""
+        if isinstance(self.source, MemorySource):
+            return "memory"
         return "handles" if self._serves_handles else "paths"
 
     @property
     def _serves_handles(self) -> bool:
-        """Whether the source answers by open handle rather than by path."""
+        """Whether the source is code that answers by open handle rather than by path."""
+        if isinstance(self.source, MemorySource):
+            return False
         return callable(getattr(self.source, "read_at", None))
+
+    @property
+    def _held_in_memory(self) -> bool:
+        """Whether the engine serves the source's files itself, with no code of the caller's."""
+        return isinstance(self.source, MemorySource)
 
 
 @dataclass(frozen=True)

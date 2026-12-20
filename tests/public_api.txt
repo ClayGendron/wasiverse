@@ -28,6 +28,8 @@ exports:
     def stat_path(path, kw:follow_symlinks=True)
     def sync(handle, kw:data_only=False)
     def write(handle, data, kw:offset=None, kw:append=False)
+  class MemorySource
+    __init__(files, dirs=())
   dataclass Mount (frozen): source, sandbox_path, writable
   exception NotDownloaded(RuntimeError)
   exception NotSupported(ValueError)

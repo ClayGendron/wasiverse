@@ -430,6 +430,55 @@ def test_a_handle_providers_open_names_a_folder_by_one_keyword(artifacts_ready: 
     assert [kw["folder_only"] for path, kw in prov.opened if path == "/data.bin"] == [False]
 
 
+def test_a_memory_source_serves_its_files_and_empty_folders(artifacts_ready: Path) -> None:
+    """Files held in memory, by path within the mount, as bytes or text, and empty folders, as
+    Node's `MemorySource` and Rust's `MountSource::Memory` serve them. A writable one keeps the
+    program's writes for the run alone, and the caller's mapping is never changed."""
+    from wasiverse import MemorySource
+
+    files = {"/a.txt": b"bytes", "sub/b.txt": "text \u00e9"}
+    source = MemorySource(files, dirs=["/empty"])
+    mount = wasiverse.Mount(source, "/m", writable=True)
+    assert mount.kind == "memory"
+    code = (
+        "import os\n"
+        "print(sorted(os.listdir('/m')), os.listdir('/m/empty'))\n"
+        "print(open('/m/a.txt', 'rb').read(), open('/m/sub/b.txt').read())\n"
+        "open('/m/new.txt', 'w').write('kept')\n"
+        "print(open('/m/new.txt').read())\n"
+    )
+    done = wasiverse.run("python", ["-c", code], mounts=[mount])
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.decode().splitlines() == [
+        "['a.txt', 'empty', 'sub'] []",
+        "b'bytes' text \u00e9",
+        "kept",
+    ]
+    assert files == {"/a.txt": b"bytes", "sub/b.txt": "text \u00e9"}
+    again = wasiverse.run(
+        "python", ["-c", "import os; print(os.path.exists('/m/new.txt'))"], mounts=[mount]
+    )
+    assert again.stdout == b"False\n"
+    read_only = wasiverse.run(
+        "python", ["-c", "open('/m/a.txt', 'w')"], mounts=[wasiverse.Mount(source, "/m")]
+    )
+    assert b"PermissionError" in read_only.stderr or b"OSError" in read_only.stderr
+
+
+def test_a_memory_source_takes_paths_to_bytes_or_text_alone() -> None:
+    from wasiverse import MemorySource
+
+    for files, dirs in [
+        ([("/a", b"x")], ()),
+        ({1: b"x"}, ()),
+        ({"/a": 1}, ()),
+        ({"/a": b"x"}, "/d"),
+        ({"/a": b"x"}, [1]),
+    ]:
+        with pytest.raises(TypeError):
+            MemorySource(files, dirs=dirs)  # type: ignore[arg-type]
+
+
 def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:

@@ -26,6 +26,7 @@ from wasiverse._types import (
     FileFault,
     FileRecord,
     Grant,
+    MemorySource,
     Mount,
     OutputChunk,
     OutputFeed,
@@ -90,7 +91,7 @@ def options(
         "env": env,
         "stdin": stdin,
         "grants": [(str(g.host_path), g.sandbox_path, g.writable) for g in layout.grants],
-        "mounts": [(m.sandbox_path, m.writable) for m in layout.mounts],
+        "mounts": [(m.sandbox_path, m.writable, _held_files(m)) for m in layout.mounts],
         "root": layout.root if isinstance(layout.root, str) else None,
         "root_private": layout.root is None,
         "cwd": cwd,
@@ -117,6 +118,16 @@ def options(
         "gate": gate,
         "results": results_mode,
     }
+
+
+def _held_files(mount: Mount) -> list[tuple[str, bytes]] | None:
+    """The files of a mount held in memory, each folder's path ending in `/` with no bytes, as
+    the engine takes them; None for a mount the caller's code serves."""
+    source = mount.source
+    if not isinstance(source, MemorySource):
+        return None
+    folders = [(f"{d.rstrip('/')}/", b"") for d in source.dirs]
+    return [*folders, *source.files.items()]
 
 
 class Place(NamedTuple):

@@ -669,13 +669,15 @@ pub(crate) struct Shared {
 }
 
 /// The folders, callbacks and start of a run or a session from the dict Python's layer builds
-/// of its checked arguments, each of the caller's mounts served by `provider`.
+/// of its checked arguments, each mount the caller's code serves served by `provider`.
 pub(crate) fn shared(
     d: &Bound<'_, PyDict>,
     provider: Arc<dyn HandleFileProvider>,
 ) -> PyResult<Shared> {
     let grants: Vec<(String, String, bool)> = get(d, "grants")?.unwrap_or_default();
-    let mounts: Vec<(String, bool)> = get(d, "mounts")?.unwrap_or_default();
+    // Each mount's files when it holds them in memory, or none when Python's code serves it.
+    type HeldFiles = Option<Vec<(String, Vec<u8>)>>;
+    let mounts: Vec<(String, bool, HeldFiles)> = get(d, "mounts")?.unwrap_or_default();
     let root = match (get::<bool>(d, "root_private")?, get::<String>(d, "root")?) {
         (_, Some(folder)) => Some(Root::Folder(PathBuf::from(folder))),
         (Some(true), None) => Some(Root::Private),
@@ -706,10 +708,13 @@ pub(crate) fn shared(
             .collect(),
         mounts: mounts
             .into_iter()
-            .map(|(sandbox_path, writable)| Mount {
+            .map(|(sandbox_path, writable, held)| Mount {
                 sandbox_path,
                 writable,
-                source: MountSource::Provider(Arc::clone(&provider)),
+                source: match held {
+                    Some(files) => MountSource::Memory(files.into_iter().collect()),
+                    None => MountSource::Provider(Arc::clone(&provider)),
+                },
             })
             .collect(),
         root,

@@ -1313,6 +1313,10 @@ class _MountDispatcher:
         self._adapters: dict[int, _PathMountAdapter | _HandleMountAdapter] = {}
         self.native_specs: list[dict[str, Any]] = []
         for idx, m in enumerate(mounts, start=1):
+            # The engine serves a mount held in memory itself. Its place still counts, since
+            # the engine numbers the mounts in the order the caller gave them.
+            if m._held_in_memory:
+                continue
             if m._serves_handles:
                 self._adapters[idx] = _HandleMountAdapter(m)
             else:
