@@ -153,6 +153,24 @@ for (const name of ["stat", "list", "read", "write", "mkdir", "remove", "rmdir",
   };
 }
 
+// A provider that serves by handle, at `/h`, which logs each request's kind and paths and finds
+// nothing, as Python's does.
+function handleProvider(log) {
+  const at = (q) => `/${String(q).replace(/^\/+|\/+$/g, "")}`;
+  return {
+    handle: (req) => {
+      const kind = Object.keys(req)[0];
+      const p = req[kind];
+      const entry = [kind.replace(/[A-Z]/g, (c, i) => (i ? "_" : "") + c.toLowerCase())];
+      for (const key of ["path", "old_path", "new_path", "link_path"]) {
+        if (typeof p[key] === "string") entry.push(at(p[key]));
+      }
+      log.push(entry);
+      throw fail("ENOENT");
+    },
+  };
+}
+
 // The case that raises each errno must raise every one Node's `Errno` names.
 const everyErrno = cases.find((c) => c.id === "every_errno_a_provider_raises_is_the_programs_answer");
 const raised = Object.keys(everyErrno.raises).map((p) => p.slice(1)).sort();
@@ -169,6 +187,10 @@ for (const mode of ["sync", "async", "async_sync"]) {
     const readOnly = new Kind(c, c.read_only_files || {}, controller);
     const o = c.options || {};
     const options = { mounts: [new Mount(tree, "/w", { writable: true }), new Mount(readOnly, "/r")] };
+    const handleAsked = [];
+    if (c.handle_mount) {
+      options.mounts.push(new Mount(handleProvider(handleAsked), "/h", { writable: true }));
+    }
     if (o.max_staged_bytes !== undefined) options.maxStagedBytes = o.max_staged_bytes;
     if (o.max_fuel !== undefined) options.maxFuel = o.max_fuel;
     if (c.cancel_on) options.signal = controller.signal;
@@ -185,6 +207,7 @@ for (const mode of ["sync", "async", "async_sync"]) {
       stderr: done.stderr.toString("utf8"),
       asked: tree.log,
       read_only_asked: readOnly.log,
+      handle_asked: handleAsked,
       tree: tree.tree(),
       read_only_tree: readOnly.tree(),
       calls: done.files.calls,

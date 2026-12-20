@@ -854,6 +854,15 @@
       "expect": {
         "stdout": "False\nFalse\n5\n"
       }
+    },
+    {
+      "id": "a_handle_provider_is_given_no_name_with_a_colon_or_backslash",
+      "files": {},
+      "handle_mount": true,
+      "code": "import errno, os\ndef attempt(what, call):\n    try:\n        call()\n        print(what, 'ok')\n    except OSError as e:\n        print(what, errno.errorcode[e.errno])\nattempt('stat colon', lambda: os.stat('/h/a:b'))\nattempt('stat backslash', lambda: os.stat('/h/a\\\\b'))\nattempt('create colon', lambda: open('/h/x:y', 'w'))\nattempt('mkdir colon', lambda: os.mkdir('/h/c:d'))\nattempt('remove backslash', lambda: os.remove('/h/r\\\\s'))\nattempt('rename onto colon', lambda: os.rename('/h/ok', '/h/p:q'))\nattempt('stat plain', lambda: os.stat('/h/ok'))\n",
+      "expect": {
+        "stdout": "stat colon EINVAL\nstat backslash EINVAL\ncreate colon EINVAL\nmkdir colon EINVAL\nremove backslash EINVAL\nrename onto colon EINVAL\nstat plain ENOENT\n"
+      }
     }
   ]
 }

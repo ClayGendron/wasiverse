@@ -590,6 +590,13 @@ impl HostSide {
                 }),
                 None,
             ),
+            HostRequest::Fs(request) if names_a_path_no_provider_takes(&request) => (
+                Some(HostReply::Fs {
+                    seq,
+                    result: Err(FsError::errno(Errno::Inval)),
+                }),
+                None,
+            ),
             HostRequest::Fs(request) => match self.providers.path_of(mount_of(&request)) {
                 Some(mount) => {
                     self.waiting = Some((seq, Waiting::File));
@@ -724,6 +731,32 @@ impl Drop for HostSide {
 
 fn mount_of(request: &FsRequest) -> u32 {
     request.mount_id()
+}
+
+/// Whether a path in `request` holds a colon, a backslash, or a NUL. A provider may join the
+/// path onto a folder of its own, and on Windows a colon names a drive or a stream and a
+/// backslash parts a path, either of which takes the join out of that folder. So no provider
+/// the caller serves, by path or by handle, in any library, is given one, on any host.
+fn names_a_path_no_provider_takes(request: &FsRequest) -> bool {
+    let unsafe_name = |p: &str| p.contains([':', '\\', '\0']);
+    match request {
+        FsRequest::Open { path, .. }
+        | FsRequest::StatPath { path, .. }
+        | FsRequest::Mkdir { path, .. }
+        | FsRequest::Remove { path, .. }
+        | FsRequest::Rmdir { path, .. }
+        | FsRequest::Readlink { path, .. } => unsafe_name(path),
+        FsRequest::SetTimes { path, .. } => path.as_deref().is_some_and(unsafe_name),
+        FsRequest::Rename {
+            old_path, new_path, ..
+        }
+        | FsRequest::Link {
+            old_path, new_path, ..
+        } => unsafe_name(old_path) || unsafe_name(new_path),
+        FsRequest::Symlink { link_path, .. } => unsafe_name(link_path),
+        // The rest name an open handle, and no path.
+        _ => false,
+    }
 }
 
 /// A run in progress, made by [`crate::Wasiverse::start`] or [`crate::Wasiverse::start_wasm`].

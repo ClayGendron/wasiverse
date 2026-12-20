@@ -254,6 +254,26 @@ class AsyncTree(Tree):
         return Tree.rename(self, old_path, new_path)
 
 
+class Handles:
+    """A provider that serves by handle, at `/h`, which logs each call's name and paths and
+    finds nothing, as Node's does."""
+
+    def __init__(self) -> None:
+        self.log: list[list[str]] = []
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
+        return self._asked("read_at")
+
+    def _asked(self, name: str, *paths: Any) -> Any:
+        self.log.append([name, *(p for p in paths if isinstance(p, str))])
+        raise OSError(errno.ENOENT, "missing")
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return lambda *args, **_: self._asked(name, *args)
+
+
 # A run that blocks, an async run whose provider is async, and an async run whose provider is not.
 MODES = ("sync", "async", "async_sync")
 
@@ -268,6 +288,9 @@ def python_row(case_id: str, mode: str) -> dict[str, Any]:
     tree = kind(case, case["files"], cancel)
     read_only = kind(case, case.get("read_only_files", {}), cancel)
     mounts = [Mount(tree, "/w", writable=True), Mount(read_only, "/r")]
+    handles = Handles()
+    if case.get("handle_mount"):
+        mounts.append(Mount(handles, "/h", writable=True))
     options = case.get("options", {})
     args = ["-c", case["code"]]
     if mode == "sync":
@@ -282,6 +305,7 @@ def python_row(case_id: str, mode: str) -> dict[str, Any]:
         "stderr": done.stderr.decode(),
         "asked": tree.log,
         "read_only_asked": read_only.log,
+        "handle_asked": handles.log,
         "tree": tree.tree(),
         "read_only_tree": read_only.tree(),
         "calls": dict(done.files.calls),
@@ -339,7 +363,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 31
+    assert len(ids) == len(set(ids)) == 32
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 
