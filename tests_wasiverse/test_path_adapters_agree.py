@@ -3,13 +3,21 @@ adapter of their own. Until the two are one, these checks hold them to the same 
 
 Each case of `conformance/adapters.json` runs one Python program over the same in-memory provider
 through both libraries: Python here, and Node in a child process through
-`conformance/adapter_driver.mjs`. A case names the adapter's rule it holds: the handle table, an
-open with truncate, a created file, a rename or a removal of an open file, the bound on staged
-bytes, when a write reaches the provider, what a stop leaves behind, a failed lookup at a
-create, setting times and reading a link, which errors are answers and which are faults, the
-cut on a fault's reason, the caps on the record, a cancel set inside a provider call, and a path
-whose last part is `.`. The program's output, the calls the provider was asked in their order,
-the provider's tree after the run, and the run's file record must be the same in both.
+`conformance/adapter_driver.mjs`. The provider is mounted writable at `/w`, and a second one,
+read-only, at `/r`. Each library runs each case three ways: a run that blocks, an async run
+whose provider is async, and an async run whose provider is not. Python's async run is stopped
+by cancelling its task, which gives no result, so a case that cancels runs blocking in Python.
+
+A case names the adapter's rule it holds: the handle table, an open with truncate, a created
+file, a rename or a removal of an open file, the bound on staged bytes, when a write reaches the
+provider, what a stop leaves behind, a failed lookup at a create, setting times and reading a
+link, which errors are answers and which are faults, the cut on a fault's reason, the caps on
+the record, a cancel set inside a provider call, a path whose last part is `.`, a name with a
+colon, every errno a provider may raise, what a `write` returns, a root that `stat` calls a
+file, the inode a rename keeps, a listing of a removed folder, a truncating open beside another
+open file, and a read-only mount. The program's output, the calls each provider was asked in
+their order, the providers' trees after the run, and the run's file record must be the same in
+both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -17,6 +25,7 @@ The Node side needs Node and the addon, and is skipped where either is absent. W
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import shutil
@@ -57,8 +66,9 @@ class Tree:
     """A folder tree in memory that logs each call it answers, as the Node driver's does, and
     sets `cancel` when it is asked the call `cancel_on` names."""
 
-    def __init__(self, case: dict[str, Any], cancel: threading.Event) -> None:
-        files: dict[str, str] = case["files"]
+    def __init__(
+        self, case: dict[str, Any], files: dict[str, str], cancel: threading.Event
+    ) -> None:
         self.files = {p: text.encode("latin-1") for p, text in files.items()}
         self.denied = set(case.get("denied", []))
         self.raises: dict[str, list[str]] = case.get("raises", {})
@@ -71,19 +81,25 @@ class Tree:
         self.log: list[list[str]] = []
         self.cancel_on: list[str] | None = case.get("cancel_on")
         self.cancel = cancel
+        self.write_returns: Any = case.get("write_returns")
+        self.root_is_file: bool = case.get("root_is_file", False)
 
     def _asked(self, *entry: str) -> Errno | None:
         """Log the call, and give the trouble the case sets for its path: EACCES for a denied
-        path, or the error it raises."""
+        path, or the error it raises: an `OSError` of the errno it names, or a `TypeError`."""
         self.log.append(list(entry))
         if self.cancel_on is not None and list(entry[:2]) == self.cancel_on:
             self.cancel.set()
         path = entry[1]
         if path in self.raises:
             kind, message = self.raises[path]
-            if kind == "EIO":
-                raise OSError(errno.EIO, message)
-            raise TypeError(message)
+            if kind == "TypeError":
+                raise TypeError(message)
+            number = getattr(errno, kind, None)
+            if number is None:
+                # This host has no number for it, and a returned errno is the same answer.
+                return Errno[kind]
+            raise OSError(number, message)
         return Errno.EACCES if path in self.denied else None
 
     def _children(self, path: str) -> list[tuple[str, str]]:
@@ -104,6 +120,8 @@ class Tree:
         trouble = self._asked("stat", path)
         if trouble is not None:
             return trouble
+        if path == "/" and self.root_is_file:
+            return Stat("file")
         if path in self.dirs:
             return Stat("dir")
         if path in self.files:
@@ -128,7 +146,7 @@ class Tree:
             return Errno.EISDIR
         return self.files.get(path, Errno.ENOENT)
 
-    def write(self, path: str, data: bytes) -> Errno | None:
+    def write(self, path: str, data: bytes) -> Any:
         trouble = self._asked("write", path, bytes(data).decode("latin-1"))
         if trouble is not None:
             return trouble
@@ -137,7 +155,7 @@ class Tree:
         if _parent(path) not in self.dirs:
             return Errno.ENOENT
         self.files[path] = bytes(data)
-        return None
+        return self.write_returns
 
     def mkdir(self, path: str) -> Errno | None:
         trouble = self._asked("mkdir", path)
@@ -187,17 +205,54 @@ class Tree:
         return {"files": files, "dirs": sorted(self.dirs)}
 
 
-def python_row(case: dict[str, Any]) -> dict[str, Any]:
+class AsyncTree(Tree):
+    """The same tree, whose every method is `async def`."""
+
+    async def stat(self, path: str) -> Stat | Errno:  # type: ignore[override]
+        return Tree.stat(self, path)
+
+    async def list(self, path: str) -> list[tuple[str, str]] | Errno:  # type: ignore[override]
+        return Tree.list(self, path)
+
+    async def read(self, path: str) -> bytes | Errno:  # type: ignore[override]
+        return Tree.read(self, path)
+
+    async def write(self, path: str, data: bytes) -> Any:
+        return Tree.write(self, path, data)
+
+    async def mkdir(self, path: str) -> Errno | None:  # type: ignore[override]
+        return Tree.mkdir(self, path)
+
+    async def remove(self, path: str) -> Errno | None:  # type: ignore[override]
+        return Tree.remove(self, path)
+
+    async def rmdir(self, path: str) -> Errno | None:  # type: ignore[override]
+        return Tree.rmdir(self, path)
+
+    async def rename(self, old_path: str, new_path: str) -> Errno | None:  # type: ignore[override]
+        return Tree.rename(self, old_path, new_path)
+
+
+# A run that blocks, an async run whose provider is async, and an async run whose provider is not.
+MODES = ("sync", "async", "async_sync")
+
+
+@cache
+def python_row(case_id: str, mode: str) -> dict[str, Any]:
+    case = next(c for c in CASES if c["id"] == case_id)
+    if "cancel_on" in case:
+        mode = "sync"
     cancel = threading.Event()
-    tree = Tree(case, cancel)
+    kind = AsyncTree if mode == "async" else Tree
+    tree = kind(case, case["files"], cancel)
+    read_only = kind(case, case.get("read_only_files", {}), cancel)
+    mounts = [Mount(tree, "/w", writable=True), Mount(read_only, "/r")]
     options = case.get("options", {})
-    done = wasiverse.run(
-        "python",
-        ["-c", case["code"]],
-        mounts=[Mount(tree, "/w", writable=True)],
-        cancel=cancel,
-        **options,
-    )
+    args = ["-c", case["code"]]
+    if mode == "sync":
+        done = wasiverse.run("python", args, mounts=mounts, cancel=cancel, **options)
+    else:
+        done = asyncio.run(wasiverse.run_async("python", args, mounts=mounts, **options))
     return {
         "id": case["id"],
         "exit_code": done.exit_code,
@@ -205,19 +260,22 @@ def python_row(case: dict[str, Any]) -> dict[str, Any]:
         "stdout": done.stdout.decode(),
         "stderr": done.stderr.decode(),
         "asked": tree.log,
+        "read_only_asked": read_only.log,
         "tree": tree.tree(),
+        "read_only_tree": read_only.tree(),
         "calls": dict(done.files.calls),
         "refused": [
             [r.mount, r.method, list(r.paths), r.errno.name, r.at, r.cause]
             for r in done.files.refused
         ],
+        "refused_total": done.files.refused_total,
         "faults": [[f.method, f.path, f.error] for f in done.files.faults],
     }
 
 
 @cache
-def node_rows() -> dict[str, dict[str, Any]]:
-    """Every case's row from Node, run once in a child process."""
+def node_rows() -> dict[tuple[str, str], dict[str, Any]]:
+    """Every case's row from Node, each way it runs, run once in a child process."""
     node = shutil.which("node")
     if node is None or not ADDON.is_file():
         absent("node or the addon (wasiverse.node) is absent", REQUIRE_JAVASCRIPT)
@@ -231,28 +289,39 @@ def node_rows() -> dict[str, dict[str, Any]]:
         check=False,
     )
     assert done.returncode == 0, done.stderr.decode()
-    return {row["id"]: row for row in json.loads(done.stdout)}
+    return {(row.pop("mode"), row["id"]): row for row in json.loads(done.stdout)}
 
 
 @pytest.mark.usefixtures("artifacts_ready")
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
-def test_python_and_node_serve_a_path_mount_alike(case: dict[str, Any]) -> None:
-    """The program sees the same, the provider is asked the same calls in the same order and
-    ends with the same tree, and the run's file record is the same. Where a case says what the
-    rule gives, Python gives it."""
+def test_python_and_node_serve_a_path_mount_alike(case: dict[str, Any], mode: str) -> None:
+    """The program sees the same, each provider is asked the same calls in the same order and
+    ends with the same tree, and the run's file record is the same, in each library and each
+    way it runs. Where a case says what the rule gives, Python gives it."""
     nodes = node_rows()
-    python = python_row(case)
+    python = python_row(case["id"], mode)
     assert python["stderr"] == "", python["stderr"]
     for key, want in case.get("expect", {}).items():
         got = len(python[key[: -len("_count")]]) if key.endswith("_count") else python[key]
         assert got == want, (key, got)
-    assert python == nodes[case["id"]]
+    assert python == python_row(case["id"], "sync")
+    assert python == nodes[(mode, case["id"])]
 
 
 def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 16
+    assert len(ids) == len(set(ids)) == 24
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
+
+
+def test_the_errno_case_raises_every_errno_a_provider_may_give() -> None:
+    """The case that raises each errno raises every one Python's `Errno` names, and Node's driver
+    checks the same of Node's `Errno`."""
+    case = next(
+        c for c in CASES if c["id"] == "every_errno_a_provider_raises_is_the_programs_answer"
+    )
+    assert sorted(path[1:] for path in case["raises"]) == sorted(Errno.__members__)

@@ -5,7 +5,7 @@ exports:
   dataclass Display (frozen): data, truncated, stdout_at, stderr_at
   exception DownloadFailed(RuntimeError)
   dataclass DownloadedFile (frozen): program, role, path, sha256, size_bytes
-  enum Errno(IntEnum): EACCES=2, EBUSY=10, ECANCELED=11, EDQUOT=19, EEXIST=20, EFBIG=22, EINVAL=28, EIO=29, EISDIR=31, ENAMETOOLONG=37, ENOENT=44, ENOSPC=51, ENOSYS=52, ENOTDIR=54, ENOTEMPTY=55, ENOTSUP=58, EPERM=63, EROFS=69, ESTALE=72, ETIMEDOUT=73, EXDEV=75
+  enum Errno(IntEnum): EACCES=2, EBADF=8, EBUSY=10, ECANCELED=11, EDQUOT=19, EEXIST=20, EFBIG=22, EINVAL=28, EIO=29, EISDIR=31, ELOOP=32, ENAMETOOLONG=37, ENOENT=44, ENOSPC=51, ENOSYS=52, ENOTDIR=54, ENOTEMPTY=55, ENOTSUP=58, EPERM=63, EROFS=69, ESTALE=72, ETIMEDOUT=73, EXDEV=75
   dataclass FileFault (frozen): method, path, error
   class FileProvider
     def list(path)

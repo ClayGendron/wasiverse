@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const {
   invalid,
   toBuffer,
@@ -73,13 +74,12 @@ class HandleAdapter {
   }
 }
 
+// A path's inode number: the first four bytes of the SHA-256 of its path, little-endian, with the
+// top bit cleared and the low bit set. Python computes the same number, and the addon takes a
+// number in 31 bits.
 function pathIno(pathKey) {
-  let h = 2166136261n;
-  for (let i = 0; i < pathKey.length; i += 1) {
-    h ^= BigInt(pathKey.charCodeAt(i));
-    h = (h * 16777619n) & 0x7fffffffn;
-  }
-  return Number(h | 1n);
+  const digest = crypto.createHash("sha256").update(pathKey, "utf8").digest();
+  return (digest.readUInt32LE(0) & 0x7fffffff) | 1;
 }
 
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", and a file when
@@ -96,11 +96,11 @@ function isDirKind(info) {
   throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
 }
 
-function makeStat(info, pathKey) {
+function makeStat(info, ino) {
   const isDir = isDirKind(info);
   return {
     dev: 1,
-    ino: Number((info && info.inode) || (pathKey ? pathIno(pathKey) : 1)),
+    ino: Number((info && info.inode) || ino),
     file_type: isDir ? "Directory" : "RegularFile",
     nlink: Number((info && info.nlink) || 1),
     size: Number((info && info.size) || 0),
@@ -110,13 +110,13 @@ function makeStat(info, pathKey) {
   };
 }
 
-function buildDirPage(dirPath, items, cursor, maxEntries) {
+function buildDirPage(dirPath, items, cursor, maxEntries, inoOf) {
   const entries = (items || []).map((entry) => {
     const childPath = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
     return {
       name: entry.name,
       file_type: isDirKind(entry) ? "Directory" : "RegularFile",
-      ino: pathIno(childPath),
+      ino: inoOf(childPath),
     };
   });
   const start = cursor ? Number(cursor) || 0 : 0;
@@ -125,8 +125,13 @@ function buildDirPage(dirPath, items, cursor, maxEntries) {
   return { DirPage: { entries: page, next_cursor: next } };
 }
 
+// A path of a request, as the provider is given it. A provider may join the path onto a folder of
+// its own. A drive or a stream, which a colon spells on Windows, or a backslash, would take that
+// join out of the folder, so none of them reaches the provider, on any host, as in Python.
 function normMountPath(raw) {
-  const stripped = String(raw || "").replace(/^\/+|\/+$/g, "");
+  const text = String(raw || "");
+  if (/[:\\\0]/.test(text)) throw fsErr("a name a host could read as another path", "EINVAL");
+  const stripped = text.replace(/^\/+|\/+$/g, "");
   return stripped ? `/${stripped}` : "/";
 }
 
@@ -166,6 +171,18 @@ function checkedStat(st) {
   return st;
 }
 
+// The check of a stat of `pathKey`. A mount's root is a folder, and a stat that calls it a file
+// is the mount's mistake, a fault, as in Python.
+function checkedStatAt(pathKey) {
+  if (pathKey !== "/") return checkedStat;
+  return (st) => {
+    if (!isDirKind(st)) {
+      throw Object.assign(fsErr("stat: bad answer: the root is a file", "EIO"), { [FAULT]: true });
+    }
+    return st;
+  };
+}
+
 function checkedList(items) {
   for (const entry of items || []) isDirKind(entry);
   return items || [];
@@ -178,6 +195,39 @@ class PathMountAdapter {
     this.budget = budget;
     this.nextHandle = 1;
     this.handles = new Map();
+    // The inode numbers of the paths a rename moved a file to, and of those it left, so a file
+    // keeps its number across a rename and a new file at the old path gets a new one.
+    this.inodes = new Map();
+    this.renames = 0;
+  }
+
+  // The inode number of the file at `pathKey`.
+  _ino(pathKey) {
+    return this.inodes.get(pathKey) || pathIno(pathKey);
+  }
+
+  // Carry the inode numbers of `oldPath`, of what is under it, and of the files open there, to
+  // their new paths, and give `oldPath` a new number for a file made there later.
+  _moveInodes(oldPath, newPath) {
+    const oldPrefix = `${oldPath}/`;
+    const newPrefix = `${newPath}/`;
+    const moved = new Map([[newPath, this._ino(oldPath)]]);
+    for (const [p, ino] of this.inodes) {
+      if (p.startsWith(oldPrefix)) moved.set(newPath + p.slice(oldPath.length), ino);
+    }
+    for (const h of this.handles.values()) {
+      if (!h.removed && h.path.startsWith(oldPrefix)) {
+        moved.set(newPath + h.path.slice(oldPath.length), h.stat.ino);
+      }
+    }
+    for (const p of [...this.inodes.keys()]) {
+      if (p === oldPath || p === newPath || p.startsWith(oldPrefix) || p.startsWith(newPrefix)) {
+        this.inodes.delete(p);
+      }
+    }
+    this.renames += 1;
+    this.inodes.set(oldPath, pathIno(`${oldPath}\0${this.renames}`));
+    for (const [p, ino] of moved) this.inodes.set(p, ino);
   }
 
   // Call the provider's method `name`, and check its answer, in a sync run.
@@ -212,6 +262,7 @@ class PathMountAdapter {
   // An open file that is renamed takes its writes to its new name. A file the rename replaced
   // is gone, as if removed.
   _markRenamed(oldPath, newPath) {
+    this._moveInodes(oldPath, newPath);
     this._markRemoved(newPath);
     const prefix = `${oldPath}/`;
     for (const h of this.handles.values()) {
@@ -237,7 +288,7 @@ class PathMountAdapter {
     const isDir = isDirKind(st);
     this._reserveHandleBytes(0, buf.length);
     const id = this.nextHandle++;
-    const statObj = makeStat({ ...st, size: isDir ? 0 : buf.length }, pathKey);
+    const statObj = makeStat({ ...st, size: isDir ? 0 : buf.length }, this._ino(pathKey));
     this.handles.set(id, {
       path: pathKey,
       isDir,
@@ -355,7 +406,7 @@ class PathMountAdapter {
   *_steps(kind, p) {
     if (kind === "StatPath") {
       const pathKey = normMountPath(p.path);
-      return { Stat: makeStat(yield ["stat", [pathKey], checkedStat], pathKey) };
+      return { Stat: makeStat(yield ["stat", [pathKey], checkedStatAt(pathKey)], this._ino(pathKey)) };
     }
     if (kind === "Open") return yield* this._openSteps(p);
     if (kind === "Sync") {
@@ -382,10 +433,13 @@ class PathMountAdapter {
     if (kind === "ReaddirPage") {
       const h = this._requireHandle(p.handle);
       if (!h.isDir) throw fsErr("not a directory", "ENOTDIR");
+      // A folder removed while open lists as gone, and its provider is not asked: a folder
+      // made since at the same path is another folder.
+      if (h.removed) throw fsErr("removed", "ENOENT");
       if (!p.cursor || h.dirEntries === null) {
         h.dirEntries = yield ["list", [h.path], checkedList];
       }
-      return buildDirPage(h.path, h.dirEntries, p.cursor, p.max_entries);
+      return buildDirPage(h.path, h.dirEntries, p.cursor, p.max_entries, (c) => this._ino(c));
     }
     if (kind === "Mkdir") {
       this._requireWritable("mkdir");
@@ -417,12 +471,13 @@ class PathMountAdapter {
         return "Unit";
       }
       const pathKey = normMountPath(p.path);
-      if (pathKey !== "/") yield ["stat", [pathKey], checkedStat];
+      if (pathKey !== "/") yield ["stat", [pathKey], checkedStatAt(pathKey)];
       return "Unit";
     }
     // A path provider serves no links, so a path that exists is not one.
     if (kind === "Readlink") {
-      yield ["stat", [normMountPath(p.path)], checkedStat];
+      const pathKey = normMountPath(p.path);
+      yield ["stat", [pathKey], checkedStatAt(pathKey)];
       throw fsErr("not a link", "EINVAL");
     }
     throw fsErr(`unsupported fs op ${kind}`, "ENOTSUP");
@@ -448,7 +503,7 @@ class PathMountAdapter {
     if (wantDir || exclusive || (truncate && !create)) {
       let st = null;
       try {
-        st = yield ["stat", [pathKey], checkedStat];
+        st = yield ["stat", [pathKey], checkedStatAt(pathKey)];
       } catch (err) {
         if (!exclusive || mapJsErrno(err) !== "NoEnt") throw err;
       }

@@ -252,6 +252,491 @@
         "faults_count": 1000,
         "refused_count": 1000
       }
+    },
+    {
+      "id": "a_name_with_a_colon_is_refused_before_the_provider_is_asked",
+      "files": {
+        "/a:b.txt": "one"
+      },
+      "code": "import os\nfor what, call in [('read', lambda: open('/w/a:b.txt')), ('create', lambda: open('/w/c:d.txt', 'w')), ('stat', lambda: os.stat('/w/C:x')), ('mkdir', lambda: os.mkdir('/w/e:f'))]:\n    try:\n        call()\n    except OSError as e:\n        print(what, e.errno)\nprint(sorted(os.listdir('/w')))\n",
+      "expect": {
+        "stdout": "read 28\ncreate 28\nstat 28\nmkdir 28\n['a:b.txt']\n",
+        "faults": [],
+        "asked": [
+          [
+            "stat",
+            "/"
+          ],
+          [
+            "list",
+            "/"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "every_errno_a_provider_raises_is_the_programs_answer",
+      "files": {},
+      "raises": {
+        "/EACCES": [
+          "EACCES",
+          "said EACCES"
+        ],
+        "/EBADF": [
+          "EBADF",
+          "said EBADF"
+        ],
+        "/EBUSY": [
+          "EBUSY",
+          "said EBUSY"
+        ],
+        "/ECANCELED": [
+          "ECANCELED",
+          "said ECANCELED"
+        ],
+        "/EDQUOT": [
+          "EDQUOT",
+          "said EDQUOT"
+        ],
+        "/EEXIST": [
+          "EEXIST",
+          "said EEXIST"
+        ],
+        "/EFBIG": [
+          "EFBIG",
+          "said EFBIG"
+        ],
+        "/EINVAL": [
+          "EINVAL",
+          "said EINVAL"
+        ],
+        "/EIO": [
+          "EIO",
+          "said EIO"
+        ],
+        "/EISDIR": [
+          "EISDIR",
+          "said EISDIR"
+        ],
+        "/ELOOP": [
+          "ELOOP",
+          "said ELOOP"
+        ],
+        "/ENAMETOOLONG": [
+          "ENAMETOOLONG",
+          "said ENAMETOOLONG"
+        ],
+        "/ENOENT": [
+          "ENOENT",
+          "said ENOENT"
+        ],
+        "/ENOSPC": [
+          "ENOSPC",
+          "said ENOSPC"
+        ],
+        "/ENOSYS": [
+          "ENOSYS",
+          "said ENOSYS"
+        ],
+        "/ENOTDIR": [
+          "ENOTDIR",
+          "said ENOTDIR"
+        ],
+        "/ENOTEMPTY": [
+          "ENOTEMPTY",
+          "said ENOTEMPTY"
+        ],
+        "/ENOTSUP": [
+          "ENOTSUP",
+          "said ENOTSUP"
+        ],
+        "/EPERM": [
+          "EPERM",
+          "said EPERM"
+        ],
+        "/EROFS": [
+          "EROFS",
+          "said EROFS"
+        ],
+        "/ESTALE": [
+          "ESTALE",
+          "said ESTALE"
+        ],
+        "/ETIMEDOUT": [
+          "ETIMEDOUT",
+          "said ETIMEDOUT"
+        ],
+        "/EXDEV": [
+          "EXDEV",
+          "said EXDEV"
+        ]
+      },
+      "code": "import errno, os\nfor name in ['EACCES', 'EBADF', 'EBUSY', 'ECANCELED', 'EDQUOT', 'EEXIST', 'EFBIG', 'EINVAL', 'EIO', 'EISDIR', 'ELOOP', 'ENAMETOOLONG', 'ENOENT', 'ENOSPC', 'ENOSYS', 'ENOTDIR', 'ENOTEMPTY', 'ENOTSUP', 'EPERM', 'EROFS', 'ESTALE', 'ETIMEDOUT', 'EXDEV']:\n    try:\n        open('/w/' + name)\n    except OSError as e:\n        print(name, e.errno == getattr(errno, name))\n",
+      "expect": {
+        "stdout": "EACCES True\nEBADF True\nEBUSY True\nECANCELED True\nEDQUOT True\nEEXIST True\nEFBIG True\nEINVAL True\nEIO True\nEISDIR True\nELOOP True\nENAMETOOLONG True\nENOENT True\nENOSPC True\nENOSYS True\nENOTDIR True\nENOTEMPTY True\nENOTSUP True\nEPERM True\nEROFS True\nESTALE True\nETIMEDOUT True\nEXDEV True\n",
+        "faults": []
+      }
+    },
+    {
+      "id": "a_write_that_returns_a_value_is_kept",
+      "files": {},
+      "write_returns": 5,
+      "code": "open('/w/a.txt', 'w').write('kept')\nprint(open('/w/a.txt').read())\n",
+      "expect": {
+        "stdout": "kept\n",
+        "faults": [],
+        "refused": [],
+        "tree": {
+          "files": {
+            "/a.txt": "kept"
+          },
+          "dirs": [
+            "/"
+          ]
+        }
+      }
+    },
+    {
+      "id": "a_root_that_stat_calls_a_file_is_a_fault",
+      "files": {
+        "/a.txt": "one"
+      },
+      "root_is_file": true,
+      "code": "import os\nfor what, call in [('stat', lambda: os.stat('/w')), ('list', lambda: os.listdir('/w')), ('read', lambda: open('/w/a.txt').read())]:\n    try:\n        print(what, call() is not None)\n    except OSError as e:\n        print(what, e.errno)\n"
+    },
+    {
+      "id": "a_file_keeps_its_inode_across_a_rename",
+      "files": {
+        "/a.txt": "one"
+      },
+      "code": "import os\nf = open('/w/a.txt', 'r+')\ni = os.stat('/w/a.txt').st_ino\nos.rename('/w/a.txt', '/w/b.txt')\nprint(os.fstat(f.fileno()).st_ino == i, os.stat('/w/b.txt').st_ino == i)\nprint([e.inode() == i for e in os.scandir('/w')])\nf.close()\nopen('/w/a.txt', 'w').close()\nprint(os.stat('/w/a.txt').st_ino != i, os.stat('/w/b.txt').st_ino == i)\nprint(i, sorted((e.name, e.inode()) for e in os.scandir('/w')))\n"
+    },
+    {
+      "id": "a_listing_of_a_folder_removed_while_open_is_enoent",
+      "files": {
+        "/d/f000": "",
+        "/d/f001": "",
+        "/d/f002": "",
+        "/d/f003": "",
+        "/d/f004": "",
+        "/d/f005": "",
+        "/d/f006": "",
+        "/d/f007": "",
+        "/d/f008": "",
+        "/d/f009": "",
+        "/d/f010": "",
+        "/d/f011": "",
+        "/d/f012": "",
+        "/d/f013": "",
+        "/d/f014": "",
+        "/d/f015": "",
+        "/d/f016": "",
+        "/d/f017": "",
+        "/d/f018": "",
+        "/d/f019": "",
+        "/d/f020": "",
+        "/d/f021": "",
+        "/d/f022": "",
+        "/d/f023": "",
+        "/d/f024": "",
+        "/d/f025": "",
+        "/d/f026": "",
+        "/d/f027": "",
+        "/d/f028": "",
+        "/d/f029": "",
+        "/d/f030": "",
+        "/d/f031": "",
+        "/d/f032": "",
+        "/d/f033": "",
+        "/d/f034": "",
+        "/d/f035": "",
+        "/d/f036": "",
+        "/d/f037": "",
+        "/d/f038": "",
+        "/d/f039": "",
+        "/d/f040": "",
+        "/d/f041": "",
+        "/d/f042": "",
+        "/d/f043": "",
+        "/d/f044": "",
+        "/d/f045": "",
+        "/d/f046": "",
+        "/d/f047": "",
+        "/d/f048": "",
+        "/d/f049": "",
+        "/d/f050": "",
+        "/d/f051": "",
+        "/d/f052": "",
+        "/d/f053": "",
+        "/d/f054": "",
+        "/d/f055": "",
+        "/d/f056": "",
+        "/d/f057": "",
+        "/d/f058": "",
+        "/d/f059": "",
+        "/d/f060": "",
+        "/d/f061": "",
+        "/d/f062": "",
+        "/d/f063": "",
+        "/d/f064": "",
+        "/d/f065": "",
+        "/d/f066": "",
+        "/d/f067": "",
+        "/d/f068": "",
+        "/d/f069": "",
+        "/d/f070": "",
+        "/d/f071": "",
+        "/d/f072": "",
+        "/d/f073": "",
+        "/d/f074": "",
+        "/d/f075": "",
+        "/d/f076": "",
+        "/d/f077": "",
+        "/d/f078": "",
+        "/d/f079": "",
+        "/d/f080": "",
+        "/d/f081": "",
+        "/d/f082": "",
+        "/d/f083": "",
+        "/d/f084": "",
+        "/d/f085": "",
+        "/d/f086": "",
+        "/d/f087": "",
+        "/d/f088": "",
+        "/d/f089": "",
+        "/d/f090": "",
+        "/d/f091": "",
+        "/d/f092": "",
+        "/d/f093": "",
+        "/d/f094": "",
+        "/d/f095": "",
+        "/d/f096": "",
+        "/d/f097": "",
+        "/d/f098": "",
+        "/d/f099": "",
+        "/d/f100": "",
+        "/d/f101": "",
+        "/d/f102": "",
+        "/d/f103": "",
+        "/d/f104": "",
+        "/d/f105": "",
+        "/d/f106": "",
+        "/d/f107": "",
+        "/d/f108": "",
+        "/d/f109": "",
+        "/d/f110": "",
+        "/d/f111": "",
+        "/d/f112": "",
+        "/d/f113": "",
+        "/d/f114": "",
+        "/d/f115": "",
+        "/d/f116": "",
+        "/d/f117": "",
+        "/d/f118": "",
+        "/d/f119": "",
+        "/d/f120": "",
+        "/d/f121": "",
+        "/d/f122": "",
+        "/d/f123": "",
+        "/d/f124": "",
+        "/d/f125": "",
+        "/d/f126": "",
+        "/d/f127": "",
+        "/d/f128": "",
+        "/d/f129": "",
+        "/d/f130": "",
+        "/d/f131": "",
+        "/d/f132": "",
+        "/d/f133": "",
+        "/d/f134": "",
+        "/d/f135": "",
+        "/d/f136": "",
+        "/d/f137": "",
+        "/d/f138": "",
+        "/d/f139": "",
+        "/d/f140": "",
+        "/d/f141": "",
+        "/d/f142": "",
+        "/d/f143": "",
+        "/d/f144": "",
+        "/d/f145": "",
+        "/d/f146": "",
+        "/d/f147": "",
+        "/d/f148": "",
+        "/d/f149": "",
+        "/d/f150": "",
+        "/d/f151": "",
+        "/d/f152": "",
+        "/d/f153": "",
+        "/d/f154": "",
+        "/d/f155": "",
+        "/d/f156": "",
+        "/d/f157": "",
+        "/d/f158": "",
+        "/d/f159": "",
+        "/d/f160": "",
+        "/d/f161": "",
+        "/d/f162": "",
+        "/d/f163": "",
+        "/d/f164": "",
+        "/d/f165": "",
+        "/d/f166": "",
+        "/d/f167": "",
+        "/d/f168": "",
+        "/d/f169": "",
+        "/d/f170": "",
+        "/d/f171": "",
+        "/d/f172": "",
+        "/d/f173": "",
+        "/d/f174": "",
+        "/d/f175": "",
+        "/d/f176": "",
+        "/d/f177": "",
+        "/d/f178": "",
+        "/d/f179": "",
+        "/d/f180": "",
+        "/d/f181": "",
+        "/d/f182": "",
+        "/d/f183": "",
+        "/d/f184": "",
+        "/d/f185": "",
+        "/d/f186": "",
+        "/d/f187": "",
+        "/d/f188": "",
+        "/d/f189": "",
+        "/d/f190": "",
+        "/d/f191": "",
+        "/d/f192": "",
+        "/d/f193": "",
+        "/d/f194": "",
+        "/d/f195": "",
+        "/d/f196": "",
+        "/d/f197": "",
+        "/d/f198": "",
+        "/d/f199": "",
+        "/d/f200": "",
+        "/d/f201": "",
+        "/d/f202": "",
+        "/d/f203": "",
+        "/d/f204": "",
+        "/d/f205": "",
+        "/d/f206": "",
+        "/d/f207": "",
+        "/d/f208": "",
+        "/d/f209": "",
+        "/d/f210": "",
+        "/d/f211": "",
+        "/d/f212": "",
+        "/d/f213": "",
+        "/d/f214": "",
+        "/d/f215": "",
+        "/d/f216": "",
+        "/d/f217": "",
+        "/d/f218": "",
+        "/d/f219": "",
+        "/d/f220": "",
+        "/d/f221": "",
+        "/d/f222": "",
+        "/d/f223": "",
+        "/d/f224": "",
+        "/d/f225": "",
+        "/d/f226": "",
+        "/d/f227": "",
+        "/d/f228": "",
+        "/d/f229": "",
+        "/d/f230": "",
+        "/d/f231": "",
+        "/d/f232": "",
+        "/d/f233": "",
+        "/d/f234": "",
+        "/d/f235": "",
+        "/d/f236": "",
+        "/d/f237": "",
+        "/d/f238": "",
+        "/d/f239": "",
+        "/d/f240": "",
+        "/d/f241": "",
+        "/d/f242": "",
+        "/d/f243": "",
+        "/d/f244": "",
+        "/d/f245": "",
+        "/d/f246": "",
+        "/d/f247": "",
+        "/d/f248": "",
+        "/d/f249": "",
+        "/d/f250": "",
+        "/d/f251": "",
+        "/d/f252": "",
+        "/d/f253": "",
+        "/d/f254": "",
+        "/d/f255": "",
+        "/d/f256": "",
+        "/d/f257": "",
+        "/d/f258": "",
+        "/d/f259": "",
+        "/d/f260": "",
+        "/d/f261": "",
+        "/d/f262": "",
+        "/d/f263": "",
+        "/d/f264": "",
+        "/d/f265": "",
+        "/d/f266": "",
+        "/d/f267": "",
+        "/d/f268": "",
+        "/d/f269": "",
+        "/d/f270": "",
+        "/d/f271": "",
+        "/d/f272": "",
+        "/d/f273": "",
+        "/d/f274": "",
+        "/d/f275": "",
+        "/d/f276": "",
+        "/d/f277": "",
+        "/d/f278": "",
+        "/d/f279": "",
+        "/d/f280": "",
+        "/d/f281": "",
+        "/d/f282": "",
+        "/d/f283": "",
+        "/d/f284": "",
+        "/d/f285": "",
+        "/d/f286": "",
+        "/d/f287": "",
+        "/d/f288": "",
+        "/d/f289": "",
+        "/d/f290": "",
+        "/d/f291": "",
+        "/d/f292": "",
+        "/d/f293": "",
+        "/d/f294": "",
+        "/d/f295": "",
+        "/d/f296": "",
+        "/d/f297": "",
+        "/d/f298": "",
+        "/d/f299": ""
+      },
+      "code": "import os\n# The first page is read at the open, and the next one after the folder is gone.\nentries = os.scandir('/w/d')\nfirst = next(entries).name\nfor name in os.listdir('/w/d'):\n    os.remove('/w/d/' + name)\nos.rmdir('/w/d')\ntry:\n    print(first, len(list(entries)))\nexcept OSError as e:\n    print(first, 'listing', e.errno)\n",
+      "expect": {
+        "stdout": "f000 listing 44\n"
+      }
+    },
+    {
+      "id": "a_truncating_open_leaves_other_open_handles_as_they_were",
+      "files": {
+        "/a.txt": "old"
+      },
+      "code": "r = open('/w/a.txt', 'r+')\nw = open('/w/a.txt', 'w')\nw.write('new')\nw.close()\nprint(r.read())\nr.seek(0)\nr.write('X')\nr.close()\nprint(open('/w/a.txt').read())\n",
+      "expect": {
+        "stdout": "old\nXld\n"
+      }
+    },
+    {
+      "id": "a_read_only_mount_refuses_each_write_at_the_call",
+      "files": {},
+      "read_only_files": {
+        "/a.txt": "ro"
+      },
+      "code": "import os\nfor what, call in [('open', lambda: open('/r/a.txt', 'w')), ('create', lambda: open('/r/new', 'x')), ('mkdir', lambda: os.mkdir('/r/d')), ('remove', lambda: os.remove('/r/a.txt')), ('rename', lambda: os.rename('/r/a.txt', '/r/b.txt'))]:\n    try:\n        call()\n    except OSError as e:\n        print(what, e.errno)\nprint(open('/r/a.txt').read(), os.listdir('/r'))\n"
     }
   ]
 }

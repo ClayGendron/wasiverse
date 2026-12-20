@@ -97,10 +97,14 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - An open reads the file with `read` alone. A folder open, an open that must create a new file, and an open that empties a file that must exist ask `stat` first.
 - An open that creates a file or empties it writes the empty file at once, with `write` and no bytes. The program finds the file by its path, and sees it emptied, as on a disk.
 - The program's other writes to a file are held in your process's memory. They reach `write` when the program closes the file or syncs it. Those to a file still open reach it when the program exits, with any status, or when a session's turn ends.
-- A file renamed while open takes its writes to its new name. A file removed while open is not written back.
+- A file renamed while open takes its writes to its new name. A file removed while open is not written back. A folder removed while open lists as missing, with ENOENT, and your provider is not asked.
+- Each open of a file holds its own copy of the file's bytes, as they were at the open. A write through one open file is not seen through another, even after an open that empties the file, until the file is opened again. Each open file hands its writes over at its own close, so the last close decides what the file holds.
+- A file's inode number comes from its path, and is the same in Python and Node. A file keeps its number across a rename, open or not, and a new file at the old path gets a new one. In Node, a `stat` that gives an `inode` sets the number itself.
+- A name with a colon or a backslash is refused with EINVAL, and your provider is not asked. A provider may join a path onto a folder of its own, and on Windows a colon names a drive or a stream, which would take the path out of that folder. The root of a mount is a folder, and a `stat` that calls it a file is a fault.
 - A stop at a limit, a cancel, or a trap throws away the writes not yet handed over. It leaves what your provider already has, such as an emptied file or a new empty one. The record names each file whose writes were thrown away.
 - Setting a file's times succeeds where `stat` finds the file, and changes nothing, since a provider keeps no times. Reading a link asks `stat`, and fails with EINVAL where the path exists, since a provider serves no links.
-- An error your code raises or throws that names an errno, EIO among them, is the program's answer. Any other error is a fault, and the program gets EIO.
+- An error your code raises or throws that names an errno, EIO among them, is the program's answer. The errnos are the 23 that `Errno` names, EBADF and ELOOP among them, the same in Python and Node. Any other error is a fault, and the program gets EIO.
+- `write`, `mkdir`, `remove`, `rmdir`, and `rename` return nothing. In Python, returning an `Errno` is the same as raising it. Any other value they return is ignored.
 
 A provider's `stat` answers `"dir"` for every folder its paths imply. A provider over a flat store, such as an object store with a key `/d/x.txt` and no key `/d`, must still answer `/d` as a folder. Otherwise a program's `..` out of `/d` and a `chdir` into it fail.
 

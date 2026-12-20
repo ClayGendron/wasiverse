@@ -31,6 +31,7 @@ from tests_wasiverse._hostile_programs import MemoryProvider, run_child, wasm_of
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 EIO, EFBIG, ENOENT, EACCES, ENOSPC = 29, 22, 44, 2, 51  # as a WASI program numbers them
+EBADF, ELOOP = 8, 32
 
 
 def door_module(ptr: int, length: int, nested: int | str | None = None) -> bytes:
@@ -350,7 +351,7 @@ WRONG_ANSWERS: dict[str, tuple[str, Callable[[str], Any], str]] = {
     "size True": ("stat", lambda p: Stat("file", True), "bad answer: Stat"),
     "size negative": ("stat", lambda p: Stat("file", -1), "bad answer: Stat"),
     "kind": ("stat", lambda p: Stat("fifo"), "bad answer: Stat"),
-    "root a file": ("stat", lambda p: Stat("file"), "bad answer: Stat"),
+    "root a file": ("stat", lambda p: Stat("file"), "bad answer: the root is a file"),
     "class raises (read)": ("read", lambda p: _Masked(), "bad answer: _Masked"),
     "class raises (stat)": ("stat", lambda p: _Masked(), "bad answer: _Masked"),
     "class raises (list)": ("list", lambda p: _Masked(), "bad answer: _Masked"),
@@ -470,9 +471,9 @@ def _errno_set_later(value: Any) -> OSError:
 RAISED: list[tuple[str, Callable[[], BaseException], int, str | None]] = [
     ("EINTR", lambda: InterruptedError(errno.EINTR, "x"), EIO, "InterruptedError: [Errno 4] x"),
     ("EAGAIN", lambda: BlockingIOError(errno.EAGAIN, "x"), EIO, "BlockingIOError: "),
-    ("EBADF", lambda: OSError(errno.EBADF, "x"), EIO, "OSError: [Errno 9] x"),
+    ("EBADF", lambda: OSError(errno.EBADF, "x"), EBADF, None),
     ("EFAULT", lambda: OSError(errno.EFAULT, "x"), EIO, "OSError: [Errno 14] x"),
-    ("ELOOP", lambda: OSError(errno.ELOOP, "x"), EIO, "OSError: "),
+    ("ELOOP", lambda: OSError(errno.ELOOP, "x"), ELOOP, None),
     ("0", lambda: OSError(0, "x"), EIO, "OSError: [Errno 0] x"),
     ("99999", lambda: OSError(99999, "x"), EIO, "OSError: [Errno 99999] x"),
     ("2**70", lambda: _errno_set_later(2**70), EIO, "OSError: x"),
@@ -504,10 +505,10 @@ print(json.dumps(out))
 
 @pytest.mark.usefixtures("artifacts_ready")
 def test_an_os_error_a_provider_raises_maps_to_its_errno_or_to_eio() -> None:
-    """A provider's OSError with a plain errno a file layer gives (ENOENT, EACCES, ENOSPC) is
+    """A provider's OSError with an errno `Errno` names (ENOENT, EACCES, ENOSPC, EBADF, ELOOP) is
     that errno to the program and no fault. Every other one (an errno that would make a program
-    retry or loop, one out of range, one that is not a plain int, one behind a property, or an
-    exception that lies about its class) is EIO and a fault. Each read asks the provider once,
+    retry, one out of range, one that is not a plain int, one behind a property, or an exception
+    that lies about its class) is EIO and a fault. Each read asks the provider once,
     and no property of the exception is run."""
     for cls in (_ErrnoProperty, _MaskedOSError, _MaskedError):
         cls.read_by.clear()
@@ -552,15 +553,21 @@ def test_a_provider_that_raises_to_stop_stops_the_caller(error: type[BaseExcepti
 
 # Wrong answers from the write half, each given at each point a write reaches the provider: when a
 # file is opened for writing, when a written file is closed, at a call that is not a write, and
-# for a file still open when the program exits.
+# for a file still open when the program exits. A coroutine in a run that blocks never ran, so
+# the change was not made.
 WRONG_WRITE_ANSWERS: dict[str, tuple[Callable[[], Any], str]] = {
-    "a fake Errno 0": (lambda: _FakeErrno(0), "bad answer: _FakeErrno"),
-    "a fake Errno past i32": (lambda: _FakeErrno(2**32 + 8), "bad answer: _FakeErrno"),
-    "0": (lambda: 0, "bad answer: int"),
     "a coroutine": (lambda: _coroutine(), "bad answer: coroutine"),
     "a nameless exception": (lambda: _raising(_Nameless("x"))(), "_Nameless: x"),
-    "a str": (lambda: "ok", "bad answer: str"),
-    "True": (lambda: True, "bad answer: bool"),
+}
+
+# Values the write half returns after it made the change. None of them is an `Errno`, so each
+# means nothing, as what a Node function returns means nothing.
+IGNORED_WRITE_ANSWERS: dict[str, Callable[[], Any]] = {
+    "a fake Errno 0": lambda: _FakeErrno(0),
+    "a fake Errno past i32": lambda: _FakeErrno(2**32 + 8),
+    "0": lambda: 0,
+    "a str": lambda: "ok",
+    "True": lambda: True,
 }
 
 WRITE_EACH = r"""
@@ -648,6 +655,38 @@ def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> Non
             assert got == f"{method}: {error}", (name, path, faults)
     assert len(faults) == 4 * len(names)
     assert [str(w.message) for w in caught] == []
+
+
+@pytest.mark.usefixtures("artifacts_ready")
+def test_a_value_a_write_returns_that_is_no_errno_is_ignored() -> None:
+    """A value other than None or an `Errno` from the write half is ignored at each point a write
+    reaches the provider: every call is answered, nothing is refused, and no fault is recorded."""
+    provider = MemoryProvider()
+    names = list(IGNORED_WRITE_ANSWERS)
+    for i, name in enumerate(names):
+        make = IGNORED_WRITE_ANSWERS[name]
+
+        def after(path: str, data: bytes = b"", make: Callable[[], Any] = make) -> Any:
+            provider.files[path] = bytes(data)
+            return make()
+
+        def made(path: str, make: Callable[[], Any] = make) -> Any:
+            return make()
+
+        for point in ("open", "close", "exit"):
+            provider.answers[("write", f"/{point}{i}")] = after
+        provider.answers[("mkdir", f"/call{i}")] = made
+    done = wasiverse.run(
+        "python",
+        ["-c", WRITE_EACH, str(len(names))],
+        mounts=[Mount(provider, "/w", writable=True)],
+    )
+    assert (done.exit_code, done.stopped, done.stderr) == (0, None, b""), done.stderr[-1500:]
+    out = json.loads(done.stdout)
+    assert out == dict.fromkeys(out, "answered") and len(out) == 3 * len(names), out
+    assert (done.files.refused, done.files.refused_total, done.files.faults) == ((), 0, ())
+    for i in range(len(names)):
+        assert (provider.files[f"/close{i}"], provider.files[f"/exit{i}"]) == (b"x", b"x")
 
 
 # Two files opened for writing and written, then left open while the run is stopped from outside.

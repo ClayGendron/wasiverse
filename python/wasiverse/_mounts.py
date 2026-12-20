@@ -87,14 +87,20 @@ def _normalize_mount_path(path: str) -> str:
 
 
 def _check_virtual_path(raw: str) -> str | None:
+    # A provider may join the path onto a folder of its own. A drive or a stream, which a colon
+    # spells on Windows, or a backslash, would take that join out of the folder, so none of
+    # them reaches the provider, on any host.
     if "\\" in raw or ":" in raw or "\x00" in raw:
         return None
     return _normalize_mount_path(raw)
 
 
 def _path_ino(path: str) -> int:
-    h = hashlib.blake2b(path.encode("utf-8"), digest_size=8).digest()
-    return int.from_bytes(h, "little") | 1
+    """A path's inode number: the first four bytes of the SHA-256 of its path, little-endian, with
+    the top bit cleared and the low bit set. Node computes the same number, and its addon takes
+    a number in 31 bits."""
+    h = hashlib.sha256(path.encode("utf-8", "surrogatepass")).digest()
+    return (int.from_bytes(h[:4], "little") & 0x7FFFFFFF) | 1
 
 
 def _validate_stat(val: Any, *, path: str | None = None) -> dict[str, Any] | None:
@@ -123,6 +129,7 @@ class _StagedHandle:
     dir_entries: list[tuple[str, str, int]] | None = None
     held: int = 0
     unlinked: bool = False
+    ino: int = 0
 
 
 class _Staging:
@@ -173,9 +180,17 @@ class _PathMountAdapter:
         self.rec = staging
         self._next_handle = 1
         self._handles: dict[int, _StagedHandle] = {}
+        # The inode numbers of the paths a rename moved a file to, and of those it left, so a
+        # file keeps its number across a rename and a new file at the old path gets a new one.
+        self._inos: dict[str, int] = {}
+        self._renames = 0
         # The first way the provider failed while one request was answered, which its error
         # reply carries to the file layer's record: the method that failed and why.
         self._failed: str | None = None
+
+    def _ino(self, path: str) -> int:
+        """The inode number of the file at `path`."""
+        return self._inos.get(path) or _path_ino(path)
 
     def _fault(self, method: str, reason: str) -> None:
         if self._failed is None:
@@ -240,11 +255,14 @@ class _PathMountAdapter:
             return None, res if type(res) is Errno else Errno.EIO
         if type(res) is Errno:
             return None, res
-        st = _validate_stat(res, path=path)
+        st = _validate_stat(res)
         if st is None:
             self._fault("stat", f"bad answer: {type(res).__name__}")
             return None, Errno.EIO
-        st["ino"] = _path_ino(path)
+        if path == "/" and st["kind"] != "dir":
+            self._fault("stat", "bad answer: the root is a file")
+            return None, Errno.EIO
+        st["ino"] = self._ino(path)
         return st, None
 
     def _parse_read_result(
@@ -271,12 +289,11 @@ class _PathMountAdapter:
     ) -> Errno | None:
         if not ok:
             return res if type(res) is Errno else Errno.EIO
-        if res is None:
-            return None
+        # A returned `Errno` is that error. Any other value means nothing and is ignored, as
+        # Node ignores what a function returns, since the change was made.
         if type(res) is Errno:
             return res
-        self._fault(method, f"bad answer: {type(res).__name__}")
-        return Errno.EIO
+        return None
 
     def _parse_list_result(
         self, path: str, ok: bool, res: Any
@@ -325,7 +342,7 @@ class _PathMountAdapter:
                     return None, Errno.EIO
                 seen.add(name)
                 child = f"/{name}" if path == "/" else f"{path}/{name}"
-                entries.append((name, kind, _path_ino(child)))
+                entries.append((name, kind, self._ino(child)))
         except OSError as e:
             code = _oserror_to_errno(e)
             if code is not None:
@@ -344,13 +361,16 @@ class _PathMountAdapter:
         return h
 
     def _opened_empty_reply(self, seq: int, path: str, append: bool) -> dict[str, Any]:
-        h = self._alloc_handle(_StagedHandle(path, False, True, append, bytearray(), False, 0))
+        ino = self._ino(path)
+        h = self._alloc_handle(
+            _StagedHandle(path, False, True, append, bytearray(), False, 0, ino=ino)
+        )
         return {
             "seq": seq,
             "kind": "fs",
             "reply": "opened",
             "handle": h,
-            "stat": {"kind": "file", "size": 0, "mtime_ns": 0, "ino": _path_ino(path)},
+            "stat": {"kind": "file", "size": 0, "mtime_ns": 0, "ino": ino},
         }
 
     def _opened_bytes_reply(
@@ -359,15 +379,16 @@ class _PathMountAdapter:
         if not self.rec.try_reserve(0, len(data)):
             return _err_reply(seq, Errno.EFBIG)
         buf = bytearray(data)
+        ino = self._ino(path)
         h = self._alloc_handle(
-            _StagedHandle(path, False, want_write, append, buf, False, 0, held=len(buf))
+            _StagedHandle(path, False, want_write, append, buf, False, 0, held=len(buf), ino=ino)
         )
         return {
             "seq": seq,
             "kind": "fs",
             "reply": "opened",
             "handle": h,
-            "stat": {"kind": "file", "size": len(buf), "mtime_ns": 0, "ino": _path_ino(path)},
+            "stat": {"kind": "file", "size": len(buf), "mtime_ns": 0, "ino": ino},
         }
 
     def _mark_handles_unlinked(self, path: str) -> None:
@@ -380,6 +401,7 @@ class _PathMountAdapter:
     def _rewrite_handles_renamed(self, src: str, dst: str) -> None:
         dst_prefix = f"{dst}/"
         src_prefix = f"{src}/"
+        self._move_inos(src, dst)
         for st in self._handles.values():
             if st.path == dst or st.path.startswith(dst_prefix):
                 st.unlinked = True
@@ -391,6 +413,25 @@ class _PathMountAdapter:
                 st.path = dst
             elif st.path.startswith(src_prefix):
                 st.path = dst + st.path[len(src) :]
+
+    def _move_inos(self, src: str, dst: str) -> None:
+        """Carry the inode numbers of `src`, of what is under it, and of the files open there,
+        to their new paths, and give `src` a new number for a file made there later."""
+        src_prefix = f"{src}/"
+        dst_prefix = f"{dst}/"
+        moved = {dst: self._ino(src)}
+        for path, ino in self._inos.items():
+            if path.startswith(src_prefix):
+                moved[dst + path[len(src) :]] = ino
+        for st in self._handles.values():
+            if not st.unlinked and st.path.startswith(src_prefix):
+                moved[dst + st.path[len(src) :]] = st.ino
+        for path in list(self._inos):
+            if path in (src, dst) or path.startswith((src_prefix, dst_prefix)):
+                del self._inos[path]
+        self._renames += 1
+        self._inos[src] = _path_ino(f"{src}\x00{self._renames}")
+        self._inos.update(moved)
 
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         self._failed = None
@@ -556,7 +597,16 @@ class _PathMountAdapter:
                     if want_write:
                         return _err_reply(seq, Errno.EISDIR)
                     h = self._alloc_handle(
-                        _StagedHandle(path, True, False, False, bytearray(), False, st["mtime_ns"])
+                        _StagedHandle(
+                            path,
+                            True,
+                            False,
+                            False,
+                            bytearray(),
+                            False,
+                            st["mtime_ns"],
+                            ino=st["ino"],
+                        )
                     )
                     return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st}
                 if want_dir:
@@ -576,8 +626,10 @@ class _PathMountAdapter:
                 return _err_reply(seq, werr)
             return self._opened_empty_reply(seq, path, append)
         if rerr == Errno.EISDIR and not want_write:
-            h = self._alloc_handle(_StagedHandle(path, True, False, False, bytearray(), False, 0))
-            st_dir = {"kind": "dir", "size": 0, "mtime_ns": 0, "ino": _path_ino(path)}
+            h = self._alloc_handle(
+                _StagedHandle(path, True, False, False, bytearray(), False, 0, ino=self._ino(path))
+            )
+            st_dir = {"kind": "dir", "size": 0, "mtime_ns": 0, "ino": self._ino(path)}
             return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st_dir}
         if rerr is not None:
             return _err_reply(seq, rerr)
@@ -610,7 +662,16 @@ class _PathMountAdapter:
                     if want_write:
                         return _err_reply(seq, Errno.EISDIR)
                     h = self._alloc_handle(
-                        _StagedHandle(path, True, False, False, bytearray(), False, st["mtime_ns"])
+                        _StagedHandle(
+                            path,
+                            True,
+                            False,
+                            False,
+                            bytearray(),
+                            False,
+                            st["mtime_ns"],
+                            ino=st["ino"],
+                        )
                     )
                     return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st}
                 if want_dir:
@@ -630,8 +691,10 @@ class _PathMountAdapter:
                 return _err_reply(seq, werr)
             return self._opened_empty_reply(seq, path, append)
         if rerr == Errno.EISDIR and not want_write:
-            h = self._alloc_handle(_StagedHandle(path, True, False, False, bytearray(), False, 0))
-            st_dir = {"kind": "dir", "size": 0, "mtime_ns": 0, "ino": _path_ino(path)}
+            h = self._alloc_handle(
+                _StagedHandle(path, True, False, False, bytearray(), False, 0, ino=self._ino(path))
+            )
+            st_dir = {"kind": "dir", "size": 0, "mtime_ns": 0, "ino": self._ino(path)}
             return {"seq": seq, "kind": "fs", "reply": "opened", "handle": h, "stat": st_dir}
         if rerr is not None:
             return _err_reply(seq, rerr)
@@ -711,7 +774,7 @@ class _PathMountAdapter:
                 "kind": "dir" if st.is_dir else "file",
                 "size": 0 if st.is_dir else len(st.buf),
                 "mtime_ns": st.mtime_ns,
-                "ino": _path_ino(st.path),
+                "ino": st.ino,
             },
         }
 

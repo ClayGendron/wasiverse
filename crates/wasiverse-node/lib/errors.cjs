@@ -124,8 +124,7 @@ function assertNoBigInt(value, fieldPath) {
   }
 }
 
-// The errors a mount's code may give a file call: Python's `Errno`, with the two Node's own
-// adapter and Node's file calls give besides, a closed handle and a loop of links. The name a
+// The errors a mount's code may give a file call, the same ones Python's `Errno` names: the name a
 // Node error carries in `code`, and the library's name for it.
 const ERRNO_NAMES = {
   EACCES: "Acces",

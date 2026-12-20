@@ -1,10 +1,13 @@
-// Run each case of `adapters.json` through Node's path adapter, over the in-memory provider the
-// Python side builds the same way, and print what the program saw and what the provider was
-// asked, one row for each case, as JSON.
+// Run each case of `adapters.json` through Node's path adapter, over the in-memory providers the
+// Python side builds the same way, writable at `/w` and read-only at `/r`, and print what the
+// program saw and what each provider was asked, as JSON. Each case runs three ways: `run`,
+// `runAsync` over a provider whose functions return promises, and `runAsync` over one whose
+// functions do not. A case that cancels runs through `runAsync` alone, since only it takes a
+// signal.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Mount, run, runAsync } from "../crates/wasiverse-node/index.mjs";
+import { Errno, Mount, run, runAsync } from "../crates/wasiverse-node/index.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cases = JSON.parse(fs.readFileSync(path.join(here, "adapters.json"), "utf8")).cases;
@@ -21,8 +24,8 @@ function parentOf(p) {
 // A folder tree in memory that logs each call it answers, and aborts `controller` when it is
 // asked the call `cancelOn` names.
 class Tree {
-  constructor(c, controller) {
-    this.fileBytes = new Map(Object.entries(c.files).map(([p, text]) => [p, Buffer.from(text)]));
+  constructor(c, files, controller) {
+    this.fileBytes = new Map(Object.entries(files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
     this.denied = new Set(c.denied || []);
     this.raises = c.raises || {};
     this.folders = new Set(["/"]);
@@ -32,17 +35,19 @@ class Tree {
     this.log = [];
     this.cancelOn = c.cancel_on;
     this.controller = controller;
+    this.writeReturns = c.write_returns;
+    this.rootIsFile = Boolean(c.root_is_file);
   }
 
   // Log the call, and throw the trouble the case sets for its path: EACCES for a denied path,
-  // or the error it raises.
+  // or the error it raises: one whose code is the errno it names, or a `TypeError`.
   asked(entry) {
     this.log.push(entry);
     if (this.cancelOn && entry[0] === this.cancelOn[0] && entry[1] === this.cancelOn[1]) {
       this.controller.abort();
     }
     const trouble = this.raises[entry[1]];
-    if (trouble) throw trouble[0] === "EIO" ? fail("EIO", trouble[1]) : new TypeError(trouble[1]);
+    if (trouble) throw trouble[0] === "TypeError" ? new TypeError(trouble[1]) : fail(trouble[0], trouble[1]);
     if (this.denied.has(entry[1])) throw fail("EACCES");
   }
 
@@ -62,6 +67,7 @@ class Tree {
 
   stat(p) {
     this.asked(["stat", p]);
+    if (p === "/" && this.rootIsFile) return { kind: "file" };
     if (this.folders.has(p)) return { kind: "dir" };
     if (this.fileBytes.has(p)) return { kind: "file", size: this.fileBytes.get(p).length };
     throw fail("ENOENT");
@@ -86,6 +92,7 @@ class Tree {
     if (this.folders.has(p)) throw fail("EISDIR");
     if (!this.folders.has(parentOf(p))) throw fail("ENOENT");
     this.fileBytes.set(p, Buffer.from(data));
+    return this.writeReturns;
   }
 
   mkdir(p) {
@@ -123,32 +130,53 @@ class Tree {
   }
 }
 
+// The same tree, whose every function returns a promise.
+class AsyncTree extends Tree {}
+for (const name of ["stat", "list", "read", "write", "mkdir", "remove", "rmdir", "rename"]) {
+  AsyncTree.prototype[name] = async function (...args) {
+    return Tree.prototype[name].apply(this, args);
+  };
+}
+
+// The case that raises each errno must raise every one Node's `Errno` names.
+const everyErrno = cases.find((c) => c.id === "every_errno_a_provider_raises_is_the_programs_answer");
+const raised = Object.keys(everyErrno.raises).map((p) => p.slice(1)).sort();
+if (JSON.stringify(raised) !== JSON.stringify(Object.keys(Errno).sort())) {
+  throw new Error(`the errno case raises ${raised}, and Errno names ${Object.keys(Errno).sort()}`);
+}
+
 const rows = [];
-for (const c of cases) {
-  const controller = new AbortController();
-  const tree = new Tree(c, controller);
-  const o = c.options || {};
-  const options = { mounts: [new Mount(tree, "/w", { writable: true })] };
-  if (o.max_staged_bytes !== undefined) options.maxStagedBytes = o.max_staged_bytes;
-  if (o.max_fuel !== undefined) options.maxFuel = o.max_fuel;
-  let done;
-  if (c.cancel_on) {
-    options.signal = controller.signal;
-    done = await runAsync("python", ["-c", c.code], options);
-  } else {
-    done = run("python", ["-c", c.code], options);
+for (const mode of ["sync", "async", "async_sync"]) {
+  for (const c of cases) {
+    const controller = new AbortController();
+    const Kind = mode === "async" ? AsyncTree : Tree;
+    const tree = new Kind(c, c.files, controller);
+    const readOnly = new Kind(c, c.read_only_files || {}, controller);
+    const o = c.options || {};
+    const options = { mounts: [new Mount(tree, "/w", { writable: true }), new Mount(readOnly, "/r")] };
+    if (o.max_staged_bytes !== undefined) options.maxStagedBytes = o.max_staged_bytes;
+    if (o.max_fuel !== undefined) options.maxFuel = o.max_fuel;
+    if (c.cancel_on) options.signal = controller.signal;
+    const done =
+      mode === "sync" && !c.cancel_on
+        ? run("python", ["-c", c.code], options)
+        : await runAsync("python", ["-c", c.code], options);
+    rows.push({
+      mode,
+      id: c.id,
+      exit_code: done.exitCode,
+      stopped: done.stopped,
+      stdout: done.stdout.toString("utf8"),
+      stderr: done.stderr.toString("utf8"),
+      asked: tree.log,
+      read_only_asked: readOnly.log,
+      tree: tree.tree(),
+      read_only_tree: readOnly.tree(),
+      calls: done.files.calls,
+      refused: done.files.refused.map((r) => [r.mount, r.method, r.paths, r.errno, r.at, r.cause]),
+      refused_total: done.files.refusedTotal,
+      faults: done.files.faults.map((f) => [f.method, f.path, f.error]),
+    });
   }
-  rows.push({
-    id: c.id,
-    exit_code: done.exitCode,
-    stopped: done.stopped,
-    stdout: done.stdout.toString("utf8"),
-    stderr: done.stderr.toString("utf8"),
-    asked: tree.log,
-    tree: tree.tree(),
-    calls: done.files.calls,
-    refused: done.files.refused.map((r) => [r.mount, r.method, r.paths, r.errno, r.at, r.cause]),
-    faults: done.files.faults.map((f) => [f.method, f.path, f.error]),
-  });
 }
 process.stdout.write(JSON.stringify(rows));

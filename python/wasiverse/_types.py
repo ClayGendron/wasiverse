@@ -85,6 +85,7 @@ class Errno(enum.IntEnum):
     """Closed set of WASI preview1 errno values a mount provider may return."""
 
     EACCES = 2
+    EBADF = 8
     EBUSY = 10
     ECANCELED = 11
     EDQUOT = 19
@@ -93,6 +94,7 @@ class Errno(enum.IntEnum):
     EINVAL = 28
     EIO = 29
     EISDIR = 31
+    ELOOP = 32
     ENAMETOOLONG = 37
     ENOENT = 44
     ENOSPC = 51
