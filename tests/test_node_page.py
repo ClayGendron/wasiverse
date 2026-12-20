@@ -92,14 +92,15 @@ def _exports() -> set[str]:
     return set(re.findall(declared, types, re.M))
 
 
-def test_the_names_after_the_types_table_are_the_packages_exports() -> None:
-    """The paragraph after the Types table names constants and functions of the package. Each
-    sentence there begins with one of its exports."""
+def test_the_names_in_the_constants_and_functions_tables_are_the_packages_exports() -> None:
+    """The Constants and Functions tables name constants and functions of the package. Each
+    row there begins with one of its exports."""
     text = PAGE.read_text(encoding="utf-8")
-    table = text.index("| Type | What it holds |")
-    paragraph = text[table:].split("\n\n", 1)[1].split("\n\n", 1)[0]
-    named = re.findall(r"(?:^|\. )`(\w+)", paragraph)
-    assert len(named) >= 4, paragraph
+    named = []
+    for header in ("| Constant | What it holds |", "| Function | What it does |"):
+        table = text[text.index(header) :].split("\n\n", 1)[0]
+        named += re.findall(r"^\| `(\w+)", table, re.M)
+    assert len(named) >= 4, named
     assert sorted(set(named) - _exports()) == []
 
 

@@ -87,7 +87,7 @@ A mount is a folder whose files come from your code. `new Mount(source, sandboxP
 - `list(path)` returns the folder's entries, each `{ name, kind }`.
 - `read(path)` returns the file's bytes, as a `Buffer` or a string.
 
-Paths are relative to the mount and begin with `/`. A function that throws an error whose `code` is one of `Errno`'s names gives the program that error. `Errno.ENOENT` is a missing file, and any other error reaches it as `EIO`. `stat` answers `"dir"` for every folder your paths imply, even where a flat store keeps no entry for it. Otherwise a program's `..` and `chdir` there fail.
+Paths are relative to the mount and begin with `/`. A function that throws an error whose `code` is one of `Errno`'s names gives the program that error. `Errno.ENOENT` is a missing file, and any other error reaches it as `EIO`.
 
 ```js
 import { Errno, Mount, run } from "wasiverse";
@@ -348,6 +348,8 @@ true
 | `ERR_WASIVERSE_SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `ERR_WASIVERSE_SNAPSHOT_FAILED` | A snapshot the program could not take |
+| `ERR_WASIVERSE_TOOL_ERROR` | Thrown by your tool or gate as a `ToolError`. The program reads it, and the call does not fail |
+| `ERR_WASIVERSE_TOOL_DENIED` | Thrown by your tool or gate as a `ToolDenied`. The program reads it as a denial, and the call does not fail |
 | `ERR_WASIVERSE_INVALID` | A wrong argument or option |
 | `ERR_WASIVERSE_INVALID_STATE` | A call at the wrong moment, such as a step of a run that has ended |
 | `ERR_WASIVERSE_INVALID_GRANT` | A grant, a mount, or a working directory that is refused |
@@ -355,14 +357,14 @@ true
 | `ERR_WASIVERSE_POOL_EXHAUSTED` | A pooled `Wasiverse` with every slot in use |
 | `ERR_WASIVERSE_PROTOCOL` | A program that broke the protocol with its host |
 | `ERR_WASIVERSE_RUNTIME` | Any other failure |
-| `ERR_WASIVERSE_UNSUPPORTED_PLATFORM` | A platform with no native package |
+| `ERR_WASIVERSE_UNSUPPORTED_PLATFORM` | Loading the package on a platform with no native package. The message lists the supported platforms |
 | `ERR_WASIVERSE_NATIVE_PACKAGE_MISSING` | A platform package that is not installed |
 
 A call also fails with `ERR_WASIVERSE_RUNTIME`, and runs no program code, when your process put its own handler on a signal such as `SIGSEGV` after the engine started. A fault in a program could reach that handler and end or hang the process. The engine starts at `new Wasiverse()`, or at the first call such as `catalog()` of the functions the package exports. Install your handler before that, and the engine passes it every fault that is not a program's.
 
 `ToolError` and `ToolDenied` carry the codes `ERR_WASIVERSE_TOOL_ERROR` and `ERR_WASIVERSE_TOOL_DENIED`. A `ToolDenied` is a `ToolError` that the program reads as a denial. Your tool or gate throws them. The program receives them, and the call does not fail.
 
-An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `closed`, `idle`, or `quit`. An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [Results and Errors](results.md#every-value-of-stopped) lists every value of `stopped`.
+An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `closed`, `idle`, or `quit`. An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
 
 ## Reference
 
@@ -370,83 +372,168 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 
 | Function | What it does |
 |---|---|
-| `download(names, { fromDir })` | Downloads programs and checks each file, and resolves to the files. With `fromDir`, it reads a release's files from that folder |
+| `download(names, { fromDir })` | Downloads programs and checks each file, and resolves to a `DownloadedFile` for each. With `fromDir`, it reads a release's files from that folder |
 | `run(program, args, options)` | Runs a program and returns a `Completed` |
 | `runAsync(program, args, options)` | The same, off the JavaScript thread, as a promise |
 | `runWasm(wasm, args, options)` | Runs a WebAssembly file of your own, from its bytes or its path |
 | `runWasmAsync(wasm, args, options)` | The same, as a promise |
 | `openSession(program, options)` | Opens a session |
-| `makeSnapshot(program, from, options)` | Makes a `Snapshot` from `{ code }` or `{ packages }` |
-| `tool(spec)` | Makes a tool |
+| `makeSnapshot(program, from, options)` | Makes a `Snapshot` from a `SnapshotFrom`, in a session of its own that takes the options of a session |
+| `tool(spec)` | Makes a `Tool` from a `ToolSpec` |
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program |
 | `manual(name)` | Returns a program's manual, or `null` for an unknown name |
-| `stats()` | Returns the process's counters, `toolThreadsRunning` and `toolCallsLeftRunning` among them |
+| `stats()` | Returns the process's counters, as `Stats` |
+| `deterministic(seed)` | Returns every field of `determinism` fixed for a 32-byte seed, the same preset the other libraries give |
 
 ### Options of a Run
 
-| Option | What it does | Default |
-|---|---|---|
-| `stdin` | What the program reads on standard input, a `Buffer` or a string | none |
-| `env` | The program's environment | empty |
-| `grants` | Folders of your machine, each `{ hostPath, sandboxPath, writable }` | none |
-| `mounts` | Folders served from memory or by your code, each a `Mount` | none |
-| `cwd` | The folder the program starts in | `/` |
-| `root` | A writable folder the program sees as `/`, `true` for a private one, as [The Sandbox](sandbox.md#a-folder-as) explains | `false` |
-| `timeoutMs` | Time limit, in milliseconds, or `null` for none | 60,000 |
-| `maxFuel` | Compute limit, in instructions | none |
-| `maxMemoryBytes` | Memory limit | 1 GiB |
-| `maxOutputBytes` | Bytes kept of each output stream | 16 MiB |
-| `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
-| `maxFileCalls` | File-call limit | 10,000 |
-| `maxOpenFiles` | Limit on files open at once | 1,024 |
-| `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `maxMemoryBytes` if smaller |
-| `tools` | Tools the program may call | none |
-| `gate` | Your function that sees each tool call first | none |
-| `maxToolRequests` | Tool-call limit | 1,000 |
-| `maxToolRequestBytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
-| `onHostCall` | Your function that answers each host call. It takes the request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none |
-| `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB |
-| `onOutput` | Receives each piece of output as it is written | none |
-| `signal` | An `AbortSignal` that stops the run | none |
-| `snapshot` | A `Snapshot` to start from | none |
-| `determinism` | Seeds random bytes and fixes clocks for repeatable runs | none |
-| `results` | Keep Python's last value and its displays in the `Completed` | `false` |
-| `figures` | With `results`, add a display for each figure shown | `false` |
-| `importPath` | Folders the Python program imports from | none |
-| `localImports` | Let a Python script import the files beside it | `false` |
+`run` and `runAsync` take these options. The last two columns say which of them `openSession` and `runWasm` take too.
+
+| Option | What it does | Default | Session | `runWasm` |
+|---|---|---|---|---|
+| `stdin` | What the program reads on standard input, a `Buffer` or a string | none | no | yes |
+| `env` | The program's environment | empty | yes | yes |
+| `grants` | Folders of your machine, each a `Grant` | none | yes | yes |
+| `mounts` | Folders served from memory or by your code, each a `Mount` | none | yes | yes |
+| `cwd` | The folder the program starts in | `/` | yes | yes |
+| `root` | A writable folder the program sees as `/`, `true` for a private one, as [A Folder as `/`](sandbox.md#a-folder-as) explains | `false` | yes | yes |
+| `timeoutMs` | Time limit, in milliseconds, or `null` for none | 60,000 | yes | yes |
+| `maxFuel` | Compute limit, in instructions | none | yes | yes |
+| `maxMemoryBytes` | Memory limit | 1 GiB | yes | yes |
+| `maxOutputBytes` | Bytes kept of each output stream | 16 MiB | yes | yes |
+| `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` | no | yes |
+| `maxFileCalls` | File-call limit | 10,000 | yes | yes |
+| `maxOpenFiles` | Limit on files open at once | 1,024 | yes | yes |
+| `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `maxMemoryBytes` if smaller | yes | yes |
+| `tools` | Tools the program may call | none | yes | yes |
+| `gate` | Your function that sees each tool call first, as a `ToolCall` | none | yes | yes |
+| `maxToolRequests` | Tool-call limit | 1,000 | yes | yes |
+| `maxToolRequestBytes` | Limit on the bytes of all tool requests in a run | 16 MiB | yes | yes |
+| `onHostCall` | Your function that answers each host call. It takes the request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none | yes | yes |
+| `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB | yes | yes |
+| `onOutput` | Receives each piece of output as it is written, as an `OutputChunk` | none | no | yes |
+| `signal` | An `AbortSignal` that stops the run | none | no | yes |
+| `snapshot` | A `Snapshot` to start from | none | yes | no |
+| `determinism` | Seeds random bytes and fixes clocks for repeatable runs, as `Determinism` | none | yes | yes |
+| `results` | Keep Python's last value and its displays in the `Completed` | `false` | yes | yes |
+| `figures` | With `results`, add a display for each figure shown | `false` | yes | yes |
+| `importPath` | Folders the Python program imports from | none | yes | no |
+| `localImports` | Let a Python script import the files beside it | `false` | yes | no |
 
 An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`.
 
 `null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
 
-`runWasm` also takes `entrypoint`, and `allowHostCall`, which lets a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`. `openSession` takes the same options, apart from `stdin`, `outputKeep`, `onOutput`, and `signal`, and three of its own, `idleTimeoutMs`, `lifetimeMs`, and `shutdownTimeoutMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. The shutdown calls none of your tools, gates, or host functions, as [Sessions and Snapshots](sessions.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. A session that garbage collection or the process's exit closes still runs its shutdown, but cannot call your JavaScript, so its file calls to a mount you serve fail with `ENOSYS`. A turn that quits runs the shutdown too. `session.run` serves your mounts there, as `close()` does. `session.runAsync` runs it off JavaScript's thread, so there too a mount you serve gets none of the shutdown's file calls. What the shutdown prints is dropped. A turn, `session.run(code, options)`, takes `stdin`, `timeoutMs`, `maxFuel`, `maxOutputBytes`, `outputKeep`, `onOutput`, and `signal`. A turn's limit you leave out is the session's.
+### Options of a WebAssembly File
 
-`determinism` takes `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing. `deterministic(seed)` returns them all fixed, the same preset the other libraries give.
+`runWasm` and `runWasmAsync` also take these two.
 
-### Mounts
+| Option | What it does | Default |
+|---|---|---|
+| `entrypoint` | Where the file starts. `"command"` is its `_start`, `"reactor"` calls `_initialize` and then its `run` export, and any other name calls the export of that name | `"command"` |
+| `allowHostCall` | Lets a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`. Its requests are then told there is no host | `false` |
 
-`new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. The source is one of three kinds.
+### Options of a Session
 
-| Source | What it serves |
-|---|---|
-| `new MemorySource(files, dirs)` | Files from memory, by path, and empty folders |
-| `{ stat, list, read }` | Files your code serves by path, a `FileProvider`. A `Stat`'s `kind` is `"file"` or `"dir"`. A `WritableFileProvider` adds `write`, `mkdir`, `remove`, `rmdir`, and `rename` |
-| `{ handle(request) }` | Every file call, answered by your code, a `HandleFileProvider` |
+`openSession` and `makeSnapshot` also take these three.
 
-### Types
+| Option | What it does | Default |
+|---|---|---|
+| `idleTimeoutMs` | How long the session may go with no turn before it ends, or `null` for no limit | 900,000, which is 15 minutes |
+| `lifetimeMs` | How long the session may live from its opening, or `null` for no limit | none |
+| `shutdownTimeoutMs` | How long the program's own shutdown may take at a close. It takes no `null` | 5,000 |
+
+The shutdown calls none of your tools, gates, or host functions, as [When a Session Ends](sessions.md#when-a-session-ends) says. `close()` serves your mounts during the shutdown, as `run` does, so a function that returns a promise cannot be awaited there. A session that garbage collection or the process's exit closes still runs its shutdown, but cannot call your JavaScript, so its file calls to a mount you serve fail with `ENOSYS`.
+
+### Options of a Turn
+
+`session.run(code, options)` and `session.runAsync(code, options)` take these. A limit you leave out is the session's, and `null` lifts it for the turn.
+
+| Option | What it does | Default |
+|---|---|---|
+| `stdin` | What the turn reads on standard input, a `Buffer` or a string | none |
+| `timeoutMs` | Time limit, in milliseconds | the session's |
+| `maxFuel` | Compute limit, in instructions | the session's |
+| `maxOutputBytes` | Bytes kept of each output stream | the session's |
+| `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
+| `onOutput` | Receives each piece of output as it is written | none |
+| `signal` | An `AbortSignal` that stops the turn | none |
+
+### Options of a Store
+
+`new Wasiverse(options)` takes these.
+
+| Option | What it does | Default |
+|---|---|---|
+| `store` | The folder of [the store](store.md#the-store) | `$WASIVERSE_STORE`, or your platform's folder |
+| `cacheDir` | The folder of [the cache](store.md#the-cache) of compiled programs | the default cache |
+| `disableCache` | Keep no compiled programs | `false` |
+| `pooling` | Keep instances ready in a pool, each of at most 1 GiB, for many runs at once | `false` |
+
+### Types of a Result
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, `tools`, `value`, `displays`, and `displaysTruncated` |
+| `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, a `FileRecord`, `tools`, a `ToolRecord` or `null` when no tools were served, and with `results` the `value`, `displays`, and `displaysTruncated`. [The Result](results.md#the-result) gives the meaning of each field |
 | `Display` | `data`, the content by MIME type, `truncated`, the types cut to fit, and `stdoutAt` and `stderrAt`, the bytes of each stream written before it |
-| `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
-| `Session` | `run`, `runAsync`, `snapshot`, `close`, `program`, `endedReason`, and `shutdownOutcome` |
-| `Snapshot` | `check()`, `save(path)`, `Snapshot.load(path)`, `memory`, and `origin`, which names the program that made it |
-| `Tool` | What `tool` made, with its name, description, schemas, and `timeoutMs` |
-| `ToolError`, `ToolDenied` | The errors a tool throws to fail a call or to deny it |
+| `OutputChunk` | What `onOutput` receives. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit |
+| `FileRecord` | [The file record](sandbox.md#the-file-record) of a run or a turn. `calls` counts the program's file calls by name, `faults` lists each `FileFault`, `refused` lists each `RefusedWrite`, and `refusedTotal` counts every refused write |
+| `FileFault` | A call your code answered wrongly. `method` is the call, `path` the path in the sandbox, and `error` the reason |
+| `RefusedWrite` | A write that did not reach its folder. `mount` is the path of the mount or grant, `method` the call, `paths` the paths in the sandbox, `errno` the error, such as `"EPERM"`, `at` where it was refused, and `cause` why |
+| `ToolRecord` | The record of a run's tool requests. `requests` counts them all, `outcomes` lists the first 1,000, each a `ToolOutcome`, `unlisted` counts those past the first 1,000, and `abandoned` counts every call answered while its tool ran on |
+| `ToolOutcome` | One request. `seq` is its number, from 1, and `op` is `"list"`, `"call"`, or `null` when the request was not read. `tool` is the tool's name, `outcome` is `"ok"` or the kind of failure the program was told, and `message` what it was told. `requestBytes` and `responseBytes` are the sizes, `fault` is the first line of an error not meant for the program, and `abandoned` says whether the tool still ran when the program was answered |
+
+### Types of a Mount
+
+| Type | What it holds |
+|---|---|
+| `Grant` | A folder of your machine. `hostPath` names it, `sandboxPath` is where the program sees it, and `writable` lets the program write there |
+| `Mount` | `new Mount(source, sandboxPath, { writable })` serves a folder the program sees at `sandboxPath`. It keeps `source`, `sandboxPath`, `writable`, and `kind`, which is `"memory"` for a `MemorySource`, `"paths"` for a `FileProvider`, and `"handles"` for a `HandleFileProvider` |
+| `MemorySource` | `new MemorySource(files, dirs)` serves files from memory. `files` maps each path to its content, a `Buffer`, a `Uint8Array`, or a string, and `dirs` lists the empty folders |
+| `FileProvider` | A folder your code serves by path. `stat(path)` returns a `Stat`, `list(path)` returns the folder's entries, each a `PathListEntry`, and `read(path)` returns the file's bytes |
+| `WritableFileProvider` | A `FileProvider` that also keeps the program's writes, with `write(path, data)`, `mkdir(path)`, `remove(path)`, `rmdir(path)`, and `rename(oldPath, newPath)` |
+| `HandleFileProvider` | `handle(request)` answers every file call by open handle, for code that keeps its own file table. Each request is an object as the engine writes it |
+| `Stat` | What `stat` returns. `kind` is `"file"` or `"dir"`, a file when left out. `size` is the file's size, `atimeNs`, `mtimeNs`, and `ctimeNs` its times in nanoseconds, and `inode` and `nlink` its number and its count of links |
+| `PathListEntry` | One entry of a folder. `name` is its name, and `kind` is `"file"` or `"dir"`, a file when left out |
+
+### Types of a Tool
+
+| Type | What it holds |
+|---|---|
+| `ToolSpec` | What `tool` takes. `name` is a letter, then up to 63 letters, digits, or underscores. `description` tells the program what the tool does. `inputSchema` is the JSON Schema of the arguments, and `outputSchema` that of the value. `fn` answers a call, and `timeoutMs` limits how long an async run waits for it. `validatesInput` says that `fn` checks its own arguments, so the schema is not checked. `readOnly`, `destructive`, `idempotent`, and `openWorld` are labels that describe the tool to the program, and they grant nothing |
+| `Tool` | What `tool` makes. It keeps the spec's `name`, `description`, `inputSchema`, `outputSchema`, `timeoutMs`, `validatesInput`, `readOnly`, `destructive`, `idempotent`, and `openWorld` |
+| `ToolCall` | One call, as the gate sees it. `seq` is its number, `tool` the `Tool`, `arguments` the arguments, and `requestBytes` the size of the request |
+| `ToolError` | `new ToolError(message)` fails a call, and the program reads the message as the tool's error. Its `code` is `ERR_WASIVERSE_TOOL_ERROR` |
+| `ToolDenied` | `new ToolDenied(message)` denies a call. It is a `ToolError` that the program reads as a denial, and its `code` is `ERR_WASIVERSE_TOOL_DENIED` |
+
+### Types of a Session and a Snapshot
+
+| Type | What it holds |
+|---|---|
+| `Session` | `run(code, options)` runs a turn, and `runAsync(code, options)` runs one without blocking. `snapshot()` keeps the session's memory. `close()` and `session[Symbol.dispose]()` end it. `program` names the program, `endedReason` says why the session ended, or is `null` while it lives, and `shutdownOutcome` says how the program's shutdown went, `"finished"`, `"stopped"`, or `"skipped"`, or is `null` before the end |
+| `Snapshot` | A session's memory. `origin` is its `SnapshotOrigin`, and `memory` the program's memory as a `Buffer`. `save(path)` writes it to a file with owner-only permissions, and `Snapshot.load(path)` reads it back. `check()` checks that the program that made it is still in the store with the same files |
+| `SnapshotOrigin` | Where a snapshot came from. `program` made it, and `madeFrom` is `"session"` for a session's memory between turns or `"code"` for code run once. `code` and `codeSha256` are that code, and `codeFuelUsed` the instructions it ran. `memoryBytes` and `memorySha256` describe the memory. `home`, `sandboxPaths`, and `envNames` are the program's home folder, the paths of its folders, and the names of its environment variables. `wasmSha256` and `librarySha256` name the program's files, and `wasiverseVersion` the engine. `madeAt` is when, and `parentMemorySha256` names the snapshot it started from, or is `null` |
+| `SnapshotFrom` | What `makeSnapshot` takes, `{ code }` to run, or `{ packages }` to import, a list of names or `null` for every package |
+
+### Other Types
+
+| Type | What it holds |
+|---|---|
+| `Wasiverse` | `new Wasiverse(options)` holds a store and a cache, as the options of a store say. Its methods are the functions above: `download`, `run`, `runAsync`, `runWasm`, `runWasmAsync`, `openSession`, `makeSnapshot`, `packages`, `catalog`, `manual`, and `stats` |
+| `WasiverseError` | The `Error` the package throws. `code` is its `ErrorCode`, and `reason` and `completed` come with some codes, as [Errors](#errors) says |
+| `ErrorCode` | A code of the errors table, as a string |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, `imports`, and `toString()`, the package as one line |
-| `Wasiverse` | A store and a cache, with every function above as a method |
+| `DownloadedFile` | One file `download` checked and keeps. `program` and `role` say whose file it is and what for, `path` is where the store keeps it, and `sha256` and `sizeBytes` describe it |
+| `Stats` | What `stats` returns. `compiled`, `loadedFromCache`, and `writtenToCache` count compiled programs, `snapshotsMade` and `snapshotStarts` count snapshots, and `sessionsOpen` counts open sessions. `toolThreadsRunning` counts the tool calls whose threads still run, and `toolCallsLeftRunning` those answered as timed out or cancelled that have not ended |
+| `Determinism` | `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing |
+| `CommonOptions` | The options a run and a session share, those the Session column marks apart from `snapshot` |
 
-`ERROR_CODES` holds the error codes by name. `Errno` holds the errors a mount's function may throw, by their names, such as `ENOENT`. `PROTOCOL_VERSION` is the version of the tool protocol, 1. `deterministic(seed)` returns the fixed `determinism` preset.
+### Constants
+
+| Constant | What it holds |
+|---|---|
+| `ERROR_CODES` | The error codes by name, such as `ERROR_CODES.UNKNOWN_PROGRAM` |
+| `Errno` | The errors a mount's function may throw, by name, as the `code` of what it throws: `EACCES`, `EBADF`, `EBUSY`, `ECANCELED`, `EDQUOT`, `EEXIST`, `EFBIG`, `EINVAL`, `EIO`, `EISDIR`, `ELOOP`, `ENAMETOOLONG`, `ENOENT`, `ENOSPC`, `ENOSYS`, `ENOTDIR`, `ENOTEMPTY`, `ENOTSUP`, `EPERM`, `EROFS`, `ESTALE`, `ETIMEDOUT`, and `EXDEV`. EOPNOTSUPP is read as `ENOTSUP` |
+| `PROTOCOL_VERSION` | The version of the tool protocol, 1 |
