@@ -1,0 +1,98 @@
+# Wasiverse's development project: the tools its tests, its CI and its documentation site run
+# with. It builds and ships nothing (`package = false`), so `uv sync` installs the tools alone.
+# The wheel is python/pyproject.toml's, built by maturin from the Rust crate; a test run installs
+# that wheel into this project's environment. wasi-python, under wasi-python/, has its own.
+[project]
+name = "wasiverse-development"
+version = "0"
+description = "The tools wasiverse is tested, linted and documented with; never published."
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+# mypy type-checks the Python library (`mypy --strict python/wasiverse`); pinned exactly, since a
+# mypy release changes which lines are errors and the check must give the same verdict on every
+# machine and on CI. pytest-xdist runs the suite on several cores (`-n 4`). wasmtime-py turns the
+# text of a module into its binary for the checks of the build's own binary readers and for the
+# hostile programs; its major version is the one the Rust crates embed.
+dev = [
+    "mypy==1.19.1",
+    "pytest>=8",
+    "pytest-xdist==3.8.0",
+    "ruff>=0.12",
+    "wasmtime>=51,<52",
+]
+# The release workflow's linters, run on its YAML and on the shell of every `run:` step by
+# wasiverse-ci.yml's lint job: actionlint, shellcheck (which actionlint calls on each step when
+# it is on the path) and pyyaml, which the checks of the workflows read them with. Pinned exactly,
+# since a linter release changes which lines are errors.
+release-lint = [
+    "actionlint-py==1.7.12.25",
+    "pyyaml==6.0.3",
+    "shellcheck-py==0.12.0.1",
+]
+# The documentation site's builder, only for `mkdocs build`; pinned exactly, since a theme
+# release changes the rendered site and the strict build's verdict.
+docs = [
+    "mkdocs==1.6.1",
+    "mkdocs-material==9.7.7",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# Linted and formatted where wasiverse's CI runs ruff: python/, tests/, guests/, conformance/,
+# release/, the guest package (recipes/guest/) and scripts/. The guest package stays compatible
+# with Python 3.11, since checks load it on the host's Python. The rest of recipes/ is other
+# projects' shapes (stand-ins, shims, patches) and is left alone; its files are named one by one,
+# since ruff's `recipes/*.py` would also match inside recipes/guest/. Four scripts are left out
+# for good: two measurements of native speed and the two tools that regenerate the OpenBLAS
+# patch, each run by hand, never by the build. wasi-python/ is the older product, linted by its
+# own project file.
+src = ["recipes/guest", "scripts", "release"]
+extend-exclude = [
+    "recipes/mmap_stub.py",
+    "recipes/numpy_host_shim.py",
+    "recipes/reactor_bootstrap.py",
+    "recipes/ctypes_stand_in",
+    "recipes/patches",
+    "scripts/bench_native.py",
+    "scripts/bench_native_pandas.py",
+    "scripts/openblas_make_void.py",
+    "scripts/audit_openblas_void.py",
+    "build",
+    "downloads",
+    "context",
+    "wasi-python",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "TID252"]
+
+# Imports name their module in full everywhere ruff lints. The guest package is the one
+# exception: the guest imports it as `host`, from the zip, and the checks load the same files
+# under a private name of their own, so its imports of one another stay relative, resolved
+# against whichever name loaded it.
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.per-file-ignores]
+"recipes/guest/host/*.py" = ["TID252"]
+
+[tool.mypy]
+python_version = "3.11"           # the floor requires-python names; one target on every host
+platform = "linux"                # one platform's narrowing on every host
+strict = true
+files = ["python/wasiverse"]
+cache_dir = "build/.mypy_cache"   # build/ is git-ignored: artifacts never live in git
+# A suppression names the error it silences, so no other error on its line hides behind it.
+enable_error_code = ["ignore-without-code"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: a long guest run or a build of a program; skipped by -m 'not slow'",
+]
