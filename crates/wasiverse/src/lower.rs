@@ -62,28 +62,38 @@ pub(crate) fn grants(grants: &[Grant]) -> Vec<HostGrant> {
 }
 
 /// The engine's mounts for the caller's, and the table of those the caller serves. Their sandbox
-/// paths were checked with the call's other options, before any work.
+/// paths were checked with the call's other options, before any work. A memory mount's files
+/// are copied, since the options keep them.
 pub(crate) fn mounts(
     mounts: &[Mount],
+    staged_bytes: usize,
+) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
+    owned_mounts(mounts.to_vec(), staged_bytes)
+}
+
+/// The engine's mounts, as [`mounts`] gives them, from mounts the caller no longer needs. A
+/// memory mount's files move into the engine, so a run holds no second copy of them.
+pub(crate) fn owned_mounts(
+    mounts: Vec<Mount>,
     staged_bytes: usize,
 ) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
     let budget = StagedByteBudget::new(staged_bytes);
     let mut specs = Vec::with_capacity(mounts.len());
     let mut table = ProviderTable::default();
-    for (i, m) in mounts.iter().enumerate() {
-        let backend = match &m.source {
+    for (i, m) in mounts.into_iter().enumerate() {
+        let backend = match m.source {
             MountSource::Memory(files) => {
                 let mem = MemFs::with_budget(m.writable, budget.clone());
                 for (path, bytes) in files {
                     match path.strip_suffix('/') {
                         Some(dir) => mem.add_dir(dir.trim_start_matches('/')),
-                        None => mem.add_file_bytes(path.trim_start_matches('/'), bytes.clone()),
+                        None => mem.add_file_bytes(path.trim_start_matches('/'), bytes),
                     }
                 }
                 MountBackend::Inline(mem.into_arc())
             }
             MountSource::Zip(path) => {
-                let bytes = std::fs::read(path)
+                let bytes = std::fs::read(&path)
                     .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
                 let zip = ZipFs::from_bytes_with_budget(bytes, budget.clone())
                     .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
@@ -93,7 +103,7 @@ pub(crate) fn mounts(
                 let mount_id = u32::try_from(i + 1).unwrap_or(u32::MAX);
                 table
                     .by_id
-                    .insert(mount_id, (m.sandbox_path.clone(), Arc::clone(provider)));
+                    .insert(mount_id, (m.sandbox_path.clone(), provider));
                 MountBackend::Host { mount_id }
             }
         };
@@ -895,7 +905,7 @@ impl Started {
         }
     }
 
-    pub(crate) fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
+    pub(crate) fn new(mut opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
         let results = opts
             .results
             .is_on()
@@ -908,8 +918,10 @@ impl Started {
                 opts.max_tool_request_bytes,
             )
         });
-        let (mounts, providers) = crate::lower::mounts(&opts.mounts, opts.staged_bytes_limit())?;
         let writable_home = root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
+        let staged_bytes = opts.staged_bytes_limit();
+        let (mounts, providers) =
+            crate::lower::owned_mounts(std::mem::take(&mut opts.mounts), staged_bytes)?;
         let (root_grant, scratch) = crate::lower::root(opts.root.as_ref())?;
         let mut grants: Vec<_> = root_grant.into_iter().collect();
         grants.extend(crate::lower::grants(&opts.grants));
