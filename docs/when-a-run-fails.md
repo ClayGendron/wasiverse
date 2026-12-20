@@ -291,7 +291,7 @@ snapshot -> SnapshotFailed (open file)
 | A value of `stopped`, such as `timeout`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value |
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |
-| `error` | A turn failed with an error of wasiverse's or of your own code's, which the call raised, and the program could not go on |
+| `error` | A turn failed with an error of wasiverse's or of your own code's, which the call raised, and the program could not go on. A panic in a turn's step, or in your code that answers it, is one |
 | `forked` | The process was forked, and the forked copy closed its copy of the session without running any of it |
 | `snapshot error` | The program was stopped while a snapshot was being made, and could not go on |
 | The program's line, such as `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd`, and ran no code |

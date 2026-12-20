@@ -70,7 +70,8 @@ pub enum SessionEnd {
     /// A turn was stopped, and the session ended with it. The word is the stop's.
     Stopped(StopReason),
     /// `error`: a turn failed with an error of the engine's or the host's, which its call
-    /// returned, and the program could not go on.
+    /// returned, and the program could not go on. A panic in a turn's step, or in the caller's
+    /// code that answers it, ends the session so too.
     Error,
     /// `forked`: the process was forked, and the forked copy's session ended with nothing run.
     Forked,
