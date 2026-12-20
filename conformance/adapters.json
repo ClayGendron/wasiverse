@@ -1181,6 +1181,33 @@
       "expect": {
         "stdout": "a 29\nb 29\nc 29\nd 29\ne 29\nf 29\ng 29\nh 29\n"
       }
+    },
+    {
+      "id": "a_promise_or_coroutine_in_a_run_that_blocks_is_a_fault",
+      "files": {
+        "/s": "s",
+        "/l/k": "",
+        "/r.txt": "r",
+        "/a.txt": "a",
+        "/b.txt": "b"
+      },
+      "blocking": true,
+      "faults_by_place": true,
+      "awaits": [
+        "stat /s",
+        "list /l",
+        "read /r.txt",
+        "mkdir /m",
+        "write /n.txt",
+        "rename /a.txt",
+        "remove /b.txt",
+        "rmdir /e"
+      ],
+      "code": "import os\ndef t(name, f):\n    try:\n        f()\n        print(name, 'ok')\n    except OSError as e:\n        print(name, e.errno)\nt('stat', lambda: os.stat('/w/s'))\nt('list', lambda: os.listdir('/w/l'))\nt('read', lambda: open('/w/r.txt').read())\nos.mkdir('/w/e')\nt('mkdir', lambda: os.mkdir('/w/m'))\nt('create', lambda: open('/w/n.txt', 'w').close())\nt('rename', lambda: os.rename('/w/a.txt', '/w/c.txt'))\nt('remove', lambda: os.remove('/w/b.txt'))\nt('rmdir', lambda: os.rmdir('/w/e'))\n",
+      "expect": {
+        "stdout": "stat 29\nlist 29\nread 29\nmkdir 29\ncreate 29\nrename 29\nremove 29\nrmdir 29\n",
+        "faults_count": 8
+      }
     }
   ]
 }

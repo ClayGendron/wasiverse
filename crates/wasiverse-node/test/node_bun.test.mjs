@@ -2510,6 +2510,120 @@ const CHANGE_REQUESTS = {
   rename: { Rename: { old_path: "/a", new_path: "/b" } },
 };
 
+// A blocking run, a session's blocking turn, and a session's close cannot wait for a promise. A
+// provider function that returns one fails its call as the mount's fault, whichever function it
+// is, with a reason that says so, and its rejection never fires as an unhandled one, which would
+// end a host with no handler for it. A child process counts them, since the test runner has one.
+testCase("a_promise_from_a_path_provider_in_a_blocking_run_is_a_fault_and_never_an_unhandled_rejection", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const url = (p) => JSON.stringify(pathToFileURL(p).href);
+  const script = `
+    import { createRequire } from "node:module";
+    import fs from "node:fs";
+    import { Mount, Wasiverse, runWasm } from ${url(path.resolve(__dirname, "../index.mjs"))};
+    const require = createRequire(${url(CJS_PATH)});
+    const { prepareMounts } = require("./lib/mounts.cjs");
+    const { fsError } = require("./lib/errors.cjs");
+    let unhandled = 0;
+    process.on("unhandledRejection", () => { unhandled += 1; });
+    const later = () => new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("full"), { code: "ENOSPC" })), 1));
+    const missing = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+    // A provider over "/a", a file, and "/d", an empty folder, whose function "late" returns a
+    // promise that rejects.
+    function provider(late) {
+      const p = {
+        stat: (q) => (q === "/" || q === "/d" ? { kind: "dir" } : q === "/a" ? { kind: "file", size: 1 } : missing()),
+        list: () => [],
+        read: (q) => (q === "/a" ? Buffer.from("a") : missing()),
+        write: () => {},
+        mkdir: () => {},
+        remove: () => {},
+        rmdir: () => {},
+        rename: () => {},
+      };
+      p[late] = later;
+      return p;
+    }
+    const open = (q, extra) => ({ Open: { path: q, folder_only: false, follow_symlinks: true, open_flags: {}, access: "ReadOnly", fd_flags: {}, ...extra } });
+    const requests = {
+      stat: { StatPath: { path: "/a", follow_symlinks: true } },
+      list: { Rmdir: { path: "/d" } },
+      read: open("/a"),
+      write: open("/n", { open_flags: { create: true, truncate: true }, access: "WriteOnly" }),
+      mkdir: { Mkdir: { path: "/x" } },
+      remove: { Remove: { path: "/a" } },
+      rmdir: { Rmdir: { path: "/d" } },
+      rename: { Rename: { old_path: "/a", new_path: "/b" } },
+    };
+    const seen = {};
+    for (const [late, request] of Object.entries(requests)) {
+      const adapter = prepareMounts([new Mount(provider(late), "/m", { writable: true })]).served.get("/m");
+      try {
+        seen[late] = adapter.dispatchSync(request);
+      } catch (err) {
+        seen[late] = fsError(err);
+      }
+    }
+    // A whole blocking run, whose create reaches an async write.
+    const wasm = fs.readFileSync(${JSON.stringify(path.join(tmpWasmDir, "write_and_trap.wasm"))});
+    const writer = provider("write");
+    writer.stat = (q) => (q === "/" ? { kind: "dir" } : missing());
+    const done = runWasm(wasm, ["prog"], { mounts: [new Mount(writer, "/", { writable: true })] });
+    seen.run = done.files.faults.map((f) => [f.method, f.error]);
+    // A session's blocking turn, whose create reaches an async write, and a session's close,
+    // whose write of the file the turn left open is async.
+    const wv = new Wasiverse({ store: ${JSON.stringify(dir)}, disableCache: true, [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(manifestPath)} });
+    const turn = provider("write");
+    turn.stat = (q) => (q === "/" ? { kind: "dir" } : missing());
+    const sess = wv.openSession("scribe", { mounts: [new Mount(turn, "/work", { writable: true })] });
+    seen.turn = sess.run("n").files.faults.map((f) => [f.method, f.error]);
+    sess.close();
+    // A close, as a session's close serves it, of a file written while its write was not yet
+    // async.
+    let armed = false;
+    const closing = provider("rename");
+    closing.write = () => (armed ? later() : undefined);
+    const prepared = prepareMounts([new Mount(closing, "/m", { writable: true })]);
+    prepared.budget.limitBytes = 1024;
+    const adapter = prepared.served.get("/m");
+    const { handle } = adapter.dispatchSync(requests.write).Opened;
+    adapter.dispatchSync({ Write: { handle, data: [120], target: "Append" } });
+    armed = true;
+    try {
+      seen.close = adapter.dispatchSync({ Close: { handle, commit: true } });
+    } catch (err) {
+      seen.close = fsError(err);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    seen.unhandled = unhandled;
+    console.log(JSON.stringify(seen));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 60000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    const reason = (method) => `${method}: returned a promise, and a blocking run cannot wait for one: use runAsync`;
+    for (const method of ["stat", "list", "read", "write", "mkdir", "remove", "rmdir", "rename"]) {
+      assert.deepEqual(seen[method], { errno: "Io", message: reason(method), is_fault: true }, method);
+    }
+    assert.deepEqual(seen.run, [["open", reason("write")]]);
+    assert.deepEqual(seen.turn, [["open", reason("write")]]);
+    assert.deepEqual(seen.close, { errno: "Io", message: reason("write"), is_fault: true });
+    assert.equal(seen.unhandled, 0, "every promise a blocking call dropped had its rejection caught");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_value_from_a_change_a_fault", async () => {
   const here = libraryCopy(false);
   const copy = libraryCopy(true);

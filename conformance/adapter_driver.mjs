@@ -201,6 +201,20 @@ function badAnswer(spec) {
   return out;
 }
 
+// Make each call a case names, by function and path, log itself and return a promise that
+// rejects later, as a provider written for `runAsync` does in a run that blocks. Python's test
+// returns a coroutine that would fail.
+function neverAwaited(tree, awaits) {
+  for (const method of new Set(awaits.map((call) => call.split(" ")[0]))) {
+    const plain = tree[method].bind(tree);
+    tree[method] = (p, ...rest) => {
+      if (!awaits.includes(`${method} ${p}`)) return plain(p, ...rest);
+      tree.log.push([method, p]);
+      return new Promise((_, reject) => setTimeout(() => reject(fail("ENOSPC", "full")), 1));
+    };
+  }
+}
+
 // A provider that serves by handle, at `/h`, which logs each request's kind and paths and finds
 // nothing, as Python's does.
 function handleProvider(log) {
@@ -230,9 +244,11 @@ const rows = [];
 for (const mode of ["sync", "async", "async_sync"]) {
   for (const c of cases) {
     const controller = new AbortController();
-    const Kind = mode === "async" ? AsyncTree : Tree;
+    // A case that holds what a run that blocks does runs blocking each way.
+    const Kind = mode === "async" && !c.blocking ? AsyncTree : Tree;
     const tree = new Kind(c, c.files, controller);
     const readOnly = new Kind(c, c.read_only_files || {}, controller);
+    neverAwaited(tree, c.awaits || []);
     const o = c.options || {};
     const options = { mounts: [new Mount(tree, "/w", { writable: true }), new Mount(readOnly, "/r")] };
     const handleAsked = [];
@@ -243,7 +259,7 @@ for (const mode of ["sync", "async", "async_sync"]) {
     if (o.max_fuel !== undefined) options.maxFuel = o.max_fuel;
     if (c.cancel_on) options.signal = controller.signal;
     const done =
-      mode === "sync" && !c.cancel_on
+      (mode === "sync" || c.blocking) && !c.cancel_on
         ? run("python", ["-c", c.code], options)
         : await runAsync("python", ["-c", c.code], options);
     rows.push({

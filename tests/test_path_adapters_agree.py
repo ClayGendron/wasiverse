@@ -7,6 +7,7 @@ through both libraries: Python here, and Node in a child process through
 read-only, at `/r`. Each library runs each case three ways: a run that blocks, an async run
 whose provider is async, and an async run whose provider is not. Python's async run is stopped
 by cancelling its task, which gives no result, so a case that cancels runs blocking in Python.
+A case that holds what a run that blocks does runs blocking in both, each way.
 
 A case names the adapter's rule it holds: the handle table, an open with truncate, a created
 file, a rename or a removal of an open file, the bound on staged bytes, when a write reaches
@@ -19,9 +20,9 @@ colon, every errno a provider may raise, what a method that changes files return
 beside another open file, a read-only mount, the creates, mkdirs, removes, and renames Linux
 refuses, which reach no method that changes anything, an open that asks for a folder, what a
 stat gives and what the adapter makes, an errno a lookup returns, and an emptying open whose
-lookup is refused. The program's output, the calls each provider was asked in their order, the
-providers' trees after the run, and the run's file record must be the same in both, and the
-same each way it runs.
+lookup is refused, and a promise or a coroutine in a run that blocks. The program's output, the
+calls each provider was asked in their order, the providers' trees after the run, and the run's
+file record must be the same in both, and the same each way it runs.
 
 The Node side needs Node and the addon, and is skipped where either is absent. Where
 `WASIVERSE_REQUIRE_JAVASCRIPT` is 1, as in the job that builds the addon, that is a failure.
@@ -294,6 +295,26 @@ def _bad_answer(spec: Any) -> Any:
     return made(kind, spec.get("size", 0), mtime_ns=spec.get("mtime", 0))  # type: ignore[arg-type]
 
 
+def _never_awaited(tree: Tree, awaits: list[str]) -> None:
+    """Make each call a case names, by method and path, log itself and return a coroutine that
+    would fail, as a provider written for `run_async` does in a run that blocks. Node's driver
+    returns a promise that rejects."""
+    for method in {call.split(" ", 1)[0] for call in awaits}:
+        plain = getattr(tree, method)
+
+        def call(path: str, *rest: Any, plain: Any = plain, method: str = method) -> Any:
+            if f"{method} {path}" not in awaits:
+                return plain(path, *rest)
+            tree.log.append([method, path])
+
+            async def later() -> None:
+                raise OSError(errno.ENOSPC, "full")
+
+            return later()
+
+        setattr(tree, method, call)
+
+
 class Handles:
     """A provider that serves by handle, at `/h`, which logs each call's name and paths and
     finds nothing, as Node's does."""
@@ -321,12 +342,14 @@ MODES = ("sync", "async", "async_sync")
 @cache
 def python_row(case_id: str, mode: str) -> dict[str, Any]:
     case = next(c for c in CASES if c["id"] == case_id)
-    if "cancel_on" in case:
+    # A case that cancels, or one that holds what a run that blocks does, runs blocking.
+    if "cancel_on" in case or case.get("blocking"):
         mode = "sync"
     cancel = threading.Event()
     kind = AsyncTree if mode == "async" else Tree
     tree = kind(case, case["files"], cancel)
     read_only = kind(case, case.get("read_only_files", {}), cancel)
+    _never_awaited(tree, case.get("awaits", []))
     mounts = [Mount(tree, "/w", writable=True), Mount(read_only, "/r")]
     handles = Handles()
     if case.get("handle_mount"):
@@ -408,7 +431,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 45
+    assert len(ids) == len(set(ids)) == 46
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

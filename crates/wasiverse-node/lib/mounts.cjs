@@ -743,13 +743,30 @@ class PathMountAdapter {
     throw fsErr("missing", "ENOENT");
   }
 
-  // Call the provider's method `name`, and check its answer, in a sync run.
+  // Call the provider's method `name`, and check its answer, in a blocking run, a session's
+  // blocking turn, or a session's close, none of which can wait for a promise. A promise from any
+  // method is the mount's fault for that call, and its rejection is caught here, so it never
+  // fires as an unhandled one, which ends a host process that has no handler for it.
   _ask(name, args, check = (v) => v) {
     let value;
     try {
       value = this.h[name](...args);
     } catch (err) {
       throw namedFault(name, err);
+    }
+    let then;
+    try {
+      then = thenOf(value);
+    } catch (err) {
+      throw readingFault(err, `${name}: `);
+    }
+    if (then) {
+      try {
+        Reflect.apply(then, value, [undefined, () => {}]);
+      } catch {
+        // A `then` that throws has no rejection to catch.
+      }
+      throw providerFault(`${name}: returned a promise, and a blocking run cannot wait for one: use runAsync`);
     }
     return readAnswer(name, value, check);
   }
