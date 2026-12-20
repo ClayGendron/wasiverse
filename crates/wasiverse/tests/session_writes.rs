@@ -428,3 +428,79 @@ fn a_session_dropped_with_its_turn_parked_on_a_file_event_closes_the_turns_files
         );
     }
 }
+
+/// A session of the scribe program over `probe`, that may live `lifetime`.
+fn probe_session_living(probe: Arc<Probe>, lifetime: Duration) -> (TempDir, Wasiverse, Session) {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session(
+            "scribe",
+            SessionOptions {
+                mounts: vec![Mount {
+                    sandbox_path: "/work".to_string(),
+                    writable: true,
+                    source: MountSource::Provider(probe),
+                }],
+                lifetime: Some(lifetime),
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap();
+    (store, wv, session)
+}
+
+#[test]
+fn a_turn_whose_caller_abandons_its_file_event_ends_with_the_session_at_once() {
+    // The caller gives up the event it holds, whether or not a close was asked for first. The
+    // turn ends here, on this thread, and the session with it. The abandoned call is answered
+    // cancelled without reaching the mount. A program still running is stopped, so its writes
+    // are thrown away. What a program that had finished still hands over is served here, as at
+    // a close after the turn, and an exit ends the session as the exit does.
+    let rows: [(&str, &str, &[&str], &str); 4] = [
+        ("z", "write", &["close keeps=false"], "closed"),
+        ("n", "sync", &["close keeps=true"], "closed"),
+        ("q", "sync", &["close keeps=true"], "quit"),
+        ("x", "close", &[], "exit"),
+    ];
+    for close_first in [false, true] {
+        for (code, park, log, reason) in rows {
+            let probe = Arc::new(Probe::default());
+            let (_store, _wv, session) = probe_session(probe.clone());
+            let _parked = step_until_parked(&session, &probe, code, park);
+            let calls = probe.threads.lock().unwrap().len();
+            if close_first {
+                session.close();
+                assert_eq!(session.ended_reason(), None, "{code}");
+            }
+            session.abandon();
+            assert_eq!(session.ended_reason().as_deref(), Some(reason), "{code}");
+            assert_eq!(*probe.kept.0.lock().unwrap(), log, "{code} {close_first}");
+            let me = std::thread::current().id();
+            assert!(
+                probe.threads.lock().unwrap()[calls..]
+                    .iter()
+                    .all(|t| *t == me)
+            );
+            session.close();
+            assert!(
+                session.start("n", TurnOptions::default()).is_err(),
+                "{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lifetime_that_passes_while_the_caller_serves_the_hand_over_keeps_what_was_handed_over() {
+    // The program had finished its turn and met no stop, so the lifetime ends the session at
+    // the caller's next step, and what the caller served of the hand-over is kept.
+    let probe = Arc::new(Probe::default());
+    let (_store, _wv, session) = probe_session_living(probe.clone(), Duration::from_millis(1500));
+    let parked = step_until_parked(&session, &probe, "n", "sync");
+    std::thread::sleep(Duration::from_millis(1800));
+    session.answer(Answer::File(probe.serve(parked))).unwrap();
+    step_to_end(&session, &probe);
+    assert_eq!(session.ended_reason().as_deref(), Some("lifetime"));
+    assert_eq!(*probe.kept.0.lock().unwrap(), ["sync"]);
+}
