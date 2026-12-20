@@ -3938,7 +3938,9 @@ fn errnos_on_a_mount_of(
 }
 
 /// The errno each row gives on a mount the caller serves from `fs`, each row a program of its
-/// own, with what the caller was asked for it. No row asks for more than one stat per path.
+/// own, with what the caller was asked for it. No row asks for more than one stat per path,
+/// to see what its last name is or that the folder holding it is one, and one more for each
+/// `..`, to see that the name it climbs out of is a folder.
 fn errnos_on_a_served_mount(fs: &Arc<dyn HandleFs>, rows: &[(&str, &[&str])]) -> Vec<u32> {
     rows.iter()
         .map(|row| {
@@ -3948,8 +3950,9 @@ fn errnos_on_a_served_mount(fs: &Arc<dyn HandleFs>, rows: &[(&str, &[&str])]) ->
                     serve_from(fs.as_ref(), &mut asked, req)
                 });
             res.unwrap();
-            let stats = asked.iter().filter(|&&m| m == "stat").count();
-            assert!(stats <= row.1.len(), "{row:?} asked {asked:?}");
+            let stats = asked.iter().filter(|&&m| m == "stat_path").count();
+            let climbs: usize = row.1.iter().map(|p| p.matches("..").count()).sum();
+            assert!(stats <= row.1.len() + climbs, "{row:?} asked {asked:?}");
             read_u32_le(&mem, 0)
         })
         .collect()
