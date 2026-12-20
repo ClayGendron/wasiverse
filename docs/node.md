@@ -48,7 +48,7 @@ EAST
 WEST
 ```
 
-`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `stopped` as `"cancelled"`.
+`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `stopped` as `"cancelled"`. `run`, `runWasm`, and a session's `run` hold JavaScript's thread until they return. While they run, only your own code can abort the signal, inside a call the library makes to it, such as a mount's function. The run sees that abort once your call returns, and then makes no call to your mounts but a close with `commit` false for each file still open. A signal aborted any other way, such as by a timer, cannot fire until the run has returned, and does not stop it. In `runAsync`, a call that the signal or the time limit cuts short is awaited for at most one second, as [Sessions and Snapshots](sessions.md#when-a-session-ends) says. A mount whose call does not settle by then is called no more.
 
 ## Grants and Limits
 
