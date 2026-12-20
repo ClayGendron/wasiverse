@@ -889,9 +889,11 @@ impl SessionMachine {
     }
 
     /// Take back the store a finished turn returns. The session is open again; or it ends at
-    /// once, its shutdown skipped, after a trap or a close asked for during the turn; or, after a
+    /// once, its shutdown skipped, after a trap or a close that stopped the turn; or, after a
     /// quit, it moves to [`SessionPhase::Stopping`] and hands back its shutdown, to run with no
-    /// lock held and give to [`Self::end_shutdown`].
+    /// lock held and give to [`Self::end_shutdown`]. A close asked for once the program had
+    /// already run to its end or quit hands back a shutdown too, which runs none of the program
+    /// and only closes the handles it still holds.
     pub fn return_turn(
         &mut self,
         finished: TurnStepFinished,
@@ -904,8 +906,20 @@ impl SessionMachine {
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
         if self.close_requested {
-            self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
-            return (finished.output, None);
+            // A turn stopped by the close closed its handles as it ended. One that ran to its
+            // end, or quit, first still holds them, so the caller taking the turn back closes
+            // them, uncommitted, with none of the program run.
+            if finished
+                .fatal_reason
+                .as_deref()
+                .is_some_and(|reason| reason != "quit")
+            {
+                self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
+                return (finished.output, None);
+            }
+            let mut closing = self.begin_shutdown("closed");
+            closing.timeout = Duration::ZERO;
+            return (finished.output, Some(closing));
         }
         let mut output = finished.output;
         match finished.fatal_reason {

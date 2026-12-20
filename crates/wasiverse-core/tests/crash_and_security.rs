@@ -19,7 +19,7 @@ use wasiverse_core::error::{CoreError, Termination};
 use wasiverse_core::grants::{
     GrantJudgeContext, check_snapshot_dir_against_writable_grants, judge_host_grants,
 };
-use wasiverse_core::session::{ShutdownOutcome, TurnConfig};
+use wasiverse_core::session::{Closing, Expired, ShutdownOutcome, TurnConfig, TurnStep};
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest, Step, StepPhase};
 use wasiverse_core::wasi_p1::{
@@ -1126,6 +1126,30 @@ fn preopen_handle_across_a_sessions_close(
     shutdown: &str,
     shutdown_timeout: Duration,
 ) -> (Vec<u64>, Vec<(u64, bool)>) {
+    let served = std::cell::RefCell::new(ServedFolder::default());
+    let mut sess = served_folder_session(turn_ending, shutdown, shutdown_timeout, &served);
+    let _ = sess.run_turn(
+        TurnConfig {
+            code: b"a".to_vec(),
+            fuel_slice: 10_000,
+            ..TurnConfig::default()
+        },
+        |seq, req| served.borrow_mut().answer(seq, req),
+    );
+    sess.close_with_handler(&mut |seq, req| served.borrow_mut().answer(seq, req));
+    drop(sess);
+    let served = served.into_inner();
+    (served.opened, served.closed)
+}
+
+/// A session whose turn reads the folder of its preopen on a mount `served` answers, then ends
+/// with `turn_ending`. `shutdown` is the program's own shutdown export, if it has one.
+fn served_folder_session(
+    turn_ending: &str,
+    shutdown: &str,
+    shutdown_timeout: Duration,
+    served: &std::cell::RefCell<ServedFolder>,
+) -> wasiverse_core::session::SessionMachine {
     let sandbox = test_engine(EpochTicker::manual());
     let wat = format!(
         r#"
@@ -1144,8 +1168,7 @@ fn preopen_handle_across_a_sessions_close(
     let wasm = wat::parse_str(&wat).unwrap();
     let (m, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
     let pre = sandbox.prepare_module(&m, false).unwrap();
-    let served = std::cell::RefCell::new(ServedFolder::default());
-    let mut sess = sandbox
+    sandbox
         .open_session(
             pre,
             SessionConfig {
@@ -1159,19 +1182,85 @@ fn preopen_handle_across_a_sessions_close(
             },
             |seq, req| served.borrow_mut().answer(seq, req),
         )
+        .unwrap()
+}
+
+#[test]
+fn a_session_its_timer_ends_or_that_is_dropped_sends_no_close_to_a_served_mount() {
+    // The timer's thread and a drop run none of the caller's code, so a handle the program
+    // still holds on a served mount is dropped with the session, and no close is sent for it.
+    for ending in ["timer", "drop"] {
+        let served = std::cell::RefCell::new(ServedFolder::default());
+        let mut sess = served_folder_session("", "", Duration::from_secs(5), &served);
+        sess.run_turn(
+            TurnConfig {
+                code: b"a".to_vec(),
+                fuel_slice: 10_000,
+                ..TurnConfig::default()
+            },
+            |seq, req| served.borrow_mut().answer(seq, req),
+        )
         .unwrap();
-    let _ = sess.run_turn(
-        TurnConfig {
-            code: b"a".to_vec(),
-            fuel_slice: 10_000,
-            ..TurnConfig::default()
-        },
-        |seq, req| served.borrow_mut().answer(seq, req),
-    );
-    sess.close_with_handler(&mut |seq, req| served.borrow_mut().answer(seq, req));
-    drop(sess);
-    let served = served.into_inner();
-    (served.opened, served.closed)
+        if ending == "timer" {
+            let later = std::time::Instant::now() + Duration::from_secs(1 << 20);
+            let Expired::Ended(released) = sess.expire_if_due(later) else {
+                panic!("the session was not due");
+            };
+            drop(released);
+            assert_eq!(sess.ended(), Some("idle"));
+        }
+        drop(sess);
+        let served = served.into_inner();
+        assert_eq!(served.opened, vec![100], "{ending}");
+        assert_eq!(served.closed, vec![], "{ending}");
+    }
+}
+
+#[test]
+fn a_close_that_lands_as_a_turn_finishes_closes_a_served_preopens_handle() {
+    // The program runs to its end, or quits, and only then, before the session takes the turn
+    // back, is a close asked for. The caller that takes the turn back closes the handle.
+    let shutdown = r#"(func (export "shutdown") (result i32) (i32.const 0))"#;
+    for turn_ending in ["", "(return (i32.const 263))"] {
+        let served = std::cell::RefCell::new(ServedFolder::default());
+        let mut sess =
+            served_folder_session(turn_ending, shutdown, Duration::from_secs(5), &served);
+        let mut stepper = sess
+            .start_turn_step(TurnConfig {
+                code: b"a".to_vec(),
+                fuel_slice: 10_000,
+                ..TurnConfig::default()
+            })
+            .unwrap();
+        let mut reply = None;
+        let finished = loop {
+            match stepper.step(reply.take()).unwrap() {
+                TurnStep::Done(finished) => break finished,
+                TurnStep::NeedsHost { seq, request, .. } => {
+                    reply = Some(served.borrow_mut().answer(seq, request));
+                }
+                TurnStep::Yielded => {}
+            }
+        };
+        drop(stepper);
+        assert!(matches!(sess.begin_close(), Closing::Recorded));
+        let closing = sess.return_turn(finished).1;
+        assert_eq!(served.borrow().closed, vec![], "{turn_ending:?}");
+        if let Some(work) = closing {
+            let done = work.run(&mut |seq, req| served.borrow_mut().answer(seq, req));
+            sess.end_shutdown(done);
+        }
+        assert_eq!(sess.ended(), Some("closed"), "{turn_ending:?}");
+        assert_eq!(
+            sess.shutdown_outcome(),
+            Some(&ShutdownOutcome::Skipped),
+            "{turn_ending:?}"
+        );
+        drop(sess);
+        let served = served.into_inner();
+        assert_eq!(served.opened, vec![100], "{turn_ending:?}");
+        assert_eq!(served.closed, vec![(100, false)], "{turn_ending:?}");
+    }
 }
 
 #[test]

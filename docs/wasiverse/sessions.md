@@ -217,6 +217,8 @@ A session holds its interpreter's memory until it ends. It ends for one of these
 
 A turn that ends hands the writes of each file still open to the mount you serve. A turn that is stopped throws them away, and its record names them, refused at `"exit"` with cause `"stopped"`. A file an open created or emptied is already at your mount, empty, since the open wrote it at once. [Mounts](sandbox.md#mounts) gives the rules.
 
+A file the program holds open on a mount you serve is closed, without saving, when you close the session, when a turn is stopped, and when the program exits. Your mount is called for it on the thread that closes the session or runs the turn. A session that ends at its idle limit or its lifetime, that is dropped without a close, or whose snapshot fails, calls none of your code. Its writes reached your mount at the end of the turn that made them. A mount that serves handles gets no `close` for the files left open, so free what it holds for them once the session ends.
+
 The session records why it ended. A turn on an ended session raises `SessionEnded`, which gives the reason.
 
 ```python
