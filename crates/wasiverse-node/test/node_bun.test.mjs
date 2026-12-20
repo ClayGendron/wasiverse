@@ -4162,6 +4162,53 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
   }
 });
 
+// A close the caller was inside when it left may have taken effect, and a close with no commit
+// may then come for the same handle. A provider that answers it as done, with "Unit", gets a
+// plain answer from the handle adapter, blocking or async: no fault, and nothing thrown.
+testCase("a_second_close_of_a_released_handle_is_no_fault", async () => {
+  const { prepareMounts } = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
+  const held = new Set([1]);
+  const handle = (req) => {
+    if (req.Close) held.delete(req.Close.handle);
+    return "Unit";
+  };
+  for (const source of [{ handle }, { handle: async (req) => handle(req) }]) {
+    const adapter = prepareMounts([new Mount(source, "/w", { writable: true })]).served.get("/w");
+    const close = { Close: { handle: 7, commit: false } };
+    if (source.handle === handle) assert.deepEqual(adapter.dispatchSync(close), "Unit");
+    assert.deepEqual(await adapter.dispatchAsync(close), "Unit");
+  }
+});
+
+// The caller's signal aborts in its mount's sync of `a`, the first of the two files a finished
+// turn hands over. A cancel stops the call: no file call reaches the mount after it, so `b` is
+// never synced, and nothing is committed.
+testCase("a_signal_aborted_in_the_hand_over_calls_the_mount_no_more", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-duo-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "duo", "", true, false, "reactor", loadWasm("session_duo")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  try {
+    const log = [];
+    const ac = new AbortController();
+    const sess = wv.openSession("duo", {
+      mounts: [duoHandles(log, (f) => { if (f === "a") ac.abort(); })],
+    });
+    await sess.runAsync("n", { signal: ac.signal }).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(log.slice(0, 1), ["sync a"], JSON.stringify(log));
+    assert.deepEqual(log.slice(1).filter((e) => !e.endsWith("keeps=false")), [], JSON.stringify(log));
+    try {
+      sess.close();
+    } catch {}
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;
@@ -4190,20 +4237,3 @@ async function main() {
 
 await main();
 
-// A close the caller was inside when it left may have taken effect, and a close with no commit
-// may then come for the same handle. A provider that answers it as done, with "Unit", gets a
-// plain answer from the handle adapter, blocking or async: no fault, and nothing thrown.
-testCase("a_second_close_of_a_released_handle_is_no_fault", async () => {
-  const { prepareMounts } = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
-  const held = new Set([1]);
-  const handle = (req) => {
-    if (req.Close) held.delete(req.Close.handle);
-    return "Unit";
-  };
-  for (const source of [{ handle }, { handle: async (req) => handle(req) }]) {
-    const adapter = prepareMounts([new Mount(source, "/w", { writable: true })]).served.get("/w");
-    const close = { Close: { handle: 7, commit: false } };
-    if (source.handle === handle) assert.deepEqual(adapter.dispatchSync(close), "Unit");
-    assert.deepEqual(await adapter.dispatchAsync(close), "Unit");
-  }
-});

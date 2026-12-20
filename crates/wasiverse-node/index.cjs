@@ -575,15 +575,18 @@ function serveSync(ev, handlers) {
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
 function race(work, signal, limitMs) {
-  const pending = Promise.resolve().then(work);
   // Each result is a record with no prototype, so a key a change to `Object.prototype` adds, such
   // as `stopped`, is never read as the record's own.
   const record = (fields) => Object.assign(Object.create(null), fields);
+  // A call that comes once the signal has aborted is cancelled before the caller's code is
+  // asked, so nothing reaches a mount after a cancel, and no call of it is left running beside
+  // the next.
+  if (signal?.aborted) return Promise.resolve(record({ stopped: "cancelled", pending: Promise.resolve() }));
+  const pending = Promise.resolve().then(work);
   const racers = [pending.then((value) => record({ value }))];
   let timer = null;
   let onAbort = null;
   if (signal) {
-    if (signal.aborted) return Promise.resolve(record({ stopped: "cancelled", pending }));
     racers.push(
       new Promise((resolve) => {
         onAbort = () => resolve(record({ stopped: "cancelled", pending }));
@@ -640,8 +643,12 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
       }
     case "file": {
       const adapter = handlers.served.get(ev.mount);
+      // A close that keeps nothing is how a stop lets each open file go, so it still reaches
+      // the mount once the signal has aborted.
+      const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
+      const keepsNothing = close !== null && typeof close === "object" && close.commit === false;
       try {
-        const out = await race(() => adapter.dispatchAsync(ev.request), fileSignal, limitMs);
+        const out = await race(() => adapter.dispatchAsync(ev.request), keepsNothing ? null : fileSignal, limitMs);
         if (out.stopped) {
           return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         }
