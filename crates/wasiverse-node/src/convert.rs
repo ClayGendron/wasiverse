@@ -49,6 +49,10 @@ pub fn lib_err(err: Error) -> napi::Error {
 /// The core names a limit it refuses as Python spells it. Node names the option in camel case, a
 /// time in milliseconds, and `null` for no limit, so the caller reads the name it wrote.
 fn in_node_words(message: &str) -> Option<String> {
+    // Starting files past the limit of the memory mounts are refused by the option's name.
+    if let Some(words) = message.strip_suffix(" that max_staged_bytes allows") {
+        return Some(format!("{words} that maxStagedBytes allows"));
+    }
     let name = message.strip_suffix(" must be positive, or None for no limit")?;
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
         return None;

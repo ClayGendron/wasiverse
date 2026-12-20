@@ -1,5 +1,6 @@
 "use strict";
 
+const { constants: bufferConstants } = require("node:buffer");
 const crypto = require("node:crypto");
 const {
   invalid,
@@ -32,6 +33,14 @@ function useNative(load) {
 // What each memory source holds, kept apart from the object the caller sees, so that no change
 // to the object, or to the bytes it hands out, reaches a mount.
 const heldBy = new WeakMap();
+
+// What `source` holds, or a refusal when it was not made by its constructor, such as an object
+// made from the class's prototype, which holds nothing.
+function heldOf(source) {
+  const held = heldBy.get(source);
+  if (held === undefined) throw invalid("a MemorySource must be made by new MemorySource(files, dirs)");
+  return held;
+}
 
 // A name as a memory source's refusals give it, the same in each library.
 const quoted = (name) => JSON.stringify(name);
@@ -190,7 +199,7 @@ class MemorySource {
 
   // Each file's name within the mount, with no leading `/`, and a copy of its bytes.
   get files() {
-    const { files } = heldBy.get(this);
+    const { files } = heldOf(this);
     return Object.freeze(
       Object.fromEntries([...files].map(([name, bytes]) => [name, Buffer.from(bytes)]))
     );
@@ -198,7 +207,7 @@ class MemorySource {
 
   // The empty folders, by name within the mount, with no leading or trailing `/`.
   get dirs() {
-    return heldBy.get(this).dirs;
+    return heldOf(this).dirs;
   }
 }
 
@@ -230,6 +239,7 @@ class Mount {
     this.sandboxPath = sandboxPath;
     this.writable = checkSwitch(o.writable, "a Mount's writable");
     if (source instanceof MemorySource) {
+      heldOf(source);
       this.kind = "memory";
     } else if (typeof source.handle === "function") {
       this.kind = "handles";
@@ -1108,11 +1118,41 @@ class PathMountAdapter {
 
 }
 
+// The room the rest of the options keep in their text, in characters.
+const OTHER_OPTIONS_ROOM = 1 << 20;
+
+// The most bytes the memory mounts' files may hold together and still reach the engine. They
+// cross to it as base64 text, three bytes in four characters, within the options' one JSON
+// string, which can be no longer than the runtime's longest string.
+function sendableBytes() {
+  return Math.floor((bufferConstants.MAX_STRING_LENGTH - OTHER_OPTIONS_ROOM) / 4) * 3;
+}
+
+// Refuse memory mounts whose files hold more together than `sendable` bytes, by the first
+// mount that takes them past it, before any of their text is built.
+function checkSendable(mounts, sendable) {
+  let total = 0;
+  for (const [i, m] of mounts.entries()) {
+    if (m.kind !== "memory") continue;
+    let own = 0;
+    for (const bytes of heldOf(m.source).files.values()) own += bytes.length;
+    total += own;
+    if (total > sendable) {
+      const before = total === own ? "" : `, and ${total} with those of the memory mounts before it`;
+      throw invalid(
+        `mounts[${i}] at '${m.sandboxPath}': its files hold ${own} bytes${before}, more than the ` +
+          `${sendable} that can be sent to the engine, since memory files cross to it as text in ` +
+          "one JavaScript string"
+      );
+    }
+  }
+}
+
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
 // share the run's bound on its writable mounts, which the library resolves and the caller sets
-// on the budget before the run starts.
-function prepareMounts(mounts) {
+// on the budget before the run starts. `sendable` is the most bytes the memory mounts may send.
+function prepareMounts(mounts, sendable = sendableBytes()) {
   const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
@@ -1120,8 +1160,11 @@ function prepareMounts(mounts) {
   if (!Array.isArray(mounts)) throw invalid("mounts must be an array of Mount");
   for (const m of mounts) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
+  }
+  checkSendable(mounts, sendable);
+  for (const m of mounts) {
     if (m.kind === "memory") {
-      const held = heldBy.get(m.source);
+      const held = heldOf(m.source);
       const files = [...held.files].map(([name, bytes]) => [name, bytes.toString("base64")]);
       native.push({
         kind: "memory",

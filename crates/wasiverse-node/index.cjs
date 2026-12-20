@@ -34,12 +34,17 @@ const { nativePackageDir } = require("./lib/platform.cjs");
 
 // The key a check of this package gives a catalog file under; not part of the package's API.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
+// The key a check gives the most bytes of memory files a run may send under, so that the refusal
+// of more is checked without hundreds of MiB; not part of the package's API.
+const TEST_SENDABLE_BYTES = Symbol.for("wasiverse.testSendableBytes");
 
 let cachedNative = null;
 let nativeDir = null;
 // A catalog file a check of this package names for every front door made after it, the
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
+// The most bytes of memory files a check lets a run send, or null for the runtime's own.
+let testSendableBytes = null;
 
 // A catalog file a check names, or null. Only an addon built with the test switches takes one;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
@@ -251,7 +256,7 @@ function checkTexts(list, name) {
 function prepareOptions(options, kind) {
   const o = ownOptions(options, OPTIONS_NAMES[kind]);
   checkKeys(o, kind);
-  const mounts = prepareMounts(o.mounts);
+  const mounts = prepareMounts(o.mounts, testSendableBytes ?? undefined);
   const tools = prepareTools(o.tools);
   // The run's own record, with no prototype, so `outputFailed` and the rest are read as its own.
   const handlers = Object.assign(Object.create(null), {
@@ -1145,6 +1150,17 @@ module.exports = {
   manual: (name) => front().manual(name),
   stats: () => front().stats(),
 };
+
+// Only an addon built with the test switches takes a ceiling of a check's own.
+Object.defineProperty(module.exports, TEST_SENDABLE_BYTES, {
+  set(bytes) {
+    if (bytes !== null && !hasTestSwitches(loadNative())) {
+      throw invalid("this build of wasiverse has no test switches, so it takes no test ceiling");
+    }
+    testSendableBytes = bytes;
+  },
+  enumerable: false,
+});
 
 Object.defineProperty(module.exports, TEST_CATALOG, {
   set(path) {

@@ -4162,6 +4162,16 @@ testCase("a_memory_source_takes_an_object_or_a_map_and_refuses_anything_else", (
   );
 });
 
+// A MemorySource not made by its constructor holds nothing, and is refused with the library's
+// coded error wherever it is used, never met as a bare TypeError.
+testCase("a_memory_source_not_made_by_its_constructor_is_refused", () => {
+  const forged = Object.create(MemorySource.prototype);
+  const words = "a MemorySource must be made by new MemorySource(files, dirs)";
+  throwsWith(() => new Mount(forged, "/m"), ERROR_CODES.INVALID, words);
+  throwsWith(() => forged.files, ERROR_CODES.INVALID, words);
+  throwsWith(() => forged.dirs, ERROR_CODES.INVALID, words);
+});
+
 // Odd names and texts are each taken or refused with the library's coded error when the source
 // is made, and a run with the ones taken sends them, never failing as options that are not JSON.
 testCase("odd_names_and_texts_are_taken_or_refused_by_name", () => {
@@ -4193,6 +4203,35 @@ testCase("odd_names_and_texts_are_taken_or_refused_by_name", () => {
   for (const [key, text, source] of taken) {
     const done = runWasm(wasm, ["read", key], { mounts: [new Mount(source, "/m")] });
     assert.deepEqual([done.exitCode, done.stdout.toString("utf8")], [0, text], key);
+  }
+});
+
+// The files of the memory mounts cross to the engine as text, in one JavaScript string. A source
+// too large for it is refused, by its size and the most that can be sent, before any of the text
+// is built. A check sets a small ceiling; only an addon with the test switches takes one.
+testCase("memory_files_too_large_to_send_are_refused_before_the_text_is_built", () => {
+  const CEILING = Symbol.for("wasiverse.testSendableBytes");
+  const wasm = loadWasm("read_named");
+  const api = createRequire(import.meta.url)(CJS_PATH);
+  api[CEILING] = 1000;
+  try {
+    const mount = (n, at = "/m") => new Mount(new MemorySource({ s: "x".repeat(n) }), at);
+    assert.equal(runWasm(wasm, ["read", "s"], { mounts: [mount(1000)] }).stdout.length, 1000);
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(1001)] }),
+      ERROR_CODES.INVALID,
+      "mounts[0] at '/m': its files hold 1001 bytes, more than the 1000 that can be sent to the " +
+        "engine, since memory files cross to it as text in one JavaScript string"
+    );
+    throwsWith(
+      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600), mount(401, "/n")] }),
+      ERROR_CODES.INVALID,
+      "mounts[1] at '/n': its files hold 401 bytes, and 1001 with those of the memory mounts " +
+        "before it, more than the 1000 that can be sent to the engine, since memory files cross " +
+        "to it as text in one JavaScript string"
+    );
+  } finally {
+    api[CEILING] = null;
   }
 });
 
@@ -4231,7 +4270,7 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
       () => run("a1", [mount({ s: "x".repeat(LIMIT + 1) }, "/m", writable)]),
       ERROR_CODES.INVALID,
       "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
-        "max_staged_bytes allows"
+        "maxStagedBytes allows"
     );
   }
   // Two memory mounts share the limit.
@@ -4241,7 +4280,7 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
     () => run("", [mount({ s: half }, "/m", false), mount({ s: half + "x" }, "/n")]),
     ERROR_CODES.INVALID,
     "mounts[1] at '/n': its starting files hold 501 bytes, and 1001 with those of the memory " +
-      "mounts before it, more than the 1000 that max_staged_bytes allows"
+      "mounts before it, more than the 1000 that maxStagedBytes allows"
   );
   assert.deepEqual(run("a6", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [0]);
   assert.deepEqual(run("a7", [mount({ s: "x".repeat(400) }, "/n"), mount({})]), [EFBIG]);
@@ -4267,7 +4306,7 @@ testCase("a_memory_source_holds_to_max_staged_bytes", async () => {
         }),
       ERROR_CODES.INVALID,
       "mounts[0] at '/m': its starting files hold 1001 bytes, more than the 1000 that " +
-        "max_staged_bytes allows"
+        "maxStagedBytes allows"
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
