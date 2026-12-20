@@ -1567,7 +1567,7 @@ testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () =>
   const missing = path.join(tmpWasmDir, "no-such-module.wasm");
   const refused = (err) =>
     err.code === ERROR_CODES.INVALID &&
-    err.message.startsWith(`cannot read the module ${missing}: `) &&
+    err.message.startsWith(`cannot read the WebAssembly file ${missing}: `) &&
     err.cause?.code === "ENOENT";
   assert.throws(() => runWasm(missing, []), refused);
   await assert.rejects(runWasmAsync(missing, []), refused);

@@ -853,7 +853,7 @@ function readWasm(wasm) {
     try {
       return fs.readFileSync(wasm);
     } catch (err) {
-      throw Object.assign(invalid(`cannot read the module ${wasm}: ${errorMessageOf(err)}`, Error), { cause: err });
+      throw Object.assign(invalid(`cannot read the WebAssembly file ${wasm}: ${errorMessageOf(err)}`, Error), { cause: err });
     }
   }
   if (Buffer.isBuffer(wasm) || wasm instanceof Uint8Array) return toBuffer(wasm);
