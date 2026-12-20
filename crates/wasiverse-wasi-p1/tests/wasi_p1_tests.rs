@@ -2754,6 +2754,39 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
 }
 
 #[test]
+fn each_name_a_climb_looks_at_counts_against_the_file_call_limit() {
+    // One stat of `a/b/c/../../..` asks the mount for the three names it climbs out of, and
+    // then for the folder it names: four file calls.
+    for (limit, done) in [(3, false), (4, true)] {
+        let fs = MemFs::new(false, 4096);
+        fs.add_dir("a/b/c");
+        let cfg = WasiConfig {
+            max_file_calls: Some(limit),
+            mounts: vec![MountSpec::new(
+                "/w",
+                false,
+                MountBackend::Inline(fs.into_arc()),
+            )],
+            ..WasiConfig::default()
+        };
+        let rows: &[(&str, &[&str])] = &[("stat", &["a/b/c/../../.."])];
+        let (res, state, _) = run_wat(&rows_wat(rows), cfg);
+        let calls: u64 = state.file_record().calls.values().sum();
+        if done {
+            res.unwrap();
+            assert_eq!(calls, 4);
+        } else {
+            let err = res.expect_err("the climb must reach the limit");
+            assert!(matches!(
+                err.downcast_ref::<WasiExit>(),
+                Some(WasiExit::OutOfFileCalls)
+            ));
+            assert_eq!(calls, 3);
+        }
+    }
+}
+
+#[test]
 fn builtin_mounts_do_not_consume_max_file_calls_budget() {
     let stdlib = MemFs::new(false, 4096);
     stdlib.add_file_bytes("mod.py", b"x = 1".to_vec());
