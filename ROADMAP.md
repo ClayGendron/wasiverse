@@ -125,10 +125,23 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A bound on a whole file's compile
 
-- **Today.** Each function is measured alone. Functions compile in parallel, so memory adds up per core. A 1 MB file of 50 functions at the limit reached 6.7 GiB in 1.4 seconds of wall time. 64 such functions took 35 seconds of processor time. The pages say no limit stops a compile.
+- **Today.** Each function is measured alone. Functions compile in parallel, so memory adds up per core. A 1 MB file whose functions were each under the default cost took 58 seconds of processor time and 4.5 GiB at once. The pages say the limits guard against known shapes and bound no compile.
 - **Wanted.** A file-wide cap on the summed function cost, set above the shipped Python program's sum, that bounds processor time.
 - **Where.** `crates/wasiverse-core/src/wasm_limits.rs:check_wasm_limits`, `crates/wasiverse/src/options.rs:RunOptions`.
-- **Why it waits.** It needs a sound per-function measure first.
+- **Why it waits.** The cap must sit above every shipped program's sum, and that sum is not measured yet.
+
+### The function cost is held to more shapes
+
+- **Today.** `max_wasm_function_cost` is an estimate from counted branches, locals, block values, and bulk operations. Two measured shapes cost more than their estimate: a loop that grows the value stack, by a little, and a block that many branches join with no local written, by about half at small sizes. A function that mixes several terms, each just under its weight, is not measured.
+- **Wanted.** Each shape is measured at three sizes and the weights set so no measured shape costs more than its estimate.
+- **Where.** `crates/wasiverse-core/src/wasm_limits.rs:measure`.
+
+### Every public compile takes the limits
+
+- **Today.** `precompile_for_target` in the core crate is public and takes no limits. Its callers are the build and `compile --wasm`, which checks the file first. Its doc says so.
+- **Wanted.** It takes the limits as an argument, as `prepare_arbitrary_wasm` does.
+- **Where.** `crates/wasiverse-core/src/lib.rs:precompile_for_target`.
+- **Breaking.** A public function's arguments change.
 
 ### An opt-in compile on one thread
 
@@ -161,9 +174,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### `wasiverse verify --cache` says where a copy came from
 
-- **Today.** `verify --cache` reports a poisoned copied folder as `"ok": true`, since it checks bytes against records. A default run refuses the same folder.
-- **Wanted.** The report says whether each entry is a copy. At least the help says "ok" means the bytes match their records, not that they are safe.
-- **Where.** `crates/wasiverse/src/cli/verify.rs:VERIFY_USAGE`, `crates/wasiverse/src/cli/verify.rs` (`verify_cache`).
+- **Today.** `verify --cache` checks each entry's folder and file, and that its bytes hash to the digest in the record beside it. It never compares the record's stamp with the file. So a poisoned copied folder is reported as `"ok": true`, though a default run refuses it.
+- **Wanted.** The command compares the stamp as a run does. An entry with a stale stamp is counted and listed on its own, as a copy that is used only when the caller trusts copies. A decision on whether such an entry sets exit status 1.
+- **Where.** `crates/wasiverse/src/cli/verify.rs` (`verify_cache`, `CacheVerifyReport`), `crates/wasiverse-core/src/cache.rs:open_entry`.
 
 ### The Windows cache stamp on a network share
 
@@ -735,7 +748,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 These were measured and not traced in the code, so each needs a check before work starts.
 
-- **The function cost's terms.** Check whether the cost counts a function's own results, a nested `if` with `else` times the locals it changes, and the eight bulk operations.
 - **Two descriptors on one path-mount file.** Each does not see the other's writes until a sync and a reopen, and a zero-length `pwrite` past the end extends the file. Both were measured on Node.
 - **`compile --out` into a missing cache folder.** The folder was made at mode 0755.
 - **A constructor for `Answer::Ended`.** It is a struct variant in `crates/wasiverse/src/drive.rs`. Check whether it is `#[non_exhaustive]` with a constructor beside it.
