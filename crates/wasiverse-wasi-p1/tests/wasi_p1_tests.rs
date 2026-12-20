@@ -4619,6 +4619,90 @@ fn a_climb_through_a_link_never_reaches_into_a_nested_mount_on_a_host_folder() {
     assert_climbs_around_a_nested_mount(&fs, false);
 }
 
+/// Answer a served mount whose every name is a folder but the last names `links` holds, each
+/// a link to its target, noting each path the mount is asked for in `asked`.
+fn serve_links(
+    links: &[(&str, String)],
+    asked: &mut Vec<String>,
+    req: WasiHostRequest,
+) -> WasiHostReply {
+    let WasiHostRequest::Fs(fs_req) = req else {
+        panic!("unexpected host request {req:?}");
+    };
+    let link_of = |path: &str| {
+        let last = path.rsplit('/').next().unwrap_or("");
+        links
+            .iter()
+            .find(|(name, _)| *name == last)
+            .map(|(_, t)| t.clone())
+    };
+    WasiHostReply::Fs(match fs_req {
+        FsRequest::StatPath { path, .. } => {
+            asked.push(path.clone());
+            Ok(FsReply::Stat(match link_of(&path) {
+                Some(target) => FileStat::symlink(2, target.len() as u64, 0),
+                None => FileStat::directory(1, 0),
+            }))
+        }
+        FsRequest::Readlink { path, .. } => {
+            asked.push(path.clone());
+            link_of(&path)
+                .map(FsReply::LinkTarget)
+                .ok_or_else(|| FsError::errno(Errno::Inval))
+        }
+        other => panic!("unexpected file request {other:?}"),
+    })
+}
+
+#[test]
+fn a_link_target_or_a_walked_path_past_4096_bytes_is_enametoolong() {
+    // A link's target is a path, held to a path's 4,096 bytes, and so is each path a walk
+    // passes through, so no lookup is ever asked for a longer one.
+    let links = [
+        ("ok", format!("{}b", "b/".repeat(999))),
+        ("long", "a/".repeat(2500)),
+        ("huge", "a/".repeat(20_000)),
+        ("l1", format!("{}l2", "b/".repeat(1000))),
+        ("l2", format!("{}c", "c/".repeat(1100))),
+    ];
+    let rows: &[DotRow] = &[
+        ("stat", &["ok/.."], Errno::Success),
+        ("stat", &["long/.."], Errno::NameTooLong),
+        ("stat", &["huge/.."], Errno::NameTooLong),
+        ("stat", &["l1/../.."], Errno::NameTooLong),
+    ];
+    for row in rows {
+        let mut asked = Vec::new();
+        let (res, _, mem) = run_wat_with_host(
+            &rows_wat(&calls_of(std::slice::from_ref(row))),
+            served_mount_config(),
+            |req| serve_links(&links, &mut asked, req),
+        );
+        res.unwrap();
+        assert_rows(std::slice::from_ref(row), vec![read_u32_le(&mem, 0)]);
+        let longest = asked.iter().map(String::len).max().unwrap_or(0);
+        assert!(
+            longest <= 4096,
+            "{row:?} asked for a path of {longest} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_long_walk_on_a_served_mount_stops_at_an_interrupt() {
+    // Each `..` a walk climbs is a lookup on the served mount, and the run is read for an
+    // interrupt before each, so a deadline or a cancel stops a long walk between two of them.
+    let links = [("lw", format!("{}d", "d/../".repeat(800)))];
+    let rows: &[(&str, &[&str])] = &[("stat", &["lw/.."])];
+    let mut asked = Vec::new();
+    let (res, _, _) = run_wat_interrupted(&rows_wat(rows), served_mount_config(), 10, |req| {
+        serve_links(&links, &mut asked, req)
+    });
+    let err = res.expect_err("the run must be interrupted");
+    assert!(format!("{err:#}").contains("interrupted"), "{err:#}");
+    assert!(asked.len() < 10, "asked {} lookups", asked.len());
+}
+
 /// A writable mount the caller serves at `/remote`.
 fn served_mount_config() -> WasiConfig {
     WasiConfig {

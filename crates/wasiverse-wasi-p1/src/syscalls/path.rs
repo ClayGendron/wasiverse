@@ -13,8 +13,7 @@ use crate::fs::{
     AccessMode, FdFlags, FsHandle, FsReply, FsRequest, OpenFlags, OpenedHandle, WasiHostAccess,
 };
 use crate::path::{
-    ResolvedPath, check_rename_descendant_length, crosses_nested_mount, join_guest_abs,
-    resolve_guest_path,
+    ResolvedPath, check_rename_descendant_length, crosses_nested_mount, resolve_guest_path,
 };
 use crate::state::{DirStreamState, FdEntry, MountBackend};
 use crate::types::{Errno, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES, lookupflags, rights};
@@ -340,7 +339,8 @@ const MAX_LINKS_WALKED: usize = 40;
 /// is looked at without following it, and a link is read and walked in its place. A `..` of
 /// the path's own never climbs above the descriptor's folder, and one in a link's target never
 /// above the mount's root, so a link that leads out is refused. No name it passes through
-/// crosses into a mount inside this one. A path with no such climb is returned as it is.
+/// crosses into a mount inside this one, and no path it passes through is longer than a path
+/// may be. A path with no such climb is returned as it is.
 async fn walk_climbs<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     ctx: &DirContext,
@@ -349,13 +349,13 @@ async fn walk_climbs<T: WasiHostAccess>(
     if resolved.walk.is_empty() {
         return Ok(Ok(resolved));
     }
-    let mut parts: Vec<String> = ctx
-        .dir_rel
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    let floor = parts.len();
+    let mut walked = Walked::new(&ctx.mount_guest_path);
+    for part in ctx.dir_rel.split('/').filter(|s| !s.is_empty()) {
+        if !walked.push(part) {
+            return Ok(Err(Errno::NameTooLong));
+        }
+    }
+    let floor = walked.depth();
     // Each part still to walk, and whether it comes from a link's target.
     let mut queue: VecDeque<(String, bool)> = std::mem::take(&mut resolved.walk)
         .into_iter()
@@ -364,21 +364,21 @@ async fn walk_climbs<T: WasiHostAccess>(
     let mut links = 0usize;
     while let Some((part, from_link)) = queue.pop_front() {
         if part != ".." {
-            parts.push(part);
-            if crosses_nested_mount(&guest_abs_of(ctx, &parts), &ctx.nested_mounts) {
+            if !walked.push(&part) {
+                return Ok(Err(Errno::NameTooLong));
+            }
+            if crosses_nested_mount(&walked.abs, &ctx.nested_mounts) {
                 return Ok(Err(Errno::Perm));
             }
             continue;
         }
-        if parts.len() <= if from_link { 0 } else { floor } {
+        if walked.depth() <= if from_link { 0 } else { floor } {
             return Ok(Err(Errno::Perm));
         }
-        let rel = parts.join("/");
-        let guest_abs = guest_abs_of(ctx, &parts);
+        let rel = walked.rel().to_string();
+        let guest_abs = walked.abs.clone();
         match stat_type(caller, ctx, &rel, &guest_abs, false).await? {
-            Ok(FileType::Directory) => {
-                parts.pop();
-            }
+            Ok(FileType::Directory) => walked.pop(),
             Ok(FileType::SymbolicLink) => {
                 links += 1;
                 if links > MAX_LINKS_WALKED {
@@ -388,7 +388,7 @@ async fn walk_climbs<T: WasiHostAccess>(
                     Ok(target) => target,
                     Err(e) => return Ok(Err(e)),
                 };
-                parts.pop();
+                walked.pop();
                 queue.push_front((part, from_link));
                 for seg in target.split('/').rev() {
                     if !seg.is_empty() && seg != "." {
@@ -400,17 +400,59 @@ async fn walk_climbs<T: WasiHostAccess>(
             Err(e) => return Ok(Err(e)),
         }
     }
-    resolved.rel = parts.join("/");
-    resolved.guest_abs = guest_abs_of(ctx, &parts);
-    if resolved.rel.len() > MAX_PATH_BYTES || resolved.guest_abs.len() > MAX_PATH_BYTES {
-        return Ok(Err(Errno::NameTooLong));
-    }
+    resolved.rel = walked.rel().to_string();
+    resolved.guest_abs = walked.abs;
     Ok(Ok(resolved))
 }
 
-fn guest_abs_of(ctx: &DirContext, parts: &[String]) -> String {
-    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-    join_guest_abs(&ctx.mount_guest_path, &parts)
+/// The guest path a walk has reached, kept whole so a step costs the length of one name and
+/// never the length of the path.
+struct Walked {
+    abs: String,
+    /// Where the mount's own guest path ends in `abs`.
+    root: usize,
+    /// The length of `abs` before each name pushed.
+    marks: Vec<usize>,
+}
+
+impl Walked {
+    fn new(mount_guest_path: &str) -> Self {
+        Self {
+            abs: mount_guest_path.to_string(),
+            root: mount_guest_path.len(),
+            marks: Vec::new(),
+        }
+    }
+
+    /// Add `name`, or refuse it, with `false`, where the path would be longer than a path may
+    /// be.
+    fn push(&mut self, name: &str) -> bool {
+        let slash = usize::from(!self.abs.ends_with('/'));
+        if self.abs.len() + slash + name.len() > MAX_PATH_BYTES {
+            return false;
+        }
+        self.marks.push(self.abs.len());
+        if slash == 1 {
+            self.abs.push('/');
+        }
+        self.abs.push_str(name);
+        true
+    }
+
+    fn pop(&mut self) {
+        if let Some(mark) = self.marks.pop() {
+            self.abs.truncate(mark);
+        }
+    }
+
+    fn depth(&self) -> usize {
+        self.marks.len()
+    }
+
+    /// The path inside the mount, with no leading `/`.
+    fn rel(&self) -> &str {
+        self.abs[self.root..].trim_start_matches('/')
+    }
 }
 
 /// Where the link at `rel` leads, as a path a walk can take inside the mount. A link to an
@@ -432,6 +474,8 @@ async fn link_target<T: WasiHostAccess>(
     };
     Ok(if target.is_empty() {
         Err(Errno::NoEnt)
+    } else if target.len() > MAX_PATH_BYTES {
+        Err(Errno::NameTooLong)
     } else if target.starts_with('/') {
         Err(Errno::Perm)
     } else if target.contains('\0') || target.contains('\\') {
