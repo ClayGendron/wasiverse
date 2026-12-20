@@ -460,6 +460,33 @@ async fn handle_path_open<T: WasiHostAccess>(
             Err(e) => return Ok(e.as_i32()),
         };
 
+    // A create never makes a file where a last `/` asks for a folder. The name itself is never
+    // looked up, so the answer is EISDIR whatever is there, on a read-only folder too, once the
+    // folders before it are found. A last `.` or `..` names a folder that is there, and is left
+    // to the open below.
+    if open_flags.create && resolved.trailing_slash && !resolved.last_is_dots() {
+        // A read-only folder's descriptor never holds the right to create, and a create there
+        // that would make nothing is answered as on a writable one.
+        let wanted = if ctx.writable {
+            open_flags
+        } else {
+            OpenFlags {
+                create: false,
+                ..open_flags
+            }
+        };
+        if let Err(e) = open_rights(&ctx, wanted) {
+            return Ok(e.as_i32());
+        }
+        if let Err(e) = climbs_out_of_folders(caller, &ctx, &resolved).await? {
+            return Ok(e.as_i32());
+        }
+        if let Err(e) = parent_is_a_folder(caller, &ctx, &resolved).await? {
+            return Ok(e.as_i32());
+        }
+        return Ok(Errno::IsDir.as_i32());
+    }
+
     let (wants_write, access) = open_access_mode(args.req_base, open_flags, fd_flags);
     let wasi = caller.data_mut().wasi_mut();
     if let Err(e) = validate_open_access(wasi, &ctx, &resolved.guest_abs, open_flags, wants_write) {
@@ -505,6 +532,40 @@ async fn handle_path_open<T: WasiHostAccess>(
     .await
 }
 
+fn open_rights(ctx: &DirContext, open_flags: OpenFlags) -> Result<(), Errno> {
+    if (ctx.rights_base & rights::PATH_OPEN) == 0 {
+        return Err(Errno::NotCapable);
+    }
+    if open_flags.create && (ctx.rights_base & rights::PATH_CREATE_FILE) == 0 {
+        return Err(Errno::NotCapable);
+    }
+    Ok(())
+}
+
+/// Whether the folder that holds the path's last name is one, looked at through a link as
+/// every name before a path's last is. A file there is ENOTDIR, and a missing name gives its
+/// lookup's own error.
+async fn parent_is_a_folder<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    resolved: &ResolvedPath,
+) -> WasmtimeResult<Result<(), Errno>> {
+    let rel = resolved.rel.rsplit_once('/').map_or("", |(up, _)| up);
+    // The descriptor's own folder is one, and costs the file system no call to say so.
+    if rel == ctx.dir_rel {
+        return Ok(Ok(()));
+    }
+    let guest_abs = match resolved.guest_abs.rsplit_once('/') {
+        Some(("", _)) | None => "/",
+        Some((up, _)) => up,
+    };
+    Ok(match stat_type(caller, ctx, rel, guest_abs, true).await? {
+        Ok(FileType::Directory) => Ok(()),
+        Ok(_) => Err(Errno::NotDir),
+        Err(e) => Err(e),
+    })
+}
+
 fn validate_open_access(
     state: &mut crate::state::WasiState,
     ctx: &DirContext,
@@ -520,12 +581,7 @@ fn validate_open_access(
             vec![guest_abs.to_string()],
         ));
     }
-    if (ctx.rights_base & rights::PATH_OPEN) == 0 {
-        return Err(Errno::NotCapable);
-    }
-    if open_flags.create && (ctx.rights_base & rights::PATH_CREATE_FILE) == 0 {
-        return Err(Errno::NotCapable);
-    }
+    open_rights(ctx, open_flags)?;
     // Enforce max_open_files before contacting any backend provider.
     if let Some(limit) = state.max_open_files()
         && state.open_guest_fds() >= limit

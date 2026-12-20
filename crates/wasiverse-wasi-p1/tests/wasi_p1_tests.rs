@@ -3911,10 +3911,20 @@ fn calls_of(rows: &[DotRow]) -> Vec<(&'static str, &'static [&'static str])> {
 
 /// The errno each row gives with `fs` mounted writable at `/w`, all rows in one program.
 fn errnos_on_an_inline_mount(fs: &Arc<dyn HandleFs>, rows: &[(&str, &[&str])]) -> Vec<u32> {
+    errnos_on_a_mount_of(fs, rows, true)
+}
+
+/// The errno each row gives with `fs` mounted at `/w`, writable or not, all rows in one
+/// program.
+fn errnos_on_a_mount_of(
+    fs: &Arc<dyn HandleFs>,
+    rows: &[(&str, &[&str])],
+    writable: bool,
+) -> Vec<u32> {
     let cfg = WasiConfig {
         mounts: vec![MountSpec {
             guest_path: "/w".into(),
-            writable: true,
+            writable,
             backend: MountBackend::Inline(Arc::clone(fs)),
             count_calls: true,
         }],
@@ -4114,6 +4124,20 @@ const LAST_PART_ROWS: &[DotRow] = &[
     ("rmdir", &["./"], Errno::Inval),
     ("rmdir", &["./."], Errno::Inval),
     ("rmdir", &["d/./"], Errno::Inval),
+    // A create never makes a file where a last `/` asks for a folder. It is EISDIR whatever the
+    // name is, a missing one too, and the name itself is never looked up. The folders before
+    // it are walked first, so a file among them is ENOTDIR and a missing one ENOENT.
+    ("create", &["f/"], Errno::IsDir),
+    ("create", &["f//"], Errno::IsDir),
+    ("create", &["d/"], Errno::IsDir),
+    ("create", &["d//"], Errno::IsDir),
+    ("create", &["new/"], Errno::IsDir),
+    ("create", &["d/new/"], Errno::IsDir),
+    ("create", &["p/q/"], Errno::IsDir),
+    ("create", &["f/x/"], Errno::NotDir),
+    ("create", &["new/x/"], Errno::NoEnt),
+    ("create", &["d/../new/"], Errno::IsDir),
+    ("create", &["f/../new/"], Errno::NotDir),
     // A `..` names the parent of a folder only. After a file it is ENOTDIR and after a missing
     // name ENOENT, for every call and wherever it falls in the path, though the path joined
     // without it names something that is there. After a folder it climbs.
@@ -4185,6 +4209,14 @@ const LINK_LAST_PART_ROWS: &[DotRow] = &[
     ("link", &["ld/", "h"], Errno::Perm),
     ("link", &["lf/", "h"], Errno::NotDir),
     ("link", &["dang/", "h"], Errno::NoEnt),
+    // A create with a last `/` looks at no name, so what a link points to does not matter. A
+    // link among the folders before it is walked through.
+    ("create", &["ld/"], Errno::IsDir),
+    ("create", &["lf/"], Errno::IsDir),
+    ("create", &["dang/"], Errno::IsDir),
+    ("create", &["ld/new/"], Errno::IsDir),
+    ("create", &["lf/x/"], Errno::NotDir),
+    ("create", &["dang/x/"], Errno::NoEnt),
     // A name before a `..` is looked at through a link, as every name before a path's last is.
     ("stat", &["lf/.."], Errno::NotDir),
     ("stat", &["dang/.."], Errno::NoEnt),
@@ -4208,6 +4240,11 @@ fn assert_links_unchanged(fs: &Arc<dyn HandleFs>) {
         let st = fs.stat_path(link, false).unwrap();
         assert_eq!(st.file_type, FileType::SymbolicLink, "{link}");
     }
+    let errno = fs
+        .stat_path("nothere", false)
+        .map(|_| ())
+        .map_err(|e| e.errno);
+    assert_eq!(errno, Err(Errno::NoEnt));
     assert_folders_unchanged(fs);
 }
 
@@ -4266,6 +4303,20 @@ fn a_last_part_is_answered_as_a_linux_host_answers_it_on_a_host_folder() {
         assert_links_unchanged(&fs);
     }
     assert_folders_unchanged(&fs);
+}
+
+#[test]
+fn a_create_with_a_last_slash_is_eisdir_on_a_read_only_mount_too() {
+    let fs = memfs_dot_tree();
+    let rows: &[DotRow] = &[
+        ("create", &["f/"], Errno::IsDir),
+        ("create", &["new/"], Errno::IsDir),
+        ("create", &["d/new/"], Errno::IsDir),
+        ("create", &["new/x/"], Errno::NoEnt),
+        ("create", &["new"], Errno::Perm),
+    ];
+    assert_rows(rows, errnos_on_a_mount_of(&fs, &calls_of(rows), false));
+    assert_links_unchanged(&fs);
 }
 
 /// A writable mount the caller serves at `/remote`.

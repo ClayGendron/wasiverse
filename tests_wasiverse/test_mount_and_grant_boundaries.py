@@ -259,22 +259,29 @@ print(sorted(os.listdir("/w")), os.listdir("/w/sub"))
 """
 
 
-def test_a_missing_name_with_a_trailing_slash_is_no_such_file(
-    artifacts_ready: Path, tmp_path: Path
+@pytest.mark.parametrize("where", ["grant", "source"])
+def test_a_create_with_a_trailing_slash_is_eisdir_and_a_read_of_a_missing_name_enoent(
+    artifacts_ready: Path, tmp_path: Path, where: str
 ) -> None:
-    """A trailing slash asks for a folder. Where the name is missing, a writable grant answers
-    that there is no such file, whatever the host's own kernel would answer, and makes
-    nothing."""
-    (tmp_path / "sub").mkdir()
-    done = wasiverse.run(
-        "python",
-        ["-c", MISSING_WITH_A_SLASH],
-        grants=[wasiverse.Grant(tmp_path, "/w", writable=True)],
-    )
+    """A trailing slash asks for a folder, where a create never makes a file. A create is
+    EISDIR for every name, a missing one too, as on a Linux host. A plain read of a missing
+    name is ENOENT. Nothing is made."""
+    if where == "grant":
+        (tmp_path / "sub").mkdir()
+        options: dict[str, Any] = {"grants": [wasiverse.Grant(tmp_path, "/w", writable=True)]}
+    else:
+        source = _Tree()
+        source.files.clear()
+        source.dirs = {"/", "/sub"}
+        options = {"mounts": [wasiverse.Mount(source, "/w", writable=True)]}
+    done = wasiverse.run("python", ["-c", MISSING_WITH_A_SLASH], **options)
     assert done.exit_code == 0, done
     lines = done.stdout.decode().splitlines()
     assert lines[-1] == "['sub'] []", done
-    assert [line.split()[2] for line in lines[:-1]] == ["ENOENT"] * 8, done
+    by_mode = {"wb": "EISDIR", "rb": "ENOENT", "ab": "EISDIR", "xb": "EISDIR"}
+    assert [line.split()[2] for line in lines[:-1]] == list(by_mode.values()) * 2, done
+    if where == "source":
+        assert (source.files, source.dirs) == ({}, {"/", "/sub"})
 
 
 class _Tree:
