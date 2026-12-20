@@ -300,12 +300,29 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
     {},
     "over maxWasmFunctionCost (1000), mostly from 1496 branches across 3000 locals"
   );
-  refused(loopsAndLocals(0, 12501), {}, "over maxWasmFunctionCost (1000), mostly from 22372 branches");
+  refused(
+    loopsAndLocals(0, 12501),
+    {},
+    "over maxWasmFunctionCost (1000), mostly from 22250 branches that follow one another"
+  );
   assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
   const small = loopsAndLocals(10, 1000);
   refused(small, { maxWasmBytes: 100 }, "over maxWasmBytes (100)");
   refused(small, { maxWasmFunctionCost: 1 }, "over maxWasmFunctionCost (1)");
   refused(small, { maxWasmFunctionCost: 0 }, "maxWasmFunctionCost must be positive");
+  // A limit takes a bigint as well as a number, and the types say so.
+  refused(small, { maxWasmFunctionCost: 1n }, "over maxWasmFunctionCost (1)");
+  refused(small, { maxWasmBytes: 100n }, "over maxWasmBytes (100)");
+  // A negative limit is told what a limit takes: zero is refused too.
+  for (const key of ["maxWasmBytes", "maxWasmFunctionCost"]) {
+    for (const value of [-1, -1n]) {
+      refused(small, { [key]: value }, `${key} must be positive, or null for no limit`);
+    }
+  }
+  const dts = fs.readFileSync(DTS_PATH, "utf8");
+  for (const key of ["maxWasmBytes", "maxWasmFunctionCost"]) {
+    assert.ok(dts.includes(`${key}?: number | bigint | null;`), `index.d.ts types ${key} as Node takes it`);
+  }
   // Every message names an option as Node spells it.
   const t = tool({ name: "t", description: "T.", inputSchema: { type: "object" }, fn: () => 1 });
   refused(small, { tools: [t], onHostCall: () => null }, "tools and onHostCall cannot be passed together");
@@ -3679,8 +3696,8 @@ testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", asy
     assert.deepEqual(
       await served(undefined)({ Write: { handle: 1, target: "Append", data: [1] } }),
       fault(
-        "handle: returned nothing for Write, so the program was told EIO, though your change may stand. " +
-          "A write is answered with { Written: n }, the count of bytes it wrote, or an Errno."
+        "handle: returned nothing for Write. The program got EIO, but the change may stand. " +
+          "Answer { Written: n }, n the bytes it wrote, or an Errno."
       )
     );
     assert.deepEqual({ ...(await served({ Stat: stat })(byPath)).reply.Stat }, stat);
@@ -3705,8 +3722,8 @@ testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", asy
     // `read` it is the file's text.
     const notErrno = (name) =>
       fault(
-        `${name}: returned the text "EACCES", which is not an Errno: return one of the library's Errno, or ` +
-          "throw an error whose code is the errno's name"
+        `${name}: returned the text "EACCES", which is not an Errno. Return an Errno, or throw an error ` +
+          "whose code is its name."
       );
     const json = returning(undefined);
     json.stat = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : "EACCES");
@@ -3724,7 +3741,7 @@ testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", asy
 
     // `length`, which the Errno class holds as its own, names no errno.
     const written = await servedBy(here, returning("length"), CHANGE_REQUESTS.mkdir, how);
-    assert.ok(written.message.startsWith('mkdir: returned the text "length", so the program was told EIO'), written.message);
+    assert.ok(written.message.startsWith('mkdir: returned the text "length". The program got EIO'), written.message);
 
     // A listing's entry with no kind, or of another kind, is called an entry, not a stat.
     for (const [entry, said] of [
@@ -3784,13 +3801,11 @@ testCase("a_blocking_call_never_calls_a_thenable_s_then", async () => {
 // what to return. The change stands in the provider's store, as the reason says.
 testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_what_to_return", async () => {
   const here = libraryCopy(false);
-  const stands = "so the program was told EIO, though your change may stand.";
+  const stands = "The program got EIO, but the change may stand.";
   const byPath = (name, what) =>
-    `${name}: returned ${what}, ${stands} A method that changes files returns nothing or an Errno, ` +
-    "so return undefined, as an arrow function with a block body does.";
+    `${name}: returned ${what}. ${stands} Return nothing or an Errno, as a block body does.`;
   const byHandle = (kind, what) =>
-    `handle: returned ${what} for ${kind}, ${stands} A request that changes files is answered with ` +
-    "nothing or an Errno, so return undefined, as an arrow function with a block body does.";
+    `handle: returned ${what} for ${kind}. ${stands} Return nothing or an Errno, as a block body does.`;
   for (const how of ["sync", "async"]) {
     const files = new Map([["/a", Buffer.from("a")]]);
     const dirs = new Set(["/", "/d"]);
@@ -3837,8 +3852,8 @@ testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_wha
     assert.deepEqual(
       await ask(writeRequest),
       fault(
-        `handle: returned an object of type Map for Write, ${stands} A write is answered with ` +
-          "{ Written: n }, the count of bytes it wrote, or an Errno."
+        `handle: returned an object of type Map for Write. ${stands} Answer { Written: n }, n the bytes it ` +
+          "wrote, or an Errno."
       )
     );
     assert.equal(String(held.get("/f")), "hi!", "the write stands");
@@ -3853,10 +3868,7 @@ testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_wha
       written = () => ({ Written: count });
       assert.deepEqual(
         await ask(writeRequest),
-        fault(
-          `handle: answered Write with a count of ${what}, not a whole number from 0 to the 3 bytes ` +
-            `it was given, ${stands}`
-        ),
+        fault(`handle: Write's count was ${what}. ${stands} Answer a whole number of bytes from 0 to 3.`),
         String(count)
       );
     }
@@ -3874,6 +3886,241 @@ testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_wha
       assert.equal(quiet.served.get("/h").dispatchSync({ Rmdir: { mount_id: 1, path: "d" } }), want);
     }
   }
+});
+
+// A handle provider that answers a request whose answer carries a value with another variant,
+// the text "Unit", or an object with a key beside its variant has given no answer. Each is a
+// fault whose reason names the request, what came, and what the request takes, as Python's
+// adapter faults an answer of the wrong type, and none is EIO without a word in the record.
+testCase("a_handle_reply_of_another_variant_is_a_fault_that_names_what_it_takes", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "a", open_flags: {}, access: "ReadOnly" } };
+  const requests = [
+    [{ StatPath: { path: "a", follow_symlinks: true } }, "Stat", "{ Stat: stat }"],
+    [{ StatHandle: { handle: 1 } }, "Stat", "{ Stat: stat }"],
+    [open, "Opened", "{ Opened: { handle, stat } }"],
+    [{ ReadAt: { handle: 1, offset: 0, max_bytes: 4 } }, "Bytes", "{ Bytes: bytes }"],
+    [{ ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } }, "DirPage", "{ DirPage: { entries, next_cursor } }"],
+    [{ Readlink: { path: "l" } }, "LinkTarget", "{ LinkTarget: text }"],
+  ];
+  const replies = [
+    ["Unit", 'the text "Unit"'],
+    [{ Unit: null }, "{ Unit }"],
+    [{ Written: 1 }, "{ Written }"],
+    [{ Bytes: [] }, "{ Bytes }"],
+    [{ LinkTarget: "x" }, "{ LinkTarget }"],
+    [{ Stat: stat }, "{ Stat }"],
+    [{ Opened: { handle: 1, stat } }, "{ Opened }"],
+    [{ DirPage: { entries: [], next_cursor: null } }, "{ DirPage }"],
+    [5, "the number 5"],
+    [[], "an object of type Array"],
+  ];
+  for (const how of ["sync", "async"]) {
+    for (const [request, variant, takes] of requests) {
+      const kind = Object.keys(request)[0];
+      const own = replies.find(([reply]) => typeof reply === "object" && Object.hasOwn(reply, variant))[0];
+      const wrong = [...replies.filter(([reply]) => reply !== own), [{ ...own, extra: 1 }, `{ ${variant}, extra }`]];
+      for (const [reply, what] of wrong) {
+        const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+        let got;
+        try {
+          got = { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+        } catch (err) {
+          got = here.errors.fsError(err);
+        }
+        assert.deepEqual(got, fault(`handle: returned ${what} for ${kind}, which is answered with ${takes} or an Errno`), `${kind} ${what}`);
+      }
+    }
+  }
+});
+
+// A handle read answers with the bytes a provider holds as a Node developer holds them: a
+// Buffer, such as `fs.readSync` fills, a Uint8Array of any realm, or an array of byte values. A
+// link's target and a listing's names are text. Any other value is a fault whose reason names
+// what came, never the bridge's own words.
+testCase("a_handle_read_answers_with_a_buffer_a_uint8array_or_byte_values", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const read = { ReadAt: { handle: 1, offset: 0, max_bytes: 4 } };
+  const link = { Readlink: { path: "l" } };
+  const list = { ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } };
+  const takes = "a Buffer, a Uint8Array, or an array of byte values";
+  const detached = new Uint8Array(new ArrayBuffer(2));
+  structuredClone(detached.buffer, { transfer: [detached.buffer] });
+  const claims = new Proxy(new Uint8Array(2), {});
+  for (const how of ["sync", "async"]) {
+    const served = async (reply, request) => {
+      const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+      try {
+        return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+      } catch (err) {
+        return here.errors.fsError(err);
+      }
+    };
+    for (const [bytes, what] of [
+      [Buffer.from("hi!"), "a Buffer"],
+      [Buffer.from("xxhi!").subarray(2), "a Buffer over part of its memory"],
+      [new Uint8Array([104, 105, 33]), "a Uint8Array"],
+      [vm.runInNewContext("new Uint8Array([104, 105, 33])"), "another realm's Uint8Array"],
+      [[104, 105, 33], "an array of byte values"],
+    ]) {
+      assert.deepEqual(await served({ Bytes: bytes }, read), { reply: { Bytes: [104, 105, 33] } }, what);
+    }
+    assert.deepEqual(await served({ Bytes: Buffer.alloc(0) }, read), { reply: { Bytes: [] } });
+    for (const [bytes, what] of [
+      ["hi", 'the text "hi"'],
+      [new Int8Array(2), "an object of type Int8Array"],
+      [new ArrayBuffer(2), "an object of type ArrayBuffer"],
+      [{ 0: 104 }, "an object of type Object"],
+      [claims, "an object that only claims to be a Uint8Array"],
+      [[104, 256], "an array whose item 1 is the number 256"],
+      [[1.5], "an array whose item 0 is the number 1.5"],
+      [[-1], "an array whose item 0 is the number -1"],
+      [["1"], 'an array whose item 0 is the text "1"'],
+      [[104, , 105], "an array with a hole at item 1"],
+    ]) {
+      assert.deepEqual(await served({ Bytes: bytes }, read), fault(`handle: ReadAt's Bytes is ${takes}, not ${what}`), what);
+    }
+    assert.deepEqual(
+      await served({ Bytes: detached }, read),
+      fault("handle: ReadAt's Bytes is a Uint8Array whose memory was detached, which has no bytes to read")
+    );
+
+    // A link's target is text, whole UTF-16, as UTF-8 holds it.
+    assert.deepEqual(await served({ LinkTarget: "t" }, link), { reply: { LinkTarget: "t" } });
+    assert.deepEqual(
+      await served({ LinkTarget: Buffer.from("t") }, link),
+      fault("handle: Readlink's LinkTarget is text, not an object of type Buffer")
+    );
+    assert.deepEqual(
+      await served({ LinkTarget: "t\ud800" }, link),
+      fault("handle: Readlink's LinkTarget is text with a lone surrogate, which UTF-8 cannot hold")
+    );
+
+    // So is each name in a listing.
+    const page = (name) => ({ DirPage: { entries: [{ name, ino: 1, file_type: "RegularFile" }], next_cursor: null } });
+    assert.deepEqual((await served(page("n"), list)).reply.DirPage.entries[0].name, "n");
+    assert.deepEqual(
+      await served(page(Buffer.from("n")), list),
+      fault("handle: a DirPage entry's name is text, not an object of type Buffer")
+    );
+    assert.deepEqual(
+      await served(page("n\udc00"), list),
+      fault("handle: a DirPage entry's name is text with a lone surrogate, which UTF-8 cannot hold")
+    );
+  }
+});
+
+// A listing's entry, a `DirPage`, and an `Opened` take their own keys, as a handle stat does. A key
+// such as a path listing's `kind: "dir"` is a fault that names it and the keys taken, never
+// dropped while `file_type` says another kind.
+testCase("a_handle_listing_and_open_take_their_own_keys", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const entry = { name: "x", ino: 3, file_type: "RegularFile" };
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "a", open_flags: {}, access: "ReadOnly" } };
+  const list = { ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } };
+  for (const how of ["sync", "async"]) {
+    const served = async (reply, request) => {
+      const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+      try {
+        return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+      } catch (err) {
+        return here.errors.fsError(err);
+      }
+    };
+    const page = (entries, more = {}) => ({ DirPage: { entries, next_cursor: null, ...more } });
+    for (const [reply, request, message] of [
+      [page([{ ...entry, kind: "dir" }]), list, "a DirPage entry takes name, ino, file_type, not kind"],
+      [page([entry], { more: true }), list, "a DirPage takes entries, next_cursor, not more"],
+      [page(["x"]), list, 'a DirPage entry is { name, ino, file_type }, not the text "x"'],
+      [{ Opened: { handle: 1, stat, path: "/a" } }, open, "an Opened takes handle, stat, not path"],
+    ]) {
+      assert.deepEqual(await served(reply, request), fault(`handle: ${message}`), message);
+    }
+    assert.deepEqual((await served(page([entry]), list)).reply.DirPage.entries.length, 1);
+    assert.deepEqual((await served({ DirPage: { entries: [entry] } }, list)).reply.DirPage.entries.length, 1);
+    assert.equal((await served({ Opened: { handle: 1, stat } }, open)).reply.Opened.handle, 1);
+  }
+});
+
+// The record keeps a fault's first 200 characters, so each reason a provider's wrong answer gives
+// says what came, and what to return, within them. Each is built here at its longest: the
+// longest method or request, a type, a key, and a name of 300 characters, which a reason cuts,
+// the longest errno, and the largest count.
+testCase("every_reason_for_a_provider_s_wrong_answer_fits_the_record", async () => {
+  const here = libraryCopy(false);
+  const RECORD = 200;
+  const long = "L".repeat(300);
+  const Long = { [long]: class {} }[long];
+  const longest = Object.keys(Errno).reduce((a, b) => (b.length > a.length ? b : a));
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const entry = { name: "x", ino: 3, file_type: "RegularFile" };
+  const fits = (got, end, what) => {
+    assert.equal(got.is_fault, true, `${what}: ${JSON.stringify(got)}`);
+    assert.ok(got.message.length <= RECORD, `${what} is ${got.message.length} long: ${got.message}`);
+    assert.ok(got.message.endsWith(end), `${what} ends ${JSON.stringify(end)}: ${got.message}`);
+  };
+  const byHandle = async (reply, request) => {
+    const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h", { writable: true })]).served.get("/h");
+    try {
+      return { reply: adapter.dispatchSync(request) };
+    } catch (err) {
+      return here.errors.fsError(err);
+    }
+  };
+  const fields = { mount_id: 1, handle: 1, path: "a", size: 0, old_path: "a", new_path: "b", target: "Append" };
+
+  // A path provider's change, and a value that names an errno but is none, from any function.
+  for (const name of Object.keys(CHANGE_REQUESTS)) {
+    fits(await servedBy(here, returning(new Long()), CHANGE_REQUESTS[name], "sync"), "as a block body does.", name);
+    fits(await servedBy(here, returning(10n ** 99n), CHANGE_REQUESTS[name], "sync"), "as a block body does.", name);
+    const errnoLike = Object.assign(new Long(), { code: longest });
+    fits(await servedBy(here, returning(errnoLike), CHANGE_REQUESTS[name], "sync"), "whose code is its name.", name);
+  }
+  // A path provider's stat and listing.
+  const keyed = returning(undefined);
+  keyed.stat = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : { kind: "file", [long]: 1 });
+  fits(await servedBy(here, keyed, { StatPath: { path: "/a", follow_symlinks: true } }, "sync"), "...", "stat key");
+  for (const [item, end] of [
+    [{ name: long, kind: "file" }, '..."'],
+    [{ name: "x", kind: "file", [long]: 1 }, "..."],
+  ]) {
+    const listing = returning(undefined);
+    listing.list = () => [item];
+    fits(await servedBy(here, listing, CHANGE_REQUESTS.rmdir, "sync"), end, "listing");
+  }
+
+  // A handle provider's change, write, and answer of another variant.
+  for (const kind of ["SetSize", "SetFlags", "Sync", "Close", "Mkdir", "Remove", "Rmdir", "Rename", "SetTimes", "Symlink", "Link"]) {
+    fits(await byHandle(new Long(), { [kind]: fields }), "as a block body does.", kind);
+  }
+  const write = { Write: { ...fields, data: { length: Number.MAX_SAFE_INTEGER } } };
+  fits(await byHandle(new Long(), write), "or an Errno.", "write");
+  fits(await byHandle({ Written: 10n ** 99n }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");
+  fits(await byHandle({ Written: new Long() }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");
+  for (const kind of ["Open", "ReadAt", "StatHandle", "StatPath", "ReaddirPage", "Readlink"]) {
+    fits(await byHandle(new Long(), { [kind]: { ...fields, offset: 0, max_bytes: 1 } }), "or an Errno", kind);
+    fits(await byHandle({ [long]: 1 }, { [kind]: { ...fields, offset: 0, max_bytes: 1 } }), "or an Errno", kind);
+  }
+  // A handle provider's bytes, text, and keys. A read's bad byte is named by its place, which
+  // takes at most ten digits more than the first.
+  const read = { ReadAt: { ...fields, offset: 0, max_bytes: 1 } };
+  fits(await byHandle({ Bytes: new Long() }, read), `an object of type ${long.slice(0, 40)}...`, "bytes");
+  const item = await byHandle({ Bytes: [new Long()] }, read);
+  fits({ ...item, message: item.message + "0".repeat(9) }, "0".repeat(9), "a byte");
+  fits(await byHandle({ LinkTarget: new Long() }, { Readlink: fields }), "...", "link");
+  const list = { ReaddirPage: { ...fields, cursor: null, max_entries: 1 } };
+  fits(await byHandle({ DirPage: { entries: [{ ...entry, name: new Long() }] } }, list), "...", "name");
+  fits(await byHandle({ DirPage: { entries: [long] } }, list), '..."', "entry");
+  fits(await byHandle({ DirPage: { entries: [{ ...entry, [long]: 1 }] } }, list), "...", "entry key");
+  fits(await byHandle({ DirPage: { entries: [], [long]: 1 } }, list), "...", "page key");
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, ...fields } };
+  fits(await byHandle({ Opened: { handle: 1, stat, [long]: 1 } }, open), "...", "open key");
+  fits(await byHandle({ Opened: { handle: 1, stat: { ...stat, [long]: 1 } } }, open), "...", "stat key");
 });
 
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {

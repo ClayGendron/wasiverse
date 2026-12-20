@@ -79,6 +79,8 @@ A program that is not downloaded is fetched first. The command prints one line o
 
 The cache folder must be yours alone. The command makes it that way when it creates it. A folder that others can write is not used, and on Linux and macOS neither is one that others can read. Each program is then compiled again in memory, and the command prints one warning line on standard error that names the folder. A cache copied from another folder or host is not used either, unless you pass `--trust-copied-cache`. The program is compiled again, and the warning line says that the copy was refused.
 
+A WebAssembly file over `--max-wasm-bytes` or `--max-wasm-function-cost` is refused before the command reads standard input, and the command exits 1. The refusal names the function by its index in the file, its estimate, the flag, and what most of the estimate comes from, as in `error: function 12 of the WebAssembly file has an estimated compile cost of at least 1001, over --max-wasm-function-cost (1000), mostly from 22250 branches that follow one another`. A large function of generated code may be refused. For a file you trust, raise `--max-wasm-function-cost`, or pass `none`.
+
 When the command cannot write the program's output, it says so and exits 1. A closed pipe ends it quietly with status 1.
 
 ### Exit Status

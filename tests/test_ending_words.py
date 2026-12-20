@@ -15,9 +15,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from wasiverse import Completed, RefusedWrite, Session
+from wasiverse import (
+    Completed,
+    RefusedAt,
+    RefusedCause,
+    RefusedWrite,
+    Session,
+    SessionEnd,
+    SessionEnded,
+    ShutdownOutcome,
+    StopReason,
+)
 from wasiverse._process import process
-from wasiverse._types import RefusedAt, RefusedCause, SessionEnd, ShutdownOutcome, StopReason
 
 NODE_TYPES = Path(__file__).resolve().parents[1] / "crates" / "wasiverse-node" / "index.d.ts"
 
@@ -90,6 +99,7 @@ def test_each_set_is_typed_with_the_words_the_library_gives(
 
 def test_the_results_carry_the_typed_words() -> None:
     assert typing.get_type_hints(Completed)["stopped"] == (StopReason | None)
+    assert typing.get_type_hints(SessionEnded.__init__)["reason"] == SessionEnd
     hints = typing.get_type_hints(RefusedWrite)
     assert (hints["at"], hints["cause"]) == (RefusedAt, RefusedCause)
     for prop, alias in (("ended_reason", SessionEnd), ("shutdown_outcome", ShutdownOutcome)):

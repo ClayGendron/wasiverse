@@ -18,7 +18,7 @@ import re
 import types
 from collections.abc import AsyncIterator, Awaitable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, overload
 
 from wasiverse.tools import ToolRecord
 
@@ -87,8 +87,8 @@ class PoolExhausted(RuntimeError):
 class SessionEnded(RuntimeError):
     """Raised when a session operation is attempted after the session has ended."""
 
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
+    def __init__(self, reason: SessionEnd) -> None:
+        self.reason: SessionEnd = reason
         super().__init__(f"the session has ended: {reason}")
 
 
@@ -181,7 +181,10 @@ class WritableFileProvider(FileProvider, Protocol):
 class HandleFileProvider(Protocol):
     """Handle-based virtual filesystem provider protocol (9 handle ops + 5 path ops + optional).
     A method that changes files, or an open file's state, returns `None` or an `Errno`, and
-    `write` returns the count of bytes it wrote."""
+    `write` returns the count of bytes it wrote, an `int` from 0 to the bytes it was given. A
+    `bool` is an `int` to a type checker, but no count, and is the provider's fault. `open`
+    returns an `(int, Stat)` pair, and `readdir_page` a pair of its entries, each a `(name,
+    kind)` pair, and the next cursor."""
 
     def open(
         self,
@@ -370,6 +373,45 @@ class Mount:
     source: MemorySource | FileProvider | HandleFileProvider
     sandbox_path: str
     writable: bool = field(default=False, kw_only=True)
+
+    # A mount that may be writable takes a path provider as a `WritableFileProvider`, so a type
+    # checker holds each method that changes files to its answer in the call that makes the
+    # mount, as the adapter does when it runs: a write that returns the count
+    # `Path.write_bytes` gives is refused here.
+    @overload
+    def __init__(
+        self,
+        source: MemorySource | WritableFileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: Literal[True],
+    ) -> None: ...
+    @overload
+    def __init__(
+        self,
+        source: MemorySource | FileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: Literal[False] = False,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self,
+        source: MemorySource | WritableFileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: bool,
+    ) -> None: ...
+    def __init__(
+        self,
+        source: MemorySource | FileProvider | HandleFileProvider,
+        sandbox_path: str,
+        *,
+        writable: bool = False,
+    ) -> None:
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "sandbox_path", sandbox_path)
+        object.__setattr__(self, "writable", writable)
 
     @property
     def kind(self) -> Literal["memory", "paths", "handles"]:
@@ -619,10 +661,12 @@ class Completed:
 _MAX_COUNT = 2**64 - 1
 
 
-def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | None:
+def _check_count(
+    name: str, value: Any, *, allow_none: bool = True, positive: bool = False
+) -> int | None:
     """A count or a size: an int that an unsigned 64-bit field can hold, so not negative and not
     past its top. Whether zero or a large value below that is allowed is wasiverse's to
-    say."""
+    say. A `positive` limit, which takes no zero, says so when it is given a negative value."""
     if value is None:
         if allow_none:
             return None
@@ -633,6 +677,8 @@ def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | Non
         iv = operator.index(value)
     except TypeError:
         raise TypeError(f"{name} must be an int, not {type(value).__name__}") from None
+    if iv < 0 and positive:
+        raise ValueError(f"{name} must be positive, or None for no limit; got {iv}")
     if iv < 0:
         raise ValueError(f"{name} must be >= 0; got {iv}")
     if iv > _MAX_COUNT:

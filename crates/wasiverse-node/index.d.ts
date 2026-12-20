@@ -282,7 +282,14 @@ export type FileRequest =
  * A mount served by open handle: one function answers each file request as the engine writes it.
  * A request that changes files and carries no value back, such as `Mkdir` or `Close`, is answered
  * with nothing, `"Unit"`, or an `Errno`, and a `Write` with `{ Written: n }`, from 0 to the bytes
- * it was given. Any other answer is a fault, and the change the function made may stand.
+ * it was given. Any other answer is a fault, and the change the function made may stand. A
+ * request that carries a value back is answered with its one variant or an `Errno`: `Open` with
+ * `{ Opened: { handle, stat } }`, `ReadAt` with `{ Bytes: bytes }`, the bytes a `Buffer`, a
+ * `Uint8Array`, or an array of byte values, `StatPath` and `StatHandle` with `{ Stat: stat }`,
+ * `ReaddirPage` with `{ DirPage: { entries, next_cursor } }`, and `Readlink` with
+ * `{ LinkTarget: text }`. A link's target and a listing's names are text. Another variant, or
+ * anything else in its place, is a fault, and so is a key that a stat, an `Opened`, a `DirPage`,
+ * or a listing's entry `{ name, ino, file_type }` does not take.
  */
 export interface HandleFileProvider {
   handle(request: FileRequest): unknown | Promise<unknown>;
@@ -290,8 +297,22 @@ export interface HandleFileProvider {
 
 /** A folder a program sees at `sandboxPath`, whose files `source` serves. */
 export declare class Mount {
+  /**
+   * A mount that may be writable takes a path provider as a `WritableFileProvider`, so a function
+   * that changes files and returns a value, such as the Map `map.set` gives, is refused here.
+   */
   constructor(
-    source: MemorySource | FileProvider | WritableFileProvider | HandleFileProvider,
+    source: MemorySource | WritableFileProvider | HandleFileProvider,
+    sandboxPath: string,
+    options: { writable: true }
+  );
+  constructor(
+    source: MemorySource | FileProvider | HandleFileProvider,
+    sandboxPath: string,
+    options?: { writable?: false }
+  );
+  constructor(
+    source: MemorySource | WritableFileProvider | HandleFileProvider,
     sandboxPath: string,
     options?: { writable?: boolean }
   );
@@ -426,12 +447,12 @@ export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPat
   allowHostCall?: boolean;
   /** The largest file compiled, in bytes. Default 128 MiB. Nothing stops a compile once it
    * starts, so these two refuse a file before it does. */
-  maxWasmBytes?: number | null;
+  maxWasmBytes?: number | bigint | null;
   /** The highest estimated compile cost one function may have, an estimate computed from the
    * function's shape whose formula may change between releases. It guards against shapes known
    * to make a compile grow far faster than the file, and does not bound a compile's time or
    * memory. Default 1,000. */
-  maxWasmFunctionCost?: number | null;
+  maxWasmFunctionCost?: number | bigint | null;
 }
 
 export interface SessionOptions extends CommonOptions {

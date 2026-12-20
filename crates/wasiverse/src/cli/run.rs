@@ -18,6 +18,7 @@ use wasiverse::{
 };
 use wasiverse_core::config::{Defaults, HostGrant};
 use wasiverse_core::process::process;
+use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
 
 const DEFAULT_MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
 
@@ -167,6 +168,17 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
         b'A'..=b'F' => Ok(b - b'A' + 10),
         _ => Err("--seed contains non-hexadecimal character".to_string()),
     }
+}
+
+/// A compile limit's refusal as the command spells the limit, by its flag. The engine's words
+/// name the limit as the libraries do, and hold none of the caller's text.
+pub(crate) fn in_flag_words(refusal: &str) -> String {
+    refusal
+        .replace(
+            "over max_wasm_function_cost (",
+            "over --max-wasm-function-cost (",
+        )
+        .replace("over max_wasm_bytes (", "over --max-wasm-bytes (")
 }
 
 /// A compile limit's value: a positive integer, or `none` for no limit.
@@ -465,6 +477,17 @@ fn run_arbitrary_wasm(wv: &Wasiverse, opts: &RunOpts, wasm_path: &Path) -> u8 {
             return 1;
         }
     };
+    // A file over a compile limit is refused before the input is read, so a caller whose input
+    // never ends is not left waiting. A command starts with nothing compiled, so every file
+    // would be checked before its compile anyway.
+    let limits = WasmLimits {
+        max_bytes: opts.max_wasm_bytes,
+        max_function_cost: opts.max_wasm_function_cost,
+    };
+    if let Err(e) = check_wasm_limits(&wasm_bytes, &limits) {
+        errln!("error: {}", in_flag_words(&e));
+        return 1;
+    }
     let stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
         Ok(s) => s,
         Err(e) => {

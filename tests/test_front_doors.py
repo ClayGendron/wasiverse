@@ -202,9 +202,86 @@ def test_the_workflow_installs_the_typescript_the_check_pins() -> None:
 
 
 def test_the_node_readmes_example_type_checks_against_the_packages_types(tmp_path: Path) -> None:
-    tsc, types = _typescript()
     readme = (NODE_PKG / "README.md").read_text(encoding="utf-8")
-    code = readme.split("```js\n", 1)[1].split("```", 1)[0]
+    _type_checks(tmp_path, readme.split("```js\n", 1)[1].split("```", 1)[0])
+
+
+# Providers as a developer writes them, each given to `Mount` as the pages show. Every correct
+# one type-checks: sync, async, a block body, a subclass, a read-only one, and one served by
+# handle. A writable mount over a provider whose write returns the Map `map.set` gives is
+# refused, and its expect-error comment is then used, which `tsc` holds to.
+MOUNTED_PROVIDERS = """
+import { Errno, MemorySource, Mount } from "wasiverse";
+import type { FileRequest, PathListEntry, Stat } from "wasiverse";
+
+class Reads {
+  stat(p: string): Stat | Errno {
+    return p === "/" ? { kind: "dir" } : Errno.ENOENT;
+  }
+  list(_p: string): PathListEntry[] {
+    return [];
+  }
+  read(_p: string): Buffer {
+    return Buffer.alloc(0);
+  }
+}
+
+class Store extends Reads {
+  files = new Map<string, Buffer>();
+  write(p: string, d: Buffer) {
+    this.files.set(p, d);
+  }
+  mkdir(p: string) {
+    return this.files.has(p) ? Errno.EEXIST : undefined;
+  }
+  remove(p: string) {
+    this.files.delete(p);
+  }
+  rmdir(_p: string) {}
+  rename(_a: string, _b: string) {}
+}
+
+class Later extends Reads {
+  async write(_p: string, _d: Buffer) {}
+  async mkdir(_p: string) {}
+  async remove(_p: string) {}
+  async rmdir(_p: string) {}
+  async rename(_a: string, _b: string) {}
+}
+
+class Sets extends Store {
+  write(p: string, d: Buffer) {
+    return this.files.set(p, d);
+  }
+}
+
+const handles = { handle: (_request: FileRequest) => undefined };
+const flag = process.argv.length > 2;
+export const mounts = [
+  new Mount(new Store(), "/m", { writable: true }),
+  new Mount(new Later(), "/m", { writable: true }),
+  new Mount(handles, "/h", { writable: true }),
+  new Mount(new MemorySource({ a: "a" }), "/m", { writable: true }),
+  new Mount(new Store(), "/m", { writable: flag }),
+  new Mount(new Reads(), "/m"),
+  new Mount(new Reads(), "/m", { writable: false }),
+  new Mount({ stat: () => ({ kind: "dir" as const }), list: () => [], read: () => "" }, "/m"),
+  // @ts-expect-error A write that returns the Map `map.set` gives is refused on a writable mount.
+  new Mount(new Sets(), "/m", { writable: true }),
+];
+"""
+
+
+def test_a_writable_mount_type_checks_its_providers_changes(tmp_path: Path) -> None:
+    """`new Mount(provider, path, { writable: true })` takes a path provider as a
+    `WritableFileProvider`, so `tsc` refuses a write that returns a value where the mount is
+    made, and takes every correct provider."""
+    _type_checks(tmp_path, MOUNTED_PROVIDERS)
+
+
+def _type_checks(tmp_path: Path, code: str) -> None:
+    """`code`, a module that imports the package, passes the pinned `tsc` in strict mode."""
+    tsc, types = _typescript()
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "wasiverse").symlink_to(NODE_PKG, target_is_directory=True)
     (tmp_path / "example.mts").write_text(code, encoding="utf-8")

@@ -430,16 +430,16 @@ const UNIT_REPLIES = new Set([
   "Link",
 ]);
 
-// The answer each request whose answer carries a value takes, as a fault for nothing names it. A
-// write's is checked with its count.
+// The variant each request whose answer carries a value takes, and the answer as a fault names
+// it. A write's is checked with its count.
 const VALUE_REPLIES = {
   __proto__: null,
-  Open: "{ Opened: { handle, stat } }",
-  ReadAt: "{ Bytes: bytes }",
-  StatHandle: "{ Stat: stat }",
-  StatPath: "{ Stat: stat }",
-  ReaddirPage: "{ DirPage: { entries, next_cursor } }",
-  Readlink: "{ LinkTarget: text }",
+  Open: ["Opened", "{ Opened: { handle, stat } }"],
+  ReadAt: ["Bytes", "{ Bytes: bytes }"],
+  StatHandle: ["Stat", "{ Stat: stat }"],
+  StatPath: ["Stat", "{ Stat: stat }"],
+  ReaddirPage: ["DirPage", "{ DirPage: { entries, next_cursor } }"],
+  Readlink: ["LinkTarget", "{ LinkTarget: text }"],
 };
 
 // A provider's reply to `req` as the addon reads it. A request whose reply carries no value is
@@ -453,38 +453,183 @@ function handleReply(req, reply) {
   if (UNIT_REPLIES.has(kind)) {
     if (reply === undefined || reply === null || reply === "Unit") return "Unit";
     throw providerFault(
-      `handle: returned ${describedReply(reply)} for ${kind}, ${CHANGE_MAY_STAND} A request that changes ` +
-        `files is answered with nothing or an Errno, ${RETURN_NOTHING}`
+      `handle: returned ${describedReply(reply)} for ${kind}. ${CHANGE_MAY_STAND} ${RETURN_NOTHING}`
     );
   }
   if ((reply === undefined || reply === null) && Object.hasOwn(VALUE_REPLIES, kind)) {
     throw providerFault(
-      `handle: returned nothing for ${kind}, which is answered with ${VALUE_REPLIES[kind]} or an Errno`
+      `handle: returned nothing for ${kind}, which is answered with ${VALUE_REPLIES[kind][1]} or an Errno`
     );
   }
   if (kind === "Write") checkWritten(reply, req.Write.data.length);
+  if (kind === "ReadAt" || kind === "Readlink") return carried(kind, reply);
   const wire = toWire(reply);
+  if (Object.hasOwn(VALUE_REPLIES, kind)) checkVariant(kind, reply, wireKeys(wire));
   if (kind === "StatPath" || kind === "StatHandle") checkHandleStat(wire, "Stat");
   if (kind === "Open") checkHandleStat(wire, "Opened");
+  if (kind === "ReaddirPage") checkDirPage(reply, wire);
   return wire;
 }
 
-// The keys a handle provider's stat takes, the engine's own, as a path stat and Python's `Stat`
-// take theirs.
-const HANDLE_STAT_KEYS = new Set(["dev", "ino", "file_type", "nlink", "size", "atim_ns", "mtim_ns", "ctim_ns"]);
+// The keys of a reply's copy, `wire`, of plain values alone, so reading it never throws.
+function wireKeys(wire) {
+  return wire !== null && typeof wire === "object" && !Array.isArray(wire) ? Object.keys(wire) : [];
+}
 
-// Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { stat } }`, that
-// holds a key the engine's stat does not take, such as a path stat's `kind` or `mtimeNs`, so
-// none is dropped without a word. `wire` is the reply's copy, of plain values alone, so reading
-// it never throws. A reply of another shape is the addon's to refuse.
+// The answer to a read or to a link, as the addon reads it, made here from the one value it
+// carries, read once: a read's bytes as an array of byte values, and a link's target as text.
+// A key whose value is undefined is left out, as a copy of any other answer leaves it.
+function carried(kind, reply) {
+  let entries = [];
+  try {
+    if (reply !== null && typeof reply === "object" && !Array.isArray(reply)) {
+      entries = Object.entries(reply).filter(([, value]) => value !== undefined);
+    }
+  } catch (err) {
+    throw readingFault(err, "bad answer: it cannot be read: ");
+  }
+  checkVariant(kind, reply, entries.map(([key]) => key));
+  const value = entries[0][1];
+  if (kind === "Readlink") return { LinkTarget: checkedText(value, "Readlink's LinkTarget") };
+  return { Bytes: byteValues(value) };
+}
+
+const BYTES_TAKEN = "a Buffer, a Uint8Array, or an array of byte values";
+
+// A read's bytes as the array of byte values the addon reads: a Buffer or a Uint8Array of any
+// realm, read as `viewedBytes` reads a memory file's, since a Buffer is what `fs.readSync` fills,
+// or an array of whole numbers from 0 to 255. Anything else is a fault that names what came, a
+// Proxy over a Uint8Array among them, never the bridge's own words for a map.
+function byteValues(bytes) {
+  const refused = (what) => providerFault(`handle: ReadAt's Bytes is ${BYTES_TAKEN}, not ${what}`);
+  if (typedArrayName.call(bytes) === "Uint8Array") {
+    let view;
+    try {
+      view = viewedBytes(bytes, "ReadAt's Bytes");
+    } catch (err) {
+      throw providerFault(`handle: ${err.message}`);
+    }
+    const out = new Array(view.length);
+    for (let i = 0; i < view.length; i++) out[i] = view[i];
+    return out;
+  }
+  if (!Array.isArray(bytes)) {
+    if (bytes === null || typeof bytes !== "object") throw refused(describedReply(bytes));
+    const named = refusedKind(bytes, "Uint8Array");
+    throw refused(named.startsWith("an ") ? named : `an object of type ${shortened(String(named))}`);
+  }
+  // A hole is no byte, and never one a change to `Array.prototype` lends.
+  try {
+    const length = bytes.length;
+    const out = new Array(length);
+    for (let i = 0; i < length; i++) {
+      if (!Object.hasOwn(bytes, i)) throw refused(`an array with a hole at item ${i}`);
+      const byte = bytes[i];
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255) {
+        throw refused(`an array whose item ${i} is ${describedReply(byte)}`);
+      }
+      out[i] = byte;
+    }
+    return out;
+  } catch (err) {
+    throw readingFault(err, "bad answer: it cannot be read: ");
+  }
+}
+
+// `text`, a link's target or a name a provider gave, which `what` names, when it is text that
+// UTF-8 holds. A lone surrogate would cross as U+FFFD, another name, so it is a fault.
+function checkedText(text, what) {
+  if (typeof text !== "string") throw providerFault(`handle: ${what} is text, not ${describedReply(text)}`);
+  if (!text.isWellFormed()) {
+    throw providerFault(`handle: ${what} is text with a lone surrogate, which UTF-8 cannot hold`);
+  }
+  return text;
+}
+
+// Refuse a listing that holds a key a `DirPage` or its entry does not take, such as a path
+// listing's `kind`, which would be dropped while `file_type` says another kind, or whose entry's
+// name is not text UTF-8 holds. `wire` is the reply's copy, which holds a Buffer as an object of
+// its bytes, so a name that is not text is named by what the provider gave. A reply of another
+// shape is the addon's to refuse.
+function checkDirPage(reply, wire) {
+  const page = ownValue(wire, "DirPage");
+  if (!isWireObject(page)) return;
+  refuseOtherHandleKeys(page, DIR_PAGE_KEYS, "a DirPage");
+  const entries = ownValue(page, "entries");
+  if (!Array.isArray(entries)) return;
+  entries.forEach((entry, i) => {
+    if (!isWireObject(entry)) {
+      throw providerFault(`handle: a DirPage entry is { name, ino, file_type }, not ${describedReply(entry)}`);
+    }
+    refuseOtherHandleKeys(entry, DIR_ENTRY_KEYS, "a DirPage entry");
+    const name = ownValue(entry, "name");
+    if (typeof name === "string") {
+      checkedText(name, "a DirPage entry's name");
+      return;
+    }
+    let given = name;
+    try {
+      given = reply.DirPage.entries[i].name;
+    } catch {
+      // The copy's value names it then.
+    }
+    const what = describedReply(typeof given === "string" ? name : given);
+    throw providerFault(`handle: a DirPage entry's name is text, not ${what}`);
+  });
+}
+
+// Refuse a reply to `kind`, a request whose answer carries a value, unless its one key is the
+// variant that request takes. Another variant, the text "Unit", or a key beside the variant
+// would reach the program as EIO with no word in the record, so each is a fault that names what
+// came and what the request takes, as Python's adapter faults an answer of the wrong type.
+// `keys` are the reply's own keys whose values are not undefined.
+function checkVariant(kind, reply, keys) {
+  const [variant, takes] = VALUE_REPLIES[kind];
+  if (keys.length === 1 && keys[0] === variant) return;
+  throw providerFault(
+    `handle: returned ${replyShape(reply, keys)} for ${kind}, which is answered with ${takes} or an Errno`
+  );
+}
+
+// A reply as a fault names it: an object by its keys, such as `{ Written }`, as a variant is
+// named, and any other value as `describedReply` names it. Long keys are cut, so the reason fits
+// the record.
+function replyShape(reply, keys) {
+  if (keys.length === 0) return describedReply(reply);
+  return `{ ${shortened(keys.join(", "))} }`;
+}
+
+// The keys a handle provider's stat, open, listing, and listing's entry take, the engine's own,
+// as a path stat and Python's `Stat` take theirs.
+const HANDLE_STAT_KEYS = new Set(["dev", "ino", "file_type", "nlink", "size", "atim_ns", "mtim_ns", "ctim_ns"]);
+const OPENED_KEYS = new Set(["handle", "stat"]);
+const DIR_PAGE_KEYS = new Set(["entries", "next_cursor"]);
+const DIR_ENTRY_KEYS = new Set(["name", "ino", "file_type"]);
+
+// Whether `value`, a part of a reply's copy, is an object of keys, not an array.
+function isWireObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Refuse `value`, a part of a reply's copy that `what` names, when it holds a key not one of
+// `known`, so none is dropped without a word. The reason names the key and the keys taken.
+function refuseOtherHandleKeys(value, known, what) {
+  const extra = Object.keys(value).find((key) => !known.has(key));
+  if (extra !== undefined) {
+    throw providerFault(`handle: ${what} takes ${[...known].join(", ")}, not ${shortened(extra)}`);
+  }
+}
+
+// Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { handle, stat } }`,
+// that holds a key the engine's stat does not take, such as a path stat's `kind` or `mtimeNs`,
+// and an `Opened` that holds a key beside its handle and stat, so none is dropped without a
+// word. `wire` is the reply's copy, of plain values alone, so reading it never throws. A reply
+// of another shape is the addon's to refuse.
 function checkHandleStat(wire, tag) {
   const value = ownValue(wire, tag);
+  if (tag === "Opened" && isWireObject(value)) refuseOtherHandleKeys(value, OPENED_KEYS, "an Opened");
   const st = tag === "Opened" ? ownValue(value, "stat") : value;
-  if (st === null || typeof st !== "object" || Array.isArray(st)) return;
-  const extra = Object.keys(st).find((key) => !HANDLE_STAT_KEYS.has(key));
-  if (extra !== undefined) {
-    throw providerFault(`handle: a stat takes ${[...HANDLE_STAT_KEYS].join(", ")}, not ${extra}`);
-  }
+  if (isWireObject(st)) refuseOtherHandleKeys(st, HANDLE_STAT_KEYS, "a stat");
 }
 
 // Refuse a write's answer unless it is `{ Written: n }`, `n` a whole number, or a BigInt, from 0
@@ -500,8 +645,8 @@ function checkWritten(reply, given) {
   }
   if (!shaped) {
     throw providerFault(
-      `handle: returned ${describedReply(reply)} for Write, ${CHANGE_MAY_STAND} A write is answered with ` +
-        "{ Written: n }, the count of bytes it wrote, or an Errno."
+      `handle: returned ${describedReply(reply)} for Write. ${CHANGE_MAY_STAND} Answer { Written: n }, ` +
+        "n the bytes it wrote, or an Errno."
     );
   }
   const whole =
@@ -510,8 +655,8 @@ function checkWritten(reply, given) {
       : false;
   if (!whole) {
     throw providerFault(
-      `handle: answered Write with a count of ${describedReply(count)}, not a whole number from 0 to the ` +
-        `${given} bytes it was given, ${CHANGE_MAY_STAND}`
+      `handle: Write's count was ${describedReply(count)}. ${CHANGE_MAY_STAND} Answer a whole number of bytes ` +
+        `from 0 to ${given}.`
     );
   }
 }
@@ -775,7 +920,7 @@ const ENTRY_KEYS = new Set(["name", "kind"]);
 // that names it, as Python's `Stat` refuses one and as an options object refuses one.
 function refuseOtherKeys(value, known, what) {
   for (const key of Object.keys(value)) {
-    if (!known.has(key)) throw new TypeError(`${what} takes ${[...known].join(", ")}, not ${key}`);
+    if (!known.has(key)) throw new TypeError(`${what} takes ${[...known].join(", ")}, not ${shortened(key)}`);
   }
 }
 
@@ -838,14 +983,13 @@ function answered(name, value) {
   const like = lookalikeErrno(value, name !== "read");
   if (like !== undefined) {
     throw providerFault(
-      `${name}: returned ${like}, which is not an Errno: return one of the library's Errno, or ` +
-        `throw an error whose code is the errno's name`
+      `${name}: returned ${like}, which is not an Errno. Return an Errno, or throw an error whose code ` +
+        "is its name."
     );
   }
   if (CHANGING_METHODS.includes(name) && value !== undefined && value !== null) {
     throw providerFault(
-      `${name}: returned ${described(value)}, ${CHANGE_MAY_STAND} A method that changes files returns ` +
-        `nothing or an Errno, ${RETURN_NOTHING}`
+      `${name}: returned ${described(value)}. ${CHANGE_MAY_STAND} ${RETURN_NOTHING}`
     );
   }
   return value;
@@ -853,9 +997,11 @@ function answered(name, value) {
 
 // What a fault for a change that returned a value tells its provider: the change was made before
 // the value was read, and the program was told it failed. Most such values come from an arrow
-// function whose body is the change itself, such as `map.set(p, d)`.
-const CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand.";
-const RETURN_NOTHING = "so return undefined, as an arrow function with a block body does.";
+// function whose body is the change itself, such as `map.set(p, d)`, where a block body,
+// `{ map.set(p, d); }`, returns nothing. The record keeps a reason's first 200 characters, so
+// each such reason is short enough to keep this advice after the longest value it names.
+const CHANGE_MAY_STAND = "The program got EIO, but the change may stand.";
+const RETURN_NOTHING = "Return nothing or an Errno, as a block body does.";
 
 // What a value that reads as an errno but is not one is, as a fault names it: an object whose
 // own `name` or `code` is an errno's name, such as a structured clone of an `Errno`, an error
@@ -886,21 +1032,34 @@ function namesErrno(text) {
 }
 
 // A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
+// Text, a long number, and a type's name are cut, so a reason that names one fits the record.
 function described(value) {
   switch (typeof value) {
     case "string":
-      return `the text ${JSON.stringify(value.length > 40 ? `${value.slice(0, 40)}...` : value)}`;
+      return `the text ${quotedShort(value)}`;
     case "number":
     case "bigint":
     case "boolean":
-      return `the ${typeof value} ${String(value)}`;
+      return `the ${typeof value} ${shortened(String(value))}`;
     case "object":
-      return value === null ? "null" : `an object of type ${kindOf(value)}`;
+      return value === null ? "null" : `an object of type ${shortened(String(kindOf(value)))}`;
     case "undefined":
       return "nothing";
     default:
       return `a ${typeof value}`;
   }
+}
+
+// `text`, as a reason names it: its first 40 characters, and "..." when it is longer.
+function shortened(text) {
+  return text.length > 40 ? `${text.slice(0, 40)}...` : text;
+}
+
+// `text` quoted as JSON, its first 40 characters and "..." when the quoted text is longer than
+// 44, so a text of escapes is cut as any other.
+function quotedShort(text) {
+  const quoted = JSON.stringify(text);
+  return quoted.length > 44 ? `${quoted.slice(0, 40)}..."` : quoted;
 }
 
 // A fault of the provider's, whose message is the reason the record keeps.
@@ -944,7 +1103,8 @@ function checkedList(items) {
       Buffer.byteLength(name, "utf8") > 255 ||
       seen.has(name)
     ) {
-      throw new TypeError(`a listing's entry has the name ${JSON.stringify(name)}`);
+      const shown = typeof name === "string" ? quotedShort(name) : JSON.stringify(name);
+      throw new TypeError(`a listing's entry has the name ${shown}`);
     }
     seen.add(name);
     out.push(entry);

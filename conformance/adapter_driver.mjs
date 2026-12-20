@@ -243,23 +243,28 @@ function handleProvider(log, file) {
 }
 
 // A provider that serves by handle, at `/h`, over files in memory, as Python's test does. It
-// returns each errno it gives, as a handle provider may. A file's size is the one the case sets
-// for it, where it sets one, but at its open for a file whose size the case sets late. Each file
-// and folder has an inode number of its own, which it keeps across a rename, as on a disk. Once a
-// call has done its work, it answers with the value the case sets for its method and path, as
-// Python's test names them, where it sets one: as its whole reply, or as a write's count.
+// returns each errno it gives, as a handle provider may, and answers a read with a Buffer, as
+// `fs.readSync` fills one. A file's size is the one the case sets for it, where it sets one, but
+// at its open for a file whose size the case sets late. Each file and folder has an inode number
+// of its own, which it keeps across a rename, as on a disk. Once a call has done its work, it
+// answers with the value the case sets for its method and path, as Python's test names them,
+// where it sets one: as its whole reply, or as a write's count.
 function handleTree(c) {
   const at = (q) => `/${String(q).replace(/^\/+|\/+$/g, "")}`;
   let files = new Map(Object.entries(c.handle_files).map(([p, text]) => [p, Buffer.from(text, "latin1")]));
   const sizes = new Map(Object.entries(c.handle_sizes || {}).map(([p, n]) => [p, BigInt(n)]));
   const late = new Set(c.handle_late_sizes || []);
   const extra = new Set(c.handle_stat_extra || []);
+  // The paths whose open or listing holds a key it does not take, by which reply holds it.
+  const replyExtra = c.handle_reply_extra || {};
   let dirs = new Set(["/"]);
   for (const p of files.keys()) {
     for (let d = parentOf(p); d !== "/"; d = parentOf(d)) dirs.add(d);
   }
-  // The path each open handle names, moved by a rename as the file it names moves.
+  // The path each open handle names, moved by a rename as the file it names moves, and the
+  // number of the file each names, which a rename that replaces its path does not change.
   let opened = new Map();
+  const openedInos = new Map();
   let nextHandle = 1;
   let inos = new Map([...dirs, ...files.keys()].map((p, i) => [p, i + 1]));
   let nextIno = inos.size + 1;
@@ -288,7 +293,7 @@ function handleTree(c) {
       switch (kind) {
         case "StatPath": {
           const st = stat(at(p.path));
-          return st ? { Stat: st } : Errno.ENOENT;
+          return st ? answer("stat_path", at(p.path), { Stat: st }) : Errno.ENOENT;
         }
         case "Open": {
           const q = at(p.path);
@@ -306,12 +311,15 @@ function handleTree(c) {
           }
           const handle = nextHandle++;
           opened.set(handle, q);
-          return { Opened: { handle, stat: stat(q, true) } };
+          openedInos.set(handle, ino(q));
+          const answered = { handle, stat: stat(q, true) };
+          if (replyExtra[q] === "open") answered.path = q;
+          return answer("open", q, { Opened: answered });
         }
         case "ReadAt": {
           const data = files.get(opened.get(p.handle)) || Buffer.alloc(0);
           const start = Number(p.offset);
-          return answer("read_at", opened.get(p.handle), { Bytes: [...data.subarray(start, start + Number(p.max_bytes))] });
+          return answer("read_at", opened.get(p.handle), { Bytes: data.subarray(start, start + Number(p.max_bytes)) });
         }
         case "Write": {
           const q = opened.get(p.handle);
@@ -332,7 +340,8 @@ function handleTree(c) {
         }
         case "StatHandle": {
           const st = stat(opened.get(p.handle));
-          return st ? { Stat: st } : Errno.ENOENT;
+          if (st) st.ino = openedInos.get(p.handle);
+          return st ? answer("stat_handle", opened.get(p.handle), { Stat: st }) : Errno.ENOENT;
         }
         case "ReaddirPage": {
           const q = opened.get(p.handle);
@@ -346,14 +355,18 @@ function handleTree(c) {
             name,
             file_type: dirs.has(prefix + name) ? "Directory" : "RegularFile",
             ino: ino(prefix + name),
+            // A path listing's key for the same kind.
+            ...(replyExtra[q] === "entry" ? { kind: dirs.has(prefix + name) ? "dir" : "file" } : {}),
           }));
-          return { DirPage: { entries, next_cursor: null } };
+          const page = { entries, next_cursor: null, ...(replyExtra[q] === "page" ? { more: false } : {}) };
+          return answer("readdir_page", q, { DirPage: page });
         }
         case "Sync":
           return answer("sync", opened.get(p.handle), "Unit");
         case "Close": {
           const q = opened.get(p.handle);
           opened.delete(p.handle);
+          openedInos.delete(p.handle);
           return answer("close", q, "Unit");
         }
         case "Mkdir": {
@@ -383,7 +396,10 @@ function handleTree(c) {
         case "Rename": {
           const from = at(p.old_path);
           if (!files.has(from) && !dirs.has(from)) return Errno.ENOENT;
-          const move = moved(from, at(p.new_path));
+          // A file at the destination is replaced, and its number goes with it.
+          const to = at(p.new_path);
+          if (to !== from && files.delete(to)) inos.delete(to);
+          const move = moved(from, to);
           files = new Map([...files].map(([q, data]) => [move(q), data]));
           dirs = new Set([...dirs].map(move));
           opened = new Map([...opened].map(([h, q]) => [h, move(q)]));

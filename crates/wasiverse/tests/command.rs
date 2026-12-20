@@ -1609,11 +1609,51 @@ fn a_time_limit_too_short_to_hold_is_refused_as_a_usage_error() {
     }
 }
 
-/// 30,000 empty blocks in one function: an estimated compile cost over the default.
-fn many_blocks() -> Vec<u8> {
-    let blocks = "(block)".repeat(30_000);
+/// A file over a compile limit is refused before the command reads its standard input, so a run
+/// whose input never ends is refused at once and does not wait for it.
+#[test]
+fn run_wasm_refuses_a_file_over_a_compile_limit_before_it_reads_the_input() {
+    let tmp = TempDir::new().unwrap();
+    let wasm = tmp.path().join("branches.wasm");
+    std::fs::write(&wasm, many_branches()).unwrap();
+    for limits in [&[][..], &["--max-wasm-bytes", "100"][..]] {
+        let mut child = cmd()
+            .args(["run", "--wasm", wasm.to_str().unwrap()])
+            .args(limits)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The input stays open and holds nothing, as a terminal's would.
+        let input = child.stdin.take();
+        let mut waited = Duration::ZERO;
+        while child.try_wait().unwrap().is_none() && waited < Duration::from_secs(20) {
+            thread::sleep(Duration::from_millis(50));
+            waited += Duration::from_millis(50);
+        }
+        let ended = child.try_wait().unwrap().is_some();
+        if !ended {
+            child.kill().unwrap();
+        }
+        drop(input);
+        let got = child.wait_with_output().unwrap();
+        assert!(ended, "the command waited for its input: {limits:?}");
+        assert_eq!(got.status.code(), Some(1), "{}", text(&got.stderr));
+        assert!(
+            text(&got.stderr).contains("over --max-wasm-"),
+            "{}",
+            text(&got.stderr)
+        );
+    }
+}
+
+/// A run of 30,000 branches in one function: an estimated compile cost over the default. They
+/// follow a return, so the compiler skips them, and a compile with the limit lifted is quick.
+fn many_branches() -> Vec<u8> {
+    let branches = "(br_if 0 (i32.const 0))".repeat(30_000);
     wat::parse_str(format!(
-        r#"(module (memory (export "memory") 1) (func (export "_start") {blocks}))"#
+        r#"(module (memory (export "memory") 1) (func (export "_start") return {branches}))"#
     ))
     .unwrap()
 }
@@ -1622,7 +1662,7 @@ fn many_blocks() -> Vec<u8> {
 fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits() {
     let tmp = TempDir::new().unwrap();
     let wasm = tmp.path().join("blocks.wasm");
-    std::fs::write(&wasm, many_blocks()).unwrap();
+    std::fs::write(&wasm, many_branches()).unwrap();
     let out = tmp.path().join("blocks.cwasm");
     let compile = |limits: &[&str]| {
         cmd()
@@ -1642,7 +1682,7 @@ fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits(
     for got in [compile(&[]), run(&[])] {
         assert_eq!(got.status.code(), Some(1), "{}", text(&got.stderr));
         assert!(
-            text(&got.stderr).contains("over max_wasm_function_cost (1000)"),
+            text(&got.stderr).contains("over --max-wasm-function-cost (1000)"),
             "{}",
             text(&got.stderr)
         );
@@ -1650,7 +1690,7 @@ fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits(
     let small = ["--max-wasm-bytes", "100"];
     for got in [compile(&small), run(&small)] {
         assert!(
-            text(&got.stderr).contains("over max_wasm_bytes (100)"),
+            text(&got.stderr).contains("over --max-wasm-bytes (100)"),
             "{}",
             text(&got.stderr)
         );

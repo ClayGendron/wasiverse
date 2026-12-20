@@ -119,23 +119,47 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A bound on a whole file's compile
 
-- **Today.** Each function is measured alone. Functions compile in parallel, so memory adds up per core. A 1 MB file whose functions were each under the default cost took 58 seconds of processor time and 4.5 GiB at once. The pages say the limits guard against known shapes and bound no compile.
-- **Wanted.** A file-wide cap on the summed function cost, set above the shipped Python program's sum, that bounds processor time.
+- **Today.** Each function is measured alone. Functions compile in parallel, so memory adds up per core. A 100 KB file whose functions were each under the default passed 6.3 GiB in 1.8 seconds. A typical 1 MB file took 58 seconds of processor time and 2.3 GiB. A 10 MB file of functions under the default took 263 seconds of processor time, so a hostile file at the default `max_wasm_bytes` of 128 MiB can take hours. The pages say the limits guard against known shapes and bound no compile.
+- **Wanted.** A file-wide cap on the summed function cost, set above the shipped Python program's sum, that bounds processor time and memory.
 - **Where.** `crates/wasiverse-core/src/wasm_limits.rs:check_wasm_limits`, `crates/wasiverse/src/options.rs:RunOptions`.
 - **Why it waits.** The cap must sit above every shipped program's sum, and that sum is not measured yet.
 
 ### The function cost is held to more shapes
 
-- **Today.** `max_wasm_function_cost` is an estimate from counted branches, locals, block values, and bulk operations. Two measured shapes cost more than their estimate: a loop that grows the value stack, by a little, and a block that many branches join with no local written, by about half at small sizes. A function that mixes several terms, each just under its weight, is not measured.
-- **Wanted.** Each shape is measured at three sizes and the weights set so no measured shape costs more than its estimate.
-- **Where.** `crates/wasiverse-core/src/wasm_limits.rs:measure`.
+- **Today.** `max_wasm_function_cost` sums terms. Each branch counts the branches before it on every path, and the branches squared count lightly. The rest are the branches times the locals, the blocks that carry values times those values, the values branches carry, the locals joined where blocks end, the locals written inside nested ifs with an else, the values calls pass and return, and the `try_table` blocks and catch clauses squared. The weights were lightened until every large real program measured estimates under a third of the default, so some hostile shapes at the default cost more than the shapes measured alone. A function of many blocks that each carry a value, as a parser's generated code has, took 3.9 GiB at an estimate of 999. A function that mixes joins with nested blocks of many values took 1.6 to 2.1 GiB. The terms' costs multiply in a mix, and a sum does not. The live depth of the value stack is not counted. A function of a million live values compiled in 1.7 seconds and 1.1 GiB, held there by the size of one function.
+- **Wanted.** The estimate tells an honest block of one value from a hostile one, and counts the product of joins and block values. Then no function under the default takes more than about 1 GiB.
+- **Where.** `crates/wasiverse-core/src/wasm_limits.rs:measure`, `Shape::terms`.
+
+### The refusal reports the whole estimate
+
+- **Today.** A refusal reports the estimate where it first passed the limit, as "at least 1001", and the counts of the term at that point. A caller choosing a new limit does not learn the function's whole estimate.
+- **Wanted.** The refusal measures the function to its end and reports its whole estimate and counts.
+- **Where.** `crates/wasiverse-core/src/wasm_limits.rs:over`.
 
 ### Every public compile takes the limits
 
-- **Today.** `precompile_for_target` in the core crate is public and takes no limits. Its callers are the build and `compile --wasm`, which checks the file first. Its doc says so.
-- **Wanted.** It takes the limits as an argument, as `prepare_arbitrary_wasm` does.
-- **Where.** `crates/wasiverse-core/src/lib.rs:precompile_for_target`.
+- **Today.** `precompile_for_target` in the core crate is public and takes no limits. Its callers are the build and `compile --wasm`, which checks the file first. Its doc says so. Four more core functions compile a caller's bytes with no limit when they are given none: `SandboxEngine::load_or_compile_wasm(bytes, None)`, which also writes the disk cache, `prepare_arbitrary_wasm(.., None)`, `ModuleCache::load_or_compile_wasm`, and `ArbitraryWasmCache::compile_or_get(.., None)`. The core crate is not for direct use.
+- **Wanted.** Each takes the limits as an argument that is not optional, as `prepare_arbitrary_wasm` takes them now when they are given.
+- **Where.** `crates/wasiverse-core/src/lib.rs:precompile_for_target`, `SandboxEngine::load_or_compile_wasm`, `prepare_arbitrary_wasm`, `crates/wasiverse-core/src/cache.rs:ModuleCache::load_or_compile_wasm`, `ArbitraryWasmCache::compile_or_get`.
 - **Breaking.** A public function's arguments change.
+
+### A catalog of the caller's own is held to the limits
+
+- **Today.** A program of a catalog of the caller's own, which `--catalog` or a library's options name, is compiled with no compile limit and written to the disk cache. The caller chooses its file and its pin. The command's page and the security pages say so.
+- **Wanted.** A program of a catalog other than the built-in one is held to `max_wasm_bytes` and `max_wasm_function_cost`, as a file of the caller's own is.
+- **Where.** `crates/wasiverse/src/program.rs`, `crates/wasiverse/src/cli/compile.rs`, `crates/wasiverse-core/src/lib.rs:load_or_compile_wasm_file`.
+
+### A cache file changed in place is told from a copy
+
+- **Today.** A cache entry whose file was changed in place, not copied, is refused with words that say its record was written for another file, as a copy's is. It was not copied.
+- **Wanted.** The words say that its record names another file, as a copy's does, or that the file was changed.
+- **Where.** `crates/wasiverse-core/src/cache.rs`, the refusal of a record that names another file.
+
+### A bare `ruff format --check` passes
+
+- **Today.** CI names the folders it formats, and is clean. `ruff format --check` with no paths would reformat code blocks in `docs/agent-loop.md`, `docs/run-or-session.md`, `docs/sandbox.md`, and `docs/tool-protocol.md`.
+- **Wanted.** The code blocks are formatted, or the pages are left out in `pyproject.toml`, so the bare command agrees with CI.
+- **Where.** `pyproject.toml` (`[tool.ruff]`), the pages named.
 
 ### An opt-in compile on one thread
 
@@ -224,13 +248,6 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** A rule for each, measured on Windows, and the mounts page says what a provider on Windows must guard.
 - **Where.** `crates/wasiverse-wasi-p1/src/path.rs:check_host_name_parts`, `crates/wasiverse-catalog/src/lib.rs:is_name_windows_reads_otherwise`.
 
-### A mount path with a colon or a device name is refused
-
-- **Today.** A mount at `/m:x` or `/CON` is accepted. The program then cannot list `/`.
-- **Wanted.** Such a sandbox path is refused when the mount is made, by name.
-- **Where.** `crates/wasiverse/src/lower.rs` (the mount path check), `crates/wasiverse-node/lib/mounts.cjs:Mount`, `python/wasiverse/_types.py` (`Mount`).
-- **Breaking.** A mount path accepted today is refused.
-
 ### A provider's answer is bounded by the time limit
 
 - **Today.** Python, and Node's blocking `run`, wait as long as a provider takes. A provider that slept 5 seconds under a 1-second limit returned after 5 seconds. Only Node's `runAsync` stops waiting at the limit.
@@ -250,13 +267,31 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** An entry is dropped when no file and no open file needs it, such as at a remove of a path that nothing holds open.
 - **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._moved`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
 
+### A write a provider answers with a count of 0 ends
+
+- **Today.** A handle provider that answers a count of 0 to every write is no fault, in Python, Node, or Rust. A program's buffered write then tries again and again until the time limit ends the run.
+- **Wanted.** A rule for a count of 0 to a write of some bytes, such as a fault after a set number in a row, held by a shared case, and a sentence on the mounts page.
+- **Where.** `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs:write_file`, `python/wasiverse/_mounts.py:_wrong_handle_answer`, `crates/wasiverse-node/lib/mounts.cjs:checkWritten`.
+
+### The engine holds a Rust provider's written count to the write
+
+- **Today.** The engine takes a Rust provider's `FsReply::Written(n)` as given, even when `n` is more than the bytes it sent. Python and Node refuse such a count as the provider's fault.
+- **Wanted.** A count past the bytes sent is the provider's fault in the engine, so all three libraries hold it alike.
+- **Where.** `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs:write_file`.
+
+### A file keeps its number when a folder above it is renamed
+
+- **Today.** A file under a renamed folder keeps its inode number while it is open. A file there that is not open takes the number of its new path. This holds on Python's path and handle mounts and on Node's path mount. Linux keeps every file's number across a rename.
+- **Wanted.** Every file under a renamed folder keeps its number, open or not, and the mounts page says so.
+- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._moved`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
+
 ## The Python library
 
-### The word types are public
+### `StopReason` and `forked` in the Python word types
 
-- **Today.** `StopReason`, `SessionEnd`, `ShutdownOutcome`, `RefusedAt`, and `RefusedCause` live in the private `wasiverse._types`. `StopReason` is `Literal[...] | str`, so a type checker reads it as `str`. `SessionEnded.reason` is typed `str`. `SessionEnd` lists `forked`, but in a forked child `session.close()` answers `closed` and `skipped`, and a run raises `RuntimeError`. Only a Rust caller can see `forked`.
-- **Wanted.** The aliases are exported from `wasiverse`, and `SessionEnded.reason` takes the `SessionEnd` type. Python's forked child reports `forked`, or the Python type leaves it out.
-- **Where.** `python/wasiverse/__init__.py`, `python/wasiverse/_types.py:SessionEnded`, `python/wasiverse/_session.py:Session.close`.
+- **Today.** `StopReason` is `Literal[...] | str`, so a type checker reads it as `str`. `SessionEnd` lists `forked`, but in a forked child `session.close()` answers `closed` and `skipped`, and a run raises `RuntimeError`. Only a Rust caller can see `forked`.
+- **Wanted.** `StopReason` is typed without collapsing to plain `str`, and Python's forked child reports `forked` or the Python type leaves it out.
+- **Where.** `python/wasiverse/_types.py`, `python/wasiverse/_session.py:Session.close`.
 - **Breaking.** Dropping `forked` from the type, or a changed word at a fork.
 
 ### Python's words for a surrogate pair and a released `memoryview`
@@ -312,9 +347,9 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### File bytes in mount replies cross without arrays of numbers
 
-- **Today.** A read reply crosses as a JSON array of numbers, one per byte. An 8 MiB reply cost 1,977 MiB of host memory. Reads of 64 KiB from a 32 MiB staged file, to the time limit, added 704 MiB. The program chooses these reads.
+- **Today.** A read reply crosses as a JSON array of numbers, one per byte. An 8 MiB reply cost 1,977 MiB of host memory. Reads of 64 KiB from a 32 MiB staged file, to the time limit, added 704 MiB. The program chooses these reads. A handle provider's read may answer with a `Buffer` or a `Uint8Array`, but each is made into the same array of numbers. A 1 MiB read raised a run's peak by about 117 MiB, whether the bytes came as a `Buffer` or as an array.
 - **Wanted.** Bytes cross as base64 or as a `Buffer`, so the cost stays near the size.
-- **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._dispatchLocal` (the `Bytes` reply), `crates/wasiverse-node/lib/mounts.cjs:toWire`.
+- **Where.** `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._dispatchLocal` (the `Bytes` reply), `crates/wasiverse-node/lib/mounts.cjs:toWire`, `crates/wasiverse-node/lib/mounts.cjs:byteValues`.
 
 ### A write-and-sync loop does not hand over the whole file each time
 
@@ -400,11 +435,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** The arguments are copied by index once, and that copy is checked and sent.
 - **Where.** `crates/wasiverse-node/index.cjs:checkArgs`.
 
-### A handle provider's counts are held to the request
+### A number past 2^53 - 1 in a handle answer says to use a `BigInt`
 
-- **Today.** A `Written` answer larger than the write is no fault. `2n ** 53n` reaches the program as 0, and `2 ** 53 - 1` gives `OSError` with errno 0. A number of 2^53 or more is a fault that says `invalid type: floating point ..., expected u64`, and does not say to answer with a `BigInt`.
-- **Wanted.** A `Written` larger than the write is the mount's fault. The fault for a number past 2^53 - 1 says to use a `BigInt`.
-- **Where.** `crates/wasiverse-node/src/events.rs` (the reply's numbers), `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs` (where `Written` is used).
+- **Today.** A number of 2^53 or more in a handle provider's answer, such as a stat's `size` or `ino`, is a fault that says `invalid type: floating point ..., expected u64`, and does not say to answer with a `BigInt`.
+- **Wanted.** The fault for a number past 2^53 - 1 names the field and says to use a `BigInt`.
+- **Where.** `crates/wasiverse-node/src/events.rs` (the reply's numbers).
+
+### A handle provider's replies are typed
+
+- **Today.** `index.d.ts` types `handle()` as returning `unknown`, so TypeScript checks no handle reply. A wrong reply is refused only when the program makes the call.
+- **Wanted.** `handle()` returns a union of each request's reply and `Errno`, so a type checker refuses a wrong variant or key where the provider is written.
+- **Where.** `crates/wasiverse-node/index.d.ts` (`HandleFileProvider`).
+- **Breaking.** A provider that type-checks today may not, though it runs as before.
 
 ### A buffer a provider detaches later is named in the fault
 

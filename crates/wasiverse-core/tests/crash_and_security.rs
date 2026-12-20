@@ -2398,9 +2398,9 @@ fn a_snapshot_file_of_another_format_is_refused_by_its_version() {
 /// so a function whose estimated compile cost is over the default is refused uncompiled.
 #[test]
 fn run_wasm_holds_a_file_to_the_default_compile_limits() {
-    let blocks = "(block)".repeat(30_000);
+    let branches = "(br_if 0 (i32.const 0))".repeat(30_000);
     let wasm = wat::parse_str(format!(
-        r#"(module (memory (export "memory") 1) (func (export "_start") {blocks}))"#
+        r#"(module (memory (export "memory") 1) (func (export "_start") {branches}))"#
     ))
     .unwrap();
     let sandbox = test_engine(EpochTicker::manual());

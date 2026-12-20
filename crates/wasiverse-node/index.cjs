@@ -347,6 +347,9 @@ function prepareOptions(options, kind, what = kind === "session" ? "a session" :
     native.entrypoint = checkText(o.entrypoint, "entrypoint");
     native.allowHostCall = switchOpt(o.allowHostCall, "allowHostCall");
     for (const key of ["maxWasmBytes", "maxWasmFunctionCost"]) {
+      // These take no zero, so a negative value is told what they do take.
+      const negative = ["number", "bigint"].includes(typeof o[key]) && o[key] < 0;
+      if (negative) throw invalid(`${key} must be positive, or null for no limit`, RangeError);
       if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
     }
   }

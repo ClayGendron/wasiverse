@@ -667,6 +667,62 @@ def test_a_file_open_where_a_rename_lands_keeps_its_own_inode(artifacts_ready: P
         assert done.stdout == b"True True True\nTrue\n", (provider, done.stdout)
 
 
+class _FolderHandles(_RenamingHandles):
+    """`_RenamingHandles` with folders, whose rename moves a folder and what is under it."""
+
+    def mkdir(self, path: str) -> None:
+        self.dirs.add(path)
+
+    def rename(self, old_path: str, new_path: str) -> None:
+        def moved(path: str) -> str:
+            inside = path == old_path or path.startswith(f"{old_path}/")
+            return new_path + path[len(old_path) :] if inside else path
+
+        self.files = {moved(p): data for p, data in self.files.items()}
+        self.dirs = {moved(d) for d in self.dirs}
+        self.opened = {h: moved(p) for h, p in self.opened.items()}
+
+
+# A rename of a path onto itself, by its own spelling and by others, of an open file, a file that
+# is not open, and a folder with a file in it. Each keeps its number.
+RENAME_ONTO_ITSELF = (
+    "import os\n"
+    "os.mkdir('/m/d')\n"
+    "open('/m/d/f', 'w').close()\n"
+    "fd = os.open('/m/a', os.O_RDONLY)\n"
+    "a = os.fstat(fd).st_ino\n"
+    "for there in ('/m/a', '/m//a', '/m/./a', '/m/d/../a'):\n"
+    "    os.rename('/m/a', there)\n"
+    "os.replace('/m/a', '/m/a')\n"
+    "print(os.fstat(fd).st_ino == a, os.stat('/m/a').st_ino == a)\n"
+    "os.close(fd)\n"
+    "b = os.stat('/m/b').st_ino\n"
+    "os.rename('/m/b', '/m/b')\n"
+    "print(os.stat('/m/b').st_ino == b)\n"
+    "d, f = os.stat('/m/d').st_ino, os.stat('/m/d/f').st_ino\n"
+    "os.rename('/m/d', '/m/d')\n"
+    "os.rename('/m/d', '/m/d/')\n"
+    "print(os.stat('/m/d').st_ino == d, os.stat('/m/d/f').st_ino == f)\n"
+)
+
+
+def test_a_rename_onto_itself_keeps_every_number(artifacts_ready: Path) -> None:
+    """A rename of a path onto itself changes nothing, as on Linux: an open file and its path
+    keep one number, and a file that is not open and a folder and what it holds keep theirs, on
+    a mount served by handle as on one served by path."""
+    handles = _FolderHandles()
+    handles.files.update({"/a": b"a", "/b": b"b"})
+    paths = _MemProvider({"/a": b"a", "/b": b"b"})
+    for provider in (paths, handles):
+        done = wasiverse.run(
+            "python",
+            ["-c", RENAME_ONTO_ITSELF],
+            mounts=[wasiverse.Mount(provider, "/m", writable=True)],
+        )
+        assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+        assert done.stdout == b"True True\nTrue\nTrue True\n", (provider, done.stdout)
+
+
 def test_a_method_that_changes_files_is_typed_to_return_none_or_an_errno() -> None:
     """A type checker refuses a provider whose change returns what its last call gave, such as
     the count `Path.write_bytes` returns, as the adapter refuses it when it runs. A write by
@@ -692,6 +748,137 @@ def test_a_method_that_changes_files_is_typed_to_return_none_or_an_errno() -> No
     count = int | wasiverse.Errno
     hints = typing.get_type_hints(wasiverse.HandleFileProvider.write)
     assert hints["return"] == count | Awaitable[count]
+
+
+# Providers as a developer writes them, each given to `Mount` as the pages show. Every correct
+# one type-checks: sync, `async def`, methods annotated `-> None`, a subclass, a read-only one,
+# and one served by handle. A writable mount over a provider whose write returns its count is
+# refused, and its ignore comment is then used, which `--strict` holds to.
+MOUNTED_PROVIDERS = """
+from __future__ import annotations
+
+from wasiverse import Errno, MemorySource, Mount, Stat
+
+
+class Reads:
+    def stat(self, path: str) -> Stat | Errno:
+        return Stat("dir") if path == "/" else Errno.ENOENT
+
+    def list(self, path: str) -> list[tuple[str, str]]:
+        return []
+
+    def read(self, path: str) -> bytes:
+        return b""
+
+
+class Store(Reads):
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+
+    def write(self, path: str, data: bytes) -> None:
+        self.files[path] = data
+
+    def mkdir(self, path: str) -> Errno | None:
+        return Errno.EEXIST if path in self.files else None
+
+    def remove(self, path: str) -> None:
+        self.files.pop(path, None)
+
+    def rmdir(self, path: str) -> None: ...
+    def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+class Saved(Store):
+    def write(self, path: str, data: bytes) -> None:
+        super().write(path, data)
+
+
+class Later(Reads):
+    async def write(self, path: str, data: bytes) -> None: ...
+    async def mkdir(self, path: str) -> Errno | None:
+        return None
+
+    async def remove(self, path: str) -> None: ...
+    async def rmdir(self, path: str) -> None: ...
+    async def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+class Counts(Reads):
+    def write(self, path: str, data: bytes) -> int:
+        return len(data)
+
+    def mkdir(self, path: str) -> None: ...
+    def remove(self, path: str) -> None: ...
+    def rmdir(self, path: str) -> None: ...
+    def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+class Handles:
+    def open(self, path: str, *, folder_only: bool, follow_symlinks: bool, create: bool,
+             exclusive: bool, truncate: bool, access: str, append: bool) -> tuple[int, Stat]:
+        return 3, Stat("file")
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        return b""
+
+    def write(self, handle: int, data: bytes, *, offset: int | None = None,
+              append: bool = False) -> int:
+        return len(data)
+
+    def set_size(self, handle: int, size: int) -> None: ...
+    def set_flags(self, handle: int, *, append: bool = False, nonblock: bool = False) -> None: ...
+    def stat_handle(self, handle: int) -> Stat:
+        return Stat("file")
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None: ...
+    def close(self, handle: int, *, commit: bool = True) -> None: ...
+    def readdir_page(self, handle: int, cursor: str | None = None,
+                     max_entries: int = 256) -> tuple[list[tuple[str, str]], str | None]:
+        return [], None
+
+    def stat_path(self, path: str, *, follow_symlinks: bool = True) -> Stat:
+        return Stat("dir")
+
+    def mkdir(self, path: str) -> None: ...
+    def remove(self, path: str) -> None: ...
+    def rmdir(self, path: str) -> None: ...
+    def rename(self, old_path: str, new_path: str) -> None: ...
+
+
+def writable(flag: bool) -> list[Mount]:
+    return [
+        Mount(Store(), "/m", writable=True),
+        Mount(Saved(), "/m", writable=True),
+        Mount(Later(), "/m", writable=True),
+        Mount(Handles(), "/h", writable=True),
+        Mount(MemorySource({"a": b"a"}), "/m", writable=True),
+        Mount(Store(), "/m", writable=flag),
+        Mount(Reads(), "/m"),
+        Mount(Reads(), "/m", writable=False),
+        Mount(Counts(), "/m"),
+        Mount(Counts(), "/m", writable=True),  # type: ignore[call-overload]
+    ]
+"""
+
+
+def test_a_writable_mount_type_checks_its_providers_changes(tmp_path: Path) -> None:
+    """`Mount(provider, path, writable=True)` takes a path provider as a `WritableFileProvider`,
+    so `mypy --strict` refuses a write that returns the count `Path.write_bytes` gives in the call
+    that makes the mount, and takes every correct provider."""
+    mypy = pytest.importorskip("mypy.api")
+    source = tmp_path / "mounted.py"
+    source.write_text(MOUNTED_PROVIDERS, encoding="utf-8")
+    out, err, status = mypy.run(
+        [
+            "--strict",
+            "--python-version",
+            "3.11",
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            str(source),
+        ]
+    )
+    assert status == 0, out + err
 
 
 class _AnswersWrongly(_RenamingHandles):
@@ -764,20 +951,20 @@ EACH_HANDLE_CALL = (
     "t('sync', lambda: os.fsync(fd))\n"
     "t('close', lambda: os.close(fd))\n"
 )
-CHANGE_MAY_STAND = "so the program was told EIO, though your change may stand."
+CHANGE_MAY_STAND = "The program got EIO, but the change may stand."
 
 
 def _change_fault(method: str, kind: str) -> str:
     return (
-        f"{method}: returned {kind}, {CHANGE_MAY_STAND} A method that changes files returns None "
-        "or an Errno, not the value its last call gave."
+        f"{method}: returned {kind}. {CHANGE_MAY_STAND} Return None or an Errno, not what the last "
+        "call gave."
     )
 
 
 def _write_fault(what: str) -> str:
     return (
-        f"write: returned {what}, {CHANGE_MAY_STAND} A write returns the count of bytes it wrote, "
-        "an int from 0 to the 2 it was given, or an Errno."
+        f"write: returned {what}. {CHANGE_MAY_STAND} Return the bytes written, an int from 0 to 2, "
+        "or an Errno."
     )
 
 
@@ -804,7 +991,7 @@ def _write_fault(what: str) -> str:
                 _change_fault("rename", "str"),
                 "readlink: returned NoneType, where it returns a str or an Errno",
                 "read_at: returned int, where it returns bytes or an Errno",
-                _write_fault("bool"),
+                _write_fault("bool, which is no count"),
                 _change_fault("set_size", "bool"),
                 _change_fault("sync", "int"),
                 _change_fault("close", "bool"),
@@ -864,6 +1051,102 @@ def test_a_handle_provider_that_answers_rightly_is_answered(artifacts_ready: Pat
     assert done.stdout.decode().split() == [w for n in EACH_HANDLE_WORDS for w in (n, "ok")]
     assert done.files.faults == ()
     assert provider.files["/r"] == b"r"
+
+
+# The record keeps a fault's first 200 characters.
+RECORD = 200
+_LONG = "L" * 300
+_Long = type(_LONG, (), {})
+
+
+def test_every_reason_for_a_providers_wrong_answer_fits_the_record() -> None:
+    """Each reason a provider's wrong answer gives says what came and what to return within the
+    record's 200 characters. Each is built here at its longest: the longest method, a type whose
+    name is 300 characters, which a reason cuts, and the largest count and size."""
+    from wasiverse import _mounts
+
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(_AnswersWrongly({}), "/m", writable=True))
+
+    def fits(reason: str, end: str) -> None:
+        assert len(reason) <= RECORD, (len(reason), reason)
+        assert reason.endswith(end), reason
+
+    for method in ("write", "mkdir", "remove", "rmdir", "rename"):
+        fits(f"{method}: {_mounts._change_returned(_Long())}", "not what the last call gave.")
+    request = {"data": range(2**53), "handle": 1}
+    for op in ("mkdir", "remove", "rmdir", "rename", "set_size", "set_flags", "sync", "close"):
+        reply = adapter._encode_result(1, op, "/a", _Long(), request)
+        fits(reply["message"], "not what the last call gave.")
+    for answer in (_Long(), 10**100, -(10**100)):
+        reply = adapter._encode_result(1, "write", "/a", answer, request)
+        fits(reply["message"], f"from 0 to {2**53}, or an Errno.")
+    for op, end in (("read_at", "bytes or an Errno"), ("readlink", "a str or an Errno")):
+        fits(adapter._encode_result(1, op, "/a", _Long(), request)["message"], end)
+    reply = adapter._encode_result(1, "write", "/a", True, request)
+    fits(reply["message"], f"from 0 to {2**53}, or an Errno.")
+    many = (_Long(),) * (2**20)
+    for answer in (_Long(), many, (_Long(), wasiverse.Stat("file"))):
+        fits(adapter._encode_result(1, "open", "/a", answer, request)["message"], "or an Errno")
+    for answer in (_Long(), many, (_Long(), None), ([many], None)):
+        reply = adapter._encode_result(1, "readdir_page", "/d", answer, request)
+        fits(reply["message"], "or an Errno")
+
+
+_OPEN_TAKES = "where it returns an (int, Stat) pair or an Errno"
+_LIST_TAKES = "where it returns (entries, cursor), each entry a (name, kind) pair, or an Errno"
+
+
+@pytest.mark.parametrize(
+    ("op", "answer", "reason"),
+    [
+        ("open", None, f"returned NoneType, {_OPEN_TAKES}"),
+        ("open", 3, f"returned int, {_OPEN_TAKES}"),
+        ("open", (3, wasiverse.Stat("file"), "/a"), f"returned a tuple of 3 items, {_OPEN_TAKES}"),
+        (
+            "open",
+            ("3", wasiverse.Stat("file")),
+            f"returned a pair whose handle is str, {_OPEN_TAKES}",
+        ),
+        (
+            "open",
+            (True, wasiverse.Stat("file")),
+            f"returned a pair whose handle is bool, {_OPEN_TAKES}",
+        ),
+        ("readdir_page", None, f"returned NoneType, {_LIST_TAKES}"),
+        ("readdir_page", ([], None, False), f"returned a tuple of 3 items, {_LIST_TAKES}"),
+        ("readdir_page", (5, None), f"returned entries of int, {_LIST_TAKES}"),
+        ("readdir_page", ("ab", None), f"returned entries of str, {_LIST_TAKES}"),
+        ("readdir_page", ([None], None), f"returned an entry of NoneType, {_LIST_TAKES}"),
+        (
+            "readdir_page",
+            ([("a", "file", "file")], None),
+            f"returned an entry of a tuple of 3 items, {_LIST_TAKES}",
+        ),
+        (
+            "write",
+            True,
+            "returned bool, which is no count. The program got EIO, but the change may stand. "
+            "Return the bytes written, an int from 0 to 2, or an Errno.",
+        ),
+    ],
+)
+def test_a_handle_providers_open_listing_and_count_of_the_wrong_shape_say_what_came(
+    op: str, answer: Any, reason: str
+) -> None:
+    """An open's answer is a pair of an int handle and a `Stat`, a page of a listing a pair of
+    its entries and the next cursor, each entry a pair of a name and a kind, and a write's count
+    an int that is not a bool. Any other is the provider's fault, whose reason names what came
+    and what the method returns, in the form of every other method's."""
+    from wasiverse import _mounts
+
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(_AnswersWrongly({}), "/m", writable=True))
+    reply = adapter._encode_result(1, op, "/d", answer, {"data": b"xy", "handle": 1})
+    assert (reply["errno"], reply["is_fault"]) == (int(wasiverse.Errno.EIO), True)
+    assert reply["message"] == f"{op}: {reason}"
+    for good in ([3, wasiverse.Stat("file")], (3, wasiverse.Stat("file"))):
+        assert adapter._encode_result(1, "open", "/a", good, {})["handle"] == 3
+    page = adapter._encode_result(1, "readdir_page", "/d", (iter([["a", "file"]]), "c"), {})
+    assert [entry[:2] for entry in page["entries"]] == [("a", "file")]
 
 
 EACH_HANDLE_WORDS = (

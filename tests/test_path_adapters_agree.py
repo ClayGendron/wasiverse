@@ -389,6 +389,9 @@ class HandleTree:
         # The paths whose stat holds a key a stat does not take: Python's is a `Stat` subclass,
         # and Node's names its kind as a path stat would.
         self.extra = set(case.get("handle_stat_extra", []))
+        # The paths whose open or listing holds an item it does not take, by which answer holds
+        # it: Python's is a third item where a pair is taken, and Node's a key.
+        self.reply_extra: dict[str, str] = case.get("handle_reply_extra", {})
 
     def _answer(self, method: str, path: str, own: Any) -> Any:
         return self.returns.get(f"{method} {path}", own)
@@ -431,7 +434,10 @@ class HandleTree:
         handle = self.next_handle
         self.next_handle += 1
         self.opened[handle] = path
-        return handle, self._stat(path, at_open=True)
+        opened = (handle, self._stat(path, at_open=True))
+        if self.reply_extra.get(path) == "open":
+            return (*opened, path)
+        return self._answer("open", path, opened)
 
     def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
         path = self.opened[handle]
@@ -454,8 +460,9 @@ class HandleTree:
     def set_flags(self, handle: int, *, append: bool, nonblock: bool) -> None:
         return None
 
-    def stat_handle(self, handle: int) -> Stat | Errno:
-        return self._stat(self.opened[handle])
+    def stat_handle(self, handle: int) -> Any:
+        path = self.opened[handle]
+        return self._answer("stat_handle", path, self._stat(path))
 
     def sync(self, handle: int, *, data_only: bool) -> Any:
         return self._answer("sync", self.opened[handle], None)
@@ -463,9 +470,7 @@ class HandleTree:
     def close(self, handle: int, *, commit: bool) -> Any:
         return self._answer("close", self.opened.pop(handle, ""), None)
 
-    def readdir_page(
-        self, handle: int, cursor: str | None, max_entries: int
-    ) -> tuple[list[tuple[str, str]], None]:
+    def readdir_page(self, handle: int, cursor: str | None, max_entries: int) -> Any:
         path = self.opened[handle]
         prefix = "/" if path == "/" else f"{path}/"
         names = {
@@ -473,10 +478,17 @@ class HandleTree:
             for p in (*self.files, *self.dirs)
             if p != path and p.startswith(prefix) and "/" not in p[len(prefix) :]
         }
-        return [(n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)], None
+        entries: list[tuple[str, ...]] = [
+            (n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)
+        ]
+        if self.reply_extra.get(path) == "entry":
+            entries = [(*entry, entry[1]) for entry in entries]
+        if self.reply_extra.get(path) == "page":
+            return entries, None, False
+        return self._answer("readdir_page", path, (entries, None))
 
-    def stat_path(self, path: str, *, follow_symlinks: bool) -> Stat | Errno:
-        return self._stat(path)
+    def stat_path(self, path: str, *, follow_symlinks: bool) -> Any:
+        return self._answer("stat_path", path, self._stat(path))
 
     def mkdir(self, path: str) -> Any:
         if path in self.dirs or path in self.files:
@@ -506,6 +518,9 @@ class HandleTree:
     def rename(self, old_path: str, new_path: str) -> Any:
         if old_path not in self.files and old_path not in self.dirs:
             return Errno.ENOENT
+        # A file at the destination is replaced.
+        if new_path != old_path:
+            self.files.pop(new_path, None)
 
         def moved(path: str) -> str:
             inside = path == old_path or path.startswith(f"{old_path}/")
@@ -615,7 +630,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 54
+    assert len(ids) == len(set(ids)) == 58
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 
