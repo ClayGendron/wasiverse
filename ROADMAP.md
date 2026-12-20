@@ -436,10 +436,10 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Wanted.** `entries` and the iterator's `next` are kept when the library loads, as `size` and the typed-array readers are.
 - **Where.** `crates/wasiverse-node/lib/mounts.cjs:entriesOf`.
 
-### A `stdin` view shrunk after the check is refused
+### A `stdin` view shrunk or detached after the check is refused
 
-- **Today.** `stdin` is read as a view of fixed length at the check, so a buffer that grows after cannot change what is sent. A getter in the options that shrinks a resizable buffer under it, after the check and before the text is written, leaves the view past the buffer's end, and the program reads no input, without a word.
-- **Wanted.** A `stdin` whose length changed after the check is refused, or it is copied at the check.
+- **Today.** `stdin` is read as a view of fixed length at the check, so a buffer that grows after cannot change what is sent. A getter in the options that shrinks a resizable buffer under it, or detaches it by a transfer, after the check and before the text is written, leaves the view with no bytes to read. The program reads no input, without a word.
+- **Wanted.** A `stdin` whose length changed, or whose view was detached, after the check is refused, or it is copied at the check.
 - **Where.** `crates/wasiverse-node/index.cjs:optionsText`, `crates/wasiverse-node/lib/mounts.cjs:viewedBytes`.
 
 ### A grant refusal names an import path entry as Node writes it
@@ -447,6 +447,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Today.** A writable grant over the folder a read-only grant serves an import path entry from is refused with words that name `import_path[0]`, Python's spelling. The name sits between two of your paths, where Node cannot find it for sure, so Node leaves it as it came.
 - **Wanted.** The engine names the entry in words both libraries share, or each library gives the name it writes.
 - **Where.** `crates/wasiverse/src/lower.rs` (the label of a folder that serves the import path), `crates/wasiverse-core/src/grants.rs`, `crates/wasiverse-node/src/convert.rs:NODE_WORDS`.
+
+### The names table uses the template that fits best
+
+- **Today.** `node_names` rewrites a message by the first template whose head and tail fit it. A message whose free text starts with `import_path[N]` and ends with another template's tail fits the general `import_path[{n}]{}` first, and keeps that tail in Python's spelling. No message the engine writes today does so.
+- **Wanted.** The template with the most fixed words wins, so what a caller reads never hangs on the order of the table.
+- **Where.** `crates/wasiverse-node/src/convert.rs:node_names`.
+
+### The refusal of options too long for one string names the large part
+
+- **Today.** The refusal names only the largest option at the top, so a large schema is named as `tools`. When two options are as large, it names the one first in the library's order. It says to serve a large input or file from a provider even when the memory files and stdin take nothing.
+- **Wanted.** The refusal names the part that is large, such as a tool's schema, and offers a provider only when the memory files or stdin take a large share.
+- **Where.** `crates/wasiverse-node/index.cjs:optionsText`.
 
 ## The Rust library
 
