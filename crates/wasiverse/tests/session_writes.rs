@@ -407,3 +407,24 @@ fn a_close_while_the_caller_serves_a_parked_write_leaves_the_mount_to_the_caller
     assert_eq!(*probe.kept.0.lock().unwrap(), ["close keeps=false"]);
     assert_eq!(session.ended_reason().as_deref(), Some("closed"));
 }
+
+#[test]
+fn a_session_dropped_with_its_turn_parked_on_a_file_event_closes_the_turns_files() {
+    // The caller holds the turn's file event and lets the session go without answering it,
+    // whether or not it asked for a close first. No caller is left to end the turn, so the drop
+    // ends it, and the mount gets its close for the file the turn holds open.
+    for close_first in [false, true] {
+        let probe = Arc::new(Probe::default());
+        let (_store, _wv, session) = probe_session(probe.clone());
+        let _parked = step_until_parked(&session, &probe, "n", "sync");
+        if close_first {
+            session.close();
+        }
+        drop(session);
+        let log = probe.kept.0.lock().unwrap().clone();
+        assert!(
+            log.last().is_some_and(|l| l.starts_with("close")),
+            "{close_first}: {log:?}"
+        );
+    }
+}

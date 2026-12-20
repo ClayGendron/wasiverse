@@ -790,24 +790,28 @@ impl Session {
 
     /// End the session, running the program's own shutdown within the session's bound. During
     /// a turn's step, or the caller's function [`Session::run`] answers an event with, the turn
-    /// is cancelled and the session ends `closed` once it is back, its shutdown skipped; a turn
-    /// between steps ends at once. During a snapshot the close is done at its end. This waits
+    /// is cancelled and the session ends `closed` once it is back, its shutdown skipped. A turn
+    /// between steps whose file event the caller holds ends at the caller's next step, so the
+    /// caller's mount is called only from its own thread, and the close returns at once. Any
+    /// other turn between steps ends here. A session dropped ends its turn at the drop. During a
+    /// snapshot the close is done at its end. This waits
     /// for a step, a snapshot, or a shutdown under way on another thread; from the thread doing
     /// it, the caller's own code, it records the close and returns, as
     /// [`Session::request_close`] does. The shutdown calls no tool, gate, or host function of the
     /// caller's, since a close may come at a drop or at the process's exit.
     pub fn close(&self) {
-        self.close_and(true);
+        self.close_and(true, false);
     }
 
     /// Close the session as [`Session::close`] does, but never wait for another thread: a step,
     /// a snapshot, or a shutdown under way ends the session when it is done. An open session's
     /// shutdown runs here.
     pub fn request_close(&self) {
-        self.close_and(false);
+        self.close_and(false, false);
     }
 
-    fn close_and(&self, wait: bool) {
+    /// Close the session. `dropping` says no caller is left, so none will answer the turn.
+    fn close_and(&self, wait: bool, dropping: bool) {
         let me = std::thread::current().id();
         let mut slot = self.slot();
         let worker = match &slot.work {
@@ -820,7 +824,7 @@ impl Session {
                 }
                 return;
             }
-            Work::Parked(turn) if turn.host.holds_file_event() => {
+            Work::Parked(turn) if !dropping && turn.host.holds_file_event() => {
                 // The caller holds the turn's file event and may be inside its mount for it.
                 // The close is recorded: the caller's answer is used, and its next step ends
                 // the turn on its own thread, so a mount is never called from two at once.
@@ -830,9 +834,9 @@ impl Session {
                 return;
             }
             Work::Parked(_) => {
-                // The turn waits on the caller's tool, gate, or host function, or on nothing.
-                // This thread answers it as a closed session does and runs the turn to its end,
-                // so the mounts get the turn's hand-over.
+                // The turn waits on the caller's tool, gate, or host function, or on nothing,
+                // or the session is dropped. This thread answers it as a closed session does and
+                // runs the turn to its end, so the mounts get the turn's hand-over.
                 slot.with(|m| {
                     let _ = m.begin_close();
                 });
@@ -990,7 +994,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         // No other thread holds the session now, so nothing is in flight to wait for.
         if self.machine.with(|m| m.ended().is_none()) {
-            self.request_close();
+            self.close_and(false, true);
         }
     }
 }
