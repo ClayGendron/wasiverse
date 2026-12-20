@@ -13,9 +13,9 @@ use wasiverse_wasi_p1::{
     ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, Determinism, DirEntry, DirPage, Errno,
     FIXED_REALTIME_START_NS, FdFlags, FileStat, FileType, FsError, FsHandle, FsReply, FsRequest,
     HandleFs, MAX_IOVECS, MemFs, MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep,
-    OutputStream, PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget,
-    WasiConfig, WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget,
-    ZipFs, register_wasi_p1,
+    OutputStream, PREAD_CHUNK_BYTES, RandomMode, StagedByteBudget, WasiConfig, WasiExit,
+    WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget, ZipFs,
+    register_wasi_p1,
 };
 use wasmtime::{Config, Engine, Linker, Module, Store};
 use zip::CompressionMethod;
@@ -699,77 +699,14 @@ fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. PathFsAdapter over a SimplePathFs
+// 6. An inline mount keeps a write at its close
 // ---------------------------------------------------------------------------
 
-struct MapSimpleFs {
-    files: Mutex<BTreeMap<String, Vec<u8>>>,
-}
-
-impl SimplePathFs for MapSimpleFs {
-    fn stat(&self, path: &str) -> Result<wasiverse_wasi_p1::FileStat, FsError> {
-        if path.is_empty() {
-            return Ok(wasiverse_wasi_p1::FileStat::directory(1, 0));
-        }
-        let guard = self.files.lock().unwrap();
-        let data = guard.get(path).ok_or(Errno::NoEnt)?;
-        Ok(wasiverse_wasi_p1::FileStat::regular(
-            2,
-            data.len() as u64,
-            0,
-        ))
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<(String, wasiverse_wasi_p1::FileType)>, FsError> {
-        if !path.is_empty() {
-            return Err(FsError::errno(Errno::NotDir));
-        }
-        let guard = self.files.lock().unwrap();
-        Ok(guard
-            .keys()
-            .map(|k| (k.clone(), wasiverse_wasi_p1::FileType::RegularFile))
-            .collect())
-    }
-
-    fn read(&self, path: &str) -> Result<Vec<u8>, FsError> {
-        let guard = self.files.lock().unwrap();
-        guard
-            .get(path)
-            .cloned()
-            .ok_or_else(|| FsError::errno(Errno::NoEnt))
-    }
-
-    fn write(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
-        self.files
-            .lock()
-            .unwrap()
-            .insert(path.to_string(), data.to_vec());
-        Ok(())
-    }
-}
-
 #[test]
-fn path_fs_adapter_commits_on_close() {
-    let provider = Arc::new(MapSimpleFs {
-        files: Mutex::new(BTreeMap::from([("hello.txt".to_string(), b"hi".to_vec())])),
-    });
-    struct ArcSimple(Arc<MapSimpleFs>);
-    impl SimplePathFs for ArcSimple {
-        fn stat(&self, path: &str) -> Result<wasiverse_wasi_p1::FileStat, FsError> {
-            self.0.stat(path)
-        }
-        fn list(&self, path: &str) -> Result<Vec<(String, wasiverse_wasi_p1::FileType)>, FsError> {
-            self.0.list(path)
-        }
-        fn read(&self, path: &str) -> Result<Vec<u8>, FsError> {
-            self.0.read(path)
-        }
-        fn write(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
-            self.0.write(path, data)
-        }
-    }
-
-    let adapter = PathFsAdapter::new(ArcSimple(Arc::clone(&provider)), true, 1024).into_arc();
+fn an_inline_mount_keeps_a_write_at_close() {
+    let mem = Arc::new(MemFs::new(true, 1024));
+    mem.add_file_bytes("hello.txt", b"hi".to_vec());
+    let adapter: Arc<dyn HandleFs> = mem.clone();
     let cfg = WasiConfig {
         mounts: vec![MountSpec {
             guest_path: "/data".into(),
@@ -807,10 +744,17 @@ fn path_fs_adapter_commits_on_close() {
 
     let (res, _, _) = run_wat(&wat, cfg);
     res.unwrap();
-    assert_eq!(
-        provider.files.lock().unwrap().get("out.txt").unwrap(),
-        b"committed!"
-    );
+    let opened = mem
+        .open(
+            "out.txt",
+            false,
+            false,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap();
+    assert_eq!(mem.read_at(opened.handle, 0, 64).unwrap(), b"committed!");
 }
 
 // ---------------------------------------------------------------------------

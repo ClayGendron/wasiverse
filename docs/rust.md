@@ -120,7 +120,7 @@ Some(0) None
 
 ## Mounts
 
-A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount.
+A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. `FsError::fault(errno, reason)` marks an answer your code got wrong, which the result's `files` records with its reason, as [the file record](sandbox.md#the-file-record) says. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount. Rust has no provider that answers by path, as Python's and Node's do, so a Rust caller serves a mount of its own by the handle protocol.
 
 ```rust
 use std::collections::BTreeMap;
