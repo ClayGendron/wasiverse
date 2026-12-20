@@ -10,20 +10,26 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 import tomllib
 from pathlib import Path
 from typing import Any
 
-REQUIRED_CWASM_PLATFORMS: tuple[str, ...] = (
-    "linux-x86_64",
-    "linux-aarch64",
-    "macos-x86_64",
-    "macos-aarch64",
-    "windows-x86_64",
-    "windows-aarch64",
-)
+
+def _platforms() -> tuple[str, ...]:
+    spec = importlib.util.spec_from_file_location(
+        "platforms", Path(__file__).resolve().parent / "platforms.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return tuple(module.NAMES)
+
+
+# Every platform the release is made for, as release/platforms.py lists them.
+REQUIRED_CWASM_PLATFORMS: tuple[str, ...] = _platforms()
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _HEX16_RE = re.compile(r"^[0-9a-f]{16}$")

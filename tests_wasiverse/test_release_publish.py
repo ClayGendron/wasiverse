@@ -948,3 +948,85 @@ def test_a_release_not_given_and_a_strange_tag_are_refused(tmp_path: Path) -> No
     done = run_script("committed_pins", "tags", "--manifest", str(strange))
     assert done.returncode == 1
     assert "not a release tag" in done.stderr
+
+
+def with_precompiled(text: str, platforms: dict[str, tuple[str, ...]]) -> str:
+    """The catalog with a precompiled module of each named program for each platform given."""
+    out = text
+    for program, names in platforms.items():
+        # The rows go at the end of the program's table, before the next program's.
+        start = out.index(f'\nname = "{program}"\n')
+        end = out.find("\n[[programs]]", start)
+        end = len(out) if end < 0 else end
+        rows = "".join(
+            f'\n[[programs.files]]\nrole = "cwasm"\nlocal_path = "{program}/{program}-{p}.cwasm"\n'
+            f'asset_name = "{program}-{p}-portable.cwasm.zst"\nsha256 = "{"0" * 64}"\n'
+            f'size_bytes = 1\nplatform = "{p}"\ncpu_profile = "portable"\n'
+            for p in names
+        )
+        out = out[:end] + rows + out[end:]
+    return out
+
+
+def precompiled(tmp: Path, text: str) -> subprocess.CompletedProcess[str]:
+    return run_script("committed_pins", "precompiled", "--manifest", str(committed_copy(tmp, text)))
+
+
+def test_a_committed_catalog_needs_a_precompiled_module_for_every_platform(tmp_path: Path) -> None:
+    """A lane without Stage 1 publishes the committed catalog, and a program it names with no
+    precompiled module for one of the six platforms would be compiled on each first run there."""
+    platforms = load("platforms").NAMES
+    text = COMMITTED.read_text(encoding="utf-8")
+    names = [p["name"] for p in tomllib.loads(text)["programs"]]
+    every = {name: platforms for name in names}
+    done = precompiled(tmp_path, with_precompiled(text, every))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith(f"precompiled: {len(names)} programs, each for ")
+    # The catalog as committed today names none.
+    done = run_script("committed_pins", "precompiled", "--manifest", str(COMMITTED))
+    assert done.returncode == 1
+    assert done.stderr.count("lacks a precompiled module for") == len(names), done.stderr
+
+
+def test_each_missing_platform_of_each_program_is_named(tmp_path: Path) -> None:
+    pins = load("committed_pins")
+    platforms = load("platforms").NAMES
+    text = COMMITTED.read_text(encoding="utf-8")
+    names = [p["name"] for p in tomllib.loads(text)["programs"]]
+    every = {name: platforms for name in names}
+    # One platform short, every platform short, and a module that names no platform.
+    short = {**every, "awk": platforms[:-1], "jq": ()}
+    doc = tomllib.loads(with_precompiled(text, short))
+    nameless = doc["programs"][names.index("sed")]["files"]
+    next(f for f in nameless if f["role"] == "cwasm").pop("platform")
+    faults = pins.missing_precompiled(doc)
+    # In the catalog's order, jq before awk.
+    assert faults == [
+        f"program 'jq' lacks a precompiled module for {', '.join(sorted(platforms))}",
+        f"program 'awk' lacks a precompiled module for {platforms[-1]}",
+        f"program 'sed' lacks a precompiled module for {platforms[0]}",
+    ], faults
+    # A row of another role that names a platform is no precompiled module.
+    doc = tomllib.loads(with_precompiled(text, every))
+    for f in doc["programs"][names.index("rg")]["files"]:
+        if f["role"] == "cwasm" and f["platform"] == platforms[1]:
+            f["role"] = "plain"
+    assert pins.missing_precompiled(doc) == [
+        f"program 'rg' lacks a precompiled module for {platforms[1]}"
+    ]
+
+
+def test_both_committed_catalogs_are_held_to_every_platform(tmp_path: Path) -> None:
+    text = COMMITTED.read_text(encoding="utf-8")
+    names = [p["name"] for p in tomllib.loads(text)["programs"]]
+    platforms = load("platforms").NAMES
+    good = committed_copy(tmp_path, with_precompiled(text, {n: platforms for n in names}))
+    done = run_script(
+        "committed_pins", "precompiled", "--manifest", str(good), "--manifest", str(COMMITTED)
+    )
+    assert done.returncode == 1, done.stdout
+    assert str(COMMITTED) in done.stderr
+    bad = tmp_path / "bad.toml"
+    bad.write_text("programs = [", encoding="utf-8")
+    done = run_script("committed_pins", "precompiled", "--manifest", str(bad))
+    assert done.returncode == 1 and "ERROR:" in done.stderr

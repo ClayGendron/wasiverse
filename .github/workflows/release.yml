@@ -465,17 +465,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/cwasm
-          declare -A TARGET_MAP=(
-            ["linux-x86_64"]="x86_64-unknown-linux-gnu"
-            ["linux-aarch64"]="aarch64-unknown-linux-gnu"
-            ["macos-x86_64"]="x86_64-apple-darwin"
-            ["macos-aarch64"]="aarch64-apple-darwin"
-            ["windows-x86_64"]="x86_64-pc-windows-msvc"
-            ["windows-aarch64"]="aarch64-pc-windows-msvc"
-          )
           compiled=0
-          for platform in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64 windows-aarch64; do
-            triple="${TARGET_MAP[$platform]}"
+          # Every platform of the release, by its name and its Rust target, from the one table.
+          python3 -I release/platforms.py list > platforms.tsv
+          while IFS=$'\t' read -r platform triple <&3; do
             for wasm in staged-guests/*.wasm; do
               [ -f "$wasm" ] || continue
               name="$(basename "$wasm" .wasm)"
@@ -485,7 +478,7 @@ jobs:
               rm -f "$out"
               compiled=$((compiled + 1))
             done
-          done
+          done 3< platforms.tsv
           if [ "$compiled" -eq 0 ]; then
             echo "ERROR: precompile-cwasm compiled zero .cwasm modules" >&2
             exit 1
@@ -840,27 +833,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-project python -I - <<'PY'
-          import sys, tomllib
-          from pathlib import Path
-          want_plats = {
-              "linux-x86_64",
-              "linux-aarch64",
-              "macos-x86_64",
-              "macos-aarch64",
-              "windows-x86_64",
-              "windows-aarch64",
-          }
-          doc = tomllib.loads(Path("manifests/artifacts.toml").read_text(encoding="utf-8"))
-          for prog in doc.get("programs") or []:
-              plats = {f.get("platform") for f in (prog.get("files") or []) if f.get("role") == "cwasm"}
-              missing = sorted(want_plats - plats)
-              if missing:
-                  sys.exit(
-                      f"ERROR: sec-runner publish refused — manifests/artifacts.toml program "
-                      f"'{prog.get('name')}' lacks pinned .cwasm platforms: {', '.join(missing)}"
-                  )
-          PY
+          # A program with no precompiled module for one of the release's platforms refuses the
+          # publish: a user there would compile it on its first run.
+          uv run --no-project python -I release/committed_pins.py precompiled \
+            --manifest manifests/artifacts.toml --manifest crates/wasiverse-catalog/artifacts.toml \
+            || { echo "ERROR: sec-runner publish refused: a committed catalog lacks a precompiled module" >&2; exit 1; }
       - name: Refuse committed pins the named releases did not publish when Stage 1 is skipped
         if: needs.stage1-manifest-and-attest.result != 'success' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && matrix.platform == 'linux-x86_64'
         shell: bash

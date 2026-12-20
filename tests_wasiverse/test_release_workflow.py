@@ -105,19 +105,97 @@ def rows(j: dict[str, Any]) -> list[dict[str, Any]]:
     return list(j["strategy"]["matrix"]["include"])
 
 
-def test_every_contract_row_is_built_and_packed_on_its_runner(wf: dict[str, Any]) -> None:
+# The jobs with a row for each of the release's platforms. A matrix cannot import the table in
+# release/platforms.py, so each is held to it here, row by row.
+PLATFORM_MATRICES = ("build-runners", "pack", "test-hosted", "post-publish-confirm")
+# The jobs with a row for some of the platforms: each row is held to the table's row.
+PART_MATRICES = ("run-signed-macos", "test-containers")
+
+
+def matrix_faults(name: str, found: list[dict[str, Any]], every: bool = True) -> list[str]:
+    """Each way a job's matrix differs from the platform table; none when it is the table's."""
+    table = _release_module("platforms").PLATFORMS
+    want = {p.name: p for p in table}
+    names = [r.get("platform") for r in found]
+    faults = []
+    if every and (sorted(map(str, names)) != sorted(want) or len(names) != len(set(names))):
+        faults.append(f"{name}: rows {names}; the table has {list(want)}")
+    for r in found:
+        p = want.get(r.get("platform"))
+        if p is None:
+            faults.append(f"{name}: {r.get('platform')!r} is not a platform in the table")
+            continue
+        # A row that is the whole table's must name each field; a part names the runner.
+        fields = {"runner": p.runner, "rust_target": p.target, "uv_checksum": p.uv_sha256}
+        for key, value in fields.items():
+            if (every or key in r) and r.get(key) != value:
+                faults.append(f"{name} {p.name}: {key} is {r.get(key)!r}; the table's is {value!r}")
+    return faults
+
+
+def test_each_platform_matrix_is_the_table_s(wf: dict[str, Any]) -> None:
+    for name in PLATFORM_MATRICES:
+        assert matrix_faults(name, rows(job(wf, name))) == [], name
+    for name in PART_MATRICES:
+        assert matrix_faults(name, rows(job(wf, name)), every=False) == [], name
+    platforms = _release_module("platforms")
+    assert {r["platform"] for r in rows(job(wf, "run-signed-macos"))} == {
+        p for p in platforms.NAMES if p.startswith("macos-")
+    }
+    assert {r["platform"] for r in rows(job(wf, "test-containers"))} == {
+        p for p in platforms.NAMES if p.startswith("linux-")
+    }
+    assert platforms.by_name("macos-x86_64").runner == "macos-15-intel"
+
+
+def test_the_matrix_check_finds_every_difference(wf: dict[str, Any]) -> None:
+    found = rows(job(wf, "pack"))
+    changes = {
+        "a row lost": found[1:],
+        "a row twice": [*found, found[0]],
+        "a row of another platform": [*found[1:], {**found[0], "platform": "linux-riscv64"}],
+        "another runner": [{**found[0], "runner": "ubuntu-22.04"}, *found[1:]],
+        "another target": [{**found[0], "rust_target": "x86_64-unknown-linux-musl"}, *found[1:]],
+        "another uv": [{**found[0], "uv_checksum": "0" * 64}, *found[1:]],
+        "no uv": [{k: v for k, v in found[0].items() if k != "uv_checksum"}, *found[1:]],
+    }
+    for change, changed in changes.items():
+        assert matrix_faults("pack", changed), change
+    part = rows(job(wf, "run-signed-macos"))
+    assert matrix_faults("part", [{**part[0], "runner": "macos-14"}, *part[1:]], every=False)
+    assert matrix_faults("part", [{**part[0], "platform": "macos-riscv"}], every=False)
+
+
+def test_the_release_scripts_read_the_one_platform_table() -> None:
+    platforms = _release_module("platforms")
     archives = _release_module("archives")
-    for name in ("build-runners", "pack"):
-        got = {r["platform"]: r for r in rows(job(wf, name))}
-        assert set(got) == set(archives.NPM_FOLDERS.values()), name
-        for platform, row in got.items():
-            # A row's platform is the folder of its npm package, the name every job uses.
-            assert archives.npm_folder(row["rust_target"]) == platform, (name, platform)
-    build = {r["platform"]: r for r in rows(job(wf, "build-runners"))}
-    pack = {r["platform"]: r for r in rows(job(wf, "pack"))}
-    for platform in build:
-        assert build[platform]["runner"] == pack[platform]["runner"], platform
-    assert build["macos-x86_64"]["runner"] == "macos-15-intel"
+    manifest = _release_module("generate_wasiverse_manifest")
+    assert archives.TARGETS == platforms.TARGETS
+    assert archives.NPM_FOLDERS == dict(zip(platforms.TARGETS, platforms.NAMES, strict=True))
+    assert manifest.REQUIRED_CWASM_PLATFORMS == platforms.NAMES
+    assert len(platforms.NAMES) == 6
+    # No script keeps a list of its own: a platform's name or target is spelled in the table.
+    for script in ("archives", "generate_wasiverse_manifest", "committed_pins"):
+        text = (REPO_ROOT / "release" / f"{script}.py").read_text(encoding="utf-8")
+        spelled = [w for p in platforms.PLATFORMS for w in (p.name, p.target) if f'"{w}"' in text]
+        assert spelled == [], (script, spelled)
+    done = subprocess.run(
+        [sys.executable, "-I", str(REPO_ROOT / "release" / "platforms.py"), "list"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout == "".join(f"{p.name}\t{p.target}\n" for p in platforms.PLATFORMS)
+
+
+def test_no_step_keeps_a_list_of_the_platforms(wf: dict[str, Any]) -> None:
+    """A step that names three platforms or more keeps a list the table does not hold."""
+    platforms = _release_module("platforms")
+    for name, j in wf["jobs"].items():
+        for s in j.get("steps", []):
+            run = str(s.get("run", ""))
+            named = {p.name for p in platforms.PLATFORMS if p.name in run or p.target in run}
+            assert len(named) < 3, (name, s.get("name"), sorted(named))
 
 
 def test_the_release_makes_nothing_for_android(wf: dict[str, Any]) -> None:
@@ -148,22 +226,28 @@ def test_the_release_makes_nothing_for_musl(wf: dict[str, Any]) -> None:
 def test_the_precompile_list_is_the_platforms_the_catalog_requires(wf: dict[str, Any]) -> None:
     text = scripts(job(wf, "precompile-cwasm"))
     assert "--features all-arch" in text
-    triples = {
-        "linux-x86_64": "x86_64-unknown-linux-gnu",
-        "linux-aarch64": "aarch64-unknown-linux-gnu",
-        "macos-x86_64": "x86_64-apple-darwin",
-        "macos-aarch64": "aarch64-apple-darwin",
-        "windows-x86_64": "x86_64-pc-windows-msvc",
-        "windows-aarch64": "aarch64-pc-windows-msvc",
-    }
+    # The platforms and their targets come from the table, one line each, read on a descriptor
+    # of their own so that no command in the loop reads them.
+    assert in_order(
+        text,
+        "python3 -I release/platforms.py list > platforms.tsv",
+        "while IFS=$'\\t' read -r platform triple <&3; do",
+        '--target "$triple"',
+        "done 3< platforms.tsv",
+    )
+    assert "TARGET_MAP" not in text
     manifest = _release_module("generate_wasiverse_manifest")
-    assert set(triples) == set(manifest.REQUIRED_CWASM_PLATFORMS)
-    assert dict(re.findall(r'\["([\w-]+)"\]="([\w-]+)"', text)) == triples
-    listed = re.search(r"for platform in ([^\n;]*); do", text)
-    assert listed and sorted(listed[1].split()) == sorted(triples)
-    # A lane without Stage 1 holds the committed catalog to the same platforms.
-    check = scripts(job(wf, "build-runners")).split("want_plats = {", 1)[1].split("}", 1)[0]
-    assert sorted(re.findall(r'"([\w-]+)"', check)) == sorted(triples)
+    assert manifest.REQUIRED_CWASM_PLATFORMS == _release_module("platforms").NAMES
+    # A lane without Stage 1 holds both committed catalogs to the same platforms.
+    check = scripts(job(wf, "build-runners"))
+    assert (
+        "uv run --no-project python -I release/committed_pins.py precompiled \\\n"
+        "  --manifest manifests/artifacts.toml"
+        " --manifest crates/wasiverse-catalog/artifacts.toml \\\n"
+        '  || { echo "ERROR: sec-runner publish refused: a committed catalog lacks a precompiled'
+        ' module" >&2; exit 1; }'
+    ) in check
+    assert "want_plats" not in check
 
 
 def test_build_then_sign_then_pack(wf: dict[str, Any]) -> None:

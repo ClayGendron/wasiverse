@@ -4,7 +4,8 @@
     python3 -I release/archives.py pack --version <v> --target <rust-target> --binary <file>
         --license <file> --readme <file> --notices <file> --out <folder>
 
-Every platform the command is published for has one row here, named by its Rust target. A row's
+Every platform the command is published for (`release/platforms.py` lists them) has one row
+here, named by its Rust target. A row's
 archive is `wasiverse-<version>-<target>.tar.gz` (`.zip` on Windows) and its bare binary
 `wasiverse-<version>-<target>` (`.exe` on Windows). Every other step of the release, binstall's
 address in the crate's metadata and the install scripts use these names, so this module is the one
@@ -29,6 +30,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import io
 import re
 import sys
@@ -36,26 +38,25 @@ import tarfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
-# The platforms the command is published for, by Rust target.
-TARGETS: tuple[str, ...] = (
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-    "x86_64-pc-windows-msvc",
-    "aarch64-pc-windows-msvc",
-)
+
+def _platforms() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "platforms", Path(__file__).resolve().parent / "platforms.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_TABLE = _platforms().PLATFORMS
+# The platforms the command is published for, by Rust target, as release/platforms.py lists them.
+TARGETS: tuple[str, ...] = tuple(p.target for p in _TABLE)
 
 # Each row's npm platform package, by its folder under crates/wasiverse-node/npm/.
-NPM_FOLDERS: dict[str, str] = {
-    "x86_64-unknown-linux-gnu": "linux-x86_64",
-    "aarch64-unknown-linux-gnu": "linux-aarch64",
-    "x86_64-apple-darwin": "macos-x86_64",
-    "aarch64-apple-darwin": "macos-aarch64",
-    "x86_64-pc-windows-msvc": "windows-x86_64",
-    "aarch64-pc-windows-msvc": "windows-aarch64",
-}
+NPM_FOLDERS: dict[str, str] = {p.target: p.name for p in _TABLE}
 
 # 1980-01-01 00:00:00 UTC, the earliest time a zip member can carry; tar members carry the same.
 FIXED_EPOCH = 315532800
