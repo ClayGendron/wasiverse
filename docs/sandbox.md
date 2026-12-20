@@ -118,6 +118,30 @@ A provider that serves a mount by handle is asked to close an open file by the f
 
 A provider's `stat` answers `"dir"` for every folder its paths imply. A provider over a flat store, such as an object store with a key `/d/x.txt` and no key `/d`, must still answer `/d` as a folder. Otherwise a program's `..` out of `/d` and a `chdir` into it fail.
 
+### Where the Libraries' Providers Differ
+
+Each row is a part of a provider's shape. The last column says the part is the same in each library, or says why it is not.
+
+| | Python | Node and Bun | Rust | The same, or why not |
+|---|---|---|---|---|
+| Where files come from | A `MemorySource`, a path provider, or a handle provider | A `MemorySource`, a path provider, or a handle provider | `MountSource::Memory`, `MountSource::Zip`, or `MountSource::Provider`, a handle provider | Rust has no path provider yet. One path adapter in Rust, under all three libraries, is planned after 0.1.0. Only Rust takes a zip archive, since the other libraries were not given it |
+| How the kind of source is told | A `MemorySource`, or code with `read_at` for a handle provider | A `MemorySource`, or code with `handle` for a handle provider | The variant of `MountSource` | Each library's own way to name a kind of object |
+| A path provider's methods | `stat`, `list`, and `read`, and for a writable mount `write`, `mkdir`, `remove`, `rmdir`, and `rename(old_path, new_path)` | The same, with `rename(oldPath, newPath)` | None | The same, up to each language's casing |
+| What `stat` returns | `Stat(kind, size, mtime_ns)` | `{ kind, size, mtimeNs }` | None | The same. The kind is required, and the size and the time are 0 when left out. The adapter makes the inode number, the link count, and the other two times |
+| What `list` returns | `(name, kind)` pairs | `{ name, kind }` objects | None | The same fields and rules, each in its language's plain record |
+| What `read` returns | `bytes`, `bytearray`, or `memoryview` | A `Buffer`, a `Uint8Array`, or a string, as UTF-8 | None | JavaScript code often holds a file's text as a string. Python keeps text and bytes apart, so it takes bytes alone |
+| An error a provider gives | An `OSError` whose errno `Errno` names, or a returned `Errno` | An error whose `code` is one of `Errno`'s names, or a returned name | `FsError::errno` or `FsError::fault` | Each language's way to carry an error. The errnos are the same, and any other error is a fault |
+| A returned `Errno` | The error, from any method | The error, from any method | None | The same |
+| What a method that changes files returns | Nothing. Any value but an `Errno` is ignored | Nothing. Any value but an `Errno` name is ignored | None | The same |
+| Waiting | A method may be `async def` in `run_async`. A blocking run refuses one before any work | A function may return a promise in `runAsync`. In `run`, a promise fails its call as a fault | `serve` never waits | Python can tell an `async def` before it calls it. JavaScript learns of a promise only from the call. Rust's engine asks synchronously, and a caller who must wait steps the run by hand |
+| The thread that calls a provider | The thread that called `run`, a turn, or `close`, or `run_async`'s event loop | JavaScript's own thread, always | The thread that steps the run, or that closes or drops the session | Each library calls code where its language runs it |
+| A handle provider | One method for each request, with keyword arguments. `set_times`, `readlink`, `symlink`, and `link` are optional, and each is given the request whole | One function, `handle(request)`, given the engine's request as `{ Kind: { fields } }` and answering `{ Reply: value }` | `serve(FsRequest)`, which returns an `FsReply` or an `FsError` | Node and Rust hand over the engine's own request. Python gives a method for each, as its path provider has |
+| A handle provider's open | `folder_only`, `follow_symlinks`, `create`, `exclusive`, `truncate`, `access` (`"ro"`, `"wo"`, or `"rw"`), and `append` | `folder_only`, `follow_symlinks`, `open_flags` (`create`, `exclusive`, and `truncate`), `access` (`"ReadOnly"`, `"WriteOnly"`, or `"ReadWrite"`), and `fd_flags` | The same as Node | One word, `folder_only`, asks for a folder in all three. Python gives the flags as keywords, and of the file's flags only `append`, which is the one that changes where a write goes |
+| A handle provider's close | The handle and `commit` | The handle and `commit` | The handle and `commit` | The same |
+| A handle provider's stat | `Stat(kind, size, mtime_ns)`, and the adapter makes the inode number from the path | The engine's `FileStat`: `dev`, `ino`, `file_type`, `nlink`, `size`, and three times | `FileStat` | Node and Rust answer in the engine's own type, whose kinds, `"RegularFile"` and `"Directory"`, are WASI's names. Python answers as its path provider does |
+| A number in an answer | An `int` | A whole number up to 2^53 - 1, or a `BigInt` up to 2^64 - 1 | A `u64` | A JavaScript number holds an integer exactly only up to 2^53 - 1 |
+| The bytes a path provider's open files may hold | `max_staged_bytes` | `maxStagedBytes` | None | The same, up to each language's casing |
+
 ## The File Record
 
 Every result has `files`, the record of what the program's file calls did. It means the same in every library, and a run with no file calls has an empty one. A session's turn has a record of its own.
