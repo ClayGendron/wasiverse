@@ -360,12 +360,17 @@ pub fn manual_text(file: &str) -> Option<&'static str> {
 
 /// One name a folder holds, with no separator and no name a file system reads otherwise.
 fn is_plain(part: &str) -> bool {
-    !part.is_empty()
-        && part != "."
-        && part != ".."
-        && !part.contains(['/', '\\', ':', '\0'])
-        && !is_name_windows_reads_otherwise(part)
+    is_one_name(part) && !is_name_windows_reads_otherwise(part)
 }
+
+/// One name, neither empty nor `.` nor `..`, with no separator and no drive.
+fn is_one_name(part: &str) -> bool {
+    !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', ':', '\0'])
+}
+
+/// The rule a name breaks when it is one name and Windows reads it as a device or trims it.
+const WINDOWS_RULE: &str = "free of a name Windows reads as a device, such as CON, NUL, or \
+                            COM1, or trims, as it trims a final dot or space";
 
 /// Whether Windows reads one name as something other than a file of that name. A device, such
 /// as `CON`, `NUL`, `COM1`, or `CONIN$`, in any case and with or without an extension, opens the
@@ -416,7 +421,11 @@ fn plain_name(field: &'static str, value: &str) -> Result<(), Error> {
     Err(Error::UnsafeName {
         field,
         value: value.to_string(),
-        rule: "one plain name",
+        rule: if is_one_name(value) {
+            WINDOWS_RULE
+        } else {
+            "one plain name"
+        },
     })
 }
 
@@ -427,7 +436,11 @@ fn relative_path(field: &'static str, value: &str) -> Result<(), Error> {
     Err(Error::UnsafeName {
         field,
         value: value.to_string(),
-        rule: "a relative path of plain names joined by /",
+        rule: if value.split('/').all(is_one_name) {
+            WINDOWS_RULE
+        } else {
+            "a relative path of plain names joined by /"
+        },
     })
 }
 
@@ -666,6 +679,35 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 err.contains(field),
                 "{tag} {program_tag} {asset} {local}: {err}"
             );
+        }
+    }
+
+    /// A name Windows reads as a device, or trims, is refused with words that say so, and a
+    /// path that is not plain names joined by `/` with words about the separator.
+    #[test]
+    fn a_device_name_is_refused_as_a_device_and_a_separator_as_a_separator() {
+        let refusal = |asset: &str, local: &str| {
+            CatalogManifest::from_toml_str(&one_file("v1", "", asset, local, ""))
+                .unwrap_err()
+                .to_string()
+        };
+        for (asset, local) in [
+            ("p.wasm", "victim/CON"),
+            ("p.wasm", "p/com0.wasm"),
+            ("p.wasm", "p./p.wasm"),
+            ("p.wasm", "p/p.wasm "),
+            ("nul.wasm", "p.wasm"),
+        ] {
+            let said = refusal(asset, local);
+            assert!(
+                said.contains("a name Windows reads as a device"),
+                "{asset} {local}: {said}"
+            );
+            assert!(!said.contains("joined by /"), "{asset} {local}: {said}");
+        }
+        for local in ["../p.wasm", "p//p.wasm", "p\\\\p.wasm", "C:p.wasm"] {
+            let said = refusal("p.wasm", local);
+            assert!(said.contains("plain names joined by /"), "{local}: {said}");
         }
     }
 
