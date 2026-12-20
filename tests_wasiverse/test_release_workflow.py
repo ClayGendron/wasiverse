@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -314,14 +315,18 @@ def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_pat
     assert plan["outputs"]["sign_windows"] == "${{ steps.plan.outputs.sign_windows }}"
     step = next(s for s in plan["steps"] if s.get("id") == "plan")
     assert step["env"]["WINDOWS_SERVICE"] == f"${{{{ {variable} }}}}"
-    refs = ("refs/heads/dev", "refs/tags/sec-runner-probe")
+    cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    version = cargo["workspace"]["package"]["version"]
+    refs = ("refs/heads/dev", f"refs/tags/wasiverse-v{version}")
     values = ("none", "", "trusted-signing", "None", " none", "nonesuch")
-    # A tag is the only run that ships; with publishing off it asks no registry here.
+    # A tag is the only run that ships; with publishing off it asks no registry here. The lane is
+    # the full one, since a runner lane is refused while the committed catalogs pin no
+    # precompiled module.
     for i, (ref, value) in enumerate(itertools.product(refs, values)):
         output = tmp_path / f"output-{i}"
         env = {
             "EVENT_REF": ref,
-            "INPUT_LANE": "sec-runner",
+            "INPUT_LANE": "full",
             "INPUT_GUEST": "",
             "PUBLISH_ENABLED": "",
             "WINDOWS_SERVICE": value,
@@ -1030,11 +1035,57 @@ def test_each_hosted_row_runs_python_and_awk_with_each_way_it_installs(wf: dict[
         'chmod 755 "$command"',
         "files=(--from incoming/stage1)",
         "files=(--catalog-release)",
-        'py release/run_release_programs.py --work build/programs "${files[@]}"',
+        "work=\"$(py -c 'import tempfile; print(tempfile.mkdtemp())' | tr -d '\\r')\"",
+        'py release/run_release_programs.py --work "$work" "${files[@]}"',
         '--command "$command" --python "$python" --node-project build/npm-check',
     )
+    # Each way's compile cache is under the work folder. Windows accepts a cache only where no
+    # other user may write, which holds in the user's own temporary folder and may not in the
+    # workspace, so no row keeps the work folder in the workspace.
+    assert "--work build/" not in step["run"]
     # The import checks stay, before the runs.
     assert step_index(hosted, "import wasiverse; wasiverse.stats(); print(") < i
+
+
+def test_a_runner_lane_is_refused_at_once_while_a_catalog_lacks_a_precompiled_module(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    """A runner lane builds no programs, so its rows run what the committed catalogs pin. While
+    one lacks a precompiled module, every row would fail an hour in. The plan refuses the lane
+    first, with the same offline check that later refuses the publish."""
+    step = next(s for s in job(wf, "plan-lane")["steps"] if s.get("id") == "plan")
+    assert in_order(
+        step["run"],
+        "python3 -I release/committed_pins.py precompiled",
+        "--manifest manifests/artifacts.toml --manifest crates/wasiverse-catalog/artifacts.toml",
+        "a runner lane needs a precompiled module for every platform in the committed catalogs",
+        'echo "lane=$LANE"',
+    )
+    # The plan run as the runner runs it, on catalogs that pin a module for no platform, and on
+    # the same with one that pins a module for each: only the first is refused, and only for a
+    # runner lane.
+    committed_pins = _release_module("committed_pins")
+    catalogs = [REPO_ROOT / "manifests" / "artifacts.toml"]
+    catalogs.append(REPO_ROOT / "crates" / "wasiverse-catalog" / "artifacts.toml")
+    lacking = [
+        fault
+        for path in catalogs
+        for fault in committed_pins.missing_precompiled(tomllib.loads(path.read_text("utf-8")))
+    ]
+    for lane in ("sec-runner", "full"):
+        output = tmp_path / f"output-{lane}"
+        env = {"EVENT_REF": "refs/heads/dev", "INPUT_LANE": lane, "INPUT_GUEST": ""}
+        env |= {"PUBLISH_ENABLED": "", "WINDOWS_SERVICE": "none", "GITHUB_OUTPUT": str(output)}
+        done = run_bash(step["run"], REPO_ROOT, env)
+        refused = lane == "sec-runner" and bool(lacking)
+        assert (done.returncode != 0) is refused, (lane, done.stderr)
+        if refused:
+            assert "a runner lane needs a precompiled module" in done.stderr
+            assert not output.exists() or "lane=" not in output.read_text(encoding="utf-8")
+        else:
+            assert f"lane={'class_a_runner' if lane == 'sec-runner' else 'full'}" in (
+                output.read_text(encoding="utf-8").splitlines()
+            )
 
 
 def test_each_container_row_runs_python_and_awk_with_each_way_it_installs(
@@ -1074,9 +1125,7 @@ def test_one_judge_holds_every_count_of_a_run(wf: dict[str, Any]) -> None:
     assert in_order(
         gate,
         "gate_env=()",
-        'if [ "$STAGE1_RAN" = "true" ]; then',
         'gate_env=(WASIVERSE_BASE_URL="http://127.0.0.1:18941")',
-        "fi",
         'env "${gate_env[@]}" python3 -I release/run_release_programs.py',
         '--work "$WORK" --catalog-release --command "$cmd" --python .venv/bin/python',
     )

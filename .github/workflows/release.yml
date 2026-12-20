@@ -174,6 +174,14 @@ jobs:
               fi
             done
           fi
+          # A runner lane builds no programs, so its rows run what the committed catalogs pin.
+          # While one lacks a precompiled module for a platform, every row would fail an hour
+          # in, so the lane is refused here.
+          if [ "$LANE" = "class_a_runner" ]; then
+            python3 -I release/committed_pins.py precompiled \
+              --manifest manifests/artifacts.toml --manifest crates/wasiverse-catalog/artifacts.toml \
+              || { echo "ERROR: a runner lane needs a precompiled module for every platform in the committed catalogs" >&2; exit 1; }
+          fi
           if [ "$BUILD_PYTHON" = "true" ] && [ "$BUILD_RUNNERS" = "true" ]; then
             # The package and CPython suites' shards, as the suites list them.
             UPSTREAM_SHARDS="$(python3 -I tests_wasiverse/suites/shards.py --list)"
@@ -1647,7 +1655,11 @@ jobs:
           else
             files=(--catalog-release)
           fi
-          py release/run_release_programs.py --work build/programs "${files[@]}" \
+          # Each way keeps its compile cache under the work folder. Windows accepts a cache only
+          # where no other user may write. That holds in the user's own temporary folder, and
+          # may not in the workspace.
+          work="$(py -c 'import tempfile; print(tempfile.mkdtemp())' | tr -d '\r')"
+          py release/run_release_programs.py --work "$work" "${files[@]}" \
             --command "$command" --python "$python" --node-project build/npm-check
       - name: Download Apple's notary log for this command
         if: runner.os == 'macOS' && needs.plan-lane.outputs.is_tag == 'true'
