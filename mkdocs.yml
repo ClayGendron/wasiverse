@@ -49,6 +49,8 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Tutorials:
+      - Your First Run:
+          - Python: first-run.md
       - Build an Agent Loop:
           - Python: agent-loop.md
   - How-To Guides:

@@ -148,10 +148,12 @@ Each option has one reason.
 
 - **The grant** gives the program the invoices, read-only, at `/data`.
 - **The tools and the gate** let the program send reminders, and only the ones your gate allows.
-- **The time limit** stops a turn after 30 seconds on the clock. It catches a turn that waits, which fuel does not count.
-- **The fuel** stops a turn after eight billion instructions. Loading pandas takes a little over half of that. Fuel counts work, not time. A turn stops at the same point on a fast machine or a slow one.
+- **The time limit** stops a turn after 30 seconds on the clock.
+- **The fuel** stops a turn after eight billion instructions, a little under twice what loading pandas takes.
 - **The memory limit** holds the interpreter to 512 MiB.
-- **The output limit** keeps at most 20,000 bytes of each stream. That is about as much as you would want to send back to the model in one message.
+- **The output limit** keeps at most 20,000 bytes of each stream, about what you would send back to the model in one message.
+
+[Set Limits](limits.md) shows how to choose each limit for your own work.
 
 ## What Goes Back to the Model
 
@@ -259,7 +261,7 @@ session ended: out of fuel
 
 The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The other limits read the same way, as `"timeout"` and `"out of file calls"`.
 
-A turn stopped at a limit ends the session. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. `session.ended_reason` holds the reason, and it was `None` until now. Any further turn on this session raises `SessionEnded`.
+A turn stopped at a limit ends the session. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. `session.ended_reason` holds the reason, and it was `None` until now. Any further turn on this session raises `SessionEnded`. [A Run or a Session](run-or-session.md#when-a-turn-is-stopped) compares what a stop costs each way of running steps.
 
 ```python
 try:
