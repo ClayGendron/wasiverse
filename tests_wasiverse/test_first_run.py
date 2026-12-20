@@ -113,7 +113,6 @@ def empty_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     store = tmp_path / "store"
     store.mkdir()
     monkeypatch.setenv("WASIVERSE_STORE", str(store))
-    monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
     monkeypatch.delenv("WASIVERSE_NO_DOWNLOAD", raising=False)
     return store
 

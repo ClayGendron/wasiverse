@@ -1,4 +1,3 @@
-# Adapted from src/wasi_python/_tool_schema.py for wasiverse.
 """The tool protocol's schema rules, which know nothing of requests, threads or the program.
 
 The subset of JSON Schema the protocol admits, how a Python signature maps into it, and how a

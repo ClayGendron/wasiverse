@@ -176,7 +176,7 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "python_binding_tests",
-            ["tests_wasiverse/test_parity.py"],
+            ["tests_wasiverse/test_python_session_turns.py"],
             _expected(python_binding=True, conformance=True),
         ),
         (

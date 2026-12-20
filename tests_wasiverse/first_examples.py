@@ -130,7 +130,7 @@ def command_env() -> dict[str, str]:
     download, and the tests' warmed compiled-module cache. The cache folder is its owner's alone:
     the command and the bindings refuse one that others can read, and would then compile every
     module again, in memory, on every run."""
-    drop = ("WASIVERSE_STORE", "WASI_PYTHON_ARTIFACTS", "WASIVERSE_BASE_URL")
+    drop = ("WASIVERSE_STORE", "WASIVERSE_BASE_URL")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     TEST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:

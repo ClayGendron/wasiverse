@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for the wasiverse Python binding parity suite."""
+"""Shared pytest fixtures for wasiverse's own tests."""
 
 from __future__ import annotations
 

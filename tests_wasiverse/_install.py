@@ -27,7 +27,6 @@ EXE = ".exe" if sys.platform == "win32" else ""
 # warmed one.
 AMBIENT = (
     "WASIVERSE_STORE",
-    "WASI_PYTHON_ARTIFACTS",
     "WASIVERSE_BASE_URL",
     "WASIVERSE_NO_DOWNLOAD",
 )

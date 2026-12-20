@@ -1,4 +1,3 @@
-# Adapted from src/wasi_python/tools.py for wasiverse.
 """Tools: host functions you offer a program, and the protocol that carries their calls.
 
 A tool is a host function with a name, a description and an input schema (JSON Schema)::

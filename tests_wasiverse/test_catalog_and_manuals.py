@@ -85,7 +85,6 @@ def stub_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     env_root = tmp_path / "env"
     env_root.mkdir()
     monkeypatch.setenv("WASIVERSE_STORE", str(env_root))
-    monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
     return env_root
 
 
