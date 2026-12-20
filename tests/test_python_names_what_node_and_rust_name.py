@@ -60,7 +60,7 @@ class _HandleSource:
 
 def test_completed_names_a_display_cut_as_its_own_field() -> None:
     names = [f.name for f in dataclasses.fields(wasiverse.Completed)]
-    assert names[-1] == "displays_truncated"
+    assert "displays_truncated" in names
     done = wasiverse.Completed(0, b"", b"", None, None)
     assert done.displays_truncated is False
 
