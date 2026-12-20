@@ -2,6 +2,18 @@
 
 wasiverse is a sandbox: people use it to run programs they do not trust. A way out of the sandbox, or around one of its limits, is a vulnerability.
 
+## Threat model
+
+**Who is trusted.** Your code is trusted. That is the process that calls wasiverse, and its tools, its mount providers, and its callbacks. So are your user account, root, and the folders you choose as the store and the cache. A release file of wasiverse is trusted once its SHA-256 matches its pin.
+
+**Who is not.** The program in the sandbox is not trusted, and neither are its arguments, its input, or any byte it writes.
+
+**A WebAssembly file of your own.** A file you pass to `run_wasm`, or to `wasiverse run --wasm`, is not trusted to run. It is trusted to compile. The compile comes before the run, and the time limit, the memory limit, and a cancel do not stop it. Three limits refuse a file before it is compiled: its size, the blocks in one function, and one function's blocks times its locals. They stop the shapes that make a compile grow much faster than the file. They do not bound the compile's time, which still grows with the file. The time a compile takes counts against the call's time limit, and once compiled, the file runs under every limit. To run files from strangers, run each call in a process of its own, and kill it at your own time limit. `wasiverse run --wasm` under a timeout does this. `wasiverse compile --wasm` writes a compiled file that no library and no command runs, so it is not a way to compile apart.
+
+**What the program cannot do.** It cannot reach a file outside the folders you gave it, or write one you gave read-only. It cannot reach the network or start a process. It sees only the environment variables you pass. Once it starts, it cannot run past its limits. It cannot call a tool or a provider except through the requests the [tool protocol](docs/tool-protocol.md) and the [mount rules](docs/sandbox.md#mounts) describe.
+
+**What is yours to guard.** What a tool does with its arguments. What a provider does with a path. The disk a writable folder or a private root fills. Other users of the machine who can write your store, your cache, or a folder you grant. What you do with the program's output.
+
 ## Reporting
 
 Please report privately through GitHub: the **Security** tab of this repository, then **Report a vulnerability**. Do not open a public issue for a security problem.
