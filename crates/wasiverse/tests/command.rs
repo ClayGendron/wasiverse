@@ -1442,3 +1442,23 @@ fn a_time_limit_too_long_to_hold_is_refused_as_a_usage_error() {
         );
     }
 }
+
+#[test]
+fn a_time_limit_too_short_to_hold_is_refused_as_a_usage_error() {
+    let tmp = TempDir::new().unwrap();
+    let wasm = tmp.path().join("exit0.wasm");
+    std::fs::write(&wasm, guest_wasm(0)).unwrap();
+    for secs in ["1e-300", "4.9e-324", "1e-10"] {
+        let out = cmd()
+            .args(["run", "--timeout-s", secs, "--wasm"])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("--timeout-s"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+}
