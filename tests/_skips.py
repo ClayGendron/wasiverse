@@ -4,8 +4,8 @@ its check, or the job has said it lacks what the check needs.
 A job that runs the whole suite as a gate sets the switch. There a skip passes in two cases.
 
 - Its reason is on `HOST_REASONS`. That is another system than the check is for; a system call,
-  file kind, or tool of the host's own system that this host does not have; or a check so slow
-  that only a person runs it.
+  file kind, or tool of the host's own system that this host does not have; or a check too slow
+  for the main binding run, which the release's built-guests job runs under `WASIVERSE_SLOW=1`.
 - It was raised by `_fixtures.absent`, and the job sets every one of its switches to 0. So the
   job says it builds or installs none of what the check needs.
 
@@ -64,7 +64,8 @@ HOST_REASONS = tuple(
         r"(bash|dash) is absent",
         r"sha256sum is not on PATH",
         r"git is not installed",
-        # A check so slow that a person runs it by hand, and no job runs.
+        # A check too slow for the main binding run; the release's built-guests job runs it under
+        # WASIVERSE_SLOW=1.
         r"set WASIVERSE_SLOW=1 to run",
     )
 )

@@ -855,8 +855,9 @@ fn repo_root() -> PathBuf {
 /// Every function of every program in the built-in catalog has an estimate under a third of the
 /// default, so each passes it with at least twice its estimate to spare. A program's files are
 /// looked for where a store keeps them, `<folder>/<release tag>/<path in the catalog>`, under
-/// `build/artifacts` (where a tree that staged the release set keeps them) and under the default
-/// store's folder (`$WASIVERSE_STORE`, else the platform's, where `wasiverse install` puts them).
+/// `build/artifacts` (where a tree that staged the release set keeps them), under the default
+/// store's folder (`$WASIVERSE_STORE`, else the platform's, where `wasiverse install` puts them),
+/// and under `build/guests` (where a build of the programs puts each `.wasm` file by name).
 /// The Python set a build of this tree makes, `build/artifacts/python.wasm` and
 /// `python-snapshot.wasm`, counts as Python's. The test names each program it found, and fails
 /// on any program it could not find.
@@ -864,6 +865,7 @@ fn repo_root() -> PathBuf {
 #[ignore = "needs the catalog's programs staged or installed; run with --ignored where they are"]
 fn the_programs_wasiverse_ships_pass_the_default_with_room() {
     let staged = repo_root().join("build").join("artifacts");
+    let guests = repo_root().join("build").join("guests");
     let mut folders = vec![staged.clone()];
     folders.extend(Wasiverse::default_store_folder().ok());
     let room = WasmLimits {
@@ -888,6 +890,8 @@ fn the_programs_wasiverse_ships_pass_the_default_with_room() {
                 .collect();
             if program.name == "python" {
                 places.push(staged.join(&file.asset_name));
+            } else if let Some(name) = file.local_path.rsplit('/').next() {
+                places.push(guests.join(name));
             }
             if let Some(path) = places.into_iter().find(|p| p.is_file()) {
                 let wasm = std::fs::read(&path).unwrap();

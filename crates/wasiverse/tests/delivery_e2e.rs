@@ -1206,6 +1206,12 @@ fn cwd_flag_sets_pwd_and_a_built_guest_reads_a_relative_name_there() {
     let utils =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/guests/wasiverse-utils.wasm");
     if !utils.is_file() {
+        if std::env::var("WASIVERSE_REQUIRE_BUILT_GUESTS").as_deref() == Ok("1") {
+            panic!(
+                "not built: {}, and WASIVERSE_REQUIRE_BUILT_GUESTS is 1",
+                utils.display()
+            );
+        }
         eprintln!(
             "not run: the relative read through --cwd, since {} is not built (guests/utils/build.sh builds it)",
             utils.display()

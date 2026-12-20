@@ -233,6 +233,7 @@ jobs:
           cargo test -p wasiverse --features test-switches --lib --test delivery_e2e
           cargo test -p wasiverse-core --features test-switches --test crash_and_security
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
+          cargo test --release -p wasiverse-core --test python_snapshot_e2e -- --ignored fuel_slice_sweep_measurement
           cargo test --release -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
           core_pkg_list="$(cargo package -p wasiverse-core --locked --no-verify --list)"
           if printf '%s\n' "$core_pkg_list" | grep -E '(guest_tool|conformance_driver)'; then
@@ -540,6 +541,9 @@ jobs:
           # Python's and Node's path adapters give one program the same answers. The addon is
           # here, and a skip for want of it is a failure.
           WASIVERSE_REQUIRE_JAVASCRIPT=1 uv run --no-sync pytest tests/test_path_adapters_agree.py -q
+          # Peak memory and not-downloaded checks through the Node addon.
+          WASIVERSE_REQUIRE_JAVASCRIPT=1 uv run --no-sync pytest tests/test_a_run_reports_its_peak_memory.py -q
+          WASIVERSE_REQUIRE_JAVASCRIPT=1 uv run --no-sync pytest tests/test_front_doors.py -q -k not_downloaded
 
   guests:
     name: Guest build and license verification

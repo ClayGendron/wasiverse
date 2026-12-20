@@ -765,6 +765,17 @@ jobs:
           WASIVERSE_REQUIRE_PROGRAM_CASES=1 WASIVERSE_REQUIRE_BUILT_GUESTS=1 \
             WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync python conformance/sessions.py
+          # Offline cargo package and install of the five published crates.
+          WASIVERSE_SLOW=1 uv run --no-sync pytest tests/test_crate_install.py -q
+          # Every catalog program's compile-cost estimate stays under a third of the default.
+          cargo test --release --locked -p wasiverse --test compile_limits -- --ignored the_programs_wasiverse_ships_pass_the_default_with_room --nocapture
+          # The Rust front door installs jq from the built guests folder and runs it by name and alias.
+          cargo test --release --locked -p wasiverse --test front_door -- --ignored jq_installed_from_a_folder_runs_by_name_and_by_alias
+          # The command enters --cwd on the built utilities guest and reads a relative file there.
+          WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --release --locked -p wasiverse --test delivery_e2e cwd_flag_sets_pwd_and_a_built_guest_reads_a_relative_name_there
+          # Node and Bun download jq from the built guests folder, run it, and run Python checks with no skips.
+          WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 node --test crates/wasiverse-node/test/programs.test.mjs
+          WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "$PWD/build/bun/bun-linux-x64/bun" run crates/wasiverse-node/test/programs.test.mjs
 
   # =========================================================================
   # STAGE 2: Build the host files of every platform (six rows)

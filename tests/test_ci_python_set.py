@@ -765,6 +765,31 @@ def test_the_conformance_job_runs_the_readmes_examples_through_every_library() -
     assert any("tests/test_readme_examples.py" in line for line in lines)
 
 
+def test_the_rust_job_runs_the_fuel_slice_sweep_on_the_staged_set() -> None:
+    steps = _steps(_ci().get("rust-core", []))
+    lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
+    first = lines.index("cargo test --release -p wasiverse-core --test python_snapshot_e2e")
+    sweep = lines.index(
+        "cargo test --release -p wasiverse-core --test python_snapshot_e2e"
+        " -- --ignored fuel_slice_sweep_measurement"
+    )
+    assert first < sweep
+    src = (REPO_ROOT / "crates" / "wasiverse-core" / "tests" / "python_snapshot_e2e.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "fn fuel_slice_sweep_measurement()" in src
+
+
+def test_the_conformance_job_runs_peak_memory_and_not_downloaded_through_node() -> None:
+    steps = _steps(_ci().get("conformance", []))
+    lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
+    peak = next(line for line in lines if "tests/test_a_run_reports_its_peak_memory.py" in line)
+    assert "WASIVERSE_REQUIRE_JAVASCRIPT=1" in peak
+    front = next(line for line in lines if "tests/test_front_doors.py" in line)
+    assert "WASIVERSE_REQUIRE_JAVASCRIPT=1" in front
+    assert "not_downloaded" in front
+
+
 # Every `uv sync` and `uv run` in every workflow is locked, or runs without syncing the project.
 
 REQUIRE_RELEASE_LINT = "WASIVERSE_REQUIRE_RELEASE_LINT"

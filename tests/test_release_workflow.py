@@ -2549,3 +2549,54 @@ def test_the_site_deploys_a_release_tag_only_from_main(wf: dict[str, Any], tmp_p
     repo.git("update-ref", "-d", "refs/remotes/origin/main")
     done = run_bash(gate["run"], repo.at(repo.on_main), {"GITHUB_SHA": repo.on_main, "TAG": "x"})
     assert done.returncode != 0
+
+
+def test_the_built_guests_job_runs_the_crate_install_compile_limits_jq_cwd_and_node_programs_checks(
+    wf: dict[str, Any],
+) -> None:
+    """Every check that needs all built guests or takes several minutes of offline cargo packaging
+    runs in `test-built-guests`, and its guest skips fail closed under
+    `WASIVERSE_REQUIRE_BUILT_GUESTS=1`."""
+    guests = scripts(job(wf, "test-built-guests"))
+    assert "WASIVERSE_SLOW=1 uv run --no-sync pytest tests/test_crate_install.py -q" in guests
+    assert (
+        "cargo test --release --locked -p wasiverse --test compile_limits -- --ignored "
+        "the_programs_wasiverse_ships_pass_the_default_with_room --nocapture" in guests
+    )
+    assert (
+        "cargo test --release --locked -p wasiverse --test front_door -- --ignored "
+        "jq_installed_from_a_folder_runs_by_name_and_by_alias" in guests
+    )
+    assert (
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --release --locked -p wasiverse "
+        "--test delivery_e2e cwd_flag_sets_pwd_and_a_built_guest_reads_a_relative_name_there"
+        in guests
+    )
+    assert (
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "
+        "node --test crates/wasiverse-node/test/programs.test.mjs" in guests
+    )
+    assert (
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "
+        '"$PWD/build/bun/bun-linux-x64/bun" run crates/wasiverse-node/test/programs.test.mjs'
+        in guests
+    )
+    compile_limits = (REPO_ROOT / "crates" / "wasiverse" / "tests" / "compile_limits.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "fn the_programs_wasiverse_ships_pass_the_default_with_room()" in compile_limits
+    assert '.join("guests")' in compile_limits
+    front_door = (REPO_ROOT / "crates" / "wasiverse" / "tests" / "front_door.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "fn jq_installed_from_a_folder_runs_by_name_and_by_alias()" in front_door
+    delivery = (REPO_ROOT / "crates" / "wasiverse" / "tests" / "delivery_e2e.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "fn cwd_flag_sets_pwd_and_a_built_guest_reads_a_relative_name_there()" in delivery
+    assert "WASIVERSE_REQUIRE_BUILT_GUESTS" in delivery
+    programs = (REPO_ROOT / "crates" / "wasiverse-node" / "test" / "programs.test.mjs").read_text(
+        encoding="utf-8"
+    )
+    assert 'process.env.WASIVERSE_REQUIRE_BUILT_GUESTS === "1"' in programs
+    assert "if (REQUIRE_BUILT_GUESTS) throw new Error(" in programs
