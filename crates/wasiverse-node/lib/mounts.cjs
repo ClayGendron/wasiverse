@@ -430,16 +430,16 @@ const UNIT_REPLIES = new Set([
   "Link",
 ]);
 
-// The answer each request whose answer carries a value takes, as a fault for nothing names it. A
-// write's is checked with its count.
+// The variant each request whose answer carries a value takes, and the answer as a fault names
+// it. A write's is checked with its count.
 const VALUE_REPLIES = {
   __proto__: null,
-  Open: "{ Opened: { handle, stat } }",
-  ReadAt: "{ Bytes: bytes }",
-  StatHandle: "{ Stat: stat }",
-  StatPath: "{ Stat: stat }",
-  ReaddirPage: "{ DirPage: { entries, next_cursor } }",
-  Readlink: "{ LinkTarget: text }",
+  Open: ["Opened", "{ Opened: { handle, stat } }"],
+  ReadAt: ["Bytes", "{ Bytes: bytes }"],
+  StatHandle: ["Stat", "{ Stat: stat }"],
+  StatPath: ["Stat", "{ Stat: stat }"],
+  ReaddirPage: ["DirPage", "{ DirPage: { entries, next_cursor } }"],
+  Readlink: ["LinkTarget", "{ LinkTarget: text }"],
 };
 
 // A provider's reply to `req` as the addon reads it. A request whose reply carries no value is
@@ -459,14 +459,38 @@ function handleReply(req, reply) {
   }
   if ((reply === undefined || reply === null) && Object.hasOwn(VALUE_REPLIES, kind)) {
     throw providerFault(
-      `handle: returned nothing for ${kind}, which is answered with ${VALUE_REPLIES[kind]} or an Errno`
+      `handle: returned nothing for ${kind}, which is answered with ${VALUE_REPLIES[kind][1]} or an Errno`
     );
   }
   if (kind === "Write") checkWritten(reply, req.Write.data.length);
   const wire = toWire(reply);
+  if (Object.hasOwn(VALUE_REPLIES, kind)) checkVariant(kind, reply, wire);
   if (kind === "StatPath" || kind === "StatHandle") checkHandleStat(wire, "Stat");
   if (kind === "Open") checkHandleStat(wire, "Opened");
   return wire;
+}
+
+// Refuse a reply to `kind`, a request whose answer carries a value, unless its one key is the
+// variant that request takes. Another variant, the text "Unit", or a key beside the variant
+// would reach the program as EIO with no word in the record, so each is a fault that names what
+// came and what the request takes, as Python's adapter faults an answer of the wrong type.
+// `wire` is the reply's copy, of plain values alone, so reading it never throws.
+function checkVariant(kind, reply, wire) {
+  const [variant, takes] = VALUE_REPLIES[kind];
+  const keys = wire !== null && typeof wire === "object" && !Array.isArray(wire) ? Object.keys(wire) : [];
+  if (keys.length === 1 && keys[0] === variant) return;
+  throw providerFault(
+    `handle: returned ${replyShape(reply, keys)} for ${kind}, which is answered with ${takes} or an Errno`
+  );
+}
+
+// A reply as a fault names it: an object by its keys, such as `{ Written }`, as a variant is
+// named, and any other value as `describedReply` names it. Long keys are cut, so the reason fits
+// the record.
+function replyShape(reply, keys) {
+  if (keys.length === 0) return describedReply(reply);
+  const named = keys.join(", ");
+  return `{ ${named.length > 40 ? `${named.slice(0, 40)}...` : named} }`;
 }
 
 // The keys a handle provider's stat takes, the engine's own, as a path stat and Python's `Stat`

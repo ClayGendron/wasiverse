@@ -431,7 +431,7 @@ class HandleTree:
         handle = self.next_handle
         self.next_handle += 1
         self.opened[handle] = path
-        return handle, self._stat(path, at_open=True)
+        return self._answer("open", path, (handle, self._stat(path, at_open=True)))
 
     def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
         path = self.opened[handle]
@@ -454,8 +454,9 @@ class HandleTree:
     def set_flags(self, handle: int, *, append: bool, nonblock: bool) -> None:
         return None
 
-    def stat_handle(self, handle: int) -> Stat | Errno:
-        return self._stat(self.opened[handle])
+    def stat_handle(self, handle: int) -> Any:
+        path = self.opened[handle]
+        return self._answer("stat_handle", path, self._stat(path))
 
     def sync(self, handle: int, *, data_only: bool) -> Any:
         return self._answer("sync", self.opened[handle], None)
@@ -463,9 +464,7 @@ class HandleTree:
     def close(self, handle: int, *, commit: bool) -> Any:
         return self._answer("close", self.opened.pop(handle, ""), None)
 
-    def readdir_page(
-        self, handle: int, cursor: str | None, max_entries: int
-    ) -> tuple[list[tuple[str, str]], None]:
+    def readdir_page(self, handle: int, cursor: str | None, max_entries: int) -> Any:
         path = self.opened[handle]
         prefix = "/" if path == "/" else f"{path}/"
         names = {
@@ -473,10 +472,11 @@ class HandleTree:
             for p in (*self.files, *self.dirs)
             if p != path and p.startswith(prefix) and "/" not in p[len(prefix) :]
         }
-        return [(n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)], None
+        entries = [(n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)]
+        return self._answer("readdir_page", path, (entries, None))
 
-    def stat_path(self, path: str, *, follow_symlinks: bool) -> Stat | Errno:
-        return self._stat(path)
+    def stat_path(self, path: str, *, follow_symlinks: bool) -> Any:
+        return self._answer("stat_path", path, self._stat(path))
 
     def mkdir(self, path: str) -> Any:
         if path in self.dirs or path in self.files:
@@ -615,7 +615,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 54
+    assert len(ids) == len(set(ids)) == 55
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

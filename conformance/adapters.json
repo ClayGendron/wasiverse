@@ -1342,6 +1342,37 @@
         "stdout": "stat 29\nopen 29\nstat other ok\n",
         "faults_count": 2
       }
+    },
+    {
+      "id": "a_handle_provider_s_answer_of_another_variant_to_a_request_with_a_value_is_a_fault",
+      "files": {},
+      "handle_files": {
+        "/s": "s",
+        "/o": "o",
+        "/r": "r",
+        "/d/f": "f"
+      },
+      "faults_by_place": true,
+      "handle_returns": {
+        "stat_path /s": "Unit",
+        "open /o": {
+          "Written": 1
+        },
+        "stat_handle /r": {
+          "Unit": null
+        },
+        "read_at /r": {
+          "LinkTarget": "x"
+        },
+        "readdir_page /d": {
+          "Bytes": []
+        }
+      },
+      "code": "import os\ndef t(name, f):\n    try:\n        f()\n        print(name, 'ok')\n    except OSError as e:\n        print(name, e.errno)\nt('stat', lambda: os.stat('/h/s'))\nt('open', lambda: os.open('/h/o', os.O_RDONLY))\nfd = os.open('/h/r', os.O_RDONLY)\nt('fstat', lambda: os.fstat(fd))\nt('read', lambda: os.read(fd, 10))\nos.close(fd)\nt('list', lambda: os.listdir('/h/d'))\nprint(os.stat('/h/r').st_size)\n",
+      "expect": {
+        "stdout": "stat 29\nopen 29\nfstat 29\nread 29\nlist 29\n1\n",
+        "faults_count": 5
+      }
     }
   ]
 }

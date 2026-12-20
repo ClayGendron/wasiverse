@@ -288,7 +288,7 @@ function handleTree(c) {
       switch (kind) {
         case "StatPath": {
           const st = stat(at(p.path));
-          return st ? { Stat: st } : Errno.ENOENT;
+          return st ? answer("stat_path", at(p.path), { Stat: st }) : Errno.ENOENT;
         }
         case "Open": {
           const q = at(p.path);
@@ -306,7 +306,7 @@ function handleTree(c) {
           }
           const handle = nextHandle++;
           opened.set(handle, q);
-          return { Opened: { handle, stat: stat(q, true) } };
+          return answer("open", q, { Opened: { handle, stat: stat(q, true) } });
         }
         case "ReadAt": {
           const data = files.get(opened.get(p.handle)) || Buffer.alloc(0);
@@ -332,7 +332,7 @@ function handleTree(c) {
         }
         case "StatHandle": {
           const st = stat(opened.get(p.handle));
-          return st ? { Stat: st } : Errno.ENOENT;
+          return st ? answer("stat_handle", opened.get(p.handle), { Stat: st }) : Errno.ENOENT;
         }
         case "ReaddirPage": {
           const q = opened.get(p.handle);
@@ -347,7 +347,7 @@ function handleTree(c) {
             file_type: dirs.has(prefix + name) ? "Directory" : "RegularFile",
             ino: ino(prefix + name),
           }));
-          return { DirPage: { entries, next_cursor: null } };
+          return answer("readdir_page", q, { DirPage: { entries, next_cursor: null } });
         }
         case "Sync":
           return answer("sync", opened.get(p.handle), "Unit");

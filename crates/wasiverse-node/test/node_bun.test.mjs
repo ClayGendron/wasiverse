@@ -3893,6 +3893,54 @@ testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_wha
   }
 });
 
+// A handle provider that answers a request whose answer carries a value with another variant,
+// the text "Unit", or an object with a key beside its variant has given no answer. Each is a
+// fault whose reason names the request, what came, and what the request takes, as Python's
+// adapter faults an answer of the wrong type, and none is EIO without a word in the record.
+testCase("a_handle_reply_of_another_variant_is_a_fault_that_names_what_it_takes", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "a", open_flags: {}, access: "ReadOnly" } };
+  const requests = [
+    [{ StatPath: { path: "a", follow_symlinks: true } }, "Stat", "{ Stat: stat }"],
+    [{ StatHandle: { handle: 1 } }, "Stat", "{ Stat: stat }"],
+    [open, "Opened", "{ Opened: { handle, stat } }"],
+    [{ ReadAt: { handle: 1, offset: 0, max_bytes: 4 } }, "Bytes", "{ Bytes: bytes }"],
+    [{ ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } }, "DirPage", "{ DirPage: { entries, next_cursor } }"],
+    [{ Readlink: { path: "l" } }, "LinkTarget", "{ LinkTarget: text }"],
+  ];
+  const replies = [
+    ["Unit", 'the text "Unit"'],
+    [{ Unit: null }, "{ Unit }"],
+    [{ Written: 1 }, "{ Written }"],
+    [{ Bytes: [] }, "{ Bytes }"],
+    [{ LinkTarget: "x" }, "{ LinkTarget }"],
+    [{ Stat: stat }, "{ Stat }"],
+    [{ Opened: { handle: 1, stat } }, "{ Opened }"],
+    [{ DirPage: { entries: [], next_cursor: null } }, "{ DirPage }"],
+    [5, "the number 5"],
+    [[], "an object of type Array"],
+  ];
+  for (const how of ["sync", "async"]) {
+    for (const [request, variant, takes] of requests) {
+      const kind = Object.keys(request)[0];
+      const own = replies.find(([reply]) => typeof reply === "object" && Object.hasOwn(reply, variant))[0];
+      const wrong = [...replies.filter(([reply]) => reply !== own), [{ ...own, extra: 1 }, `{ ${variant}, extra }`]];
+      for (const [reply, what] of wrong) {
+        const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+        let got;
+        try {
+          got = { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+        } catch (err) {
+          got = here.errors.fsError(err);
+        }
+        assert.deepEqual(got, fault(`handle: returned ${what} for ${kind}, which is answered with ${takes} or an Errno`), `${kind} ${what}`);
+      }
+    }
+  }
+});
+
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);
