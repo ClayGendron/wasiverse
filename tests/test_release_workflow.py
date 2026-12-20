@@ -526,10 +526,16 @@ def test_the_release_notes_say_when_the_windows_command_is_unsigned(
         cwd = tmp_path / str(i)
         cwd.mkdir()
         env = {"VERSION": "0.1.0", "REPO": "o/r", "SIGN_WINDOWS": signs, "BUILD_RUNNERS": runners}
+        env["TAG"] = "wasiverse-v0.1.0"
         done = run_bash(script, cwd, env)
         assert done.returncode == 0, done.stderr
         notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
-        assert "gh attestation verify <file> --repo o/r" in notes
+        # As strict as the release's own verify: this workflow, at this tag, on a hosted runner.
+        assert (
+            "gh attestation verify <file> --repo o/r"
+            " --signer-workflow o/r/.github/workflows/release.yml"
+            " --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners"
+        ) in notes
         assert ("The Windows command is not signed." in notes) is said, (signs, runners)
         built = runners == "true"
         assert ("built for Linux with glibc, macOS, and Windows" in notes) is built, runners
@@ -1512,7 +1518,8 @@ def test_each_product_is_released_by_the_file_that_names_it(wf: dict[str, Any]) 
         if retired.encode() in path.read_bytes():
             stale.append(name)
     assert stale == []
-    signer = re.compile(r"--signer-workflow \"[^\"]*/\.github/workflows/([\w.-]+\.yml)")
+    # Quoted in a step's command, bare in the command the release notes show a user.
+    signer = re.compile(r"--signer-workflow \"?[^\"\s]*/\.github/workflows/([\w.-]+\.yml)")
     signers = {}
     for f in sorted(folder.glob("*.yml")):
         text = f.read_text(encoding="utf-8")

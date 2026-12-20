@@ -98,7 +98,7 @@ To check the script before you run it, download it and verify its attestation.
 ```sh
 base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0
 curl -LsSfO "$base/install.sh"
-gh attestation verify install.sh --repo ClayGendron/wasiverse
+gh attestation verify install.sh --repo ClayGendron/wasiverse --signer-workflow ClayGendron/wasiverse/.github/workflows/release.yml --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners
 sh install.sh
 ```
 
@@ -127,7 +127,7 @@ archive=wasiverse-0.1.0-x86_64-unknown-linux-gnu.tar.gz
 curl -fLO "$base/$archive"
 curl -fLO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify "$archive" --repo ClayGendron/wasiverse
+gh attestation verify "$archive" --repo ClayGendron/wasiverse --signer-workflow ClayGendron/wasiverse/.github/workflows/release.yml --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners
 tar -xzf "$archive"
 ```
 
