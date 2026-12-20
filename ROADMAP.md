@@ -250,6 +250,18 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 - **Where.** `python/wasiverse/_drive.py`, `crates/wasiverse-node/index.cjs:driveSync`.
 - **Why it waits.** A provider is the caller's own code, so this needs a design for a blocking call that cannot be interrupted.
 
+### A file made again where an open one was removed gets a number of its own
+
+- **Today.** A file removed while it is still open, and a new file made at the same path, report one inode number for both. This holds on Python's path and handle mounts and on Node's path mount. Linux gives no new file a number an open file still holds. Python's `WatchedFileHandler`, whose log is removed and made again, never reopens it, and writes every later record to the removed file.
+- **Wanted.** A remove of a path with open files holds a fresh number for the path, as a rename does for its source, and the open files keep the old one.
+- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter`, `python/wasiverse/_mounts.py:_HandleMountAdapter`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._markRemoved`.
+
+### The adapters' inode tables let go of what no file holds
+
+- **Today.** An adapter's inode table grows by one entry for each fresh name a rename leaves, and only the run's end frees one. 1,000 atomic saves, each a write to a new temporary name and a rename onto the target, leave 1,001 entries on both of Python's adapters, and Node's path adapter keeps a table of the same kind. A session that saves under a fresh name each time grows its table without bound.
+- **Wanted.** An entry is dropped when no file and no open file needs it, such as at a remove of a path that nothing holds open.
+- **Where.** `python/wasiverse/_mounts.py:_PathMountAdapter._moved`, `python/wasiverse/_mounts.py:_HandleMountAdapter._moved`, `crates/wasiverse-node/lib/mounts.cjs:PathMountAdapter._moveInodes`.
+
 ## The Python library
 
 ### The word types are public
@@ -726,8 +738,8 @@ An item marked **Breaking.** changes a public name, type, default, or message, s
 
 ### A fault handler set after the first run, and a second engine
 
-- **Today.** On macOS a fault or SIGILL handler set after wasiverse's first run would kill or hang the process at the next trap, so wasiverse refuses every later run. A second WebAssembly engine made in the same process, such as the `wasmtime` Python package, causes the same refusal.
-- **Wanted.** wasiverse survives a handler set later, or restores its own, so the refusal can go.
+- **Today.** On macOS a fault or SIGILL handler set after wasiverse's first run would kill or hang the process at the next trap, so wasiverse refuses every later run. A second WebAssembly engine made in the same process, such as the `wasmtime` Python package, causes the same refusal. So does a second installed copy of the Node package, such as a provider package's own: once the second copy's engine starts, every run of the first throws `ERR_WASIVERSE_RUNTIME`, since its handler for SIGSEGV was replaced. Two copies can share `Errno` values, and only one of them may run programs.
+- **Wanted.** wasiverse survives a handler set later, or restores its own, so the refusal can go, and two copies of the Node package each run programs in one process.
 - **Where.** `crates/wasiverse-core/src/process.rs`, `docs/when-a-run-fails.md`.
 
 ## To confirm
