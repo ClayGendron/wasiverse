@@ -20,7 +20,7 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     PYTHON_START_RECIPES,
     REPO_ROOT,
     REQUIRE_TREE_SET,
@@ -592,7 +592,7 @@ def _run_the_skip(tmp_path: Path, manifest: Path, required: bool) -> subprocess.
     test = tmp_path / "test_the_skip.py"
     test.write_text(
         "from pathlib import Path\n"
-        "from tests_wasiverse._fixtures import require_python_from_this_tree\n\n\n"
+        "from tests._fixtures import require_python_from_this_tree\n\n\n"
         "def test_on_the_staged_set():\n"
         f"    require_python_from_this_tree(Path({str(manifest)!r}))\n",
         encoding="utf-8",
@@ -647,7 +647,7 @@ def test_the_lint_job_runs_these_checks_without_the_set() -> None:
     lint = _ci().get("lint-and-hygiene", [])
     assert "needs" not in "\n".join(lint)
     runs = "\n".join(s_run(s) for s in _steps(lint))
-    assert "uv run pytest tests_wasiverse/test_ci_python_set.py -q" in runs.splitlines()
+    assert "uv run pytest tests/test_ci_python_set.py -q" in runs.splitlines()
 
 
 # A test that CI names by its name must exist under that name, and the Node and Bun refusal of a
@@ -720,7 +720,7 @@ def test_the_conformance_job_runs_the_session_suite_through_every_library() -> N
 def test_the_conformance_job_runs_the_node_pages_examples() -> None:
     steps = _steps(_ci().get("conformance", []))
     lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
-    assert any("tests_wasiverse/test_node_page.py" in line for line in lines)
+    assert any("tests/test_node_page.py" in line for line in lines)
 
 
 def test_the_conformance_job_carries_a_snapshot_between_the_libraries() -> None:
@@ -728,7 +728,7 @@ def test_the_conformance_job_carries_a_snapshot_between_the_libraries() -> None:
     loads in another, and there a skip for a missing runtime or addon is a failure."""
     steps = _steps(_ci().get("conformance", []))
     lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
-    name = "tests_wasiverse/test_snapshot_across_libraries.py"
+    name = "tests/test_snapshot_across_libraries.py"
     at = next(i for i, line in enumerate(lines) if name in line)
     command = " ".join(lines[at - 1 : at + 1]).replace("\\ ", "")
     assert f"{REQUIRE_TREE_SET}=1" in command
@@ -737,7 +737,7 @@ def test_the_conformance_job_carries_a_snapshot_between_the_libraries() -> None:
     # The check finds each runtime through the shared helper, which fails under that switch.
     check = (REPO_ROOT / name).read_text(encoding="utf-8")
     assert "return require_javascript(name)" in check
-    fixtures = (REPO_ROOT / "tests_wasiverse" / "_fixtures.py").read_text(encoding="utf-8")
+    fixtures = (REPO_ROOT / "tests" / "_fixtures.py").read_text(encoding="utf-8")
     assert 'REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"' in fixtures
 
 
@@ -746,16 +746,16 @@ def test_the_path_adapters_are_held_alike_where_the_addon_is_built() -> None:
     to the same answers, and there a skip for a missing addon is a failure."""
     steps = _steps(_ci().get("conformance", []))
     lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
-    name = "tests_wasiverse/test_path_adapters_agree.py"
+    name = "tests/test_path_adapters_agree.py"
     command = next(line for line in lines if name in line)
     assert "WASIVERSE_REQUIRE_JAVASCRIPT=1" in command
     check = (REPO_ROOT / name).read_text(encoding="utf-8")
     assert "absent(" in check and "REQUIRE_JAVASCRIPT)" in check
-    fixtures = (REPO_ROOT / "tests_wasiverse" / "_fixtures.py").read_text(encoding="utf-8")
+    fixtures = (REPO_ROOT / "tests" / "_fixtures.py").read_text(encoding="utf-8")
     assert 'REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"' in fixtures
 
 
 def test_the_conformance_job_runs_the_readmes_examples_through_every_library() -> None:
     steps = _steps(_ci().get("conformance", []))
     lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
-    assert any("tests_wasiverse/test_readme_examples.py" in line for line in lines)
+    assert any("tests/test_readme_examples.py" in line for line in lines)

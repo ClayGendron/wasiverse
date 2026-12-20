@@ -17,14 +17,14 @@ from typing import NoReturn
 
 import pytest
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     REPO_ROOT,
     TEST_CACHE_DIR,
     absent,
     require_built_guest,
     require_javascript,
 )
-from tests_wasiverse._install import (
+from tests._install import (
     built_command,
     built_example,
     clean_env,

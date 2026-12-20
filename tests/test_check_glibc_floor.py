@@ -451,7 +451,7 @@ def test_the_pull_request_wheel_is_built_and_checked_at_the_floor() -> None:
     built, checked, tested = (
         job.find("maturin build"),
         job.find("release/check_glibc_floor.py --floor 2.28 build/wheels/wasiverse-*.whl"),
-        job.find("pytest tests_wasiverse/"),
+        job.find("pytest tests/"),
     )
     assert 0 <= built < checked < tested
 

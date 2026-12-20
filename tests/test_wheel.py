@@ -17,8 +17,8 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, require_javascript
-from tests_wasiverse._install import (
+from tests._fixtures import REPO_ROOT, require_javascript
+from tests._install import (
     EXE,
     DemoCatalog,
     built_command,

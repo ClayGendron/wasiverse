@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import release_tag, require_built_guest
-from tests_wasiverse._install import (
+from tests._fixtures import release_tag, require_built_guest
+from tests._install import (
     DEMO_TAG,
     DemoCatalog,
     built_command,

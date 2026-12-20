@@ -33,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, absent
+from tests._fixtures import REPO_ROOT, absent
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 CI_WORKFLOW = WORKFLOW.with_name("wasiverse-ci.yml")
@@ -857,7 +857,7 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
     assert "bunx" not in scripts(hosted)
     windows = [s for s in hosted["steps"] if s.get("if") == "runner.os == 'Windows'"]
     assert any("release/check_broken_pipe.py" in s["run"] for s in windows)
-    ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s["run"]]
+    ps1 = [s for s in windows if "tests/test_install_ps1.py" in s["run"]]
     assert len(ps1) == 1
     assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
     built = job(wf, "test-built-guests")
@@ -876,7 +876,7 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
         "uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl",
         # every test of wasiverse's runs on the guests and the Python set just built
         "WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1",
-        "uv run --no-sync pytest tests_wasiverse/ -q",
+        "uv run --no-sync pytest tests/ -q",
         "WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_PROGRAM_CASES=1",
         "uv run --no-sync python conformance/run_conformance.py",
         # every program was just built, so no session case may skip
@@ -901,16 +901,16 @@ def test_each_whole_suite_gate_is_strict_and_says_what_it_lacks(wf: dict[str, An
     0 where it does not."""
     import yaml  # present, as the fixture `wf` ensures
 
-    from tests_wasiverse._fixtures import SWITCHES
-    from tests_wasiverse._skips import STRICT
+    from tests._fixtures import SWITCHES
+    from tests._skips import STRICT
 
     guests = job(wf, "test-built-guests")
     run = scripts(guests)
-    command = run[run.index(f"{STRICT}=1") : run.index("pytest tests_wasiverse/ -q -n 4")]
+    command = run[run.index(f"{STRICT}=1") : run.index("pytest tests/ -q -n 4")]
     released = _switches(command)
     ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
     binding = job(ci, "python-binding")
-    assert "pytest tests_wasiverse/ -q -n 4" in scripts(binding)
+    assert "pytest tests/ -q -n 4" in scripts(binding)
     checked = {name: str(value) for name, value in binding["env"].items()}
     for gate, set_ in (("release", released), ("ci", checked)):
         assert set_.get(STRICT) == "1", gate
@@ -963,11 +963,11 @@ def test_the_downloaded_python_set_runs_wasiverses_own_tests(wf: dict[str, Any])
         run.append(line)
         if not line.endswith("\\"):
             break
-    named = re.findall(r"tests_wasiverse/(test_\w+\.py)", "\n".join(run))
+    named = re.findall(r"tests/(test_\w+\.py)", "\n".join(run))
     assert len(named) >= 5, named
     # A program that tries to exhaust its host is held, on the downloaded set too.
     assert "test_a_program_cannot_exhaust_its_host.py" in named
-    assert [n for n in named if not (REPO_ROOT / "tests_wasiverse" / n).is_file()] == []
+    assert [n for n in named if not (REPO_ROOT / "tests" / n).is_file()] == []
 
 
 def test_the_built_guests_catalog_keeps_every_pin_and_names_no_precompiled_module() -> None:
@@ -1182,7 +1182,7 @@ def test_stage_1_runs_the_session_checks_on_the_programs_it_built(wf: dict[str, 
     assert in_order(
         every_guest,
         "WASIVERSE_REQUIRE_BUILT_GUESTS=1",
-        "tests_wasiverse/test_program_sessions.py",
+        "tests/test_program_sessions.py",
     )
     assert (
         "WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs"
@@ -1235,12 +1235,12 @@ def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, An
     windows = [s for s in core["steps"] if s.get("if") == "matrix.os == 'windows-2025'"]
     text = scripts({"steps": windows})
     assert "release/check_broken_pipe.py target/debug/wasiverse.exe" in text
-    ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s.get("run", "")]
+    ps1 = [s for s in windows if "tests/test_install_ps1.py" in s.get("run", "")]
     assert len(ps1) == 1
     assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
     # The Windows signature check runs under both PowerShells here too, a skip failing.
     assert (
-        "tests_wasiverse/test_release_signing.py::"
+        "tests/test_release_signing.py::"
         "test_verify_windows_judges_status_signer_and_timestamp"
     ) in ps1[0]["run"]
     # The checks need no Python binding, so the leg builds none, and it has room to run them.
@@ -1248,7 +1248,7 @@ def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, An
     assert int(core["timeout-minutes"]) >= 45
     # The checks' own file turns each skip into a failure under that variable, and puts back
     # the throwaway variable the script sets, should an install stop between set and clear.
-    check = (REPO_ROOT / "tests_wasiverse" / "test_install_ps1.py").read_text(encoding="utf-8")
+    check = (REPO_ROOT / "tests" / "test_install_ps1.py").read_text(encoding="utf-8")
     assert 'REQUIRE_VARIABLE = "WASIVERSE_REQUIRE_POWERSHELL"' in check
     assert "pytest.skip(" not in check and check.count("_fixtures.absent(") == 1
     assert "_fixtures.absent(reason, REQUIRE_VARIABLE)" in check
@@ -1640,7 +1640,7 @@ def test_only_a_build_made_for_tests_lets_a_catalog_fill_a_cache(wf: dict[str, A
         guests,
         f"maturin build --release --locked --features extension-module,{TEST_FEATURE} -o"
         " ../build/wheels",
-        "uv run --no-sync pytest tests_wasiverse/ -q",
+        "uv run --no-sync pytest tests/ -q",
     )
     hosted = scripts(job(wf, "test-hosted"))
     assert in_order(

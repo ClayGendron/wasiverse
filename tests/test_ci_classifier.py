@@ -46,8 +46,8 @@ def _all_true() -> dict[str, bool]:
             [
                 "README.md",
                 "SECURITY.md",
-                "docs/wasiverse/index.md",
-                "docs/wasiverse/assets/wasiverse-dark.svg",
+                "docs/index.md",
+                "docs/assets/wasiverse-dark.svg",
             ],
             _expected(),
         ),
@@ -58,7 +58,7 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "front_page_check",
-            ["tests_wasiverse/test_front_pages.py"],
+            ["tests/test_front_pages.py"],
             _expected(python_binding=True, conformance=True),
         ),
         (
@@ -90,7 +90,7 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "manual_example_runner",
-            ["tests_wasiverse/manual_examples.py"],
+            ["tests/manual_examples.py"],
             _expected(python_binding=True, conformance=True, guests=True),
         ),
         (
@@ -176,7 +176,7 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "python_binding_tests",
-            ["tests_wasiverse/test_python_session_turns.py"],
+            ["tests/test_python_session_turns.py"],
             _expected(python_binding=True, conformance=True),
         ),
         (
@@ -332,7 +332,7 @@ def test_the_front_page_checks_run_in_the_job_with_no_condition() -> None:
     job = ci[ci.index("\n  lint-and-hygiene:\n") :]
     job = job[: job.index("\n\n  ")]
     assert "\n    if:" not in job
-    assert "uv run pytest tests_wasiverse/test_front_pages.py -q" in job
+    assert "uv run pytest tests/test_front_pages.py -q" in job
 
 
 def test_cli_files_stdin_and_github_output(tmp_path: Path) -> None:

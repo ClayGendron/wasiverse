@@ -39,13 +39,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tests_wasiverse._fixtures import (  # noqa: E402
+from tests._fixtures import (  # noqa: E402
     GUESTS_DIR,
     REQUIRE_BUILT_GUESTS,
     TEST_ARTIFACTS_DIR,
 )
-from tests_wasiverse._install import built_command, built_example  # noqa: E402
-from tests_wasiverse.first_examples import (  # noqa: E402
+from tests._install import built_command, built_example  # noqa: E402
+from tests.first_examples import (  # noqa: E402
     MANIFEST,
     PYTHON_STAGED,
     command_argv,
@@ -56,7 +56,7 @@ from tests_wasiverse.first_examples import (  # noqa: E402
     programs,
     stage,
 )
-from tests_wasiverse.manual_examples import FIXTURES_DIR, GUEST_FOLDER, Example  # noqa: E402
+from tests.manual_examples import FIXTURES_DIR, GUEST_FOLDER, Example  # noqa: E402
 
 REQUIRE = "WASIVERSE_REQUIRE_PROGRAM_CASES"
 BUILT = "WASIVERSE_BUILT_PROGRAMS"
@@ -81,7 +81,7 @@ PYTHON_PINNED = """
 import sys
 sys.path.insert(0, {repo!r})
 from wasiverse import _artifacts
-from tests_wasiverse._fixtures import GUESTS_DIR, _catalog_of
+from tests._fixtures import GUESTS_DIR, _catalog_of
 _pinned = _catalog_of(GUESTS_DIR, _artifacts._catalog())
 _artifacts._catalog = lambda: _pinned
 """

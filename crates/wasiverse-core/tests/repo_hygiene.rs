@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Repository hygiene checks for the Rust workspace (`crates/`, `manifests/`, `examples/`), the
 //! build that makes the programs (`guests/`, `recipes/`, `scripts/`), the release (`release/`,
-//! `.github/`), and the tests (`tests_wasiverse/`, `conformance/`):
+//! `.github/`), and the tests (`tests/`, `conformance/`):
 //! enforces embedder neutrality (the names in `crates/embedders.list`) and keeps internal
 //! archive citations out of production code and comments, the program manuals and their
 //! example files. A comment gives its reason in words: it names no specification, decision,
@@ -258,7 +258,7 @@ const SCANNED_DIRS: [&str; 12] = [
     "examples",
     "fuzz",
     "python",
-    "tests_wasiverse",
+    "tests",
     "conformance",
     "guests",
     "recipes",
@@ -376,7 +376,7 @@ fn a_citation_in_any_of_its_forms_fails_the_scan_in_every_scanned_folder() {
             "# Its second milestone: the sdist.",
         ),
         ("release/demo.py", "# Kept, as question 4 asked."),
-        ("tests_wasiverse/test_demo.py", "# Fixed in round 3."),
+        ("tests/test_demo.py", "# Fixed in round 3."),
         ("recipes/a.h", "/* Both of them (specs 044 and 170). */"),
         ("recipes/b.h", "/* The short one, spec 37. */"),
         ("recipes/c.h", "/* As Decision #6 has it. */"),
@@ -494,7 +494,7 @@ fn a_citation_split_across_lines_or_in_any_file_kind_fails_the_scan() {
             "// Kept as the spec\n// 031 says.",
         ),
         (
-            "tests_wasiverse/suites/plans/demo.ini",
+            "tests/suites/plans/demo.ini",
             "; A plan kept since round\n; 2.",
         ),
         (

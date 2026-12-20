@@ -184,7 +184,7 @@ jobs:
           fi
           if [ "$BUILD_PYTHON" = "true" ] && [ "$BUILD_RUNNERS" = "true" ]; then
             # The package and CPython suites' shards, as the suites list them.
-            UPSTREAM_SHARDS="$(python3 -I tests_wasiverse/suites/shards.py --list)"
+            UPSTREAM_SHARDS="$(python3 -I tests/suites/shards.py --list)"
           else
             UPSTREAM_SHARDS='["none"]'
           fi
@@ -326,12 +326,12 @@ jobs:
             if [ -n "$TARGET_GUEST" ]; then
               uv run --no-sync python guests/verify_all.py --require-upstream "$TARGET_GUEST"
               if [ "$TARGET_GUEST" != "utils" ]; then
-                uv run --no-sync python -m tests_wasiverse.manual_examples \
+                uv run --no-sync python -m tests.manual_examples \
                   --programs "$TARGET_GUEST" --guests build/guests
               fi
             else
               uv run --no-sync python guests/verify_all.py --require-upstream
-              uv run --no-sync python -m tests_wasiverse.manual_examples \
+              uv run --no-sync python -m tests.manual_examples \
                 --programs js,perl,jq,awk,sqlite3,rg,sed --guests build/guests --floor 21
               # The checks of the working directory and of the files beside a program, against the
               # guests this job has just built: a guest that is absent fails. Their Python variants
@@ -341,8 +341,8 @@ jobs:
                 python_set="1"
               fi
               WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET="$python_set" \
-                uv run --no-sync pytest tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py \
-                tests_wasiverse/test_program_sessions.py -q
+                uv run --no-sync pytest tests/test_cwd.py tests/test_files_beside_a_program.py \
+                tests/test_program_sessions.py -q
               # The catalog's programs run by name through the Rust front door, from the bytes
               # this job built: sessions, snapshots, and tools in JavaScript and Perl among them.
               # Python's files are set beside the other programs' for this test alone, under the
@@ -733,14 +733,14 @@ jobs:
           set -euo pipefail
           export PATH="$PWD/build/bun/bun-linux-x64:$PATH"
           # Every guest was just built, and the addon, Node, npm, and Bun are here: a check that
-          # would skip for want of one fails instead. The whole of tests_wasiverse runs here, on
+          # would skip for want of one fails instead. The whole of tests runs here, on
           # the release's own Python set and guests. Under the strict switch any other skip fails
           # too, but one for another system or for a tool this job says it does not install.
           WASIVERSE_STRICT_SKIPS=1 WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 \
             WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_REQUIRE_TYPESCRIPT=0 \
             WASIVERSE_REQUIRE_RELEASE_LINT=0 WASIVERSE_REQUIRE_POWERSHELL=0 \
             WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
-            uv run --no-sync pytest tests_wasiverse/ -q -n 4
+            uv run --no-sync pytest tests/ -q -n 4
           # The program cases must also run Python's case on every surface, as in CI.
           WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_PROGRAM_CASES=1 \
             uv run --no-sync python conformance/run_conformance.py
@@ -1721,7 +1721,7 @@ jobs:
           set -euo pipefail
           uv sync --group dev
           uv pip install --no-deps --no-index incoming/packed/*.whl
-          uv run --no-sync pytest tests_wasiverse/test_install_ps1.py -q
+          uv run --no-sync pytest tests/test_install_ps1.py -q
 
   test-containers:
     name: Stage 2 - Test the packed files in ${{ matrix.image }} (${{ matrix.platform }})
@@ -1891,19 +1891,19 @@ jobs:
               cp "${PY_SET_DIR}/${f}" build/artifacts/
             done
             WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 uv run --no-sync pytest -q \
-              tests_wasiverse/test_python_session_turns.py \
-              tests_wasiverse/test_python_snapshots.py \
-              tests_wasiverse/test_python_results.py \
-              tests_wasiverse/test_a_writable_mount_serves_writes.py \
-              tests_wasiverse/test_tools_a_program_calls.py \
-              tests_wasiverse/test_host_door_and_provider_faults.py \
-              tests_wasiverse/test_escapes_through_paths_and_links.py \
-              tests_wasiverse/test_numpy_and_pandas_answer_as_natively.py \
-              tests_wasiverse/test_a_program_cannot_exhaust_its_host.py
+              tests/test_python_session_turns.py \
+              tests/test_python_snapshots.py \
+              tests/test_python_results.py \
+              tests/test_a_writable_mount_serves_writes.py \
+              tests/test_tools_a_program_calls.py \
+              tests/test_host_door_and_provider_faults.py \
+              tests/test_escapes_through_paths_and_links.py \
+              tests/test_numpy_and_pandas_answer_as_natively.py \
+              tests/test_a_program_cannot_exhaust_its_host.py
           else
             # The download tests on the packed wheel. Those of a catalog that fills a cache need a
             # build made for tests, which the jobs that build one run.
-            uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
+            uv run --no-sync pytest tests/test_download_and_manifest.py -q
           fi
 
   verify-upstream-python-shards:
@@ -1971,9 +1971,9 @@ jobs:
             upstream-*)
               # The suites' own shard: fetch and verify its source trees and pytest kit by their
               # pins, then run it on wasiverse. A group that cannot run fails; nothing is skipped.
-              uv run --no-sync python -m tests_wasiverse.suites.fetch --shard "$SHARD"
+              uv run --no-sync python -m tests.suites.fetch --shard "$SHARD"
               WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
-                uv run --no-sync python -m tests_wasiverse.suites --shard "$SHARD"
+                uv run --no-sync python -m tests.suites --shard "$SHARD"
               ;;
             *)
               echo "ERROR: '$SHARD' is not a shard the suites list" >&2

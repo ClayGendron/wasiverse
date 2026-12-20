@@ -18,8 +18,8 @@ import wasiverse
 from wasiverse import Grant, Mount
 from wasiverse.tools import tool
 
-from tests_wasiverse._fixtures import _wasiverse_test_env
-from tests_wasiverse._stored_modules import SyncProvider
+from tests._fixtures import _wasiverse_test_env
+from tests._stored_modules import SyncProvider
 
 __all__ = ["_wasiverse_test_env"]
 

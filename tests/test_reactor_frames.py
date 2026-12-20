@@ -13,12 +13,12 @@ from pathlib import Path
 import wasiverse
 from wasiverse import Grant, Mount
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     _wasiverse_test_env,
     artifacts_ready,
     python_from_this_tree,
 )
-from tests_wasiverse._stored_modules import SyncProvider
+from tests._stored_modules import SyncProvider
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready", "python_from_this_tree"]
 

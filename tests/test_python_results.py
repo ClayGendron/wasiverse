@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_session_cases import PNG
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._python_session_cases import PNG
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

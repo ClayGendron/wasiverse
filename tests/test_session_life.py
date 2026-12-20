@@ -15,8 +15,8 @@ import wasiverse
 from wasiverse._process import process
 from wasiverse.tools import tool
 
-from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_session_cases import CALLING_HANDLER, CallerCalls
+from tests._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests._python_session_cases import CALLING_HANDLER, CallerCalls
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

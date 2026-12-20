@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests._fixtures import REPO_ROOT
 
 GUESTS = REPO_ROOT / "guests"
 PINS = GUESTS / "SHA256SUMS"

@@ -1,7 +1,7 @@
 """The suites' shards: `shards.toml`, read with the standard library alone.
 
 The release workflow's planning step runs this file with the system Python, before any
-environment is installed (`python3 -I tests_wasiverse/suites/shards.py --list`), to make one job
+environment is installed (`python3 -I tests/suites/shards.py --list`), to make one job
 for each shard, so it imports nothing but the standard library.
 """
 

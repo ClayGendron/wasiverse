@@ -22,9 +22,9 @@ from typing import NoReturn
 
 import pytest
 
-from tests_wasiverse import _fixtures
-from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse._install import (
+from tests import _fixtures
+from tests._fixtures import REPO_ROOT
+from tests._install import (
     GuestServer,
     built_command,
     clean_env,
@@ -32,7 +32,7 @@ from tests_wasiverse._install import (
     serving,
     version_line,
 )
-from tests_wasiverse.test_install_sh import (
+from tests.test_install_sh import (
     INSTALL_VARIABLES,
     archives,
     crate_version,

@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests._fixtures import REPO_ROOT
 
 RELEASE = REPO_ROOT / "release"
 NODE = REPO_ROOT / "crates" / "wasiverse-node"

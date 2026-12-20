@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_program_cases import (
+from tests._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests._python_program_cases import (
     MPL_ENV,
     STDLIB_ZIP,
     printed,

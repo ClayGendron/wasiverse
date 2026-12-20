@@ -70,11 +70,11 @@ jobs:
       - name: Python lint and format checks
         run: |
           set -euo pipefail
-          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
-          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
-          uv run pytest tests_wasiverse/test_ci_classifier.py -q
-          uv run pytest tests_wasiverse/test_ci_python_set.py -q
-          uv run pytest tests_wasiverse/test_front_pages.py -q
+          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests/ guests/ conformance/
+          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests/ guests/ conformance/
+          uv run pytest tests/test_ci_classifier.py -q
+          uv run pytest tests/test_ci_python_set.py -q
+          uv run pytest tests/test_front_pages.py -q
       - name: The release workflow's order and flags, actionlint and shellcheck, and the publish rehearsals
         env:
           # The linters and PyYAML come from the release-lint group installed above; a check
@@ -84,7 +84,7 @@ jobs:
           set -euo pipefail
           uv run ruff check release/
           uv run ruff format --check release/
-          uv run pytest tests_wasiverse/test_release_workflow.py tests_wasiverse/test_release_publish.py tests_wasiverse/test_release_archives.py -q
+          uv run pytest tests/test_release_workflow.py tests/test_release_publish.py tests/test_release_archives.py -q
       - name: Rust formatting and repository hygiene
         run: |
           set -euo pipefail
@@ -272,9 +272,9 @@ jobs:
           set -euo pipefail
           # The checks import no Python binding: pytest and the tree's debug command are enough.
           uv sync --group dev
-          uv run --no-sync pytest tests_wasiverse/test_install_ps1.py -q
+          uv run --no-sync pytest tests/test_install_ps1.py -q
           uv run --no-sync pytest -q \
-            "tests_wasiverse/test_release_signing.py::test_verify_windows_judges_status_signer_and_timestamp"
+            "tests/test_release_signing.py::test_verify_windows_judges_status_signer_and_timestamp"
       - name: Save Cargo cache
         if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -381,10 +381,10 @@ jobs:
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
           WASIVERSE_WHEEL="$(ls build/wheels/wasiverse-*.whl)"
           export WASIVERSE_WHEEL
-          uv run --no-sync ruff check python/ tests_wasiverse/
-          uv run --no-sync ruff format --check python/ tests_wasiverse/
+          uv run --no-sync ruff check python/ tests/
+          uv run --no-sync ruff format --check python/ tests/
           uv run --no-sync mypy --strict python/wasiverse
-          uv run --no-sync pytest tests_wasiverse/ -q -n 4
+          uv run --no-sync pytest tests/ -q -n 4
 
   node-binding:
     name: Node and Bun binding
@@ -442,7 +442,7 @@ jobs:
           PINS
           uv sync --group dev
           WASIVERSE_TSC="$PWD/build/typescript/node_modules/typescript/bin/tsc" WASIVERSE_REQUIRE_TYPESCRIPT=1 \
-            uv run --no-sync pytest tests_wasiverse/test_front_doors.py -q -k "typescript or type_checks"
+            uv run --no-sync pytest tests/test_front_doors.py -q -k "typescript or type_checks"
 
   conformance:
     name: Cross-host conformance
@@ -502,25 +502,25 @@ jobs:
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 node --test crates/wasiverse-node/test/programs.test.mjs
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "$PWD/build/bun/bun-linux-x64/bun" run crates/wasiverse-node/test/programs.test.mjs
           WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
-            uv run --no-sync pytest tests_wasiverse/test_npm.py -q
+            uv run --no-sync pytest tests/test_npm.py -q
           # The Node package's README example runs here, where the addon, Bun and the set all are:
           # under Node and under Bun it must print what the README says, and a missing set fails it.
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
-            uv run --no-sync pytest tests_wasiverse/test_packaging.py -q -k node_readmes
+            uv run --no-sync pytest tests/test_packaging.py -q -k node_readmes
           # Every example on the Node page runs under Node and Bun where its programs are here.
           # Node, Bun, and the addon are here, so a skip for one of them fails.
           WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
-            uv run --no-sync pytest tests_wasiverse/test_node_page.py -q
+            uv run --no-sync pytest tests/test_node_page.py -q
           # The README's examples after its first program run in Python, Node, Bun, and Rust.
           WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
-            uv run --no-sync pytest tests_wasiverse/test_readme_examples.py -q
+            uv run --no-sync pytest tests/test_readme_examples.py -q
           # A snapshot one library saved loads in another. The addon, Bun, and the set are all
           # here, and a skip for any of them is a failure.
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
-            uv run --no-sync pytest tests_wasiverse/test_snapshot_across_libraries.py -q
+            uv run --no-sync pytest tests/test_snapshot_across_libraries.py -q
           # Python's and Node's path adapters give one program the same answers. The addon is
           # here, and a skip for want of it is a failure.
-          WASIVERSE_REQUIRE_JAVASCRIPT=1 uv run --no-sync pytest tests_wasiverse/test_path_adapters_agree.py -q
+          WASIVERSE_REQUIRE_JAVASCRIPT=1 uv run --no-sync pytest tests/test_path_adapters_agree.py -q
 
   guests:
     name: Guest build and license verification
@@ -591,7 +591,7 @@ jobs:
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
-          uv run --no-sync python -m tests_wasiverse.manual_examples \
+          uv run --no-sync python -m tests.manual_examples \
             --programs utils --guests guests/utils/target/wasm32-wasip1/release --floor 34
 
   rust-version:

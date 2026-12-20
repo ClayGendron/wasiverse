@@ -12,7 +12,7 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, REQUIRE_BUILT_GUESTS
+from tests._fixtures import REPO_ROOT, REQUIRE_BUILT_GUESTS
 
 ALL = ["python", "node", "bun", "command", "rust"]
 

@@ -61,8 +61,8 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from tests_wasiverse.suites import host_litter, places, sandbox, sources, tiers
-from tests_wasiverse.suites import pytest_suites as upstream
+from tests.suites import host_litter, places, sandbox, sources, tiers
+from tests.suites import pytest_suites as upstream
 
 DRIVER = "package_drive.py"
 # numpy's and pandas' keys, with their meaning there: never in a package TOML
@@ -122,7 +122,7 @@ SMOKE_ONLY = {
 RELEASE_ONLY = "release-only: "
 KIT_EXTRA = places.PLANS / "kit-extra.txt"
 # A family's test-side stand-ins: the folder that holds them, relative to the repository.
-STAND_INS = "tests_wasiverse/suites/plans/stand-ins"
+STAND_INS = "tests/suites/plans/stand-ins"
 NONE = "none"  # an empty folder of the stage's judge folder: what an item group collects
 # The flags a family may set on `sys` before its package is imported: sympy's conftest sets
 # `_running_pytest` as its first statement, so its test helpers turn its decorators into pytest's

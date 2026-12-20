@@ -18,8 +18,8 @@ import pytest
 import wasiverse
 from wasiverse import Grant
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._hostile_programs import run_child
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._hostile_programs import run_child
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

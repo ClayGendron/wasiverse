@@ -14,8 +14,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from tests_wasiverse.first_examples import require_programs
-from tests_wasiverse.page_examples import run_python
+from tests.first_examples import require_programs
+from tests.page_examples import run_python
 
 PRELUDE = "import os, wasiverse\nfrom wasiverse import Grant\n"
 

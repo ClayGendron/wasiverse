@@ -15,7 +15,7 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests._fixtures import REPO_ROOT
 
 ARCHIVES = REPO_ROOT / "release" / "archives.py"
 VERSION = "1.2.3"

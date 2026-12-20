@@ -7,7 +7,7 @@ import pathlib
 import pytest
 import wasiverse
 
-from tests_wasiverse._stored_modules import raises_both, run_wasm_both
+from tests._stored_modules import raises_both, run_wasm_both
 
 
 def _section(sec_id: int, body: bytes) -> bytes:

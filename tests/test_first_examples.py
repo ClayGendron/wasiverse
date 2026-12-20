@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse import first_examples as fe
-from tests_wasiverse._fixtures import REQUIRE_BUILT_GUESTS, REQUIRE_TREE_SET, absent
-from tests_wasiverse._install import built_command
+from tests import first_examples as fe
+from tests._fixtures import REQUIRE_BUILT_GUESTS, REQUIRE_TREE_SET, absent
+from tests._install import built_command
 
 PROGRAMS = [str(p["name"]) for p in fe.programs()]
 

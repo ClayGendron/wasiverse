@@ -9,8 +9,8 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse.test_release_archives import load
+from tests._fixtures import REPO_ROOT
+from tests.test_release_archives import load
 
 TEMPLATES = REPO_ROOT / "release" / "install"
 VERSION = "1.2.3"

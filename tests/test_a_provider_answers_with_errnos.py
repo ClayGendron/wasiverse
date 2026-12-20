@@ -14,8 +14,8 @@ from typing import Any
 import wasiverse
 from wasiverse import Errno, Mount, Stat
 
-from tests_wasiverse._embedding_cases import MemoryProvider
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._embedding_cases import MemoryProvider
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

@@ -14,8 +14,8 @@ from pathlib import Path
 
 import wasiverse
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_program_cases import MPL_ENV, printed
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._python_program_cases import MPL_ENV, printed
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

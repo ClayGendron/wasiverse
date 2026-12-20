@@ -1,6 +1,6 @@
-# The suites' shards, in run order. `python -m tests_wasiverse.suites --shard <name>` runs one;
+# The suites' shards, in run order. `python -m tests.suites --shard <name>` runs one;
 # the release workflow runs each on Linux, one job a shard, after
-# `python -m tests_wasiverse.suites.fetch --shard <name>` fetches its sources.
+# `python -m tests.suites.fetch --shard <name>` fetches its sources.
 #
 # A shard names its groups: each group runs once, and with it every class, trap, deselection,
 # environment and host entry of that group is checked. Every group of every plan is in exactly one

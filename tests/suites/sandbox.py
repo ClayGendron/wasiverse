@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import wasiverse
-from tests_wasiverse.suites import host_litter
+from tests.suites import host_litter
 
 DEFAULT_FUEL = 2 * 10**11
 REALTIME_START_NS = 1_767_225_600_000_000_000  # 2026-01-01T00:00:00Z

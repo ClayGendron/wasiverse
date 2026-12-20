@@ -22,14 +22,14 @@ import pytest
 import wasiverse
 from wasiverse import Mount, NotDownloaded
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     REPO_ROOT,
     _wasiverse_test_env,
     artifacts_ready,
     python_from_this_tree,
     require_staged_python_set,
 )
-from tests_wasiverse._stored_modules import SyncProvider
+from tests._stored_modules import SyncProvider
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready", "python_from_this_tree"]
 

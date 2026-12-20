@@ -27,8 +27,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from tests_wasiverse.suites import findings as found_report
-from tests_wasiverse.suites import host_litter, places, sandbox, sources, tiers
+from tests.suites import findings as found_report
+from tests.suites import host_litter, places, sandbox, sources, tiers
 
 HERE = places.PLANS
 KIT = HERE / "kit.txt"
@@ -245,7 +245,7 @@ def load(package: str, directory: Path = HERE) -> Config:
     if raw.get("runner", "pytest") == "regrtest":
         return _load_regrtest(raw, directory)
     if raw.get("driver") == "package":
-        from tests_wasiverse.suites import package_suites
+        from tests.suites import package_suites
 
         return package_suites.load(raw, directory)
     return from_raw(raw, directory)
@@ -301,7 +301,7 @@ def from_raw(raw: dict, directory: Path = HERE) -> Config:
 
 
 def _load_regrtest(raw: dict, directory: Path) -> Config:
-    from tests_wasiverse.suites import cpython_suite
+    from tests.suites import cpython_suite
 
     deselected, environment, hosts = cpython_suite.entries_from(raw)
     groups, entries = cpython_suite.groups_from(raw, directory)
@@ -1037,12 +1037,12 @@ def rule_errors(
         errors += tiers.rule_errors(pkg, cfg, (members or {}).get(pkg))
         errors += _class_rule_errors(pkg, cfg, expected_dir, lists)
         if cfg.driver == "package":
-            from tests_wasiverse.suites import package_suites
+            from tests.suites import package_suites
 
             errors += package_suites.rule_errors(pkg, cfg, (members or {}).get(pkg), product)
             continue
         if cfg.runner == "regrtest":
-            from tests_wasiverse.suites import cpython_suite
+            from tests.suites import cpython_suite
 
             errors += cpython_suite.rule_errors(
                 cfg,

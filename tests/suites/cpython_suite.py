@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tests_wasiverse.suites import host_litter, places, sandbox, sources
+from tests.suites import host_litter, places, sandbox, sources
 
 GRANT = "/cpython"
 STREAM = "judge/outcomes.txt"  # in the guest's root
@@ -115,7 +115,7 @@ def read_release_plan(directory: Path, rel: str, release_group: str) -> list[Rel
 def groups_from(raw: dict, directory: Path) -> tuple[dict, list[ReleaseEntry]]:
     """The groups, normal ones from their module plans, release ones from their lists: a release
     group's modules are its ids' modules, in the order its normal groups place them."""
-    from tests_wasiverse.suites import pytest_suites as upstream
+    from tests.suites import pytest_suites as upstream
 
     groups: dict = {}
     entries: list[ReleaseEntry] = []
@@ -918,7 +918,7 @@ class Session:
         return got
 
     def _prepare(self, package: str) -> str | list[str]:
-        from tests_wasiverse.suites import pytest_suites as upstream
+        from tests.suites import pytest_suites as upstream
 
         cfg = self.configs[package]
         pair = sources.source_pair(cfg.component)
@@ -964,7 +964,7 @@ class Session:
         return self.groups[group]
 
     def trap(self, package: str, trap_id: str) -> TrapVerdict:
-        from tests_wasiverse.suites import pytest_suites as upstream
+        from tests.suites import pytest_suites as upstream
 
         self.prepare(package)
         stream, run = self._run(trap_id, upstream.TRAP_FUEL)

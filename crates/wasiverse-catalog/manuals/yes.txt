@@ -17,7 +17,7 @@ DIFFERENCES
     writes only files in folders granted to the run, and a read-only folder
     refuses every write. It starts no process and opens no network
     connection. It prints no help text. The programs page of the wasiverse
-    documentation (docs/wasiverse/programs.md) lists what the sandbox
+    documentation (docs/programs.md) lists what the sandbox
     refuses. It stops, with status 0, when standard output is closed. A run
     of yes goes on until the run's output, fuel or time limit ends it, so
     give it one.

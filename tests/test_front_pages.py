@@ -47,24 +47,24 @@ WASI_PYTHON_FILES = frozenset(
         "release/version.py",
         "release/pypi_readback.py",
         "scripts/00_download.sh",
-        "tests_wasiverse/test_ci_python_set.py",
-        "tests_wasiverse/test_front_pages.py",
+        "tests/test_ci_python_set.py",
+        "tests/test_front_pages.py",
     }
 )
-WASIVERSE_SITE_FOLDER = "docs/wasiverse/"
+WASIVERSE_SITE_FOLDER = "docs/"
 
 # Wasiverse's own paths. Its tests test wasiverse: no file here imports wasi-python's package,
 # reads its code or tests, or names the adapter that once ran those tests on wasiverse.
 WASIVERSE_PATHS = (
     "crates/",
     "python/",
-    "tests_wasiverse/",
+    "tests/",
     "release/",
     "guests/",
     "recipes/",
     "scripts/",
     "conformance/",
-    "docs/wasiverse/",
+    "docs/",
     ".github/actions/",
     ".github/workflows/release.yml",
     ".github/workflows/wasiverse-ci.yml",
@@ -77,11 +77,11 @@ APART_EXCUSED = {
     "release/version.py": "wasi-python's version check, until it is broken off",
     "release/licences.py": "wasi-python's licence check, until it is broken off",
     "pyproject.toml": "wasi-python's project, whose tests it runs, until it is broken off",
-    "tests_wasiverse/test_python_set_key.py": "it plants a tests folder to show the key skips it",
+    "tests/test_python_set_key.py": "it plants a tests folder to show the key skips it",
 }
 # Files whose string constants alone may name wasi-python's paths: the rest of the file is held.
 APART_EXCUSED_STRINGS = {
-    "tests_wasiverse/test_front_pages.py": "it names what it refuses",
+    "tests/test_front_pages.py": "it names what it refuses",
 }
 # Single lines, held to their text, that may name wasi-python's paths. The Python set records the
 # digest of the start recipe, so a change to its comment waits for the next build of the set.
@@ -92,7 +92,7 @@ APART_EXCUSED_LINES = {
     ),
 }
 # A suite's plan and expected lists name files in an upstream project's own tree.
-APART_EXCUSED_FOLDERS = ("tests_wasiverse/suites/plans/", "tests_wasiverse/suites/expected/")
+APART_EXCUSED_FOLDERS = ("tests/suites/plans/", "tests/suites/expected/")
 WASI_PYTHON_IMPORT = re.compile(r"\b(?:import|from)\s+wasi_python\b|import_module\(\s*.wasi_python")
 ADAPTER_NAME = re.compile(r"run_legacy_parity|parity_map|test_legacy_parity")
 
@@ -122,7 +122,7 @@ EXAMPLES = [
 WORDMARK = "WASIVERSE"
 WORDMARK_FILLS = {"wasiverse.svg": "#1f2328", "wasiverse-light.svg": "#1f2328"}
 WORDMARK_FILLS["wasiverse-dark.svg"] = "#f0f6fc"
-WORDMARK_DIR = ROOT / "docs" / "wasiverse" / "assets"
+WORDMARK_DIR = ROOT / "docs" / "assets"
 # What a drawing that loads and runs nothing never holds, and the only elements it is made of.
 WORDMARK_REFUSED = ("<text", "<script", "<foreignObject", "<image", "@media", "@font-face")
 WORDMARK_REFUSED += ("@import", "href", "javascript:")
@@ -159,7 +159,7 @@ def public_pages(root: Path) -> list[Path]:
     """The pages a reader meets: the README, the security policy, the site's settings and every
     file of the site, and each package's README."""
     pages = [root / "README.md", root / "SECURITY.md", root / "mkdocs.yml"]
-    pages += sorted(p for p in (root / "docs" / "wasiverse").rglob("*") if p.is_file())
+    pages += sorted(p for p in (root / "docs").rglob("*") if p.is_file())
     pages += [root / "python" / "README.md", *sorted((root / "crates").glob("*/README.md"))]
     pages += sorted((root / "crates" / "wasiverse-node" / "npm").glob("*/README.md"))
     return pages
@@ -374,10 +374,10 @@ def kept_apart(root: Path) -> list[str]:
 
 
 def page_of(root: Path, link: str) -> Path:
-    """The Markdown file under `docs/wasiverse/` a path on the site is built from; a full stop
+    """The Markdown file under `docs/` a path on the site is built from; a full stop
     that ends the sentence the link closes is not part of the path."""
     rel = link.split("#", 1)[0].rstrip(".").strip("/")
-    site = root / "docs" / "wasiverse"
+    site = root / "docs"
     if not rel:
         return site / "index.md"
     page = site / f"{rel}.md"
@@ -437,7 +437,7 @@ def test_the_readme_is_in_order_and_short() -> None:
     # The wordmark comes first, by relative paths that answer before the new address exists.
     before = text[: text.index("\n## ")]
     for name in WORDMARK_FILLS:
-        assert f'"docs/wasiverse/assets/{name}"' in before, name
+        assert f'"docs/assets/{name}"' in before, name
 
 
 def test_the_readmes_examples_are_the_package_readmes() -> None:
@@ -464,7 +464,7 @@ def test_the_readmes_install_line_is_the_crates_version() -> None:
 
 def no_wheel_platforms(root: Path) -> list[str]:
     """The first word of each install-page platform row whose Python wheel column says no."""
-    page = (root / "docs" / "wasiverse" / "install.md").read_text(encoding="utf-8")
+    page = (root / "docs" / "install.md").read_text(encoding="utf-8")
     rows = table_rows(section(page, "Platforms"))
     return sorted({r[0].split()[0] for r in rows if r[2] == "no"})
 
@@ -478,7 +478,7 @@ def test_the_readme_says_the_python_wheel_is_published_for_every_platform() -> N
     platforms = " ".join(section(text, "The Platforms"))
     assert "the Python wheel are prebuilt for each platform below" in platforms
     assert "published for each but" not in platforms
-    page = (ROOT / "docs" / "wasiverse" / "install.md").read_text(encoding="utf-8")
+    page = (ROOT / "docs" / "install.md").read_text(encoding="utf-8")
     assert "Android" not in text and "musl" not in text and "Alpine" not in text
     # The install page names each once, to say so.
     assert [page.count(name) for name in ("Android", "musl", "Alpine")] == [1, 1, 1]
@@ -531,17 +531,17 @@ def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
         "tests/checks/test_a.py": "",
         "tests/harness/paths.py": "",
         "src/wasi_python/__init__.py": "",
-        "tests_wasiverse/test_b.py": "import wasi_python\n",
+        "tests/test_b.py": "import wasi_python\n",
         "release/c.py": 'ROOT = "tests/checks/test_a.py"\n',
         "crates/d/README.md": "see run_legacy_parity.py\n",
         "python/e.py": "# from src/wasi_python/tools.py\n",
         "guests/f.py": 'Path(work) / "src/main.c"\nopen("tests/data.bin")\n',
-        "tests_wasiverse/suites/plans/g.toml": 'paths = ["tests/checks"]\n',
+        "tests/suites/plans/g.toml": 'paths = ["tests/checks"]\n',
         "release/version.py": "import wasi_python\n",
         "docs/h.md": "import wasi_python\n",
         "release/i.py": "from harness import paths\n",
         "scripts/j.sh": "python3 tests/checks/test_a.py\n",
-        "tests_wasiverse/test_front_pages.py": 'X = "tests/checks"\nimport wasi_python\n',
+        "tests/test_front_pages.py": 'X = "tests/checks"\nimport wasi_python\n',
     }
     for rel, text in planted.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -554,8 +554,8 @@ def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
         "release/c.py:1: reads wasi-python's code or tests",
         "release/i.py:1: imports a module of wasi-python's tests",
         "scripts/j.sh:1: reads wasi-python's code or tests",
-        "tests_wasiverse/test_b.py:1: imports wasi_python",
-        "tests_wasiverse/test_front_pages.py:2: imports wasi_python",
+        "tests/test_b.py:1: imports wasi_python",
+        "tests/test_front_pages.py:2: imports wasi_python",
     ]
 
 
@@ -628,7 +628,7 @@ def test_every_site_link_names_a_page() -> None:
 
 
 def test_a_dead_site_link_is_refused(tmp_path: Path) -> None:
-    site = tmp_path / "docs" / "wasiverse"
+    site = tmp_path / "docs"
     (site / "guide").mkdir(parents=True)
     (site / "index.md").write_text("# Home\n", encoding="utf-8")
     (site / "install.md").write_text("# Install\n", encoding="utf-8")
@@ -667,7 +667,7 @@ def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
     [
         ("wasi-python/README.md", True),
         ("docs/index.md", True),
-        ("docs/wasiverse/install.md", False),
+        ("docs/install.md", False),
         ("src/wasi_python/__init__.py", True),
         ("release/install/install.sh", False),
         ("release/version.py", True),

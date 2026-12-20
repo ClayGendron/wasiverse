@@ -15,8 +15,8 @@ import pytest
 import wasiverse
 from wasiverse import Errno, Grant, Mount, RefusedWrite, Stat
 
-from tests_wasiverse._embedding_cases import MemoryProvider, counts_host, write_tree
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._embedding_cases import MemoryProvider, counts_host, write_tree
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

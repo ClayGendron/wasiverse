@@ -24,7 +24,7 @@ DIFFERENCES
     for the sandbox; it is not GNU coreutils or BusyBox. Its commands read
     and write only files in folders granted to the run, start no process
     and open no network connection, and print no help text. The programs
-    page of the wasiverse documentation (docs/wasiverse/programs.md) lists
+    page of the wasiverse documentation (docs/programs.md) lists
     what the sandbox refuses.
 
 EXIT STATUS

@@ -25,8 +25,8 @@ import pytest
 import wasiverse
 from wasiverse import Errno, Mount, RefusedWrite, Stat
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._hostile_programs import MemoryProvider, run_child, wasm_of
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._hostile_programs import MemoryProvider, run_child, wasm_of
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -795,7 +795,7 @@ def test_a_host_that_raises_to_stop_writes_back_nothing() -> None:
 UNBOUNDED_DOOR = r"""
 import struct, sys
 import wasiverse
-from tests_wasiverse.test_host_door_and_provider_faults import door_module
+from tests.test_host_door_and_provider_faults import door_module
 done = wasiverse.run_wasm(door_module(16, 3, "always"), on_host_call=lambda r: b"cba")
 print(done.exit_code, done.stopped, struct.unpack("<4i", done.stdout))
 """

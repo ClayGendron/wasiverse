@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import GUESTS_DIR, REPO_ROOT
+from tests._fixtures import GUESTS_DIR, REPO_ROOT
 
 MANIFEST = REPO_ROOT / "crates" / "wasiverse-catalog" / "artifacts.toml"
 EXE = ".exe" if sys.platform == "win32" else ""

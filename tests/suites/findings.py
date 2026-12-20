@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 
-from tests_wasiverse.suites import places
+from tests.suites import places
 
 LINE_REF = re.compile(r":\d+(?=[:\s]|$)")
 

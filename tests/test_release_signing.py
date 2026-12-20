@@ -24,7 +24,7 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, absent
+from tests._fixtures import REPO_ROOT, absent
 
 SIGNING = REPO_ROOT / "release" / "signing"
 TAG = "refs/tags/wasiverse-v0.1.0"
@@ -801,7 +801,7 @@ def test_a_reader_s_checks_judge_codesign_and_the_log_and_print_spctl(tmp_path: 
 
 
 def test_the_install_page_gives_a_reader_the_same_checks() -> None:
-    page = (REPO_ROOT / "docs" / "wasiverse" / "install.md").read_text(encoding="utf-8")
+    page = (REPO_ROOT / "docs" / "install.md").read_text(encoding="utf-8")
     lines = page.splitlines()
     for line in (
         "codesign --verify --strict wasiverse",
@@ -817,14 +817,14 @@ def test_the_install_page_gives_a_reader_the_same_checks() -> None:
 
 
 def test_the_pages_say_the_windows_command_is_not_signed() -> None:
-    install = REPO_ROOT / "docs" / "wasiverse" / "install.md"
+    install = REPO_ROOT / "docs" / "install.md"
     page = install.read_text(encoding="utf-8")
     assert "On Windows, `wasiverse.exe` is not signed." in page
     for words in ("SmartScreen", "Smart App Control", "SHA256SUMS"):
         assert words in page, words
     pages = [
         REPO_ROOT / "README.md",
-        *sorted((REPO_ROOT / "docs" / "wasiverse").rglob("*.md")),
+        *sorted((REPO_ROOT / "docs").rglob("*.md")),
         *sorted((REPO_ROOT / "crates").glob("*/README.md")),
     ]
     claims = (
@@ -1062,7 +1062,7 @@ BUILT_COMMANDS = (
 def test_the_run_judge_reads_this_tree_s_built_command(tmp_path: Path) -> None:
     # The judge is tied to the printer, not to a copy of its output: where this tree has a built
     # command and a built jq, the command's own output must pass it.
-    from tests_wasiverse._fixtures import GUESTS_DIR, require_built_guest
+    from tests._fixtures import GUESTS_DIR, require_built_guest
 
     require_built_guest("jq", ("jq.wasm",), GUESTS_DIR)
     command = next((c for c in BUILT_COMMANDS if c.is_file()), None)
@@ -1384,7 +1384,7 @@ module.exports = {{ Wasiverse, stats: () => ({{ ...counts }}) }};
 def test_the_npm_package_runs_python_and_awk_under_node_and_each_refusal_is_named(
     tmp_path: Path,
 ) -> None:
-    from tests_wasiverse._fixtures import REQUIRE_JAVASCRIPT
+    from tests._fixtures import REQUIRE_JAVASCRIPT
 
     node = shutil.which("node")
     if node is None:

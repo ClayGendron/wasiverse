@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, REQUIRE_JAVASCRIPT, absent
-from tests_wasiverse._install import (
+from tests._fixtures import REPO_ROOT, REQUIRE_JAVASCRIPT, absent
+from tests._install import (
     EXE,
     DemoCatalog,
     built_command,

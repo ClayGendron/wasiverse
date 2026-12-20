@@ -26,7 +26,7 @@ import wasmtime
 from wasiverse import _artifacts
 from wasiverse._process import process
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     REPO_ROOT,
     TEST_ARTIFACTS_DIR,
     _wasiverse_test_env,

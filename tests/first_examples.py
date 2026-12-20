@@ -15,7 +15,7 @@ import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     GUESTS_DIR,
     REPO_ROOT,
     REQUIRE_BUILT_GUESTS,
@@ -24,7 +24,7 @@ from tests_wasiverse._fixtures import (
     TEST_CACHE_DIR,
     absent,
 )
-from tests_wasiverse.manual_examples import (
+from tests.manual_examples import (
     FIXTURES_DIR,
     GUEST_FOLDER,
     Example,

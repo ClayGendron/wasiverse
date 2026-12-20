@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests._fixtures import REPO_ROOT
 
 GUESTS = REPO_ROOT / "guests"
 TOOLCHAIN = GUESTS / "rust-toolchain.toml"

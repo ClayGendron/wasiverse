@@ -13,14 +13,14 @@ from wasiverse import _artifacts, _native
 from wasiverse._process import process
 from wasiverse.tools import tool
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     _skip_or_fail,
     _wasiverse_test_env,
     artifacts_ready,
     release_tag,
     require_built_guest,
 )
-from tests_wasiverse._stored_modules import run_wasm_both
+from tests._stored_modules import run_wasm_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

@@ -18,7 +18,7 @@ Every example runs through the Python host with the fixture folder granted read-
 `/examples`, deterministic settings at the all-zero seed, and no working directory. Run as a script
 it runs the examples of the named programs and prints how many it ran:
 
-    python -m tests_wasiverse.manual_examples --programs utils --guests <folder> --floor 34
+    python -m tests.manual_examples --programs utils --guests <folder> --floor 34
 """
 
 from __future__ import annotations

@@ -38,7 +38,7 @@ import pytest
 import wasiverse
 from wasiverse import Errno, Mount, Stat
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     REPO_ROOT,
     REQUIRE_JAVASCRIPT,
     TEST_ARTIFACTS_DIR,
@@ -47,7 +47,7 @@ from tests_wasiverse._fixtures import (
     absent,
     artifacts_ready,
 )
-from tests_wasiverse._install import clean_env
+from tests._install import clean_env
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

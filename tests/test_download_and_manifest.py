@@ -18,7 +18,7 @@ import wasiverse
 from wasiverse import _download
 from wasiverse._process import process
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     _STAGED_PYTHON_NAMES,
     release_tag,
     require_staged_python_set,
@@ -267,10 +267,10 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     assert "is on {registry} with the attested digest" in publish_common
     assert "release/npm_release.py publish" in wf
     # The package and CPython suites' shards are wasiverse's own: listed, fetched and run by
-    # tests_wasiverse/suites. No job names Python's set by wasi-python's variable.
-    assert "python3 -I tests_wasiverse/suites/shards.py --list" in wf
-    assert 'python -m tests_wasiverse.suites.fetch --shard "$SHARD"' in wf
-    assert 'python -m tests_wasiverse.suites --shard "$SHARD"' in wf
+    # tests/suites. No job names Python's set by wasi-python's variable.
+    assert "python3 -I tests/suites/shards.py --list" in wf
+    assert 'python -m tests.suites.fetch --shard "$SHARD"' in wf
+    assert 'python -m tests.suites --shard "$SHARD"' in wf
     assert "max-parallel: 18" in wf
     assert "sec-runner publish refused" in wf
     assert "WASI_PYTHON_ARTIFACTS" not in wf

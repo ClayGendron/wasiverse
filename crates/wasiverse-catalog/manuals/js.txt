@@ -67,7 +67,7 @@ DIFFERENCES
     network: an interface that needs one throws an error that names the
     sandbox, or is not defined. There is no npm and no node_modules
     lookup by package name. The programs page of the wasiverse
-    documentation (docs/wasiverse/programs.md) lists the modules it
+    documentation (docs/programs.md) lists the modules it
     provides and those it refuses.
 
 EXIT STATUS

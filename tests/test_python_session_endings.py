@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_session_cases import (
+from tests._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests._python_session_cases import (
     CALLING_HANDLER,
     LOOP,
     SEEN_HOST,
@@ -561,7 +561,7 @@ def test_a_session_left_open_at_process_exit_runs_its_shutdown(
 AT_EXIT_CALLING = r"""
 import sys
 import wasiverse
-from tests_wasiverse._python_session_cases import CALLING_HANDLER, CallerCalls
+from tests._python_session_cases import CALLING_HANDLER, CallerCalls
 
 folder, log, tools = sys.argv[1], sys.argv[2], sys.argv[3] == "tools"
 

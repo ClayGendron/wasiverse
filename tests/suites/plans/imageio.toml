@@ -18,7 +18,7 @@ args = ["-m", "not needs_internet"]
 deselect_reason = "the needs_internet tests download their files, as imageio's conftest marks them; the guest has no network"
 
 [test_stand_ins]
-pytest_cache_stand_in = "tests_wasiverse/suites/plans/stand-ins/pytest_cache_stand_in.py"
+pytest_cache_stand_in = "tests/suites/plans/stand-ins/pytest_cache_stand_in.py"
 
 [extra_sources]
 ".test_images" = "imageio-test-images"

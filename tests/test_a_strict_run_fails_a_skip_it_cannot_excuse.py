@@ -11,14 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse import _skips
-from tests_wasiverse._fixtures import REPO_ROOT, SWITCHES, absent
+from tests import _skips
+from tests._fixtures import REPO_ROOT, SWITCHES, absent
 
 GIVES = "WASIVERSE_REQUIRE_JAVASCRIPT"
 CHECKS = """\
 import pytest
 
-from tests_wasiverse._fixtures import absent
+from tests._fixtures import absent
 
 
 def test_a_file_not_built():
@@ -58,7 +58,7 @@ def outcomes(tmp_path: Path, **env: str) -> dict[str, str]:
     clean = {k: v for k, v in os.environ.items() if k not in (_skips.STRICT, *SWITCHES)}
     subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
-        + ["-p", "tests_wasiverse._skips", "--continue-on-collection-errors"]
+        + ["-p", "tests._skips", "--continue-on-collection-errors"]
         + [f"--junitxml={report}", str(folder)],
         cwd=folder,
         env={**clean, "PYTHONPATH": str(REPO_ROOT), **env},
@@ -118,7 +118,7 @@ def test_the_strict_run_says_what_to_set(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_missing_runtime_or_addon_fails_where_the_job_has_them(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tests_wasiverse import _fixtures
+    from tests import _fixtures
 
     monkeypatch.setattr(_fixtures, "javascript_runtime", lambda name: None)
     monkeypatch.setenv(GIVES, "1")
@@ -140,7 +140,7 @@ def test_a_switch_the_strict_jobs_do_not_set_is_refused() -> None:
 
 
 def test_every_run_of_the_suite_loads_the_strict_plugin() -> None:
-    from tests_wasiverse import conftest
+    from tests import conftest
 
     assert conftest.pytest_runtest_makereport is _skips.pytest_runtest_makereport
     assert conftest.pytest_make_collect_report is _skips.pytest_make_collect_report
@@ -151,7 +151,7 @@ def test_the_strict_run_names_a_skip_by_its_own_message(tmp_path: Path) -> None:
     clean = {k: v for k, v in os.environ.items() if k not in (_skips.STRICT, *SWITCHES)}
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
-        + ["-p", "tests_wasiverse._skips", "-k", "guest_the_job_may_lack", str(tmp_path)],
+        + ["-p", "tests._skips", "-k", "guest_the_job_may_lack", str(tmp_path)],
         cwd=tmp_path,
         env={**clean, "PYTHONPATH": str(REPO_ROOT), _skips.STRICT: "1"},
         capture_output=True,

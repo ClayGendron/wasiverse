@@ -26,8 +26,8 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse._install import (
+from tests._fixtures import REPO_ROOT
+from tests._install import (
     GuestServer,
     built_command,
     clean_env,
@@ -35,7 +35,7 @@ from tests_wasiverse._install import (
     serving,
     version_line,
 )
-from tests_wasiverse.test_release_archives import load
+from tests.test_release_archives import load
 
 SCRIPT = REPO_ROOT / "release" / "install" / "install.sh"
 RENDERER = REPO_ROOT / "release" / "render_install_scripts.py"

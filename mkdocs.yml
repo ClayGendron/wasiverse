@@ -1,4 +1,4 @@
-# The documentation site, built from docs/wasiverse/ with
+# The documentation site, built from docs/ with
 # `UV_PROJECT_ENVIRONMENT=build/docs-venv uv run --group docs mkdocs build --strict`: in an
 # environment of its own, since the docs group brings platformdirs, which registers a pytest
 # plugin, and the judge refuses a run a foreign plugin steers. Deployed to GitHub Pages from each
@@ -6,7 +6,7 @@
 # the site can move to it without a rewrite.
 site_name: wasiverse
 site_description: Command-line programs compiled to WebAssembly, run in a sandbox for AI agents.
-docs_dir: docs/wasiverse
+docs_dir: docs
 site_url: https://claygendron.github.io/wasiverse/
 repo_url: https://github.com/ClayGendron/wasiverse
 repo_name: ClayGendron/wasiverse

@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests._fixtures import REPO_ROOT
 
 PACKER = REPO_ROOT / "guests" / "common" / "pack_notices.py"
 TEXTS = REPO_ROOT / "guests" / "common" / "licence-texts"

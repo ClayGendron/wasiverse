@@ -27,7 +27,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-from tests_wasiverse.suites import places
+from tests.suites import places
 
 SEAL_ROUNDS = 10  # scans for litter that landed while staging, before sealing gives up
 REMOVE_TRIES = 5  # a writer can refill a folder between rmtree's unlinks

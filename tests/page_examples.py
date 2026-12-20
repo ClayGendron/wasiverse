@@ -15,9 +15,9 @@ from pathlib import Path
 
 from conformance.programs import catalog_for_built, stage_argv
 
-from tests_wasiverse._fixtures import GUESTS_DIR, TEST_CACHE_DIR
-from tests_wasiverse._install import built_command, clean_env, serving
-from tests_wasiverse.first_examples import command_env, stage
+from tests._fixtures import GUESTS_DIR, TEST_CACHE_DIR
+from tests._install import built_command, clean_env, serving
+from tests.first_examples import command_env, stage
 
 FENCE = re.compile(r"^( *)```(\S*)\s*$")
 

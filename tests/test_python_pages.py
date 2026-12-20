@@ -19,9 +19,9 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse.first_examples import require_programs
-from tests_wasiverse.page_examples import (
+from tests._fixtures import REPO_ROOT
+from tests.first_examples import require_programs
+from tests.page_examples import (
     BLOCK_DRIVER,
     code_with_output,
     fingerprint,
@@ -30,7 +30,7 @@ from tests_wasiverse.page_examples import (
     run_python,
 )
 
-DOCS = REPO_ROOT / "docs" / "wasiverse"
+DOCS = REPO_ROOT / "docs"
 
 NEW, AFTER = "new", "after"
 

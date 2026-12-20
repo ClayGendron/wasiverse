@@ -19,8 +19,8 @@ import wasiverse
 from wasiverse import _artifacts, _native
 from wasiverse._process import process
 
-from tests_wasiverse import manual_examples
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests import manual_examples
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -354,7 +354,7 @@ def test_a_store_of_the_callers_own_is_the_only_place_a_run_looks(
     build folder and staged store hold jq, an empty store of the caller's has no jq: a run of
     it raises NotDownloaded and the catalog says it is not installed, whether the catalog is
     the built-in one or one that stands in for it, as the checks' pinned catalog does."""
-    from tests_wasiverse._fixtures import TEST_ARTIFACTS_DIR, require_built_guest
+    from tests._fixtures import TEST_ARTIFACTS_DIR, require_built_guest
 
     require_built_guest("jq", ("jq.wasm",))
     assert any(TEST_ARTIFACTS_DIR.glob("*/jq/jq.wasm"))

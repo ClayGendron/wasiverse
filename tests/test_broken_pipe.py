@@ -11,8 +11,8 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse._install import built_command
+from tests._fixtures import REPO_ROOT
+from tests._install import built_command
 
 
 def _check() -> ModuleType:

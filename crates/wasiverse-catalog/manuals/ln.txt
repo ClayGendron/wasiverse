@@ -19,7 +19,7 @@ DIFFERENCES
     writes only files in folders granted to the run, and a read-only folder
     refuses every write. It starts no process and opens no network
     connection. It prints no help text. The programs page of the wasiverse
-    documentation (docs/wasiverse/programs.md) lists what the sandbox
+    documentation (docs/programs.md) lists what the sandbox
     refuses. A link can only be made in a writable granted folder, and a
     hard link only within one folder the sandbox serves.
 

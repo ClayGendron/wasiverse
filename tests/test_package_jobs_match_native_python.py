@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_program_cases import (
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._python_program_cases import (
     MPL_ENV,
     difference,
     expected,

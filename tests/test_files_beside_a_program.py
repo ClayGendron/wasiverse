@@ -21,8 +21,8 @@ import pytest
 import wasiverse
 from wasiverse import Grant, Mount
 
-from tests_wasiverse import manual_examples
-from tests_wasiverse._fixtures import (
+from tests import manual_examples
+from tests._fixtures import (
     GUESTS_DIR,
     REPO_ROOT,
     REQUIRE_BUILT_GUESTS,
@@ -33,7 +33,7 @@ from tests_wasiverse._fixtures import (
     require_python_from_this_tree,
     require_staged_python_set,
 )
-from tests_wasiverse._stored_modules import SyncProvider
+from tests._stored_modules import SyncProvider
 
 __all__ = ["_wasiverse_test_env"]
 
@@ -612,7 +612,7 @@ def test_home_names_a_folder_jq_searches(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def test_the_security_page_names_every_variable_that_names_code() -> None:
-    page = (REPO_ROOT / "docs" / "wasiverse" / "security.md").read_text(encoding="utf-8")
+    page = (REPO_ROOT / "docs" / "security.md").read_text(encoding="utf-8")
     section = page.partition("## A Call's Environment")[2].split("\n## ")[0]
     for variable in ("PERL5LIB", "PERLLIB", "PERL5OPT", "HOME"):
         assert f"`{variable}`" in section, variable
@@ -620,7 +620,7 @@ def test_the_security_page_names_every_variable_that_names_code() -> None:
 
 # The table on the programs page: each row is run, and loads the file it names.
 
-PROGRAMS_PAGE = REPO_ROOT / "docs" / "wasiverse" / "programs.md"
+PROGRAMS_PAGE = REPO_ROOT / "docs" / "programs.md"
 FROM_HELPER = b"from helper\n"
 
 
@@ -751,8 +751,8 @@ def test_the_manual_example_loads_a_file_beside_it(
 # The release's guest job runs these checks, and test_cwd's, against the guests it built.
 
 RELEASE = REPO_ROOT / ".github" / "workflows" / "release.yml"
-GUEST_CHECKS = "tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py"
-SESSION_CHECKS = "tests_wasiverse/test_program_sessions.py"
+GUEST_CHECKS = "tests/test_cwd.py tests/test_files_beside_a_program.py"
+SESSION_CHECKS = "tests/test_program_sessions.py"
 
 
 def _all_guests_branch() -> str:

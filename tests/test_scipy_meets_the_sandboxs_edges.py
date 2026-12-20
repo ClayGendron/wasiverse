@@ -8,8 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_program_cases import printed, python_json, run_python
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._python_program_cases import printed, python_json, run_python
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

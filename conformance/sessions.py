@@ -38,7 +38,7 @@ for folder in (REPO_ROOT, HERE):
         sys.path.insert(0, str(folder))
 
 import programs  # noqa: E402
-from tests_wasiverse.first_examples import MANIFEST, missing_files  # noqa: E402
+from tests.first_examples import MANIFEST, missing_files  # noqa: E402
 
 SUITE = HERE / "sessions.json"
 REQUIRE = programs.REQUIRE

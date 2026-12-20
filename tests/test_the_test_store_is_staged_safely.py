@@ -9,13 +9,13 @@ import time
 import tomllib
 from pathlib import Path
 
-from tests_wasiverse._fixtures import _STAGED_PYTHON_NAMES, REPO_ROOT, stage_store
+from tests._fixtures import _STAGED_PYTHON_NAMES, REPO_ROOT, stage_store
 
 _STAGE_AT = """
 import sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from tests_wasiverse._fixtures import stage_store
+from tests._fixtures import stage_store
 root = Path(sys.argv[2])
 while time.time() < float(sys.argv[3]):
     pass

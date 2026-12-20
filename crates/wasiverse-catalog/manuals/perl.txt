@@ -72,7 +72,7 @@ DIFFERENCES
     It cannot load compiled extensions at run time, so only the XS
     modules built in are available. It never loads a .pmc file in place
     of a module's .pm source. The programs page of the wasiverse
-    documentation (docs/wasiverse/programs.md) lists the bundled modules.
+    documentation (docs/programs.md) lists the bundled modules.
 
 EXIT STATUS
     0    The program finished.

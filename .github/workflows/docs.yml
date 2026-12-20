@@ -1,4 +1,4 @@
-# The documentation sites: wasiverse's, from docs/wasiverse/, and wasi-python's, from the rest of
+# The documentation sites: wasiverse's, from docs/, and wasi-python's, from the rest of
 # docs/, both built strictly on every pull request, so a broken link or a stale generated page
 # fails before it ships. wasiverse's is deployed to GitHub Pages from a wasiverse release tag, or
 # by hand, and only from the repository named ClayGendron/wasiverse; wasi-python's is built and

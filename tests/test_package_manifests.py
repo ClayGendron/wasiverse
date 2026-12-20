@@ -12,9 +12,9 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse.test_release_archives import load
-from tests_wasiverse.test_render_install_scripts import VERSION, archives, made_up_sums
+from tests._fixtures import REPO_ROOT
+from tests.test_release_archives import load
+from tests.test_render_install_scripts import VERSION, archives, made_up_sums
 
 EXPECTED = Path(__file__).resolve().parent / "expected_manifests"
 FILES = [

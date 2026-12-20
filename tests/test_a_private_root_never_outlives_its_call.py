@@ -23,7 +23,7 @@ import pytest
 import wasiverse
 from wasiverse import Grant
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     TEST_ARTIFACTS_DIR,
     TEST_CACHE_DIR,
     _wasiverse_test_env,

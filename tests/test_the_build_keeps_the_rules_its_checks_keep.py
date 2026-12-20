@@ -11,12 +11,12 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from tests_wasiverse._fixtures import REPO_ROOT
-from tests_wasiverse.suites import places
+from tests._fixtures import REPO_ROOT
+from tests.suites import places
 
 LITTER = REPO_ROOT / "scripts" / "litter.py"
 START_RECIPE = REPO_ROOT / "recipes" / "reactor_main.c"
-CHECKS = REPO_ROOT / "tests_wasiverse" / "test_python_packages_are_built_in.py"
+CHECKS = REPO_ROOT / "tests" / "test_python_packages_are_built_in.py"
 # Names to judge both rules on, beside each listed name: the prefix rule, a path, and near misses.
 SAMPLES = ("._x", "x", "Icon", "a/.DS_Store/b", "a\\._b", ".ds_store", "Thumbs.db.txt")
 

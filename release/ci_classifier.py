@@ -44,13 +44,13 @@ CORE_FANOUT_EXACT: frozenset[str] = frozenset(
 PYTHON_PREFIXES: tuple[str, ...] = (
     "crates/wasiverse-py/",
     "python/",
-    "tests_wasiverse/",
+    "tests/",
 )
 
 # The program manuals, their example files and the runner of those examples: a change to any of
 # them must run the examples, which the guest job does for the utilities.
 MANUAL_PREFIXES: tuple[str, ...] = ("crates/wasiverse-catalog/manuals/",)
-MANUAL_EXACT: frozenset[str] = frozenset({"tests_wasiverse/manual_examples.py"})
+MANUAL_EXACT: frozenset[str] = frozenset({"tests/manual_examples.py"})
 
 # wasi-python's front pages wait in their folder until it is broken off: pages alone.
 DOCS_TOP_DIRS: frozenset[str] = frozenset({"docs", "context", "wasi-python"})

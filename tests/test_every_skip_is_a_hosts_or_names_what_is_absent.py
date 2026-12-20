@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from tests_wasiverse._skips import HOST_REASONS
+from tests._skips import HOST_REASONS
 
 HERE = Path(__file__).resolve().parent
 

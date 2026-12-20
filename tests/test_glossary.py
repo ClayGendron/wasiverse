@@ -22,13 +22,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RETIRED_FILE = Path(__file__).resolve().parent / "glossary_retired_names.txt"
 
 # The folders whose tracked files are read whole, and single files read beside them.
-FOLDERS = ("crates/", "python/", "conformance/", "docs/wasiverse/")
-FILES = ("tests_wasiverse/public_api.txt",)
+FOLDERS = ("crates/", "python/", "conformance/", "docs/")
+FILES = ("tests/public_api.txt",)
 
 # Files that speak a retired name on purpose.
 ALLOWED = {
     # The list of retired names holds every one of them.
-    "tests_wasiverse/glossary_retired_names.txt": "it lists the retired names",
+    "tests/glossary_retired_names.txt": "it lists the retired names",
 }
 
 
@@ -113,7 +113,7 @@ RETIRED_WORDS: tuple[tuple[str, str, dict[str, str]], ...] = (
 # The Rust crate whose public items' doc comments a user reads.
 RUST_DOCS = "crates/wasiverse/src/"
 NODE_TYPES = "crates/wasiverse-node/index.d.ts"
-PAGES = "docs/wasiverse/"
+PAGES = "docs/"
 PYTHON_PACKAGE = "python/wasiverse/"
 # The package a Python program imports inside the sandbox to call tools and show results. Its
 # author reads its docstrings through `help()`, so they are a user's text too.

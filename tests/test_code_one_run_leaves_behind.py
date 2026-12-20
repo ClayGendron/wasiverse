@@ -17,8 +17,8 @@ import pytest
 import wasiverse
 from wasiverse import Grant, Mount
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._hostile_programs import MemoryProvider, last_json
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._hostile_programs import MemoryProvider, last_json
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

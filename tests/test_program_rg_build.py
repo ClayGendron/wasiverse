@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT
+from tests._fixtures import REPO_ROOT
 
 BUILD = REPO_ROOT / "guests" / "rg" / "build.sh"
 

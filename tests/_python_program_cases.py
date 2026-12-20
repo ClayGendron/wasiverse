@@ -16,7 +16,7 @@ from typing import Any
 
 import wasiverse
 
-from tests_wasiverse._fixtures import require_staged_python_set
+from tests._fixtures import require_staged_python_set
 
 # Where the program finds its standard library and the pure-Python packages beside it.
 STDLIB_ZIP = "/usr/local/lib/python315.zip"

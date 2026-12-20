@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, require_staged_python_set
+from tests._fixtures import REPO_ROOT, require_staged_python_set
 
 SCRIPTS = REPO_ROOT / "scripts"
 # The build runs its checks with scripts/ on PYTHONPATH; the test imports them the same way.

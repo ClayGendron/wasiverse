@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_program_cases import describe, printed, python, python_json
+from tests._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests._python_program_cases import describe, printed, python, python_json
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -176,7 +176,7 @@ def test_a_large_csv_is_read_serially(artifacts_ready: Path, tmp_path: Path) -> 
 def test_numpys_default_integer_is_the_width_the_pages_state(artifacts_ready: Path) -> None:
     """numpy's default integer is 32 bits wide, as wasiverse's pages tell a user to expect."""
     bits = printed(python("import numpy as np; print(np.dtype(np.int_).itemsize * 8)")).strip()
-    page = (REPO_ROOT / "docs" / "wasiverse" / "python-packages.md").read_text("utf-8")
+    page = (REPO_ROOT / "docs" / "python-packages.md").read_text("utf-8")
     stated = re.findall(r"NumPy's default integer is (\d+)-bit", page)
     assert stated and set(stated) == {bits}, (bits, stated)
 

@@ -20,7 +20,7 @@ from wasiverse._session import _session_bounds
 from wasiverse._types import _UNSET
 from wasiverse._validate import _check_limits
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

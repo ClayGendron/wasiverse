@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     GUESTS_DIR,
     REPO_ROOT,
     REQUIRE_BUILT_GUESTS,

@@ -35,7 +35,7 @@ DIFFERENCES
     to start processes, so --pre and -z/--search-zip fail with an error
     naming the sandbox. It reads only files in folders granted to the
     run. The programs page of the wasiverse documentation
-    (docs/wasiverse/programs.md) has more.
+    (docs/programs.md) has more.
 
 EXIT STATUS
     0   A line matched.

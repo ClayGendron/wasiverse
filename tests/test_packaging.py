@@ -16,21 +16,21 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     REPO_ROOT,
     TEST_CACHE_DIR,
     require_built_guest,
     require_javascript,
     require_staged_python_set,
 )
-from tests_wasiverse._install import (
+from tests._install import (
     built_command,
     built_example,
     clean_env,
     current_install,  # noqa: F401 - a fixture, requested by name
     serving,
 )
-from tests_wasiverse.first_examples import stage
+from tests.first_examples import stage
 
 PUBLISHED = (
     "wasiverse",

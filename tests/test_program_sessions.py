@@ -21,13 +21,13 @@ import wasiverse
 from wasiverse import Grant
 from wasiverse.tools import ToolCall, ToolDenied, ToolError, tool
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     GUESTS_DIR,
     _wasiverse_test_env,
     find_built_guests,
     require_built_guest,
 )
-from tests_wasiverse._hostile_programs import run_child
+from tests._hostile_programs import run_child
 
 __all__ = ["_wasiverse_test_env"]
 

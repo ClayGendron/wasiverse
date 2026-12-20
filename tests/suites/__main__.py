@@ -1,4 +1,4 @@
-"""Run the suites: `python -m tests_wasiverse.suites --shard NAME` (or `--group NAME`, repeated).
+"""Run the suites: `python -m tests.suites --shard NAME` (or `--group NAME`, repeated).
 
 Each group of the shard runs once in the sandbox, and then every check that reads it is judged
 against what the plans record: the group itself (no finding), each class of known failures (its
@@ -23,9 +23,9 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tests_wasiverse.suites import cpython_suite, package_suites, places, shards, sources
-from tests_wasiverse.suites import findings as found_report
-from tests_wasiverse.suites import pytest_suites as upstream
+from tests.suites import cpython_suite, package_suites, places, shards, sources
+from tests.suites import findings as found_report
+from tests.suites import pytest_suites as upstream
 
 
 @dataclass
@@ -256,7 +256,7 @@ def _group_line(group: str, run) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m tests_wasiverse.suites")
+    parser = argparse.ArgumentParser(prog="python -m tests.suites")
     pick = parser.add_mutually_exclusive_group(required=True)
     pick.add_argument("--shard", help="a shard of shards.toml")
     pick.add_argument("--group", action="append", help="a group of a plan (repeatable)")
@@ -300,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
             checks += mine
     finally:
         runner.close()
-        from tests_wasiverse.suites import host_litter
+        from tests.suites import host_litter
 
         host_litter.remove(workdir)
     failed = [c for c in checks if not c.ok]

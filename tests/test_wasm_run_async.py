@@ -13,8 +13,8 @@ import pytest
 import wasiverse
 from wasiverse import Mount, _drive, _run, _wasm_run
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._stored_modules import (
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._stored_modules import (
     AsyncProvider,
     CountingExecutor,
     SyncProvider,

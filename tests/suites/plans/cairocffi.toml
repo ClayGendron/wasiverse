@@ -20,7 +20,7 @@ cwd = "tree"
 markers = []
 
 [test_stand_ins]
-pikepdf = "tests_wasiverse/suites/plans/stand-ins/pikepdf.py"
+pikepdf = "tests/suites/plans/stand-ins/pikepdf.py"
 
 [package_paths]
 "cairocffi" = "cairocffi"

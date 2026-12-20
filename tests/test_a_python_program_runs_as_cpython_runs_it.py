@@ -14,7 +14,7 @@ import pytest
 import wasiverse
 from wasiverse import Grant
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

@@ -17,7 +17,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     GUESTS_DIR,
     REPO_ROOT,
     REQUIRE_BUILT_GUESTS,

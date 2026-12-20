@@ -32,7 +32,7 @@ DIFFERENCES
     a message naming the sandbox. It cannot load extensions. There is no
     home folder, so it reads no ~/.sqliterc and says so on standard
     error. The programs page of the wasiverse documentation
-    (docs/wasiverse/programs.md) has more.
+    (docs/programs.md) has more.
 
 EXIT STATUS
     0   Every statement ran.

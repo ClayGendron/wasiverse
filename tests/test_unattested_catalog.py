@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from wasiverse._process import process
 
-from tests_wasiverse.test_download_and_manifest import REPO_ROOT, _sha256, _start_http_server
+from tests.test_download_and_manifest import REPO_ROOT, _sha256, _start_http_server
 
 FEATURE = "unattested-test-manifest"
 

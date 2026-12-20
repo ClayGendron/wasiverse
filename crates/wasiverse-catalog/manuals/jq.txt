@@ -45,7 +45,7 @@ DIFFERENCES
     granted to the run; -i and -o need a writable folder. It starts no
     process and opens no network connection. Output is not coloured
     unless -C asks. The programs page of the wasiverse documentation
-    (docs/wasiverse/programs.md) has more.
+    (docs/programs.md) has more.
 
 EXIT STATUS
     0   Success.

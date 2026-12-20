@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._stored_modules import raises_both, run_wasm_both, run_wasm_through_async
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._stored_modules import raises_both, run_wasm_both, run_wasm_through_async
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

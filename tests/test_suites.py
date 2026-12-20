@@ -1,7 +1,7 @@
 """The package and CPython suites' plans and shard list are whole, and the release lists them.
 
 These read the plans alone: no Python set, no source tree and no sandbox run, so they belong in
-the quick run. The suites themselves run by shard, `python -m tests_wasiverse.suites`, in the
+the quick run. The suites themselves run by shard, `python -m tests.suites`, in the
 release workflow's shard jobs.
 """
 
@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests_wasiverse.suites import pytest_suites, shards
+from tests.suites import pytest_suites, shards
 
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "release.yml"
@@ -36,7 +36,7 @@ def test_the_plans_are_well_formed_without_their_sources() -> None:
 def test_the_shard_list_runs_on_the_standard_library_alone() -> None:
     """The planning step runs the list before any environment is installed."""
     out = subprocess.run(
-        [sys.executable, "-I", str(REPO / "tests_wasiverse" / "suites" / "shards.py"), "--list"],
+        [sys.executable, "-I", str(REPO / "tests" / "suites" / "shards.py"), "--list"],
         capture_output=True,
         text=True,
         check=True,
@@ -52,7 +52,7 @@ def test_the_release_runs_the_suites_shards_and_no_other() -> None:
     shard of any other name fails its job."""
     wf = WORKFLOW.read_text()
     listed = re.findall(r"^ +UPSTREAM_SHARDS=(.*)$", wf, re.M)
-    assert listed == ['"$(python3 -I tests_wasiverse/suites/shards.py --list)"', "'[\"none\"]'"]
+    assert listed == ['"$(python3 -I tests/suites/shards.py --list)"', "'[\"none\"]'"]
     case = wf.split('case "$SHARD" in', 1)[1].split("esac", 1)[0]
     arms = re.findall(r"^ {12}(\S+)\)$", case, re.M)
     assert arms == ["upstream-*", "*"]
@@ -70,7 +70,7 @@ class _Ran:
         self.runs: dict = {}
 
     def group(self, package, group):
-        from tests_wasiverse.suites.cpython_suite import GroupRun
+        from tests.suites.cpython_suite import GroupRun
 
         return GroupRun(self.outcome, 0, [])
 
@@ -78,8 +78,8 @@ class _Ran:
 def test_a_class_or_entry_whose_listed_tests_all_stopped_failing_fails() -> None:
     """A class is its list exactly: a run in which none of its listed tests failed is a change
     to record, not a pass. The same holds for an environment entry's modules."""
-    from tests_wasiverse.suites import cpython_suite
-    from tests_wasiverse.suites.__main__ import group_checks
+    from tests.suites import cpython_suite
+    from tests.suites.__main__ import group_checks
 
     cfg = pytest_suites.load_all()["python"]
     group = "cpython-fs"

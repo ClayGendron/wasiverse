@@ -19,7 +19,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from tests_wasiverse.suites import places
+from tests.suites import places
 
 # Which pinned archive is which source tree, for every component a suite stages. CPython is
 # matched case-sensitively, so a file named `python-…` never counts as the CPython source.

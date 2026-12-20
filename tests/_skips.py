@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from tests_wasiverse._fixtures import Absent
+from tests._fixtures import Absent
 
 STRICT = "WASIVERSE_STRICT_SKIPS"
 

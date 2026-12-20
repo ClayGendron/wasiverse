@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     REPO_ROOT,
     TEST_ARTIFACTS_DIR,
     TEST_CACHE_DIR,
@@ -39,7 +39,7 @@ from tests_wasiverse._fixtures import (
     artifacts_ready,
     require_javascript,
 )
-from tests_wasiverse._install import EXE, clean_env
+from tests._install import EXE, clean_env
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

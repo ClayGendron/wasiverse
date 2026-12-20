@@ -1,4 +1,4 @@
-"""Fetch what one shard of the suites reads: `python -m tests_wasiverse.suites.fetch --shard NAME`.
+"""Fetch what one shard of the suites reads: `python -m tests.suites.fetch --shard NAME`.
 
 The pytest kit (`plans/kit.txt`) goes to build/suites/kit/; each source tarball a shard's
 families read goes to downloads/<name>, unpacked into build/ with tarfile's `data` filter and
@@ -28,8 +28,8 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from tests_wasiverse.suites import package_suites, places, shards, sources
-from tests_wasiverse.suites import pytest_suites as upstream
+from tests.suites import package_suites, places, shards, sources
+from tests.suites import pytest_suites as upstream
 
 DOWNLOAD_SCRIPT = places.REPO / "scripts" / "00_download.sh"
 APPLIER = places.REPO / "scripts" / "steps" / "apply_patches.sh"
@@ -205,7 +205,7 @@ def fetch_files(wheels: list[str], extras: list[str]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m tests_wasiverse.suites.fetch")
+    parser = argparse.ArgumentParser(prog="python -m tests.suites.fetch")
     parser.add_argument("--shard", required=True, help="a shard of shards.toml")
     args = parser.parse_args(argv)
     plan = shards.load()

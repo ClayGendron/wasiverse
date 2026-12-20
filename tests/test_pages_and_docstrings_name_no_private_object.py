@@ -1,7 +1,7 @@
 """No page a user reads and no public docstring names a private object of wasiverse's.
 
 A name that starts with an underscore, such as `wasiverse._process`, is wasiverse's own and may
-change in any release. So no page under `docs/wasiverse/` names one, and no docstring a user
+change in any release. So no page under `docs/` names one, and no docstring a user
 reaches through `help()` does: the package's and `wasiverse.tools`'s, each name either lists in
 its `__all__`, and each public method and property of a class among them.
 """
@@ -19,7 +19,7 @@ import wasiverse
 import wasiverse.tools
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PAGES = "docs/wasiverse/"
+PAGES = "docs/"
 PRIVATE = re.compile(r"\bwasiverse\._\w+")
 
 

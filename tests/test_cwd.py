@@ -22,7 +22,7 @@ import pytest
 import wasiverse
 from wasiverse import Grant, Mount
 
-from tests_wasiverse._fixtures import (
+from tests._fixtures import (
     PYTHON_START_RECIPES,
     REPO_ROOT,
     REQUIRE_BUILT_GUESTS,
@@ -37,7 +37,7 @@ from tests_wasiverse._fixtures import (
     require_python_from_this_tree,
     require_staged_python_set,
 )
-from tests_wasiverse._stored_modules import SyncProvider, cat_module, with_nonce
+from tests._stored_modules import SyncProvider, cat_module, with_nonce
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready", "python_from_this_tree"]
 

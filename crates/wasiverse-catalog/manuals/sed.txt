@@ -27,7 +27,7 @@ DIFFERENCES
     folders granted to the run. It refuses to run commands: the e
     command and the e flag of s fail with an error naming the sandbox.
     The programs page of the wasiverse documentation
-    (docs/wasiverse/programs.md) has more.
+    (docs/programs.md) has more.
 
 EXIT STATUS
     0   Success.

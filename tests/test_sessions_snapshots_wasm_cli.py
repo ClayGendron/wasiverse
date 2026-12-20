@@ -10,8 +10,8 @@ import wasiverse
 from wasiverse._process import process
 from wasiverse.tools import tool
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._stored_modules import raises_both, run_wasm_both
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._stored_modules import raises_both, run_wasm_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 

@@ -27,7 +27,7 @@ SHARD_LIST = SUITES / "shards.toml"
 BUILD = REPO / "build"
 DOWNLOADS = REPO / "downloads"
 PIN_LIST = DOWNLOADS / "SHA256SUMS"
-# The pytest kit each stage carries, fetched by `tests_wasiverse.suites.fetch`.
+# The pytest kit each stage carries, fetched by `tests.suites.fetch`.
 KIT_WHEELS = BUILD / "suites" / "kit"
 # The sealed stages and every unpacked archive: under the build folder, which git ignores.
 STAGES = BUILD / "suites" / "stages"

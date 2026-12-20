@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 import wasiverse
 
-from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
-from tests_wasiverse._python_session_cases import LoggingSource
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._python_session_cases import LoggingSource
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
