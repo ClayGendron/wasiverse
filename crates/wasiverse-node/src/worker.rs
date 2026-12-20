@@ -101,7 +101,12 @@ impl WorkerPool {
         if inner.queue.len() + inner.reserved >= self.max_queue {
             return Err("worker pool queue is full");
         }
-        if inner.idle_workers == 0 && inner.active_workers < self.max_workers {
+        // A sleeping worker counts as idle until it wakes, which may be after several jobs were
+        // queued for it, so each job waiting, this one among them, is weighed against the
+        // sleeping workers. A job no sleeping worker is left for starts one while the pool has
+        // room, and never waits behind a long job that a free worker could have run beside.
+        let waiting = inner.queue.len() + inner.reserved;
+        if waiting >= inner.idle_workers && inner.active_workers < self.max_workers {
             let state = Arc::clone(&self.state);
             let idx = inner.active_workers + 1;
             let builder = thread::Builder::new().name(format!("wasiverse-napi-{idx}"));
@@ -160,5 +165,65 @@ fn worker_loop(state: Arc<(Mutex<PoolInner>, Condvar)>) {
             }
         };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// The pool's count of workers asleep and waiting for a job.
+    fn idle(pool: &WorkerPool) -> usize {
+        pool.state.0.lock().unwrap().idle_workers
+    }
+
+    /// Wait until `pool` has `n` workers asleep, so the next job is handed to one of them.
+    fn wait_idle(pool: &WorkerPool, n: usize) {
+        let start = Instant::now();
+        while idle(pool) != n {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "no worker went to sleep"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A job is given a worker of its own while fewer than the pool's limit are busy, though a
+    /// sleeping worker was counted as free and has not yet woken for the job before it. Two long
+    /// jobs and a short one are asked for together, with one worker asleep: the short one ends
+    /// while the long ones still run.
+    #[test]
+    fn a_short_job_beside_long_ones_gets_a_worker_while_one_is_free() {
+        let pool = WorkerPool::new(4, 16);
+        let (warm_tx, warm_rx) = mpsc::channel();
+        pool.reserve()
+            .unwrap()
+            .submit(move || warm_tx.send(()).unwrap());
+        warm_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        wait_idle(&pool, 1);
+
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let tickets: Vec<QueueTicket> = (0..3).map(|_| pool.reserve().unwrap()).collect();
+        let mut tickets = tickets.into_iter();
+        for _ in 0..2 {
+            let rx = Arc::clone(&release_rx);
+            tickets.next().unwrap().submit(move || {
+                // A long job: it holds its worker until the test lets it go.
+                let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            });
+        }
+        let (short_tx, short_rx) = mpsc::channel();
+        tickets
+            .next()
+            .unwrap()
+            .submit(move || short_tx.send(()).unwrap());
+        let ended = short_rx.recv_timeout(Duration::from_secs(20));
+        drop(release_tx);
+        pool.shutdown();
+        assert!(ended.is_ok(), "the short job waited behind the long ones");
     }
 }

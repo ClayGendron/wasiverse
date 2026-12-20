@@ -190,6 +190,51 @@ testCase("twelve_concurrent_suspended_calls_complete_without_libuv_deadlock", as
   }
 });
 
+// A promise's run starts a worker of its own while fewer than the pool's limit are busy. Runs
+// that spin are started together beside one sleeping worker, and a short run started after them
+// ends at once, not when a spinning one is stopped. A fresh process has a pool of its own.
+testCase("a_short_run_beside_spinning_ones_starts_while_a_worker_is_free", async () => {
+  const spinPath = path.join(tmpWasmDir, "spin_infinite.wasm");
+  const emptyPath = path.join(tmpWasmDir, "exit_code.wasm");
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
+  // The pool holds as many workers as the machine has threads, from 2 to 16. One is left for
+  // the short run.
+  const limit = Math.min(16, Math.max(2, os.availableParallelism()));
+  const spinners = Math.min(3, limit - 1);
+  const script = `
+    import { Wasiverse } from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, "../index.mjs")).href)};
+    const wv = new Wasiverse({ store: ${JSON.stringify(storeDir)}, disableCache: true });
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const spin = ${JSON.stringify(spinPath)};
+    const empty = ${JSON.stringify(emptyPath)};
+    // One run first, so one worker is asleep when the spinning runs start.
+    await wv.runWasmAsync(empty, ["prog"]);
+    await sleep(300);
+    const spinning = Array.from({ length: ${spinners} }, () => wv.runWasmAsync(spin, ["prog"], { timeoutMs: 15000 }));
+    await sleep(300);
+    const started = Date.now();
+    const quick = await wv.runWasmAsync(empty, ["prog"]);
+    const took = Date.now() - started;
+    const stopped = (await Promise.all(spinning)).map((r) => r.stopped);
+    console.log(JSON.stringify({ took, exitCode: quick.exitCode, stopped }));
+  `;
+  try {
+    const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: REPO_ROOT,
+      timeout: 90000,
+      encoding: "utf8",
+    });
+    assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+    const seen = JSON.parse(proc.stdout.trim().split("\n").pop());
+    assert.equal(seen.exitCode, 42);
+    assert.deepEqual(seen.stopped, Array(spinners).fill("timeout"));
+    // The spinning runs stop at 15 s. A short run that waited for one took longer than 10 s.
+    assert.ok(seen.took < 10000, `the short run took ${seen.took} ms beside ${spinners} spinning runs`);
+  } finally {
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
 testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   const fuelWasmPath = path.join(tmpWasmDir, "fuel_loop.wasm");
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
