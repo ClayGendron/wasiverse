@@ -1106,6 +1106,83 @@ testCase("a_signal_aborted_before_the_turn_runs_nothing_and_ends_the_session", a
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// A handle is a number in every request a `{ handle }` mount is given, in a turn and at a
+// session's close alike, so the provider finds it in its own table and closes the file. An open
+// that answers a handle past 2^53 - 1, which a number cannot hold, is the mount's fault.
+testCase("a_handle_is_the_same_number_in_every_request_and_one_past_2_53_is_a_fault", async () => {
+  const callsWasm = loadWasm("handle_calls");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-scribe-"));
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(
+    manifestPath,
+    CATALOG_HEAD + catalogEntry(dir, "scribe", "", true, false, "reactor", loadWasm("session_scribe")),
+  );
+  const wv = storeFront({ dir, manifestPath });
+  const provider = (id) => {
+    const open = new Map();
+    const seen = [];
+    const stat = () => ({ dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 2, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 });
+    return {
+      open,
+      seen,
+      handle(req) {
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (p.mount_id !== undefined && typeof p.mount_id !== "number") seen.push(`${kind} mount_id ${typeof p.mount_id}`);
+        if (kind === "StatPath") return { Stat: { ...stat(), size: 0, file_type: "Directory" } };
+        if (kind === "Open") {
+          open.set(id, true);
+          return { Opened: { handle: id, stat: stat() } };
+        }
+        seen.push(`${kind} ${typeof p.handle} ${open.has(p.handle)}`);
+        if (kind === "ReadAt") return { Bytes: p.offset === 0 ? [104, 105] : [] };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "StatHandle") return { Stat: stat() };
+        if (kind === "Close") open.delete(p.handle);
+        return "Unit";
+      },
+    };
+  };
+  for (const id of [2 ** 32, 2 ** 53 - 1]) {
+    const label = String(id);
+    // A run: the program's calls, and the close at the run's end, are each made in a turn.
+    const inRun = provider(id);
+    const done = runWasm(callsWasm, ["prog"], { mounts: [new Mount(inRun, "/", { writable: true })] });
+    assert.equal(done.exitCode, 0, label);
+    assert.deepEqual([...Array(5).keys()].map((i) => done.stdout.readUInt32LE(4 * i)), [0, 0, 0, 0, 0], label);
+    assert.deepEqual(done.files.faults, [], label);
+    assert.deepEqual(inRun.seen, [
+      "ReadAt number true",
+      "Write number true",
+      "StatHandle number true",
+      "Sync number true",
+      "Close number true",
+    ], label);
+    assert.equal(inRun.open.size, 0, label);
+    // A session: a turn leaves the file open, and the session's close syncs and closes it.
+    const inSession = provider(id);
+    const sess = wv.openSession("scribe", { mounts: [new Mount(inSession, "/work", { writable: true })] });
+    assert.equal(sess.run("n").exitCode, 0, label);
+    sess.close();
+    assert.deepEqual(inSession.seen.filter((s) => !s.startsWith("Write") && !s.startsWith("StatHandle")), [
+      "Sync number true",
+      "Close number true",
+    ], label);
+    assert.ok(inSession.seen.includes("Write number true"), `${label}: ${inSession.seen}`);
+    assert.equal(inSession.open.size, 0, label);
+  }
+  for (const id of [2n ** 53n, 2n ** 64n - 1n]) {
+    const label = String(id);
+    const past = provider(id);
+    const done = runWasm(callsWasm, ["prog"], { mounts: [new Mount(past, "/", { writable: true })] });
+    assert.equal(done.exitCode, 0, label);
+    assert.equal(done.stdout.readUInt32LE(0), 29, `${label}: the open fails with EIO`);
+    assert.equal(done.files.faults.length, 1, label);
+    assert.deepEqual(past.seen, [], label);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // A mount's answer that cannot be read fails the call it answered, and the session goes on to
 // serve the next turn's calls.
 testCase("a_session_goes_on_after_a_mount_answers_what_cannot_be_read", async () => {
