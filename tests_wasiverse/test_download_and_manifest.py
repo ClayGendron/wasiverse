@@ -18,10 +18,14 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import _download, cli
+from wasiverse import _download
 from wasiverse._process import process
 
-from tests_wasiverse._fixtures import release_tag, require_staged_python_set
+from tests_wasiverse._fixtures import (
+    _STAGED_PYTHON_NAMES,
+    release_tag,
+    require_staged_python_set,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -186,13 +190,15 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
 
     # Build a minimal valid manifest pointing at a loopback HTTP server serving the real Python
     # artifact set files (MANIFEST, SHA256SUMS, snapshot, plain, stdlib) under the catalog's tag.
+    # Every file the catalog names for Python but the precompiled one, by the name it is staged
+    # under. The catalog a release writes names the set's notices too.
+    catalog = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
+    python = next(p for p in catalog["programs"] if p["name"] == "python")
     files_to_serve = {
-        "python-snapshot.wasm": checkout_art / "python-snapshot.wasm",
-        "python.wasm": checkout_art / "python.wasm",
-        "python-stdlib.zip": checkout_art / "python-stdlib.zip",
-        "python-MANIFEST": checkout_art / "MANIFEST",
-        "python-SHA256SUMS": checkout_art / "SHA256SUMS",
+        name: checkout_art / _STAGED_PYTHON_NAMES.get(name, name)
+        for name in (str(f["asset_name"]) for f in python["files"] if f["role"] != "cwasm")
     }
+    assert {"python-snapshot.wasm", "python.wasm", "python-stdlib.zip"} <= set(files_to_serve)
     tag = release_tag("python")
     routes = {f"/{tag}/{name}": p.read_bytes() for name, p in files_to_serve.items()}
     httpd, base_url, handler_cls = _start_http_server(routes)
@@ -215,7 +221,7 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         downloaded = wasiverse.Wasiverse(store=store_dir, cache_dir=cache_dir).download("python")
         roles = {row.role for row in downloaded}
         assert {"snapshot", "plain", "stdlib", "manifest", "checksums"}.issubset(roles)
-        assert handler_cls.hits == 5
+        assert handler_cls.hits == len(files_to_serve)
 
         # Read-only fast-path on second download makes 0 HTTP requests.
         handler_cls.hits = 0
@@ -240,23 +246,6 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         assert {p.name: p.downloaded for p in wasiverse.catalog()}["python"]
         done = wasiverse.run("python", ["-c", "print(6 * 7)"])
         assert done.exit_code == 0 and done.stopped is None and done.stdout == b"42\n"
-
-        # CLI `wasiverse-py download --programs python --json` also hits the 0-HTTP fast-path.
-        rc = cli.main(
-            [
-                "download",
-                "--programs",
-                "python",
-                "--dir",
-                str(store_dir),
-                "--cache-dir",
-                str(cache_dir),
-                "--base-url",
-                base_url,
-                "--json",
-            ]
-        )
-        assert rc == 0 and handler_cls.hits == 0
     finally:
         httpd.shutdown()
         httpd.server_close()

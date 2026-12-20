@@ -134,6 +134,8 @@ SWITCHES = (
 
 def absent(reason: str, *switches: str) -> NoReturn:
     """Skip, naming what is missing; where one of `switches` is 1, the job has it, so fail."""
+    if not switches:
+        raise ValueError("absent needs the switch a job sets to say whether it has this")
     unknown = [switch for switch in switches if switch not in SWITCHES]
     if unknown:
         raise ValueError(f"{', '.join(unknown)} is not in SWITCHES, which the strict jobs set")

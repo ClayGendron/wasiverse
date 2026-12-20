@@ -32,7 +32,7 @@ PUBLISHED = (
 
 pytestmark = [
     pytest.mark.slow,
-    pytest.mark.skipif(os.environ.get(SLOW_ENV) != "1", reason=f"set {SLOW_ENV}=1 to run"),
+    pytest.mark.skipif(os.environ.get(SLOW_ENV) != "1", reason="set WASIVERSE_SLOW=1 to run"),
 ]
 
 

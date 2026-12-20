@@ -18,8 +18,9 @@ import pytest
 from tests_wasiverse._fixtures import (
     GUESTS_DIR,
     REPO_ROOT,
+    REQUIRE_BUILT_GUESTS,
     TEST_ARTIFACTS_DIR,
-    built_guests_required,
+    absent,
     require_built_guest,
     require_staged_python_set,
 )
@@ -256,13 +257,11 @@ def test_the_catalog_names_the_python_sets_notices() -> None:
     fails where `WASIVERSE_REQUIRE_BUILT_GUESTS` says the release's own catalog is in place."""
     shipped = _catalog_notices()
     if "python" not in shipped:
-        reason = (
+        absent(
             "manifests/artifacts.toml names no notices file for python; "
-            "the catalog the next release writes does"
+            "the catalog the next release writes does",
+            REQUIRE_BUILT_GUESTS,
         )
-        if built_guests_required():
-            pytest.fail(reason, pytrace=False)
-        pytest.skip(reason)
     assert shipped["python"] == "python-notices.zip"
 
 

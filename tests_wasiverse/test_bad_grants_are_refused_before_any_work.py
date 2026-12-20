@@ -26,7 +26,9 @@ __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 pytestmark = pytest.mark.usefixtures("artifacts_ready")
 
 
-def test_a_bad_grant_or_root_is_refused_before_any_work(tmp_path: Path) -> None:
+def test_a_bad_grant_or_root_is_refused_before_any_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Each rule refuses before anything is made and before the program runs: a root or a
     writable grant over the compile cache or the program store, by any spelling; `..` after a
     missing folder or after a file; a missing grant; two grants at one path; a read-only grant
@@ -42,11 +44,11 @@ def test_a_bad_grant_or_root_is_refused_before_any_work(tmp_path: Path) -> None:
 
     wrong: list[tuple[str, str]] = []
 
-    def refused(
-        name: str, error: type[Exception], match: str, run: Any = wasiverse.run, **kw: Any
-    ) -> None:
+    def refused(name: str, error: type[Exception], match: str, **kw: Any) -> None:
         try:
-            run("python", ["-c", "import _host; _host.call(b'x')"], on_host_call=host, **kw)
+            wasiverse.run(
+                "python", ["-c", "import _host; _host.call(b'x')"], on_host_call=host, **kw
+            )
         except error as e:
             if match not in str(e):
                 wrong.append((name, f"message: {e}"))
@@ -72,19 +74,18 @@ def test_a_bad_grant_or_root_is_refused_before_any_work(tmp_path: Path) -> None:
             cached,
             root=str(cache / "made-by-no-one").swapcase(),
         )
-    # The folder above the store may hold the compile cache too, and then the cache is what a
-    # refusal names. These two cases keep their cache elsewhere, so the store is what is refused.
-    apart = wasiverse.Wasiverse(cache_dir=tmp_path / "a-cache-apart").run
-    refused(
-        "a root above the store", ValueError, "overlaps the store", run=apart, root=store.parent
-    )
-    refused(
-        "a writable grant above the store",
-        ValueError,
-        "overlaps the store",
-        run=apart,
-        grants=[Grant(store.parent, "/s", writable=True)],
-    )
+    # The folder above the store may hold the compile cache too, and a refusal names the cache
+    # before the store. A grant is judged against every cache the process knows of, so these
+    # two cases name a cache elsewhere for as long as they run.
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setenv("WASIVERSE_CACHE", str(tmp_path / "a-cache-apart"))
+        refused("a root above the store", ValueError, "overlaps the store", root=store.parent)
+        refused(
+            "a writable grant above the store",
+            ValueError,
+            "overlaps the store",
+            grants=[Grant(store.parent, "/s", writable=True)],
+        )
     missing = "parent traversal inside missing path tail"
     refused(
         "a root with .. past a missing folder",

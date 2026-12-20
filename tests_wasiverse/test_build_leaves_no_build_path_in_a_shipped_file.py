@@ -17,12 +17,11 @@ import sys
 import zipfile
 from pathlib import Path
 
-import pytest
-
 from tests_wasiverse._fixtures import (
     GUESTS_DIR,
     REPO_ROOT,
-    built_guests_required,
+    REQUIRE_BUILT_GUESTS,
+    absent,
     require_staged_python_set,
 )
 
@@ -103,9 +102,6 @@ def _in_the_store(path: Path, folder: Path) -> bool:
 def test_no_file_of_a_built_program_names_a_build_folder() -> None:
     files = sorted(p for p in GUESTS_DIR.glob("*") if p.is_file()) if GUESTS_DIR.is_dir() else []
     if not files:
-        reason = "no program is built under build/guests/"
-        if built_guests_required():
-            pytest.fail(reason, pytrace=False)
-        pytest.skip(reason)
+        absent("no program is built under build/guests/", REQUIRE_BUILT_GUESTS)
     found = [e for p in files for e in build_paths.errors(p, _folders())]
     assert found == [], "\n".join(found)

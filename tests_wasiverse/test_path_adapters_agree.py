@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import errno
 import json
-import os
 import shutil
 import subprocess
 import threading
@@ -32,9 +31,11 @@ from wasiverse import Errno, Mount, Stat
 
 from tests_wasiverse._fixtures import (
     REPO_ROOT,
+    REQUIRE_JAVASCRIPT,
     TEST_ARTIFACTS_DIR,
     TEST_CACHE_DIR,
     _wasiverse_test_env,
+    absent,
     artifacts_ready,
 )
 from tests_wasiverse._install import clean_env
@@ -44,7 +45,6 @@ __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 CASES_PATH = REPO_ROOT / "conformance" / "adapters.json"
 DRIVER = REPO_ROOT / "conformance" / "adapter_driver.mjs"
 ADDON = REPO_ROOT / "crates" / "wasiverse-node" / "wasiverse.node"
-REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"
 CASES: list[dict[str, Any]] = json.loads(CASES_PATH.read_text(encoding="utf-8"))["cases"]
 
 
@@ -220,10 +220,7 @@ def node_rows() -> dict[str, dict[str, Any]]:
     """Every case's row from Node, run once in a child process."""
     node = shutil.which("node")
     if node is None or not ADDON.is_file():
-        reason = "node or the addon (wasiverse.node) is absent"
-        if os.environ.get(REQUIRE_JAVASCRIPT) == "1":
-            pytest.fail(f"{reason}, and {REQUIRE_JAVASCRIPT} is 1", pytrace=False)
-        pytest.skip(reason)
+        absent("node or the addon (wasiverse.node) is absent", REQUIRE_JAVASCRIPT)
     env = clean_env(WASIVERSE_STORE=str(TEST_ARTIFACTS_DIR), WASIVERSE_CACHE=str(TEST_CACHE_DIR))
     done = subprocess.run(
         [node, str(DRIVER)],
