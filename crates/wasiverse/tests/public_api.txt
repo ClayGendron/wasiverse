@@ -339,7 +339,7 @@ wasiverse::FsRequest = wasiverse_wasi_p1::FsRequest
     SetFlags { mount_id: MountId, handle: FsHandle, fd_flags: FdFlags }
     StatHandle { mount_id: MountId, handle: FsHandle }
     Sync { mount_id: MountId, handle: FsHandle, data_only: bool }
-    Close { mount_id: MountId, handle: FsHandle, commit: bool, at_exit: bool }
+    Close { mount_id: MountId, handle: FsHandle, commit: bool }
     ReaddirPage { mount_id: MountId, handle: FsHandle, cursor: Option<String>, max_entries: usize }
     StatPath { mount_id: MountId, path: String, follow_symlinks: bool }
     Mkdir { mount_id: MountId, path: String }
@@ -413,7 +413,6 @@ wasiverse::OpenFlags = wasiverse_wasi_p1::OpenFlags
   #[non_exhaustive]
   pub struct OpenFlags
     pub create: bool
-    pub directory: bool
     pub exclusive: bool
     pub truncate: bool
 wasiverse::OpenedHandle = wasiverse_wasi_p1::OpenedHandle
