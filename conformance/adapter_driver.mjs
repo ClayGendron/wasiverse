@@ -255,6 +255,8 @@ function handleTree(c) {
   const sizes = new Map(Object.entries(c.handle_sizes || {}).map(([p, n]) => [p, BigInt(n)]));
   const late = new Set(c.handle_late_sizes || []);
   const extra = new Set(c.handle_stat_extra || []);
+  // The paths whose open or listing holds a key it does not take, by which reply holds it.
+  const replyExtra = c.handle_reply_extra || {};
   let dirs = new Set(["/"]);
   for (const p of files.keys()) {
     for (let d = parentOf(p); d !== "/"; d = parentOf(d)) dirs.add(d);
@@ -307,7 +309,9 @@ function handleTree(c) {
           }
           const handle = nextHandle++;
           opened.set(handle, q);
-          return answer("open", q, { Opened: { handle, stat: stat(q, true) } });
+          const answered = { handle, stat: stat(q, true) };
+          if (replyExtra[q] === "open") answered.path = q;
+          return answer("open", q, { Opened: answered });
         }
         case "ReadAt": {
           const data = files.get(opened.get(p.handle)) || Buffer.alloc(0);
@@ -347,8 +351,11 @@ function handleTree(c) {
             name,
             file_type: dirs.has(prefix + name) ? "Directory" : "RegularFile",
             ino: ino(prefix + name),
+            // A path listing's key for the same kind.
+            ...(replyExtra[q] === "entry" ? { kind: dirs.has(prefix + name) ? "dir" : "file" } : {}),
           }));
-          return answer("readdir_page", q, { DirPage: { entries, next_cursor: null } });
+          const page = { entries, next_cursor: null, ...(replyExtra[q] === "page" ? { more: false } : {}) };
+          return answer("readdir_page", q, { DirPage: page });
         }
         case "Sync":
           return answer("sync", opened.get(p.handle), "Unit");

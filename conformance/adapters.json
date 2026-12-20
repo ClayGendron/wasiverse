@@ -1385,6 +1385,27 @@
         "stdout": "b'ab\\xffc'\nb'b\\xff'\n",
         "faults_count": 0
       }
+    },
+    {
+      "id": "a_handle_open_listing_and_entry_with_an_item_they_do_not_take_is_a_fault",
+      "files": {},
+      "handle_files": {
+        "/x": "x",
+        "/d/f": "f",
+        "/e/f": "f",
+        "/g/f": "f"
+      },
+      "handle_reply_extra": {
+        "/x": "open",
+        "/d": "entry",
+        "/e": "page"
+      },
+      "faults_by_place": true,
+      "code": "import os\ndef t(name, f):\n    try:\n        print(name, f())\n    except OSError as e:\n        print(name, e.errno)\nt('open', lambda: os.close(os.open('/h/x', os.O_RDONLY)))\nt('entry', lambda: os.listdir('/h/d'))\nt('page', lambda: os.listdir('/h/e'))\nt('other', lambda: os.listdir('/h/g'))\n",
+      "expect": {
+        "stdout": "open 29\nentry 29\npage 29\nother ['f']\n",
+        "faults_count": 3
+      }
     }
   ]
 }

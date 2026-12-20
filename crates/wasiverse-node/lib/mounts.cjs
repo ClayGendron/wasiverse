@@ -547,13 +547,22 @@ function checkedText(text, what) {
   return text;
 }
 
-// Refuse a listing whose entry's name is not text UTF-8 holds. `wire` is the reply's copy, which
-// holds a Buffer as an object of its bytes, so a name that is not text is named by what the
-// provider gave. A reply of another shape is the addon's to refuse.
+// Refuse a listing that holds a key a `DirPage` or its entry does not take, such as a path
+// listing's `kind`, which would be dropped while `file_type` says another kind, or whose entry's
+// name is not text UTF-8 holds. `wire` is the reply's copy, which holds a Buffer as an object of
+// its bytes, so a name that is not text is named by what the provider gave. A reply of another
+// shape is the addon's to refuse.
 function checkDirPage(reply, wire) {
-  const entries = ownValue(ownValue(wire, "DirPage"), "entries");
+  const page = ownValue(wire, "DirPage");
+  if (!isWireObject(page)) return;
+  refuseOtherHandleKeys(page, DIR_PAGE_KEYS, "a DirPage");
+  const entries = ownValue(page, "entries");
   if (!Array.isArray(entries)) return;
   entries.forEach((entry, i) => {
+    if (!isWireObject(entry)) {
+      throw providerFault(`handle: a DirPage entry is { name, ino, file_type }, not ${describedReply(entry)}`);
+    }
+    refuseOtherHandleKeys(entry, DIR_ENTRY_KEYS, "a DirPage entry");
     const name = ownValue(entry, "name");
     if (typeof name === "string") {
       checkedText(name, "a DirPage entry's name");
@@ -592,22 +601,35 @@ function replyShape(reply, keys) {
   return `{ ${named.length > 40 ? `${named.slice(0, 40)}...` : named} }`;
 }
 
-// The keys a handle provider's stat takes, the engine's own, as a path stat and Python's `Stat`
-// take theirs.
+// The keys a handle provider's stat, open, listing, and listing's entry take, the engine's own,
+// as a path stat and Python's `Stat` take theirs.
 const HANDLE_STAT_KEYS = new Set(["dev", "ino", "file_type", "nlink", "size", "atim_ns", "mtim_ns", "ctim_ns"]);
+const OPENED_KEYS = new Set(["handle", "stat"]);
+const DIR_PAGE_KEYS = new Set(["entries", "next_cursor"]);
+const DIR_ENTRY_KEYS = new Set(["name", "ino", "file_type"]);
 
-// Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { stat } }`, that
-// holds a key the engine's stat does not take, such as a path stat's `kind` or `mtimeNs`, so
-// none is dropped without a word. `wire` is the reply's copy, of plain values alone, so reading
-// it never throws. A reply of another shape is the addon's to refuse.
+// Whether `value`, a part of a reply's copy, is an object of keys, not an array.
+function isWireObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Refuse `value`, a part of a reply's copy that `what` names, when it holds a key not one of
+// `known`, so none is dropped without a word. The reason names the key and the keys taken.
+function refuseOtherHandleKeys(value, known, what) {
+  const extra = Object.keys(value).find((key) => !known.has(key));
+  if (extra !== undefined) throw providerFault(`handle: ${what} takes ${[...known].join(", ")}, not ${extra}`);
+}
+
+// Refuse a stat in a reply of the shape `tag`, `{ Stat: stat }` or `{ Opened: { handle, stat } }`,
+// that holds a key the engine's stat does not take, such as a path stat's `kind` or `mtimeNs`,
+// and an `Opened` that holds a key beside its handle and stat, so none is dropped without a
+// word. `wire` is the reply's copy, of plain values alone, so reading it never throws. A reply
+// of another shape is the addon's to refuse.
 function checkHandleStat(wire, tag) {
   const value = ownValue(wire, tag);
+  if (tag === "Opened" && isWireObject(value)) refuseOtherHandleKeys(value, OPENED_KEYS, "an Opened");
   const st = tag === "Opened" ? ownValue(value, "stat") : value;
-  if (st === null || typeof st !== "object" || Array.isArray(st)) return;
-  const extra = Object.keys(st).find((key) => !HANDLE_STAT_KEYS.has(key));
-  if (extra !== undefined) {
-    throw providerFault(`handle: a stat takes ${[...HANDLE_STAT_KEYS].join(", ")}, not ${extra}`);
-  }
+  if (isWireObject(st)) refuseOtherHandleKeys(st, HANDLE_STAT_KEYS, "a stat");
 }
 
 // Refuse a write's answer unless it is `{ Written: n }`, `n` a whole number, or a BigInt, from 0

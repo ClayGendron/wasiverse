@@ -4018,6 +4018,40 @@ testCase("a_handle_read_answers_with_a_buffer_a_uint8array_or_byte_values", asyn
   }
 });
 
+// A listing's entry, a `DirPage`, and an `Opened` take their own keys, as a handle stat does. A key
+// such as a path listing's `kind: "dir"` is a fault that names it and the keys taken, never
+// dropped while `file_type` says another kind.
+testCase("a_handle_listing_and_open_take_their_own_keys", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const entry = { name: "x", ino: 3, file_type: "RegularFile" };
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "a", open_flags: {}, access: "ReadOnly" } };
+  const list = { ReaddirPage: { handle: 1, cursor: null, max_entries: 4 } };
+  for (const how of ["sync", "async"]) {
+    const served = async (reply, request) => {
+      const adapter = here.mounts.prepareMounts([new Mount({ handle: () => reply }, "/h")]).served.get("/h");
+      try {
+        return { reply: how === "sync" ? adapter.dispatchSync(request) : await adapter.dispatchAsync(request) };
+      } catch (err) {
+        return here.errors.fsError(err);
+      }
+    };
+    const page = (entries, more = {}) => ({ DirPage: { entries, next_cursor: null, ...more } });
+    for (const [reply, request, message] of [
+      [page([{ ...entry, kind: "dir" }]), list, "a DirPage entry takes name, ino, file_type, not kind"],
+      [page([entry], { more: true }), list, "a DirPage takes entries, next_cursor, not more"],
+      [page(["x"]), list, 'a DirPage entry is { name, ino, file_type }, not the text "x"'],
+      [{ Opened: { handle: 1, stat, path: "/a" } }, open, "an Opened takes handle, stat, not path"],
+    ]) {
+      assert.deepEqual(await served(reply, request), fault(`handle: ${message}`), message);
+    }
+    assert.deepEqual((await served(page([entry]), list)).reply.DirPage.entries.length, 1);
+    assert.deepEqual((await served({ DirPage: { entries: [entry] } }, list)).reply.DirPage.entries.length, 1);
+    assert.equal((await served({ Opened: { handle: 1, stat } }, open)).reply.Opened.handle, 1);
+  }
+});
+
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);

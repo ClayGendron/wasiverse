@@ -389,6 +389,9 @@ class HandleTree:
         # The paths whose stat holds a key a stat does not take: Python's is a `Stat` subclass,
         # and Node's names its kind as a path stat would.
         self.extra = set(case.get("handle_stat_extra", []))
+        # The paths whose open or listing holds an item it does not take, by which answer holds
+        # it: Python's is a third item where a pair is taken, and Node's a key.
+        self.reply_extra: dict[str, str] = case.get("handle_reply_extra", {})
 
     def _answer(self, method: str, path: str, own: Any) -> Any:
         return self.returns.get(f"{method} {path}", own)
@@ -431,7 +434,10 @@ class HandleTree:
         handle = self.next_handle
         self.next_handle += 1
         self.opened[handle] = path
-        return self._answer("open", path, (handle, self._stat(path, at_open=True)))
+        opened = (handle, self._stat(path, at_open=True))
+        if self.reply_extra.get(path) == "open":
+            return (*opened, path)
+        return self._answer("open", path, opened)
 
     def read_at(self, handle: int, offset: int, max_bytes: int) -> Any:
         path = self.opened[handle]
@@ -472,7 +478,13 @@ class HandleTree:
             for p in (*self.files, *self.dirs)
             if p != path and p.startswith(prefix) and "/" not in p[len(prefix) :]
         }
-        entries = [(n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)]
+        entries: list[tuple[str, ...]] = [
+            (n, "dir" if prefix + n in self.dirs else "file") for n in sorted(names)
+        ]
+        if self.reply_extra.get(path) == "entry":
+            entries = [(*entry, entry[1]) for entry in entries]
+        if self.reply_extra.get(path) == "page":
+            return entries, None, False
         return self._answer("readdir_page", path, (entries, None))
 
     def stat_path(self, path: str, *, follow_symlinks: bool) -> Any:
@@ -615,7 +627,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 56
+    assert len(ids) == len(set(ids)) == 57
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

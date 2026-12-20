@@ -288,7 +288,8 @@ export type FileRequest =
  * `Uint8Array`, or an array of byte values, `StatPath` and `StatHandle` with `{ Stat: stat }`,
  * `ReaddirPage` with `{ DirPage: { entries, next_cursor } }`, and `Readlink` with
  * `{ LinkTarget: text }`. A link's target and a listing's names are text. Another variant, or
- * anything else in its place, is a fault.
+ * anything else in its place, is a fault, and so is a key that a stat, an `Opened`, a `DirPage`,
+ * or a listing's entry `{ name, ino, file_type }` does not take.
  */
 export interface HandleFileProvider {
   handle(request: FileRequest): unknown | Promise<unknown>;
