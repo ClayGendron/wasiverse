@@ -16,11 +16,11 @@ PLATFORM = "src/wasi_python/_platform.py"
 def _copy(tmp_path: Path) -> Path:
     """The package and its configuration, as the passes read them in the repository."""
     shutil.copytree(
-        paths.REPO / "src" / "wasi_python",
+        paths.PROJECT / "src" / "wasi_python",
         tmp_path / "src" / "wasi_python",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
-    shutil.copy2(paths.REPO / "pyproject.toml", tmp_path / "pyproject.toml")
+    shutil.copy2(paths.PROJECT / "pyproject.toml", tmp_path / "pyproject.toml")
     return tmp_path
 
 

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from harness import wasm
 
-LIST = Path(__file__).resolve().parents[2] / "recipes" / "guest-imports.txt"
+LIST = Path(__file__).resolve().parents[3] / "recipes" / "guest-imports.txt"
 
 
 def listed(path: Path = LIST) -> Counter[tuple[str, str]]:

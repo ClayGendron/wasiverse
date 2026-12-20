@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import paths, scan
+from harness import needs, paths, scan
 
 ENV = {
     "SOURCE_DATE_EPOCH": "1767225600",
@@ -189,14 +189,17 @@ def _inputs(**changes) -> dict:
         "tests_names": sorted(p.name for p in tests.iterdir() if p.suffix == ".py" or p.is_dir()),
         "gate_imports": scan.local_import_files(paths.REPO, sk.GATE_ROOT, sk.GATES),
         "root_names": sorted({rel.split("/")[0] for rel in paths.tracked_files()}),
-        "pyproject_text": (paths.REPO / "pyproject.toml").read_text(),
-        "members": scan.workspace_members(paths.REPO, (paths.REPO / "pyproject.toml").read_text()),
+        "pyproject_text": (paths.PROJECT / "pyproject.toml").read_text(),
+        "members": scan.workspace_members(
+            paths.PROJECT, (paths.PROJECT / "pyproject.toml").read_text()
+        ),
     }
     out.update(changes)
     return out
 
 
 def test_the_real_inputs_pass() -> None:
+    needs.need("release workflow")
     assert scan.set_key_errors(**_inputs()) == []
 
 
@@ -284,6 +287,7 @@ KEY_MUTANTS = {
 def test_a_workspace_of_members_is_no_setting_the_build_reads() -> None:
     """The workspace's members and sources that name a member are project tables: the build's
     `uv pip install -r` reads neither, so the key needs no pyproject.toml for them."""
+    needs.need("release workflow")
     base = _inputs()
     errors = scan.set_key_errors(
         **{**base, "pyproject_text": PROJECT + WORKSPACE, "members": {"tests/a": "a"}}
@@ -294,6 +298,7 @@ def test_a_workspace_of_members_is_no_setting_the_build_reads() -> None:
 def test_a_workspace_source_must_name_a_member() -> None:
     """`{ workspace = true }` under a name no member's project has would make uv look the name up
     elsewhere, so K11 holds each source to a member's own name."""
+    needs.need("release workflow")
     base = _inputs()
     text = PROJECT + WORKSPACE + "b = { workspace = true }\n"
     errors = scan.set_key_errors(**{**base, "pyproject_text": text, "members": {"tests/a": "a"}})
@@ -304,6 +309,7 @@ def test_a_workspace_source_must_name_a_member() -> None:
 
 @pytest.mark.parametrize("case", KEY_MUTANTS)
 def test_each_key_mutant_is_named(case) -> None:
+    needs.need("release workflow")
     change, want = KEY_MUTANTS[case]
     base = _inputs()
     errors = scan.set_key_errors(**{**base, **change(base)})
@@ -323,6 +329,7 @@ def _reuse(release: str | None = None, cache: str | None = None) -> list[str]:
 
 
 def test_the_real_workflows_pass() -> None:
+    needs.need("release workflow")
     assert _reuse() == []
 
 
@@ -453,6 +460,7 @@ REUSE_MUTANTS = {
 
 @pytest.mark.parametrize("case", REUSE_MUTANTS)
 def test_each_reuse_mutant_is_named(case) -> None:
+    needs.need("release workflow")
     run, want = REUSE_MUTANTS[case]
     errors = run()
     assert any(e.startswith(want) for e in errors), errors

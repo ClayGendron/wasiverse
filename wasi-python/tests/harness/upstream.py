@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath
 
 from harness import litter, paths, scan
 
-HERE = paths.REPO / "tests" / "upstream"
+HERE = paths.PROJECT / "tests" / "upstream"
 KIT = HERE / "kit.txt"
 EXPECTED = HERE / "expected"
 WHEELS = paths.BUILD / "upstream" / "wheels"
@@ -1096,7 +1096,7 @@ def rule_errors(
     gap_checks: set[str],
     *,
     expected_dir: Path = EXPECTED,
-    repo: Path = paths.REPO,
+    repo: Path = paths.PROJECT,
     members: dict[str, set[str]] | None = None,
     sources: dict[str, dict[str, str]] | None = None,
     systems_of: dict[str, set[str]] | None = None,

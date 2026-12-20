@@ -54,7 +54,7 @@ def test_every_mirror_is_this_repositorys_release_asset_of_its_pin() -> None:
     asset of this repository's dated test-sources release, under the pin's own name."""
     import tomllib
 
-    project = tomllib.loads((paths.REPO / "pyproject.toml").read_text())["project"]
+    project = tomllib.loads((paths.PROJECT / "pyproject.toml").read_text())["project"]
     errors = scan.mirror_errors(DOWNLOAD_SCRIPT, project["urls"]["Repository"])
     assert not errors, scan.report(errors)
 
@@ -269,7 +269,7 @@ def test_the_openblas_patches_are_what_their_script_makes() -> None:
     )
     assert made.returncode == 0, made.stderr[-1500:]
     carried = paths.REPO / "recipes" / "patches" / "OpenBLAS-0.3.34"
-    drafts = paths.REPO / "context" / "upstream" / "patches" / "OpenBLAS-0.3.34"
+    drafts = paths.PROJECT / "context" / "upstream" / "patches" / "OpenBLAS-0.3.34"
     assert sorted(p.name for p in carried.glob("*.patch")) == list(OPENBLAS_PATCHES)
     errors = []
     for name in OPENBLAS_PATCHES:
@@ -318,6 +318,7 @@ def test_release_workflow_rebuilds_on_two_more_hosts() -> None:
     """An arm64 macOS runner and an x86_64 Linux runner rebuild the set beside the build, each
     within its own time limit and printing its core count and binfmt_misc entries, and nothing is
     signed or published until each one's SHA256SUMS and wheel equal the set's."""
+    needs.need("release workflow")
     workflow = paths.REPO / ".github" / "workflows" / "wasi-python-release.yml"
     errors = scan.rebuild_gate_errors(workflow.read_text())
     assert not errors, scan.report(errors)
@@ -492,7 +493,7 @@ def test_every_build_python_is_pinned() -> None:
 # paths and named by its hash, compiled 64 times by each unpacked clang in the set's exception
 # mode. wasi-sdk 33's clang (LLVM 22.1.0) nests its try_table blocks by heap address and gives
 # two objects; LLVM's fd76c9bd (in wasi-sdk 34) gives one.
-TRY_TABLE_FIXTURE = paths.REPO / "tests" / "fixtures" / "try-table-order.ll"
+TRY_TABLE_FIXTURE = paths.PROJECT / "tests" / "fixtures" / "try-table-order.ll"
 TRY_TABLE_SHA256 = "63a709ecfd611ccbe7d2beb4d5c5c2b85e450fa2217296d117957b398ee138a3"
 TRY_TABLE_RUNS = 64
 TRY_TABLE_FLAGS = (
@@ -645,7 +646,7 @@ def test_one_qhull_is_linked() -> None:
     assert not errors, scan.report(errors)
 
 
-CPYTHON_CONFIGURE = paths.REPO / "tests" / "cpython_configure.txt"
+CPYTHON_CONFIGURE = paths.PROJECT / "tests" / "cpython_configure.txt"
 
 
 def _pyconfig() -> Path:

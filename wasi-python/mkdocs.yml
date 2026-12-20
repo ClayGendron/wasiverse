@@ -1,17 +1,14 @@
-# wasi-python's documentation site, from its pages in docs/ outside docs/wasiverse/, built from
-# the repository's root, where its changelog snippet is found, with
-# `UV_PROJECT_ENVIRONMENT=build/docs-venv uv run --group docs mkdocs build --strict -f wasi-python/mkdocs.yml -d ../build/wasi-python-site`:
+# wasi-python's documentation site, from docs/, built from this folder, where its changelog
+# snippet is found, with
+# `UV_PROJECT_ENVIRONMENT=build/docs-venv uv run --group docs mkdocs build --strict -d build/site`:
 # in an environment of its own, since the docs group brings platformdirs, which registers a
 # pytest plugin, and the judge refuses a run a foreign plugin steers. If a build was made in
-# `.venv`, `uv sync --locked` removes the group. Built strictly on every pull request by
-# .github/workflows/docs.yml and never deployed: the root's site is wasiverse's until wasi-python
-# is broken off. Only settings that Zensical also reads are used, so the site can move to it
+# `.venv`, `uv sync --locked` removes the group. Never deployed from this repository, whose site
+# is wasiverse's. Only settings that Zensical also reads are used, so the site can move to it
 # without a rewrite.
 site_name: wasi-python
 site_description: A statically linked CPython for WebAssembly hosts, with the scientific Python stack compiled in.
-docs_dir: ../docs
-exclude_docs: |
-  wasiverse/
+docs_dir: docs
 site_url: https://claygendron.github.io/wasi-python/
 repo_url: https://github.com/ClayGendron/wasi-python
 repo_name: ClayGendron/wasi-python

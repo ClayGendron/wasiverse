@@ -24,7 +24,7 @@ B = "tests/checks/test_v1_5_x.py::test_tree"  # the build shard only
 GOAL = sorted([A, D, ORACLE, U, B])
 FILES = sorted({n.split("::")[0] for n in GOAL} | {"tests/unit/test_u.py"})
 DARWIN, LINUX, WIN = "darwin-arm64", "linux-x86_64", "win32-amd64"
-SCRIPT = str(paths.REPO / "tests" / "harness" / "sameness.py")
+SCRIPT = str(paths.PROJECT / "tests" / "harness" / "sameness.py")
 
 
 def _pass(**metrics) -> dict:

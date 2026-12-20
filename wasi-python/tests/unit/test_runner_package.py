@@ -19,7 +19,7 @@ from pathlib import Path
 
 from harness import paths, scan
 
-PACKAGE = paths.REPO / "src" / "wasi_python"
+PACKAGE = paths.PROJECT / "src" / "wasi_python"
 NAME = "wasi_python"
 
 # The order: a module imports only modules before it. The engine's pin and the process state's
@@ -321,7 +321,7 @@ def test_a_module_imports_by_name_only_what_never_changes() -> None:
     """The two forms: a `from wasi_python._x import name` binds a class, an alias, an
     immutable constant or a sentinel; a function, a hook and every mutable object is reached as
     `_x.name`, so a re-made lock, a replaced seam or a cleared cache is seen by every caller."""
-    errors = _by_name_errors(PACKAGE) + _seam_errors(PACKAGE, paths.REPO / "tests")
+    errors = _by_name_errors(PACKAGE) + _seam_errors(PACKAGE, paths.PROJECT / "tests")
     assert not errors, scan.report(errors)
 
 

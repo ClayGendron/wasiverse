@@ -13,7 +13,7 @@ from harness import paths
 
 def _module():
     spec = importlib.util.spec_from_file_location(
-        "wasi_python_pypi_readback_unit", paths.REPO / "release" / "pypi_readback.py"
+        "wasi_python_pypi_readback_unit", paths.PROJECT / "release" / "pypi_readback.py"
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

@@ -560,7 +560,7 @@ def test_the_removal_rows_may_be_blocked_on_windows_alone() -> None:
 
     from harness import needs
 
-    path = paths.REPO / "tests" / "checks" / "test_v1_4_embedding.py"
+    path = paths.PROJECT / "tests" / "checks" / "test_v1_4_embedding.py"
     spec = importlib.util.spec_from_file_location("embedding_094", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1797,6 +1797,7 @@ def test_prove_set_runs_from_the_command_line(tmp_path, monkeypatch, capsys) -> 
     the bytes; one line names the first mismatch, and the exit code is not zero."""
     repo = _tagged(tmp_path, monkeypatch)
     monkeypatch.setattr(paths, "REPO", repo)
+    monkeypatch.setattr(paths, "PROJECT", repo)
     assert gather.main(["--prove-set", "--tree-only"]) == 0
     assert gather.main(["--prove-set", S, W]) == 0
     capsys.readouterr()

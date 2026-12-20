@@ -2716,7 +2716,7 @@ def test_a_drive_prefixed_name_stays_in_its_folder(tmp_path, where, mounted) -> 
         "rows": _drive_rows(drive, token),
     }
     (tmp_path / "plan.json").write_text(json.dumps(plan))
-    tests = str(paths.REPO / "tests")
+    tests = str(paths.PROJECT / "tests")
     argv = [str(temp), str(module), str(tmp_path / "plan.json"), where, "1" if mounted else "0"]
     out = subprocess.run(
         [sys.executable, "-c", DRIVE, *argv, tests],
@@ -2887,7 +2887,7 @@ def test_a_writable_root_mount_keeps_the_runtime_and_other_grants(guest_workdir,
     import; the placeholder is empty while the guest writes and gone after."""
     _run()
     scratch = Path(tempfile.mkdtemp(prefix="writable-root-", dir=guest_workdir))
-    tests = str(paths.REPO / "tests")
+    tests = str(paths.PROJECT / "tests")
     out = subprocess.run(
         [sys.executable, "-c", WRITABLE_ROOT, str(scratch), "1" if snapshot else "0", tests],
         capture_output=True,
@@ -3029,7 +3029,7 @@ def test_a_stopped_host_gets_no_write_back(case, want) -> None:
     the hook run_async registers for the interpreter's exit makes no content write."""
     _run()
     out = subprocess.run(
-        [sys.executable, "-c", STOPPED, case, str(paths.REPO / "tests")],
+        [sys.executable, "-c", STOPPED, case, str(paths.PROJECT / "tests")],
         capture_output=True,
         text=True,
         timeout=120,

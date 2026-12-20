@@ -157,7 +157,7 @@ def test_the_runner_lets_the_adapters_import_error_through(monkeypatch) -> None:
 
 
 def test_the_pin_is_written_the_same_in_three_places(monkeypatch) -> None:
-    project = tomllib.loads((paths.REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    project = tomllib.loads((paths.PROJECT / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["dependencies"] == [ffi.PIN]
     monkeypatch.setitem(sys.modules, "wasmtime", None)
     with pytest.raises(ImportError) as info:
@@ -216,7 +216,7 @@ def test_the_pin_needs_no_wasmtime() -> None:
     )
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    project = tomllib.loads((paths.REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    project = tomllib.loads((paths.PROJECT / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["dependencies"] == [out.stdout.strip()], out.stdout
 
 

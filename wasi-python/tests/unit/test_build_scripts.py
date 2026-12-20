@@ -1301,7 +1301,7 @@ def _shell_get(tmp_path: Path, shell: str, served: dict[str, bytes]) -> tuple[li
 def _python_get(tmp_path: Path, monkeypatch, served: dict[str, bytes]) -> tuple[list[str], str]:
     """The judge's `fetch_first` on the same case: the URLs asked, in order, and its message."""
     spec = importlib.util.spec_from_file_location(
-        "upstream_fetch_mirror", paths.REPO / "tests" / "upstream" / "fetch.py"
+        "upstream_fetch_mirror", paths.PROJECT / "tests" / "upstream" / "fetch.py"
     )
     fetch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fetch)

@@ -244,7 +244,7 @@ def test_public_docs_name_nothing_internal() -> None:
     constants = api.internal_constants()
     # Both public pages that carry code: the README and the generated API reference.
     in_readme = api.readme_hits(paths.README.read_text(encoding="utf-8"), constants)
-    page = api.PAGE.relative_to(paths.REPO).as_posix()
+    page = api.PAGE.relative_to(paths.PROJECT).as_posix()
     in_readme += api.readme_hits(api.PAGE.read_text(encoding="utf-8"), constants, page)
     assert not in_docstrings and not in_readme, (
         f"public docstrings: {len(in_docstrings)}, pages: {len(in_readme)}; "
@@ -286,8 +286,8 @@ def test_public_annotations_resolve() -> None:
 
 def test_the_package_is_typed() -> None:
     marker = "src/wasi_python/py.typed"
-    assert (paths.REPO / marker).is_file(), f"{marker} is missing"
-    assert marker in paths.tracked_files(marker), f"{marker} is not tracked"
+    assert (paths.PROJECT / marker).is_file(), f"{marker} is missing"
+    assert marker in paths.project_files(marker), f"{marker} is not tracked"
 
 
 # -------------------------------------------------------------------------------------------------
@@ -296,7 +296,7 @@ def test_the_package_is_typed() -> None:
 
 def test_the_readme_reference_matches_the_api() -> None:
     """The API reference page carries exactly one generated block, equal to the live surface."""
-    page = api.PAGE.relative_to(paths.REPO).as_posix()
+    page = api.PAGE.relative_to(paths.PROJECT).as_posix()
     text = api.PAGE.read_text(encoding="utf-8") if api.PAGE.is_file() else ""
     count, block = api.readme_block(text)
     assert count == 1 and block is not None, f"{page} has {count} api reference blocks"

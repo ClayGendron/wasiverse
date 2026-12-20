@@ -41,7 +41,7 @@ def test_a_long_specification_is_named_never_failed(capsys) -> None:
 
 
 def test_specifications_have_no_open_question() -> None:
-    docs = sorted(SPECS.glob("*.md")) + [paths.README, paths.REPO / "AGENTS.md"]
+    docs = sorted(SPECS.glob("*.md")) + [paths.README]
     hits = [h for d in docs for h in scan.open_question_hits(d)]
     assert not hits, scan.report(hits)
 
@@ -142,8 +142,8 @@ def test_code_outside_src_names_no_context_document() -> None:
     allowed = {(path, phrase) for path, phrase, _ in CONTEXT_CITATION_ALLOWED}
     used: set[tuple[str, str]] = set()
     hits = []
-    for p in scan.context_citation_files(paths.REPO):
-        where = scan.rel(p, paths.REPO)
+    for p in scan.context_citation_files(paths.PROJECT):
+        where = scan.rel(p, paths.PROJECT)
         for line, rule, phrase in scan.context_citation_hits(p):
             if (where, phrase) in allowed:
                 used.add((where, phrase))
@@ -204,8 +204,8 @@ def test_no_string_names_a_context_document() -> None:
     allowed = {(path, phrase) for path, phrase, _ in STRING_CITATION_ALLOWED}
     used: set[tuple[str, str]] = set()
     hits = []
-    for p in scan.string_citation_files(paths.REPO, STRING_RULE_LATER):
-        where = scan.rel(p, paths.REPO)
+    for p in scan.string_citation_files(paths.PROJECT, STRING_RULE_LATER):
+        where = scan.rel(p, paths.PROJECT)
         for line, rule, phrase in scan.string_citation_hits(p):
             if (where, phrase) in allowed:
                 used.add((where, phrase))
@@ -222,7 +222,7 @@ def test_release_notes_name_no_context_document() -> None:
     review, numbered question, path under the knowledge tree or finding, by the same regexes the
     README and the site are read with, and no reserved embedder name. The sections published
     before the reader's notes began are not read."""
-    hits = scan.release_note_hits(paths.REPO)
+    hits = scan.release_note_hits(paths.PROJECT)
     assert not hits, scan.report(hits)
 
 
@@ -236,9 +236,9 @@ def test_markdown_paragraphs_are_one_line_each() -> None:
     joins what this finds."""
     from harness import wrap
 
-    roots = [*sorted(paths.REPO.glob("*.md")), *sorted(paths.README.parent.glob("*.md"))]
-    roots += [paths.REPO / "docs", paths.CONTEXT]
-    hits = wrap.findings(roots, lambda p: scan.rel(p, paths.REPO))
+    roots = [*sorted(paths.PROJECT.glob("*.md"))]
+    roots += [paths.PROJECT / "docs", paths.CONTEXT]
+    hits = wrap.findings(roots, lambda p: scan.rel(p, paths.PROJECT))
     assert not hits, scan.report(hits)
 
 
@@ -309,14 +309,16 @@ def _citation_hits(root: Path) -> list[str]:
             for kind, pattern in CITATION_KINDS.items():
                 for m in pattern.finditer(text):
                     if m.group(0) not in allowed:
-                        hits.append(f"{scan.rel(path, paths.REPO)}:{line}: {kind} {m.group(0)!r}")
+                        hits.append(
+                            f"{scan.rel(path, paths.PROJECT)}:{line}: {kind} {m.group(0)!r}"
+                        )
     return hits
 
 
 def test_src_names_no_context_document() -> None:
     """No specification number, decision number, constitution, memo, review, numbered question,
     `context/` path or finding ID in any comment or docstring of any `.py` under `src/`."""
-    hits = _citation_hits(paths.REPO / "src")
+    hits = _citation_hits(paths.PROJECT / "src")
     assert not hits, scan.report(hits)
 
 
@@ -344,9 +346,9 @@ def _page_of(link: str) -> Path:
     ends the sentence the link closes is not part of the path."""
     rel = link.split("#", 1)[0].rstrip(".").strip("/")
     if not rel:
-        return paths.REPO / "docs" / "index.md"
-    page = paths.REPO / "docs" / f"{rel}.md"
-    return page if page.is_file() else paths.REPO / "docs" / rel / "index.md"
+        return paths.PROJECT / "docs" / "index.md"
+    page = paths.PROJECT / "docs" / f"{rel}.md"
+    return page if page.is_file() else paths.PROJECT / "docs" / rel / "index.md"
 
 
 def test_src_points_at_the_site_not_the_readme() -> None:
@@ -356,14 +358,14 @@ def test_src_points_at_the_site_not_the_readme() -> None:
     a page that moves or goes turns this red before a reader meets the dead link."""
     mkdocs = paths.README.parent / "mkdocs.yml"
     site_url = re.search(r"^site_url:\s*(\S+)", mkdocs.read_text(), re.M)
-    where = scan.rel(mkdocs, paths.REPO)
+    where = scan.rel(mkdocs, paths.PROJECT)
     hits = [] if site_url and site_url[1] == SITE else [f"{where}: site_url is not {SITE}"]
-    sources = sorted(p for p in scan.files_under(paths.REPO / "src", ".") if p.suffix == ".py")
+    sources = sorted(p for p in scan.files_under(paths.PROJECT / "src", ".") if p.suffix == ".py")
     texts = [(p, line, text) for p in sources for line, text in _src_text(p)]
     for page in (paths.README, paths.README.parent / "SECURITY.md"):
         texts += [(page, n, text) for n, text in enumerate(page.read_text().splitlines(), 1)]
     for path, line, text in texts:
-        name = scan.rel(path, paths.REPO)
+        name = scan.rel(path, paths.PROJECT)
         if path.suffix == ".py":
             for m in re.finditer("README", text):
                 at = line + text[: m.start()].count("\n")
@@ -378,6 +380,6 @@ def test_src_points_at_the_site_not_the_readme() -> None:
 def test_a_site_link_that_ends_a_sentence_names_its_page() -> None:
     """A link written at the end of a sentence carries the full stop into the match; the page it
     names is the one before the stop."""
-    building = paths.REPO / "docs" / "contributing" / "building.md"
+    building = paths.PROJECT / "docs" / "contributing" / "building.md"
     assert _page_of("contributing/building/.") == building
     assert _page_of("contributing/building/#build-the-artifacts") == building

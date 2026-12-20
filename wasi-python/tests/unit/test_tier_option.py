@@ -17,7 +17,7 @@ def _pytest(*args: str) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args],
-        cwd=paths.REPO,
+        cwd=paths.PROJECT,
         env=env,
         capture_output=True,
         text=True,
@@ -47,7 +47,7 @@ def test_the_wheel_declares_no_pytest11_entry_point(tmp_path: Path) -> None:
     r = subprocess.run(
         [uv, "build", "--wheel", "--out-dir", str(tmp_path), "--no-progress"]
         + ["--build-constraints", "release/build-constraints.txt", "--require-hashes"],
-        cwd=paths.REPO,
+        cwd=paths.PROJECT,
         capture_output=True,
         text=True,
         check=False,
@@ -66,7 +66,7 @@ def test_a_copy_of_the_options_module_steers_only_with_the_judges_bytes(tmp_path
     from harness import plugin
 
     files = paths.judge_files()
-    real = paths.REPO / plugin.JUDGE_OPTIONS
+    real = paths.PROJECT / plugin.JUDGE_OPTIONS
     same = tmp_path / "same" / real.name
     same.parent.mkdir()
     same.write_bytes(real.read_bytes())

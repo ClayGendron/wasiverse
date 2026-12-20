@@ -405,7 +405,7 @@ def test_kit_extra_takes_pure_wheels_and_one_pure_sdist() -> None:
 
 
 _fspec = importlib.util.spec_from_file_location(
-    "upstream_fetch_pure", paths.REPO / "tests" / "upstream" / "fetch.py"
+    "upstream_fetch_pure", paths.PROJECT / "tests" / "upstream" / "fetch.py"
 )
 fetch = importlib.util.module_from_spec(_fspec)
 _fspec.loader.exec_module(fetch)
@@ -541,7 +541,7 @@ def test_a_tests_line_needs_its_pin_and_a_forges_archive_its_tag_name(tmp_path) 
 
 
 def test_the_pure_packages_are_suites_and_none_waits() -> None:
-    entries = tomllib.loads((paths.REPO / "tests" / "upstream" / "packages.toml").read_text())
+    entries = tomllib.loads((paths.PROJECT / "tests" / "upstream" / "packages.toml").read_text())
     entries = entries["package"]
     assert {p: entries[p]["kind"] for p in upstream.PURE_SUITES} == dict.fromkeys(
         upstream.PURE_SUITES, "suite"

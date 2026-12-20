@@ -1261,7 +1261,8 @@ def test_a_regrtest_suite_has_no_fuel_facts_and_caps_count_them(work) -> None:
         **{**_cfg("python").__dict__, "runner": "regrtest", "fuel_facts": [_fact()]}
     )
     assert any(
-        "only a pytest suite" in e for e in upstream.fact_errors("python", py, upstream.paths.REPO)
+        "only a pytest suite" in e
+        for e in upstream.fact_errors("python", py, upstream.paths.PROJECT)
     )
     big = _fact(fuel=3 * 10**12)
     errors = upstream.rule_errors(

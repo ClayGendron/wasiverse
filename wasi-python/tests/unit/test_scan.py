@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import jobs, paths, scan
+from harness import jobs, needs, paths, scan
 
 
 def write(base: Path, rel: str, text: str) -> Path:
@@ -2183,7 +2183,7 @@ def test_private_engine_hits_each_alternation_once_and_the_exempt_files_not(work
     hits = scan.private_engine_hits(work, ["src", "tests"], exempt)
     assert hits == [f"src/wasi_python/runner.py:{n}: {lines[n - 1]}" for n in range(1, 7)]
     own = ["tests/harness/scan.py", "tests/unit/test_scan.py"]
-    real = scan.private_engine_hits(paths.REPO, own, ())
+    real = scan.private_engine_hits(paths.PROJECT, own, ())
     assert real == [], real  # the rule's own files avoid the rule
 
 
@@ -2685,7 +2685,9 @@ def test_step_folder_with_a_command_substitution_is_unresolved(work) -> None:
 # release judges in parallel shards (acceptance 5). The good workflow is the real one; each variant
 # breaks one rule of release_shard_errors, or one of the signing ties' widened rules.
 
-REAL_WORKFLOW = (paths.REPO / ".github" / "workflows" / "wasi-python-release.yml").read_text()
+REAL_WORKFLOW = (
+    paths.RELEASE_WORKFLOW_FILE.read_text() if paths.RELEASE_WORKFLOW_FILE.is_file() else ""
+)
 WASM_STEP = (
     "      - name: The SHA-256 of python.wasm, handed to the gather\n"
     "        id: wasm\n"
@@ -2719,6 +2721,7 @@ def _shard_errors(text: str) -> list[str]:
 
 
 def test_the_real_workflow_passes_every_release_scan() -> None:
+    needs.need("release workflow")
     assert _shard_errors(REAL_WORKFLOW) == []
     assert _binding(REAL_WORKFLOW) == []
     assert scan.release_attestation_errors(REAL_WORKFLOW) == []
@@ -2957,6 +2960,7 @@ BAD_SHARDS = [
     ("job", "old", "new", "error"), BAD_SHARDS, ids=[b[3] + b[1][:30] for b in BAD_SHARDS]
 )
 def test_release_shard_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = _shard_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -2987,6 +2991,7 @@ BAD_COVERAGE = [
 
 
 def test_the_real_workflow_folds_the_coverage_job() -> None:
+    needs.need("release workflow")
     assert scan.coverage_errors(REAL_WORKFLOW) == []
     errors = scan.coverage_errors(
         REAL_WORKFLOW.replace("\n  gather:\n", "\n" + COVERAGE_JOB + "\n  gather:\n", 1)
@@ -2998,23 +3003,27 @@ def test_the_real_workflow_folds_the_coverage_job() -> None:
     ("job", "old", "new", "error"), BAD_COVERAGE, ids=[b[3] for b in BAD_COVERAGE]
 )
 def test_the_coverage_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = scan.coverage_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
 
 def test_the_python_wasm_hash_must_come_before_the_upload() -> None:
+    needs.need("release workflow")
     errors = _shard_errors(_without_wasm_then_late(REAL_WORKFLOW))
     assert any(e.startswith("rule 6:") for e in errors), errors
 
 
 def test_the_set_sums_hash_must_come_before_the_upload() -> None:
     """Hashed after the upload, it could name a file other than the one uploaded."""
+    needs.need("release workflow")
     errors = _shard_errors(_without_set_sums_then_late(REAL_WORKFLOW))
     assert any(e.startswith("rule 6:") for e in errors), errors
 
 
 def test_the_gather_guards_the_set_sums_hash() -> None:
     """The gather's guard step tests SET_SUMS_SHA256 as 64 hex, with WASM_SHA256."""
+    needs.need("release workflow")
     guard = scan.workflow_step_script(
         REAL_WORKFLOW, "gather", "The build job handed on python.wasm's SHA-256 and its set's"
     )
@@ -3023,6 +3032,7 @@ def test_the_gather_guards_the_set_sums_hash() -> None:
 
 
 def test_a_gather_holding_the_assets_breaks_rule_16_too() -> None:
+    needs.need("release workflow")
     text = _in_job(REAL_WORKFLOW, "gather", "      - name: The gather\n", ASSETS_IN_GATHER)
     errors = _binding(text)
     assert any(e.startswith("rule 16: gather holds the build's files") for e in errors), errors
@@ -3041,6 +3051,7 @@ ARM64_SUMS_IDS = "artifact-ids: ${{ needs.rebuild-macos-arm64.outputs.sums-id }}
 
 
 def test_a_list_of_ids_from_two_jobs_or_with_one_unguarded_is_refused() -> None:
+    needs.need("release workflow")
     mixed = _in_job(
         REAL_WORKFLOW,
         "same-bytes",
@@ -3057,6 +3068,7 @@ def test_a_list_of_ids_from_two_jobs_or_with_one_unguarded_is_refused() -> None:
 def test_records_are_read_by_name_in_the_gather_alone() -> None:
     """A download by name binds the record to the leg that uploaded under it; anywhere else, or
     by another name, it is a download not by one id."""
+    needs.need("release workflow")
     by_name = _in_job(
         REAL_WORKFLOW,
         "same-bytes",
@@ -3714,6 +3726,7 @@ BAD_TIER = [
     ("job", "old", "new", "error"), BAD_TIER, ids=[b[3] + b[1][:30] for b in BAD_TIER]
 )
 def test_the_release_tier_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = _shard_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -3721,6 +3734,7 @@ def test_the_release_tier_scan_names_each_breach(job, old, new, error) -> None:
 def test_a_guard_loop_names_only_ids_its_step_binds() -> None:
     """A guard that loops over a variable its env no longer sets tests an empty string, and the
     job fails on every run: the scan names it."""
+    needs.need("release workflow")
     extra = '"$X86_64_WHEEL_ID"; do'
     text = _in_job(REAL_WORKFLOW, "same-bytes", extra, '"$X86_64_WHEEL_ID" "$GONE_ID"; do')
     errors = _binding(text)
@@ -3734,7 +3748,7 @@ def _ci_plan():
     import sys
 
     spec = importlib.util.spec_from_file_location(
-        "release_ci_plan_scan", paths.REPO / "release" / "ci_plan.py"
+        "release_ci_plan_scan", paths.PROJECT / "release" / "ci_plan.py"
     )
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod  # dataclasses look their module up here
@@ -3823,6 +3837,7 @@ BAD_CI_STATUS = [
     ("job", "old", "new", "error"), BAD_CI_STATUS, ids=[b[3] for b in BAD_CI_STATUS]
 )
 def test_the_ci_status_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = scan.ci_status_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -3875,6 +3890,7 @@ BAD_TAG_RUN = [
 
 
 def test_the_real_workflow_holds_the_tag_run_rules() -> None:
+    needs.need("release workflow")
     assert scan.tag_run_errors(REAL_WORKFLOW) == []
 
 
@@ -3882,6 +3898,7 @@ def test_the_real_workflow_holds_the_tag_run_rules() -> None:
     ("job", "old", "new", "error"), BAD_TAG_RUN, ids=[b[3] for b in BAD_TAG_RUN]
 )
 def test_the_tag_run_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = scan.tag_run_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -3945,11 +3962,13 @@ BAD_REUSE = [
 
 
 def test_the_real_workflow_holds_the_reuse_rules() -> None:
+    needs.need("release workflow")
     assert _reuse_errors(REAL_WORKFLOW) == []
 
 
 @pytest.mark.parametrize(("job", "old", "new", "error"), BAD_REUSE, ids=[b[3] for b in BAD_REUSE])
 def test_the_reuse_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = _reuse_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -3957,6 +3976,7 @@ def test_the_reuse_scan_names_each_breach(job, old, new, error) -> None:
 def test_a_job_of_its_own_that_builds_from_the_pins_is_named() -> None:
     """The build shard runs in the x86_64 rebuild: a build-shard job compiling a fourth time is
     a breach."""
+    needs.need("release workflow")
     start = REAL_WORKFLOW.index("\n  rebuild-macos-arm64:\n")
     end = REAL_WORKFLOW.index("\n  same-bytes:\n")
     extra = REAL_WORKFLOW[start:end].replace("  rebuild-macos-arm64:", "  build-shard:", 1)
@@ -3966,11 +3986,13 @@ def test_a_job_of_its_own_that_builds_from_the_pins_is_named() -> None:
 
 
 def test_the_build_shard_runs_before_the_x86_64_rebuilds_wheel() -> None:
+    needs.need("release workflow")
     errors = _reuse_errors(_shard_after_the_wheel(REAL_WORKFLOW))
     assert any(e.startswith("R4: rebuild-linux-x86-64 does not run, in order") for e in errors)
 
 
 def test_a_paths_filter_or_another_concurrency_is_named() -> None:
+    needs.need("release workflow")
     filtered = REAL_WORKFLOW.replace(
         "    branches: [dev, main]\n", "    branches: [dev, main]\n    paths: [src/**]\n", 1
     )
@@ -4314,6 +4336,7 @@ def test_wget_is_named(work, line) -> None:
 
 
 def test_the_real_workflows_accept_jobs_hold() -> None:
+    needs.need("release workflow")
     assert scan.accept_job_errors(REAL_WORKFLOW) == []
 
 
@@ -4345,6 +4368,7 @@ BAD_ACCEPT = [
 
 @pytest.mark.parametrize(("job", "old", "new", "error"), BAD_ACCEPT, ids=[b[3] for b in BAD_ACCEPT])
 def test_the_accept_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = scan.accept_job_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -4353,17 +4377,21 @@ def test_the_accept_push_runs_on_a_push_alone() -> None:
     """After the release pull request accept-record runs and accept-push does not: on a
     pull_request run the accept environment would be refused, and its workflow file is the pull
     request's own."""
+    needs.need("release workflow")
     text = REAL_WORKFLOW.replace(
         " && github.event_name == 'push' && needs.accept-record", " && needs.accept-record"
     )
     assert any(e.startswith("accept-push's if:") for e in scan.accept_job_errors(text))
 
 
-REAL_ACCEPT_RELEASE = (paths.REPO / ".github" / "workflows" / "accept-release.yml").read_text()
+REAL_ACCEPT_RELEASE = (
+    paths.ACCEPT_WORKFLOW_FILE.read_text() if paths.ACCEPT_WORKFLOW_FILE.is_file() else ""
+)
 JUDGED_TIP = 'if [ "$tip" != "$JUDGED" ]; then'
 
 
 def test_the_real_release_acceptance_holds() -> None:
+    needs.need("acceptance workflow")
     assert scan.accept_release_errors(REAL_ACCEPT_RELEASE) == []
 
 
@@ -4399,12 +4427,14 @@ BAD_ACCEPT_RELEASE = [
     ("old", "new", "error"), BAD_ACCEPT_RELEASE, ids=[b[2] + b[0][:20] for b in BAD_ACCEPT_RELEASE]
 )
 def test_the_release_acceptance_scan_names_each_breach(old, new, error) -> None:
+    needs.need("acceptance workflow")
     assert old in REAL_ACCEPT_RELEASE, old
     errors = scan.accept_release_errors(REAL_ACCEPT_RELEASE.replace(old, new, 1))
     assert any(e.startswith(error) for e in errors), errors
 
 
 def test_only_the_release_acceptance_may_hold_the_key_beside_accept_push() -> None:
+    needs.need("acceptance workflow", "release workflow")
     others = {"accept-release.yml": REAL_ACCEPT_RELEASE, "docs.yml": "environment: accept\n"}
     errors = scan.accept_job_errors(REAL_WORKFLOW, others)
     assert errors == [
@@ -4413,6 +4443,7 @@ def test_only_the_release_acceptance_may_hold_the_key_beside_accept_push() -> No
 
 
 def test_another_job_in_the_accept_environment_is_named() -> None:
+    needs.need("release workflow")
     text = _in_job(
         REAL_WORKFLOW,
         "verify",
@@ -4424,10 +4455,12 @@ def test_another_job_in_the_accept_environment_is_named() -> None:
 
 
 def test_the_real_workflows_weekly_run_holds() -> None:
+    needs.need("release workflow")
     assert scan.weekly_errors(REAL_WORKFLOW) == []
 
 
 def test_the_real_workflows_red_run_issue_holds() -> None:
+    needs.need("release workflow")
     assert scan.red_run_issue_errors(REAL_WORKFLOW) == []
 
 
@@ -4439,6 +4472,7 @@ BAD_WEEKLY = [
 
 @pytest.mark.parametrize(("job", "old", "new", "error"), BAD_WEEKLY, ids=[b[3] for b in BAD_WEEKLY])
 def test_the_weekly_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = scan.weekly_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -4464,6 +4498,7 @@ BAD_RED_RUN = [
     ids=[b[3] + str(i) for i, b in enumerate(BAD_RED_RUN)],
 )
 def test_the_red_run_issue_scan_names_each_breach(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = scan.red_run_issue_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -4475,6 +4510,8 @@ SCHEDULE = {"event_name": "schedule", "ref": "refs/heads/dev", "ref_type": "bran
 
 
 def test_the_red_run_issue_opens_on_a_red_merge_or_weekly_run_and_closes_on_a_green_merge() -> None:
+    needs.need("release workflow")
+
     def acts(outputs, context, red):
         return scan.red_run_issue_acts(REAL_WORKFLOW, outputs, context, red)
 
@@ -4490,6 +4527,8 @@ def test_the_red_run_issue_opens_on_a_red_merge_or_weekly_run_and_closes_on_a_gr
 
 
 def test_a_merges_run_whose_plan_failed_opens_the_issue_and_no_other_run_does() -> None:
+    needs.need("release workflow")
+
     def acts(context):
         return scan.red_run_issue_acts(REAL_WORKFLOW, {}, context, red=True, plan_failed=True)
 
@@ -4500,6 +4539,7 @@ def test_a_merges_run_whose_plan_failed_opens_the_issue_and_no_other_run_does() 
 
 
 def test_a_workflow_without_the_weekly_input_is_named() -> None:
+    needs.need("release workflow")
     text = REAL_WORKFLOW.replace(scan.WEEKLY_INPUT, "", 1)
     assert "workflow_dispatch has no weekly input" in scan.weekly_errors(text)
 
@@ -4508,6 +4548,7 @@ def test_quick_and_the_acceptance_push_are_named_when_they_break_the_quiet_accep
     """A push of the accepted state alone runs the plan and nothing that judges: quick gates on
     the plan's acceptance output; the acceptance's push carries no skip word, which would also
     skip a release pull request whose head it is."""
+    needs.need("release workflow")
     no_gate = _in_job(
         REAL_WORKFLOW, "quick", "    if: needs.plan.outputs.acceptance != 'true'\n", ""
     )
@@ -4531,10 +4572,12 @@ PUSH_DEV = {"event_name": "push", "ref": "refs/heads/dev", "ref_type": "branch",
 
 
 def test_the_acceptance_push_runs_the_plan_and_ci_status_alone() -> None:
+    needs.need("release workflow")
     assert scan.jobs_that_run(REAL_WORKFLOW, ACCEPTANCE_OUTPUTS, PUSH_DEV) == {"plan", "ci-status"}
 
 
 def test_a_quick_that_is_not_gated_runs_on_the_acceptance_push() -> None:
+    needs.need("release workflow")
     ungated = _in_job(
         REAL_WORKFLOW, "quick", "    if: needs.plan.outputs.acceptance != 'true'\n", ""
     )
@@ -4565,6 +4608,7 @@ TAG_FREE = 'if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
 
 
 def test_the_real_release_pull_requests_version_step_holds() -> None:
+    needs.need("release workflow")
     assert scan.release_version_errors(REAL_WORKFLOW) == []
 
 
@@ -4578,6 +4622,7 @@ def test_the_real_release_pull_requests_version_step_holds() -> None:
     ],
 )
 def test_the_release_version_scan_names_each_missing_check(old) -> None:
+    needs.need("release workflow")
     text = _in_job(REAL_WORKFLOW, "build", old, "true")
     assert scan.release_version_errors(text), old
 
@@ -4603,6 +4648,7 @@ BAD_LINT_STEP = [
 
 
 def test_the_real_quick_job_runs_lint_and_the_rules_unsilenced() -> None:
+    needs.need("release workflow")
     assert scan.lint_step_errors(REAL_WORKFLOW) == []
 
 
@@ -4610,6 +4656,7 @@ def test_the_real_quick_job_runs_lint_and_the_rules_unsilenced() -> None:
     ("job", "old", "new", "error"), BAD_LINT_STEP, ids=[b[3] for b in BAD_LINT_STEP]
 )
 def test_the_lint_step_scan_names_each_silencing(job, old, new, error) -> None:
+    needs.need("release workflow")
     errors = scan.lint_step_errors(_in_job(REAL_WORKFLOW, job, old, new))
     assert any(e.startswith(error) for e in errors), errors
 
@@ -4663,6 +4710,7 @@ def _rule_17(text: str) -> list[str]:
 
 
 def test_the_real_workflows_waiting_checks_pass_rule_17() -> None:
+    needs.need("release workflow")
     assert REVIEW_CONTINUE in REAL_WORKFLOW and STATUS_CONTINUE in REAL_WORKFLOW
     assert _rule_17(REAL_WORKFLOW) == []
 
@@ -4671,6 +4719,7 @@ def test_the_real_workflows_waiting_checks_pass_rule_17() -> None:
     ("job", "old", "new", "error"), BAD_WAITING, ids=[b[3] for b in BAD_WAITING]
 )
 def test_rule_17_names_each_breach_of_its_one_exception(job, old, new, error) -> None:
+    needs.need("release workflow")
     mutant = _in_job(REAL_WORKFLOW, job, old, new)
     assert mutant != REAL_WORKFLOW
     assert any(e.startswith(error) or error in e for e in _rule_17(mutant)), _rule_17(mutant)

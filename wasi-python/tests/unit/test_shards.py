@@ -514,7 +514,7 @@ def test_a_node_whose_file_defines_no_such_check_is_named() -> None:
     """Against the repository: the real plan's node exists; a renamed one does not."""
     from harness import paths, upstream
 
-    files = shards.test_files(paths.tracked_files("tests"))
+    files = shards.test_files(paths.project_files("tests"))
     configs = upstream.load_all()
     groups = [g for c in configs.values() for g in c.groups]
     release = {n for c in configs.values() for n, g in c.groups.items() if g.tier == "release"}

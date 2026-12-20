@@ -4970,7 +4970,7 @@ def release_note_hits(root: Path) -> list[str]:
 # The pages a user reads outside the site: the root's README and security policy, which GitHub
 # shows to every visitor and every reporter, and wasi-python's own two in its folder, its README
 # being its wheel's description.
-PUBLIC_FILES = ("README.md", "SECURITY.md", "wasi-python/README.md", "wasi-python/SECURITY.md")
+PUBLIC_FILES = ("README.md", "SECURITY.md")
 
 
 def public_pages(root: Path) -> list[Path]:

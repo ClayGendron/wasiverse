@@ -16,17 +16,17 @@ from harness import history, needs, news, paths, scan, typecheck
 
 pytestmark = pytest.mark.goal("rules")
 
-CODE_DIRS = ("recipes", "scripts", "src", "tests", "fixtures", "docs")
+CODE_DIRS = ("src", "tests", "fixtures", "docs")
 SPECS = paths.CONTEXT / "specifications"
 RESEARCH = paths.CONTEXT / "research"
-LIMITATIONS = paths.REPO / "docs" / "reference" / "limitations.md"
+LIMITATIONS = paths.PROJECT / "docs" / "reference" / "limitations.md"
 
 
 def test_no_module_level_name_is_bound_twice() -> None:
     """A second binding silently replaces the first; in a check file it makes other checks run the
     wrong code (a rebase once lost two checks that way)."""
-    files = scan.files_under(paths.REPO, "tests", "src", "scripts", "release")
-    hits = scan.duplicate_name_hits(files, paths.REPO)
+    files = scan.files_under(paths.PROJECT, "tests", "src", "release")
+    hits = scan.duplicate_name_hits(files, paths.PROJECT)
     assert not hits, scan.report(hits)
 
 
@@ -35,6 +35,7 @@ def test_the_wheel_carries_every_component_licence() -> None:
     (FreeType's for one), so the wheel's .dist-info/licenses/LICENSE is the project's licence
     followed by every licence the artifact set carries: the release workflow rewrites LICENSE
     with release/licences.py before each wheel build and checks one wheel it built."""
+    needs.need("release workflow")
     errors = scan.licence_step_errors(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     assert not errors, scan.report(errors)
 
@@ -53,7 +54,7 @@ def test_carried_patches_follow_the_rules() -> None:
     errors = scan.patch_errors(paths.REPO, tops)
     # The pull request drafts are this project's text, so no embedder's name either.
     names = scan.read_names(paths.EMBEDDERS)
-    errors += scan.embedder_hits(paths.REPO, ["context/upstream/patches"], names)
+    errors += scan.embedder_hits(paths.PROJECT, ["context/upstream/patches"], names)
     assert not errors, scan.report(errors)
 
 
@@ -61,7 +62,7 @@ def test_no_embedder_name_in_code() -> None:
     """The code and the public pages (the README, the security policy and the site) name no
     embedder."""
     hits = scan.embedder_hits(
-        paths.REPO, (*CODE_DIRS, *scan.PUBLIC_FILES), scan.read_names(paths.EMBEDDERS)
+        paths.PROJECT, (*CODE_DIRS, *scan.PUBLIC_FILES), scan.read_names(paths.EMBEDDERS)
     )
     assert not hits, scan.report(hits)
 
@@ -69,8 +70,8 @@ def test_no_embedder_name_in_code() -> None:
 def test_no_artifact_or_large_file_is_tracked() -> None:
     needs.need("git")
     bad = []
-    for f in paths.tracked_files("."):
-        p = paths.REPO / f
+    for f in paths.project_files("."):
+        p = paths.PROJECT / f
         if f.endswith((".wasm", ".cwasm", ".zip")) or ".tar." in f:
             bad.append(f"{f}: an artifact or archive")
         elif p.is_file() and p.stat().st_size > 1 << 20:
@@ -85,17 +86,17 @@ def test_every_prior_art_clone_has_its_licence_recorded() -> None:
 
 
 def test_no_test_reads_a_clock() -> None:
-    tests = paths.REPO / "tests"
+    tests = paths.PROJECT / "tests"
     files = scan.files_under(tests, "checks", "unit", "jobs") + sorted(tests.glob("test_*.py"))
-    hits = scan.clock_hits(files, paths.REPO)
+    hits = scan.clock_hits(files, paths.PROJECT)
     assert not hits, scan.report(hits)
 
 
 def _ruff(*args: str) -> subprocess.CompletedProcess:
     ruff = Path(sys.executable).parent / "ruff"
     return subprocess.run(
-        [str(ruff), *args, "src", "tests", "recipes/guest", "scripts", "release"],
-        cwd=paths.REPO,
+        [str(ruff), *args, "src", "tests", "release"],
+        cwd=paths.PROJECT,
         capture_output=True,
         text=True,
         check=False,
@@ -130,7 +131,7 @@ def test_src_type_checks_under_mypy_strict() -> None:
     """Both of the type checker's passes (`harness.typecheck.PASSES`): an exit of 2 (a crash or
     a configuration error) fails; an error in a module UNTYPED does not name fails; a module
     UNTYPED names with no error left fails."""
-    found = typecheck.run(paths.REPO)
+    found = typecheck.run(paths.PROJECT)
     errors = [m.group(1) for line in found if (m := MYPY_ERROR.match(line)) is not None]
     findings = [
         line for line in found if (m := MYPY_ERROR.match(line)) is None or m.group(1) not in UNTYPED
@@ -142,21 +143,21 @@ def test_src_type_checks_under_mypy_strict() -> None:
 
 
 def _src_python() -> list[Path]:
-    return [p for p in scan.files_under(paths.REPO, "src") if p.suffix == ".py"]
+    return [p for p in scan.files_under(paths.PROJECT, "src") if p.suffix == ".py"]
 
 
 def test_every_type_ignore_names_its_code_and_reason() -> None:
     """Each escape from the type checker under src/ reads `# type: ignore[<code>]  # <reason>`:
     the code says which error it silences, so no other error on the line hides behind it, and
     the reason on the same line tells the reader why the checker is wrong there."""
-    findings = scan.type_ignore_shape_errors(_src_python(), paths.REPO)
+    findings = scan.type_ignore_shape_errors(_src_python(), paths.PROJECT)
     assert not findings, scan.report(findings)
 
 
 def test_the_type_checkers_escapes_are_counted(metric) -> None:
     """Every `type: ignore` in a comment under src/, recorded as the metric `ignores`: the
     ratchet keeps the lowest count accepted, and a rise is growth that needs its reason."""
-    metric("ignores", len(scan.type_ignores(_src_python(), paths.REPO)))
+    metric("ignores", len(scan.type_ignores(_src_python(), paths.PROJECT)))
 
 
 def test_build_scripts_call_python_only_through_uv_or_a_path() -> None:
@@ -176,15 +177,17 @@ def test_no_module_under_src_is_over_the_line_ceiling() -> None:
     """A module a person can hold in their head: every `.py` under src/ is at most 1,500
     physical lines (code, comments, docstrings and blanks alike, as `wc -l` counts a file that
     ends in a newline), but a file ALLOWED holds, at exactly today's count."""
-    files = [p for p in scan.files_under(paths.REPO, "src") if p.suffix == ".py"]
+    files = [p for p in scan.files_under(paths.PROJECT, "src") if p.suffix == ".py"]
     counts = {p: len(p.read_text(encoding="utf-8").splitlines()) for p in files}
     findings = []
     for p, count in sorted(counts.items()):
         allowed = ALLOWED.get(p.name)
         if allowed is not None and count != allowed:
-            findings.append(f"{scan.rel(p, paths.REPO)}: {count:,} lines, ALLOWED says {allowed:,}")
+            findings.append(
+                f"{scan.rel(p, paths.PROJECT)}: {count:,} lines, ALLOWED says {allowed:,}"
+            )
         elif allowed is None and count > LINE_CEILING:
-            findings.append(f"{scan.rel(p, paths.REPO)}: {count:,} lines, over {LINE_CEILING:,}")
+            findings.append(f"{scan.rel(p, paths.PROJECT)}: {count:,} lines, over {LINE_CEILING:,}")
     for name in ALLOWED:
         if sum(1 for p in files if p.name == name) != 1:
             findings.append(f"ALLOWED names {name}, which is not one file under src/")
@@ -199,7 +202,7 @@ PROCESS_OWNER = "_process.py"
 
 
 def _runner_modules_but_the_owner() -> list[Path]:
-    package = paths.REPO / "src" / "wasi_python"
+    package = paths.PROJECT / "src" / "wasi_python"
     return [p for p in sorted(package.glob("*.py")) if p.name != PROCESS_OWNER]
 
 
@@ -207,7 +210,7 @@ def test_no_lock_is_made_at_module_level_outside_the_process() -> None:
     """No `Lock()`, `RLock()` or `Condition()` is bound at module or class level in any module of
     the package but the owner's: every lock is an attribute of the one process object, which
     re-makes each of them for a fork by looking at itself."""
-    hits = scan.module_lock_hits(_runner_modules_but_the_owner(), paths.REPO)
+    hits = scan.module_lock_hits(_runner_modules_but_the_owner(), paths.PROJECT)
     assert not hits, scan.report(hits)
 
 
@@ -215,7 +218,7 @@ def test_no_mutable_is_bound_at_module_level_outside_the_process() -> None:
     """No dict, list or set, and no deque, WeakSet, queue, counter or thread-local, is bound at
     module or class level in any module of the package but the owner's, apart from `__all__`, an
     upper-case table that is only read, and a ctypes `_fields_` declaration."""
-    hits = scan.module_mutable_hits(_runner_modules_but_the_owner(), paths.REPO)
+    hits = scan.module_mutable_hits(_runner_modules_but_the_owner(), paths.PROJECT)
     assert not hits, scan.report(hits)
 
 
@@ -225,7 +228,7 @@ def test_only_the_engine_seam_touches_wasmtimes_private_api() -> None:
     handle, the from-pointer constructors and the pointer method); every other `.py` under `src/`
     and `tests/`, comments and docstrings included, drives the engine through the seam."""
     exempt = (scan.ENGINE_SEAM, scan.ENGINE_SEAM_UNIT)
-    hits = scan.private_engine_hits(paths.REPO, ["src", "tests"], exempt)
+    hits = scan.private_engine_hits(paths.PROJECT, ["src", "tests"], exempt)
     assert not hits, scan.report(hits)
 
 
@@ -234,7 +237,7 @@ def test_the_private_api_debt_is_documented() -> None:
     `OPTIONAL` tuples is a row of the debt sheet's table, every row is an entry, and the seam's
     docstring names every entry; read statically, so the check needs no wasmtime-py."""
     sheet = paths.CONTEXT / "upstream" / "34-wasmtime-py-public-api-for-the-runner" / "facts.md"
-    errors = scan.private_api_debt_errors(paths.REPO / scan.ENGINE_SEAM, sheet)
+    errors = scan.private_api_debt_errors(paths.PROJECT / scan.ENGINE_SEAM, sheet)
     assert not errors, scan.report(errors)
 
 
@@ -307,7 +310,7 @@ def test_generated_pages_are_current() -> None:
     ]
     errors = []
     for page, read_block, live, write in pages:
-        where = scan.rel(page, paths.REPO)
+        where = scan.rel(page, paths.PROJECT)
         count, block = read_block(page.read_text(encoding="utf-8") if page.is_file() else "")
         if count != 1 or block is None:
             errors.append(f"{where}: {count} generated blocks, not one; run {write}")
@@ -321,7 +324,7 @@ def test_generated_pages_are_current() -> None:
 # The rules that hold more than writing stay goal checks: the embedder names (a hard constraint),
 # the release's structural review, the landed specifications' reviews and the structural
 # specifications' reviews before their build.
-LINT_FILE = paths.REPO / "tests" / "lint" / "test_writing_conventions.py"
+LINT_FILE = paths.PROJECT / "tests" / "lint" / "test_writing_conventions.py"
 LINT_RULES = (
     "test_specifications_have_their_header_and_sections",
     "test_specifications_have_no_open_question",
@@ -354,16 +357,17 @@ def test_the_writing_conventions_are_lint_not_goal_checks() -> None:
     tier does not collect; the four that hold more than writing stay here; and the quick job runs
     the folder as its lint step, with no `if:` or `continue-on-error` on it, on the rules step or
     on the job."""
+    needs.need("release workflow")
     here, there = _functions(Path(__file__)), _functions(LINT_FILE)
     errors = [f"{n} is a goal check here, not lint" for n in LINT_RULES if n in here]
     errors += [
         f"{n} is not in {scan.rel(LINT_FILE, paths.REPO)}" for n in LINT_RULES if n not in there
     ]
     errors += [f"{n} is no longer a goal check" for n in KEPT_RULES if n not in here]
-    lint = paths.REPO / "tests" / "lint"
+    lint = paths.PROJECT / "tests" / "lint"
     if any("mark.goal" in f.read_text(encoding="utf-8") for f in sorted(lint.glob("*.py"))):
         errors.append("a file under tests/lint marks a goal check")
-    ini = tomllib.loads((paths.REPO / "pyproject.toml").read_text())["tool"]["pytest"]
+    ini = tomllib.loads((paths.PROJECT / "pyproject.toml").read_text())["tool"]["pytest"]
     if "lint" not in ini["ini_options"].get("norecursedirs", []):
         errors.append("the fast tier collects tests/lint: norecursedirs does not name lint")
     errors += scan.lint_step_errors(RELEASE_WORKFLOW.read_text())
@@ -374,17 +378,17 @@ def test_known_gaps_are_well_formed() -> None:
     from harness import plugin
 
     gaps, errors = plugin.load_gaps(paths.KNOWN_GAPS)
-    checks_dir = paths.REPO / "tests" / "checks"
+    checks_dir = paths.PROJECT / "tests" / "checks"
     for gap in gaps.values():
         file, _, name = gap.check.partition("::")
         func = name.split("[", 1)[0]
-        source = paths.REPO / file
+        source = paths.PROJECT / file
         if not (source.is_file() and source.parent == checks_dir):
             errors.append(f"{gap.check}: not a file under tests/checks/")
         elif f"def {func}(" not in source.read_text():
             errors.append(f"{gap.check}: no such check")
         closer = gap.closes_with.split(" ", 1)[0]
-        if not (paths.REPO / closer).is_file() or not (
+        if not (paths.PROJECT / closer).is_file() or not (
             closer == "README.md" or closer.startswith(("context/", "docs/"))
         ):
             errors.append(
@@ -436,7 +440,7 @@ def test_the_newest_acceptance_sits_on_the_commit_it_judged() -> None:
     was made on a clean tree. Committed history only, so the lane is never red between accepting
     and committing."""
     needs.need("git", "git history")
-    errors = scan.acceptance_errors(paths.REPO)
+    errors = scan.acceptance_errors(paths.PROJECT)
     assert not errors, scan.report(errors)
 
 
@@ -444,7 +448,7 @@ def test_the_clean_acceptance_key_is_in_the_judge() -> None:
     """Rule 1 requires `dirty: false` of an acceptance whose judge holds this file.
     Kept here, among the protected checks, so that deleting the file cannot quietly end the
     requirement."""
-    assert (paths.REPO / scan.FIRST_CLEAN_JUDGE).is_file(), scan.FIRST_CLEAN_JUDGE
+    assert (paths.PROJECT / scan.FIRST_CLEAN_JUDGE).is_file(), scan.FIRST_CLEAN_JUDGE
 
 
 # The judge files whose change needs `--accept-judge`, written again here: a change to the list is
@@ -468,12 +472,12 @@ def test_the_release_ledger_holds_claim_blocks_in_their_shape() -> None:
     from harness import news
 
     errors = []
-    for name, text in news.ledger_files(paths.REPO / news.LEDGER).items():
+    for name, text in news.ledger_files(paths.PROJECT / news.LEDGER).items():
         try:
             news.ledger_file_claims(name, text)
         except news.NewsError as e:
             errors.append(str(e))
-    history_file = paths.REPO / news.LEDGER_HISTORY
+    history_file = paths.PROJECT / news.LEDGER_HISTORY
     text = history_file.read_text(encoding="utf-8") if history_file.is_file() else ""
     if not text:
         errors.append(f"{news.LEDGER_HISTORY} is missing or empty")
@@ -494,12 +498,12 @@ def test_the_release_ledger_is_a_file_per_pull_request() -> None:
     from harness import news
 
     errors = []
-    if (paths.REPO / news.OLD_LEDGER).exists():
+    if (paths.PROJECT / news.OLD_LEDGER).exists():
         errors.append(
             f"{news.OLD_LEDGER} is back: a pull request writes its claim blocks in its own file, "
             f"{news.LEDGER}/NNN-<slug>.toml, named after its news file"
         )
-    folder = paths.REPO / news.LEDGER
+    folder = paths.PROJECT / news.LEDGER
     if not (folder / "README.md").is_file():
         errors.append(f"{news.LEDGER}/README.md is missing: it keeps the folder and says its rule")
     for p in sorted(folder.iterdir()) if folder.is_dir() else ():
@@ -544,7 +548,7 @@ def _release_version_module() -> types.ModuleType:
     """`release/version.py`, loaded by path: the one reader of the version string."""
     import importlib.util
 
-    path = paths.REPO / "release" / "version.py"
+    path = paths.PROJECT / "release" / "version.py"
     spec = importlib.util.spec_from_file_location("release_version", path)
     version = importlib.util.module_from_spec(spec)
     sys.modules["release_version"] = version  # dataclasses look their module up here
@@ -567,8 +571,8 @@ def test_the_news_files_have_their_shape() -> None:
     assembles them and the acceptance from CI takes its reasons from them. Every link to the
     documentation site, in a news file or in a section of the changelog written for the reader,
     leads to a page under docs/, so a page a published note links keeps its path."""
-    folder = paths.REPO / news.CHANGES
-    docs = paths.REPO / "docs"
+    folder = paths.PROJECT / news.CHANGES
+    docs = paths.PROJECT / "docs"
     errors = []
     for f in sorted(folder.glob("*.md")) if folder.is_dir() else []:
         if f.name == "README.md":
@@ -580,7 +584,7 @@ def test_the_news_files_have_their_shape() -> None:
             continue
         entries = [line for lines in n.changelog.values() for line in lines]
         errors += [f"{f.name}: {e}" for e in news.link_errors(entries, docs)]
-    changelog = (paths.REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    changelog = (paths.PROJECT / "CHANGELOG.md").read_text(encoding="utf-8")
     for s in news.reader_sections(changelog):
         entries = [line for line in s.body.splitlines() if line.startswith("- ")]
         where = f"CHANGELOG.md's section for {s.version}" if s.version else "CHANGELOG.md's header"
@@ -589,6 +593,7 @@ def test_the_news_files_have_their_shape() -> None:
 
 
 def test_releases_attest_and_verify_their_assets() -> None:
+    needs.need("release workflow")
     workflow = paths.REPO / ".github" / "workflows" / "wasi-python-release.yml"
     errors = scan.release_attestation_errors(workflow.read_text())
     assert not errors, scan.report(errors)
@@ -607,6 +612,7 @@ def test_the_release_signs_and_publishes_what_build_made() -> None:
     in a job that can write, the token reaches only steps that run gh and no repository code,
     and PyPI's upload runs the pinned uv through trusted publishing alone, with no container and
     no env."""
+    needs.need("release workflow")
     errors = scan.release_binding_errors(RELEASE_WORKFLOW.read_text(), ASSETS_ACTION.read_text())
     assert not errors, scan.report(errors)
 
@@ -615,6 +621,7 @@ def test_a_pull_request_is_judged_again_when_its_base_or_description_changes() -
     """An edit of a pull request starts its check again: a new base runs the selection again, so
     a pull request retargeted to main is judged in the release's shape, and a new title or
     description has its refusals read anew. The plan learns which from its step's variables."""
+    needs.need("release workflow")
     text = RELEASE_WORKFLOW.read_text()
     assert scan.pull_request_types(text) == {
         "opened",
@@ -646,6 +653,7 @@ def test_every_job_checks_out_the_head_commit() -> None:
     """A pull request's jobs check out its head, never the merge ref: the merge ref is a merge
     commit nobody will merge, which the history rules refuse; the head is judged as it is, and
     the tree the squash puts on dev is judged by the run after the merge."""
+    needs.need("release workflow")
     errors = scan.checkout_ref_errors(RELEASE_WORKFLOW.read_text())
     assert not errors, scan.report(errors)
 
@@ -682,6 +690,7 @@ def test_ci_status_fails_on_a_job_that_did_not_pass_or_a_refusal(case, tmp_path)
     """ci-status's own step, run in bash with this environment's python3: green only when every
     job it needs succeeded or was skipped and the plan refused nothing, and, when the plan said
     the run publishes, publish ran: a tag that published nothing is never green."""
+    needs.need("release workflow")
     import json
 
     script = scan.workflow_step_script(
@@ -716,6 +725,7 @@ REVIEW_CASES = {
 def test_the_review_job_fails_on_a_review_refusal_or_no_plan(case, tmp_path) -> None:
     """The review job's own step, run in bash: green only when the plan's review_refusals is the
     empty list, so a plan that failed leaves it red rather than skipped."""
+    needs.need("release workflow")
     script = scan.workflow_step_script(
         RELEASE_WORKFLOW.read_text(), scan.REVIEW_JOB, "The plan refused no review file"
     )
@@ -737,6 +747,7 @@ def test_one_required_check_holds_every_job() -> None:
     so a skipped job reports success and the check is always reported; only a pull request's
     older run is cancelled. The review job is a check of its own on every pull request into dev:
     it needs the plan alone and fails while the plan refuses the review file."""
+    needs.need("release workflow")
     errors = scan.ci_status_errors(RELEASE_WORKFLOW.read_text())
     assert not errors, scan.report(errors)
 
@@ -746,6 +757,7 @@ def test_the_accept_jobs_accept_a_green_merge_and_only_the_push_holds_the_key() 
     contents: read and no secret; accept-push alone is in the accept environment and holds the
     deploy key, runs no code of the repository, commits the two progress files alone and pushes
     only onto the commit judged; no other job or workflow names the key."""
+    needs.need("release workflow")
     github = paths.REPO / ".github" / "workflows"
     others = {
         w.name: w.read_text()
@@ -764,6 +776,7 @@ def test_the_release_acceptance_is_pushed_from_devs_own_context() -> None:
     accept-release.yml, run by its completion on dev's own context, alone beside accept-push in
     the accept environment, runs no code of the repository and pushes that acceptance onto dev
     only while dev's tip is the head the run judged, and is red when it cannot."""
+    needs.need("acceptance workflow", "release workflow")
     errors = scan.accept_release_errors(ACCEPT_RELEASE_WORKFLOW.read_text())
     ci_plan = _ci_plan_module()
     event = ci_plan.Event("pull_request", "refs/pull/9/merge", "main")
@@ -781,6 +794,7 @@ def test_the_release_pull_request_checks_what_its_tag_will() -> None:
     """On a pull request into main the build job's version step holds now what the tag's run and
     the owner's push will: the version's section dated, its tag not yet made, and main's tip in
     the head's history, so the push to main is a fast-forward."""
+    needs.need("release workflow")
     errors = scan.release_version_errors(RELEASE_WORKFLOW.read_text())
     assert not errors, scan.report(errors)
 
@@ -789,6 +803,7 @@ def test_the_weekly_run_opens_an_issue_when_red_and_never_accepts() -> None:
     """The weekly schedule and the dispatch input that selects its shape; the red-run issue job
     (held below) opens or updates an issue when a job of the run failed or was cancelled; the
     accept jobs run on a merge into dev alone."""
+    needs.need("release workflow")
     errors = scan.weekly_errors(RELEASE_WORKFLOW.read_text())
     assert not errors, scan.report(errors)
 
@@ -816,6 +831,7 @@ def test_the_red_run_issue_opens_on_a_red_merge_or_weekly_run_and_on_nothing_els
     its red legs, or comments on the one open of its kind; a green run after a merge closes the
     open one; no other run, red or green, touches an issue. The job holds issues: write, and no
     other job of the workflow does."""
+    needs.need("release workflow")
     ci_plan = _ci_plan_module()
     text = RELEASE_WORKFLOW.read_text()
     errors = scan.red_run_issue_errors(text)
@@ -878,6 +894,7 @@ def test_the_accept_push_step_pushes_only_the_acceptance_onto_the_judged_tip(
     accepted.json and the new history volume alone, with the message accept-record wrote, and
     pushes it onto dev only while dev is the commit judged; when dev moved on it pushes nothing
     and succeeds; anything else changed refuses."""
+    needs.need("acceptance workflow", "release workflow")
     needs.need("git")
     tip, extra, want, words = ACCEPT_PUSH_CASES[case]
     config = tmp_path / "gitconfig"
@@ -1063,7 +1080,7 @@ def test_the_builds_wasmtime_is_the_runners_line() -> None:
     scripts/line.conf names a version whose major is the one the runner's pin admits."""
     pin = re.search(
         r'^PIN = "wasmtime>=(\d+),<(\d+)"$',
-        (paths.REPO / "src" / "wasi_python" / "_wasmtime_pin.py").read_text(encoding="utf-8"),
+        (paths.PROJECT / "src" / "wasi_python" / "_wasmtime_pin.py").read_text(encoding="utf-8"),
         re.M,
     )
     assert pin and int(pin[2]) == int(pin[1]) + 1, "the runner's pin is not one wasmtime major"
@@ -1181,7 +1198,7 @@ def _guard_may_go(requirement: str, vulnerable: str) -> bool:
 
 
 def _wasmtime_requirement() -> str:
-    project = tomllib.loads((paths.REPO / "pyproject.toml").read_text())["project"]
+    project = tomllib.loads((paths.PROJECT / "pyproject.toml").read_text())["project"]
     found = [d for d in project["dependencies"] if re.match(r"wasmtime\s*[<>=!~]", d)]
     assert len(found) == 1, project["dependencies"]
     return found[0][len("wasmtime") :].strip()
@@ -1210,10 +1227,10 @@ def test_the_rename_and_readdir_guard_match_the_floor() -> None:
         listed = {v["vulnerable_version_range"] for v in record["vulnerabilities"]}
         assert listed == {vulnerable}, (advisory, listed)
     requirement = _wasmtime_requirement()
-    package = paths.REPO / "src" / "wasi_python"
+    package = paths.PROJECT / "src" / "wasi_python"
     source = "\n".join((package / name).read_text() for name in FILESYSTEM_IMPORTS)
     this = Path(__file__).resolve()
-    tests = [p for p in scan.files_under(paths.REPO, "tests") if p.suffix == ".py" and p != this]
+    tests = [p for p in scan.files_under(paths.PROJECT, "tests") if p.suffix == ".py" and p != this]
     errors = []
     for advisory, vulnerable in WASMTIME_GUARDS.items():
         where = f"{advisory}: wasmtime{requirement} admits"
@@ -1221,7 +1238,7 @@ def test_the_rename_and_readdir_guard_match_the_floor() -> None:
             if advisory not in source:
                 errors.append(f"{where} a vulnerable wasmtime, and the filesystem names no guard")
         else:
-            left = [str(p.relative_to(paths.REPO)) for p in tests if advisory in p.read_text()]
+            left = [str(p.relative_to(paths.PROJECT)) for p in tests if advisory in p.read_text()]
             if advisory in source or left:
                 errors.append(f"{where} only patched ones; remove the guard and {left}")
     assert not errors, scan.report(errors)
@@ -1281,7 +1298,7 @@ def test_release_shards_cover_the_judge() -> None:
     configs = upstream.load_all()
     groups = [g for c in configs.values() for g in c.groups]
     release = {g.name for c in configs.values() for g in c.groups.values() if g.tier == "release"}
-    files = shards.test_files(paths.tracked_files("tests"))
+    files = shards.test_files(paths.project_files("tests"))
     errors = shards.plan_errors(shards.load(), files, groups, release)
     assert not errors, scan.report(errors)
 
@@ -1303,6 +1320,7 @@ def test_release_judges_in_shards() -> None:
     uploading its record under its own name, names no shard by hand, and publishes nothing until
     the judged job has held the bytes to the release pull request's acceptance; the gather holds
     no assets and reads every record."""
+    needs.need("release workflow")
     from harness import shards
 
     errors = scan.release_shard_errors(RELEASE_WORKFLOW.read_text(), shards.load())
@@ -1315,6 +1333,7 @@ def test_the_runners_coverage_rides_a_judge_leg() -> None:
     Codecov, which merges them into the README's badge, and Codecov's token reaches those upload
     steps alone. own-rest alone holds the rules and the harness's self-tests, which barely run the
     runner, so the badge would stop measuring it."""
+    needs.need("release workflow")
     from harness import shards
 
     errors = scan.coverage_errors(RELEASE_WORKFLOW.read_text())
@@ -1333,7 +1352,7 @@ def _ci_plan_module() -> types.ModuleType:
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "release_ci_plan_rules", paths.REPO / "release" / "ci_plan.py"
+        "release_ci_plan_rules", paths.PROJECT / "release" / "ci_plan.py"
     )
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod  # dataclasses look their module up here
@@ -1399,6 +1418,7 @@ def test_a_tag_publishes_what_the_release_pull_request_judged() -> None:
     tagged tree to the release pull request's acceptance (the build job holds the tree first,
     before its compile), and attest and publish need it. No judge leg, build shard or gather runs
     on it: the release pull request judged that tree. On every other event judged does not run."""
+    needs.need("release workflow")
     errors = scan.tag_run_errors(RELEASE_WORKFLOW.read_text())
     ci_plan = _ci_plan_module()
     text = RELEASE_WORKFLOW.read_text()
@@ -1449,6 +1469,7 @@ def test_a_tag_refuses_a_wheel_past_pypis_grant(case, tmp_path) -> None:
     variable is unset) stops the run before anything is signed or published, and so does a grant
     that is not a plain whole number or a build that did not make one wheel; when it does not
     upload, any size passes, since the GitHub release takes it."""
+    needs.need("release workflow")
     script = scan.workflow_step_script(
         RELEASE_WORKFLOW.read_text(), scan.TAG_PROOF_JOB, scan.PYPI_LIMIT_STEP
     )
@@ -1496,7 +1517,7 @@ def test_the_filesystem_imports_only_itself_and_the_engine_seam() -> None:
     for a type checker the first or the second; and every module the table names is one file
     under the package. What the group needs of the runner it asks of the `_CallContext` it is
     given."""
-    package = paths.REPO / "src" / "wasi_python"
+    package = paths.PROJECT / "src" / "wasi_python"
     hits = []
     for name, (runtime, typing_only) in FILESYSTEM_IMPORTS.items():
         path = package / name
@@ -1614,7 +1635,7 @@ def test_only_the_platform_modules_import_its_halves() -> None:
     """No module under `src/wasi_python/` imports `_platform_common`, `_platform_posix` or
     `_platform_windows`, at module level, inside a function or under `TYPE_CHECKING`, but the
     platform modules PLATFORM_HALVES names; every other caller goes through `_platform`."""
-    package = paths.REPO / "src" / "wasi_python"
+    package = paths.PROJECT / "src" / "wasi_python"
     hits = []
     for path in sorted(package.glob("*.py")):
         for line, module, _ in scan.sibling_imports(path):
@@ -1628,7 +1649,7 @@ def test_the_platform_is_chosen_once() -> None:
     """No `os.name` or `sys.platform` anywhere under `src/wasi_python/` but inside
     `_platform._select`, no import that binds `PLATFORM` to a local name, and no import of the
     Windows platform module, nor any naming of the Windows class, but `_platform.py`'s."""
-    hits = _platform_hits(paths.REPO / "src" / "wasi_python")
+    hits = _platform_hits(paths.PROJECT / "src" / "wasi_python")
     assert not hits, scan.report(hits)
 
 
@@ -1675,8 +1696,8 @@ def test_the_judge_patches_the_runner_only_through_the_process_object() -> None:
     only shrinks; the tool protocol's three modules, `cli` and the package itself are outside
     the rule, as is a class attribute or an attribute of a call's result
     (`process().observers`)."""
-    files = [p for p in scan.files_under(paths.REPO, "tests") if p.suffix == ".py"]
-    hits = scan.seam_hits(files, paths.REPO, SEAM_ALLOWED)
+    files = [p for p in scan.files_under(paths.PROJECT, "tests") if p.suffix == ".py"]
+    hits = scan.seam_hits(files, paths.PROJECT, SEAM_ALLOWED)
     assert not hits, scan.report(hits)
 
 
@@ -1710,7 +1731,7 @@ def test_no_function_is_over_eighty_lines() -> None:
     """No function or method in src/wasi_python, nested ones included, is over
     scan.FUNCTION_CEILING lines unless LONG_FUNCTIONS lists it, and no listed one is at any
     length but its listed one, so the list only shrinks unless a change claims a rise."""
-    files = [p for p in scan.files_under(paths.REPO, "src") if p.suffix == ".py"]
+    files = [p for p in scan.files_under(paths.PROJECT, "src") if p.suffix == ".py"]
     hits = scan.long_function_hits(files, paths.REPO, LONG_FUNCTIONS)
     assert not hits, scan.report(hits, LONG_FUNCTIONS_FIX)
 
@@ -1722,7 +1743,7 @@ def test_api_lists_every_module_of_the_package() -> None:
     the README unseen."""
     from harness import api
 
-    package = paths.REPO / "src" / "wasi_python"
+    package = paths.PROJECT / "src" / "wasi_python"
     files = {p.name for p in package.glob("*.py")}
     listed = set(api.DEFINING) | set(api.INTERNAL_FILES)
     hits = [f"src/wasi_python/{name}: in no list of api.py" for name in sorted(files - listed)]
@@ -1742,7 +1763,7 @@ def test_the_handlers_change_the_table_only_through_its_methods() -> None:
     """No handler module writes a field of the table by hand, in any of the five forms: a plain,
     annotated or augmented assignment, a subscript store or a `del` whose target is rooted at
     `files`, or a mutator call `files.<field>.<add, discard, pop, …>(…)`; a read is not a write."""
-    package = paths.REPO / "src" / "wasi_python"
+    package = paths.PROJECT / "src" / "wasi_python"
     handlers = [package / name for name in TABLE_HANDLERS]
     hits = [f"{p.name}: not found" for p in handlers if not p.is_file()]
     hits += scan.table_write_hits([p for p in handlers if p.is_file()], paths.REPO)
@@ -1799,8 +1820,10 @@ def set_key_inputs() -> dict:
         "tests_names": sorted(p.name for p in tests.iterdir() if p.suffix == ".py" or p.is_dir()),
         "gate_imports": scan.local_import_files(paths.REPO, sk.GATE_ROOT, sk.GATES),
         "root_names": sorted({rel.split("/")[0] for rel in paths.tracked_files()}),
-        "pyproject_text": (paths.REPO / "pyproject.toml").read_text(),
-        "members": scan.workspace_members(paths.REPO, (paths.REPO / "pyproject.toml").read_text()),
+        "pyproject_text": (paths.PROJECT / "pyproject.toml").read_text(),
+        "members": scan.workspace_members(
+            paths.PROJECT, (paths.PROJECT / "pyproject.toml").read_text()
+        ),
     }
 
 
@@ -1808,6 +1831,7 @@ def test_the_set_key_names_every_build_input() -> None:
     """The key of a reused set holds every input of the build: every tracked file under scripts/
     and recipes/, every repository path they name, the gate the build runs from tests/ with its
     imports, and the build's environment: the first of the key's three layers of proof."""
+    needs.need("release workflow")
     needs.need("git", "git history")
     errors = scan.set_key_errors(**set_key_inputs())
     assert not errors, scan.report(errors)
@@ -1818,6 +1842,7 @@ def test_the_release_reuses_a_set_only_on_a_branch() -> None:
     steps, the rebuild jobs (the build shard in the x86_64 one, on its clean tree), what the
     gather waits for, the cache's readers and writers, and set-cache.yml follow the reuse rules:
     where a set may be reused, how it is checked, who writes the cache and who reads it."""
+    needs.need("release workflow")
     errors = scan.release_reuse_errors(
         RELEASE_WORKFLOW.read_text(),
         SET_CACHE_WORKFLOW.read_text() if SET_CACHE_WORKFLOW.is_file() else "",
@@ -1940,6 +1965,7 @@ def test_the_reuse_decision_refuses_tags_and_main(case, tmp_path) -> None:
     """The inputs job's own decision step, run in bash: reuse only where a cached set is trusted
     (a pull request into dev, a push to dev, the weekly run on dev, a dispatch from a branch other
     than main), not from-source, with the key cached; any other value builds from source."""
+    needs.need("release workflow")
     script = scan.workflow_step_script(RELEASE_WORKFLOW.read_text(), "inputs", scan.DECIDE_STEP)
     event, ref, from_source, hit, want = DECIDE_CASES[case]
     out = tmp_path / "out"
@@ -2123,11 +2149,13 @@ def test_every_download_the_licences_read_goes_through_its_pin() -> None:
 def test_the_same_bytes_job_checks_every_inner_file() -> None:
     """The same-bytes job checks every file inside the set's tarball against its SHA256SUMS,
     refuses any other file and any symlink, and requires every published file to be listed."""
+    needs.need("release workflow")
     errors = scan.same_bytes_inner_errors(RELEASE_WORKFLOW.read_text(), paths.ARTIFACT_FILES)
     assert not errors, scan.report(errors)
 
 
 def test_the_build_job_verifies_the_set_again_before_it_packs() -> None:
+    needs.need("release workflow")
     errors = scan.producer_reverify_errors(RELEASE_WORKFLOW.read_text())
     assert not errors, scan.report(errors)
 

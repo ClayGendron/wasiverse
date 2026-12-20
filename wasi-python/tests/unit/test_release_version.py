@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from harness import paths
+from harness import needs, paths
 
 _spec = importlib.util.spec_from_file_location(
-    "release_version", paths.REPO / "release" / "version.py"
+    "release_version", paths.PROJECT / "release" / "version.py"
 )
 version = importlib.util.module_from_spec(_spec)
 sys.modules["release_version"] = version  # dataclasses look their module up here
@@ -369,12 +369,14 @@ def _note_command(note: str) -> str:
 def test_the_verify_note_is_the_command_the_attest_job_runs() -> None:
     """The release notes tell users to run the command the release's attest job runs before it
     publishes, so an edit to either side, or a rename of the repository, fails here first."""
+    needs.need("release workflow")
     repo = "ClayGendron/wasi-python"
     want = _attest_command(RELEASE_YML.read_text(), "0.2.0", repo)
     assert _note_command(version.verify_note("0.2.0", repo)) == want
 
 
 def test_a_changed_flag_in_the_attest_job_breaks_the_equality() -> None:
+    needs.need("release workflow")
     text = RELEASE_YML.read_text()
     flag = "--deny-self-hosted-runners"
     assert text.count(flag) == 1
@@ -434,8 +436,8 @@ def test_the_ledger_is_the_release_claims_folder() -> None:
     """One ledger of any claim the release reconciles, a folder of one file per pull request,
     beside its history by release; the judge's reader and the release's commands name the same
     two paths."""
-    assert REAL_LEDGER == (paths.REPO / "context" / "release-claims",
-                           paths.REPO / "context" / "release-claims-history.md")  # fmt: skip
+    assert REAL_LEDGER == (paths.PROJECT / "context" / "release-claims",
+                           paths.PROJECT / "context" / "release-claims-history.md")  # fmt: skip
     assert REAL_LEDGER == (paths.REPO / version._reader().LEDGER,
                            paths.REPO / version._reader().LEDGER_HISTORY)  # fmt: skip
 

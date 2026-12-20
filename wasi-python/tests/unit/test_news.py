@@ -188,7 +188,7 @@ def test_sixty_words_is_the_bound() -> None:
 
 
 def test_the_site_is_the_documentations_own_address() -> None:
-    mkdocs = (paths.REPO / "wasi-python" / "mkdocs.yml").read_text(encoding="utf-8")
+    mkdocs = (paths.PROJECT / "mkdocs.yml").read_text(encoding="utf-8")
     site_url = re.search(r"^site_url:\s*(\S+)\s*$", mkdocs, re.M)
     assert site_url is not None and news.SITE == site_url[1]
 

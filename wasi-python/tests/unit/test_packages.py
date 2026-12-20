@@ -753,7 +753,7 @@ def test_a_family_a_smoke_file_must_cover_is_refused_otherwise(kind) -> None:
 # What every other family stages is untouched by these keys: its group JSON and its staged file
 # list, byte for byte, against the digests recorded before the keys existed
 
-STAGES = packages.paths.REPO / "tests" / "fixtures" / "upstream-stages.json"
+STAGES = packages.paths.PROJECT / "tests" / "fixtures" / "upstream-stages.json"
 OTHER_FAMILIES = (
     "numpy",
     "pandas",

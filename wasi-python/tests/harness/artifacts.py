@@ -277,7 +277,7 @@ def _licences():  # type: ignore[no-untyped-def]
     package."""
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("licences", paths.REPO / "release/licences.py")
+    spec = importlib.util.spec_from_file_location("licences", paths.PROJECT / "release/licences.py")
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -290,7 +290,7 @@ def wheel_errors(wheel: Path, d: Path) -> list[str]:
     is built from the folder. Its .dist-info/licenses/LICENSE is the project's licence followed by
     every licence in the set's LICENSES folder. It is no larger than the limit asked of PyPI."""
     lic = _licences()
-    errors = lic.check(wheel, d, (paths.REPO / "LICENSE").read_text(encoding="utf-8"))
+    errors = lic.check(wheel, d, (paths.PROJECT / "LICENSE").read_text(encoding="utf-8"))
     try:
         listed = set(paths.read_pin_list(d / "SHA256SUMS")) | {"SHA256SUMS"}
     except (OSError, ValueError):

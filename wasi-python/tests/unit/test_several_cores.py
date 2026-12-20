@@ -17,7 +17,7 @@ import pytest
 
 from harness import paths, plugin, sameness, upstream
 
-TESTS = paths.REPO / "tests"
+TESTS = paths.PROJECT / "tests"
 
 GOALS = """
 import os
@@ -366,7 +366,7 @@ class _Manager:
 
 def _steering(plugins: list) -> list[str]:
     config = types.SimpleNamespace(
-        inipath=paths.REPO / "pyproject.toml", pluginmanager=_Manager(plugins)
+        inipath=paths.PROJECT / "pyproject.toml", pluginmanager=_Manager(plugins)
     )
     return plugin.foreign_steering(config)
 

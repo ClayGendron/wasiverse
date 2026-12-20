@@ -50,15 +50,16 @@ def test_missing_artifacts_are_explained(tmp_path, monkeypatch) -> None:
 def _installed(tmp_path: Path, where: str, project: str) -> tuple[Path, Path, Path]:
     """A copy of the package at `proj/<where>/wasi_python`, as `pip install --target` or vendoring
     leaves it, with its own set; the project's pyproject.toml names `project`, and a planted set
-    with a MANIFEST waits at `proj/build/artifacts`, where a guest with a writable grant at
-    `proj/build` could write one."""
+    with a MANIFEST waits in the build folder of the repository the project sits in,
+    `build/artifacts` beside `proj`, where a guest with a writable grant at that `build` could
+    write one."""
     proj = tmp_path / "proj"
     package = proj / where / "wasi_python"
     package.mkdir(parents=True)
     for source in Path(wasi_python.__file__).parent.glob("*.py"):
         (package / source.name).write_bytes(source.read_bytes())
     own = _set(package / "artifacts")
-    planted = _set(proj / "build" / "artifacts")
+    planted = _set(tmp_path / "build" / "artifacts")
     (proj / "pyproject.toml").write_text(f'[project]\nname = "{project}"\nversion = "1"\n')
     return package.parent, own, planted
 
@@ -83,14 +84,14 @@ def _found(path_entry: Path) -> str:
     ids=["target install", "target install in a wasi-python project", "vendored under src"],
 )
 def test_an_installed_copy_ignores_a_neighbouring_set(tmp_path, where, project) -> None:
-    """Only a source checkout, the package at `<repo>/src/wasi_python`
-    beside a pyproject.toml that names wasi-python, prefers `<repo>/build/artifacts`. A copy
-    installed or vendored anywhere else uses its own set and never a neighbouring one."""
+    """Only a source checkout, the package at `<repo>/wasi-python/src/wasi_python` beside a
+    pyproject.toml that names wasi-python, prefers the repository's `<repo>/build/artifacts`. A
+    copy installed or vendored anywhere else uses its own set and never a neighbouring one."""
     entry, own, planted = _installed(tmp_path, where, project)
     assert _found(entry) == str(own.resolve()), planted
 
 
 def test_a_source_checkout_prefers_its_build(tmp_path) -> None:
-    """The layout of this repository still finds its build's set."""
+    """The layout of this repository still finds its build's set, at the repository's root."""
     entry, own, planted = _installed(tmp_path, "src", "wasi-python")
     assert _found(entry) == str(planted.resolve()), own

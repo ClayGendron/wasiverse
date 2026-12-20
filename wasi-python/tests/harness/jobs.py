@@ -25,7 +25,7 @@ from pathlib import Path
 
 from harness import paths
 
-JOB_DIR = paths.REPO / "tests" / "jobs"
+JOB_DIR = paths.PROJECT / "tests" / "jobs"
 ORACLE_PROJECT = JOB_DIR / "oracle"
 ORACLE_HOME = paths.BUILD / "oracle"
 LINE_CONF = paths.REPO / "scripts" / "line.conf"
@@ -136,8 +136,8 @@ PLATFORM_BOUND = (
 NATIVE_SITES = {"svg_to_png": paths.BUILD / "cairo-native" / "site"}
 # A small PNG an SVG drawing embeds as a data URI, read from the data folder.
 DATA = {
-    "sales.csv": paths.REPO / "fixtures" / "sales.csv",
-    "swatch.png": paths.REPO / "fixtures" / "swatch.png",
+    "sales.csv": paths.PROJECT / "fixtures" / "sales.csv",
+    "swatch.png": paths.PROJECT / "fixtures" / "swatch.png",
 }
 # pyyaml publishes no cp315 wheel, so the oracle takes its pure tree from the pinned sdist, as the
 # guest does: nothing is built on the host.

@@ -35,7 +35,7 @@ def test_the_two_checks_are_blocked_on_manifest_without_an_artifact_set(work) ->
             "--progress-latest",
             str(record),
         ],
-        cwd=paths.REPO,
+        cwd=paths.PROJECT,
         env=env,
         capture_output=True,
         text=True,

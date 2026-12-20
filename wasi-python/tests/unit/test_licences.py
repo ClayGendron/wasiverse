@@ -9,7 +9,7 @@ from harness import paths
 
 
 def _licences():  # type: ignore[no-untyped-def]
-    spec = importlib.util.spec_from_file_location("licences", paths.REPO / "release/licences.py")
+    spec = importlib.util.spec_from_file_location("licences", paths.PROJECT / "release/licences.py")
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

@@ -18,8 +18,8 @@ from pathlib import Path, PurePosixPath
 
 from harness import paths
 
-PLAN = paths.REPO / "tests" / "release_shards.toml"
-PACKAGES_FILE = paths.REPO / "tests" / "upstream" / "packages.toml"
+PLAN = paths.PROJECT / "tests" / "release_shards.toml"
+PACKAGES_FILE = paths.PROJECT / "tests" / "upstream" / "packages.toml"
 UPSTREAM_FILE = "tests/checks/test_v1_3_upstream_suites.py"
 OWN_SYSTEMS = ("macos", "linux", "windows")
 # Two pseudo-systems: the build shard, which runs on the x86-64 Linux rebuild from the pins
@@ -269,8 +269,8 @@ def plan_errors(
             named.add(n)
             if file not in files or not func:
                 errors.append(f"(h) {n}: not a check of a tracked test file")
-            elif (paths.REPO / file).is_file() and f"def {func}(" not in (
-                paths.REPO / file
+            elif (paths.PROJECT / file).is_file() and f"def {func}(" not in (
+                paths.PROJECT / file
             ).read_text():
                 errors.append(f"(h) {n}: {file} defines no {func}")
     entries = [(n, name) for name, s in plan.items() for n in s.nodes]
@@ -366,7 +366,7 @@ def package_errors(
     raw: dict,
     names: list[str],
     suites: dict[str, int],
-    repo: Path = paths.REPO,
+    repo: Path = paths.PROJECT,
 ) -> list[str]:
     """Why `packages.toml` (parsed as `raw`) does not name every component's suite; `suites`
     maps each package with an upstream config to its number of groups."""

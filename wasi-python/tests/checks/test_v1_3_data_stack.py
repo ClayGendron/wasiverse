@@ -254,7 +254,7 @@ def test_a_large_csv_is_read_serially(guest) -> None:
         "True 250000",
         "OSError mmap is unavailable on wasm32-wasi",
     ], r.describe()
-    page = (paths.REPO / "docs" / "reference" / "limitations.md").read_text("utf-8")
+    page = (paths.PROJECT / "docs" / "reference" / "limitations.md").read_text("utf-8")
     assert "`mode.max_threads`" in page, "limitations.md does not name pandas' mode.max_threads"
 
 
@@ -263,7 +263,7 @@ def test_default_integer_width_is_documented(guest) -> None:
     r = guest("plain", ["-c", "import numpy as np; print(np.dtype(np.int_).itemsize * 8)"])
     assert r.exit_code == 0, r.describe()
     bits = r.text.strip()
-    page = paths.REPO / "docs" / "reference" / "limitations.md"
+    page = paths.PROJECT / "docs" / "reference" / "limitations.md"
     stated = re.findall(r"default\s+integer\s+is\s+(\d+)-bit", page.read_text("utf-8"))
     assert stated and set(stated) == {bits}, (
         f"the guest's default integer is {bits}-bit; {page.name} says {stated}"

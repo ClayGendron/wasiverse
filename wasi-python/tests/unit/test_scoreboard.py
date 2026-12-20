@@ -376,7 +376,7 @@ def test_the_judge_includes_any_conftest_and_pytest_config(work, monkeypatch) ->
     (work / "pytest.ini").write_text("")
     (work / "build" / "x").mkdir(parents=True)
     (work / "build" / "x" / "conftest.py").write_text("")
-    monkeypatch.setattr(paths, "REPO", work)
+    monkeypatch.setattr(paths, "PROJECT", work)
     assert sorted(paths.judge_files()) == [
         "conftest.py",
         "deep/er/conftest.py",
@@ -400,7 +400,7 @@ def test_files_an_os_writes_are_not_part_of_the_judge(tmp_path, monkeypatch) -> 
     accepted on a desktop could never match CI's."""
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_a.py").write_text("")
-    monkeypatch.setattr(paths, "REPO", tmp_path)
+    monkeypatch.setattr(paths, "PROJECT", tmp_path)
     monkeypatch.setattr(paths, "JUDGE_PATHS", ("tests",))
     clean = paths.judge_files()
     (tmp_path / "tests" / ".TemporaryItems").mkdir()

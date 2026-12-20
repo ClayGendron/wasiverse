@@ -37,7 +37,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
+# The repository this project sits in: the build, its pins and its patches are there.
+REPO = HERE.parents[2]
 KIT = HERE / "kit.txt"
 KIT_EXTRA = HERE / "kit-extra.txt"
 WHEELS = REPO / "build" / "upstream" / "wheels"

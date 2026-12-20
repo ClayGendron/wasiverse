@@ -135,7 +135,7 @@ class Inputs:
     tag: bool
     # The build job's `set-source`: "built", or "reused <key>", from what ran.
     set_source: str = BUILT
-    repo: Path = paths.REPO
+    repo: Path = paths.PROJECT
     tier: str = "normal"  # the tier the run's inputs job decided
     # A pushed tag, a run on main, or a pull request into main: the release tier must have run.
     release_run: bool = False
@@ -742,7 +742,7 @@ def _run(r: dict) -> dict:
     }
 
 
-def news_claims(repo: Path = paths.REPO) -> list[news.Claim]:
+def news_claims(repo: Path = paths.PROJECT) -> list[news.Claim]:
     """Every claim of the news files at this commit; none when one is broken, which the rules
     check that holds their shape reports."""
     try:
@@ -751,7 +751,7 @@ def news_claims(repo: Path = paths.REPO) -> list[news.Claim]:
         return []
 
 
-def release_ledger(repo: Path = paths.REPO) -> list[news.Claim]:
+def release_ledger(repo: Path = paths.PROJECT) -> list[news.Claim]:
     """The release ledger's claims for this version, which the release pull request's
     acceptance reads beside the news files; none when it is broken, which its acceptance names."""
     try:
@@ -794,7 +794,7 @@ def needs_called(func) -> set[str]:
 VOCABULARY_FILES = ("tests/harness/needs.py", "tests/harness/gather.py")
 
 
-def hidden_ci_needs(repo: Path = paths.REPO) -> list[str]:
+def hidden_ci_needs(repo: Path = paths.PROJECT) -> list[str]:
     """Every place a CI need is spelled where `needs_called` cannot see it (Decision 1),
     as `file:line: <string>`: a CI need string
     under tests/checks/ or in tests/conftest.py outside a `test_` function's body; under
@@ -845,7 +845,7 @@ def hidden_ci_needs(repo: Path = paths.REPO) -> list[str]:
     return found
 
 
-def locked_version(name: str, lock: Path = paths.REPO / "uv.lock") -> str:
+def locked_version(name: str, lock: Path = paths.PROJECT / "uv.lock") -> str:
     """A package's version as `uv.lock` names it; empty when it names none."""
     for p in tomllib.loads(lock.read_text(encoding="utf-8")).get("package", []):
         if p.get("name") == name:
@@ -895,7 +895,7 @@ COLLECT_ARGV = (
 
 
 def collect(
-    repo: Path = paths.REPO,
+    repo: Path = paths.PROJECT,
 ) -> tuple[list[str], list[str], dict[str, frozenset[str]]]:
     """The judge's collection at this commit: (goal checks, unit tests, the CI needs each goal
     check's body names). No artifacts needed."""
@@ -937,6 +937,9 @@ def prove_set(repo: Path, sums: tuple[str, str] | None = None) -> str | None:
         r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else None
 
+    # git names a changed file from the repository's root; the project may sit in a folder of it.
+    prefix = git("rev-parse", "--show-prefix") or ""
+
     parent = git("rev-parse", "--verify", "-q", "HEAD^")
     if not parent:
         return "the tagged commit has no parent in this checkout"
@@ -963,7 +966,10 @@ def prove_set(repo: Path, sums: tuple[str, str] | None = None) -> str | None:
         return "the newest acceptance is partial"
     if newest.get("dirty") is not False:
         return "the newest acceptance was not made on a clean tree"
-    changed = sorted((git("diff", "--name-only", "--no-renames", "HEAD^", "HEAD") or "").split())
+    changed = sorted(
+        p.removeprefix(prefix)
+        for p in (git("diff", "--name-only", "--no-renames", "HEAD^", "HEAD") or "").split()
+    )
     volumes = [p for p in changed if HISTORY_VOLUME.fullmatch(p)]
     if len(changed) != 2 or ACCEPTED_FILE not in changed or len(volumes) != 1:
         return (
@@ -986,7 +992,7 @@ def prove_main(hashes: list[str], tree_only: bool) -> int:
         raise SystemExit("gather: --prove-set takes the two SHA-256 values, or --tree-only alone")
     if not all(HEX64.fullmatch(h) for h in hashes):
         raise SystemExit(f"gather: --prove-set's values are not SHA-256 hex: {hashes}")
-    reason = prove_set(paths.REPO, None if tree_only else (hashes[0], hashes[1]))
+    reason = prove_set(paths.PROJECT, None if tree_only else (hashes[0], hashes[1]))
     if reason:
         print(f"prove-set: {reason}")
         return 1

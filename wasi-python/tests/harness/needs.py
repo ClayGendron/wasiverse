@@ -224,6 +224,9 @@ VOCABULARY: dict[str, Need] = {
         Need("wasmtime cli", lambda: paths.wasmtime_cli() is not None, SPEC_071),
         Need("descriptor limit", _descriptor_limit, SPEC_032),  # RLIMIT_NOFILE
         Need("read-only files", _read_only_files, SPEC_094),  # not on Windows
+        Need("release workflow", paths.RELEASE_WORKFLOW_FILE.is_file, SPEC_004),
+        Need("acceptance workflow", paths.ACCEPT_WORKFLOW_FILE.is_file, SPEC_004),
+        Need("pull-request template", paths.PR_TEMPLATE_FILE.is_file, SPEC_004),
         *[Need(f"source tree {c}", _source_tree(c), REPRO_MEMO) for c in SOURCE_COMPONENTS],
         *[Need(f"source tree {c}", _source_tree(c), FETCH_TREES) for c in TEST_SOURCES],
     ]

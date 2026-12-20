@@ -131,7 +131,7 @@ def fuel_system(metrics: dict, platform: str) -> str:
     return metrics.get("fuel_platform", platform)
 
 
-def compare(run: dict, accepted: dict | None, repo: Path = paths.REPO) -> Ratchet:
+def compare(run: dict, accepted: dict | None, repo: Path = paths.PROJECT) -> Ratchet:
     r = Ratchet()
     if not accepted:
         r.gained = sorted(n for n, c in run["checks"].items() if c["status"] == "pass")

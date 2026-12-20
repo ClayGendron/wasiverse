@@ -22,18 +22,23 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+# wasi-python's own folder (its package, tests, pages and project file), and the repository it
+# sits in, whose build (scripts/, recipes/, downloads/) makes the artifact set into build/.
+PROJECT = Path(__file__).resolve().parents[2]
+REPO = PROJECT.parent
 BUILD = REPO / "build"
 DOWNLOADS = REPO / "downloads"
 PIN_LIST = DOWNLOADS / "SHA256SUMS"
-DIST = REPO / "dist"
-CONTEXT = REPO / "context"
+DIST = PROJECT / "dist"
+CONTEXT = PROJECT / "context"
 PRIOR_ART = CONTEXT / "prior_art"
 PROGRESS = CONTEXT / "progress"
 ACCEPTED = PROGRESS / "accepted.json"
 HISTORY = PROGRESS / "history.jsonl"
-LATEST = BUILD / "progress" / "latest.json"
-HARNESS_TMP = BUILD / "harness"
+# The judge's own working files stay in the project's build folder, so a run that names them
+# finds the project's settings above them, not the repository's.
+LATEST = PROJECT / "build" / "progress" / "latest.json"
+HARNESS_TMP = PROJECT / "build" / "harness"
 
 
 def _guest_tmp_for(repo: Path, temp: str, platform: str) -> Path:
@@ -88,8 +93,14 @@ def guest_tmp() -> Path:
 
 REFERENCE_BUILD = BUILD / "brett-3.14.7"
 EMBEDDERS = CONTEXT / "embedders.txt"
-KNOWN_GAPS = REPO / "tests" / "known_gaps.toml"
-README = REPO / "wasi-python" / "README.md"
+KNOWN_GAPS = PROJECT / "tests" / "known_gaps.toml"
+# wasi-python's release workflows and its pull-request template, taken out of the repository when
+# wasi-python moved under its own folder. The checks of their text need them, and skip until
+# wasi-python has them again.
+RELEASE_WORKFLOW_FILE = REPO / ".github" / "workflows" / "wasi-python-release.yml"
+ACCEPT_WORKFLOW_FILE = REPO / ".github" / "workflows" / "accept-release.yml"
+PR_TEMPLATE_FILE = REPO / ".github" / "PULL_REQUEST_TEMPLATE.md"
+README = PROJECT / "README.md"
 
 ARTIFACTS_ENV = "WASI_PYTHON_ARTIFACTS"
 ARTIFACT_FILES = (
@@ -515,9 +526,19 @@ def sha256_file(path: Path) -> str:
 
 def tracked_files(*roots: str) -> list[str]:
     """Repository-relative paths git tracks under `roots`; the files on disk when git is absent."""
+    return _tracked(REPO, roots)
+
+
+def project_files(*roots: str) -> list[str]:
+    """Project-relative paths git tracks under `roots` in this project's folder; the files on
+    disk when git is absent."""
+    return _tracked(PROJECT, roots)
+
+
+def _tracked(base: Path, roots: tuple[str, ...]) -> list[str]:
     try:
         r = subprocess.run(
-            ["git", "-C", str(REPO), "ls-files", "-z", "--", *roots],
+            ["git", "-C", str(base), "ls-files", "-z", "--", *roots],
             capture_output=True,
             check=True,
         )
@@ -525,17 +546,17 @@ def tracked_files(*roots: str) -> list[str]:
     except (OSError, subprocess.CalledProcessError):
         out = []
         for root in roots:
-            out += [p.relative_to(REPO).as_posix() for p in (REPO / root).rglob("*") if p.is_file()]
+            out += [p.relative_to(base).as_posix() for p in (base / root).rglob("*") if p.is_file()]
         return sorted(out)
 
 
 def judge_files() -> dict[str, str]:
-    """Every judging file (Decision 14) with its SHA-256."""
+    """Every judging file (Decision 14) with its SHA-256, by its path in this project."""
     found: set[Path] = set()
     for rel in JUDGE_PATHS:
-        p = REPO / rel
+        p = PROJECT / rel
         found.update([p] if p.is_file() else p.rglob("*") if p.is_dir() else [])
-    for dirpath, dirnames, filenames in os.walk(REPO):  # a stray conftest steers pytest too
+    for dirpath, dirnames, filenames in os.walk(PROJECT):  # a stray conftest steers pytest too
         # Not into another checkout: a worktree or a repository below the root.
         # Only this walk; one under JUDGE_PATHS stays in the hash.
         dirnames[:] = [
@@ -546,11 +567,11 @@ def judge_files() -> dict[str, str]:
         if "conftest.py" in filenames:
             found.add(Path(dirpath) / "conftest.py")
     return {
-        f.relative_to(REPO).as_posix(): sha256_file(f)
+        f.relative_to(PROJECT).as_posix(): sha256_file(f)
         for f in sorted(found)
         if f.is_file()
-        and not has_litter(f.relative_to(REPO).as_posix())
-        and not NOT_SOURCE & set(f.relative_to(REPO).parts)
+        and not has_litter(f.relative_to(PROJECT).as_posix())
+        and not NOT_SOURCE & set(f.relative_to(PROJECT).parts)
     }
 
 
@@ -640,8 +661,11 @@ def dirty_path(repo: Path | None = None) -> str | None:
     """The first change the judge could see, or None for a clean tree: any tracked change outside
     the progress history, or an untracked file it could see; an untracked .idea/ or a research
     draft is clean."""
-    out = git("status", "--porcelain", "-z", "--untracked-files=all", repo=repo)
+    root = repo or PROJECT
+    out = git("status", "--porcelain", "-z", "--untracked-files=all", repo=root)
     entries = (out or "").split("\0")
+    # git names a file from the repository's root; the project may sit in a folder of it.
+    prefix = (git("rev-parse", "--show-prefix", repo=root) or "").strip()
     i = 0
     while i < len(entries):
         entry, i = entries[i], i + 1
@@ -651,7 +675,7 @@ def dirty_path(repo: Path | None = None) -> str | None:
         if "R" in code or "C" in code:  # a rename or copy: its source follows
             names.append(entries[i])
             i += 1
-        for name in names:
+        for name in (n.removeprefix(prefix) for n in names):
             if code == "??":
                 if _judge_could_see(name):
                     return name

@@ -6,17 +6,18 @@ import importlib.util
 import subprocess
 import sys
 
-from harness import paths, scan
+from harness import needs, paths, scan
 
-SPEC = importlib.util.spec_from_file_location("precheck", paths.REPO / "release" / "precheck.py")
+SPEC = importlib.util.spec_from_file_location("precheck", paths.PROJECT / "release" / "precheck.py")
 precheck = importlib.util.module_from_spec(SPEC)
 sys.modules["precheck"] = precheck
 SPEC.loader.exec_module(precheck)
 
-WORKFLOW = (paths.REPO / ".github" / "workflows" / "wasi-python-release.yml").read_text()
+WORKFLOW = paths.RELEASE_WORKFLOW_FILE.read_text() if paths.RELEASE_WORKFLOW_FILE.is_file() else ""
 
 
 def test_the_precheck_runs_every_scripted_step_of_quick_in_order() -> None:
+    needs.need("release workflow")
     jobs = scan.workflow_jobs(scan.without_comments(WORKFLOW))
     want = [
         scan.step_fields(s)["run"]
@@ -46,6 +47,7 @@ def test_the_hook_runs_the_precheck_and_leaves_anothers_hook_alone(tmp_path, mon
 
 
 def test_the_precheck_runs_quick_in_the_runners_shell_with_its_env() -> None:
+    needs.need("release workflow")
     env = precheck.quick_env(WORKFLOW)
     assert env["PYTHONUTF8"] == "1" and env["UV_LOCKED"] == "1" and env["UV_PYTHON"]
     assert not any("${{" in v for v in env.values())

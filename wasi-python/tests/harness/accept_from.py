@@ -118,7 +118,7 @@ class Inputs:
     at: str = ""
     host: str = ""
     record_sha256: str = ""
-    repo: Path = paths.REPO
+    repo: Path = paths.PROJECT
     # The fast tier's budget, the upstream checks' families and the specifications' Status lines;
     # None leaves the budget out.
     budget: tuple[budget.Budget, dict[str, str], dict[str, str]] | None = None
@@ -559,7 +559,7 @@ def news_since(repo: Path, since: str | None, folder: Path) -> list[news.Claim]:
 def _collect() -> list[str]:
     from harness import gather
 
-    return gather.collect(paths.REPO)[0]
+    return gather.collect(paths.PROJECT)[0]
 
 
 def _head() -> str:
@@ -581,7 +581,7 @@ def subject_of(record: dict, head_subject: str, version: str) -> str:
 
 
 def _version() -> str:
-    return news.package_version(paths.REPO) or "an unknown version"
+    return news.package_version(paths.PROJECT) or "an unknown version"
 
 
 def removed_news(repo: Path, since: str | None) -> list[news.Claim]:
@@ -678,7 +678,7 @@ def main(config) -> int:
             wasmtime=_wasmtime(),
             claims=(
                 news_since(paths.REPO, since, Path(claims_dir).resolve())
-                + release_claims(record, paths.REPO, lines, Path(claims_dir).resolve())
+                + release_claims(record, paths.PROJECT, lines, Path(claims_dir).resolve())
                 if not errors
                 else []
             ),

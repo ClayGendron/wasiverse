@@ -847,7 +847,7 @@ def test_a_plain_install_brings_wasmtime() -> None:
     from packaging.specifiers import SpecifierSet
     from packaging.utils import canonicalize_name
 
-    project = tomllib.loads((paths.REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    project = tomllib.loads((paths.PROJECT / "pyproject.toml").read_text(encoding="utf-8"))
     deps = project["project"].get("dependencies", [])
     assert len(deps) == 1, deps
     req = Requirement(deps[0])

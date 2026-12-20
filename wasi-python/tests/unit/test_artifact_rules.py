@@ -674,7 +674,7 @@ LICENCE_MEMBER = "wasi_python-0.dist-info/licenses/LICENSE"
 def _combined(good) -> str:
     """The LICENSE the release workflow writes before it builds the wheel."""
     lic = rules._licences()
-    return lic.combined((paths.REPO / "LICENSE").read_text(encoding="utf-8"), good)
+    return lic.combined((paths.PROJECT / "LICENSE").read_text(encoding="utf-8"), good)
 
 
 def test_a_wheel_must_carry_the_same_bytes(good, work) -> None:
@@ -1067,7 +1067,7 @@ def test_a_wheel_must_carry_every_component_licence(good, work) -> None:
 
     build(_combined(good))
     assert rules.wheel_errors(wheel, good) == []
-    build((paths.REPO / "LICENSE").read_text(encoding="utf-8"))
+    build((paths.PROJECT / "LICENSE").read_text(encoding="utf-8"))
     errors = rules.wheel_errors(wheel, good)
     assert len(errors) == 1 and "is not the combined licence (missing " in errors[0], errors
     first = rules._licences().parts(good)[0].name

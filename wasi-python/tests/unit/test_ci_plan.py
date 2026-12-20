@@ -13,10 +13,10 @@ import sys
 
 import pytest
 
-from harness import news, paths, shards
+from harness import needs, news, paths, shards
 
 _spec = importlib.util.spec_from_file_location(
-    "release_ci_plan", paths.REPO / "release" / "ci_plan.py"
+    "release_ci_plan", paths.PROJECT / "release" / "ci_plan.py"
 )
 ci_plan = importlib.util.module_from_spec(_spec)
 sys.modules["release_ci_plan"] = ci_plan  # dataclasses look their module up here
@@ -630,7 +630,7 @@ def test_the_command_line_reads_paths_and_writes_github_output(tmp_path) -> None
         [
             sys.executable,
             "-I",
-            str(paths.REPO / "release" / "ci_plan.py"),
+            str(paths.PROJECT / "release" / "ci_plan.py"),
             "--files",
             "-",
             "--event",
@@ -655,6 +655,7 @@ def test_the_command_line_reads_paths_and_writes_github_output(tmp_path) -> None
 
 
 def test_the_top_level_env_is_read_as_the_workflow_writes_it() -> None:
+    needs.need("release workflow")
     text = 'name: x\non:\n  push:\nenv:\n  A: "1"\n  # a comment\n  B: two # trailing\njobs:\n'
     assert ci_plan.top_env(text) == {"A": "1", "B": "two"}
     real = ci_plan.top_env(
@@ -849,6 +850,7 @@ def _filled(who: str, keep_guidance: bool) -> str:
 @pytest.mark.parametrize("keep_guidance", [True, False], ids=["before the guidance", "in place"])
 @pytest.mark.parametrize("who", ["Clay Gendron", AUTHOR], ids=["a person", "a session"])
 def test_the_templates_author_line_filled_in_names_the_author(who, keep_guidance) -> None:
+    needs.need("pull-request template")
     body = _filled(who, keep_guidance)
     assert ci_plan.authors_of(body) == [who]
     (refusal,) = _review_refusals(_pr(_review(reviewer=who), body=body))
@@ -856,6 +858,7 @@ def test_the_templates_author_line_filled_in_names_the_author(who, keep_guidance
 
 
 def test_the_unfilled_template_names_no_author() -> None:
+    needs.need("pull-request template")
     assert ci_plan.authors_of(TEMPLATE.read_text()) == []
 
 
@@ -892,6 +895,7 @@ def test_a_name_on_the_line_after_an_empty_author_line_is_the_author(who) -> Non
 def test_the_filled_template_is_refused_for_nothing_and_a_skip_word_in_its_guidance_is() -> None:
     """The guidance is dropped only to read the author: the squash merge's message is the
     description as written, its comments included, so a skip word inside one is still refused."""
+    needs.need("pull-request template")
     changed = ["src/x.py", NEWS, REVIEW]
     d = ci_plan.decide(changed, PR_DEV)
     body = _filled(AUTHOR, keep_guidance=True)

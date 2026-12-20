@@ -121,7 +121,7 @@ SMOKE_ONLY = {
 RELEASE_ONLY = "release-only: "
 # A golden job line that stands in for a smoke file: the job, the line, and a word on that line
 JOB_COVER = re.compile(r"job (tests/jobs/[\w.]+\.py):(\d+) (\S+)")
-KIT_EXTRA = paths.REPO / "tests" / "upstream" / "kit-extra.txt"
+KIT_EXTRA = paths.PROJECT / "tests" / "upstream" / "kit-extra.txt"
 # A family's test-side stand-ins: the folder that holds them, relative to the repository.
 STAND_INS = "tests/upstream/stand-ins"
 NONE = "none"  # an empty folder of the stage's judge folder: what an item group collects
@@ -1376,7 +1376,7 @@ def top_name(cfg: upstream.Config) -> str:
 
 
 def cover_errors(
-    pkg: str, cfg: upstream.Config, families: set[str] | None, repo: Path = paths.REPO
+    pkg: str, cfg: upstream.Config, families: set[str] | None, repo: Path = paths.PROJECT
 ) -> list[str]:
     """A smoke family's `smoke_cover`: each entry a smoke path of a smoke group, a golden job line
     that holds its word, or `release-only: <reason>`; the families SMOKE_ONLY names by a smoke

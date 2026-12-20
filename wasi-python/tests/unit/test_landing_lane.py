@@ -20,7 +20,7 @@ HISTORY = "context/progress/history.jsonl"
 ACCEPTED = "context/progress/accepted.json"
 
 
-RULES_FILE = paths.REPO / "tests" / "checks" / "test_rules.py"  # before any case moves REPO
+RULES_FILE = paths.PROJECT / "tests" / "checks" / "test_rules.py"  # before any case moves REPO
 
 
 def _load_rules():
@@ -104,6 +104,7 @@ def repo(tmp_path, monkeypatch) -> Path:
     """A temporary repository the rules read in place of this one."""
     r = make_repo(tmp_path / "repo")
     monkeypatch.setattr(paths, "REPO", r)
+    monkeypatch.setattr(paths, "PROJECT", r)
     return r
 
 
@@ -199,6 +200,7 @@ def test_rule_1_is_blocked_in_a_shallow_clone(repo, tmp_path, monkeypatch) -> No
     shallow = tmp_path / "shallow"
     git(tmp_path, "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow))
     monkeypatch.setattr(paths, "REPO", shallow)
+    monkeypatch.setattr(paths, "PROJECT", shallow)
     assert needs.VOCABULARY["git"].met()
     with pytest.raises(pytest.skip.Exception, match="needs: git history"):
         rule_1()
@@ -511,7 +513,10 @@ def clone_worktree(tmp_path_factory) -> Path:
     run(root, "clone", "-q", str(paths.REPO), str(clone))
     # The judge as it is on disk now (this tree may hold it uncommitted), committed in the clone.
     listed = run(paths.REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--")
-    wanted = ("tests/", "pyproject.toml", "uv.lock")
+    # git names a file from the repository's root; the project may sit in a folder of it.
+    home = paths.PROJECT.relative_to(paths.REPO)
+    prefix = "" if home == Path(".") else f"{home.as_posix()}/"
+    wanted = tuple(f"{prefix}{w}" for w in ("tests/", "pyproject.toml", "uv.lock"))
     for rel in sorted({p for p in listed.split("\0") if p.startswith(wanted)}):
         source, dest = paths.REPO / rel, clone / rel
         if source.is_file():
@@ -523,7 +528,7 @@ def clone_worktree(tmp_path_factory) -> Path:
     run(clone, "commit", "-q", "--allow-empty", "-m", "this tree's judge")
     worktree = root / "wt"
     run(clone, "worktree", "add", "-q", "-b", "spec/999-x", str(worktree))
-    return worktree
+    return worktree / home
 
 
 def judge(worktree: Path, *args: str) -> subprocess.CompletedProcess:

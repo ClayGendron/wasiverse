@@ -189,7 +189,12 @@ def _same_folder(a: Path, b: Path) -> bool:
 def writes_accepted_state(progress: Path, repo: Path | None = None) -> bool:
     """Whether `progress` is the progress folder of any worktree of this repository, the
     main tree's included. Any other folder (the self-tests' own) holds no accepted state."""
-    return any(_same_folder(progress, w / "context" / "progress") for w in paths.worktrees(repo))
+    root = repo or paths.PROJECT
+    # Each worktree is named by its root; the project may sit in a folder of it.
+    home = (paths.git("rev-parse", "--show-prefix", repo=root) or "").strip()
+    return any(
+        _same_folder(progress, w / home / "context" / "progress") for w in paths.worktrees(root)
+    )
 
 
 def accept_refusal(reason: str | None, progress: Path, repo: Path | None = None) -> str | None:
@@ -218,10 +223,10 @@ def head_moved(config: pytest.Config) -> str | None:
 def pytest_configure(config: pytest.Config) -> None:
     reason, progress = _opt(config, "--accept"), progress_dir(config)
     if not is_worker(config):  # the lane's guards run once, in the controller
-        refusal = accept_refusal(reason, progress, paths.REPO)
+        refusal = accept_refusal(reason, progress, paths.PROJECT)
         if refusal:
             pytest.exit(refusal, returncode=1)  # before collection; nothing is written
-        if reason and writes_accepted_state(progress, paths.REPO):  # checked again when written
+        if reason and writes_accepted_state(progress, paths.PROJECT):  # checked again when written
             config.stash[HEAD_AT_START] = (paths.git("rev-parse", "HEAD") or "").strip()
     config.addinivalue_line("markers", "goal(area): a v1 progress check")
     config.addinivalue_line("markers", "slow: a guest job or the oracle")
@@ -694,7 +699,7 @@ def scheduler_name(config: pytest.Config) -> str | None:
 def locked_versions(lock: Path | None = None) -> dict[str, str | None]:
     """The versions uv.lock pins for pytest-xdist and execnet."""
     try:
-        packages = tomllib.loads((lock or paths.REPO / "uv.lock").read_text()).get("package", [])
+        packages = tomllib.loads((lock or paths.PROJECT / "uv.lock").read_text()).get("package", [])
     except (OSError, tomllib.TOMLDecodeError):
         return {"pytest-xdist": None, "execnet": None}
     pins = {p.get("name"): p.get("version") for p in packages}
@@ -786,13 +791,13 @@ def foreign_steering(config: pytest.Config) -> list[str]:
     """What, in a run of this repository, steers pytest from outside the judge: a config file
     other than pyproject.toml, or a plugin that is neither pytest's own nor a judged file."""
     found = []
-    pyproject = (paths.REPO / "pyproject.toml").resolve()
+    pyproject = (paths.PROJECT / "pyproject.toml").resolve()
     inipath = Path(str(config.inipath)).resolve() if config.inipath else None
     if inipath != pyproject:
         found.append(f"pytest is configured from {inipath or 'no file'}, not pyproject.toml")
     pytest_dir = Path(pytest.__file__).resolve().parents[1] / "_pytest"
     files = paths.judge_files()
-    judged = {(paths.REPO / f).resolve() for f in files}
+    judged = {(paths.PROJECT / f).resolve() for f in files}
     xdist_dir = xdist_folder()  # None unless every version is uv.lock's
 
     def allowed(f: Path) -> bool:
@@ -847,7 +852,7 @@ def is_judged_options_copy(f: Path, files: dict[str, str]) -> bool:
 
 
 def _this_repo(config: pytest.Config) -> bool:
-    return Path(str(config.rootpath)).resolve() == paths.REPO.resolve()
+    return Path(str(config.rootpath)).resolve() == paths.PROJECT.resolve()
 
 
 def _read(path: Path) -> str | None:
@@ -1009,7 +1014,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     accept_line = None
     # The tree and HEAD as the acceptance is written, not only as the run began:
     # an edit or a commit made meanwhile refuses it.
-    late = (accept_refusal(reason, pdir, paths.REPO) or head_moved(config)) if reason else None
+    late = (accept_refusal(reason, pdir, paths.PROJECT) or head_moved(config)) if reason else None
     if late:
         red.append(f"--accept refused: {late}")
     elif reason:

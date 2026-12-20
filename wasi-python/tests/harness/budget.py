@@ -43,7 +43,7 @@ if __package__ in (None, ""):  # run as a script: the harness package lives one 
 
 from harness import paths  # noqa: E402
 
-FILE = paths.REPO / "tests" / "lint" / "budget.toml"
+FILE = paths.PROJECT / "tests" / "lint" / "budget.toml"
 UPSTREAM_FILE = "tests/checks/test_v1_3_upstream_suites.py"
 GOAL_DIR = "tests/checks/"
 WARNING = "::warning title=fast-tier budget::"  # a GitHub Actions annotation
@@ -204,7 +204,7 @@ def _node(classname: str, name: str, repo: Path) -> str:
 
 
 def time_over(
-    reports: Iterable[str], seconds: float, release: set[str], repo: Path = paths.REPO
+    reports: Iterable[str], seconds: float, release: set[str], repo: Path = paths.PROJECT
 ) -> list[str]:
     """Each normal-tier goal check a JUnit report says took longer than `seconds`."""
     out = []
@@ -274,7 +274,7 @@ def time_warnings(
     reports: Iterable[Path],
     seconds: float,
     release: set[str],
-    repo: Path = paths.REPO,
+    repo: Path = paths.PROJECT,
     summary: Path | None = None,
 ) -> list[str]:
     """The annotation lines for each goal check past `seconds`, or for a report that is not

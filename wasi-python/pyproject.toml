@@ -2,7 +2,7 @@
 name = "wasi-python"
 dynamic = ["version"]
 description = "A statically linked CPython for WebAssembly hosts (wasm32-wasip1) with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib and lxml compiled in."
-readme = "wasi-python/README.md"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Clay Gendron" }]
@@ -43,7 +43,7 @@ Repository = "https://github.com/ClayGendron/wasi-python"
 # coverage release can change which lines count and the record must be reproducible.
 # wasi-python-judge-options registers the judge's --tier from a pytest11 entry point, so the option
 # exists before pytest reads any conftest and `uv run pytest --tier release` parses; it is a member
-# of this repository's workspace (tests/judge_options), installed with the dev group alone and
+# of this project's workspace (tests/judge_options), installed with the dev group alone and
 # never a dependency of the wheel.
 dev = [
     "coverage==7.17.0",
@@ -52,15 +52,6 @@ dev = [
     "pytest-xdist==3.8.0",
     "ruff>=0.12",
     "wasi-python-judge-options",
-]
-# The wasiverse release workflow's linters, run on its YAML and on the shell of every `run:` step
-# by wasiverse-ci.yml's lint job: actionlint, shellcheck (which actionlint calls on each step when
-# it is on the path) and pyyaml, which the check of the workflow's job order reads it with.
-# Pinned exactly, since a linter release changes which lines are errors.
-release-lint = [
-    "actionlint-py==1.7.12.25",
-    "pyyaml==6.0.3",
-    "shellcheck-py==0.12.0.1",
 ]
 # The documentation site's builder, only for `mkdocs build`; pinned exactly, since a theme
 # release changes the rendered site and the strict build's verdict.
@@ -92,29 +83,12 @@ artifacts = ["src/wasi_python/artifacts"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-# Linted and formatted: src/, tests/, the guest package (recipes/guest/), scripts/ and release/,
-# as tests/checks/test_rules.py runs ruff over them. The guest package stays compatible with
-# Python 3.11, since the unit checks load it on the host's Python. The rest of recipes/ is other
-# projects' shapes (stand-ins, shims, patches) and is left alone; its files are named one by one,
-# since ruff's `recipes/*.py` would also match inside recipes/guest/. Four scripts are left out
-# for good: two measurements of native speed and the two tools that regenerate the OpenBLAS
-# patch, each run by hand, never by the build. Two build scripts are left out until a change to
-# the build edits them: an edit to any file under scripts/ moves MANIFEST's recipe lines, so it
-# is not made for style alone.
-src = ["src", "tests", "recipes/guest", "scripts", "release"]
+# Linted and formatted: src/, tests/ and release/. The build that makes the artifact set
+# (scripts/ and recipes/ at the repository's root) is linted by the repository's own project.
+src = ["src", "tests", "release"]
 extend-exclude = [
-    "recipes/mmap_stub.py",
-    "recipes/numpy_host_shim.py",
-    "recipes/reactor_bootstrap.py",
-    "recipes/ctypes_stand_in",
-    "recipes/patches",
     "fixtures",
-    "scripts/bench_native.py",
-    "scripts/bench_native_pandas.py",
-    "scripts/openblas_make_void.py",
-    "scripts/audit_openblas_void.py",
     "build",
-    "downloads",
     "context",
 ]
 
@@ -122,14 +96,9 @@ extend-exclude = [
 select = ["E", "F", "I", "UP", "B", "TID252"]
 
 # The package imports its own modules by name, `from wasi_python.x import y`, everywhere ruff
-# lints. The guest package is the one exception: the guest imports it as `host`, from the zip,
-# and the unit checks load the same files under a private name of their own, so its imports of
-# one another stay relative, resolved against whichever name loaded it.
+# lints.
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
-
-[tool.ruff.lint.per-file-ignores]
-"recipes/guest/host/*.py" = ["TID252"]
 
 [tool.mypy]
 python_version = "3.11"           # the floor requires-python names; one target on every host

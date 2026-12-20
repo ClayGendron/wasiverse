@@ -15,7 +15,7 @@ import pytest
 from harness import paths
 
 _spec = importlib.util.spec_from_file_location(
-    "upstream_fetch", paths.REPO / "tests" / "upstream" / "fetch.py"
+    "upstream_fetch", paths.PROJECT / "tests" / "upstream" / "fetch.py"
 )
 fetch = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fetch)

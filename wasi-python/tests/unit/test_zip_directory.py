@@ -912,7 +912,7 @@ def test_the_judges_zips_folder_is_safe_across_processes(work) -> None:
     source.write_bytes(zips.build({f"m{i}.py": f"x = {i}\n" * 40 for i in range(SOURCE_MEMBERS)}))
     small = SOURCE_MEMBERS + len(zips.DISTRIBUTIONS)
     expected = f"{small} {small + 3 * SOURCE_MEMBERS} True"
-    tests = str(paths.REPO / "tests")
+    tests = str(paths.PROJECT / "tests")
     for trial in range(TRIALS):
         harness_tmp, go = work / f"trial{trial}", work / f"go{trial}"
         children = [

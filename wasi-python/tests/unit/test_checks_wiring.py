@@ -10,7 +10,7 @@ from test_artifact_rules import good_set
 
 from harness import paths
 
-CHECKS = paths.REPO / "tests" / "checks" / "test_v1_1_artifact_set.py"
+CHECKS = paths.PROJECT / "tests" / "checks" / "test_v1_1_artifact_set.py"
 PREFIX = "tests/checks/test_v1_1_artifact_set.py::"
 
 
@@ -89,7 +89,10 @@ def test_a_set_with_a_third_import_breaks_the_wall(run_checks, work) -> None:
 
 
 ONE_CHECK = str(
-    paths.REPO / "tests" / "checks" / "test_v1_5_rebuild_from_pins.py::test_pin_list_is_well_formed"
+    paths.PROJECT
+    / "tests"
+    / "checks"
+    / "test_v1_5_rebuild_from_pins.py::test_pin_list_is_well_formed"
 )
 
 
@@ -116,7 +119,9 @@ def test_a_plugin_from_outside_the_judge_turns_the_run_red(pytester, work, monke
 
 def test_a_config_file_other_than_pyproject_turns_the_run_red(pytester, work) -> None:
     (work / "pytest.ini").write_text("[pytest]\n")
-    result = _run_repo(pytester, work, "-c", str(work / "pytest.ini"), "--rootdir", str(paths.REPO))
+    result = _run_repo(
+        pytester, work, "-c", str(work / "pytest.ini"), "--rootdir", str(paths.PROJECT)
+    )
     assert result.ret == 1
     result.stdout.fnmatch_lines(["*is configured from*pytest.ini, not pyproject.toml*"])
 
