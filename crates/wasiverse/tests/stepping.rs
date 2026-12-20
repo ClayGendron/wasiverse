@@ -1076,3 +1076,184 @@ fn a_catalog_program_takes_its_entry_point_from_the_catalog() {
         "{refused:?}"
     );
 }
+
+/// A provider that records the path of every request and finds nothing.
+#[derive(Default)]
+struct RecordsPaths(Mutex<Vec<String>>);
+
+impl HandleFileProvider for RecordsPaths {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        let mut seen = self.0.lock().unwrap();
+        match &request {
+            FsRequest::Open { path, .. }
+            | FsRequest::StatPath { path, .. }
+            | FsRequest::Mkdir { path, .. } => seen.push(path.clone()),
+            FsRequest::Rename {
+                old_path, new_path, ..
+            } => seen.extend([old_path.clone(), new_path.clone()]),
+            FsRequest::Symlink {
+                target, link_path, ..
+            } => seen.extend([target.clone(), link_path.clone()]),
+            _ => {}
+        }
+        Err(FsError::errno(Errno::NoEnt))
+    }
+}
+
+/// A module that makes one call for each `(call, name)` in `cases` under the folder at fd 3, and
+/// writes the errno of each, one byte apiece, to stdout. A call is `open`, `mkdir`, `rename` (of
+/// `ok` to the name), `symlink` (named the name, leading to `ok`), or `link_to` (named `lnk`,
+/// leading to the name).
+fn names_program(cases: &[(&str, &str)]) -> Vec<u8> {
+    let mut data = String::new();
+    let mut body = String::new();
+    let mut at = 1024;
+    for (i, (call, name)) in cases.iter().enumerate() {
+        data.push_str(&format!("(data (i32.const {at}) \"{name}\")\n"));
+        let len = name.len();
+        let made = match *call {
+            "open" => format!(
+                "(call $path_open (i32.const 3) (i32.const 0) (i32.const {at}) (i32.const {len}) \
+                 (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 24))"
+            ),
+            "mkdir" => format!(
+                "(call $path_create_directory (i32.const 3) (i32.const {at}) (i32.const {len}))"
+            ),
+            "rename" => format!(
+                "(call $path_rename (i32.const 3) (i32.const 900) (i32.const 2) (i32.const 3) \
+                 (i32.const {at}) (i32.const {len}))"
+            ),
+            "symlink" => format!(
+                "(call $path_symlink (i32.const 900) (i32.const 2) (i32.const 3) \
+                 (i32.const {at}) (i32.const {len}))"
+            ),
+            "link_to" => format!(
+                "(call $path_symlink (i32.const {at}) (i32.const {len}) (i32.const 3) \
+                 (i32.const 910) (i32.const 3))"
+            ),
+            other => panic!("{other}"),
+        };
+        body.push_str(&format!("(i32.store8 (i32.const {}) {made})\n", 512 + i));
+        at += len + 8;
+    }
+    wat::parse_str(format!(
+        r#"(module
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_create_directory"
+    (func $path_create_directory (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_rename"
+    (func $path_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_symlink"
+    (func $path_symlink (param i32 i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 900) "ok")
+  (data (i32.const 910) "lnk")
+  {data}
+  (func (export "_start")
+    {body}
+    (i32.store (i32.const 0) (i32.const 512))
+    (i32.store (i32.const 4) (i32.const {n}))
+    (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 16)))))"#,
+        n = cases.len()
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_name_a_windows_folder_reads_as_a_device_never_reaches_a_mount_the_caller_serves() {
+    // Each of these names opens something other than a file of that name when a provider joins
+    // it onto a Windows folder: a device, with or without an extension and in any case, a name
+    // Windows trims, or a drive or a stream. The rule holds on every host.
+    let refused = [
+        ("open", "CON"),
+        ("open", "nul"),
+        ("open", "Aux.txt"),
+        ("open", "sub/prn.tar.gz"),
+        ("open", "COM1"),
+        ("open", "lpt9.log"),
+        ("open", "CONIN$"),
+        ("open", "conout$"),
+        ("open", "con .txt"),
+        ("open", "trailing."),
+        ("open", "trailing "),
+        ("open", "dir./inside"),
+        ("open", "c:x"),
+        ("open", "x:stream"),
+        ("mkdir", "LPT1"),
+        ("rename", "Nul"),
+        ("symlink", "CON"),
+        ("symlink", "a:b"),
+        ("link_to", "CON"),
+        ("link_to", "../con/y"),
+        ("link_to", "aux.txt"),
+        ("link_to", "dir."),
+    ];
+    // Names that only look like them reach the provider, which finds none of them.
+    let served = [
+        ("open", "CONFIG"),
+        ("open", "con-notes.txt"),
+        ("open", "COM10"),
+        ("open", "LPT"),
+        ("open", "a.b"),
+        ("open", ".hidden"),
+        ("open", "...x"),
+        ("open", "sub/./x"),
+        ("mkdir", "console"),
+    ];
+    let cases: Vec<(&str, &str)> = refused.iter().chain(served.iter()).copied().collect();
+    let provider = Arc::new(RecordsPaths::default());
+    let opts = RunOptions {
+        mounts: vec![Mount {
+            sandbox_path: "/work".to_string(),
+            writable: true,
+            source: MountSource::Provider(provider.clone()),
+        }],
+        ..RunOptions::default()
+    };
+    let wv = front_door();
+    let done = wv
+        .run_wasm(&names_program(&cases), &["names"], opts)
+        .unwrap();
+    let errnos: Vec<(&str, u8)> = cases
+        .iter()
+        .zip(done.stdout.iter())
+        .map(|((_, name), errno)| (*name, *errno))
+        .collect();
+    let want: Vec<(&str, u8)> = refused
+        .iter()
+        .map(|(_, name)| (*name, Errno::Inval as u8))
+        .chain(served.iter().map(|(_, name)| (*name, Errno::NoEnt as u8)))
+        .collect();
+    assert_eq!(errnos, want);
+    let seen = provider.0.lock().unwrap().clone();
+    let reached = |name: &str| {
+        let last = name.rsplit('/').next().unwrap();
+        seen.iter().any(|p| p.split('/').any(|part| part == last))
+    };
+    for (_, name) in refused {
+        assert!(!reached(name), "{name} reached the provider: {seen:?}");
+    }
+    for (_, name) in served {
+        assert!(reached(name), "{name}: {seen:?}");
+    }
+
+    // A mount in memory is wasiverse's own and joins no name onto a folder, so it keeps them.
+    let memory = RunOptions {
+        mounts: vec![Mount {
+            sandbox_path: "/work".to_string(),
+            writable: true,
+            source: MountSource::Memory(BTreeMap::new()),
+        }],
+        ..RunOptions::default()
+    };
+    let kept = wv
+        .run_wasm(
+            &names_program(&[("mkdir", "CON"), ("mkdir", "trailing.")]),
+            &["names"],
+            memory,
+        )
+        .unwrap();
+    assert_eq!(kept.stdout, vec![0, 0]);
+}

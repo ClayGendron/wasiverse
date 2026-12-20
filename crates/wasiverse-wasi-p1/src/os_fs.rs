@@ -745,11 +745,12 @@ impl HandleFs for HostDirFs {
     }
 }
 
+/// On Windows, refuse a path the folder would read as a device, a drive, or a stream, or as a
+/// name with its last dots and spaces trimmed, as a mount the caller serves does. Elsewhere
+/// these are ordinary names of the host's files.
 fn check_host_path(path: &str) -> Result<(), FsError> {
     #[cfg(windows)]
-    if path.contains(':') {
-        return Err(FsError::errno(Errno::Inval));
-    }
+    crate::path::check_host_name_parts(path).map_err(FsError::errno)?;
     let _ = path;
     Ok(())
 }

@@ -68,7 +68,8 @@ pub fn normalize_guest_mount_path(raw: &str) -> Result<String, Errno> {
 /// Enforces:
 /// - valid UTF-8 (`EILSEQ`)
 /// - pre-normalization bound <= 64 KiB and post-normalization <= `MAX_PATH_BYTES` (`ENAMETOOLONG`)
-/// - no `\0` or `\` (`EINVAL`); `:` is allowed in guest paths and checked on Windows host directories
+/// - no `\0` or `\` (`EINVAL`); a colon and the names `check_host_name_parts` refuses are allowed
+///   here, and refused for a mount the caller serves and for a host folder on Windows
 /// - no leading `/` (`EPERM`)
 /// - component length <= `MAX_NAME_BYTES` (`ENAMETOOLONG`)
 /// - no `..` climbing past the directory descriptor's root (`EPERM`)
@@ -162,6 +163,48 @@ pub fn resolve_guest_path(
         last_is_dotdot,
         walk,
     })
+}
+
+/// Refuse a path a Windows folder would read as something other than files of those names, with
+/// `EINVAL`. A colon spells a drive or a stream, a backslash parts the path, and a NUL ends it.
+/// A name part that is a device, such as `CON`, `NUL`, `COM1`, or `CONIN$`, in any case and with
+/// or without an extension, opens the device.
+/// A name part that ends in a dot or a space names the file without them. `.` and `..` are not
+/// names, so they pass. The rule is the same on every host, so a program sees one behaviour
+/// wherever it runs.
+pub fn check_host_name_parts(path: &str) -> Result<(), Errno> {
+    if path.contains([':', '\\', '\0']) {
+        return Err(Errno::Inval);
+    }
+    let refused = path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != "." && *part != "..")
+        .any(|part| part.ends_with(['.', ' ']) || is_windows_device_name(part));
+    if refused {
+        return Err(Errno::Inval);
+    }
+    Ok(())
+}
+
+/// Whether Windows opens a device for this name part. It reads the part before the first dot,
+/// without the spaces that end it, as the device's name.
+fn is_windows_device_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    // COM and LPT take one digit from 1 to 9, or a superscript one, two, or three.
+    let numbered = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
+    matches!(
+        numbered,
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}")
+    )
 }
 
 /// Check whether renaming a directory `old_rel` to `new_rel` would cause any descendant's
@@ -275,6 +318,52 @@ mod tests {
         assert_eq!(ok.rel, "sub/file.txt");
         assert_eq!(ok.guest_abs, "/work/sub/file.txt");
         assert!(!ok.trailing_slash);
+    }
+
+    #[test]
+    fn a_name_windows_reads_as_a_device_or_trims_is_refused() {
+        for path in [
+            "CON",
+            "con",
+            "nul.txt",
+            "sub/Aux.tar.gz",
+            "PRN",
+            "com1",
+            "LPT9.log",
+            "COM\u{b9}",
+            "lpt\u{b3}.x",
+            "CONIN$",
+            "conout$.txt",
+            "con .txt",
+            "nul ",
+            "a.",
+            "a ",
+            "dir./x",
+            "x/..../y",
+            "c:x",
+            "a/b:stream",
+        ] {
+            assert_eq!(check_host_name_parts(path), Err(Errno::Inval), "{path}");
+        }
+        for path in [
+            "",
+            ".",
+            "..",
+            "../a",
+            "a/./b",
+            "CONFIG",
+            "con-notes.txt",
+            "COM10",
+            "COM0",
+            "LPT",
+            "a.b",
+            ".hidden",
+            "...x",
+            " lead",
+            "nul\u{b9}",
+        ] {
+            assert_eq!(check_host_name_parts(path), Ok(()), "{path}");
+        }
     }
 
     #[test]

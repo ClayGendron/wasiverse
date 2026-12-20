@@ -28,6 +28,7 @@ use wasiverse_core::step::{
     CancelHandle as EngineCancel, HostReply, HostRequest, RunOutput, Step, StepMachine,
     sleep_bounded,
 };
+use wasiverse_wasi_p1::path::check_host_name_parts;
 use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
 
 /// Something the program asked for that the caller's code answers. A `match` on it keeps a
@@ -739,12 +740,13 @@ fn mount_of(request: &FsRequest) -> u32 {
     request.mount_id()
 }
 
-/// Whether a path in `request` holds a colon, a backslash, or a NUL. A provider may join the
-/// path onto a folder of its own, and on Windows a colon names a drive or a stream and a
-/// backslash parts a path, either of which takes the join out of that folder. So no provider
-/// the caller serves, by path or by handle, in any library, is given one, on any host.
+/// Whether a path in `request` holds a name a Windows folder reads as something other than a
+/// file of that name: a colon, a backslash, a NUL, a device such as `CON`, or a last dot or
+/// space, as [`check_host_name_parts`] lists them. A provider may join the path onto a folder
+/// of its own, and such a name takes the join out of that folder or onto another file. So no
+/// provider the caller serves, by path or by handle, in any library, is given one, on any host.
 fn names_a_path_no_provider_takes(request: &FsRequest) -> bool {
-    let unsafe_name = |p: &str| p.contains([':', '\\', '\0']);
+    let unsafe_name = |p: &str| check_host_name_parts(p).is_err();
     match request {
         FsRequest::Open { path, .. }
         | FsRequest::StatPath { path, .. }
