@@ -580,7 +580,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `Run::cancel_handle` | A `CancelHandle` that stops this run from another thread |
 | `Run::running_calls` | The run's `tools::RunningCalls` |
 | `Run::wait_limit` | How long you may wait on the gate or the tool the last step handed out before you answer `Answer::Timeout`. `None` when nothing bounds it |
-| `Next::Event`, `Next::Done` | What a step came to: an `Event` for your code, or the run's `Completed` |
+| `Next::Event`, `Next::Done` | What a step came to, an `Event` for your code or the run's `Completed` |
 | `Event::HostCall` | The program sent a raw request. Answer with `Answer::HostCall` |
 | `Event::Gate` | A tool call that passed its checks waits for the gate. Answer with `Answer::Gate` |
 | `Event::Tool` | A tool call the gate allowed, or that has no gate, waits for its tool. Answer with `Answer::Tool`, or with `Answer::Timeout` or `Answer::Cancelled` once you stop waiting for it |
@@ -592,7 +592,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `Answer::Tool` | The tool's result. `Error::ToolError` fails the call with its message, `Error::ToolDenied` refuses it, and any other error answers "(internal error)" |
 | `Answer::Timeout` | The call ran out of time. The program is answered `timeout` |
 | `Answer::Cancelled` | The call was cancelled. The program is answered `cancelled` |
-| `Answer::Ended` | The call ended with an outcome of your own: `kind`, one of the protocol's kinds of failure, the `message` the program reads, the `fault` the record keeps, and whether the tool was `abandoned`, left running |
+| `Answer::Ended` | The call ended with an outcome of your own. It holds `kind`, one of the protocol's kinds of failure, the `message` the program reads, the `fault` the record keeps, and `abandoned`, whether the tool was left running |
 | `Session::start`, `Session::step`, `Session::answer` | The same for a session's turn. `start` begins the turn, and `step` and `answer` go on as a run's do |
 
 ### Types
@@ -600,10 +600,10 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | Type | What it holds |
 |---|---|
 | `WasiverseOptions` | The options of `Wasiverse::with_options`. `store` names the store's folder, `catalog` a catalog of your own, and `cache` where compiled programs are kept. `pooling` keeps instances ready in a pool, each of at most 1 GiB. `protected` lists folders of yours that no writable grant may reach |
-| `Cache` | Where compiled programs are kept: `Cache::Default`, `$WASIVERSE_CACHE` or your platform's folder, `Cache::Folder(path)`, or `Cache::Off`, which compiles each program at its first use in the process |
+| `Cache` | Where compiled programs are kept. `Cache::Default` is `$WASIVERSE_CACHE` or your platform's folder, `Cache::Folder(path)` is a folder of yours, and `Cache::Off` compiles each program at its first use in the process |
 | `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
 | `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
-| `DownloadedFile` | A file a download fetched, or found in place, and checked against its pin: `program`, `role`, `path`, `sha256`, and `size_bytes` |
+| `DownloadedFile` | A file a download fetched, or found in place, and checked against its pin. It holds `program`, `role`, `path`, `sha256`, and `size_bytes` |
 | `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
@@ -614,8 +614,8 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `FileRecord`, `FileFault`, `RefusedWrite` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn |
 | `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `request_close`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
 | `Snapshot` | `save`, `Snapshot::load`, `Snapshot::load_with_max_bytes`, `memory`, and `origin`, a `SnapshotOrigin` |
-| `SnapshotOrigin` | Where a snapshot came from: the `program` and the exact files that made it, the `code` it ran, its `code_fuel_used`, its `memory_bytes`, and the `wasiverse_version` that made it. A start from it is refused unless the program and its files are the same |
-| `SnapshotFrom` | What `make_snapshot` makes a snapshot from: `Code(code)`, `Packages(names)`, Python's packages by distribution name, or `AllPackages`. A `&str` is code |
+| `SnapshotOrigin` | Where a snapshot came from. It holds the `program` and the exact files that made it, the `code` it ran, its `code_fuel_used`, its `memory_bytes`, and the `wasiverse_version` that made it. A start from it is refused unless the program and its files are the same |
+| `SnapshotFrom` | What `make_snapshot` makes a snapshot from. `Code(code)` is code, `Packages(names)` is Python's packages by distribution name, and `AllPackages` is every package Python lists. A `&str` is code |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
 | `Stats` | The process's counters, such as `compiled`, `loaded_from_cache`, and `sessions_open` |
@@ -625,17 +625,17 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `tools::RunningCalls` | The tool calls a run, or a session across its turns, answered without waiting for and that have not ended. `count()` says how many. A caller that answers a call `Answer::Timeout` or `Answer::Cancelled` calls `ended()` when it does end. While four are running, the next call is refused before its gate or its tool is asked |
 | `tools::PROTOCOL_VERSION` | The version of the tool protocol the crate speaks, 1 |
 | `tools::Value` | A value a tool takes or returns |
-| `results::Results` | What a run or a session keeps of Python's results: `Off`, `Values`, or `Figures` |
+| `results::Results` | What a run or a session keeps of Python's results, `Off`, `Values`, or `Figures` |
 | `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |
 | `Determinism` | `seed`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans` |
-| `Entrypoint` | Where a WebAssembly file of your own starts: `Command`, its `_start` export, `Reactor`, its `_initialize` and then its `run` export, or `Export(name)`, an export that takes no arguments. A catalog program refuses any but `Command` |
+| `Entrypoint` | Where a WebAssembly file of your own starts. `Command` starts at its `_start` export, `Reactor` at its `_initialize` and then its `run` export, and `Export(name)` at an export that takes no arguments. A catalog program refuses any but `Command` |
 | `CancelHandle` | Stops a run or a turn from another thread. One handle may be given to many runs, and `cancel()` stops each that is running and each that starts after |
 | `OnOutput`, `OnHostCall` | The functions `on_output` and `on_host_call` hold, made with `OnOutput::new(f)` and `OnHostCall::new(f)` |
 | `OutputChunk` | `stream`, `data`, and `truncated`, one piece of output that `on_output` receives |
 | `OutputStream`, `OutputKeep` | `OutputStream::Stdout` or `Stderr`, the stream an `OutputChunk` or `truncated` names. `OutputKeep::Head` or `Tail`, the bytes of a long stream that are kept |
 | `StoreError` | What went wrong in the store. Its `source` is the reason behind it |
-| `EngineError`, `EngineErrorKind` | What `Error::Engine` holds. `kind()` gives its `EngineErrorKind`: `DisallowedImport`, `PoolExhausted`, `Protocol`, `Io`, `Config`, or `Other` |
-| `Feature`, `SnapshotUse` | What `Error::NotSupported` says the program lacks: `Sessions`, `Snapshots`, or `Packages`, with the programs that have it. `SnapshotUse` says what a snapshot was wanted for, `StartSession`, `StartRun`, or `Snapshot` |
-| `SnapshotOutput` | What the code that was to make a snapshot wrote before `Error::SnapshotFailed`: `stdout`, `stderr`, `exit_code`, and `stopped` |
+| `EngineError`, `EngineErrorKind` | What `Error::Engine` holds. `kind()` gives its `EngineErrorKind`, which is `DisallowedImport`, `PoolExhausted`, `Protocol`, `Io`, `Config`, or `Other` |
+| `Feature`, `SnapshotUse` | What `Error::NotSupported` says the program lacks, `Sessions`, `Snapshots`, or `Packages`, with the programs that have it. `SnapshotUse` says what a snapshot was wanted for, `StartSession`, `StartRun`, or `Snapshot` |
+| `SnapshotOutput` | What the code that was to make a snapshot wrote before `Error::SnapshotFailed`. It holds `stdout`, `stderr`, `exit_code`, and `stopped` |
 
 [docs.rs](https://docs.rs/wasiverse) holds the crate's full list of items, with the documentation of each.
