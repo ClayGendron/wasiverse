@@ -620,6 +620,20 @@ impl SessionMachine {
         self.begin_close()
     }
 
+    /// Begin a close for a caller that leaves at a moment it did not choose, with the turn it
+    /// was driving under way or just ended. During a turn this is [`Self::begin_abandon`]. An
+    /// open session ends `closed` with its shutdown skipped: the turn that ended handed its
+    /// files over before the caller left, and the shutdown would write after it. Each file the
+    /// program holds open on a served mount is still closed, uncommitted.
+    pub fn begin_leave(&mut self) -> Closing {
+        if self.phase == SessionPhase::Open && process().check_not_forked().is_ok() {
+            let mut work = self.begin_shutdown(SessionEnd::Closed);
+            work.unrun = Some(Ending::Stopped);
+            return Closing::Shutdown(work);
+        }
+        self.begin_abandon()
+    }
+
     /// Move the session to [`SessionPhase::Stopping`], to end as `reason`, and hand back its
     /// shutdown with the store.
     fn begin_shutdown(&mut self, reason: SessionEnd) -> ShutdownWork {

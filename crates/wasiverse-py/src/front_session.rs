@@ -373,6 +373,17 @@ impl NativeDoorSession {
         })
     }
 
+    /// End the session for a caller that left its turn, by a cancel or an interrupt: the turn
+    /// is given up as `abandon` gives it up, and a turn that had just ended leaves the session
+    /// to end with no shutdown, its open files closed with no commit. Python's lock is
+    /// released, and taken again by each call of the caller's mounts the end makes.
+    fn leave(&self, py: Python<'_>) -> PyResult<()> {
+        self.with(py, |s| {
+            wasiverse::internal::leave(s);
+            Ok(())
+        })
+    }
+
     /// Let go of the session without running anything in it: a forked child's copy of a
     /// parent's session. The copy is never dropped, so nothing of it runs in the child.
     fn forget(&self) {

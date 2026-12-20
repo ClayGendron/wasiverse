@@ -940,3 +940,30 @@ fn an_abandon_whose_close_panics_calls_that_mount_no_more_and_returns() {
     assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
     assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
 }
+
+#[test]
+fn a_caller_that_leaves_once_its_turn_has_ended_ends_the_session_with_no_shutdown() {
+    // A binding steps a turn for a caller, and the caller leaves, by a cancel or an interrupt,
+    // in the step that ends the turn: the turn handed its file over, and the caller never took
+    // its result. The session ends `closed` with the shutdown skipped, and the file still open
+    // is closed with no commit, since a shutdown would write after the caller left.
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let kept = Arc::new(Kept::default());
+    let session = wv
+        .open_session("scribe", {
+            let mut o = SessionOptions::default();
+            o.mounts = vec![Mount::writable(
+                MountSource::Provider(kept.clone()),
+                "/work",
+            )];
+            o
+        })
+        .unwrap();
+    session.run("n", TurnOptions::default()).unwrap();
+    assert_eq!(*kept.0.lock().unwrap(), ["sync"]);
+    wasiverse::internal::leave(&session);
+    assert_eq!(*kept.0.lock().unwrap(), ["sync", "close keeps=false"]);
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Skipped));
+}

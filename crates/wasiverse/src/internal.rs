@@ -125,6 +125,14 @@ impl EndWatch {
     }
 }
 
+/// End `session` for a binding whose caller left its turn at a moment it did not choose, as a
+/// cancelled task does. While the turn is under way this is [`crate::Session::abandon`]; once
+/// the turn has ended the session ends with no shutdown, and each file still open on a served
+/// mount is closed with no commit.
+pub fn leave(session: &crate::Session) {
+    session.leave();
+}
+
 /// The handle that waits for `session`'s end.
 pub fn end_watch(session: &crate::Session) -> EndWatch {
     EndWatch(session.shared_machine().clone())

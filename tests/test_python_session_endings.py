@@ -8,6 +8,7 @@ import asyncio
 import concurrent.futures
 import gc
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -511,6 +512,7 @@ def _child(script: str, *args: str) -> list[str]:
 
 FORK = r"""
 import os
+import signal
 import wasiverse
 s = wasiverse.open_session("python", root=True)
 s.run("open('/kept.txt', 'w').write('k')")
@@ -1256,3 +1258,163 @@ def test_a_timeout_at_the_last_files_hand_over_runs_no_shutdown_and_commits_noth
     assert handles.files == {"/x.txt": b""}, handles.log
     assert stalling.files == {"/a.txt": b""}, stalling.log
     assert _staged(s) == (0, 0)
+
+
+class LeavingSource(LoggingSource):
+    """A path provider whose write of `at` with bytes, the last file a finished turn hands
+    over, makes the caller leave: `leave` is called there, and with `inside` the write then
+    waits far past any test's time. `mix` names which methods are `async def`: none, `write`,
+    or all of `stat`, `list`, `read`, and `write`."""
+
+    def __init__(self, mix: str, inside: bool) -> None:
+        super().__init__()
+        self.at = "/b.txt"
+        self.inside = inside
+        self.leave: Any = None
+        self.left_at: int | None = None
+        if mix == "all":
+            self.stat = self._async(LoggingSource.stat)  # type: ignore[method-assign]
+            self.list = self._async(LoggingSource.list)  # type: ignore[method-assign]
+            self.read = self._async(LoggingSource.read)  # type: ignore[method-assign]
+        if mix in ("write", "all"):
+            self.write = self._async_write  # type: ignore[method-assign,assignment]
+
+    def _async(self, method: Any) -> Any:
+        async def call(path: str) -> Any:
+            return method(self, path)
+
+        return call
+
+    def _leaves(self, path: str, data: bytes) -> bool:
+        if data and path == self.at and self.left_at is None:
+            self.left_at = len(self.log)
+            self.leave()
+            return True
+        return False
+
+    def write(self, path: str, data: bytes) -> None:
+        self._leaves(path, data)
+        super().write(path, data)
+
+    async def _async_write(self, path: str, data: bytes) -> None:
+        if self._leaves(path, data) and self.inside:
+            await asyncio.sleep(60)
+        LoggingSource.write(self, path, data)
+
+
+class LeavingHandles(StagingHandles):
+    """A provider by handle whose sync of `/b.txt`, the last file a finished turn hands over,
+    makes the caller leave, as `LeavingSource`'s write does. `mix` names which methods are
+    `async def`: none, `sync` and `close`, or all it serves."""
+
+    def __init__(self, mix: str, inside: bool) -> None:
+        super().__init__("")
+        self.inside = inside
+        self.leave: Any = None
+        self.left_at: int | None = None
+        if mix in ("sync and close", "all"):
+            self.sync = self._async_sync  # type: ignore[method-assign,assignment]
+            self.close = self._async_close  # type: ignore[method-assign,assignment]
+        if mix == "all":
+            for name in ("open", "write", "stat_handle", "stat_path", "read_at"):
+                setattr(self, name, self._async(getattr(StagingHandles, name)))
+
+    def _async(self, method: Any) -> Any:
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            return method(self, *args, **kwargs)
+
+        return call
+
+    def _leaves(self, handle: int) -> bool:
+        if self.staged[handle][0] == "/b.txt" and self.left_at is None:
+            self.left_at = len(self.log)
+            self.leave()
+            return True
+        return False
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        self._leaves(handle)
+        super().sync(handle, data_only=data_only)
+
+    async def _async_sync(self, handle: int, *, data_only: bool = False) -> None:
+        if self._leaves(handle) and self.inside:
+            await asyncio.sleep(60)
+        StagingHandles.sync(self, handle, data_only=data_only)
+
+    async def _async_close(self, handle: int, *, commit: bool = True) -> None:
+        StagingHandles.close(self, handle, commit=commit)
+
+
+LEAVES = {
+    f"{kind} {mix}, {where}, by {how}": (kind, mix, where == "inside its await", how)
+    for kind, mixes in (
+        ("a path provider with", ("no async def", "write async def", "all async def")),
+        (
+            "a provider by handle with",
+            ("no async def", "sync and close async def", "all async def"),
+        ),
+    )
+    for mix in mixes
+    for where in (
+        ("after it answers",) if mix == "no async def" else ("after it answers", "inside its await")
+    )
+    for how in (("a cancel", "Ctrl-C") if mix == "no async def" else ("a cancel",))
+}
+
+
+@pytest.mark.parametrize("case", list(LEAVES))
+def test_a_caller_that_leaves_at_the_last_files_hand_over_commits_nothing(
+    artifacts_ready: Path, case: str
+) -> None:
+    """The turn holds `/h/x.txt` on a blocking provider by handle, and `/w/a.txt` and
+    `/w/b.txt`. The caller leaves at the hand-over of `b`, the last: its task is cancelled, or
+    Ctrl-C lands, from inside the provider, either while the provider awaits or once it has
+    answered and the program steps on to the turn's end. Whichever await the leave finds, the
+    shutdown is skipped, nothing more is written or synced, and each file still open on a
+    provider by handle is closed once with `commit` false."""
+    kind, mix, inside, how = LEAVES[case]
+    mix = mix.removesuffix(" async def").replace("no", "none")
+    handles = StagingHandles("")
+    source: Any = LeavingSource(mix, inside) if "path" in kind else LeavingHandles(mix, inside)
+    s = wasiverse.open_session(
+        "python",
+        mounts=[
+            wasiverse.Mount(handles, "/h", writable=True),
+            wasiverse.Mount(source, "/w", writable=True),
+        ],
+    )
+    s.run("x = 1")
+    code = (
+        "import os\n"
+        "x = os.open('/h/x.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "os.write(x, b'turn wrote x')\n" + TWO_FILES_LEFT_OPEN.removeprefix("import os\n")
+    )
+    if how == "Ctrl-C":
+        source.leave = lambda: os.kill(os.getpid(), signal.SIGINT)
+        with pytest.raises(KeyboardInterrupt):
+            s.run(code)
+    else:
+
+        async def turn() -> None:
+            task = asyncio.ensure_future(s.run_async(code))
+            source.leave = task.cancel
+            await task
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(turn())
+    assert source.left_at is not None, source.log
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "skipped"), handles.log
+    assert [e for e in handles.log if e[0] == "close"] == [("close", "/x.txt", False)], handles.log
+    assert handles.files == {"/x.txt": b""}, handles.log
+    after = source.log[source.left_at :]
+    if isinstance(source, LeavingHandles):
+        assert [e for e in after if e[0] != "close"] == [("sync", "/b.txt", None)] * (not inside)
+        closes = [e for e in after if e[0] == "close"]
+        if mix == "none":
+            assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
+        assert all(commit is False for _, _, commit in closes), source.log
+        assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
+    else:
+        assert after == [("write", "/b.txt", b"turn wrote b")] * (not inside), source.log
+        assert _staged(s) == (0, 0)
+

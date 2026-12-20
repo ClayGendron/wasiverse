@@ -453,10 +453,12 @@ class Session:
         """End a turn that raised `exc`, and the session with it; an error of wasiverse's, such
         as the end of a session another thread closed, is raised as the library's own. A turn's
         event is always either answered or abandoned by the thread that holds it, and the driver
-        that raised answers it no more, so this thread gives it up."""
+        that raised answers it no more, so this thread gives it up. A turn that ended in the
+        step the cancel or the interrupt waited for gave no result to the caller, so the session
+        ends with no shutdown, which would write after the caller left."""
         self._turn_ended(turn)
         try:
-            turn[0].abandon()
+            turn[0].leave()
             self._let_go_of(turn[0])
         except Exception:
             self._close_tool_loop()

@@ -875,13 +875,25 @@ impl Session {
         self.close_and(false, Closer::Holder);
     }
 
+    /// End the session for a caller that left its turn at a moment it did not choose: a cancel
+    /// or an interrupt that landed while the turn was under way. While the turn is under way
+    /// this is [`Session::abandon`]. Once the turn has ended, the caller never took its result,
+    /// so the session ends `closed` with its shutdown skipped, and each file still open on a
+    /// mount the caller serves is closed with no commit, here, on this thread.
+    pub(crate) fn leave(&self) {
+        self.close_and(false, Closer::Leaver);
+    }
+
     /// Close the session for `closer`.
     fn close_and(&self, wait: bool, closer: Closer) {
         let me = std::thread::current().id();
         let mut slot = self.slot();
         let worker = match &slot.work {
             Work::Idle => {
-                let closing = slot.with(|m| m.begin_close());
+                let closing = slot.with(|m| match closer {
+                    Closer::Leaver => m.begin_leave(),
+                    Closer::Other | Closer::Holder => m.begin_close(),
+                });
                 if let Closing::Shutdown(work) = closing {
                     slot.work = Work::Stopping(me);
                     drop(slot);
@@ -907,7 +919,7 @@ impl Session {
                 slot.with(|m| {
                     let _ = match closer {
                         Closer::Other => m.begin_close(),
-                        Closer::Holder => m.begin_abandon(),
+                        Closer::Holder | Closer::Leaver => m.begin_abandon(),
                     };
                 });
                 let Work::Parked(mut turn) = std::mem::replace(&mut slot.work, Work::Stepping(me))
@@ -1029,11 +1041,14 @@ fn no_turn_yet() -> Error {
 /// Who closes a session. A close from any other thread leaves a turn whose file event the
 /// caller holds to the caller, who may be inside its mount for it. The holder of the event,
 /// giving it up, abandons the turn and ends it itself; so does a drop, which leaves no thread
-/// to hold it.
+/// to hold it. A caller that leaves is the holder, whose turn may also have just ended before
+/// it could take the turn's result: then the session ends with no shutdown, since that would
+/// write after the caller left.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Closer {
     Other,
     Holder,
+    Leaver,
 }
 
 /// Ends the session as `reason` if a step, a serve, or a snapshot unwinds with its work out of
