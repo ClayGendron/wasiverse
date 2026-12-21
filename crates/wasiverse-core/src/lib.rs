@@ -319,6 +319,41 @@ impl SandboxEngine {
         )
     }
 
+    /// Allocate a `CancelHandle` bound to this engine for stopping a snapshot preparation.
+    pub fn new_cancel_handle(&self) -> step::CancelHandle {
+        step::CancelHandle::new(Arc::clone(&self.engine))
+    }
+
+    /// Run a reactor module's `prepare` export once with a caller-supplied `CancelHandle`.
+    pub fn prepare_snapshot_cancellable<F>(
+        &self,
+        pre: InstancePre<StoreState>,
+        config: SessionConfig,
+        prelude_code: &str,
+        provenance: SnapshotProvenance,
+        cancel: step::CancelHandle,
+        handler: F,
+    ) -> Result<Snapshot, CoreError>
+    where
+        F: FnMut(u64, HostRequest) -> HostReply,
+    {
+        process().check_not_forked()?;
+        let is_start_free = self.is_module_start_free(pre.module());
+        crate::session::prepare_snapshot_with_cancel(
+            Arc::clone(&self.engine),
+            pre,
+            self.ticker.clone(),
+            Arc::clone(&self.ticker_reg),
+            self.pool_config.table_elements as usize,
+            is_start_free,
+            config,
+            prelude_code,
+            provenance,
+            cancel,
+            handler,
+        )
+    }
+
     /// Run a reactor module's `prepare` export once and return a captured `Snapshot`.
     pub fn prepare_snapshot<F>(
         &self,

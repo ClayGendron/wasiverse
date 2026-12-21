@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from wasiverse import _artifacts, _door_tools, _drive, _mounts
-from wasiverse._process import process, translate_native_error
+from wasiverse._process import _ShuttingDown, process, translate_native_error
 from wasiverse._types import (
     Completed,
     Determinism,
@@ -178,8 +178,10 @@ def dispatcher(mounts: tuple[Mount, ...], limits: Mapping[str, Any]) -> _mounts.
     named = limits.get("max_staged_bytes")
     if named is not None:
         return _mounts._MountDispatcher(mounts, staging_limit=int(named))
-    native = process().load_native()
-    staging = int(native.native_staged_bytes_limit(dict(limits)))
+    state = process()
+    native = state.load_native()
+    with state.native_call():
+        staging = int(native.native_staged_bytes_limit(dict(limits)))
     return _mounts._MountDispatcher(mounts, staging_limit=staging)
 
 
@@ -231,7 +233,8 @@ def _display(raw: tuple[list[tuple[str, str | bytes]], list[str], int, int]) -> 
 def open_session(door: Any, program: str, opts: dict[str, Any], serve: Any) -> Any:
     """Open a session in wasiverse: its WebAssembly file is loaded and its program started."""
     try:
-        return door.open_session(program, opts, serve)
+        with process().native_call(compiling=True):
+            return door.open_session(program, opts, serve)
     except BaseException as exc:
         raise translate_native_error(exc) from None
 
@@ -244,12 +247,41 @@ def make_snapshot(
     serve: Any,
     host: Any,
 ) -> Any:
-    """Make a snapshot in wasiverse, from code, named packages or every listed package."""
+    """Make a snapshot in wasiverse, from code, named packages, or every listed package."""
     code, packages, every = source
+    state = process()
+    native = state.load_native()
+    with state.native_call():
+        cancel = native.NativeCancel()
     try:
-        return door.make_snapshot(program, code, packages, every, opts, serve, host)
+        with state.active_call(cancel):
+            with state.native_call(compiling=True):
+                return door.make_snapshot(
+                    program,
+                    code,
+                    packages,
+                    every,
+                    opts,
+                    serve,
+                    host,
+                    cancel,
+                    state.mark_compile_done,
+                )
     except BaseException as exc:
         raise translate_native_error(exc) from None
+
+
+def _start_program(door: Any, program: str, argv: list[str], opts: dict[str, Any]) -> Any:
+    with process().native_call(compiling=True):
+        return door.start(program, argv, opts)
+
+
+def _close_run(run: Any) -> None:
+    try:
+        with process().native_call(target=run):
+            run.close()
+    except _ShuttingDown:
+        process().defer_drop(run)
 
 
 @dataclass
@@ -278,7 +310,7 @@ def run_sync(call: Call, cancel: Any) -> Completed:
         return completed(out)
     finally:
         call.answers.close()
-        run.close()
+        _close_run(run)
 
 
 async def run_async(call: Call, executor: concurrent.futures.Executor | None) -> Completed:
@@ -287,20 +319,21 @@ async def run_async(call: Call, executor: concurrent.futures.Executor | None) ->
     pool = executor if executor is not None else process().get_executor()
     run: Any = None
     try:
+        process().check_open()
         starting = loop.run_in_executor(pool, start, call)
         try:
             run = await asyncio.shield(starting)
         except asyncio.CancelledError:
             await _drive.drain(starting, None)
             if starting.done() and not starting.cancelled() and starting.exception() is None:
-                starting.result().close()
+                _close_run(starting.result())
             raise
         out = await _drive.drive_async(run, call.answers, executor=executor)
         return completed(out)
     finally:
         call.answers.close()
         if run is not None:
-            run.close()
+            _close_run(run)
         if call.feed is not None:
             call.feed._end()
 
@@ -417,4 +450,8 @@ def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = Fals
         on_output=c.on_output,
         tools=tools,
     )
-    return Call(start=lambda: door.start(c.program, list(c.argv), opts), answers=answers, feed=feed)
+    return Call(
+        start=lambda: _start_program(door, c.program, list(c.argv), opts),
+        answers=answers,
+        feed=feed,
+    )

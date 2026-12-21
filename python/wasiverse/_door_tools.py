@@ -19,13 +19,28 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from wasiverse import _tool_schema
-from wasiverse._process import process
+from wasiverse._process import _ShuttingDown, process
 
 if TYPE_CHECKING:
     from wasiverse.tools import Tool, ToolCall, ToolRecord
 
 _SLICE_S = 0.01  # how often a waiting call looks at its cancel and its limit
 _LOOP_THREAD = "wasiverse-tool--loop"  # no tool name starts with "-": no tool thread has it
+
+
+def _running_ended(running: Any) -> None:
+    try:
+        with process().native_call():
+            running.ended()
+    except _ShuttingDown:
+        pass
+
+
+def _release_tool_thread() -> None:
+    try:
+        process().adjust_tool_threads(-1)
+    except _ShuttingDown:
+        pass
 
 
 def descriptors(tools: tuple[Tool, ...] | None) -> list[dict[str, Any]] | None:
@@ -107,7 +122,8 @@ class _Outcome:
         self.method, self.args = method, args
 
     def answer(self, run: Any) -> None:
-        getattr(run, self.method)(*self.args)
+        with process().native_call():
+            getattr(run, self.method)(*self.args)
 
 
 def _gate_outcome(verdict: Any) -> _Outcome:
@@ -170,7 +186,7 @@ class _ToolLoop:
             try:
                 thread.start()
             except BaseException:
-                process().adjust_tool_threads(-1)
+                _release_tool_thread()
                 loop.close()
                 raise
             self._loop, self._thread = loop, thread
@@ -199,7 +215,7 @@ class _ToolLoop:
                 except BaseException:
                     pass
         finally:
-            process().adjust_tool_threads(-1)
+            _release_tool_thread()
 
     def run(self, awaitable: Any, call: _Call) -> Any:
         """Await `awaitable` on the loop from the call's thread, and give what it gives; a call
@@ -261,15 +277,15 @@ class _Call:
                 with self._lock:
                     self.finished = True
                     if self.abandoned:
-                        self._running.ended()
-                process().adjust_tool_threads(-1)
+                        _running_ended(self._running)
+                _release_tool_thread()
 
         process().adjust_tool_threads(1)
         thread = threading.Thread(target=target, name="wasiverse-tool-call", daemon=True)
         try:
             thread.start()
         except BaseException:
-            process().adjust_tool_threads(-1)
+            _release_tool_thread()
             raise
 
     def abandon(self, run: Any, answer: str) -> bool:
@@ -283,7 +299,8 @@ class _Call:
                 # Left running even when the answer is refused: a close from another thread that
                 # took the turn over answered the call itself, as this answer would have.
                 self.abandoned = True
-                getattr(run, answer)()
+                with process().native_call():
+                    getattr(run, answer)()
         finally:
             task, loop = self.task, self.loop
             if self.abandoned and task is not None and loop is not None:
@@ -365,7 +382,8 @@ class DoorTools:
 
     def _calls_of(self, run: Any) -> Any:
         if self._running is None:
-            self._running = run.running_calls()
+            with process().native_call():
+                self._running = run.running_calls()
         return self._running
 
     def answer_sync(self, run: Any, event: Mapping[str, Any]) -> None:
@@ -377,7 +395,8 @@ class DoorTools:
             work.answer(run)
             return
         fn, valued, raised = work
-        limit = run.wait_limit()
+        with process().native_call():
+            limit = run.wait_limit()
         clock = process().clock
         until = None if limit is None else clock() + limit
         call = _Call(self._running)
@@ -393,6 +412,8 @@ class DoorTools:
 
         try:
             call.start(body)
+        except _ShuttingDown:
+            raise
         except BaseException as e:
             _tool_failed_to_start(run, event, e)
             return
@@ -424,7 +445,8 @@ class DoorTools:
         if not _is_async_fn(target):
             await self._threaded(run, event, fn, valued, raised)
             return
-        limit = run.wait_limit()
+        with process().native_call():
+            limit = run.wait_limit()
 
         async def body() -> _Outcome:
             try:
@@ -444,22 +466,24 @@ class DoorTools:
             # The caller's task was cancelled: the call is answered cancelled and left to end,
             # as one that outlived its wait is.
             try:
-                run.answer_cancelled()
+                with process().native_call():
+                    run.answer_cancelled()
             except Exception:
                 pass
             else:
-                task.add_done_callback(lambda _t: self._running.ended())
+                task.add_done_callback(lambda _t: _running_ended(self._running))
             task.cancel()
             raise
         if how is None:
             task.result().answer(run)
             return
         try:
-            getattr(run, how)()
+            with process().native_call():
+                getattr(run, how)()
         finally:
             # Left running even when the answer is refused: a close from another thread that
             # took the turn over answered the call itself, as this answer would have.
-            task.add_done_callback(lambda _t: self._running.ended())
+            task.add_done_callback(lambda _t: _running_ended(self._running))
             task.cancel()
 
     async def _awaited(self, waiting: asyncio.Future[Any], limit: float | None) -> str | None:
@@ -504,16 +528,22 @@ class DoorTools:
                 pass
             return out
 
-        limit = run.wait_limit()
+        with process().native_call():
+            limit = run.wait_limit()
         try:
             call.start(body)
+        except _ShuttingDown:
+            raise
         except BaseException as e:
             _tool_failed_to_start(run, event, e)
             return
         try:
             how = await self._awaited(filled, limit)
         except asyncio.CancelledError:
-            call.abandon(run, "answer_cancelled")
+            try:
+                call.abandon(run, "answer_cancelled")
+            except _ShuttingDown:
+                pass
             raise
         # The thread wakes the loop just before it records its outcome: a woken loop has its
         # answer coming, and waits the moment for it rather than calling the call timed out.
@@ -531,7 +561,8 @@ def _set_once(future: asyncio.Future[None]) -> None:
 def _tool_failed_to_start(run: Any, event: Mapping[str, Any], e: BaseException) -> None:
     """A thread that could not start (the system's limit): the gate fails closed, the tool
     fails as an internal error, each with the reason kept in the record."""
-    if event["kind"] == "gate":
-        run.answer_gate(False, None, _described(e))
-    else:
-        run.answer_tool_failed(False, None, _described(e))
+    with process().native_call():
+        if event["kind"] == "gate":
+            run.answer_gate(False, None, _described(e))
+        else:
+            run.answer_tool_failed(False, None, _described(e))

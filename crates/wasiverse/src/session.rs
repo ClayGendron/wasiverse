@@ -7,7 +7,7 @@ use crate::endings::{SessionEnd, ShutdownOutcome};
 use crate::error::{Error, SnapshotUse};
 use crate::front_door::Completed;
 use crate::lower::{self, PythonOptions};
-use crate::options::{SessionOptions, TurnOptions, invalid_state};
+use crate::options::{CancelHandle, SessionOptions, TurnOptions, invalid_state};
 use crate::private_root::Scratch;
 use crate::program;
 use crate::snapshot::Snapshot;
@@ -1109,16 +1109,31 @@ impl Drop for Session {
     }
 }
 
-/// Run `code` in a new session of `name` and keep its memory as a snapshot.
-pub(crate) fn make_snapshot(
+/// Detach a snapshot's engine cancel handle from its front-door `CancelHandle` on scope exit.
+struct SnapshotCancelGuard<'a> {
+    handle: &'a CancelHandle,
+    id: u64,
+}
+
+impl Drop for SnapshotCancelGuard<'_> {
+    fn drop(&mut self) {
+        self.handle.detach(self.id);
+    }
+}
+
+/// Run `code` in a new session of `name` and keep its memory as a snapshot, invoking
+/// `on_compiled` once module compilation has finished and cancelling the program via `cancel`.
+pub(crate) fn make_snapshot_with_hooks(
     wv: &crate::Wasiverse,
     name: &str,
     code: &str,
     opts: SessionOptions,
+    cancel: Option<&CancelHandle>,
+    on_compiled: impl FnOnce(),
 ) -> Result<Snapshot, Error> {
     let entry = refuse(wv, lower::Target::Snapshot(name, Some(code)), &opts)?;
     if entry.name != "python" {
-        return snapshot_after_a_turn(wv, name, code, opts);
+        return snapshot_after_a_turn(wv, name, code, opts, cancel, on_compiled);
     }
     let engine = wv.engine_for(&opts.determinism)?;
     let mut opened = lower_session(wv, opts)?;
@@ -1132,17 +1147,31 @@ pub(crate) fn make_snapshot(
         opened.start.as_ref(),
         opened.writable_home,
     )?;
+    on_compiled();
+    if cancel.is_some_and(CancelHandle::is_cancelled) {
+        return Err(Error::SnapshotFailed {
+            reason: "stopped".to_string(),
+            message: "the snapshot was cancelled".to_string(),
+            completed: None,
+        });
+    }
     let provenance = SnapshotProvenance {
         made_at: program::utc_now(),
         ..prepared.provenance
     };
     let _guard = prepared.program.grant_guard;
+    let core_cancel = engine.new_cancel_handle();
+    let _cancel_guard = cancel.map(|handle| SnapshotCancelGuard {
+        handle,
+        id: handle.attach(core_cancel.clone()),
+    });
     let made = engine
-        .prepare_snapshot(
+        .prepare_snapshot_cancellable(
             prepared.program.pre,
             opened.cfg,
             code,
             provenance,
+            core_cancel,
             direct(&opened.callbacks),
         )
         .map_err(Error::from_core)?;
@@ -1158,9 +1187,23 @@ fn snapshot_after_a_turn(
     name: &str,
     code: &str,
     opts: SessionOptions,
+    cancel: Option<&CancelHandle>,
+    on_compiled: impl FnOnce(),
 ) -> Result<Snapshot, Error> {
     let session = Session::open(wv, name, opts)?;
-    let done = session.run(code, TurnOptions::default())?;
+    on_compiled();
+    if cancel.is_some_and(CancelHandle::is_cancelled) {
+        return Err(Error::SnapshotFailed {
+            reason: "stopped".to_string(),
+            message: "the snapshot was cancelled".to_string(),
+            completed: None,
+        });
+    }
+    let turn_opts = TurnOptions {
+        cancel: cancel.cloned(),
+        ..TurnOptions::default()
+    };
+    let done = session.run(code, turn_opts)?;
     let failed = |reason: &str, message: String| Error::SnapshotFailed {
         reason: reason.to_string(),
         message,

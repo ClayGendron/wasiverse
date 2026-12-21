@@ -75,19 +75,22 @@ def fetch(
     resolved_cache = _artifacts.resolve_cache_dir(p.get("cache_dir"))
     manifest_str = str(Path(os.fspath(manifest)).resolve()) if manifest is not None else None
     from_str = str(Path(os.fspath(from_dir)).resolve()) if from_dir is not None else None
-    native = process().load_native()
+    state = process()
+    native = state.load_native()
     try:
-        found = native.native_download_programs(
-            selected,
-            store_dir=resolved_store,
-            cache_dir=resolved_cache,
-            disable_cache=bool(p.get("disable_cache")),
-            cpu_profile=cpu_profile,
-            base_url=base_url,
-            manifest_path=manifest_str,
-            from_dir=from_str,
-            catalog=None if manifest_str is not None else _artifacts.catalog_override(),
-        )
+        catalog_json = None if manifest_str is not None else _artifacts.catalog_override()
+        with state.native_call():
+            found = native.native_download_programs(
+                selected,
+                store_dir=resolved_store,
+                cache_dir=resolved_cache,
+                disable_cache=bool(p.get("disable_cache")),
+                cpu_profile=cpu_profile,
+                base_url=base_url,
+                manifest_path=manifest_str,
+                from_dir=from_str,
+                catalog=catalog_json,
+            )
     except BaseException as exc:
         raise translate_native_error(exc) from None
     rows: list[dict[str, Any]] = list(found)

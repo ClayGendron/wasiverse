@@ -325,6 +325,7 @@ fn download_programs(
 #[pymodule]
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeWasiverse>()?;
+    m.add_class::<front::NativeCancel>()?;
     m.add_class::<NativeRun>()?;
     m.add_class::<front_tools::NativeRunningCalls>()?;
     m.add_class::<front_session::NativeDoorSession>()?;

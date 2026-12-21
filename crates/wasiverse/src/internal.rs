@@ -50,6 +50,19 @@ pub fn leave_run(
     run.leave(serve);
 }
 
+/// Make a snapshot with an optional cancel handle for the program and a hook fired once compilation
+/// completes so a binding can cancel snapshot code and leave its compile wait promptly on exit.
+pub fn make_snapshot_cancellable(
+    wv: &Wasiverse,
+    program: &str,
+    from: impl Into<crate::SnapshotFrom>,
+    opts: crate::SessionOptions,
+    cancel: Option<&crate::CancelHandle>,
+    on_compiled: impl FnOnce(),
+) -> Result<crate::Snapshot, Error> {
+    wv.make_snapshot_with_hooks(program, from, opts, cancel, on_compiled)
+}
+
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
 /// alias it does: what a binding raises for a manual of a name it does not know.
 pub fn unknown_name(wv: &Wasiverse, name: &str) -> Error {

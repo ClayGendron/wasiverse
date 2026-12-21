@@ -313,10 +313,11 @@ impl CancelHandle {
     /// Tie a starting run's own handle to this one, stopping it at once if this one was used.
     pub(crate) fn attach(&self, engine: wasiverse_core::step::CancelHandle) -> u64 {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut running = self.running();
         if self.is_cancelled() {
             engine.cancel();
         }
-        self.running().push((id, engine));
+        running.push((id, engine));
         id
     }
 
@@ -837,5 +838,37 @@ mod defaults {
         assert_eq!(d.idle_timeout, Some(Duration::from_secs(900)));
         assert_eq!(d.lifetime, None);
         assert_eq!(d.shutdown_timeout, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn cancel_handle_attach_never_misses_a_concurrent_cancel() {
+        let engine = wasiverse_core::SandboxEngine::new(
+            wasiverse_core::config::PoolConfig::default(),
+            wasiverse_core::cache::CacheConfig::default(),
+        )
+        .expect("engine");
+        let handle = CancelHandle::new();
+        let core_cancel = engine.new_cancel_handle();
+
+        // Hold `running` as `cancel()` does while iterating an empty list, so `attach()` must
+        // observe `cancelled` after acquiring `running` rather than before.
+        let guard = handle.running();
+        let h_attach = handle.clone();
+        let c_attach = core_cancel.clone();
+        let t = std::thread::spawn(move || h_attach.attach(c_attach));
+
+        while handle.0.next_id.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        handle.0.cancelled.store(true, Ordering::Release);
+        drop(guard);
+
+        let id = t.join().expect("attach thread joined");
+        handle.detach(id);
+        assert!(
+            core_cancel.is_cancelled(),
+            "core cancel handle missed concurrent CancelHandle::cancel()"
+        );
     }
 }

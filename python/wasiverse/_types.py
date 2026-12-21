@@ -629,7 +629,10 @@ class Determinism:
 
         if not isinstance(seed, (bytes, bytearray)) or len(seed) != 32:
             raise ValueError("Determinism.seed must be exactly 32 bytes or None")
-        preset: dict[str, Any] = process().load_native().deterministic_preset(bytes(seed))
+        state = process()
+        native = state.load_native()
+        with state.native_call():
+            preset: dict[str, Any] = native.deterministic_preset(bytes(seed))
         return cls(**preset)
 
 

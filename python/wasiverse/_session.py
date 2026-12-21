@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from wasiverse import _door_tools, _drive, _run, _validate
-from wasiverse._process import process, translate_native_error
+from wasiverse._process import _ShuttingDown, process, translate_native_error
 from wasiverse._snapshot import Snapshot
 from wasiverse._types import (
     _UNSET,
@@ -42,17 +42,31 @@ from wasiverse.tools import Tool, ToolCall
 def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any, dispatcher: Any) -> None:
     """Close a session the caller dropped unclosed; a forked child lets its copy go unrun."""
     try:
+        state = process()
+        if state.exiting():
+            state.defer_drop(native)
+            if tool_loop is not None:
+                tool_loop.close()
+            dispatcher.end()
+            return
         if os.getpid() != owner_pid:
-            native.forget()
+            with state.native_call():
+                native.forget()
         else:
             # No turn of the session can be under way, so one left waiting gives up its event.
             # It ends here, before the bytes staged for the program's open files are let go of.
             # A turn's driver gives its event up itself before it lets the session go, so this
             # is for a driver that one day does not, and leaves no event unanswered then.
-            native.abandon()
+            with state.native_call():
+                native.abandon()
             if tool_loop is not None:
                 tool_loop.close()
             dispatcher.end()
+    except _ShuttingDown:
+        process().defer_drop(native)
+        if tool_loop is not None:
+            tool_loop.close()
+        dispatcher.end()
     except Exception:
         pass
 
@@ -108,7 +122,11 @@ class _CancelPass:
     def after_call(self) -> None:
         armed = self._armed
         if armed is not None and armed[0].is_set():
-            armed[1].cancel()
+            try:
+                with process().native_call():
+                    armed[1].cancel()
+            except _ShuttingDown:
+                pass
 
 
 def _session_bounds(p: Mapping[str, Any]) -> dict[str, float | None]:
@@ -237,6 +255,7 @@ class Session:
         passing = _CancelPass()
 
         def serve(req: dict[str, Any]) -> dict[str, Any]:
+            process().mark_compile_done()
             reply = dispatcher.handle_sync(0, req)
             passing.after_call()
             return reply
@@ -246,10 +265,14 @@ class Session:
         self._raw_host = host
         try:
             self._native = _run.open_session(door, self._argv0, opts, serve)
+            with process().native_call():
+                root = self._native.private_root()
         except BaseException:
+            if self._native is not None and process().exiting():
+                process().defer_drop(self._native)
+                self._native = None
             self._close_tool_loop()
             raise
-        root = self._native.private_root()
         self._private_root = None if root is None else _DoorRoot(Path(root))
         self._root_finalizer = weakref.finalize(
             self,
@@ -274,11 +297,12 @@ class Session:
             raise SessionEnded(self._last_answers[0] or "closed")
         return native
 
-    def _ended(self, native: Any) -> SessionEnd | None:
+    def _ended(self, native: Any, *, allow_closing: bool = False) -> SessionEnd | None:
         """Why the session ended, or `None` while it lives. Each way of learning of an ending
         comes here, so whatever the ending, the tool loop and the bytes staged for the
         program's open files are let go of at once."""
-        reason: SessionEnd | None = native.ended()
+        with process().native_call(allow_closing=allow_closing):
+            reason: SessionEnd | None = native.ended()
         if reason is not None:
             self._close_tool_loop()
             self._dispatcher.end()
@@ -288,13 +312,15 @@ class Session:
         """Let go of what an ending leaves at the first call that finds the session ended."""
         self._ended(native)
 
-    def _let_go_of(self, native: Any) -> None:
+    def _let_go_of(self, native: Any, *, allow_closing: bool = False) -> None:
         """Once the session has ended, keep its last answers and let go of it and its private
         root; a session whose close is still under way on another thread is kept."""
-        reason = self._ended(native)
+        reason = self._ended(native, allow_closing=allow_closing)
         if reason is None:
             return
-        self._last_answers = (reason, native.shutdown_outcome())
+        with process().native_call(allow_closing=allow_closing):
+            outcome: ShutdownOutcome | None = native.shutdown_outcome()
+        self._last_answers = (reason, outcome)
         finalizer, self._root_finalizer = self._root_finalizer, None
         if finalizer is not None:
             finalizer.detach()
@@ -318,7 +344,8 @@ class Session:
         if native is None:
             return self._last_answers[1]
         self._ended(native)
-        outcome: ShutdownOutcome | None = native.shutdown_outcome()
+        with process().native_call():
+            outcome: ShutdownOutcome | None = native.shutdown_outcome()
         return outcome
 
     def __enter__(self) -> Session:
@@ -333,11 +360,16 @@ class Session:
 
         native = self._live()
         try:
-            return Snapshot._of(native.snapshot())
+            with process().native_call(target=native):
+                raw = native.snapshot()
+            return Snapshot._of(raw)
         except BaseException as exc:
             raise translate_native_error(exc) from None
         finally:
-            self._after_call(native)
+            try:
+                self._after_call(native)
+            except _ShuttingDown:
+                self._close_tool_loop()
 
     @staticmethod
     def _turn_limits(
@@ -420,17 +452,33 @@ class Session:
         try:
             if feed is not None:
                 feed._claim()
-            native.start(checked_code.decode("utf-8"), opts)
+            with process().native_call(target=native):
+                native.start(checked_code.decode("utf-8"), opts)
         except BaseException as exc:
             if feed is not None:
                 feed._end()
-            self._after_call(native)
+            try:
+                self._after_call(native)
+            except _ShuttingDown:
+                self._close_tool_loop()
             raise translate_native_error(exc) from None
         # The turn is this thread's now: a close finds its cancel. A close that came before the
         # reference was set has ended the session; its cancel is set here instead.
         self._active_turn_cancel = turn_cancel
         self._cancel_pass.arm(cancel, native)
-        if native.ended() is not None:
+        try:
+            with process().native_call(target=native):
+                ended = native.ended()
+        except _ShuttingDown:
+            self._cancel_pass.disarm()
+            if self._active_turn_cancel is turn_cancel:
+                self._active_turn_cancel = None
+            if feed is not None:
+                feed._end()
+            self._close_tool_loop()
+            process().mark_orphaned_session(native)
+            raise
+        if ended is not None:
             turn_cancel.set()
         tools = None
         if self._tools is not None:
@@ -456,7 +504,10 @@ class Session:
             feed._end()
         if self._active_turn_cancel is turn_cancel:
             self._active_turn_cancel = None
-        self._after_call(native)
+        try:
+            self._after_call(native)
+        except _ShuttingDown:
+            self._close_tool_loop()
 
     def _door_finish(
         self,
@@ -488,8 +539,12 @@ class Session:
         ends with no shutdown, which would write after the caller left."""
         self._turn_ended(turn)
         try:
-            turn[0].leave()
+            with process().native_call(target=turn[0]):
+                turn[0].leave()
             self._let_go_of(turn[0])
+        except _ShuttingDown:
+            self._close_tool_loop()
+            process().mark_orphaned_session(turn[0])
         except Exception:
             self._close_tool_loop()
         # No local holds the error raised here, so its traceback makes no cycle that would keep
@@ -530,7 +585,10 @@ class Session:
         # Only the caller's own `cancel` cancels the run. A close sets the turn's event to end a
         # wait in Python on a gate or a tool, and stops the program itself, as a close.
         return self._door_finish(
-            turn, lambda: _drive.drive_sync(*turn[:2], cancel=cancel, leaves=True)
+            turn,
+            lambda: _drive.drive_sync(
+                *turn[:2], cancel=cancel, leaves=True, on_cancel=(turn[2].set,)
+            ),
         )
 
     async def run_async(
@@ -564,38 +622,66 @@ class Session:
             code, max_fuel, timeout_s, max_output_bytes, stdin, on_output, output_keep, None, True
         )
         try:
-            out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
+            out = await _drive.drive_async(
+                *turn[:2], executor=executor, abandons=True, on_cancel=(turn[2].set,)
+            )
         except BaseException as exc:
             self._door_abort(turn, exc)
             raise
         return self._door_finish(turn, lambda: out)
 
-    def close(self) -> None:
-        """Close the session, running the program's own shutdown. A turn under way is cancelled
-        and the session ends `closed`: wasiverse waits for a step in flight, and a turn that
-        waits on the caller's gate or tool ends at once, its wait in Python with it. The
-        shutdown calls no tool, gate, or host function of the caller's."""
+    def _close(self, *, allow_closing: bool = False) -> None:
         native = self._native
         if native is None:
             return
         if os.getpid() != self._owner_pid:
             # A forked child's copy belongs to the parent: nothing of it runs here.
+            with process().native_call(allow_closing=allow_closing, target=native):
+                native.forget()
             finalizer, self._root_finalizer = self._root_finalizer, None
             if finalizer is not None:
                 finalizer.detach()
             self._last_answers = ("closed", "skipped")
-            native.forget()
             self._native = None
             self._private_root = None
             return
         active = self._active_turn_cancel
         if active is not None:
             active.set()
-        native.close()
+        with process().native_call(
+            allow_closing=allow_closing,
+            target=native,
+            closing_session=None if allow_closing else native,
+        ):
+            native.close()
         active = self._active_turn_cancel
         if active is not None:
             active.set()
-        self._let_go_of(native)
+        self._let_go_of(native, allow_closing=allow_closing)
+
+    def _close_at_exit(self, *, allow_leave: bool = True) -> None:
+        """Close an open session on the exit hook's thread after other threads have drained."""
+        native = self._native
+        if native is None:
+            return
+        self._close(allow_closing=True)
+        # A turn left parked on a file event records the close without ending the session. End it
+        # now with `leave()` only when its turn holder has left its drive loop; otherwise defer
+        # dropping `native` so `Session::drop` never races a live mount callback.
+        if self._native is not None:
+            if allow_leave:
+                with process().native_call(allow_closing=True):
+                    native.leave()
+                self._let_go_of(native, allow_closing=True)
+            else:
+                process().defer_drop(native)
+
+    def close(self) -> None:
+        """Close the session, running the program's own shutdown. A turn under way is cancelled
+        and the session ends `closed`: wasiverse waits for a step in flight, and a turn that
+        waits on the caller's gate or tool ends at once, its wait in Python with it. The
+        shutdown calls no tool, gate, or host function of the caller's."""
+        self._close(allow_closing=False)
 
 
 def open_session(

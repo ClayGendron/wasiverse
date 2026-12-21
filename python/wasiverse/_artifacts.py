@@ -40,7 +40,11 @@ class _Catalog(NamedTuple):
 
 
 def _parse_catalog() -> _Catalog:
-    raw = tomllib.loads(process().load_native().native_catalog_manifest_toml())
+    state = process()
+    native = state.load_native()
+    with state.native_call():
+        manifest_toml = native.native_catalog_manifest_toml()
+    raw = tomllib.loads(manifest_toml)
     default_tag = str(raw.get("release_tag", ""))
     index: dict[str, dict[str, object]] = {}
     programs: list[dict[str, object]] = []
@@ -106,20 +110,22 @@ def _catalog_of(p: Mapping[str, Any] | None) -> tuple[Program, ...]:
     from wasiverse import _run
 
     door = _run.front_door(p)
+    with process().native_call():
+        listed = door.catalog()
     return tuple(
         Program(
-            name=str(p["name"]),
-            aliases=tuple(str(a) for a in p["aliases"]),
-            version=str(p["version"]),
-            license=str(p["license"]),
-            description=str(p["description"]),
-            downloaded=bool(p["downloaded"]),
-            sessions=bool(p["sessions"]),
-            snapshots=bool(p["snapshots"]),
-            tools=bool(p["tools"]),
-            packages=bool(p["packages"]),
+            name=str(item["name"]),
+            aliases=tuple(str(a) for a in item["aliases"]),
+            version=str(item["version"]),
+            license=str(item["license"]),
+            description=str(item["description"]),
+            downloaded=bool(item["downloaded"]),
+            sessions=bool(item["sessions"]),
+            snapshots=bool(item["snapshots"]),
+            tools=bool(item["tools"]),
+            packages=bool(item["packages"]),
         )
-        for p in door.catalog()
+        for item in listed
     )
 
 
@@ -139,7 +145,8 @@ def _manual(p: Mapping[str, Any]) -> str:
         raise TypeError(f"name must be a str, not {type(name).__name__}")
     door = _run.front_door(p)
     try:
-        text: str = door.manual(name)
+        with process().native_call():
+            text: str = door.manual(name)
     except BaseException as exc:
         raise translate_native_error(exc) from None
     return text

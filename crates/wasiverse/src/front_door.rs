@@ -568,6 +568,17 @@ impl Wasiverse {
         from: impl Into<SnapshotFrom>,
         opts: SessionOptions,
     ) -> Result<Snapshot, Error> {
+        self.make_snapshot_with_hooks(program, from, opts, None, || {})
+    }
+
+    pub(crate) fn make_snapshot_with_hooks(
+        &self,
+        program: &str,
+        from: impl Into<SnapshotFrom>,
+        opts: SessionOptions,
+        cancel: Option<&crate::CancelHandle>,
+        on_compiled: impl FnOnce(),
+    ) -> Result<Snapshot, Error> {
         let opts = with_snapshot_deadline(opts);
         let code = match from.into() {
             SnapshotFrom::Code(code) => code,
@@ -577,7 +588,7 @@ impl Wasiverse {
             }
             SnapshotFrom::AllPackages => self.package_code(program, None, &opts)?,
         };
-        crate::session::make_snapshot(self, program, &code, opts)
+        crate::session::make_snapshot_with_hooks(self, program, &code, opts, cancel, on_compiled)
     }
 
     /// The code that imports the packages, read from the program's listing once the call's own

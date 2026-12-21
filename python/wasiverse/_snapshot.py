@@ -63,7 +63,9 @@ class Snapshot:
         """The snapshot wasiverse made, as the library hands it to a caller."""
         snapshot = cls.__new__(cls)
         snapshot._native = native_snapshot
-        snapshot._origin = _origin_from_dict(native_snapshot.origin())
+        with process().native_call():
+            raw_origin = native_snapshot.origin()
+        snapshot._origin = _origin_from_dict(raw_origin)
         return snapshot
 
     @property
@@ -74,7 +76,8 @@ class Snapshot:
         """Save this snapshot atomically to `path` (`0600`) after checking grant overlap."""
         target = _check_file(path)
         try:
-            self._native.save(target)
+            with process().native_call():
+                self._native.save(target)
         except BaseException as exc:
             raise translate_native_error(exc) from None
 
@@ -82,9 +85,12 @@ class Snapshot:
     def load(cls, path: str | os.PathLike[str]) -> Snapshot:
         """Load and verify a snapshot file from `path`."""
         target = _check_file(path)
-        native = process().load_native()
+        state = process()
+        native = state.load_native()
         try:
-            return cls._of(native.NativeSnapshot.load(target))
+            with state.native_call():
+                loaded = native.NativeSnapshot.load(target)
+            return cls._of(loaded)
         except BaseException as exc:
             raise translate_native_error(exc) from None
 
@@ -95,7 +101,8 @@ class Snapshot:
 
         door = _run.front_door(None)
         try:
-            door.check_snapshot(self._native)
+            with process().native_call():
+                door.check_snapshot(self._native)
         except BaseException as exc:
             raise translate_native_error(exc) from None
 
@@ -161,6 +168,7 @@ def _raw_host(
         return None
 
     def answer(frame: bytes) -> bytes | None:
+        process().mark_compile_done()
         try:
             reply = host(bytes(frame))
         except Exception:
@@ -219,6 +227,7 @@ def _make_snapshot(p: Mapping[str, Any]) -> Snapshot:
     dispatcher = _run.dispatcher(checked.mounts, checked.limits)
 
     def serve(req: dict[str, Any]) -> dict[str, Any]:
+        process().mark_compile_done()
         return dispatcher.handle_sync(0, req)
 
     source = (checked_code, wanted, packages is True)

@@ -1686,6 +1686,39 @@ pub fn prepare_snapshot<F>(
     config: SessionConfig,
     prelude_code: &str,
     provenance: SnapshotProvenance,
+    host_handler: F,
+) -> Result<Snapshot, CoreError>
+where
+    F: FnMut(u64, HostRequest) -> HostReply,
+{
+    let cancel = CancelHandle::new(Arc::clone(&engine));
+    prepare_snapshot_with_cancel(
+        engine,
+        pre,
+        ticker,
+        ticker_reg,
+        max_table_elements,
+        is_start_free,
+        config,
+        prelude_code,
+        provenance,
+        cancel,
+        host_handler,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_snapshot_with_cancel<F>(
+    engine: Arc<Engine>,
+    pre: InstancePre<StoreState>,
+    ticker: EpochTicker,
+    ticker_reg: Arc<TickerRegistration>,
+    max_table_elements: usize,
+    is_start_free: bool,
+    config: SessionConfig,
+    prelude_code: &str,
+    provenance: SnapshotProvenance,
+    cancel: CancelHandle,
     mut host_handler: F,
 ) -> Result<Snapshot, CoreError>
 where
@@ -1698,7 +1731,13 @@ where
         ));
     }
     crate::cwd::check_env_without_pwd(&config.env)?;
-    let cancel = CancelHandle::new(Arc::clone(&engine));
+    if cancel.is_cancelled() {
+        return Err(CoreError::SnapshotFailed {
+            reason: "stopped".to_string(),
+            message: "the snapshot was cancelled".to_string(),
+            output: None,
+        });
+    }
     let slot: SharedStepSlot = Arc::default();
     let max_staged = config.max_memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
 
@@ -1723,10 +1762,32 @@ where
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limiter);
     arm_store_epoch(&mut store, config.default_deadline);
+    if cancel.is_cancelled() {
+        return Err(CoreError::SnapshotFailed {
+            reason: "stopped".to_string(),
+            message: "the snapshot was cancelled".to_string(),
+            output: None,
+        });
+    }
 
     let prelude_bytes = prelude_code.as_bytes().to_vec();
     let max_fuel = config.default_fuel_limit;
     let fuel_slice = config.fuel_slice;
+
+    let cancel_for_host = cancel.clone();
+    let mut guarded_handler = |seq: u64, req: HostRequest| -> HostReply {
+        if cancel_for_host.is_cancelled()
+            && matches!(
+                req,
+                HostRequest::ToolCall { .. }
+                    | HostRequest::ToolCallOversize { .. }
+                    | HostRequest::Sleep { .. }
+            )
+        {
+            return default_noop_reply(seq, req);
+        }
+        host_handler(seq, req)
+    };
 
     let (image, used_fuel) = poll_sync_future(
         &slot,
@@ -1915,7 +1976,7 @@ where
                 .ok_or_else(|| CoreError::MissingExport("memory".to_string()))?;
             Ok((mem.data(&store).to_vec(), used))
         }),
-        &mut host_handler,
+        &mut guarded_handler,
     )?;
 
     let origin = provenance.prelude_origin(&image, prelude_code, Some(used_fuel));

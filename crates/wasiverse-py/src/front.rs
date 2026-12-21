@@ -222,7 +222,9 @@ impl NativeWasiverse {
     /// Run code, or the imports of `packages` (every listed package with `all_packages`), in a
     /// new session of `program`, and keep its memory as a snapshot. `serve` answers the file
     /// operations under the caller's mounts, and `on_host_call` the program's raw requests.
-    #[pyo3(signature = (program, code, packages, all_packages, options, serve=None, on_host_call=None))]
+    /// `cancel` stops the snapshot's guest code from another thread, and `on_compiled` runs once
+    /// module compilation completes.
+    #[pyo3(signature = (program, code, packages, all_packages, options, serve=None, on_host_call=None, cancel=None, on_compiled=None))]
     #[allow(clippy::too_many_arguments)]
     fn make_snapshot(
         &self,
@@ -234,6 +236,8 @@ impl NativeWasiverse {
         options: &Bound<'_, PyDict>,
         serve: Option<Py<PyAny>>,
         on_host_call: Option<Py<PyAny>>,
+        cancel: Option<&NativeCancel>,
+        on_compiled: Option<Py<PyAny>>,
     ) -> PyResult<NativeSnapshot> {
         let from = match (code, packages) {
             (Some(code), _) => SnapshotFrom::Code(code),
@@ -250,9 +254,25 @@ impl NativeWasiverse {
                 })
             }));
         }
+        let cancel_handle = cancel.map(|c| c.inner.clone());
         let wv = Arc::clone(&self.inner);
         let snap = py
-            .allow_threads(move || wv.make_snapshot(&program, from, opts))
+            .allow_threads(move || {
+                wasiverse::internal::make_snapshot_cancellable(
+                    &wv,
+                    &program,
+                    from,
+                    opts,
+                    cancel_handle.as_ref(),
+                    move || {
+                        if let Some(cb) = on_compiled {
+                            Python::with_gil(|py| {
+                                let _ = cb.call0(py);
+                            });
+                        }
+                    },
+                )
+            })
             .map_err(error_to_py)?;
         Ok(NativeSnapshot::from_core(snap))
     }
@@ -302,6 +322,31 @@ impl NativeWasiverse {
             })
             .map_err(error_to_py)?;
         Ok(NativeRun::new(run))
+    }
+}
+
+/// Cancellation handle shared between Python and a running snapshot call.
+#[pyclass(name = "NativeCancel", module = "wasiverse._native", frozen)]
+pub struct NativeCancel {
+    pub(crate) inner: CancelHandle,
+    made_in: u32,
+}
+
+#[pymethods]
+impl NativeCancel {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: CancelHandle::default(),
+            made_in: std::process::id(),
+        }
+    }
+
+    /// Stop the call this handle belongs to. A forked child stops nothing.
+    fn cancel(&self) {
+        if std::process::id() == self.made_in {
+            self.inner.cancel();
+        }
     }
 }
 

@@ -28,8 +28,10 @@ from wasiverse.tools import Tool, ToolCall
 
 def stats() -> dict[str, int]:
     """Return a snapshot of the process-wide counters."""
-    native = process().load_native()
-    return dict(native.native_stats())
+    state = process()
+    native = state.load_native()
+    with state.native_call():
+        return dict(native.native_stats())
 
 
 def _run_sync_impl(params: Mapping[str, Any]) -> Completed:

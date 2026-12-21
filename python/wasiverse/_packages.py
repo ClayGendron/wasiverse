@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from wasiverse._process import translate_native_error
+from wasiverse._process import process, translate_native_error
 
 # The one program whose files carry a package listing: Python's standard-library zip.
 LISTED = "python"
@@ -46,7 +46,8 @@ def _packages(p: Mapping[str, Any]) -> tuple[Package, ...]:
         )
     door = _run.front_door(p)
     try:
-        listed = door.packages(program)
+        with process().native_call():
+            listed = door.packages(program)
     except BaseException as exc:
         raise translate_native_error(exc) from None
     return tuple(Package(name, version, tuple(imports)) for name, version, imports in listed)

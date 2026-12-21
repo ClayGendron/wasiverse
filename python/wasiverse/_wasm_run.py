@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from wasiverse import _door_tools, _drive, _run
+from wasiverse._process import process
 from wasiverse._types import (
     _UNSET,
     Completed,
@@ -121,7 +122,11 @@ def _load_wasm_bytes(wasm: bytes | str) -> bytes:
 def _start_wasm(door: Any, call: _WasmCall, opts: dict[str, Any]) -> Any:
     """Read the WebAssembly file and start it in wasiverse, which checks its imports and compiles
     it: the work that grows with the file."""
-    return door.start_wasm(_load_wasm_bytes(call.wasm), list(call.argv), opts)
+    state = process()
+    state.check_open()
+    data = _load_wasm_bytes(call.wasm)
+    with state.native_call(compiling=True):
+        return door.start_wasm(data, list(call.argv), opts)
 
 
 def wasm_call(
