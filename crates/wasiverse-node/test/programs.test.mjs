@@ -21,6 +21,9 @@ const ARTIFACTS_DIR = path.join(REPO_ROOT, "build", "artifacts");
 // Where the Python set is staged, as in CI's conformance job, a check that needs it fails
 // instead of skipping when it is absent.
 const REQUIRE_PYTHON_SET = process.env.WASIVERSE_REQUIRE_TREE_PYTHON_SET === "1";
+// Where the guests are built, as in the release's built-guests job, a check that needs jq fails
+// instead of skipping when it is absent.
+const REQUIRE_BUILT_GUESTS = process.env.WASIVERSE_REQUIRE_BUILT_GUESTS === "1";
 // Where the store keeps each file of the Python set this tree staged under build/artifacts.
 const PYTHON_SET = {
   "python/python-snapshot.wasm": "python-snapshot.wasm",
@@ -281,7 +284,9 @@ testCase("a_download_that_cannot_reach_its_file_throws_download_failed", async (
 testCase("download_then_run_and_runAsync_print_3", async (server) => {
   const missing = JQ_FILES.filter((f) => !fs.existsSync(path.join(GUESTS_DIR, f)));
   if (missing.length) {
-    console.log(`SKIP the jq guest is not built: ${missing.join(", ")} absent under build/guests/`);
+    const why = `the jq guest is not built: ${missing.join(", ")} absent under build/guests/`;
+    if (REQUIRE_BUILT_GUESTS) throw new Error(`${why}, and WASIVERSE_REQUIRE_BUILT_GUESTS is 1`);
+    console.log(`SKIP ${why}`);
     return "skipped";
   }
   const store = freshStore();

@@ -457,6 +457,11 @@ fn fuel_slice_sweep_measurement() {
         .unwrap();
     let cache_dir = root.join("build").join("wasiverse-test-cache");
     std::fs::create_dir_all(&cache_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let pool = PoolConfig {
         total_core_instances: 2,
         max_memory_size: 512 * 1024 * 1024,
