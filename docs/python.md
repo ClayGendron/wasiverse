@@ -73,6 +73,8 @@ When the main thread ends, wasiverse stops each async run or session turn still 
 
 Python does not wait for a daemon thread as it exits. So wasiverse waits up to five seconds for the stopped calls on daemon threads to end, and each ends with `stopped` set to `"cancelled"`. A call left on a loop that no longer runs is not waited for. An async run or session turn started on a daemon thread after the main thread ends raises `RuntimeError`, and so does one that outlasts the wait.
 
+A blocking call still under way on a daemon thread is not stopped, and in this version it can spoil the exit. On Linux with Python 3.13 or earlier, Python can end that thread inside wasiverse as it shuts down. The process then ends with a signal, not with its exit code. This happens only as the process exits, never while your program runs. To avoid it, stop the call and join the thread before the main thread ends. `cancel=` stops a run, and `close()` stops a session's turn.
+
 ## Grants and Limits
 
 `Grant` gives a program a folder from your machine. Its first argument is the folder on your machine, `host_path`. Its second is where the program sees it, `sandbox_path`. It is read-only unless you pass `writable=True`.
