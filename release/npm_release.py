@@ -180,7 +180,9 @@ def npm_publish(registry: str) -> Callable[[Path], None]:
     """The real upload: npm publishes the attested file and adds its provenance."""
 
     def upload(path: Path) -> None:
-        command = ["npm", "publish", str(path), "--provenance", "--access", "public"]
+        # npm reads `folder/file.tgz` as a GitHub repository of that owner and name, and clones
+        # it. A whole path is always read as a file.
+        command = ["npm", "publish", str(path.resolve()), "--provenance", "--access", "public"]
         if registry != REGISTRY:
             command += ["--registry", registry + "/"]
         done = subprocess.run(command)

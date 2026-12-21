@@ -31,6 +31,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -144,6 +145,12 @@ def _digest_of(run: Run, repo: str, tag: str, asset: Asset) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# GitHub's list of releases can leave out a draft made a moment ago. The upload looks again this
+# many times, this many seconds apart, before it gives up.
+LOOKS_FOR_A_NEW_DRAFT = 24
+SECONDS_BETWEEN_LOOKS = 5.0
+
+
 def upload(
     run: Run,
     repo: str,
@@ -152,6 +159,7 @@ def upload(
     sums: str,
     notes: Path,
     out: Callable[[str], object],
+    pause: Callable[[float], object] = time.sleep,
 ) -> None:
     want = wanted(folder, sums)
     release = find(run, repo, tag)
@@ -164,6 +172,11 @@ def upload(
             raise ReleaseError(f"the draft release of {tag} could not be created")
         out(f"created the draft release of {tag}")
         release = find(run, repo, tag)
+        for _ in range(LOOKS_FOR_A_NEW_DRAFT):
+            if release is not None:
+                break
+            pause(SECONDS_BETWEEN_LOOKS)
+            release = find(run, repo, tag)
         if release is None:
             raise ReleaseError(f"the draft release of {tag} was created and cannot be found")
     elif not release.draft:

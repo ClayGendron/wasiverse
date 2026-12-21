@@ -286,9 +286,29 @@ def test_the_real_npm_upload_publishes_the_file_with_provenance(
     monkeypatch.setattr(npm.subprocess, "run", fake_run)
     npm.npm_publish(npm.REGISTRY)(tmp_path / "wasiverse-0.1.0.tgz")
     assert seen == [
-        ["npm", "publish", str(tmp_path / "wasiverse-0.1.0.tgz"), "--provenance"]
+        ["npm", "publish", str((tmp_path / "wasiverse-0.1.0.tgz").resolve()), "--provenance"]
         + ["--access", "public"]
     ]
+
+
+def test_the_real_npm_upload_names_the_file_by_its_whole_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # npm reads `folder/file.tgz` as a GitHub repository of that owner and name, and clones it.
+    # The release names its folder that way, so the upload gives npm the whole path.
+    npm = load("npm_release")
+    seen: list[list[str]] = []
+
+    def fake_run(command: list[str]) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(npm.subprocess, "run", fake_run)
+    monkeypatch.chdir(tmp_path)
+    npm.npm_publish(npm.REGISTRY)(Path("release-assets") / "wasiverse-0.1.0.tgz")
+    (command,) = seen
+    assert Path(command[2]).is_absolute(), command
+    assert Path(command[2]) == (tmp_path / "release-assets" / "wasiverse-0.1.0.tgz").resolve()
 
 
 def _root_copy(tmp: Path, edit: Any) -> Path:
@@ -694,10 +714,13 @@ def test_pypi_read_back_names_a_last_listing_it_cannot_read(
 class FakeGitHub:
     """`gh` as the release script calls it, over releases kept in memory. Every call is kept."""
 
-    def __init__(self) -> None:
+    def __init__(self, lists_late: int = 0) -> None:
         self.releases: dict[str, dict[str, Any]] = {}
         self.calls: list[list[str]] = []
         self.next_id = 1
+        # How many lists after a draft is made still leave it out, as GitHub's can.
+        self.lists_late = lists_late
+        self.unlisted: dict[str, int] = {}
 
     def __call__(self, args: list[str]) -> tuple[int, str]:
         self.calls.append(args)
@@ -707,6 +730,9 @@ class FakeGitHub:
             # here with an unrelated release first and a page of its own.
             listed = [{"id": 99, "tag_name": "other", "draft": False, "assets": []}]
             for n, (tag, rel) in enumerate(self.releases.items(), 1):
+                if self.unlisted.get(tag, 0) > 0:
+                    self.unlisted[tag] -= 1
+                    continue
                 assets = [
                     {"id": a["id"], "name": k, "digest": a["digest"]}
                     for k, a in rel["assets"].items()
@@ -716,6 +742,7 @@ class FakeGitHub:
         if args[:2] == ["release", "create"]:
             assert "--draft" in args and "--latest=false" in args and "--notes-file" in args
             self.releases[args[2]] = {"draft": True, "assets": {}}
+            self.unlisted[args[2]] = self.lists_late
             return 0, ""
         if args[:2] == ["release", "upload"]:
             rel = self.releases[args[2]]
@@ -788,6 +815,32 @@ def test_the_release_is_a_draft_until_whole_then_published_not_latest(tmp_path: 
     creates = [c for c in fake.calls if c[:2] == ["release", "create"]]
     assert len(creates) == 1
     assert all("--clobber" not in c and "--generate-notes" not in c for c in fake.calls)
+
+
+def test_a_draft_the_list_shows_late_is_waited_for(tmp_path: Path) -> None:
+    # GitHub's list of releases can leave out a draft made a moment ago.
+    gr = load("github_release")
+    fake = FakeGitHub(lists_late=3)
+    folder, notes = _assets(tmp_path, {"a.tar.gz": b"a"})
+    waits: list[float] = []
+    sums = (folder / "SHA256SUMS").read_text(encoding="utf-8")
+    gr.upload(fake, "o/r", "wasiverse-v1.0.0", folder, sums, notes, print, pause=waits.append)
+    rel = fake.releases["wasiverse-v1.0.0"]
+    assert rel["draft"] and set(rel["assets"]) == {"a.tar.gz", "SHA256SUMS"}
+    assert len(waits) == 3
+    assert len([c for c in fake.calls if c[:2] == ["release", "create"]]) == 1
+
+
+def test_a_draft_the_list_never_shows_stops_the_upload(tmp_path: Path) -> None:
+    gr = load("github_release")
+    fake = FakeGitHub(lists_late=10_000)
+    folder, notes = _assets(tmp_path, {"a.tar.gz": b"a"})
+    waits: list[float] = []
+    sums = (folder / "SHA256SUMS").read_text(encoding="utf-8")
+    with pytest.raises(gr.ReleaseError, match="cannot be found"):
+        gr.upload(fake, "o/r", "wasiverse-v1.0.0", folder, sums, notes, print, pause=waits.append)
+    assert 60 <= sum(waits) <= 300
+    assert [c for c in fake.calls if c[:2] == ["release", "upload"]] == []
 
 
 def test_a_rerun_reuses_the_draft_and_replaces_only_what_differs(tmp_path: Path) -> None:

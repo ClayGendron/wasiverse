@@ -3132,7 +3132,8 @@ testCase("a_gate_out_of_time_is_answered_timeout_as_a_tool_is", async () => {
     stdin: frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } }),
     tools: toolSet(),
     gate: () => new Promise(() => {}),
-    timeoutMs: 300,
+    // Long enough for a slow machine to compile the program and reach its call first.
+    timeoutMs: 3_000,
   });
   assert.deepEqual(answers(done)[0].error, {
     kind: "timeout",
