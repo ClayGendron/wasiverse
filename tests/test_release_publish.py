@@ -585,9 +585,10 @@ def test_the_crate_set_refuses_a_part_not_pinned_to_its_exact_version() -> None:
             for dep in package["dependencies"]:
                 if dep["name"] == "wasiverse-core":
                     dep["req"] = "^0.1.0"
-    with pytest.raises(
-        crates.SetError, match=r"wasiverse needs wasiverse-core at \^0\.1\.0, not exactly =0\.1\.0"
-    ):
+    # The exact pin the set asks for is the workspace's own version, whatever it is.
+    (version,) = {p["version"] for p in meta["packages"] if p["name"] == "wasiverse-core"}
+    wanted = re.escape(f"wasiverse needs wasiverse-core at ^0.1.0, not exactly ={version}")
+    with pytest.raises(crates.SetError, match=wanted):
         crates.crate_set(meta)
 
 
