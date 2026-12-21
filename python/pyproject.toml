@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "wasiverse"
-version = "0.1.1"
+version = "0.1.0"
 description = "Command-line programs compiled to WebAssembly, run in a sandbox for AI agents"
 readme = "README.md"
 requires-python = ">=3.11"

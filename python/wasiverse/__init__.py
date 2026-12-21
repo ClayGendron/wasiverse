@@ -58,7 +58,7 @@ from wasiverse._types import (
 from wasiverse._wasiverse import Wasiverse
 from wasiverse.tools import ToolDenied, ToolError
 
-__version__ = "0.1.1"
+__version__ = "0.1.0"
 
 __all__ = [
     "Completed",
