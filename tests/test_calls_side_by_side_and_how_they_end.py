@@ -507,6 +507,176 @@ def test_the_process_exits_while_an_async_session_turn_runs(artifacts_ready: Pat
     assert _child(AT_EXIT_IN_A_SESSION) == ["exiting"]
 
 
+AT_EXIT_AS_CALLS_START_ON_A_DAEMON_THREAD = r"""
+import asyncio, sys, threading, time
+import wasiverse
+
+loop = asyncio.new_event_loop()
+threading.Thread(target=loop.run_forever, daemon=True).start()
+if sys.argv[1] == "run":
+    for _ in range(2):
+        call = wasiverse.run_async("python", ["-c", "while True: pass"], timeout_s=None)
+        asyncio.run_coroutine_threadsafe(call, loop)
+else:
+    session = wasiverse.open_session("python")
+    turn = session.run_async("while True: pass", timeout_s=None)
+    asyncio.run_coroutine_threadsafe(turn, loop)
+# Long enough for the calls to be under way, and too short for them to end.
+time.sleep(0.3)
+print("exiting")
+"""
+
+
+@pytest.mark.parametrize("call", ["run", "session"])
+def test_the_process_exits_as_async_calls_start_on_a_daemon_thread(
+    artifacts_ready: Path, call: str
+) -> None:
+    """The main thread ends as calls on a daemon thread's loop get under way. Python
+    waits for no daemon thread, so wasiverse ends the calls before Python shuts down, and the
+    process exits 0 every time."""
+    for _ in range(6):
+        assert _child(AT_EXIT_AS_CALLS_START_ON_A_DAEMON_THREAD, call) == ["exiting"]
+
+
+AT_EXIT_WHILE_A_DAEMON_THREAD_STREAMS = r"""
+import asyncio, sys, threading
+import wasiverse
+
+started = threading.Event()
+ended = []
+
+
+def seen(chunk):
+    started.set()
+
+
+async def main():
+    if sys.argv[1] == "run":
+        call = wasiverse.run_async(
+            "python", ["-u", "-c", "while True: print('x' * 64)"],
+            on_output=seen, timeout_s=None, max_output_bytes=None,
+        )
+    else:
+        session = wasiverse.open_session("python")
+        call = session.run_async(
+            "while True: print('x' * 64, flush=True)",
+            on_output=seen, timeout_s=None, max_output_bytes=None,
+        )
+    ended.append((await call).stopped)
+
+
+loop = asyncio.new_event_loop()
+threading.Thread(target=loop.run_forever, daemon=True).start()
+asyncio.run_coroutine_threadsafe(main(), loop)
+started.wait(120)
+print("exiting", flush=True)
+import atexit
+atexit.register(lambda: print(ended, flush=True))
+"""
+
+
+@pytest.mark.parametrize("call", ["run", "session"])
+def test_a_streaming_call_on_a_daemon_thread_ends_cancelled_before_python_shuts_down(
+    artifacts_ready: Path, call: str
+) -> None:
+    """A call on a daemon thread is stopped as the main thread ends, and the exit waits for it:
+    by the time Python runs its exit handlers the call has ended as cancelled."""
+    for _ in range(4):
+        out = _child(AT_EXIT_WHILE_A_DAEMON_THREAD_STREAMS, call)
+        assert out == ["exiting", "['cancelled']"]
+
+
+A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS = r"""
+import asyncio, sys, threading
+import wasiverse
+from wasiverse._process import process
+
+
+async def call():
+    feed = wasiverse.OutputFeed()
+    try:
+        await wasiverse.run_async("python", ["-c", "pass"], on_output=feed)
+        print("ran")
+    except RuntimeError as e:
+        print("RuntimeError:", e)
+    # The feed of a call that never ran has ended, so following it returns.
+    never = asyncio.get_running_loop().create_future()
+    async for _ in feed.follow(never):
+        pass
+
+
+def late():
+    asyncio.run(asyncio.wait_for(call(), 60))
+
+
+# What Python calls as the main thread ends.
+process().stop_stepping_runs()
+thread = threading.Thread(target=late, daemon=sys.argv[1] == "daemon")
+thread.start()
+thread.join()
+"""
+
+
+def test_a_call_begun_on_a_daemon_thread_as_python_exits_is_refused(
+    artifacts_ready: Path,
+) -> None:
+    """Once the main thread has ended, a daemon thread could be ended by Python inside a new
+    call, so the call is refused. A thread Python waits for still gets its call."""
+    assert _child(A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS, "daemon") == [
+        "RuntimeError: cannot start a call on a daemon thread as Python exits"
+    ]
+    assert _child(A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS, "waited") == ["ran"]
+
+
+A_DAEMON_THREADS_CALL_THAT_NEVER_ENDS = r"""
+import asyncio, sys, threading, time
+import wasiverse
+from wasiverse._process import process
+
+inside = threading.Event()
+
+
+async def stuck():
+    with process().async_call():
+        inside.set()
+        await asyncio.Event().wait()
+
+
+def runs_forever():
+    loop = asyncio.new_event_loop()
+    loop.create_task(stuck())
+    loop.run_forever()
+
+
+def stops():
+    loop = asyncio.new_event_loop()
+    loop.create_task(stuck())
+    loop.run_until_complete(asyncio.sleep(0.2))
+    threading.Event().wait()
+
+
+target = runs_forever if sys.argv[1] == "running" else stops
+threading.Thread(target=target, daemon=True).start()
+inside.wait(60)
+time.sleep(0.5)
+began = time.monotonic()
+import atexit
+atexit.register(lambda: print("waited", time.monotonic() - began, flush=True))
+"""
+
+
+def test_a_call_on_a_daemon_thread_that_never_ends_holds_the_exit_only_so_long() -> None:
+    """A call that waits on the caller's own code may never end. The exit waits for it for
+    five seconds and then goes on. A call left on a loop that no longer runs is not waited for."""
+
+    def waited(loop: str) -> float:
+        (line,) = _child(A_DAEMON_THREADS_CALL_THAT_NEVER_ENDS, loop)
+        return float(line.removeprefix("waited "))
+
+    assert 4 < waited("running") < 30
+    assert waited("stopped") < 3
+
+
 AT_EXIT_FROM_THE_MAIN_LOOP = r"""
 import asyncio, sys, threading
 import wasiverse

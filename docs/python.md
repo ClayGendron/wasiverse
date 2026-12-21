@@ -71,6 +71,8 @@ To stop a running call, cancel its task, and the `await` raises `asyncio.Cancell
 
 When the main thread ends, wasiverse stops each async run or session turn still running, so the process can exit. One awaited on another thread is stopped too. CPython's executors take no new work once the main thread ends. For the same reason a session turn started after that is stopped at once, and a new async run fails to start. A call that is not async is not stopped.
 
+Python does not wait for a daemon thread as it exits. So wasiverse waits up to five seconds for the stopped calls on daemon threads to end, and each ends with `stopped` set to `"cancelled"`. A call left on a loop that no longer runs is not waited for. An async run or session turn started on a daemon thread after the main thread ends raises `RuntimeError`, and so does one that outlasts the wait.
+
 ## Grants and Limits
 
 `Grant` gives a program a folder from your machine. Its first argument is the folder on your machine, `host_path`. Its second is where the program sees it, `sandbox_path`. It is read-only unless you pass `writable=True`.

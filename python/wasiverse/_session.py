@@ -558,17 +558,26 @@ class Session:
             cancel=None,
             asynchronous=True,
         )
-        if executor is not None:
-            await loop.run_in_executor(executor, _noop)
-        turn = self._door_turn(
-            code, max_fuel, timeout_s, max_output_bytes, stdin, on_output, output_keep, None, True
-        )
-        try:
-            out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
-        except BaseException as exc:
-            self._door_abort(turn, exc)
-            raise
-        return self._door_finish(turn, lambda: out)
+        with process().async_call():
+            if executor is not None:
+                await loop.run_in_executor(executor, _noop)
+            turn = self._door_turn(
+                code,
+                max_fuel,
+                timeout_s,
+                max_output_bytes,
+                stdin,
+                on_output,
+                output_keep,
+                None,
+                True,
+            )
+            try:
+                out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
+            except BaseException as exc:
+                self._door_abort(turn, exc)
+                raise
+            return self._door_finish(turn, lambda: out)
 
     def close(self) -> None:
         """Close the session, running the program's own shutdown. A turn under way is cancelled

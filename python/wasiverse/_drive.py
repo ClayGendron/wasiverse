@@ -18,7 +18,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from wasiverse import _mounts
-from wasiverse._process import process, translate_native_error
+from wasiverse._process import process, python_waits_for_this_thread, translate_native_error
 from wasiverse._types import Errno, OutputChunk
 
 if TYPE_CHECKING:
@@ -288,7 +288,10 @@ def _next_step(
     try:
         return loop.run_in_executor(pool, run.step)
     except RuntimeError:
-        if not process().exiting():
+        # A step releases Python's lock. Python waits for no daemon thread, so it could shut
+        # down during a step on one and end the thread inside wasiverse. The call ends with
+        # Python's own error there.
+        if not process().exiting() or not python_waits_for_this_thread():
             raise
     # The main thread has ended: Python's executors take no more work, and the run is stopped.
     # A step may still have handed back output it had queued before it saw the stop. What is
