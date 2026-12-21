@@ -45,6 +45,8 @@ if TYPE_CHECKING:
 # in milliseconds. A call that waits on the caller's own code may never end, and one whose
 # program is still being compiled ends only after the compile, so the exit goes on without them.
 _EXIT_WAIT_S = 5.0
+# How often that wait looks again. A loop that stops tells nobody.
+_EXIT_LOOK_S = 0.05
 
 
 def python_waits_for_this_thread() -> bool:
@@ -219,15 +221,13 @@ class _Process:
                 run.cancel()
             except Exception:
                 pass
-        give_up = time.monotonic() + _EXIT_WAIT_S
         try:
             with self._unwaited_call_ended:
-                while any(loop.is_running() for loop in self._unwaited_loops):
-                    left = give_up - time.monotonic()
-                    if left <= 0:
+                # The wait counts its looks, so nothing here reads a clock.
+                for _ in range(round(_EXIT_WAIT_S / _EXIT_LOOK_S)):
+                    if not any(loop.is_running() for loop in self._unwaited_loops):
                         break
-                    # A loop that stops tells nobody, so the wait looks again now and then.
-                    self._unwaited_call_ended.wait(min(left, 0.05))
+                    self._unwaited_call_ended.wait(_EXIT_LOOK_S)
         except KeyboardInterrupt:
             pass
 
