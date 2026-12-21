@@ -58,13 +58,13 @@ As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` an
 On Linux and macOS, one line installs the command from the release archive for your machine.
 
 ```sh
-curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh
+curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1/install.sh | sh
 ```
 
 On Windows, run this in PowerShell.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1/install.ps1 | iex"
 ```
 
 The script checks the archive's SHA-256 against the release's `SHA256SUMS` and against the digests written into the script itself. It unpacks nothing until both match. It prints the platform, the address, the digest, and which check it made.
@@ -84,21 +84,21 @@ Each release's script installs that release. For another version, use that relea
 In a pipe, options follow `sh -s --`. PowerShell takes them through a script block.
 
 ```sh
-base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0
+base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1
 curl -LsSf "$base/install.sh" | sh -s -- --to ~/bin
 ```
 
 ```powershell
-$base = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0"
+$base = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1"
 & ([scriptblock]::Create((irm "$base/install.ps1"))) -Version <v>
 ```
 
 To check the script before you run it, download it and verify its attestation.
 
 ```sh
-base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0
+base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1
 curl -LsSfO "$base/install.sh"
-gh attestation verify install.sh --repo ClayGendron/wasiverse --signer-workflow ClayGendron/wasiverse/.github/workflows/release.yml --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners
+gh attestation verify install.sh --repo ClayGendron/wasiverse --signer-workflow ClayGendron/wasiverse/.github/workflows/release.yml --source-ref refs/tags/wasiverse-v0.1.1 --deny-self-hosted-runners
 sh install.sh
 ```
 
@@ -113,7 +113,7 @@ Each release attaches three package manifests. Each names that release's archive
 Scoop installs from the manifest's address.
 
 ```powershell
-$base = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0"
+$base = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1"
 scoop install "$base/wasiverse.json"
 ```
 
@@ -122,12 +122,12 @@ scoop install "$base/wasiverse.json"
 Each release attaches one archive per platform, named for its version and target. Name the version in the address. The repository's latest release may be another product's.
 
 ```sh
-base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0
-archive=wasiverse-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1
+archive=wasiverse-0.1.1-x86_64-unknown-linux-gnu.tar.gz
 curl -fLO "$base/$archive"
 curl -fLO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify "$archive" --repo ClayGendron/wasiverse --signer-workflow ClayGendron/wasiverse/.github/workflows/release.yml --source-ref refs/tags/wasiverse-v0.1.0 --deny-self-hosted-runners
+gh attestation verify "$archive" --repo ClayGendron/wasiverse --signer-workflow ClayGendron/wasiverse/.github/workflows/release.yml --source-ref refs/tags/wasiverse-v0.1.1 --deny-self-hosted-runners
 tar -xzf "$archive"
 ```
 
