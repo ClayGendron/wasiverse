@@ -579,6 +579,22 @@ mod tests {
         refused(toy.check_at(OLD));
     }
 
+    /// Two catalogs can pin other bytes for one path. A match with one is no match with the other.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_remembered_under_one_pin_is_refused_under_another() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let mut manifest = toy.store.manifest().clone();
+        manifest.programs[0].files[0].sha256 = wasiverse_catalog::sha256_hex(OTHER);
+        let other = ArtifactStore::new(toy.store.root().to_path_buf(), manifest);
+        let program = &other.manifest().programs[0];
+        let now = UNIX_EPOCH + Duration::from_nanos(toy.stamp().changed as u64) + OLD;
+        let said = other.open_checked_at(program, &program.files[0], now);
+        refused(said.map(|_| false).map_err(|e| e.to_string()));
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
     /// A table another thread holds is not waited for, as a forked process would wait for ever.
     #[test]
     #[cfg(unix)]
