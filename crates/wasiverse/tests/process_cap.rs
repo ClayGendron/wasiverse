@@ -8,7 +8,9 @@
 mod common;
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use wasiverse::tools::{RunningCalls, Tool, Value};
 use wasiverse::{Answer, Event, Next, RunOptions, Wasiverse};
@@ -95,6 +97,36 @@ fn a_process_with_sixty_four_calls_left_running_refuses_the_next_until_one_ends(
     two.ended();
     two.ended();
     assert_eq!(wv.stats().tool_calls_left_running, 0);
+}
+
+/// A tool's function reads the count while it runs, in a run with a timeout, whose calls have a
+/// thread of their own, and in one with nothing to bound it.
+#[test]
+fn a_tool_call_is_counted_while_it_runs() {
+    for timeout in [Some(Duration::from_secs(60)), None] {
+        let wv = front_door();
+        let seen = Arc::new(AtomicU64::new(0));
+        let (reader, during) = (front_door(), Arc::clone(&seen));
+        let schema = Value::parse(r#"{"type": "object", "properties": {}}"#).unwrap();
+        let count = Tool::new("count", "Count.", schema, move |_| {
+            during.store(reader.stats().tool_threads_running, Ordering::SeqCst);
+            Ok(Value::Null)
+        });
+        let mut opts = RunOptions::default();
+        opts.tools = vec![count.unwrap()];
+        opts.timeout = timeout;
+        opts.stdin =
+            b"{\"v\":1,\"id\":1,\"op\":\"call\",\"tool\":\"count\",\"args\":{}}\n".to_vec();
+        let program = common::fixture("tool_frames.wat");
+        wv.run_wasm(&program, &["frames"], opts).unwrap();
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "{timeout:?}");
+        // The call's own thread answers, and ends a moment after.
+        let late = Instant::now() + Duration::from_secs(10);
+        while wv.stats().tool_threads_running != 0 {
+            assert!(Instant::now() < late, "{timeout:?}: the count never fell");
+            std::thread::yield_now();
+        }
+    }
 }
 
 /// The process counts snapshots in one counter, so the checks that make snapshots take turns.

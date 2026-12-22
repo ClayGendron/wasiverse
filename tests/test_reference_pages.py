@@ -409,13 +409,21 @@ def results_page_findings(text: str, rec: Record) -> list[str]:
             if name not in variants:
                 found.append(f"{code}: the Rust cell names no variant: Error::{name}")
 
-    stops = {
-        s.strip('"')
-        for r in table_rows(section(text, "Every Value of `stopped`"))
-        for s in spans(r[0])[:1]
-    }
-    for reason in sorted(rec.words["StopReason"] - stops):
-        found.append(f"a stop reason not in the table: {reason}")
+    # A row whose first cell is not one word alone stands for a case that carries text, or for
+    # every value of `stopped`.
+    stops = rec.words["StopReason"]
+    for heading, want in (
+        ("Every Value of `stopped`", stops),
+        ("Why a Session Ends", rec.words["SessionEnd"] - stops),
+    ):
+        cells = [r[0].strip() for r in table_rows(section(text, heading)) if r]
+        listed = {c.strip("`").strip('"') for c in cells if re.fullmatch(r"`[^`]+`", c)}
+        for word in sorted(want - listed):
+            found.append(f"{heading}: not in the table: {word}")
+        if want is not stops:
+            # The section holds the shutdown's own table too, which is checked with its pages.
+            for word in sorted(listed - want - rec.words["ShutdownOutcome"]):
+                found.append(f"{heading}: not in the code: {word}")
     return found
 
 
