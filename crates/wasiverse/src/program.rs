@@ -21,9 +21,11 @@ use wasiverse_core::step::StoreState;
 use wasiverse_core::wasmtime::InstancePre;
 use wasiverse_store::{ArtifactStore, DownloadedFile};
 use wasiverse_wasi_p1::{
-    DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
+    DEFAULT_MAX_STAGED_BYTES, Errno, FsError, MemFs, MountBackend, MountSpec, StagedByteBudget,
+    ZipFs,
 };
 
+use crate::late_archive::LateArchive;
 use crate::lower::PYTHON_ARGV0;
 
 /// Python's home when no starting image names one: an empty, read-only folder.
@@ -596,15 +598,14 @@ fn attach_python_library(
         MountBackend::Inline(lib_fs.into_arc()),
     ));
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
-    let mpl_fs = stdlib.reopen().ok().and_then(|outer| {
-        ZipFs::from_inner_member_of(outer, "matplotlib/mpl-data.zip", shared_budget).ok()
+    let outer = stdlib.reopen().map_err(|e| e.to_string())?;
+    let mpl_fs = LateArchive::mount(move || {
+        ZipFs::from_inner_member_of(outer, "matplotlib/mpl-data.zip", shared_budget)
     });
-    if let Some(mpl_fs) = mpl_fs {
-        parts.mounts.push(MountSpec::builtin(
-            format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
-            MountBackend::Inline(mpl_fs.into_arc()),
-        ));
-    }
+    parts.mounts.push(MountSpec::builtin(
+        format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
+        MountBackend::Inline(mpl_fs),
+    ));
     parts
         .env
         .entry("HOME".to_string())
@@ -624,17 +625,16 @@ fn attach_perl_library(
 ) -> Result<(), String> {
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
     if !grant_overlaps_mount(grants, "/usr/local") {
-        let mut zip_bytes = Vec::new();
-        std::io::Read::read_to_end(
-            &mut stdlib.reopen().map_err(|e| e.to_string())?,
-            &mut zip_bytes,
-        )
-        .map_err(|e| e.to_string())?;
-        let perl_fs =
-            ZipFs::from_bytes_with_budget(zip_bytes, shared_budget).map_err(|e| e.message)?;
+        let mut library = stdlib.reopen().map_err(|e| e.to_string())?;
+        let perl_fs = LateArchive::mount(move || {
+            let mut zip_bytes = Vec::new();
+            std::io::Read::read_to_end(&mut library, &mut zip_bytes)
+                .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
+            ZipFs::from_bytes_with_budget(zip_bytes, shared_budget)
+        });
         mounts.push(MountSpec::builtin(
             "/usr/local".to_string(),
-            MountBackend::Inline(perl_fs.into_arc()),
+            MountBackend::Inline(perl_fs),
         ));
     }
     if !grant_overlaps_mount(grants, "/dev") {
@@ -841,6 +841,67 @@ mod tests {
         assert!((0..5).any(|_| reads(FileCheck::Remembered) == 0));
         for _ in 0..5 {
             assert_eq!(reads(FileCheck::Whole), 2);
+        }
+    }
+
+    /// An archive of the one file `name` with the bytes `body`.
+    fn archive_of(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file::<_, ()>(name, Default::default()).unwrap();
+        std::io::Write::write_all(&mut zip, body).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// A start reads nothing of the library's archives, and a file in one is there once asked
+    /// for. The handle a mount reads by shares its place in the file with the one checked, so
+    /// that place shows whether anything was read.
+    #[test]
+    fn a_librarys_archive_is_read_when_the_program_first_asks_for_a_file_in_it() {
+        let data = archive_of("fonts/a.ttf", b"a font");
+        for (program, library, at, file) in [
+            (
+                "python",
+                archive_of("matplotlib/mpl-data.zip", &data),
+                "/usr/local/lib/python315.zip/matplotlib/mpl-data",
+                "fonts/a.ttf",
+            ),
+            (
+                "perl",
+                archive_of("lib/strict.pm", b"a module"),
+                "/usr/local",
+                "lib/strict.pm",
+            ),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let store = store_of(
+                dir.path(),
+                program,
+                &[("plain", "p.wasm", b"\0asm"), ("stdlib", "l.zip", &library)],
+            );
+            let entry = resolve(store.manifest(), program).unwrap();
+            let (_, library) =
+                verified_guest(&store, &entry, false, FileCheck::Remembered).unwrap();
+            let library = library.unwrap();
+            let (mut args, mut env, mut mounts) = (Vec::new(), BTreeMap::new(), Vec::new());
+            let mut parts = GuestParts {
+                args: &mut args,
+                env: &mut env,
+                mounts: &mut mounts,
+                cwd: None,
+                max_memory_bytes: None,
+                writable_home: false,
+                check: FileCheck::Remembered,
+            };
+            attach_program_library(&entry, Some(&library), &[], &mut parts, "/home").unwrap();
+            let place = || std::io::Seek::stream_position(&mut &library.handle).unwrap();
+            assert_eq!(place(), 0, "{program}'s library was read at its start");
+
+            let mount = mounts.iter().find(|m| m.guest_path == at).unwrap();
+            let MountBackend::Inline(fs) = &mount.backend else {
+                panic!("the library is served inline");
+            };
+            assert!(fs.stat_path(file, true).unwrap().size > 0);
+            assert_ne!(place(), 0);
         }
     }
 
