@@ -167,6 +167,12 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
     assert.throws(() => deterministic(null), coded("determinism.seed must be 32 bytes"));
     // eslint-disable-next-line no-sparse-arrays
     await assert.rejects(wv.download([, "toy"]), coded("download takes an array of program names"));
+    // Another key makes up for the hole in the count of keys, and still the hole is refused.
+    // eslint-disable-next-line no-sparse-arrays
+    const holed = Object.assign([, "x"], { note: 1 });
+    assert.throws(() => wv.run("toy", holed), coded("args must be an array of strings"));
+    assert.throws(() => wv.run("toy", [], { importPath: holed }), coded("importPath must be an array of strings"));
+    await assert.rejects(wv.download(holed), coded("download takes an array of program names"));
     const gone = "a Uint8Array whose memory was detached has no bytes to read";
     assert.throws(() => wv.runWasm(detached(), ["0"]), coded(gone));
     assert.throws(

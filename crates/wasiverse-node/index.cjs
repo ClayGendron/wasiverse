@@ -283,11 +283,9 @@ function checkRoot(root) {
 // Whether `list` is an array of strings with no holes and no other key. A hole would be read
 // from the array's prototype.
 function isStrings(list) {
-  return (
-    Array.isArray(list) &&
-    list.every((item, i) => Object.hasOwn(list, i) && typeof item === "string") &&
-    Object.keys(list).length === list.length
-  );
+  if (!Array.isArray(list)) return false;
+  const keys = Object.keys(list);
+  return keys.length === list.length && keys.every((key, i) => key === String(i) && typeof list[i] === "string");
 }
 
 // A list of strings, or left out.
