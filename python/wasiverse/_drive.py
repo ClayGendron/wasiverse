@@ -82,26 +82,33 @@ class Answers:
             )
 
 
-def _start_cancel_bridge(
-    cancel: threading.Event | None, run: Any
-) -> tuple[threading.Event, threading.Thread | None]:
-    """Cancel the run when the caller's event is set, from a watcher thread."""
+def _start_cancel_bridge(cancel: threading.Event | None, run: Any) -> Callable[[], None]:
+    """Cancel the run when the caller's event is set, from a watcher thread. What is returned ends
+    the watch: once it returns, the watcher cancels nothing, so a session's next turn is safe
+    from it, and no one waits for the thread to wake and end."""
     done = threading.Event()
+    lock = threading.Lock()
+
+    def end() -> None:
+        with lock:
+            done.set()
+
     if cancel is None:
-        return done, None
+        return end
     if cancel.is_set():
         run.cancel()
-        return done, None
+        return end
 
     def _watch() -> None:
         while not done.is_set():
             if cancel.wait(_CANCEL_POLL_S):
-                run.cancel()
+                with lock:
+                    if not done.is_set():
+                        run.cancel()
                 return
 
-    t = threading.Thread(target=_watch, name="wasiverse-cancel-bridge", daemon=True)
-    t.start()
-    return done, t
+    threading.Thread(target=_watch, name="wasiverse-cancel-bridge", daemon=True).start()
+    return end
 
 
 class _Interrupt:
@@ -159,7 +166,7 @@ def drive_sync(
     """Step `run` to its end on this thread. Ctrl-C and the caller's `cancel` stop the program,
     and Ctrl-C is raised again once it has stopped. With `leaves`, a session's turn, Ctrl-C is
     the caller leaving the turn, and its owner ends the session as a leave ends it."""
-    done_ev, watcher = _start_cancel_bridge(cancel, run)
+    end_watch = _start_cancel_bridge(cancel, run)
     interrupt = (
         _Interrupt(run, answers, leaves=leaves)
         if threading.current_thread() is threading.main_thread()
@@ -191,9 +198,7 @@ def drive_sync(
             elif kind in ("gate", "tool") and answers.tools is not None:
                 answers.tools.answer_sync(run, event)
     finally:
-        done_ev.set()
-        if watcher is not None:
-            watcher.join(timeout=1.0)
+        end_watch()
         if interrupt is not None:
             interrupt.close()
 

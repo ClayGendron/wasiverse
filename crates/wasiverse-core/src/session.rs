@@ -276,12 +276,7 @@ impl SessionMachine {
                         CoreError::Wasmtime(format!("session instantiate failed: {e:#}"))
                     }
                 })?;
-                start_memory(
-                    &mut store,
-                    &instance,
-                    snapshot_image.as_deref(),
-                    memory_limit,
-                )?;
+                start_memory(&mut store, &instance, snapshot_image, memory_limit)?;
                 if is_start_free {
                     let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }

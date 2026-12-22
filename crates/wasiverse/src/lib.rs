@@ -29,6 +29,7 @@ mod error;
 mod front_door;
 #[doc(hidden)]
 pub mod internal;
+mod late_archive;
 mod listing;
 mod lower;
 mod options;

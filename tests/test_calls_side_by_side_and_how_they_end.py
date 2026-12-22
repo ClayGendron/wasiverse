@@ -273,6 +273,28 @@ def test_a_cancel_event_stops_a_program_that_computes_or_sleeps(
     assert (done.exit_code, done.stopped, done.fuel_used) == (None, "cancelled", None), done
 
 
+def test_a_call_that_ended_waits_for_no_watcher_and_is_cancelled_by_none(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread watches `cancel` while a call runs. The call returns without waiting for it to wake,
+    and an event set after a turn does not end the session's next one."""
+    waited: list[str] = []
+    join = threading.Thread.join
+
+    def joined(thread: threading.Thread, timeout: float | None = None) -> None:
+        waited.append(thread.name)
+        join(thread, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", joined)
+    with wasiverse.open_session("python") as session:
+        for turn in range(5):
+            event = threading.Event()
+            assert session.run(f"print({turn})", cancel=event).stdout == b"%d\n" % turn
+            event.set()
+            assert session.run("print('next')").stdout == b"next\n"
+    assert "wasiverse-cancel-bridge" not in waited
+
+
 @pytest.mark.parametrize("callback", ["on_host_call", "on_output", "tool"])
 def test_a_cancel_set_in_the_callers_own_code_ends_the_run_after_that_call(
     artifacts_ready: Path, callback: str

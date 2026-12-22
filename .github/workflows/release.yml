@@ -434,9 +434,15 @@ jobs:
           set -euo pipefail
           verify=(--repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" --deny-self-hosted-runners
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml")
+          again() { "$@" || { sleep 10; "$@"; } || { sleep 30; "$@"; }; }
+          # Each check fetches the trust roots unless it is given them, and one failed fetch among
+          # many stops the release. So they are fetched once.
+          roots="$RUNNER_TEMP/trusted-root.jsonl"
+          again sh -c 'gh attestation trusted-root > "$1"' sh "$roots"
           find release-assets -type f -print0 \
-            | xargs -0 -P 8 -I '{}' gh attestation verify '{}' --bundle "$BUNDLE" "${verify[@]}"
-          gh attestation verify release-assets/SHA256SUMS "${verify[@]}"
+            | xargs -0 -P 8 -I '{}' gh attestation verify '{}' --bundle "$BUNDLE" \
+              --custom-trusted-root "$roots" "${verify[@]}"
+          again gh attestation verify release-assets/SHA256SUMS "${verify[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets

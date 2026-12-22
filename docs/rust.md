@@ -582,7 +582,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, with a zip mount's compressed files while they are open | the smaller of `max_memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run. One cancelled before the run starts stops it before any of its code runs, with `stopped` set to `Cancelled` | none |
-| `snapshot` | A `Snapshot` to start from | none |
+| `snapshot` | A `Snapshot` to start from, and [a run can start from one of `python` alone](run-or-session.md) | none |
 | `import_path` | Folders the Python program imports from | none |
 | `local_imports` | Let a Python script import the files beside it | `false` |
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |

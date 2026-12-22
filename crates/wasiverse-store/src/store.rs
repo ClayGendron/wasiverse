@@ -8,10 +8,16 @@ use crate::download::{
     BASE_URL_ENV, DownloadSource, Progress, STALE_TEMP_AGE, Source, effective_base_url,
     fetch_to_path, fetch_to_vec, remove_stale_temps, validate_download_url,
 };
+use std::cell::Cell;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use wasiverse_catalog::{
     ArtifactFile, CatalogManifest, ProgramEntry, current_host_platform, sha256_reader,
+};
+#[cfg(unix)]
+use {
+    crate::checked::{Stamp, remember, remembers},
+    std::time::SystemTime,
 };
 
 /// Where a download puts a program's precompiled module: the engine's compile cache. The store
@@ -29,6 +35,16 @@ pub trait PrecompiledCache {
         guest_path: Option<&Path>,
         bytes: Vec<u8>,
     ) -> Result<PathBuf, String>;
+}
+
+thread_local! {
+    static WHOLE_READS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many files this thread has read whole to check them against their pins. It is a count of
+/// the thread's own, so a test that sees it stand still knows its own call read none.
+pub fn whole_reads() -> u64 {
+    WHOLE_READS.get()
 }
 
 /// Verification status for one catalog file on disk.
@@ -124,17 +140,55 @@ impl ArtifactStore {
         program: &ProgramEntry,
         file: &ArtifactFile,
     ) -> Result<(DownloadedFile, File), Error> {
-        use std::io::{Seek, SeekFrom};
         let path = self.local_path_for(program, file);
-        let mut f = File::open(&path)
-            .map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))?;
-        let actual = sha256_reader(&mut f, &file.asset_name)?;
-        check_pin(program, file, path, actual).and_then(|checked| {
-            f.seek(SeekFrom::Start(0)).map_err(|e| {
-                Error::Artifact(format!("cannot read '{}': {e}", checked.path.display()))
-            })?;
-            Ok((checked, f))
-        })
+        let handle = open(&path)?;
+        read_and_check(program, file, path, handle)
+    }
+
+    /// Check one file of `program` as [`ArtifactStore::open_verified`] does, reading it whole only
+    /// when this process has not yet, or when it is not in the state that read left it in. On
+    /// Windows every call reads it: the standard library gives no time of change there, and a
+    /// program that can write a file can set its other times back.
+    #[doc(hidden)]
+    pub fn open_checked(
+        &self,
+        program: &ProgramEntry,
+        file: &ArtifactFile,
+    ) -> Result<(DownloadedFile, File), Error> {
+        #[cfg(unix)]
+        return self.open_checked_at(program, file, SystemTime::now());
+        #[cfg(not(unix))]
+        self.open_verified(program, file)
+    }
+
+    /// [`ArtifactStore::open_checked`] at the time `now`, read before the file is opened. A write
+    /// that lands while the file is read can leave coarse times as they were, so a time read
+    /// after it would take the file as settled when it is not.
+    ///
+    /// The file is opened anew at each call, and only its state is remembered. Clones of one
+    /// handle share one place in the file, so runs at the same time would move each other's.
+    #[cfg(unix)]
+    fn open_checked_at(
+        &self,
+        program: &ProgramEntry,
+        file: &ArtifactFile,
+        now: SystemTime,
+    ) -> Result<(DownloadedFile, File), Error> {
+        let path = self.local_path_for(program, file);
+        let handle = open(&path)?;
+        let before = Stamp::of(&handle);
+        if before.is_some_and(|stamp| remembers(&path, &file.sha256, &stamp)) {
+            let checked = check_pin(program, file, path, file.sha256.clone())?;
+            return Ok((checked, handle));
+        }
+        let (checked, handle) = read_and_check(program, file, path, handle)?;
+        // The file is remembered only in a state it was in both before and after the read.
+        if let Some(stamp) = before.filter(|stamp| stamp.settled(now))
+            && Stamp::of(&handle) == before
+        {
+            remember(&checked.path, &file.sha256, stamp);
+        }
+        Ok((checked, handle))
     }
 
     /// The bytes of one file of `program` in the store, read once and checked against its pin.
@@ -312,6 +366,28 @@ impl ArtifactStore {
     }
 }
 
+fn open(path: &Path) -> Result<File, Error> {
+    File::open(path).map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))
+}
+
+/// Read the file `handle` is open on whole, check it against its pin, and give the handle back at
+/// its start.
+fn read_and_check(
+    program: &ProgramEntry,
+    file: &ArtifactFile,
+    path: PathBuf,
+    mut handle: File,
+) -> Result<(DownloadedFile, File), Error> {
+    use std::io::{Seek, SeekFrom};
+    WHOLE_READS.set(WHOLE_READS.get() + 1);
+    let actual = sha256_reader(&mut handle, &file.asset_name)?;
+    let checked = check_pin(program, file, path, actual)?;
+    handle
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| Error::Artifact(format!("cannot read '{}': {e}", checked.path.display())))?;
+    Ok((checked, handle))
+}
+
 /// The checked file of `program` at `path`, when `actual` is the digest `file` pins.
 fn check_pin(
     program: &ProgramEntry,
@@ -333,4 +409,227 @@ fn check_pin(
         sha256: actual,
         size_bytes: file.size_bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[cfg(unix)]
+    use {
+        crate::checked::{hold, hold_to_look},
+        std::io::Write,
+        std::os::unix::fs::MetadataExt,
+        std::sync::{Mutex, MutexGuard},
+        std::time::{Duration, UNIX_EPOCH},
+    };
+
+    const PINNED: &[u8] = b"the bytes the catalog pins";
+    const OTHER: &[u8] = b"as many bytes, all of them";
+
+    /// A store of one program of one file, which holds `bytes` whatever its pin says.
+    struct Fixture {
+        store: ArtifactStore,
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+        /// The table is the process's own, and one test keeps it from the others.
+        #[cfg(unix)]
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Fixture {
+        fn holding(bytes: &[u8]) -> Self {
+            #[cfg(unix)]
+            static ALONE: Mutex<()> = Mutex::new(());
+            let dir = tempfile::tempdir().unwrap();
+            let catalog = format!(
+                "schema_version = 1\nrelease_tag = \"t\"\nwasmtime_version = \"51.0.2\"\n\
+                 base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"toy\"\n\
+                 tier = 1\nversion = \"1\"\nlicense = \"x\"\nexec_model = \"command\"\n\
+                 description = \"x\"\n\n[[programs.files]]\nrole = \"plain\"\n\
+                 local_path = \"toy.wasm\"\nasset_name = \"toy.wasm\"\nsha256 = \"{}\"\n\
+                 size_bytes = {}\n",
+                wasiverse_catalog::sha256_hex(PINNED),
+                PINNED.len()
+            );
+            let manifest = CatalogManifest::from_toml_str(&catalog).unwrap();
+            let path = dir.path().join("t/toy.wasm");
+            fs::create_dir(dir.path().join("t")).unwrap();
+            fs::write(&path, bytes).unwrap();
+            Self {
+                store: ArtifactStore::new(dir.path().to_path_buf(), manifest),
+                path,
+                _dir: dir,
+                #[cfg(unix)]
+                _alone: ALONE.lock().unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+
+        fn file(&self) -> (&ProgramEntry, &ArtifactFile) {
+            let program = &self.store.manifest().programs[0];
+            (program, &program.files[0])
+        }
+
+        #[cfg(unix)]
+        fn stamp(&self) -> Stamp {
+            Stamp::of(&File::open(&self.path).unwrap()).unwrap()
+        }
+
+        /// Check the file as a call does that starts `age` after its last change: whether it was
+        /// read whole, or the refusal.
+        #[cfg(unix)]
+        fn check_at(&self, age: Duration) -> Result<bool, String> {
+            let (program, file) = self.file();
+            let now = UNIX_EPOCH + Duration::from_nanos(self.stamp().changed as u64) + age;
+            let before = whole_reads();
+            let checked = self.store.open_checked_at(program, file, now);
+            let (_, mut handle) = checked.map_err(|e| e.to_string())?;
+            let mut read = Vec::new();
+            std::io::Read::read_to_end(&mut handle, &mut read).unwrap();
+            assert_eq!(read, PINNED, "the handle is at the file's start");
+            Ok(whole_reads() > before)
+        }
+    }
+
+    #[cfg(unix)]
+    const NEW: Duration = Duration::from_secs(1);
+    #[cfg(unix)]
+    const OLD: Duration = Duration::from_secs(3);
+
+    #[cfg(unix)]
+    fn refused(said: Result<bool, String>) {
+        let words = said.unwrap_err();
+        assert!(words.contains("SHA-256 mismatch for "), "{words}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_is_read_whole_once_while_it_stays_the_same() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        assert_eq!(toy.check_at(OLD), Ok(false));
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// The time of the last write can be set back, and the time of the last change cannot.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_changed_in_place_with_its_size_and_time_kept_is_refused() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let state = || {
+            let meta = fs::metadata(&toy.path).unwrap();
+            let changed = (meta.ctime(), meta.ctime_nsec());
+            (meta.ino(), meta.len(), meta.modified().unwrap(), changed)
+        };
+        let before = state();
+        // A write within one tick of the file system's clock leaves the time as it was.
+        while state().3 == before.3 {
+            let mut file = File::options().write(true).open(&toy.path).unwrap();
+            file.write_all(OTHER).unwrap();
+            file.set_modified(before.2).unwrap();
+        }
+        let after = state();
+        assert_eq!(
+            (after.0, after.1, after.2),
+            (before.0, before.1, before.2),
+            "only the time of the last change says so"
+        );
+        refused(toy.check_at(OLD));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_renamed_into_place_is_refused() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let other = toy.path.with_extension("new");
+        fs::write(&other, OTHER).unwrap();
+        fs::rename(&other, &toy.path).unwrap();
+        refused(toy.check_at(OLD));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_just_written_is_read_again() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(NEW), Ok(true));
+        assert_eq!(toy.check_at(NEW), Ok(true));
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// The check is told a time 1 second after the file's last change, and the clock says over 2
+    /// as it ends. A write in between could have left the times as they were, so the file is not
+    /// taken as settled.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_new_as_its_check_starts_and_old_as_it_ends_is_read_again() {
+        let toy = Fixture::holding(PINNED);
+        std::thread::sleep(Duration::from_millis(2100));
+        assert_eq!(toy.check_at(NEW), Ok(true));
+        assert_eq!(toy.check_at(OLD), Ok(true));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_that_does_not_match_is_never_remembered() {
+        let toy = Fixture::holding(OTHER);
+        refused(toy.check_at(OLD));
+        refused(toy.check_at(OLD));
+    }
+
+    /// Two catalogs can pin other bytes for one path. A match with one is no match with the other.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_remembered_under_one_pin_is_refused_under_another() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let mut manifest = toy.store.manifest().clone();
+        manifest.programs[0].files[0].sha256 = wasiverse_catalog::sha256_hex(OTHER);
+        let other = ArtifactStore::new(toy.store.root().to_path_buf(), manifest);
+        let program = &other.manifest().programs[0];
+        let now = UNIX_EPOCH + Duration::from_nanos(toy.stamp().changed as u64) + OLD;
+        let said = other.open_checked_at(program, &program.files[0], now);
+        refused(said.map(|_| false).map_err(|e| e.to_string()));
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// A table another thread holds is not waited for, as a forked process would wait for ever.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_is_read_whole_while_the_table_is_held() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let held = hold();
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        drop(held);
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// Starts that arrive together look their files up at one moment, and none of them reads a
+    /// file again for it.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_is_not_read_again_while_another_start_looks_one_up() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let _held = hold_to_look();
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn every_start_reads_the_file_whole() {
+        let toy = Fixture::holding(PINNED);
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        let (program, file) = toy.file();
+        let before = whole_reads();
+        for _ in 0..3 {
+            toy.store.open_checked(program, file).unwrap();
+        }
+        assert_eq!(whole_reads() - before, 3);
+        fs::write(&toy.path, OTHER).unwrap();
+        assert!(toy.store.open_checked(program, file).is_err());
+    }
 }

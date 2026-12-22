@@ -339,6 +339,20 @@ def test_a_run_of_another_program_refuses_a_snapshot_before_anything_starts(
     )
 
 
+@pytest.mark.parametrize("name", ["js", "node", "perl"])
+def test_a_js_or_perl_run_from_a_snapshot_is_refused_before_any_work(
+    toy_with_snapshots: Path, name: str
+) -> None:
+    image = wasiverse.make_snapshot("toy", "one;")
+    before = wasiverse.stats()
+    with pytest.raises(ValueError) as error:
+        wasiverse.run(name, ["-e", "1"], snapshot=image)
+    assert str(error.value) == (
+        f"a run of '{name}' cannot start from a snapshot; open a session from it instead"
+    )
+    assert wasiverse.stats() == before
+
+
 @pytest.mark.parametrize(
     ("options", "message"),
     [

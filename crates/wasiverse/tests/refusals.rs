@@ -510,6 +510,59 @@ fn what_the_program_lacks_is_refused_before_its_mounts_are_read() {
     );
 }
 
+/// JavaScript's and Perl's programs start a session from a snapshot, and no run of either can. The
+/// store holds neither, and the mount could not be read, so the refusal comes before both.
+#[test]
+fn a_js_or_perl_run_from_a_snapshot_is_refused_before_any_work() {
+    let store = TempDir::new().unwrap();
+    let image = toy_image(&door(store.path()));
+    let empty = TempDir::new().unwrap();
+    let wv = empty_door(empty.path());
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![missing_zip("/files")];
+    opts.snapshot = Some(image);
+    for name in ["js", "node", "perl"] {
+        let words = format!(
+            "a run of '{name}' cannot start from a snapshot; open a session from it instead"
+        );
+        assert_eq!(refused(wv.run(name, &[], opts.clone())), invalid(&words));
+    }
+    // Python's run can, so its call goes on to the mount and is refused there.
+    let python = refused(wv.run("python", &[], opts)).1;
+    assert!(python.starts_with("mounts[0]: "), "{python}");
+}
+
+/// What a run of the two cannot do, a session and another snapshot still can. The rule goes by
+/// the name, so it holds for a program a caller's own catalog gives it.
+#[test]
+fn a_js_or_perl_snapshot_starts_a_session_and_another_snapshot() {
+    let store = TempDir::new().unwrap();
+    let program = reactor();
+    let mut entries = Vec::new();
+    for name in ["js", "perl"] {
+        common::install(store.path(), name, &program);
+        entries.push(entry(name, true, true, "reactor", &program));
+    }
+    let wv = common::catalog_door(store.path(), &entries);
+    for name in ["js", "perl"] {
+        let from = |image: Snapshot| {
+            let mut o = SessionOptions::default();
+            o.snapshot = Some(image);
+            o
+        };
+        let first = wv
+            .make_snapshot(name, "one;", SessionOptions::default())
+            .unwrap();
+        let second = wv.make_snapshot(name, "two;", from(first)).unwrap();
+        let session = wv.open_session(name, from(second.clone())).unwrap();
+        let turn = session.run("three;", TurnOptions::default()).unwrap();
+        assert_eq!(turn.stdout, b"one;two;three;");
+        let mut run = RunOptions::default();
+        run.snapshot = Some(second);
+        assert_eq!(refused(wv.run(name, &[], run)).0, "INVALID");
+    }
+}
+
 /// The program comes first: an unknown name before a bad option, and a program without sessions
 /// before a bad option of its session.
 #[test]

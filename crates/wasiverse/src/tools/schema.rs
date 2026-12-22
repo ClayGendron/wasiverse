@@ -533,6 +533,16 @@ fn type_name<'n>(name: &'n str, s: &Value) -> &'n str {
 /// How `x` compares with `b`, exactly, whatever mix of integers and floats they are.
 fn compare(x: &Value, b: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
+    let as_int = |v: &Value| match v {
+        Value::BigInt(t) => t.parse().map(Value::Int).ok(),
+        _ => None,
+    };
+    if let Some(x) = as_int(x) {
+        return compare(&x, b);
+    }
+    if let Some(b) = as_int(b) {
+        return compare(x, &b);
+    }
     match (x, b) {
         (Value::Int(a), Value::Int(c)) => a.cmp(c),
         (Value::Int(a), Value::Float(f)) => int_vs_float(*a, *f),
@@ -1031,6 +1041,11 @@ mod tests {
             "1.8446744073709552e19"
         ));
         assert!(!refused("maximum", "1e300", "18446744073709551617"));
+        // A Rust caller can write a small number as a `BigInt`.
+        let five = Value::big_int("5").unwrap();
+        let halfway = Value::Float(5.5);
+        assert!(compare(&five, &halfway).is_lt() && compare(&halfway, &five).is_gt());
+        assert!(compare(&Value::big_int("-5").unwrap(), &Value::Float(-5.5)).is_gt());
     }
 
     #[test]

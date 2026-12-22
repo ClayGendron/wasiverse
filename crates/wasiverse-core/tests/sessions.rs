@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{PoolConfig, SessionConfig};
+use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::CoreError;
 use wasiverse_core::expiry::Expiry;
@@ -19,7 +19,7 @@ use wasiverse_core::session::{
     TurnConfig, TurnStep, TurnStepFinished,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
-use wasiverse_core::step::{HostReply, HostRequest};
+use wasiverse_core::step::{HostReply, HostRequest, Step};
 use wasiverse_core::wasi_p1::{
     Errno, FileStat, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
 };
@@ -86,6 +86,39 @@ fn turn(code: &str) -> TurnConfig {
 
 fn noop(seq: u64, _: HostRequest) -> HostReply {
     HostReply::Slept { seq }
+}
+
+/// A run waiting on its host has already copied its image, so what is left is the caller's own.
+#[test]
+fn a_run_lets_go_of_its_image_once_it_has_started() {
+    let sandbox = engine();
+    let wasm = wat::parse_str(
+        r#"(module
+             (import "wasiverse_host" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+             (memory (export "memory") 1)
+             (func (export "host_alloc") (param i32) (result i32) (i32.const 1024))
+             (func (export "run") (result i32)
+               (call $call (i32.const 0) (i32.const 1) (i32.const 16) (i32.const 20))))"#,
+    )
+    .unwrap();
+    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
+    let pre = sandbox.prepare_module(&module, true).unwrap();
+    let image = Arc::new(vec![7; 65536]);
+    let config = RunConfig {
+        entrypoint: Entrypoint::ReactorRun,
+        host_door_enabled: true,
+        snapshot_image: Some(Arc::clone(&image)),
+        ..RunConfig::default()
+    };
+    let mut run = sandbox.start_step_machine(pre, config).unwrap();
+    let Step::NeedsHost { request, .. } = run.step(None).unwrap() else {
+        panic!("the run asks the host for a tool call");
+    };
+    assert!(
+        matches!(request, HostRequest::ToolCall { frame } if frame == [7]),
+        "the call sends a byte of the image"
+    );
+    assert_eq!(Arc::strong_count(&image), 1);
 }
 
 // ---- idle time, lifetime, and the timer's queue ----

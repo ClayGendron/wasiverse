@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::listing::{self, Package};
 use crate::lower::{PythonOptions, Started, Target};
 use crate::options::{OutputStream, RunOptions, SessionOptions};
-use crate::program;
+use crate::program::{self, FileCheck};
 use crate::session::Session;
 #[cfg(feature = "download")]
 use crate::snapshot::DownloadedFile;
@@ -552,7 +552,7 @@ impl Wasiverse {
     /// kept across turns. Its catalog entry must say it has sessions; the refusal lists those
     /// that do. With `opts.snapshot`, the session starts from that snapshot.
     pub fn open_session(&self, program: &str, opts: SessionOptions) -> Result<Session, Error> {
-        Session::open(self, program, opts)
+        Session::open(self, program, opts, FileCheck::Remembered)
     }
 
     /// Run code in a new session of `program` and keep its memory as a snapshot, for a session
@@ -596,8 +596,9 @@ impl Wasiverse {
         listing::package_imports(&self.packages(program)?, packages)
     }
 
-    /// Check that `image` can start a session or a run here: the program it names is in the store
-    /// with the same files that made it. A changed file is refused, as a start from it would be.
+    /// Check that `image` can start a session here, and a run of any program but `js` and `perl`,
+    /// whose snapshots start sessions alone: the program it names is in the store with the same
+    /// files that made it. A changed file is refused, as a start from it would be.
     pub fn check_snapshot(&self, image: &Snapshot) -> Result<(), Error> {
         program::check_snapshot(&self.store, image)
     }

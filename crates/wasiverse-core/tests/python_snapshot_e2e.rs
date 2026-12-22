@@ -300,7 +300,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         .open_session(
             pre,
             SessionConfig {
-                snapshot_image: Some(reloaded.image().to_vec()),
+                snapshot_image: Some(reloaded.shared_image()),
                 ..python_session(&stdlib_zip)
             },
             slept,
@@ -375,7 +375,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         .run_sync(
             pre_again,
             RunConfig {
-snapshot_image: Some(loaded_prelude.image().to_vec()),
+snapshot_image: Some(loaded_prelude.shared_image()),
                 ..python_run("import os; p = '/usr/local/lib/python315.zip/matplotlib/mpl-data/matplotlibrc'; print(PRELUDE_VAL, os.path.isfile(p) if os.path.isdir('/usr/local/lib/python315.zip/matplotlib/mpl-data') else 'no-mpl')", &stdlib_zip)
 },
             slept,

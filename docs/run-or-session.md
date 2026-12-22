@@ -4,7 +4,7 @@ An agent works in steps. The model writes some code, reads what it printed, and 
 
 This page does one task all three ways and measures each one. The measure is fuel, the count of WebAssembly instructions a program runs. Fuel counts work, not time, and it comes out the same on a fast machine and a slow one. Some of Python's packages draw random bytes as they load, and their work depends on those bytes. A run that imports pandas can differ by a few hundred thousand instructions from the last one.
 
-Sessions and snapshots work with `python`, `js`, and `perl`. Every other program runs fresh each time.
+Sessions and snapshots work with `python`, `js`, and `perl`. Every other program runs fresh each time. A run can start from a snapshot of `python` alone. For `js` and `perl`, open a session from it.
 
 ## The Task
 
