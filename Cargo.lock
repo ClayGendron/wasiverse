@@ -1642,6 +1642,7 @@ dependencies = [
  "wasiverse-wasi-p1",
  "wasmparser 0.263.0",
  "wasmtime",
+ "wasmtime-environ",
  "wat",
  "windows-sys 0.59.0",
  "zip",

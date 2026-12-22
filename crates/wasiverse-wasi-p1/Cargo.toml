@@ -18,7 +18,7 @@ default = []
 os-fs = ["dep:cap-std", "dep:cap-primitives"]
 
 [dependencies]
-wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "async"] }
+wasmtime = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 wasiverse-catalog = { workspace = true }
@@ -34,6 +34,6 @@ libc = { workspace = true }
 cap-primitives = { workspace = true, optional = true }
 
 [dev-dependencies]
-wasmtime = { workspace = true }
+wasmtime = { workspace = true, features = ["cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc"] }
 wat = { workspace = true }
 tempfile = { workspace = true }

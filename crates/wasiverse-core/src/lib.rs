@@ -43,7 +43,6 @@ use crate::step::{HostReply, HostRequest, RunOutput, StepMachine, StoreState, dr
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use wasiverse_catalog::sha256_hex;
 use wasiverse_wasi_p1::register_wasi_p1;
 use wasmtime::{Config, Engine, InstancePre, Linker, Module};
 
@@ -166,22 +165,6 @@ impl SandboxEngine {
 
     pub fn arbitrary_cache(&self) -> &ArbitraryWasmCache {
         &self.arbitrary_cache
-    }
-
-    /// Compute a deterministic fingerprint combining guest `.wasm` digest, optional snapshot
-    /// digest, Wasmtime version, and engine compatibility tag.
-    pub fn module_fingerprint(&self, program_sha256: &str, wasm_sha256: Option<&str>) -> String {
-        let mut material = format!(
-            "wasiverse:wt51:{}:{}:{}",
-            self.module_cache.engine_compat_hash(),
-            self.pool_config.canonicalize_nans,
-            program_sha256
-        );
-        if let Some(snap) = wasm_sha256 {
-            material.push(':');
-            material.push_str(snap);
-        }
-        sha256_hex(material.as_bytes())
     }
 
     /// Load a module from the guarded cache or compile from `.wasm` bytes.

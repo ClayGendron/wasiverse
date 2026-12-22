@@ -28,7 +28,8 @@ test-switches = []
 [dependencies]
 wasiverse-catalog = { workspace = true }
 wasiverse-wasi-p1 = { workspace = true }
-wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "gc", "gc-drc", "async"] }
+wasmtime = { workspace = true, features = ["gc", "gc-drc"] }
+wasmtime-environ = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

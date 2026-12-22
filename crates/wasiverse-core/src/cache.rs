@@ -57,7 +57,10 @@ pub fn engine_compat_hash(engine: &Engine) -> Result<String, CoreError> {
     #[cfg(not(feature = "cranelift"))]
     {
         let _ = engine;
-        Ok(sha256_hex(b"wasiverse-wasmtime-51.0-aot")[..16].to_string())
+        // Wasmtime's own check of a compiled module reads its major version alone, so the full
+        // version stands here: a patch release can fix the compiler that made the module.
+        let tag = format!("wasiverse-wasmtime-{}-aot", wasmtime_environ::VERSION);
+        Ok(sha256_hex(tag.as_bytes())[..16].to_string())
     }
 }
 
@@ -239,7 +242,6 @@ enum Purpose {
 /// Process-local compiled module cache backed by guarded file-backed `.cwasm` mapping.
 pub struct ModuleCache {
     engine_hash: String,
-    wasmtime_ver: String,
     platform: String,
     cpu_profile: String,
     config: CacheConfig,
@@ -258,7 +260,6 @@ impl ModuleCache {
         };
         Ok(Self {
             engine_hash,
-            wasmtime_ver: "51.0".to_string(),
             platform: current_host_platform().to_string(),
             cpu_profile: cpu_profile.into(),
             config,
@@ -278,7 +279,7 @@ impl ModuleCache {
     pub fn candidate_filenames(&self, program_sha256: &str) -> Vec<String> {
         vec![cwasm_filename(
             program_sha256,
-            &self.wasmtime_ver,
+            wasmtime_environ::VERSION,
             &self.platform,
             &self.cpu_profile,
             &self.engine_hash,
@@ -457,7 +458,7 @@ impl ModuleCache {
         };
         let filename = cwasm_filename(
             verified.program_sha256(),
-            &self.wasmtime_ver,
+            wasmtime_environ::VERSION,
             &self.platform,
             verified.cpu_profile(),
             &self.engine_hash,
@@ -1772,5 +1773,44 @@ mod tests {
             assert_eq!(linked.missing_sidecar, 0);
             assert_eq!(linked.corrupted.len(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod engine_version_tests {
+    use super::*;
+
+    /// Wasmtime's version in the workspace's lock, which is the one this build links.
+    fn locked_wasmtime() -> String {
+        let lock = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock");
+        let lock: toml::Value = toml::from_str(&std::fs::read_to_string(lock).unwrap()).unwrap();
+        let packages = lock["package"].as_array().unwrap();
+        let wasmtime = packages
+            .iter()
+            .find(|p| p["name"].as_str() == Some("wasmtime"))
+            .unwrap();
+        wasmtime["version"].as_str().unwrap().to_string()
+    }
+
+    /// A patch release of Wasmtime can fix its compiler, so code an earlier patch compiled is not
+    /// looked for under the new one's names.
+    #[test]
+    fn an_entry_is_named_by_the_full_version_of_wasmtime() {
+        let cache = ModuleCache::new(&Engine::default(), "portable", CacheConfig::default());
+        let names = cache.unwrap().candidate_filenames(&"a".repeat(64));
+        let version = format!("-wt{}-", locked_wasmtime());
+        assert!(names.iter().all(|n| n.contains(&version)), "{names:?}");
+    }
+
+    /// Wasmtime's own check of a compiled module reads the major version alone, so a build with no
+    /// compiler has only this tag to refuse code from an earlier patch.
+    #[cfg(not(feature = "cranelift"))]
+    #[test]
+    fn a_build_with_no_compiler_tags_the_full_version_of_wasmtime() {
+        let expected = format!("wasiverse-wasmtime-{}-aot", locked_wasmtime());
+        assert_eq!(
+            engine_compat_hash(&Engine::default()).unwrap(),
+            sha256_hex(expected.as_bytes())[..16]
+        );
     }
 }
