@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-//! The catalog's own programs, as this tree builds them under `build/guests`, run by name
+//! The catalog's own programs, as this tree builds them under `build`, run by name
 //! through the front door: a plain run of each, sessions of JavaScript and Perl, sessions started
 //! from a snapshot, and a stepped session whose working folder is missing. The conformance suite's
 //! sessions cover the plain turns of each.
 //!
-//! The front door is given a catalog pinned to `build/guests`, since this machine's build of a
+//! The front door is given a catalog pinned to those files, since this machine's build of a
 //! program may differ from the build the catalog pins. A check whose programs are not built says so on standard error
 //! and passes; where `WASIVERSE_REQUIRE_BUILT_GUESTS` is `1`, the programs were just built, and
 //! the same absence fails it.
@@ -26,17 +26,25 @@ fn repo_root() -> PathBuf {
         .join("..")
 }
 
-fn guests() -> PathBuf {
-    repo_root().join("build").join("guests")
+/// Where a build puts the file a release names `asset`: Python's under `build/artifacts`, two of
+/// them by shorter names, and every other program's under `build/guests`.
+fn built(asset: &str) -> PathBuf {
+    let build = repo_root().join("build");
+    match asset {
+        "python-MANIFEST" => build.join("artifacts/MANIFEST"),
+        "python-SHA256SUMS" => build.join("artifacts/SHA256SUMS"),
+        _ if asset.starts_with("python") => build.join("artifacts").join(asset),
+        _ => build.join("guests").join(asset),
+    }
 }
 
-/// The catalog with each program file found under `build/guests` pinned to the bytes there:
+/// The catalog with each program file found under `build` pinned to the bytes there:
 /// the unpacked file by its name in the store, and the release asset by its asset name. A file
 /// not found keeps its pin, and so does a precompiled module. Every file is still checked against
 /// its pin when it is installed and read.
 fn pinned_to_built(mut manifest: CatalogManifest) -> CatalogManifest {
     let digest = |name: &str| -> Option<(String, u64)> {
-        let bytes = std::fs::read(guests().join(name)).ok()?;
+        let bytes = std::fs::read(built(name)).ok()?;
         Some((sha256_hex(&bytes), bytes.len() as u64))
     };
     for file in manifest.programs.iter_mut().flat_map(|p| &mut p.files) {
@@ -63,7 +71,7 @@ fn pinned_to_built(mut manifest: CatalogManifest) -> CatalogManifest {
     manifest
 }
 
-/// A front door over a new store holding `names`, installed from `build/guests` and pinned to
+/// A front door over a new store holding `names`, installed from this tree's build and pinned to
 /// it, with the tests' compiled-module cache; `None` when a file of theirs is not built.
 fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
     let manifest = CatalogManifest::embedded().unwrap();
@@ -73,7 +81,7 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
         let entry = manifest.resolve_program(name).unwrap();
         let before = missing.len();
         for file in entry.files.iter().filter(|f| f.role != "cwasm") {
-            if !guests().join(&file.asset_name).is_file() {
+            if !built(&file.asset_name).is_file() {
                 missing.push(file.asset_name.clone());
             }
         }
@@ -90,7 +98,7 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
     }
     if !missing.is_empty() {
         let reason = format!(
-            "not built under build/guests: {}; build the programs first",
+            "not built under build: {}; build the programs first",
             missing.join(", ")
         );
         if required {
@@ -99,6 +107,14 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
         eprintln!("skipped: {reason}");
         return None;
     }
+    let release = TempDir::new().unwrap();
+    for name in names {
+        let entry = manifest.resolve_program(name).unwrap();
+        for file in entry.files.iter().filter(|f| f.role != "cwasm") {
+            let asset = &file.asset_name;
+            std::fs::copy(built(asset), release.path().join(asset)).unwrap();
+        }
+    }
     let tmp = TempDir::new().unwrap();
     let catalog = pinned_to_built(manifest);
     let store = ArtifactStore::new(tmp.path().to_path_buf(), catalog.clone());
@@ -106,7 +122,7 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
         store
             .download_program_from(
                 name,
-                DownloadSource::Folder(&guests()),
+                DownloadSource::Folder(release.path()),
                 None,
                 "portable",
                 &mut |_, _| {},
