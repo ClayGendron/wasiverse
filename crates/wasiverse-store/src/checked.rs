@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{RwLock, TryLockResult};
+#[cfg(test)]
+use std::sync::{RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How old a file's times must be before the file is remembered. Some file systems keep coarse
@@ -13,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const SETTLED: Duration = Duration::from_secs(2);
 
 /// How many times a busy table is tried before the file is read instead. Another thread holds it
-/// for one lookup.
+/// for one line's writing.
 const TRIES: usize = 8;
 
 /// What tells one state of a file from another: which file it is, its size, and the times of its
@@ -55,13 +57,14 @@ impl Stamp {
 /// Each file by its path, with the pin it matched and its state when it did.
 type Checked = BTreeMap<PathBuf, (String, Stamp)>;
 
-static CHECKED: Mutex<Checked> = Mutex::new(Checked::new());
+/// Lookups share the lock, so starts that arrive together do not make each other read a file again.
+static CHECKED: RwLock<Checked> = RwLock::new(Checked::new());
 
-/// The table, or `None` while another thread keeps it. It is tried and never waited for: a
-/// process forked while a thread held the lock would wait for ever.
-fn table() -> Option<MutexGuard<'static, Checked>> {
+/// The table as `lock` gives it, or `None` while another thread keeps it. It is tried and never
+/// waited for: a process forked while a thread held the lock would wait for ever.
+fn table<G>(lock: impl Fn() -> TryLockResult<G>) -> Option<G> {
     for _ in 0..TRIES {
-        if let Ok(table) = CHECKED.try_lock() {
+        if let Ok(table) = lock() {
             return Some(table);
         }
         std::thread::yield_now();
@@ -71,7 +74,7 @@ fn table() -> Option<MutexGuard<'static, Checked>> {
 
 /// Whether the file at `path` was read whole, matched `pin`, and is still in the state `stamp`.
 pub(crate) fn remembers(path: &Path, pin: &str, stamp: &Stamp) -> bool {
-    table().is_some_and(|checked| {
+    table(|| CHECKED.try_read()).is_some_and(|checked| {
         checked
             .get(path)
             .is_some_and(|(matched, then)| matched == pin && then == stamp)
@@ -81,13 +84,19 @@ pub(crate) fn remembers(path: &Path, pin: &str, stamp: &Stamp) -> bool {
 /// Remember that the file at `path` matched `pin` in the state `stamp`.
 pub(crate) fn remember(path: &Path, pin: &str, stamp: Stamp) {
     let (path, line) = (path.to_path_buf(), (pin.to_string(), stamp));
-    if let Some(mut checked) = table() {
+    if let Some(mut checked) = table(|| CHECKED.try_write()) {
         checked.insert(path, line);
     }
 }
 
-/// Hold the table as another thread would, for a test of what a check does then.
+/// Hold the table as another thread that writes to it would, for a test of what a check does then.
 #[cfg(test)]
-pub(crate) fn hold() -> MutexGuard<'static, Checked> {
-    CHECKED.lock().unwrap()
+pub(crate) fn hold() -> RwLockWriteGuard<'static, Checked> {
+    CHECKED.write().unwrap()
+}
+
+/// Hold the table as another thread that looks a file up would.
+#[cfg(test)]
+pub(crate) fn hold_to_look() -> RwLockReadGuard<'static, Checked> {
+    CHECKED.read().unwrap()
 }

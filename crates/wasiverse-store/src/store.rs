@@ -417,7 +417,7 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use {
-        crate::checked::hold,
+        crate::checked::{hold, hold_to_look},
         std::io::Write,
         std::os::unix::fs::MetadataExt,
         std::sync::{Mutex, MutexGuard},
@@ -588,6 +588,17 @@ mod tests {
         let held = hold();
         assert_eq!(toy.check_at(OLD), Ok(true));
         drop(held);
+        assert_eq!(toy.check_at(OLD), Ok(false));
+    }
+
+    /// Starts that arrive together look their files up at one moment, and none of them reads a
+    /// file again for it.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_is_not_read_again_while_another_start_looks_one_up() {
+        let toy = Fixture::holding(PINNED);
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let _held = hold_to_look();
         assert_eq!(toy.check_at(OLD), Ok(false));
     }
 
