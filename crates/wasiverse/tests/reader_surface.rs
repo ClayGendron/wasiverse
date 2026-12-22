@@ -6,20 +6,33 @@
 //! reader's own is written from the crate's names alone: it reads every part of a file request
 //! and makes each kind of reply a read-only mount makes. A snapshot is made, saved, loaded,
 //! checked and read with the crate's names alone, and each refusal is the crate's error.
+//!
+//! A caller also tests its own provider with requests it builds, parses each ending word back to
+//! its case, and holds the crate's types across threads.
+
+mod common;
 
 use std::error::Error as _;
 use std::time::Duration;
 
 use serde_json::json;
 
+use wasiverse::results::{Display, DisplayData, Results};
 use wasiverse::tools::{self, Value};
+use wasiverse::tools::{RunningCalls, ToolBuilder};
 use wasiverse::{
     AccessMode, DirEntry, DirPage, Errno, FdFlags, FileStat, FileType, FsError, FsReply, FsRequest,
     HandleFileProvider, OpenFlags, OpenedHandle, TimeSpec, WriteTarget,
 };
-use wasiverse::{Cache, Catalog, Grant, SessionOptions, Snapshot, SnapshotOrigin, Wasiverse};
-use wasiverse::{DownloadedFile, WasiverseOptions};
+use wasiverse::{
+    Answer, Cache, CancelHandle, Catalog, Completed, Determinism, DownloadFrom, DownloadedFile,
+    EngineError, EngineErrorKind, Entrypoint, Event, FileFault, FileRecord, Mount, MountSource,
+    Next, OnHostCall, OnOutput, OutputChunk, OutputKeep, Package, Program, RefusedWrite, Root, Run,
+    RunOptions, Session, SnapshotFrom, Stats, StoreError, WasiverseOptions,
+};
 use wasiverse::{Error, Gate, Tool, ToolCall, ToolOutcome, ToolRecord, TurnOptions};
+use wasiverse::{Grant, SessionOptions, Snapshot, SnapshotOrigin, Wasiverse};
+use wasiverse::{RefusedAt, RefusedCause, SessionEnd, ShutdownOutcome, StopReason, UnknownWord};
 
 #[test]
 fn the_tool_types_are_the_same_at_the_root_and_under_tools() {
@@ -244,50 +257,11 @@ fn a_mount_of_the_readers_own_is_written_from_the_crates_names_alone() {
 /// A front door over `store` whose catalog holds one program, `toy`, a reactor with sessions
 /// and snapshots, in the store.
 fn toy_door(store: &std::path::Path) -> Wasiverse {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let module =
-        wat::parse_file(root.join("crates/wasiverse-node/test/fixtures/session_program.wat"))
-            .unwrap();
-    let toml = format!(
-        r#"schema_version = 1
-release_tag = "v0.1.0"
-wasmtime_version = "51.0"
-base_url = "https://example.invalid"
-
-[[programs]]
-name = "toy"
-aliases = []
-version = "1.0"
-tier = 3
-exec_model = "command"
-description = "a program written for these checks"
-license = "MIT"
-upstream = "toy 1.0"
-tools = false
-sessions = true
-snapshots = true
-
-[[programs.files]]
-role = "reactor"
-asset_name = "toy.wasm"
-local_path = "toy/toy.wasm"
-size_bytes = {size}
-sha256 = "{sha}"
-"#,
-        size = module.len(),
-        sha = wasiverse_catalog::sha256_hex(&module),
-    );
-    let dir = store.join("v0.1.0").join("toy");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("toy.wasm"), &module).unwrap();
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.to_path_buf());
-        o.catalog = Some(Catalog::from_toml_str(&toml).unwrap());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    let module = common::node_fixture("session_program.wat");
+    common::install(store, "toy", &module);
+    let flags = "tools = false\nsessions = true\nsnapshots = true";
+    let program = common::program_toml("toy", flags, "reactor", &module);
+    common::catalog_door(store, &[program])
 }
 
 #[test]
@@ -344,57 +318,299 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     );
 }
 
-/// Whether `T` is made from `L` by a public `From`: the first trait is chosen when `T: From<L>`
-/// holds, and the second, one reference further away, when it does not.
-struct Probe<T, L>(std::marker::PhantomData<(T, L)>);
-
-trait MadeFrom {
-    fn made_from(&self) -> bool {
-        true
-    }
-}
-impl<T: From<L>, L> MadeFrom for Probe<T, L> {}
-
-trait NotMadeFrom {
-    fn made_from(&self) -> bool {
-        false
-    }
-}
-impl<T, L> NotMadeFrom for &Probe<T, L> {}
-
-/// The crate's own snapshot types are not made from the engine's or the store's by any public
-/// conversion, so neither lower crate's type is part of this crate's surface.
+/// A caller builds every kind of request to test its own provider. Each is checked whole, by the
+/// form it crosses to a binding in, and by the name of its kind.
 #[test]
-fn the_snapshot_types_name_no_lower_crates_type() {
-    macro_rules! made_from {
-        ($t:ty, $l:ty) => {
-            (&Probe::<$t, $l>(std::marker::PhantomData)).made_from()
-        };
-    }
-    type EngineOrigin = wasiverse_core::snapshot::SnapshotOrigin;
-    type EngineSnapshot = wasiverse_core::snapshot::Snapshot;
-    type StoreFile = wasiverse_store::DownloadedFile;
-    assert!(!made_from!(SnapshotOrigin, &EngineOrigin));
-    assert!(!made_from!(SnapshotOrigin, EngineOrigin));
-    assert!(!made_from!(Snapshot, EngineSnapshot));
-    assert!(!made_from!(DownloadedFile, StoreFile));
-    assert!(!made_from!(DownloadedFile, &StoreFile));
-    assert!(made_from!(String, &str));
-}
-
-/// A download answers with the crate's own record of each file it checked.
-#[cfg(feature = "download")]
-#[test]
-fn a_download_answers_with_the_crates_own_file_record() {
-    fn fields(file: &DownloadedFile) -> (&str, &str, &std::path::Path, &str, u64) {
+fn a_constructor_for_every_kind_of_request_sets_each_field() {
+    let mut open_flags = OpenFlags::default();
+    open_flags.create = true;
+    let mut fd_flags = FdFlags::default();
+    fd_flags.append = true;
+    let read_write = AccessMode::ReadWrite;
+    let append = WriteTarget::At(9);
+    let at_7 = TimeSpec::TimestampNs(7);
+    let cases = [
         (
-            &file.program,
-            &file.role,
-            &file.path,
-            &file.sha256,
-            file.size_bytes,
-        )
+            FsRequest::open(1, "a.txt", true, false, open_flags, read_write, fd_flags),
+            "open",
+            json!({"Open": {"mount_id": 1, "path": "a.txt", "folder_only": true,
+                "follow_symlinks": false, "open_flags": open_flags, "access": read_write,
+                "fd_flags": fd_flags}}),
+        ),
+        (
+            FsRequest::read_at(2, 3, 4, 5),
+            "read_at",
+            json!({"ReadAt": {"mount_id": 2, "handle": 3, "offset": 4, "max_bytes": 5}}),
+        ),
+        (
+            FsRequest::write(2, 3, append, b"bytes"),
+            "write",
+            json!({"Write": {"mount_id": 2, "handle": 3, "target": append,
+                "data": b"bytes".to_vec()}}),
+        ),
+        (
+            FsRequest::set_size(2, 3, 10),
+            "set_size",
+            json!({"SetSize": {"mount_id": 2, "handle": 3, "size": 10}}),
+        ),
+        (
+            FsRequest::set_flags(2, 3, fd_flags),
+            "set_flags",
+            json!({"SetFlags": {"mount_id": 2, "handle": 3, "fd_flags": fd_flags}}),
+        ),
+        (
+            FsRequest::stat_handle(2, 3),
+            "stat_handle",
+            json!({"StatHandle": {"mount_id": 2, "handle": 3}}),
+        ),
+        (
+            FsRequest::sync(2, 3, true),
+            "sync",
+            json!({"Sync": {"mount_id": 2, "handle": 3, "data_only": true}}),
+        ),
+        (
+            FsRequest::close(2, 3, true),
+            "close",
+            json!({"Close": {"mount_id": 2, "handle": 3, "commit": true}}),
+        ),
+        (
+            FsRequest::readdir_page(2, 3, Some("next".to_string()), 64),
+            "readdir_page",
+            json!({"ReaddirPage": {"mount_id": 2, "handle": 3, "cursor": "next",
+                "max_entries": 64}}),
+        ),
+        (
+            FsRequest::stat_path(4, "b", true),
+            "stat_path",
+            json!({"StatPath": {"mount_id": 4, "path": "b", "follow_symlinks": true}}),
+        ),
+        (
+            FsRequest::mkdir(4, "dir"),
+            "mkdir",
+            json!({"Mkdir": {"mount_id": 4, "path": "dir"}}),
+        ),
+        (
+            FsRequest::remove(4, "gone.txt"),
+            "remove",
+            json!({"Remove": {"mount_id": 4, "path": "gone.txt"}}),
+        ),
+        (
+            FsRequest::rmdir(4, "empty"),
+            "rmdir",
+            json!({"Rmdir": {"mount_id": 4, "path": "empty"}}),
+        ),
+        (
+            FsRequest::rename(4, "old", "new"),
+            "rename",
+            json!({"Rename": {"mount_id": 4, "old_path": "old", "new_path": "new"}}),
+        ),
+        (
+            FsRequest::set_times(4, Some("t".to_string()), None, false, TimeSpec::Now, at_7),
+            "set_times",
+            json!({"SetTimes": {"mount_id": 4, "path": "t", "handle": null,
+                "follow_symlinks": false, "atim": TimeSpec::Now, "mtim": at_7}}),
+        ),
+        (
+            FsRequest::set_times(4, None, Some(3), true, TimeSpec::Omit, TimeSpec::Now),
+            "set_times",
+            json!({"SetTimes": {"mount_id": 4, "path": null, "handle": 3,
+                "follow_symlinks": true, "atim": TimeSpec::Omit, "mtim": TimeSpec::Now}}),
+        ),
+        (
+            FsRequest::readlink(4, "l"),
+            "readlink",
+            json!({"Readlink": {"mount_id": 4, "path": "l"}}),
+        ),
+        (
+            FsRequest::symlink(4, "target", "l"),
+            "symlink",
+            json!({"Symlink": {"mount_id": 4, "target": "target", "link_path": "l"}}),
+        ),
+        (
+            FsRequest::link(4, "a", "b", true),
+            "link",
+            json!({"Link": {"mount_id": 4, "old_path": "a", "new_path": "b",
+                "follow_symlinks": true}}),
+        ),
+    ];
+    for (request, name, wire) in cases {
+        assert_eq!(request.method_name(), name);
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire, "{name}");
     }
-    let _: fn(&Wasiverse, &[&str]) -> Result<Vec<DownloadedFile>, Error> = Wasiverse::download;
-    let _ = fields;
+}
+
+/// A trap is made by the library, as the program stops, and a caller only reads it: the arm that
+/// names it ends with `..`, so its fields can grow.
+#[test]
+fn a_case_that_carries_text_is_not_a_word() {
+    let wasm = common::fixture("trap_unreachable.wat");
+    let done = common::front_door()
+        .run_wasm(&wasm, &["trap"], RunOptions::default())
+        .unwrap();
+    let stop = done.stopped.expect("the trap stopped the program");
+    let message = match &stop {
+        StopReason::Trap { message, .. } => message.clone(),
+        other => panic!("not a trap: {other:?}"),
+    };
+    assert_eq!(message, "wasm `unreachable` instruction executed");
+    assert_eq!(stop.as_str(), message);
+    assert_eq!(stop.to_string(), message);
+    assert!(!StopReason::ALL.contains(&stop));
+    let carried = SessionEnd::Stopped(stop);
+    assert_eq!(carried.as_str(), message);
+    assert_eq!(carried.to_string(), message);
+    assert!(!SessionEnd::ALL.contains(&carried));
+}
+
+/// Each word parses back to the case that gave it, and to that case alone.
+fn round_trips<T>(all: &[T], word: impl Fn(&T) -> &str)
+where
+    T: std::str::FromStr<Err = UnknownWord> + PartialEq + std::fmt::Debug,
+{
+    for case in all {
+        assert_eq!(word(case).parse::<T>().as_ref(), Ok(case), "{case:?}");
+    }
+}
+
+/// `text` is no word of `set`, and the refusal names both.
+fn refused<T>(set: &str, text: &str)
+where
+    T: std::str::FromStr<Err = UnknownWord> + std::fmt::Debug,
+{
+    let err = text.parse::<T>().unwrap_err();
+    assert_eq!((err.set, err.word.as_str()), (set, text));
+    assert_eq!(err.to_string(), format!("{text:?} is not a word of {set}"));
+}
+
+#[test]
+fn each_word_parses_back_to_its_case() {
+    round_trips(StopReason::ALL, StopReason::as_str);
+    round_trips(SessionEnd::ALL, SessionEnd::as_str);
+    round_trips(ShutdownOutcome::ALL, ShutdownOutcome::as_str);
+    round_trips(RefusedAt::ALL, RefusedAt::as_str);
+    round_trips(RefusedCause::ALL, RefusedCause::as_str);
+    // A session stopped with a turn gives the stop's word, and that word parses back to it.
+    let stopped: Vec<SessionEnd> = StopReason::ALL
+        .iter()
+        .cloned()
+        .map(SessionEnd::Stopped)
+        .collect();
+    round_trips(&stopped, SessionEnd::as_str);
+}
+
+#[test]
+fn any_other_text_is_refused_by_name() {
+    for text in ["", "bogus", "Timeout", " timeout", "exited"] {
+        refused::<StopReason>("StopReason", text);
+        refused::<SessionEnd>("SessionEnd", text);
+        refused::<ShutdownOutcome>("ShutdownOutcome", text);
+        refused::<RefusedAt>("RefusedAt", text);
+        refused::<RefusedCause>("RefusedCause", text);
+    }
+    // The text a trap or a working directory carries can be anything, so it is not parsed.
+    refused::<StopReason>("StopReason", "stack overflow");
+    refused::<SessionEnd>("SessionEnd", "stack overflow");
+    let line = "wasiverse: cannot enter working directory /work/nowhere: No such file or directory";
+    refused::<SessionEnd>("SessionEnd", line);
+    // A set's word is none of another's.
+    refused::<StopReason>("StopReason", "closed");
+    refused::<ShutdownOutcome>("ShutdownOutcome", "timeout");
+}
+
+fn shared<T: Send + Sync>() {}
+
+fn moved<T: Send>() {}
+
+/// A run holds the program's work in progress, which one thread steps at a time: it moves to
+/// another thread, and is not shared. The crate's docs hold that it is not `Sync`.
+#[test]
+fn a_run_moves_between_threads() {
+    moved::<Run>();
+}
+
+#[test]
+fn what_a_caller_holds_across_threads_may_be_shared() {
+    shared::<Wasiverse>();
+    shared::<Session>();
+    shared::<Snapshot>();
+    shared::<Catalog>();
+    shared::<CancelHandle>();
+    shared::<Tool>();
+    shared::<Gate>();
+    shared::<OnOutput>();
+    shared::<OnHostCall>();
+    shared::<RunningCalls>();
+    shared::<ToolBuilder>();
+}
+
+#[test]
+fn options_results_and_errors_may_be_shared() {
+    shared::<WasiverseOptions>();
+    shared::<RunOptions>();
+    shared::<SessionOptions>();
+    shared::<TurnOptions>();
+    shared::<Determinism>();
+    shared::<Grant>();
+    shared::<Mount>();
+    shared::<MountSource>();
+    shared::<Root>();
+    shared::<Cache>();
+    shared::<SnapshotFrom>();
+    shared::<DownloadFrom<'static>>();
+    shared::<Entrypoint>();
+    shared::<OutputKeep>();
+    shared::<Results>();
+    shared::<Completed>();
+    shared::<Stats>();
+    shared::<OutputChunk>();
+    shared::<Display>();
+    shared::<DisplayData>();
+    shared::<ToolCall>();
+    shared::<ToolOutcome>();
+    shared::<ToolRecord>();
+    shared::<Value>();
+    shared::<Event>();
+    shared::<Answer>();
+    shared::<Next>();
+    shared::<Program>();
+    shared::<Package>();
+    shared::<DownloadedFile>();
+    shared::<SnapshotOrigin>();
+    shared::<Error>();
+    shared::<EngineError>();
+    shared::<EngineErrorKind>();
+    shared::<wasiverse::Feature>();
+    shared::<wasiverse::KnownNames>();
+    shared::<wasiverse::OutputStream>();
+    shared::<wasiverse::PrepareStep>();
+    shared::<wasiverse::SnapshotOutput>();
+    shared::<wasiverse::SnapshotUse>();
+    shared::<StoreError>();
+}
+
+#[test]
+fn the_file_types_may_be_shared() {
+    shared::<FsRequest>();
+    shared::<FsReply>();
+    shared::<FsError>();
+    shared::<Errno>();
+    shared::<FileRecord>();
+    shared::<FileFault>();
+    shared::<RefusedWrite>();
+    shared::<wasiverse::RefusedAt>();
+    shared::<wasiverse::RefusedCause>();
+    shared::<wasiverse::StopReason>();
+    shared::<wasiverse::SessionEnd>();
+    shared::<wasiverse::ShutdownOutcome>();
+    shared::<wasiverse::UnknownWord>();
+    shared::<AccessMode>();
+    shared::<DirEntry>();
+    shared::<DirPage>();
+    shared::<FdFlags>();
+    shared::<FileStat>();
+    shared::<FileType>();
+    shared::<OpenFlags>();
+    shared::<OpenedHandle>();
+    shared::<TimeSpec>();
+    shared::<WriteTarget>();
 }

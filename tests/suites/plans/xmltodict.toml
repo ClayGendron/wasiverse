@@ -9,7 +9,6 @@ wheel = "xmltodict-1.0.4-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.xmltodict-smoke]
 paths = ["tests"]

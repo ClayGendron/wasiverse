@@ -1,0 +1,368 @@
+[realms]
+# The program has no way to make a second realm, which is what $262.createRealm asks for.
+shows: no way to make a realm
+built-ins/ with cross-realm 4
+language/ with cross-realm
+annexB/ with cross-realm
+built-ins/Proxy/revocable/tco-fn-realm.js
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/detached-buffer-throws-realm.js
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/detached-buffer-throws-realm.js
+harness/assert-throws-same-realm.js
+harness/asyncHelpers-throwsAsync-same-realm.js
+staging/explicit-resource-management/Symbol/dispose/cross-realm.js
+staging/sm/Array/change-array-by-copy-cross-compartment-create.js
+staging/sm/Array/change-array-by-copy-errors-from-correct-realm.js
+staging/sm/Array/from_realms.js
+staging/sm/Array/isArray.js
+staging/sm/Array/species.js
+staging/sm/ArrayBuffer/slice-species.js
+staging/sm/Atomics/cross-compartment.js
+staging/sm/Date/constructor-one-Date-argument.js
+staging/sm/Date/defaultvalue.js
+staging/sm/Error/AggregateError.js
+staging/sm/Function/arguments-iterator.js
+staging/sm/Iterator/from/wrap-functions-on-other-global.js
+staging/sm/Iterator/from/wrap-new-global.js
+staging/sm/Iterator/prototype/every/error-from-correct-realm.js
+staging/sm/Iterator/prototype/find/error-from-correct-realm.js
+staging/sm/Iterator/prototype/forEach/error-from-correct-realm.js
+staging/sm/Iterator/prototype/iterator-helpers-from-other-global.js
+staging/sm/Iterator/prototype/lazy-methods-from-other-global.js
+staging/sm/Iterator/prototype/reduce/error-from-correct-realm.js
+staging/sm/Iterator/prototype/some/error-from-correct-realm.js
+staging/sm/Iterator/prototype/toArray/create-in-current-realm.js
+staging/sm/Promise/bug-1289040.js
+staging/sm/Proxy/proxy-with-revoked-arguments.js
+staging/sm/Reflect/apply.js
+staging/sm/Reflect/construct.js
+staging/sm/Reflect/ownKeys.js
+staging/sm/Reflect/set.js
+staging/sm/RegExp/constructor-constructor.js
+staging/sm/RegExp/constructor-regexp.js
+staging/sm/RegExp/cross-compartment-getter.js
+staging/sm/RegExp/prototype-different-global.js
+staging/sm/String/iterator_edge_cases.js
+staging/sm/String/matchAll.js
+staging/sm/String/replaceAll.js
+staging/sm/Symbol/realms.js
+staging/sm/Symbol/toPrimitive.js
+staging/sm/Symbol/well-known.js
+staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js
+staging/sm/TypedArray/at.js
+staging/sm/TypedArray/constructor-ArrayBuffer-species-wrap.js
+staging/sm/TypedArray/constructor-buffer-sequence.js
+staging/sm/TypedArray/constructor-typedarray-species-other-global.js
+staging/sm/TypedArray/entries.js
+staging/sm/TypedArray/every-and-some.js
+staging/sm/TypedArray/fill.js
+staging/sm/TypedArray/forEach.js
+staging/sm/TypedArray/from_realms.js
+staging/sm/TypedArray/includes.js
+staging/sm/TypedArray/iterator-next-with-detached.js
+staging/sm/TypedArray/iterator.js
+staging/sm/TypedArray/join.js
+staging/sm/TypedArray/keys.js
+staging/sm/TypedArray/map-and-filter.js
+staging/sm/TypedArray/of.js
+staging/sm/TypedArray/reduce-and-reduceRight.js
+staging/sm/TypedArray/reverse.js
+staging/sm/TypedArray/set-wrapped.js
+staging/sm/TypedArray/slice-bitwise-same.js
+staging/sm/TypedArray/slice-memcpy.js
+staging/sm/TypedArray/slice.js
+staging/sm/TypedArray/sort-negative-nan.js
+staging/sm/TypedArray/sort_byteoffset.js
+staging/sm/TypedArray/sort_errors.js
+staging/sm/TypedArray/sort_globals.js
+staging/sm/TypedArray/toLocaleString.js
+staging/sm/TypedArray/toStringTag-cross-compartment.js
+staging/sm/TypedArray/values.js
+staging/sm/class/extendBuiltinConstructors.js
+staging/sm/class/newTargetCCW.js
+staging/sm/class/superPropProxies.js
+staging/sm/extensions/cross-global-eval-is-indirect.js
+staging/sm/extensions/dataview.js
+staging/sm/extensions/new-cross-compartment.js
+staging/sm/object/setPrototypeOf-cross-realm-cycle.js
+staging/sm/regress/regress-636364.js
+staging/sm/syntax/yield-as-identifier.js
+
+[atomics]
+# The program is built without Atomics, since the sandbox has one thread.
+shows: Atomics|ReferenceError|of undefined|SharedArrayBuffer|false
+built-ins/Atomics/
+staging/sm/Atomics/detached-buffers.js
+tests/atomics-store-leak.js
+tests/bug1301.js
+tests/bug1302.js
+
+[shared-memory]
+# The program is built without shared memory, so no SharedArrayBuffer can grow.
+shows: growable SharedArrayBuffer requires
+built-ins/SharedArrayBuffer/prototype/grow/grow-larger-size.js
+built-ins/SharedArrayBuffer/prototype/grow/grow-same-size.js
+built-ins/SharedArrayBuffer/prototype/grow/grow-smaller-size.js
+built-ins/SharedArrayBuffer/prototype/grow/new-length-non-number.js
+built-ins/SharedArrayBuffer/prototype/maxByteLength/return-maxbytelength-growable.js
+staging/built-ins/Object/preventExtensions/preventExtensions-variable-length-typed-arrays.js
+staging/built-ins/Object/seal/seal-variable-length-typed-arrays.js
+staging/built-ins/Reflect/preventExtensions/preventExtensions-variable-length-typed-arrays.js
+
+[temporal]
+# QuickJS-ng 0.18.0 does not have Temporal.
+built-ins/ with Temporal
+staging/ with Temporal
+
+[intl]
+# QuickJS-ng 0.18.0 does not have Intl. The tests that pass need none of it.
+intl402/ 46
+
+[shadow-realm]
+# QuickJS-ng 0.18.0 does not have ShadowRealm.
+shows: ShadowRealm
+built-ins/ with ShadowRealm
+
+[await-dictionary]
+# QuickJS-ng 0.18.0 does not have Promise.allKeyed and Promise.allSettledKeyed.
+built-ins/ with await-dictionary 4
+
+[import-defer]
+# QuickJS-ng 0.18.0 does not have import defer. Most tests that pass ask for a syntax error.
+shows: SyntaxError
+language/ with import-defer 177
+
+[source-phase-imports]
+# QuickJS-ng 0.18.0 does not have import source. The tests that pass ask for a syntax error.
+language/ with source-phase-imports 282
+built-ins/ with source-phase-imports
+staging/ with source-phase-imports
+
+[decorators]
+# QuickJS-ng 0.18.0 does not have decorators.
+shows: SyntaxError
+language/ with decorators 4
+staging/ with decorators 2
+
+[tail-calls]
+# QuickJS-ng 0.18.0 does not have tail calls that take no stack.
+shows: Maximum call stack size exceeded
+language/ with tail-call-optimization
+
+[legacy-regexp]
+# QuickJS-ng 0.18.0 does not have the old properties of RegExp, such as RegExp.$1, as accessors.
+shows: RegExp|of undefined|TypeError|realm
+annexB/ with legacy-regexp
+
+[html-dda]
+# An object that looks undefined, as document.all does, which only an engine's own code can make.
+shows: looks undefined
+annexB/ with IsHTMLDDA
+staging/sm/Iterator/prototype/every/coerce-result-to-boolean.js
+staging/sm/Iterator/prototype/filter/coerce-result-to-boolean.js
+staging/sm/Iterator/prototype/find/coerce-result-to-boolean.js
+staging/sm/Iterator/prototype/some/coerce-result-to-boolean.js
+staging/sm/Reflect/defineProperty.js
+
+[quickjs-ng]
+# QuickJS-ng 0.18.0 fails these itself. Its test262_errors.txt lists them, or its test262.conf
+# leaves them out and says why.
+annexB/language/expressions/assignmenttargettype/callexpression-as-for-in-lhs.js
+annexB/language/expressions/assignmenttargettype/callexpression-as-for-of-lhs.js
+annexB/language/expressions/assignmenttargettype/callexpression-in-compound-assignment.js
+annexB/language/expressions/assignmenttargettype/callexpression-in-postfix-update.js
+annexB/language/expressions/assignmenttargettype/callexpression-in-prefix-update.js
+annexB/language/expressions/assignmenttargettype/callexpression.js
+annexB/language/expressions/assignmenttargettype/cover-callexpression-and-asyncarrowhead.js
+built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-poisoned-wrapper.js
+built-ins/AsyncFromSyncIteratorPrototype/next/next-result-poisoned-wrapper.js
+built-ins/AsyncFromSyncIteratorPrototype/next/yield-iterator-next-rejected-promise-close.js
+built-ins/AsyncFromSyncIteratorPrototype/next/yield-next-rejected-promise-close.js
+built-ins/AsyncFromSyncIteratorPrototype/throw/iterator-result-rejected-promise-close.js
+built-ins/AsyncFromSyncIteratorPrototype/throw/throw-result-poisoned-wrapper.js
+language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js
+language/expressions/assignment/S11.13.1_A6_T1.js
+language/expressions/assignment/S11.13.1_A6_T2.js
+language/expressions/compound-assignment/S11.13.2_A6.10_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.11_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.1_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.2_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.3_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.4_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.5_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.6_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.7_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.8_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.9_T1.js
+language/expressions/in/private-field-invalid-assignment-target.js
+language/expressions/object/computed-property-name-topropertykey-before-value-evaluation.js
+language/identifier-resolution/assign-to-global-undefined.js
+language/module-code/ambiguous-export-bindings/import-and-export-propagates-binding.js
+language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-export-star-as-from-and-import-star-as-and-export.js
+language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-export-star-as-from.js
+language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-import-star-as-and-export.js
+language/module-code/top-level-await/module-graphs-does-not-hang.js
+language/module-code/top-level-await/rejection-order.js
+language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module.js
+language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-imported-module.js
+language/statements/class/elements/syntax/valid/grammar-field-named-get-followed-by-generator-asi.js
+language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js
+language/statements/using/initializer-disposed-at-end-of-imported-module.js
+language/statements/with/set-mutable-binding-binding-deleted-with-typed-array-in-proto-chain.js
+language/statements/with/set-mutable-binding-idref-compound-assign-with-proxy-env.js
+language/statements/with/set-mutable-binding-idref-with-proxy-env.js
+
+[staging]
+# Tests that are not settled, and many that hold an engine to what SpiderMonkey does. QuickJS-ng's
+# test262.conf leaves out the folder.
+staging/built-ins/RegExp/escape/surrogate-pair.js
+staging/sm/Array/concat-proxy.js
+staging/sm/Array/from-iterator-close.js
+staging/sm/Array/from_errors.js
+staging/sm/Array/from_proxy.js
+staging/sm/Array/frozen-dense-array.js
+staging/sm/Array/group.js
+staging/sm/Array/pop-no-has-trap.js
+staging/sm/Array/shift-no-has-trap.js
+staging/sm/Date/UTC-convert-all-arguments.js
+staging/sm/Date/constructor-convert-all-arguments.js
+staging/sm/Date/non-iso.js
+staging/sm/Date/two-digit-years.js
+staging/sm/Function/arguments-parameter-shadowing.js
+staging/sm/Function/builtin-no-construct.js
+staging/sm/Function/builtin-no-prototype.js
+staging/sm/Function/constructor-binding.js
+staging/sm/Function/function-bind.js
+staging/sm/Function/function-caller-restrictions.js
+staging/sm/Function/function-name-for.js
+staging/sm/Function/function-toString-builtin-name.js
+staging/sm/Function/function-toString-builtin.js
+staging/sm/Function/implicit-this-in-parameter-expression.js
+staging/sm/Function/invalid-parameter-list.js
+staging/sm/Iterator/from/call-from-with-different-this.js
+staging/sm/Iterator/from/modify-return.js
+staging/sm/Iterator/from/wrap-next-forwards-value.js
+staging/sm/Iterator/from/wrap-next-not-object-throws.js
+staging/sm/Iterator/from/wrap-return-closes-iterator.js
+staging/sm/JSON/parse-with-source.js
+staging/sm/Map/constructor-iterator-close.js
+staging/sm/Reflect/argumentsList.js
+staging/sm/RegExp/constructor-ordering-2.js
+staging/sm/RegExp/escape.js
+staging/sm/RegExp/source.js
+staging/sm/RegExp/toString.js
+staging/sm/Set/difference.js
+staging/sm/Set/symmetric-difference.js
+staging/sm/Set/union.js
+staging/sm/String/match-defines-match-elements.js
+staging/sm/String/replace-math.js
+staging/sm/TypedArray/set-detached-bigint.js
+staging/sm/TypedArray/set-detached.js
+staging/sm/TypedArray/sort_modifications.js
+staging/sm/TypedArray/test-integrity-level-detached.js
+staging/sm/TypedArray/with.js
+staging/sm/async-functions/async-contains-unicode-escape.js
+staging/sm/async-functions/await-in-arrow-parameters.js
+staging/sm/class/compPropNames.js
+staging/sm/class/methDefn.js
+staging/sm/class/strictExecution.js sloppy
+staging/sm/class/superPropOrdering.js
+staging/sm/expressions/nullish-coalescing.js
+staging/sm/expressions/object-literal-computed-property-evaluation.js
+staging/sm/expressions/optional-chain.js
+staging/sm/expressions/short-circuit-compound-assignment.js
+staging/sm/extensions/arguments-property-access-in-function.js
+staging/sm/extensions/censor-strict-caller.js
+staging/sm/extensions/function-caller-skips-eval-frames.js
+staging/sm/extensions/function-properties.js
+staging/sm/generators/syntax.js
+staging/sm/generators/yield-star-throw-htmldda.js
+staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
+staging/sm/lexical-environment/block-scoped-functions-annex-b-eval.js
+staging/sm/lexical-environment/block-scoped-functions-annex-b-if.js
+staging/sm/lexical-environment/block-scoped-functions-annex-b-notapplicable.js
+staging/sm/lexical-environment/block-scoped-functions-deprecated-redecl.js
+staging/sm/lexical-environment/var-in-catch-body-annex-b-eval.js
+staging/sm/module/module-export-name-star.js
+staging/sm/object/accessor-arguments-rest.js
+staging/sm/object/defineProperties-order.js
+staging/sm/object/propertyIsEnumerable.js
+staging/sm/regress/regress-1383630.js
+staging/sm/regress/regress-577648-1.js
+staging/sm/regress/regress-577648-2.js
+staging/sm/regress/regress-584355.js
+staging/sm/regress/regress-586482-1.js
+staging/sm/regress/regress-586482-2.js
+staging/sm/regress/regress-586482-3.js
+staging/sm/regress/regress-586482-4.js
+staging/sm/regress/regress-602621.js
+staging/sm/regress/regress-699682.js
+staging/sm/statements/arrow-function-in-for-statement-head.js
+staging/sm/statements/regress-642975.js
+staging/sm/statements/try-completion.js
+staging/top-level-await/tla-hang-entry.js
+
+[qjs-modules]
+# The program has Node's modules in place of QuickJS-ng's own, qjs:std and qjs:os.
+shows: Cannot find module 'qjs:
+tests/bug1318.js
+tests/bug1562.js
+tests/detect_module/4.js
+tests/suspended-coroutine-closure-gc.js
+tests/suspended-coroutine-mapped-arguments-gc.js
+tests/suspended-generator-closure-gc.js
+tests/test_array_to_gc.js
+tests/test_bjson.js
+tests/test_builtin.js
+tests/test_std.js
+tests/test_worker.js
+
+[unhandled-rejection]
+# It leaves a rejection that nothing handles. The program ends with 1 for that, as Node does, where
+# QuickJS-ng's own runner does not look.
+shows: exit 1 after it returned
+tests/bug1661.js
+
+[interrupts]
+# Each calls a function 4,294,967,295 times, for QuickJS-ng's own runner to interrupt. Here the
+# fuel ends it.
+shows: stopped: out of fuel
+tests/bug1672/
+
+[import-types]
+# A fault of the program. It reads no type of an import, so a file imported as text, bytes, or
+# JSON runs as code.
+shows: SyntaxError|SameValue|Expected true|stopped: out of f
+language/expressions/dynamic-import/import-attributes/2nd-param-with-type-text.js
+language/import/import-attributes/text-empty.js
+language/import/import-attributes/text-javascript.js
+language/import/import-attributes/text-self.js
+language/import/import-attributes/text-string.js
+language/import/import-attributes/text-via-namespace.js
+language/import/import-bytes/bytes-from-empty.js
+language/import/import-bytes/bytes-from-js.js
+language/import/import-bytes/bytes-from-json.js
+language/import/import-bytes/bytes-from-png.js
+language/import/import-bytes/bytes-from-txt.js
+tests/import-attributes-identity.js
+
+[import-in-eval]
+# A fault of the program. An import() in code given to eval looks beside no file.
+shows: No such file
+language/expressions/dynamic-import/usage-from-eval.js
+
+[math-random]
+# A fault of the program. Its Math.random is a function of JavaScript that shows its source and
+# can be constructed.
+shows: isConstructor|NativeFunction
+built-ins/Function/prototype/toString/built-in-function-object.js
+built-ins/Math/random/not-a-constructor.js
+
+[base64]
+# A fault of the program. Its atob takes text that is not base64 where Node throws.
+shows: tolerant must equal canonical
+tests/test_base64.js
+
+[queue-microtask]
+# A fault of the program. Its queueMicrotask takes what is not a function where Node throws.
+shows: exception expected
+tests/test_queue_microtask.js

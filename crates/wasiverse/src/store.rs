@@ -35,6 +35,7 @@ pub fn system_cache_folder() -> PathBuf {
 }
 
 /// The engine's compile cache, where a download installs a program's precompiled module.
+#[cfg_attr(not(feature = "download"), allow(dead_code))]
 pub(crate) struct EngineCache<'a>(pub(crate) &'a ModuleCache);
 
 impl PrecompiledCache for EngineCache<'_> {

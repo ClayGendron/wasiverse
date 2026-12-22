@@ -24,7 +24,7 @@ something: a missing list would otherwise leave nothing to check.
 
 The release runs this rule on the files it is about to publish, through the command line at
 the end of this module for Python's zip, and through `built_program_errors` in
-`guests/_verify_oracles.py` for every other program's.
+`guests/verify_all.py` for every other program's.
 
 Standard library only, like every check under `scripts/buildcheck`.
 """

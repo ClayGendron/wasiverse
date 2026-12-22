@@ -9,6 +9,6 @@ publish = false
 # Built as a program that embeds wasiverse is told to build: on `wasiverse` alone, without the
 # command or the download, beside a Wasmtime engine of its own.
 wasiverse = { workspace = true, default-features = false, features = ["cranelift", "pooling"] }
-wasmtime = { workspace = true }
+wasmtime = { workspace = true, features = ["cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc"] }
 tempfile = { workspace = true }
 wat = { workspace = true }

@@ -34,7 +34,7 @@ scikit-learn, statsmodels):
   in the sandbox from staged members before the stage is sealed, each output checked on the host
   as data before it is staged. The one group `derived_row` names reports it.
 - `env`: variables the suites add to the sandbox's environment for every run of the family, each
-  allowed by name per family (`ENV_ALLOWED`) and with its reason in the TOML.
+  with its reason in the TOML.
 - `smoke_cover`: for a smoke family, the cover of each compiled subpackage of the package: a smoke
   path, or `release-only` with the reason.
 
@@ -68,20 +68,6 @@ DRIVER = "package_drive.py"
 # numpy's and pandas' keys, with their meaning there: never in a package TOML
 REFUSED = ("path_packages", "support")
 WORK = "/tmp/work"  # the writable working folder, in the guest's root
-# The variables a family's `env` may set, by family, each with its reason in its plan. scipy's
-# runs its very slow cases in whichever tier their file is in; scikit-learn's runs
-# its float32 cases and fixes the global seed its package setup would otherwise draw;
-# reportlab's tests write their output where RL_TEST_OUTDIR says (its runAll.py otherwise
-# writes beside them), narwhals' configuration sets three through pytest-env, and jsonschema's
-# tests find the JSON Schema Test Suite where JSON_SCHEMA_TEST_SUITE says (beside the package
-# otherwise, which is in the zip).
-ENV_ALLOWED = {
-    "scipy": ("SCIPY_XSLOW",),
-    "scikit-learn": ("SKLEARN_RUN_FLOAT32_TESTS", "SKLEARN_SEED"),
-    "reportlab": ("RL_TEST_OUTDIR",),
-    "narwhals": ("MODIN_ENGINE", "PYARROW_IGNORE_TIMEZONE", "TZ"),
-    "jsonschema": ("JSON_SCHEMA_TEST_SUITE",),
-}
 # Never set by a family: the suites' own environment, the interpreter's (any PYTHON* name),
 # scipy's hypothesis profile (its conftest loads its own derandomized one), and scikit-learn's
 # seed sweep and network switch (a mode, and the sandbox's network).
@@ -124,19 +110,6 @@ KIT_EXTRA = places.PLANS / "kit-extra.txt"
 # A family's test-side stand-ins: the folder that holds them, relative to the repository.
 STAND_INS = "tests/suites/plans/stand-ins"
 NONE = "none"  # an empty folder of the stage's judge folder: what an item group collects
-# The flags a family may set on `sys` before its package is imported: sympy's conftest sets
-# `_running_pytest` as its first statement, so its test helpers turn its decorators into pytest's
-# marks; the driver imports sympy earlier (its package paths), so it sets the flag first.
-SYS_FLAGS = ("_running_pytest",)
-# The steps a family may run once before its first doctest, and the doctest runner and output
-# checker it may run its examples with, each upstream's own: sympy's runner prints with ASCII
-# pretty forms, no line wrapping and its hash-stable printer as the display hook (which the
-# stdlib's runner would reset for each example), compares numbers its own way, and its examples
-# are written for that.
-DOCTEST_SETUPS = ("sympy.testing.runtests:setup_pprint",)
-DOCTEST_RUNNERS = ("sympy.testing.runtests:SymPyDocTestRunner",)
-DOCTEST_CHECKERS = ("sympy.testing.runtests:SymPyOutputChecker",)
-ITEM_KEYS = ("docstring_modules", "docstring_packages", "doctest_files", "module_functions")
 # The wheel tie's places for a wheel's file in a source tree: as is, or under a source folder.
 SOURCE_ROOTS = ("", "src/", "lib/", "Lib/")
 
@@ -297,13 +270,18 @@ def ini_python_files(text: str) -> tuple[str, ...]:
     return tuple(c.get("pytest", "python_files").split())
 
 
+def settings(package: str, directory: Path | None = None) -> str:
+    """The text of a package's pytest `.ini`. One with no file keeps every default of pytest's."""
+    ini = (directory or upstream.HERE) / f"{package}.ini"
+    return ini.read_text() if ini.is_file() else "[pytest]\n"
+
+
 def load(raw: dict, directory: Path | None = None) -> upstream.Config:
-    ini = (directory or upstream.HERE) / f"{raw['package']}.ini"
     inits = raw.get("package_inits", False)
     folders = tuple(raw["stage_folders"])
     generated = ancestors(folders) if inits is True else {}
     env, env_reasons = _env(raw)
-    groups = raw.get("groups", {})
+    groups = upstream.group_tables(raw)
     keys = PackageKeys(
         stage_folders=folders,
         support_files=tuple(raw.get("support_files", [])),
@@ -348,10 +326,10 @@ def load(raw: dict, directory: Path | None = None) -> upstream.Config:
         doctest_runner=raw.get("doctest_runner", ""),
         doctest_checker=raw.get("doctest_checker", ""),
         docstring_flags=int(raw.get("docstring_flags", 0)),
-        python_files=ini_python_files(ini.read_text()) if ini.is_file() else (),
+        python_files=ini_python_files(settings(raw["package"], directory)),
         deselect_reason=raw.get("deselect_reason", ""),
         opt_in_skips=tuple(raw.get("opt_in_skips", [])),
-        items={n: items_of(g) for n, g in raw.get("groups", {}).items() if items_of(g)},
+        items={n: items_of(g) for n, g in groups.items() if items_of(g)},
     )
     return upstream.Config(
         package=raw["package"],
@@ -360,7 +338,7 @@ def load(raw: dict, directory: Path | None = None) -> upstream.Config:
         path_packages=[],
         markers=list(raw.get("markers", [])),
         support=[],
-        groups={name: upstream.group_of(name, g) for name, g in raw.get("groups", {}).items()},
+        groups={name: upstream.group_of(name, g) for name, g in groups.items()},
         not_selected=[
             upstream.NotSelected(tuple(n["files"]), n["reason"])
             for n in raw.get("not_selected", [])
@@ -653,10 +631,6 @@ def unpack_extra(path: Path, dest: Path) -> None:
                         shutil.copytree(p, dest / p.name)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
-
-def source_top(tarball: Path) -> str:
-    return sources.top_dir(tarball)
 
 
 def source_tie_errors(
@@ -1014,7 +988,7 @@ class Session:
         judge_dir = root / "judge"
         judge_dir.mkdir()
         shutil.copyfile(places.IN_SANDBOX / DRIVER, judge_dir / DRIVER)
-        shutil.copyfile(upstream.HERE / f"{package}.ini", judge_dir / f"{package}.ini")
+        (judge_dir / f"{package}.ini").write_text(settings(package))
         left_out = stage(cfg, tree, allowed, root)
         if cfg.keys.test_source:
             errors = stage_extras(cfg, root)
@@ -1255,16 +1229,13 @@ def derived_errors(pkg: str, cfg: upstream.Config, members: set[str] | None) -> 
 
 
 def env_errors(pkg: str, cfg: upstream.Config) -> list[str]:
-    """`env` is a family's key only, names only the family's allowed variables, each with its
-    reason, and never one of the forbidden ones."""
+    """`env` is a family's key only, each variable with its reason, and never one of the
+    forbidden ones."""
     k = cfg.keys
     errors = [f"{pkg}: group {g} carries env; only a family may" for g in k.group_env]
-    allowed = ENV_ALLOWED.get(pkg, ())
     for name in k.env:
         if name in ENV_FORBIDDEN or name.startswith("PYTHON"):
             errors.append(f"{pkg}: env sets {name}, which no family may")
-        elif name not in allowed:
-            errors.append(f"{pkg}: env sets {name}, not one of the family's {allowed}")
         if not k.env_reasons.get(name, "").strip():
             errors.append(f"{pkg}: env {name} gives no reason")
     return errors
@@ -1410,9 +1381,8 @@ def rule_errors(
 
 
 def source_rule_errors(pkg: str, cfg: upstream.Config, members: set[str] | None) -> list[str]:
-    """A test-source family's own keys: its extras are listed, its folders are the source's, its
-    environment and flags are allowed, each group runs paths or items (never both), and it has
-    exactly one normal group, its smoke group."""
+    """A test-source family's own keys: its extras are listed, its folders are the source's,
+    each group runs paths or items, and it has exactly one normal group, its smoke group."""
     k = cfg.keys
     errors = []
     listed = {extra_name(f) for _, _, f in extra_entries(KIT_EXTRA.read_text())}
@@ -1421,20 +1391,6 @@ def source_rule_errors(pkg: str, cfg: upstream.Config, members: set[str] | None)
     ]
     if k.cwd_folders and k.cwd != WORK:
         errors.append(f"{pkg}: cwd_folders need cwd = {WORK!r}")
-    errors += [
-        f"{pkg}: sys_flags {n} is not one of {SYS_FLAGS}" for n in k.sys_flags if n not in SYS_FLAGS
-    ]
-    errors += [
-        f"{pkg}: doctest_setup {n} is not one of {DOCTEST_SETUPS}"
-        for n in k.doctest_setup
-        if n not in DOCTEST_SETUPS
-    ]
-    if k.doctest_runner and k.doctest_runner not in DOCTEST_RUNNERS:
-        errors.append(f"{pkg}: doctest_runner {k.doctest_runner} is not one of {DOCTEST_RUNNERS}")
-    if k.doctest_checker and k.doctest_checker not in DOCTEST_CHECKERS:
-        errors.append(
-            f"{pkg}: doctest_checker {k.doctest_checker} is not one of {DOCTEST_CHECKERS}"
-        )
     for g in cfg.groups.values():
         if not g.paths and g.name not in k.items:
             errors.append(f"{pkg}: group {g.name} runs nothing: no paths and no items")

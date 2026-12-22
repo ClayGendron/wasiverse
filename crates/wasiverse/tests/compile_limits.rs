@@ -3,18 +3,14 @@
 //! compile. So a file over a compile limit is refused before it is compiled, and the time a
 //! compile took counts against the call's time limit.
 
-use std::path::PathBuf;
+mod common;
+
+use std::path::Path;
 use std::time::{Duration, Instant};
-use wasiverse::{Cache, Error, RunOptions, StopReason, Wasiverse, WasiverseOptions};
+use wasiverse::{Error, RunOptions, StopReason, Wasiverse};
 use wasiverse_core::wasm_limits::{DEFAULT_MAX_WASM_FUNCTION_COST, WasmLimits, check_wasm_limits};
 
-fn front_door() -> Wasiverse {
-    let store = tempfile::TempDir::new().unwrap();
-    let mut opts = WasiverseOptions::default();
-    opts.store = Some(store.path().to_path_buf());
-    opts.cache = Cache::Off;
-    Wasiverse::with_options(opts).unwrap()
-}
+use common::{front_door, repo_root};
 
 fn leb(mut n: u64, out: &mut Vec<u8>) {
     loop {
@@ -846,26 +842,16 @@ fn real_shaped_functions_estimate_under_a_third_of_the_default() {
     }
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
-
 /// Every function of every program in the built-in catalog has an estimate under a third of the
 /// default, so each passes it with at least twice its estimate to spare. A program's files are
-/// looked for where a store keeps them, `<folder>/<release tag>/<path in the catalog>`, under
-/// `build/artifacts` (where a tree that staged the release set keeps them) and under the default
-/// store's folder (`$WASIVERSE_STORE`, else the platform's, where `wasiverse install` puts them).
-/// The Python set a build of this tree makes, `build/artifacts/python.wasm` and
-/// `python-snapshot.wasm`, counts as Python's. The test names each program it found, and fails
-/// on any program it could not find.
+/// looked for where this tree keeps them, Python's in `build/artifacts` and every other program's in
+/// `build/guests`, and then in the default store (`$WASIVERSE_STORE`, else the platform's). The test
+/// names each program it found, and fails on any program it could not find.
 #[test]
 #[ignore = "needs the catalog's programs staged or installed; run with --ignored where they are"]
 fn the_programs_wasiverse_ships_pass_the_default_with_room() {
-    let staged = repo_root().join("build").join("artifacts");
-    let mut folders = vec![staged.clone()];
-    folders.extend(Wasiverse::default_store_folder().ok());
+    let build = repo_root().join("build");
+    let store = Wasiverse::default_store_folder().ok();
     let room = WasmLimits {
         max_bytes: None,
         max_function_cost: Some(DEFAULT_MAX_WASM_FUNCTION_COST / 3),
@@ -882,14 +868,18 @@ fn the_programs_wasiverse_ships_pass_the_default_with_room() {
             if !file.local_path.ends_with(".wasm") {
                 continue;
             }
-            let mut places: Vec<PathBuf> = folders
-                .iter()
-                .map(|f| f.join(tag).join(&file.local_path))
-                .collect();
-            if program.name == "python" {
-                places.push(staged.join(&file.asset_name));
-            }
-            if let Some(path) = places.into_iter().find(|p| p.is_file()) {
+            let staged = if program.name == "python" {
+                build.join("artifacts").join(&file.asset_name)
+            } else {
+                let name = Path::new(&file.local_path).file_name().unwrap();
+                build.join("guests").join(name)
+            };
+            let stored = store.as_ref().map(|s| s.join(tag).join(&file.local_path));
+            if let Some(path) = [Some(staged), stored]
+                .into_iter()
+                .flatten()
+                .find(|p| p.is_file())
+            {
                 let wasm = std::fs::read(&path).unwrap();
                 let name = format!("{} ({})", program.name, path.display());
                 assert_eq!(check_wasm_limits(&wasm, &room), Ok(()), "{name}");

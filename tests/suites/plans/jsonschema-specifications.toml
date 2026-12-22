@@ -8,7 +8,6 @@ test_source = true
 wheel = "jsonschema_specifications-2025.9.1-py3-none-any.whl"
 stage_folders = ["jsonschema_specifications/tests"]
 cwd = "tree"
-markers = []
 package_inits = true
 
 [groups.jsonschema-specifications-smoke]
@@ -19,6 +18,5 @@ fuel = 16_000_000_000
 [[expected]]
 id = "package-in-zip"
 group = "jsonschema-specifications-smoke"
-outcome = "failed"
 match = "Operation not permitted: '/usr/local/lib/python\\d+\\.zip/jsonschema_specifications/"
 reason = "the package's files are in the read-only stdlib zip, not in folders, so a test that writes a file beside its metaschemas fails (README)"

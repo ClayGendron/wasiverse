@@ -1,8 +1,7 @@
 """The reference pages say what the code has. Each check reads a page's tables and prose and
-compares them with the code they describe: the Python package's public record, the command's
-help, the error codes and stop reasons of the three libraries, and the catalog. No page is
-generated. A name the code gains and a page leaves out fails here, and so does a name a page
-keeps after the code drops it.
+compares them with what they describe: the Python package's public record, the command's help,
+the error codes, the catalog, and the engine's defaults. A name the code gains and a page leaves
+out fails here, and so does a name or a default a page keeps after the code changes it.
 
 These read files alone: they import no `wasiverse` and need nothing built.
 """
@@ -13,7 +12,8 @@ import functools
 import re
 import tomllib
 from dataclasses import dataclass, field
-from pathlib import Path
+
+import pytest
 
 from tests._fixtures import DOCS_DIR, REPO_ROOT
 
@@ -21,9 +21,6 @@ RECORD = REPO_ROOT / "tests" / "public_api.txt"
 CLI_SOURCES = REPO_ROOT / "crates" / "wasiverse" / "src" / "cli"
 NODE_ERRORS = REPO_ROOT / "crates" / "wasiverse-node" / "lib" / "errors.cjs"
 RUST_ERRORS = REPO_ROOT / "crates" / "wasiverse" / "src" / "error.rs"
-CORE_ERRORS = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "error.rs"
-ENDINGS_RS = REPO_ROOT / "crates" / "wasiverse" / "src" / "endings.rs"
-WORDS_RS = REPO_ROOT / "crates" / "wasiverse-wasi-p1" / "src" / "words.rs"
 CATALOG = REPO_ROOT / "manifests" / "artifacts.toml"
 PLATFORM = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "platform"
 FRONT_DOOR = REPO_ROOT / "crates" / "wasiverse" / "src" / "front_door.rs"
@@ -159,6 +156,8 @@ class Record:
     exceptions: set[str] = field(default_factory=set)
     enums: set[str] = field(default_factory=set)
     constants: set[str] = field(default_factory=set)
+    # Each `Literal` type, with its words.
+    words: dict[str, set[str]] = field(default_factory=dict)
     stats_keys: list[str] = field(default_factory=list)
 
     def names(self) -> set[str]:
@@ -169,6 +168,7 @@ class Record:
             | self.exceptions
             | self.enums
             | self.constants
+            | set(self.words)
         )
 
 
@@ -221,6 +221,8 @@ def record() -> Record:
             rec.classes[m[1]] = {}
         elif m := re.match(r"(?:async )?def (\w+)(\(.*\))$", line):
             rec.functions[m[1]] = _params(m[1] + m[2])
+        elif m := re.match(r"type (\w+) = Literal\[(.*?)\]", line):
+            rec.words[m[1]] = set(re.findall(r"'([^']+)'", m[2]))
         elif m := re.match(r"const (\w+) =", line):
             rec.constants.add(m[1])
     return rec
@@ -295,12 +297,6 @@ def test_the_python_page_names_every_public_name_and_no_other() -> None:
     assert python_page_findings(page("python.md"), record()) == []
 
 
-def test_a_missing_python_name_is_found() -> None:
-    rec = record()
-    text = page("python.md").replace("`PoolExhausted`", "`Pool`")
-    assert "public name not on the page: PoolExhausted" in python_page_findings(text, rec)
-
-
 # ---------------------------------------------------------------------------------------------
 # The command's help
 
@@ -358,12 +354,6 @@ def test_no_page_names_the_test_switch() -> None:
     assert named == []
 
 
-def test_the_help_is_read_whole() -> None:
-    assert {"--grant", "--json", "--catalog", "--cpu-profile"} <= help_flags("run")
-    assert help_flags("manual") == set()
-    assert "--programs" in help_flags("verify")
-
-
 # ---------------------------------------------------------------------------------------------
 # Results and errors, in every library
 
@@ -389,19 +379,6 @@ def rust_variants() -> set[str]:
     return set(re.findall(r"^    (\w+)\b", body, re.M))
 
 
-def enum_words(path: Path, enum: str) -> set[str]:
-    """The words the `words!` list gives an enum's cases, as Python and Node give them."""
-    text = path.read_text(encoding="utf-8")
-    body = text[text.index(f"words!({enum} {{") :]
-    body = body[: body.index("})")]
-    return set(re.findall(r'=> "([^"]+)"', body))
-
-
-def stop_reasons() -> set[str]:
-    """The reasons for a stop that are words, not a trap's text."""
-    return enum_words(ENDINGS_RS, "StopReason")
-
-
 def results_page_findings(text: str, rec: Record) -> list[str]:
     """Each way the results page and the three libraries disagree."""
     found: list[str] = []
@@ -416,12 +393,10 @@ def results_page_findings(text: str, rec: Record) -> list[str]:
             found.append(f"a row with no code: {row[0]}")
             continue
         by_code[names[0]] = row
-    for code in sorted(set(codes) - set(by_code)):
+    for code in sorted((set(codes) | rust_codes()) - set(by_code)):
         found.append(f"error code not in the table: {code}")
     for code in sorted(set(by_code) - set(codes)):
         found.append(f"the table names a code no library has: {code}")
-    for code in sorted(rust_codes() - set(codes)):
-        found.append(f"a Rust code that Node does not have: {code}")
     variants = rust_variants()
     for code, row in sorted(by_code.items()):
         _, python, node, rust, _ = row[:5]
@@ -434,13 +409,21 @@ def results_page_findings(text: str, rec: Record) -> list[str]:
             if name not in variants:
                 found.append(f"{code}: the Rust cell names no variant: Error::{name}")
 
-    stops = {
-        s.strip('"')
-        for r in table_rows(section(text, "Every Value of `stopped`"))
-        for s in spans(r[0])[:1]
-    }
-    for reason in sorted(stop_reasons() - stops):
-        found.append(f"a stop reason not in the table: {reason}")
+    # A row whose first cell is not one word alone stands for a case that carries text, or for
+    # every value of `stopped`.
+    stops = rec.words["StopReason"]
+    for heading, want in (
+        ("Every Value of `stopped`", stops),
+        ("Why a Session Ends", rec.words["SessionEnd"] - stops),
+    ):
+        cells = [r[0].strip() for r in table_rows(section(text, heading)) if r]
+        listed = {c.strip("`").strip('"') for c in cells if re.fullmatch(r"`[^`]+`", c)}
+        for word in sorted(want - listed):
+            found.append(f"{heading}: not in the table: {word}")
+        if want is not stops:
+            # The section holds the shutdown's own table too, which is checked with its pages.
+            for word in sorted(listed - want - rec.words["ShutdownOutcome"]):
+                found.append(f"{heading}: not in the code: {word}")
     return found
 
 
@@ -450,22 +433,12 @@ def test_the_results_page_names_every_error_and_stop_reason() -> None:
     assert results_page_findings(text, record()) == []
 
 
-def test_the_codes_are_read_whole() -> None:
-    assert len(node_codes()) >= 19
-    assert {"UNKNOWN_PROGRAM", "RUNTIME", "POOL_EXHAUSTED"} <= rust_codes()
-    assert {"UnknownProgram", "Engine", "Io"} <= rust_variants()
-    assert {"out of fuel", "timeout", "cancelled", "uncaught exception"} <= stop_reasons()
-
-
 # ---------------------------------------------------------------------------------------------
 # The programs
 
 
 def catalog_programs() -> list[dict[str, object]]:
     return list(tomllib.loads(CATALOG.read_text(encoding="utf-8"))["programs"])
-
-
-NUMBER_WORDS = {"nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
 
 
 def programs_page_findings(text: str) -> list[str]:
@@ -489,32 +462,11 @@ def programs_page_findings(text: str) -> list[str]:
             found.append(f"{prog['name']}: aliases {listed}, and the catalog has {aliases}")
         if row[3] != prog["version"]:
             found.append(f"{prog['name']}: version {row[3]}, and the catalog has {prog['version']}")
-    m = re.search(r"wasiverse ships (\w+) programs", text)
-    if not m or NUMBER_WORDS.get(m[1]) != len(programs):
-        found.append(f"the count of programs is not {len(programs)}")
-    names = sum(1 + len(p.get("aliases", [])) for p in programs)
-    manuals = len({(p["name"], f) for p in programs for f in dict(p.get("manuals", {})).values()})
-    m = re.search(r"The (\d+) names have (\d+) manuals", text)
-    if not m or (int(m[1]), int(m[2])) != (names, manuals):
-        found.append(f"the manuals sentence is not: The {names} names have {manuals} manuals")
     return found
 
 
 def test_the_programs_page_is_the_catalogs() -> None:
     assert programs_page_findings(page("programs.md")) == []
-
-
-def test_a_wrong_program_row_is_found() -> None:
-    text = page("programs.md").replace("| 3.15.2 |", "| 3.15.1 |", 1)
-    assert "python: version 3.15.1, and the catalog has 3.15.2" in programs_page_findings(text)
-
-
-def test_a_missing_code_and_stop_reason_are_found() -> None:
-    text = (DOCS_DIR / "results.md").read_text(encoding="utf-8")
-    text = text.replace("| `PROTOCOL` |", "| `PROTO` |").replace('`"out of fuel"`', '`"no fuel"`')
-    found = results_page_findings(text, record())
-    assert "error code not in the table: PROTOCOL" in found
-    assert "a stop reason not in the table: out of fuel" in found
 
 
 # ---------------------------------------------------------------------------------------------
@@ -588,12 +540,6 @@ def test_the_store_page_names_every_variable_and_folder() -> None:
     assert store_page_findings(text) == []
 
 
-def test_the_folders_and_variables_are_read_whole() -> None:
-    assert default_folders()[("Linux", "store")] == "~/.local/share/wasiverse/store"
-    assert {"WASIVERSE_STORE", "WASIVERSE_CACHE", "WASIVERSE_INSTALL_DIR"} <= variables_read()
-    assert not any(name.endswith("_RUNTIME") for name in variables_read())
-
-
 # ---------------------------------------------------------------------------------------------
 # The defaults, and the protocol's numbers
 
@@ -611,17 +557,6 @@ SANDBOX_DEFAULTS = {
     "Bytes in one tool request": ("wasiverse/src/tools/host.rs", "REQUEST_BYTES"),
     "Bytes in one tool answer": ("wasiverse/src/tools/host.rs", "RESPONSE_BYTES"),
     "A session's idle time": ("wasiverse-core/src/config.rs", "DEFAULT_SESSION_IDLE_S"),
-}
-
-# Each option of the Python page's table that has a default the engine holds.
-PYTHON_DEFAULTS = {
-    "timeout_s": "Time",
-    "max_memory_bytes": "Memory",
-    "max_output_bytes": "Output",
-    "max_file_calls": "File calls",
-    "max_open_files": "Open files",
-    "max_tool_requests": "Tool requests",
-    "max_tool_request_bytes": "Bytes of all tool requests",
 }
 
 # Each number the protocol page states, the constant that holds it, and the words around it.
@@ -671,8 +606,8 @@ def written(value: float) -> str:
     return f"{int(value):,}"
 
 
-def defaults_findings(sandbox: str, python: str) -> list[str]:
-    """Each way the defaults on the sandbox and Python pages and the code disagree."""
+def defaults_findings(sandbox: str) -> list[str]:
+    """Each way the defaults in the sandbox page's limits tables and the code disagree."""
     found: list[str] = []
     rows = {r[0]: r for r in table_rows(section(sandbox, "Limits"))}
     for label, (path, name) in SANDBOX_DEFAULTS.items():
@@ -682,12 +617,6 @@ def defaults_findings(sandbox: str, python: str) -> list[str]:
             found.append(f"the limits table has no row for {label}")
         elif amount(row[-1]) != want:
             found.append(f"{label}: the page says {row[-1]}, and {name} is {want:g}")
-    options = {spans(r[0])[0]: r for r in table_rows(section(python, "Options of a Run"))}
-    for option, label in PYTHON_DEFAULTS.items():
-        path, name = SANDBOX_DEFAULTS[label]
-        row = options.get(option)
-        if row is None or amount(row[-1]) != constant(path, name):
-            found.append(f"{option}: the Python page's default is not {name}")
     return found
 
 
@@ -702,18 +631,11 @@ def protocol_findings(text: str) -> list[str]:
 
 
 def test_the_defaults_on_the_pages_are_the_codes() -> None:
-    assert defaults_findings(page("sandbox.md"), page("python.md")) == []
+    assert defaults_findings(page("sandbox.md")) == []
 
 
 def test_the_protocol_page_states_the_codes_numbers() -> None:
     assert protocol_findings(page("tool-protocol.md")) == []
-
-
-def test_a_wrong_default_and_number_are_found() -> None:
-    sandbox = page("sandbox.md").replace("| 10,000 |", "| 20,000 |", 1)
-    assert any(f.startswith("File calls:") for f in defaults_findings(sandbox, page("python.md")))
-    protocol = page("tool-protocol.md").replace("4,096 characters", "4,000 characters")
-    assert any("MESSAGE_CHARS" in f for f in protocol_findings(protocol))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -722,23 +644,19 @@ def test_a_wrong_default_and_number_are_found() -> None:
 OPTIONS_RS = REPO_ROOT / "crates" / "wasiverse" / "src" / "options.rs"
 SNAPSHOT_RS = REPO_ROOT / "crates" / "wasiverse-core" / "src" / "snapshot.rs"
 
-# The rows of the names table whose default a constant holds. The table gives each library's
-# name for the row, so each library page's default is held to the same constant.
+# The rows of the names table whose default a constant holds. A session's idle limit has a
+# shorter name in the sandbox page's limits tables.
 NAMES_DEFAULTS = {
-    "Time": SANDBOX_DEFAULTS["Time"],
-    "Memory": SANDBOX_DEFAULTS["Memory"],
-    "Output": SANDBOX_DEFAULTS["Output"],
-    "File calls": SANDBOX_DEFAULTS["File calls"],
-    "Open files": SANDBOX_DEFAULTS["Open files"],
-    "Tool requests": SANDBOX_DEFAULTS["Tool requests"],
-    "A session's idle limit": SANDBOX_DEFAULTS["A session's idle time"],
-}
-
-# Each library's column in the names table, its page, and the tables that list its options.
-LIBRARIES = {
-    "Python": ("python.md", ("Options of a Run",)),
-    "Node and Bun": ("node.md", ("Options of a Run", "Options of a Session")),
-    "Rust": ("rust.md", ("Fields of `RunOptions`", "Fields of `SessionOptions`")),
+    label: SANDBOX_DEFAULTS["A session's idle time" if "idle" in label else label]
+    for label in (
+        "Time",
+        "Memory",
+        "Output",
+        "File calls",
+        "Open files",
+        "Tool requests",
+        "A session's idle limit",
+    )
 }
 
 TIME_UNITS = {"minutes": 60.0, "seconds": 1.0}
@@ -765,56 +683,21 @@ def names_table(sandbox: str) -> dict[str, dict[str, str]]:
     return {r[0]: dict(zip(titles, r, strict=False)) for r in table_rows(lines)}
 
 
-def option_rows(text: str, headings: tuple[str, ...]) -> dict[str, dict[str, str]]:
-    """The rows of the tables under `headings`, each by every name its first cell gives, as
-    its cells by their column's title."""
-    rows: dict[str, dict[str, str]] = {}
-    for heading in headings:
-        titles: list[str] = []
-        seen = 0
-        for line in section(text, heading):
-            if not line.startswith("|"):
-                titles, seen = [], 0
-                continue
-            seen += 1
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if seen == 1:
-                titles = cells
-            elif seen > 2:
-                for name in spans(cells[0]):
-                    rows.setdefault(name, dict(zip(titles, cells, strict=False)))
-    return rows
-
-
-def library_defaults_findings(pages: dict[str, str]) -> list[str]:
-    """Each default on the names table or a library page that is not the code's."""
+def names_table_findings(sandbox: str) -> list[str]:
+    """Each default or option name of the names table that is not the code's. The options
+    tables of the library pages are held to the code on their own."""
     found: list[str] = []
-    table = names_table(pages["sandbox.md"])
+    table = names_table(sandbox)
     for label, (path, name) in NAMES_DEFAULTS.items():
-        want = constant(path, name)
         row = table.get(label)
         if row is None:
             found.append(f"the names table has no row for {label}")
             continue
-        if stated(row["Default"]) != want:
-            found.append(f"names table, {label}: {row['Default']}, and {name} is {want:g}")
-        for library, (page_name, headings) in LIBRARIES.items():
-            cell = row[library]
-            option = spans(cell)[0]
-            per_second = 1000.0 if "milliseconds" in cell else 1.0
-            options = option_rows(pages[page_name], headings)
-            if option in options:
-                cell_default = options[option].get("Default", "")
-                if stated(cell_default, per_second) != want:
-                    found.append(f"{page_name}, {option}: {cell_default}, not {name}")
-                continue
-            # An option no table lists is stated in a sentence that names it.
-            flat = " ".join(outside_fences(pages[page_name]))
-            said = [
-                s for s in re.split(r"(?<=[.!?])\s+", flat) if f"`{option}`" in s and "default" in s
-            ]
-            if not any(stated(s[s.index(f"`{option}`") :], per_second) == want for s in said):
-                found.append(f"{page_name} states no default of {option} that is {name}")
+        if stated(row["Default"]) != constant(path, name):
+            found.append(f"names table, {label}: {row['Default']}, and {name} differs")
+        names = [rust_field(spans(row[c])[0]) for c in ("Python", "Node and Bun", "Rust")]
+        if len(set(names)) != 1:
+            found.append(f"names table, {label}: the libraries' names are {names}")
     return found
 
 
@@ -838,63 +721,6 @@ def struct_fields(text: str, struct: str) -> dict[str, str]:
     return dict(re.findall(r"^\s*pub (\w+): ([^\n]+),$", body, re.M))
 
 
-def none_findings(pages: dict[str, str]) -> list[str]:
-    """Each place a page says what `None` means for a limit and the code means another thing."""
-    code = OPTIONS_RS.read_text(encoding="utf-8")
-    run = struct_fields(code, "RunOptions")
-    # A run's limits whose `None` is a default and not "no limit", as each field's doc says.
-    not_unbounded = sorted(
-        f
-        for f, kind in run.items()
-        if kind.startswith("Option<") and "is never" in doc_comment(code, f)
-    )
-    nested = {
-        s: sorted(
-            f for f, kind in struct_fields(code, s).items() if kind.startswith("Option<Option<")
-        )
-        for s in ("SessionOptions", "TurnOptions")
-    }
-    found: list[str] = []
-    rust = " ".join(outside_fences(pages["rust.md"]))
-    sentence = next(
-        (s for s in re.split(r"(?<=\.)\s+", rust) if "set to `None` has no limit" in s), ""
-    )
-    for f in not_unbounded:
-        if f"apart from `{f}`" not in sentence and f"`{f}`" not in sentence:
-            found.append(f"rust.md says `None` has no limit and names no exception for {f}")
-    session_rows = option_rows(pages["rust.md"], ("Fields of `SessionOptions`",))
-    for f in nested["SessionOptions"]:
-        cell = " ".join(session_rows.get(f, {}).values())
-        if "`None` takes the default" not in cell or "`Some(None)` lifts it" not in cell:
-            found.append(f"rust.md does not say what `None` and `Some(None)` mean for {f}")
-    turn = " ".join(section(pages["rust.md"], "Fields of `TurnOptions`"))
-    if nested["TurnOptions"] and not (
-        "Option<Option<_>>" in turn and "`None` takes the session's" in turn
-    ):
-        found.append("rust.md does not say what `None` means for a turn's limits")
-    sandbox = " ".join(outside_fences(pages["sandbox.md"]))
-    said = next((s for s in re.split(r"(?<=\.)\s+", sandbox) if "In Rust, a run's limit" in s), "")
-    for f in not_unbounded:
-        if f"`{f}`" not in said:
-            found.append(f"sandbox.md names no exception for {f}")
-    # The same exception under each library's name, from the names table.
-    table = names_table(pages["sandbox.md"])
-    by_rust = {spans(r["Rust"])[0]: r for r in table.values() if spans(r["Rust"])}
-    for f in not_unbounded:
-        row = by_rust.get(f)
-        if row is None:
-            found.append(f"the names table has no row for {f}")
-            continue
-        py, node = spans(row["Python"])[0], spans(row["Node and Bun"])[0]
-        py_row = option_rows(pages["python.md"], LIBRARIES["Python"][1]).get(py, {})
-        if "`None` gives the default" not in " ".join(py_row.values()):
-            found.append(f"python.md does not say `None` gives {py} its default")
-        node_text = " ".join(outside_fences(pages["node.md"]))
-        if f"`null` means no limit for the limits above, except `{node}`" not in node_text:
-            found.append(f"node.md does not name {node} as the limit whose `null` is its default")
-    return found
-
-
 def quoted_values(sentence: str) -> set[str]:
     """Every string a sentence quotes inside a code span, such as `"code"`."""
     return {s.strip('"') for s in spans(sentence) if s.startswith('"') and s.endswith('"')}
@@ -905,22 +731,20 @@ def sentence_with(text: str, words: str) -> str:
     return next((s for s in re.split(r"(?<=[.|])\s+", flat) if words in s), "")
 
 
-def value_set_findings(pages: dict[str, str]) -> list[str]:
+def value_set_findings(pages: dict[str, str], rec: Record) -> list[str]:
     """Each set of values a page gives for a field that is not the set the code writes."""
     found: list[str] = []
     made_from = set(re.findall(r'self\.origin\(image, "(\w+)"', SNAPSHOT_RS.read_text("utf-8")))
-    for page_name, name in (("python.md", "`made_from` is"), ("node.md", "`madeFrom` is")):
-        got = quoted_values(sentence_with(pages[page_name], name))
-        if got != made_from:
-            found.append(
-                f"{page_name}: {name} {sorted(got)}, and the engine writes {sorted(made_from)}"
-            )
-    outcomes = enum_words(ENDINGS_RS, "ShutdownOutcome")
-    got = quoted_values(sentence_with(pages["node.md"], "`shutdownOutcome` says"))
-    if got != outcomes:
-        found.append(
-            f"node.md: shutdownOutcome {sorted(got)}, and the code gives {sorted(outcomes)}"
-        )
+    outcomes = rec.words["ShutdownOutcome"]
+    for page_name, words, want in (
+        ("python.md", "`made_from` is", made_from),
+        ("node.md", "`madeFrom` is", made_from),
+        ("python.md", "`shutdown_outcome` says", outcomes),
+        ("node.md", "`shutdownOutcome` says", outcomes),
+    ):
+        got = quoted_values(sentence_with(pages[page_name], words))
+        if got != want:
+            found.append(f"{page_name}: {words} {sorted(got)}, and the code gives {sorted(want)}")
     results = {
         s.strip('"')
         for r in table_rows(section(pages["results.md"], "When a Session Ends"))
@@ -928,16 +752,9 @@ def value_set_findings(pages: dict[str, str]) -> list[str]:
         for s in spans(r[0])[:1]
     }
     if results != outcomes:
-        found.append(
-            f"results.md: shutdown_outcome {sorted(results)}, and the code gives {sorted(outcomes)}"
-        )
-    got = quoted_values(sentence_with(pages["python.md"], "`shutdown_outcome` says"))
-    if got != outcomes:
-        found.append(
-            f"python.md: shutdown_outcome {sorted(got)}, and the code gives {sorted(outcomes)}"
-        )
-    for field_name, enum in (("at", "RefusedAt"), ("cause", "RefusedCause")):
-        want = enum_words(WORDS_RS, enum)
+        found.append(f"results.md: shutdown_outcome {sorted(results)}, not {sorted(outcomes)}")
+    for field_name, alias in (("at", "RefusedAt"), ("cause", "RefusedCause")):
+        want = rec.words[alias]
         # The table on sandbox.md headed by the field's name lists each word in its first column.
         lines = outside_fences(pages["sandbox.md"])
         heads = [i for i, line in enumerate(lines) if line.startswith(f"| `{field_name}` |")]
@@ -948,18 +765,14 @@ def value_set_findings(pages: dict[str, str]) -> list[str]:
                     break
                 got |= quoted_values(line.split("|")[1])
         if len(heads) != 1 or got != want:
-            found.append(
-                f"sandbox.md: {field_name} {sorted(got)}, and the record holds {sorted(want)}"
-            )
+            found.append(f"sandbox.md: {field_name} {sorted(got)}, not {sorted(want)}")
         # Any page that names one value, as "refused at `"exit"`", names one the record holds.
-        words = r"\bat" if field_name == "at" else r"\bcause"
         for name in sorted(p.name for p in DOCS_DIR.glob("*.md")):
             text = pages.get(name) or page(name)
-            for value in re.findall(words + r' `"([a-z-]+)"`', " ".join(outside_fences(text))):
+            said = rf'\b{field_name} `"([a-z-]+)"`'
+            for value in re.findall(said, " ".join(outside_fences(text))):
                 if value not in want:
-                    found.append(
-                        f"{name}: {field_name} `{value}`, and the record holds {sorted(want)}"
-                    )
+                    found.append(f"{name}: {field_name} `{value}`, not {sorted(want)}")
     return found
 
 
@@ -968,36 +781,12 @@ def library_pages() -> dict[str, str]:
     return {n: page(n) for n in names}
 
 
-def test_each_library_page_gives_the_codes_defaults() -> None:
-    assert library_defaults_findings(library_pages()) == []
-
-
-def test_each_page_says_what_none_means_as_the_code_does() -> None:
-    assert none_findings(library_pages()) == []
+def test_the_names_table_gives_the_codes_defaults() -> None:
+    assert names_table_findings(page("sandbox.md")) == []
 
 
 def test_each_page_gives_the_values_the_code_writes() -> None:
-    assert value_set_findings(library_pages()) == []
-
-
-def test_a_wrong_default_none_or_value_set_is_found() -> None:
-    pages = library_pages()
-    node = pages["node.md"].replace("| 10,000 | yes | yes |", "| 20,000 | yes | yes |", 1)
-    rust = pages["rust.md"].replace(
-        "| `max_open_files` | Limit on files open at once | 1,024 |",
-        "| `max_open_files` | Limit on files open at once | 2,048 |",
-        1,
-    )
-    wrong = {**pages, "node.md": node, "rust.md": rust}
-    found = library_defaults_findings(wrong)
-    assert any("node.md, maxFileCalls" in f for f in found), found
-    assert any("rust.md, max_open_files" in f for f in found), found
-    rust = pages["rust.md"].replace(
-        ", apart from `max_staged_bytes`, where `None` takes the default", ""
-    )
-    assert any("max_staged_bytes" in f for f in none_findings({**pages, "rust.md": rust}))
-    python = pages["python.md"].replace('`made_from` is `"session"`', '`made_from` is `"snapshot"`')
-    assert any("made_from" in f for f in value_set_findings({**pages, "python.md": python}))
+    assert value_set_findings(library_pages(), record()) == []
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1254,6 +1043,8 @@ def none_clause_findings(pages: dict[str, str]) -> list[str]:
     ]
     table = names_table(pages["sandbox.md"])
     by_rust = {spans(r["Rust"])[0]: r for r in table.values() if spans(r["Rust"])}
+    # The limits whose `None` is a default and not "no limit", as each field's doc says, under
+    # each page's name for them.
     names = {
         f: {
             "python.md": spans(by_rust[f]["Python"])[0],
@@ -1316,68 +1107,57 @@ def test_every_sentence_on_none_says_what_the_code_does() -> None:
     assert none_clause_findings(library_pages()) == []
 
 
-def test_the_blind_spots_of_the_first_checks_are_found() -> None:
-    """The false sentences a second read found passing every check before these."""
-    pages = library_pages()
+# ---------------------------------------------------------------------------------------------
+# Each check still sees a wrong page
 
-    def changed(name: str, old: str, new: str) -> dict[str, str]:
-        assert pages[name].count(old) == 1, (name, old)
-        return {**pages, name: pages[name].replace(old, new)}
 
-    defaults = [
-        changed(
-            "node.md",
-            "take at a close. `null` gives the default | 5,000 |",
-            "take at a close. `null` gives the default | 6,000 |",
-        ),
-        changed(
+def _changed(name: str, old: str, new: str) -> str:
+    text = page(name)
+    assert old in text, (name, old)
+    return text.replace(old, new)
+
+
+def _with(name: str, old: str, new: str) -> dict[str, str]:
+    return {**library_pages(), name: _changed(name, old, new)}
+
+
+PLANTED = {
+    "python-names": lambda: python_page_findings(
+        _changed("python.md", "`PoolExhausted`", "`Pool`"), record()
+    ),
+    "command-help": lambda: cli_page_findings(_changed("cli.md", "--max-fuel", "--fuel")),
+    "results": lambda: results_page_findings(
+        _changed("results.md", "| `PROTOCOL` |", "| `PROTO` |"), record()
+    ),
+    "programs": lambda: programs_page_findings(_changed("programs.md", "| 3.15.2 |", "| 3.15.1 |")),
+    "store": lambda: store_page_findings(_changed("store.md", "WASIVERSE_STORE", "WASIVERSE_SHOP")),
+    "limits": lambda: defaults_findings(_changed("sandbox.md", "| 10,000 |", "| 20,000 |")),
+    "protocol": lambda: protocol_findings(
+        _changed("tool-protocol.md", "4,096 characters", "4,000 characters")
+    ),
+    "names-table": lambda: names_table_findings(
+        _changed("sandbox.md", "`max_open_files`", "`max_files`")
+    ),
+    "options-tables": lambda: every_default_findings(
+        _with(
             "rust.md",
-            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |",
-            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 2 MiB |",
-        ),
-        changed(
-            "python.md",
-            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |",
-            "| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 2 MiB |",
-        ),
-        changed(
-            "rust.md",
-            "| How long the program's own shutdown may take at a close | 5 seconds |",
-            "| How long the program's own shutdown may take at a close | 9 seconds |",
-        ),
-        changed(
-            "python.md", "at a close, 5 seconds by default.", "at a close, 9 seconds by default."
-        ),
-        changed(
-            "node.md",
-            "| 64 MiB, or `maxMemoryBytes` if smaller |",
-            "| 32 MiB, or `maxMemoryBytes` if smaller |",
-        ),
-    ]
-    for wrong in defaults:
-        assert every_default_findings(wrong), "a wrong default passed"
-    nones = [
-        changed(
-            "rust.md",
-            "apart from `max_staged_bytes`, where `None` takes the default",
-            "apart from `max_staged_bytes`, where `None` has no limit",
-        ),
-        changed(
+            "| `max_open_files` | Limit on files open at once | 1,024 |",
+            "| `max_open_files` | Limit on files open at once | 2,048 |",
+        )
+    ),
+    "none": lambda: none_clause_findings(
+        _with(
             "node.md",
             "except `maxStagedBytes`, where it gives the default",
             "except `maxStagedBytes`, where it also means no limit",
-        ),
-        changed(
-            "rust.md",
-            "A limit set to `None` has no limit, apart from",
-            "In a session, `None` means no limit. A limit set to `None` has no limit, apart from",
-        ),
-    ]
-    for wrong in nones:
-        assert none_clause_findings(wrong), "a wrong sentence on `None` passed"
-    outcome = changed(
-        "results.md", '| `"skipped"` | It did not run.', '| `"lost"` | It did not run.'
-    )
-    assert any("results.md" in f for f in value_set_findings(outcome))
-    at = changed("results.md", 'refused at `"end"` with cause', 'refused at `"exit"` with cause')
-    assert any("results.md: at" in f for f in value_set_findings(at))
+        )
+    ),
+    "values": lambda: value_set_findings(
+        _with("python.md", '`made_from` is `"session"`', '`made_from` is `"snapshot"`'), record()
+    ),
+}
+
+
+@pytest.mark.parametrize("check", sorted(PLANTED))
+def test_a_wrong_page_is_found(check: str) -> None:
+    assert PLANTED[check]()

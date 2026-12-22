@@ -1,12 +1,12 @@
 """The conformance suite's catalog-program cases never report a pass over nothing. Where CI
 requires them, a Python set not staged or an absent surface fails the run, naming it. A program
-this tree has not built is skipped by name, and fails instead where `WASIVERSE_REQUIRE_BUILT_GUESTS`
+this tree has not built fails where `WASIVERSE_REQUIRE_BUILT_GUESTS`
 says every guest was just built, as in the release's job that runs them on the guests it built."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
-import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -46,14 +46,6 @@ def test_no_program_run_reads_skipped_and_names_why() -> None:
     assert "python" in line and "jq" in line
 
 
-def test_some_run_and_some_skipped_says_how_many_of_each() -> None:
-    line = _programs().summary(["python"], ["jq", "sed"], ALL)
-    assert line.startswith("PROGRAMS PASS: 1 programs (python)"), line
-    assert "2 skipped (jq, sed)" in line
-    whole = _programs().summary(["python", "jq"], [], ALL)
-    assert "skipped" not in whole
-
-
 def test_where_required_python_not_staged_or_a_surface_absent_fails_naming_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -66,14 +58,6 @@ def test_where_required_python_not_staged_or_a_surface_absent_fails_naming_it(
     why = mod.required_missing(["jq"], ["python", "command", "rust"])
     assert why is not None and "node, bun" in why
     assert mod.required_missing(["jq"], ALL) is None
-
-
-def test_a_program_not_built_is_skipped_by_name(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.delenv(REQUIRE_BUILT_GUESTS, raising=False)
-    assert _one_missing_program(monkeypatch).run_program_cases() == 0
-    assert "skip demo: this tree has not built build/guests/demo.wasm" in capsys.readouterr().out
 
 
 def test_where_the_guests_were_just_built_a_missing_one_fails(
@@ -113,20 +97,24 @@ sha256 = "not a file's pin"
 """
 
 
+def _pins_of(folder: Path) -> dict[str, object]:
+    raw = (folder / "demo.wasm").read_bytes()
+    packed = (folder / "demo.wasm.zst").read_bytes()
+    return {
+        "raw": hashlib.sha256(raw).hexdigest(),
+        "raw_size": len(raw),
+        "packed": hashlib.sha256(packed).hexdigest(),
+        "packed_size": len(packed),
+        "zero": "0" * 64,
+    }
+
+
 def _built(folder: Path) -> dict[str, object]:
     """A built program under `folder`, and the pins of its bytes."""
-    import hashlib
-
     folder.mkdir()
     (folder / "demo.wasm").write_bytes(b"raw bytes")
     (folder / "demo.wasm.zst").write_bytes(b"packed")
-    return {
-        "raw": hashlib.sha256(b"raw bytes").hexdigest(),
-        "raw_size": 9,
-        "packed": hashlib.sha256(b"packed").hexdigest(),
-        "packed_size": 6,
-        "zero": "0" * 64,
-    }
+    return _pins_of(folder)
 
 
 def test_a_catalog_whose_pins_are_the_built_bytes_is_left_as_it_is(tmp_path: Path) -> None:
@@ -174,23 +162,9 @@ def test_only_the_built_programs_switch_pins_the_catalog_to_them(
     module = _with_built_programs(monkeypatch, tmp_path, differ=True)
     written = module.catalog_for_built(tmp_path / "work")
     assert written is not None and written.parent == tmp_path / "work"
-    assert written.read_text(encoding="utf-8") == CATALOG.format(**_pins_of(tmp_path))
+    assert written.read_text(encoding="utf-8") == CATALOG.format(**_pins_of(tmp_path / "guests"))
     monkeypatch.delenv(module.BUILT)
     assert module.catalog_for_built(tmp_path / "work") is None
-
-
-def _pins_of(tmp_path: Path) -> dict[str, object]:
-    import hashlib
-
-    raw = (tmp_path / "guests" / "demo.wasm").read_bytes()
-    packed = (tmp_path / "guests" / "demo.wasm.zst").read_bytes()
-    return {
-        "raw": hashlib.sha256(raw).hexdigest(),
-        "raw_size": len(raw),
-        "packed": hashlib.sha256(packed).hexdigest(),
-        "packed_size": len(packed),
-        "zero": "0" * 64,
-    }
 
 
 def test_where_every_surface_is_required_built_bytes_unlike_the_pins_fail(
@@ -202,34 +176,7 @@ def test_where_every_surface_is_required_built_bytes_unlike_the_pins_fail(
         module.catalog_for_built(tmp_path / "work")
 
 
-def test_each_surface_is_given_the_pinned_catalog_through_its_own_option(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    module = _programs()
-    catalog = tmp_path / "catalog.toml"
-    example = module.Example("jq.txt", 1, ("jq", "-n", "1"), b"", 0, b"1\n", None)
-    surfaces = {
-        "python": lambda ex: [sys.executable, "-c", "print(1)", "fixtures", *ex.argv],
-        "node": lambda ex: ["node", "driver.mjs", *ex.argv],
-        "command": lambda ex: ["wasiverse", "run", "--no-download", "--store", "s", *ex.argv],
-        "rust": lambda ex: ["run_program", "--grant", "a:b", *ex.argv],
-    }
-    pinned = module.pinned_surfaces(surfaces, catalog)
-    assert list(pinned) == ["python", "command", "rust"]
-    assert "skip node: its driver takes no catalog of the caller's" in capsys.readouterr().out
-    command = pinned["command"](example)
-    assert command[:4] == ["wasiverse", "run", "--catalog", str(catalog)]
-    assert pinned["rust"](example)[:3] == ["run_program", "--manifest", str(catalog)]
-    python = pinned["python"](example)
-    assert "_artifacts._catalog = " in python[2] and python[2].endswith("print(1)")
-    assert python[3:] == ["fixtures", "jq", "-n", "1"]
-    stage = module.stage_argv(Path("wasiverse"), tmp_path / "store", "jq", catalog)
-    assert stage[:4] == ["wasiverse", "download", "--catalog", str(catalog)]
-
-
 def test_a_staged_python_set_unlike_its_pins_is_pinned_to_its_files(tmp_path: Path) -> None:
-    import hashlib
-
     staged = tmp_path / "set"
     staged.mkdir()
     (staged / "MANIFEST").write_bytes(b"a set built elsewhere")

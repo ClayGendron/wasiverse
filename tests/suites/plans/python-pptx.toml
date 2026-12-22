@@ -11,7 +11,6 @@ test_source = true
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.python-pptx-smoke]
 paths = ["tests/test_api.py", "tests/test_presentation.py"]
@@ -34,6 +33,5 @@ reason = "these tests patch io.BytesIO for the whole interpreter, and the driver
 [[expected]]
 id = "bytesio-mocked-in-a-test"
 group = "python-pptx-r"
-outcome = "failed"
 match = "isinstance\\(\\) arg 2 must be a type"
 reason = "these tests patch io.BytesIO for the whole interpreter, and the driver captures sys.stdout, since the guest cannot duplicate a descriptor for pytest's fd capture; pytest's sys capture asserts its buffer is an io.BytesIO, which the patch has made a mock. Native pytest with --capture=sys fails the same tests (README)"

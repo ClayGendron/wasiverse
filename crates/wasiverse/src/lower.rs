@@ -661,7 +661,7 @@ fn refuse_options(call: &Call<'_>, code: Option<&str>) -> Result<(), Error> {
         .into_iter()
         .chain(call.grants.iter().map(|g| g.sandbox_path.as_str()));
     let served = served.chain(call.mounts.iter().map(|m| m.sandbox_path.as_str()));
-    crate::internal::check_cwd(call.cwd, call.env, served)
+    wasiverse_core::cwd::check_cwd(call.cwd, call.env, served).map_err(Error::from_core)
 }
 
 /// Refuse an env entry the program cannot hold: a key that is empty, holds `=` or a NUL, or begins

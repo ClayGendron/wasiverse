@@ -62,7 +62,6 @@ marker = "not slow and not xslow"
 release_marker = "slow or xslow"
 derived_row = "scipy-special-1"
 cwd = "/tmp/work"
-markers = []
 
 [env.SCIPY_XSLOW]
 value = "1"
@@ -168,6 +167,10 @@ group = "scipy-special-3"
 reason = "the hypothesis case for yn does not finish in the guest: a derandomized example draws intp (32-bit on wasm32) values near plus or minus 2**31 as the function's integer parameters, and the call runs past the trap's 50 G cap; no example fails (README)"
 ends = "out of fuel"
 
+[group_defaults]
+tier = "release"
+release_by = "path"
+
 [groups.scipy-smoke-a]
 paths = [
     "scipy/special/tests/test_cython_special.py",
@@ -235,62 +238,52 @@ fuel = 390_000_000_000
 
 [groups.scipy-smoke-slow-propack-1]
 paths = ["scipy/sparse/linalg/tests/test_propack.py"]
-tier = "release"
 release_by = "marker"
 fuel = 270_000_000_000
 
 [groups.scipy-smoke-slow-propack-2]
 paths = ["scipy/sparse/linalg/tests/test_propack.py"]
-tier = "release"
 release_by = "marker"
 fuel = 430_000_000_000
 
 [groups.scipy-smoke-slow-propack-3]
 paths = ["scipy/sparse/linalg/tests/test_propack.py"]
-tier = "release"
 release_by = "marker"
 fuel = 420_000_000_000
 
 [groups.scipy-smoke-slow-propack-4]
 paths = ["scipy/sparse/linalg/tests/test_propack.py"]
-tier = "release"
 release_by = "marker"
 fuel = 290_000_000_000
 
 [groups.scipy-smoke-slow-propack-5]
 # One test past the 480 G bound (841.6 G measured), kept a group of its own: test_examples[True-complex64]
 paths = ["scipy/sparse/linalg/tests/test_propack.py"]
-tier = "release"
 release_by = "marker"
 fuel = 1_300_000_000_000
 
 [groups.scipy-smoke-slow-propack-6]
 paths = ["scipy/sparse/linalg/tests/test_propack.py"]
-tier = "release"
 release_by = "marker"
 fuel = 720_000_000_000
 
 [groups.scipy-smoke-slow-propack-7]
 paths = ["scipy/sparse/linalg/tests/test_propack.py"]
-tier = "release"
 release_by = "marker"
 fuel = 59_000_000_000
 
 [groups.scipy-smoke-slow-sampling-1]
 paths = ["scipy/stats/tests/test_sampling.py"]
-tier = "release"
 release_by = "marker"
 fuel = 310_000_000_000
 
 [groups.scipy-smoke-slow-sampling-2]
 paths = ["scipy/stats/tests/test_sampling.py"]
-tier = "release"
 release_by = "marker"
 fuel = 260_000_000_000
 
 [groups.scipy-smoke-slow-8]
 paths = ["scipy/optimize/tests/test_milp.py"]
-tier = "release"
 release_by = "marker"
 fuel = 210_000_000_000
 
@@ -347,7 +340,6 @@ paths = [
     "scipy/stats/tests/test_qmc.py",
     "scipy/stats/tests/test_discrete_distns.py",
 ]
-tier = "release"
 release_by = "marker"
 fuel = 440_000_000_000
 
@@ -360,8 +352,6 @@ paths = [
     "scipy/fft/_duccfft/tests",
     "scipy/fft/tests",
 ]
-tier = "release"
-release_by = "path"
 fuel = 450_000_000_000
 
 [groups.scipy-fftpack-to-integrate-ivp]
@@ -369,20 +359,14 @@ paths = [
     "scipy/fftpack/tests",
     "scipy/integrate/_ivp/tests",
 ]
-tier = "release"
-release_by = "path"
 fuel = 96_000_000_000
 
 [groups.scipy-integrate-cubature-1]
 paths = ["scipy/integrate/tests/test_cubature.py"]
-tier = "release"
-release_by = "path"
 fuel = 530_000_000_000
 
 [groups.scipy-integrate-cubature-2]
 paths = ["scipy/integrate/tests/test_cubature.py"]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.scipy-integrate-1]
@@ -393,45 +377,31 @@ paths = [
     "scipy/integrate/tests/test_quadrature.py",
     "scipy/integrate/tests/test_tanhsinh.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.scipy-interpolate-fitpack2-1]
 paths = ["scipy/interpolate/tests/test_fitpack2.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.scipy-interpolate-fitpack2-2]
 # One test past the 480 G bound (488.8 G measured), kept a group of its own: TestRectBivariateSpline::test_spline_large_2d[spl_apis1-s_tols1-shape1]
 paths = ["scipy/interpolate/tests/test_fitpack2.py"]
-tier = "release"
-release_by = "path"
 fuel = 740_000_000_000
 
 [groups.scipy-interpolate-fitpack2-3]
 paths = ["scipy/interpolate/tests/test_fitpack2.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.scipy-interpolate-fitpack2-4]
 paths = ["scipy/interpolate/tests/test_fitpack2.py"]
-tier = "release"
-release_by = "path"
 fuel = 690_000_000_000
 
 [groups.scipy-interpolate-fitpack2-5]
 paths = ["scipy/interpolate/tests/test_fitpack2.py"]
-tier = "release"
-release_by = "path"
 fuel = 35_000_000_000
 
 [groups.scipy-interpolate-gil]
 paths = ["scipy/interpolate/tests/test_gil.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.scipy-interpolate-1]
@@ -444,8 +414,6 @@ paths = [
     "scipy/interpolate/tests/test_polyint.py",
     "scipy/interpolate/tests/test_rbf.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.scipy-interpolate-2]
@@ -453,8 +421,6 @@ paths = [
     "scipy/interpolate/tests/test_rbfinterp.py",
     "scipy/interpolate/tests/test_rgi.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.scipy-io-harwell_boeing-to-io]
@@ -463,14 +429,10 @@ paths = [
     "scipy/io/arff/tests",
     "scipy/io/tests",
 ]
-tier = "release"
-release_by = "path"
 fuel = 55_000_000_000
 
 [groups.scipy-linalg]
 paths = ["scipy/linalg/tests"]
-tier = "release"
-release_by = "path"
 fuel = 710_000_000_000
 
 [groups.scipy-ndimage-to-optimize-trustregion_constr]
@@ -478,8 +440,6 @@ paths = [
     "scipy/ndimage/tests",
     "scipy/optimize/_trustregion_constr/tests",
 ]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.scipy-optimize-1-1]
@@ -497,8 +457,6 @@ paths = [
     "scipy/optimize/tests/test_cobyla.py",
     "scipy/optimize/tests/test_cobyqa.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 590_000_000_000
 
 [groups.scipy-optimize-1-2]
@@ -511,8 +469,6 @@ paths = [
     "scipy/optimize/tests/test_least_squares.py",
     "scipy/optimize/tests/test_linesearch.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 170_000_000_000
 
 [groups.scipy-optimize-2]
@@ -523,8 +479,6 @@ paths = [
     "scipy/optimize/tests/test_nnls.py",
     "scipy/optimize/tests/test_nonlin.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 530_000_000_000
 
 [groups.scipy-optimize-3]
@@ -535,8 +489,6 @@ paths = [
     "scipy/optimize/tests/test_trustregion.py",
     "scipy/optimize/tests/test_trustregion_exact.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [groups.scipy-signal]
@@ -558,22 +510,16 @@ paths = [
     "scipy/signal/tests/test_whittaker.py",
     "scipy/signal/tests/test_windows.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.scipy-signal-conv-method]
 paths = ["scipy/signal/tests/test_signaltools.py"]
-tier = "release"
-release_by = "path"
 fuel = 57_000_000_000
 clock_step_ns = 1_000_000
 clock_reason = "the test repeats a call until the clock has advanced 0.5 ms; the judge's clock advances only when read"
 
 [groups.scipy-signal-signaltools]
 paths = ["scipy/signal/tests/test_signaltools.py"]
-tier = "release"
-release_by = "path"
 fuel = 420_000_000_000
 
 [groups.scipy-sparse-csgraph-to-sparse-linalg-eigen]
@@ -583,20 +529,14 @@ paths = [
     "scipy/sparse/linalg/_eigen/lobpcg/tests",
     "scipy/sparse/linalg/_eigen/tests",
 ]
-tier = "release"
-release_by = "path"
 fuel = 390_000_000_000
 
 [groups.scipy-sparse-linalg-isolve-iterative-1]
 paths = ["scipy/sparse/linalg/_isolve/tests/test_iterative.py"]
-tier = "release"
-release_by = "path"
 fuel = 710_000_000_000
 
 [groups.scipy-sparse-linalg-isolve-iterative-2]
 paths = ["scipy/sparse/linalg/_isolve/tests/test_iterative.py"]
-tier = "release"
-release_by = "path"
 fuel = 52_000_000_000
 
 [groups.scipy-sparse-linalg-isolve-1]
@@ -608,8 +548,6 @@ paths = [
     "scipy/sparse/linalg/_isolve/tests/test_minres.py",
     "scipy/sparse/linalg/_isolve/tests/test_utils.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 36_000_000_000
 
 [groups.scipy-sparse-linalg-1]
@@ -620,8 +558,6 @@ paths = [
     "scipy/sparse/linalg/tests/test_matfuncs.py",
     "scipy/sparse/linalg/tests/test_norm.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.scipy-sparse-linalg-2]
@@ -629,44 +565,30 @@ paths = [
     "scipy/sparse/linalg/tests/test_onenormest.py",
     "scipy/sparse/linalg/tests/test_pydata_sparse.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 680_000_000_000
 
 [groups.scipy-sparse-linalg-3]
 paths = ["scipy/sparse/linalg/tests/test_special_sparse_arrays.py"]
-tier = "release"
-release_by = "path"
 fuel = 40_000_000_000
 
 [groups.scipy-sparse-64bit-1]
 paths = ["scipy/sparse/tests/test_64bit.py"]
-tier = "release"
-release_by = "path"
 fuel = 570_000_000_000
 
 [groups.scipy-sparse-64bit-2]
 paths = ["scipy/sparse/tests/test_64bit.py"]
-tier = "release"
-release_by = "path"
 fuel = 380_000_000_000
 
 [groups.scipy-sparse-64bit-3]
 paths = ["scipy/sparse/tests/test_64bit.py"]
-tier = "release"
-release_by = "path"
 fuel = 450_000_000_000
 
 [groups.scipy-sparse-base-1]
 paths = ["scipy/sparse/tests/test_base.py"]
-tier = "release"
-release_by = "path"
 fuel = 580_000_000_000
 
 [groups.scipy-sparse-base-2]
 paths = ["scipy/sparse/tests/test_base.py"]
-tier = "release"
-release_by = "path"
 fuel = 46_000_000_000
 
 [groups.scipy-sparse-1]
@@ -684,279 +606,189 @@ paths = [
     "scipy/sparse/tests/test_spfuncs.py",
     "scipy/sparse/tests/test_sputils.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 68_000_000_000
 
 [groups.scipy-spatial]
 paths = ["scipy/spatial/tests"]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.scipy-special-cdflib-1]
 paths = ["scipy/special/tests/test_cdflib.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.scipy-special-cdflib-2]
 paths = ["scipy/special/tests/test_cdflib.py"]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.scipy-special-cdflib-3]
 paths = ["scipy/special/tests/test_cdflib.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.scipy-special-mpmath-betainc]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 96_000_000_000
 clock_step_ns = 100_000
 clock_reason = "mpmath's reference value for each point is limited to 0.5 s by a clock read on every trace event; at the judge's 1 us step the test runs past 16 T; at 100 us a read it ends, comparing 114 of the 240 points where scipy's value is not nan (16 raise in mpmath, 110 time out, each dropped as nan, as the test allows); natively a SIGALRM limit over untraced time drops far fewer"
 
 [groups.scipy-special-mpmath-betaincc]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 clock_step_ns = 100_000
 clock_reason = "mpmath's reference value for each point is limited to 0.5 s by a clock read on every trace event; at the judge's 1 us step the test runs past 16 T; at 100 us a read it ends, comparing 91 of the 240 points where scipy's value is not nan (149 time out, each dropped as nan, as the test allows); natively a SIGALRM limit over untraced time drops far fewer"
 
 [groups.scipy-special-mpmath-1-a]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.scipy-special-mpmath-1-b]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 470_000_000_000
 
 [groups.scipy-special-mpmath-2]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 490_000_000_000
 
 [groups.scipy-special-mpmath-3]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 460_000_000_000
 
 [groups.scipy-special-mpmath-4]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 680_000_000_000
 
 [groups.scipy-special-mpmath-5]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 430_000_000_000
 
 [groups.scipy-special-mpmath-6]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 310_000_000_000
 
 [groups.scipy-special-mpmath-7]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 570_000_000_000
 
 [groups.scipy-special-mpmath-8]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 670_000_000_000
 
 [groups.scipy-special-mpmath-9]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 37_000_000_000
 
 [groups.scipy-special-mpmath-10]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 660_000_000_000
 
 [groups.scipy-special-mpmath-11]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 620_000_000_000
 
 [groups.scipy-special-mpmath-12]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.scipy-special-mpmath-13]
 # One test past the 480 G bound (539.5 G measured), kept a group of its own: TestSystematic::test_e1_complex
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 810_000_000_000
 
 [groups.scipy-special-mpmath-14]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 560_000_000_000
 
 [groups.scipy-special-mpmath-15]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.scipy-special-mpmath-16]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.scipy-special-mpmath-17]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 170_000_000_000
 
 [groups.scipy-special-mpmath-18]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 380_000_000_000
 
 [groups.scipy-special-mpmath-19]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 310_000_000_000
 
 [groups.scipy-special-mpmath-20]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 500_000_000_000
 
 [groups.scipy-special-mpmath-21]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 530_000_000_000
 
 [groups.scipy-special-mpmath-22]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 530_000_000_000
 
 [groups.scipy-special-mpmath-23]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 490_000_000_000
 
 [groups.scipy-special-mpmath-24]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.scipy-special-mpmath-25]
 # One test past the 480 G bound (714.3 G measured), kept a group of its own: TestSystematic::test_gamma_complex
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_100_000_000_000
 
 [groups.scipy-special-mpmath-26]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 430_000_000_000
 
 [groups.scipy-special-mpmath-27]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 550_000_000_000
 
 [groups.scipy-special-mpmath-28]
 # One test past the 480 G bound (634.0 G measured), kept a group of its own: TestSystematic::test_rgamma_complex
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 960_000_000_000
 
 [groups.scipy-special-mpmath-29]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 350_000_000_000
 
 [groups.scipy-special-mpmath-30]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 610_000_000_000
 
 [groups.scipy-special-mpmath-31]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.scipy-special-mpmath-32]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 670_000_000_000
 
 [groups.scipy-special-mpmath-33]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 660_000_000_000
 
 [groups.scipy-special-mpmath-34]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.scipy-special-mpmath-35]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.scipy-special-mpmath-36]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 430_000_000_000
 
 [groups.scipy-special-mpmath-37]
 paths = ["scipy/special/tests/test_mpmath.py"]
-tier = "release"
-release_by = "path"
 fuel = 420_000_000_000
 
 [groups.scipy-special-1]
@@ -997,34 +829,24 @@ paths = [
     "scipy/special/tests/test_powm1.py",
     "scipy/special/tests/test_precompute_expn_asy.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.scipy-special-precompute-gammainc-1]
 paths = ["scipy/special/tests/test_precompute_gammainc.py"]
-tier = "release"
-release_by = "path"
 fuel = 37_000_000_000
 
 [groups.scipy-special-precompute-gammainc-2]
 # One test past the 480 G bound (2847.6 G measured), kept a group of its own: test_d
 paths = ["scipy/special/tests/test_precompute_gammainc.py"]
-tier = "release"
-release_by = "path"
 fuel = 4_300_000_000_000
 
 [groups.scipy-special-precompute-gammainc-3]
 paths = ["scipy/special/tests/test_precompute_gammainc.py"]
-tier = "release"
-release_by = "path"
 fuel = 37_000_000_000
 
 [groups.scipy-special-precompute-gammainc-4]
 # One test past the 480 G bound (1537.7 G measured), kept a group of its own: test_gammaincc
 paths = ["scipy/special/tests/test_precompute_gammainc.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_400_000_000_000
 
 [groups.scipy-special-2]
@@ -1036,14 +858,10 @@ paths = [
     "scipy/special/tests/test_spfun_stats.py",
     "scipy/special/tests/test_spherical_bessel.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 39_000_000_000
 
 [groups.scipy-special-3]
 paths = ["scipy/special/tests/test_support_alternative_backends.py"]
-tier = "release"
-release_by = "path"
 fuel = 350_000_000_000
 
 [groups.scipy-special-4]
@@ -1055,360 +873,244 @@ paths = [
     "scipy/special/tests/test_wrightomega.py",
     "scipy/special/tests/test_zeta.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 46_000_000_000
 
 [groups.scipy-stats-axis-nan-policy-1]
 paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
-tier = "release"
-release_by = "path"
 fuel = 170_000_000_000
 
 [groups.scipy-stats-axis-nan-policy-2]
 paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.scipy-stats-axis-nan-policy-3]
 paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.scipy-stats-axis-nan-policy-4]
 paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
-tier = "release"
-release_by = "path"
 fuel = 430_000_000_000
 
 [groups.scipy-stats-axis-nan-policy-5]
 paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.scipy-stats-axis-nan-policy-6]
 paths = ["scipy/stats/tests/test_axis_nan_policy.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.scipy-stats-continuous-1]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.scipy-stats-continuous-2]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 230_000_000_000
 
 [groups.scipy-stats-continuous-3]
 # One test past the 480 G bound (1287.4 G measured), kept a group of its own: TestMakeDistribution::test_rv_generic[100-distdata100]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_000_000_000_000
 
 [groups.scipy-stats-continuous-4]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.scipy-stats-continuous-5]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.scipy-stats-continuous-6]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 490_000_000_000
 
 [groups.scipy-stats-continuous-7]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 460_000_000_000
 
 [groups.scipy-stats-continuous-8]
 paths = ["scipy/stats/tests/test_continuous.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.scipy-stats-continuous-basic-1]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 230_000_000_000
 
 [groups.scipy-stats-continuous-basic-2]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.scipy-stats-continuous-basic-3]
 # One test past the 480 G bound (1035.5 G measured), kept a group of its own: test_cont_basic[500-studentized_range-arg99]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_600_000_000_000
 
 [groups.scipy-stats-continuous-basic-4]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.scipy-stats-continuous-basic-5]
 # One test past the 480 G bound (709.4 G measured), kept a group of its own: test_cont_basic_fit[200-argus-arg15-MM-False]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_100_000_000_000
 
 [groups.scipy-stats-continuous-basic-6]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.scipy-stats-continuous-basic-7]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 510_000_000_000
 
 [groups.scipy-stats-continuous-basic-8]
 # One test past the 480 G bound (996.6 G measured), kept a group of its own: test_cont_basic_fit[200-exponpow-arg83-MM-False]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_500_000_000_000
 
 [groups.scipy-stats-continuous-basic-9]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 350_000_000_000
 
 [groups.scipy-stats-continuous-basic-10]
 # One test past the 480 G bound (536.4 G measured), kept a group of its own: test_cont_basic_fit[200-genhalflogistic-arg135-MM-False]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 810_000_000_000
 
 [groups.scipy-stats-continuous-basic-11]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.scipy-stats-continuous-basic-12]
 # One test past the 480 G bound (1615.1 G measured), kept a group of its own: test_cont_basic_fit[200-gompertz-arg167-MM-False]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_500_000_000_000
 
 [groups.scipy-stats-continuous-basic-13]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 66_000_000_000
 
 [groups.scipy-stats-continuous-basic-14]
 # One test past the 480 G bound (2055.8 G measured), kept a group of its own: test_cont_basic_fit[200-johnsonsb-arg214-MM-True]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 3_100_000_000_000
 
 [groups.scipy-stats-continuous-basic-15]
 # One test past the 480 G bound (1596.0 G measured), kept a group of its own: test_cont_basic_fit[200-johnsonsb-arg215-MM-False]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_400_000_000_000
 
 [groups.scipy-stats-continuous-basic-16]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 560_000_000_000
 
 [groups.scipy-stats-continuous-basic-17]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 480_000_000_000
 
 [groups.scipy-stats-continuous-basic-18]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.scipy-stats-continuous-basic-19]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 650_000_000_000
 
 [groups.scipy-stats-continuous-basic-20]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 610_000_000_000
 
 [groups.scipy-stats-continuous-basic-21]
 paths = ["scipy/stats/tests/test_continuous_basic.py"]
-tier = "release"
-release_by = "path"
 fuel = 520_000_000_000
 
 [groups.scipy-stats-distributions-1]
 paths = ["scipy/stats/tests/test_distributions.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.scipy-stats-distributions-2]
 paths = ["scipy/stats/tests/test_distributions.py"]
-tier = "release"
-release_by = "path"
 fuel = 590_000_000_000
 
 [groups.scipy-stats-distributions-3]
 paths = ["scipy/stats/tests/test_distributions.py"]
-tier = "release"
-release_by = "path"
 fuel = 480_000_000_000
 
 [groups.scipy-stats-distributions-4]
 paths = ["scipy/stats/tests/test_distributions.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.scipy-stats-fit-1]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 600_000_000_000
 
 [groups.scipy-stats-fit-2]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 440_000_000_000
 
 [groups.scipy-stats-fit-3]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.scipy-stats-fit-4]
 # One test past the 480 G bound (1677.6 G measured), kept a group of its own: TestFit::test_basic_fit_mle[nchypergeom_fisher]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_600_000_000_000
 
 [groups.scipy-stats-fit-5]
 # One test past the 480 G bound (1479.7 G measured), kept a group of its own: TestFit::test_basic_fit_mle[nchypergeom_wallenius]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_300_000_000_000
 
 [groups.scipy-stats-fit-6]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 470_000_000_000
 
 [groups.scipy-stats-fit-7]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 420_000_000_000
 
 [groups.scipy-stats-fit-8]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.scipy-stats-fit-9]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 600_000_000_000
 
 [groups.scipy-stats-fit-10]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 530_000_000_000
 
 [groups.scipy-stats-fit-11]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 520_000_000_000
 
 [groups.scipy-stats-fit-12]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 580_000_000_000
 
 [groups.scipy-stats-fit-13]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.scipy-stats-fit-14]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 460_000_000_000
 
 [groups.scipy-stats-fit-15]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 530_000_000_000
 
 [groups.scipy-stats-fit-16]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.scipy-stats-fit-17]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 580_000_000_000
 
 [groups.scipy-stats-fit-18]
 paths = ["scipy/stats/tests/test_fit.py"]
-tier = "release"
-release_by = "path"
 fuel = 570_000_000_000
 
 [groups.scipy-stats-1-1]
@@ -1425,44 +1127,30 @@ paths = [
     "scipy/stats/tests/test_fast_gen_inversion.py",
     "scipy/stats/tests/test_hypotests.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.scipy-stats-1-mgc-1]
 paths = ["scipy/stats/tests/test_mgc.py"]
-tier = "release"
-release_by = "path"
 fuel = 490_000_000_000
 
 [groups.scipy-stats-1-mgc-2]
 paths = ["scipy/stats/tests/test_mgc.py"]
-tier = "release"
-release_by = "path"
 fuel = 420_000_000_000
 
 [groups.scipy-stats-1-mgc-3]
 paths = ["scipy/stats/tests/test_mgc.py"]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.scipy-stats-1-2-kdeoth-1]
 paths = ["scipy/stats/tests/test_kdeoth.py"]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.scipy-stats-1-2-kdeoth-2]
 paths = ["scipy/stats/tests/test_kdeoth.py"]
-tier = "release"
-release_by = "path"
 fuel = 660_000_000_000
 
 [groups.scipy-stats-1-2-kdeoth-3]
 paths = ["scipy/stats/tests/test_kdeoth.py"]
-tier = "release"
-release_by = "path"
 fuel = 31_000_000_000
 
 [groups.scipy-stats-1-3]
@@ -1473,52 +1161,36 @@ paths = [
     "scipy/stats/tests/test_mstats_extras.py",
     "scipy/stats/tests/test_multicomp.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 660_000_000_000
 
 [groups.scipy-stats-1-resampling-1]
 paths = ["scipy/stats/tests/test_resampling.py"]
-tier = "release"
-release_by = "path"
 fuel = 480_000_000_000
 
 [groups.scipy-stats-1-resampling-2]
 paths = ["scipy/stats/tests/test_resampling.py"]
-tier = "release"
-release_by = "path"
 fuel = 310_000_000_000
 
 [groups.scipy-stats-1-stats-1]
 paths = ["scipy/stats/tests/test_stats.py"]
-tier = "release"
-release_by = "path"
 fuel = 450_000_000_000
 
 [groups.scipy-stats-1-stats-2]
 paths = ["scipy/stats/tests/test_stats.py"]
-tier = "release"
-release_by = "path"
 fuel = 290_000_000_000
 
 [groups.scipy-stats-1-stats-3]
 # One test past the 480 G bound (1480.9 G measured), kept a group of its own: TestKSTwoSamples::test_gh12999[numpy]
 paths = ["scipy/stats/tests/test_stats.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_300_000_000_000
 
 [groups.scipy-stats-1-stats-4]
 # One test past the 480 G bound (3023.3 G measured), kept a group of its own: TestKSTwoSamples::testLargeBoth[numpy]
 paths = ["scipy/stats/tests/test_stats.py"]
-tier = "release"
-release_by = "path"
 fuel = 4_600_000_000_000
 
 [groups.scipy-stats-1-stats-5]
 paths = ["scipy/stats/tests/test_stats.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.scipy-stats-1-4]
@@ -1534,8 +1206,6 @@ paths = [
     "scipy/stats/tests/test_tukeylambda_stats.py",
     "scipy/stats/tests/test_variation.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 450_000_000_000
 
 [[split]]
@@ -1939,42 +1609,36 @@ keywords = [
 [[expected]]
 id = "no-processes"
 group = "scipy-integrate-1"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
 reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
 
 [[expected]]
 id = "no-native-id-test-names"
 group = "scipy-interpolate-1"
-outcome = "failed"
 match = "has no attribute 'get_native_id'"
 reason = "the runtime's threading names no native thread id on WASI, and these tests make their temporary file names from it (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-interpolate-1"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-interpolate-2"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-interpolate-fitpack2-1"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "enotsup-io"
 group = "scipy-io-harwell_boeing-to-io"
-outcome = "failed"
 match = "OSError: \\[Errno 58\\] Not supported"
 reason = "numpy's fromfile and tofile duplicate the file's descriptor, which WASI preview1 refuses, so scipy.io's FortranFile and wavfile fail (README)"
 
@@ -1988,133 +1652,114 @@ reason = "a file that a failed FortranFile read left open (numpy's fromfile cann
 [[expected]]
 id = "enotsup-io-no-warning"
 group = "scipy-io-harwell_boeing-to-io"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'scipy\\.io\\.wavfile\\.WavFileWarning'>"
 reason = "wavfile's read fails with ENOTSUP inside the test's warning block (numpy's fromfile cannot duplicate the descriptor on WASI), so the warning the test expects never comes (README)"
 
 [[expected]]
 id = "no-mmap"
 group = "scipy-io-harwell_boeing-to-io"
-outcome = "failed"
 match = "mmap is unavailable"
 reason = "no mmap: the stand-in raises OSError (README)"
 
 [[expected]]
 id = "no-native-id-test-names"
 group = "scipy-io-harwell_boeing-to-io"
-outcome = "failed"
 match = "has no attribute 'get_native_id'"
 reason = "the runtime's threading names no native thread id on WASI, and these tests make their temporary file names from it (README)"
 
 [[expected]]
 id = "wasm32-memory"
 group = "scipy-io-harwell_boeing-to-io"
-outcome = "failed"
 match = "array is too big|MemoryError|Unable to allocate"
 reason = "wasm32's 4 GiB address space bounds the guest; these tests ask for more (README)"
 
 [[expected]]
 id = "no-native-id-uarray"
 group = "scipy-lib-to-fft"
-outcome = "failed"
 match = "has no attribute 'get_native_id'"
 reason = "uarray's set_backend and skip_backend read threading.get_native_id(), which the runtime's threading lacks on WASI, so switching scipy.fft's backend fails (README)"
 
 [[expected]]
 id = "no-processes"
 group = "scipy-lib-to-fft"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
 reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
 
 [[expected]]
 id = "odr-stand-in-visible"
 group = "scipy-lib-to-fft"
-outcome = "failed"
 match = "Found unexpected modules: \\['scipy\\.odr'\\]"
 reason = "scipy's public-API check finds the product's scipy.odr stand-in module, which upstream removes in 1.19 and the product keeps as a stand-in"
 
 [[expected]]
 id = "test-only-modules"
 group = "scipy-lib-to-fft"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'DeprecationWarning'>"
 reason = "the test imports scipy's test-only C module _test_deprecation_call, which the product leaves out on purpose; the judge-only binary the roadmap reserves (088) links it"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-ndimage-to-optimize-trustregion_constr"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-processes"
 group = "scipy-optimize-1-1"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
 reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
 
 [[expected]]
 id = "no-processes"
 group = "scipy-optimize-1-2"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
 reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
 
 [[expected]]
 id = "no-fp-exceptions"
 group = "scipy-optimize-2"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
 reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
 
 [[expected]]
 id = "no-processes"
 group = "scipy-optimize-3"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
 reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-optimize-3"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "float32-rounding"
 group = "scipy-signal"
-outcome = "failed"
 match = "^AssertionError:$"
 reason = "two of 483 float32 values miss the test's 1e-5 absolute tolerance by about one float32 step (1.19e-5): wasm's float rounding differs from native's (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-signal-signaltools"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-smoke-a"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-fp-exceptions"
 group = "scipy-smoke-b"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
 reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
 
 [[expected]]
 id = "no-native-id-test-names"
 group = "scipy-smoke-b"
-outcome = "failed"
 match = "has no attribute 'get_native_id'"
 reason = "the runtime's threading names no native thread id on WASI, and these tests make their temporary file names from it (README)"
 
@@ -2128,21 +1773,18 @@ reason = "the runtime's threading names no native thread id on WASI, and these t
 [[expected]]
 id = "no-processes"
 group = "scipy-smoke-b"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
 reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-smoke-b"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-threads-results"
 group = "scipy-smoke-b"
-outcome = "failed"
 match = "^AssertionError:$"
 reason = "a check of work that would run on threads: Matrix Market's parallelism stays 1 (the carried patch reads and writes serially) and qmc's C++ workers cannot start, so their result is unset (README)"
 
@@ -2156,97 +1798,83 @@ reason = "no threads: qmc's C++ workers fail to start and the exception they lea
 [[expected]]
 id = "no-threads"
 group = "scipy-smoke-slow-9"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "wasm32-memory"
 group = "scipy-smoke-slow-9"
-outcome = "failed"
 match = "array is too big|MemoryError|Unable to allocate"
 reason = "wasm32's 4 GiB address space bounds the guest; these tests ask for more (README)"
 
 [[expected]]
 id = "no-fp-exceptions"
 group = "scipy-sparse-1"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
 reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-sparse-csgraph-to-sparse-linalg-eigen"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-threads"
 group = "scipy-spatial"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed"
 reason = "no threads: the runtime starts none on WASI, so a test that starts one fails (README)"
 
 [[expected]]
 id = "no-fp-exceptions"
 group = "scipy-special-2"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
 reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
 
 [[expected]]
 id = "mpmath-tolerance"
 group = "scipy-special-mpmath-10"
-outcome = "failed"
 match = "^AssertionError:$"
 reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
 
 [[expected]]
 id = "mpmath-tolerance"
 group = "scipy-special-mpmath-2"
-outcome = "failed"
 match = "^AssertionError:$"
 reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
 
 [[expected]]
 id = "mpmath-tolerance"
 group = "scipy-special-mpmath-37"
-outcome = "failed"
 match = "^AssertionError:$"
 reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
 
 [[expected]]
 id = "mpmath-tolerance"
 group = "scipy-special-mpmath-6"
-outcome = "failed"
 match = "^AssertionError:$"
 reason = "at a few of thousands of points the guest's value differs from mpmath's: Airy Ai' and Bi at one point each by 1.2e-4 relative (the test allows 1e-5), and Bessel Y of order -5.6e25 finite where mpmath gives -inf, since wasm's libm differs from native's (README)"
 
 [[expected]]
 id = "no-processes"
 group = "scipy-stats-1-mgc-3"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes|No module named '_multiprocessing'|_posixsubprocess"
 reason = "no processes: os has no pipe and subprocess is unavailable on WASI, so a process pool or a child interpreter fails (README)"
 
 [[expected]]
 id = "no-fp-exceptions"
 group = "scipy-stats-1-stats-5"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
 reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"
 
 [[expected]]
 id = "fit-flat-likelihood"
 group = "scipy-stats-fit-1"
-outcome = "failed"
 match = "^AssertionError:$"
 reason = "fitting the f distribution to interval-censored data, the first shape parameter barely moves the likelihood: the guest's optimizer stops at 341.2 where native's stops at 290.5 (the other three within 3%), since wasm rounds differently (README)"
 
 [[expected]]
 id = "no-fp-exceptions"
 group = "scipy-stats-fit-2"
-outcome = "failed"
 match = "DID NOT WARN\\. No warnings of type \\(<class 'RuntimeWarning'>|DID NOT RAISE <class '(ValueError|FloatingPointError|scipy\\.special\\._sf_error\\.SpecialFunctionError)'>"
 reason = "wasm has no floating-point exception flags, so an errstate that raises or warns on a division by zero, an invalid value or an overflow sees nothing (README)"

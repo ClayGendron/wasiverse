@@ -1,14 +1,9 @@
-# perl (Perl 5.42.3 + core XS + CPAN + Host::Door)
+# Perl
 
-Reproducibly built for `wasm32-wasip1` from pinned upstream Perl 5.42.3 with zero upstream source patches, core XS extensions, `Cpanel::JSON::XS`, `Text::CSV_XS`, pure-Perl CPAN (`JSON::MaybeXS`, `Text::CSV`, `Algorithm::Diff`), and the canonical `Host::Door::call($bytes)` bridge over `wasiverse_host::call` and exported `host_alloc`.
+The `perl` program, built with a few CPAN modules by `build.sh`. `recipes/` holds what the build
+compiles in for the sandbox, and `tests/` the one-liners `../_verify_upstream.py` runs. [Its
+manual](../../crates/wasiverse-catalog/manuals/perl.txt) says how it behaves.
 
-## Artefacts
-
-- `perl.wasm` (`command` execution model)
-- `perl-reactor.wasm` (`reactor` execution model)
-- `perl-lib.zip` (deterministic pure-Perl standard library + CPAN + `Host/Door.pm` + `/dev/null`)
-- `perl-notices.zip` (elects `Artistic-1.0-Perl`, zero GPL)
-
-## Sandbox refusals
-
-`fork`, `wait`, `waitpid`, `alarm`, `pipe`, `getppid`, `exec`, `system`, backticks, piped `open`, and `%SIG` handlers fail cleanly with a catchable error naming the sandbox instead of trapping WebAssembly linear memory.
+Each night it runs Perl's core tests and those of the modules that come with Perl. [The
+list](../../tests/suites/expected/programs/perl.txt) of what does not pass gives each reason. The
+CPAN modules are not in Perl's source, so their own tests are not run.

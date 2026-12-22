@@ -10,7 +10,6 @@ test_source = true
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.python-barcode-smoke]
 paths = ["tests"]
@@ -20,7 +19,6 @@ fuel = 17_000_000_000
 [[expected]]
 id = "read-only-source"
 group = "python-barcode-smoke"
-outcome = "failed"
 match = "PermissionError: \\[Errno \\d+\\] Operation not permitted: '/upstream-|Read-only file system"
 reason = "the test writes its barcode into tests/test_outputs/ beside its own files in the test source, a read-only grant (README)"
 
@@ -34,13 +32,11 @@ reason = "test_manually.py's module fixture writes its index.html into tests/tes
 [[expected]]
 id = "pillow-no-freetype"
 group = "python-barcode-smoke"
-outcome = "failed"
 match = "cannot import name '_imagingft' from 'PIL'"
 reason = "ImageWriter draws a barcode's text through Pillow's FreeType module, which the set's Pillow is built without (limitations); a PNG without its text, and the SVG writer's text, work"
 
 [[expected]]
 id = "no-dev-null"
 group = "python-barcode-smoke"
-outcome = "failed"
 match = "No such file or directory: '/dev/null'"
 reason = "WASI has no /dev/null, so the test that writes a barcode there fails (README)"

@@ -2,8 +2,8 @@
 made with no request: the guests this tree built are installed from their folder, and the Python
 set this tree staged is linked in place.
 
-The command's output for each example is recorded once in `expected/first_examples.json`; the
-checks hold the command to it, and the conformance suite holds every library to the command.
+The output of each example is recorded once in `expected/first_examples.json`, and the conformance
+suite holds every library, and the command, to it.
 """
 
 from __future__ import annotations
@@ -73,13 +73,14 @@ def first_example(program: str) -> Example:
     raise KeyError(program)
 
 
-def asset_names(program: str) -> list[str]:
-    """The release files of one program, as the release names them."""
+def _files(program: str) -> list[dict[str, str]]:
+    """The release files of one program that a store keeps. A precompiled module is kept in the
+    cache of compiled modules, not in a store."""
     for prog in programs():
         if prog["name"] == program:
             files = prog["files"]
             assert isinstance(files, list)
-            return [str(f["asset_name"]) for f in files if f["role"] != "cwasm"]
+            return [f for f in files if f["role"] != "cwasm"]
     raise KeyError(program)
 
 
@@ -92,13 +93,14 @@ PACK_NOTICES = (
 
 def missing_files(program: str) -> list[str]:
     """The files of `program` this tree has not built or staged: empty when it can be run."""
+    assets = [str(f["asset_name"]) for f in _files(program)]
     if program == "python":
         return [
             f"build/artifacts/{PYTHON_STAGED[asset]}"
-            for asset in asset_names(program)
+            for asset in assets
             if not (TEST_ARTIFACTS_DIR / PYTHON_STAGED[asset]).is_file()
         ]
-    return [f"build/guests/{n}" for n in asset_names(program) if not (GUESTS_DIR / n).is_file()]
+    return [f"build/guests/{n}" for n in assets if not (GUESTS_DIR / n).is_file()]
 
 
 def require_programs(programs: Iterable[str]) -> None:
@@ -118,19 +120,6 @@ def require_programs(programs: Iterable[str]) -> None:
     absent(why, *switches)
 
 
-def _local_paths(program: str) -> dict[str, str]:
-    """Where a store keeps each file of `program`. A precompiled module is kept in the cache of
-    compiled modules, not in a store."""
-    for prog in programs():
-        if prog["name"] == program:
-            files = prog["files"]
-            assert isinstance(files, list)
-            return {
-                str(f["asset_name"]): str(f["local_path"]) for f in files if f["role"] != "cwasm"
-            }
-    raise KeyError(program)
-
-
 def stage(command: Path, store: Path, program: str) -> None:
     """Put `program` in `store` with no request. A guest is installed by the command from the
     folder of built guests, which checks each pin; the Python set is linked where the store keeps
@@ -139,8 +128,9 @@ def stage(command: Path, store: Path, program: str) -> None:
     store file through a symbolic link."""
     if program == "python":
         base = store / release_tag()
-        for asset, local in _local_paths(program).items():
-            target = base / local
+        for entry in _files(program):
+            asset = str(entry["asset_name"])
+            target = base / str(entry["local_path"])
             target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists():
                 source = TEST_ARTIFACTS_DIR / PYTHON_STAGED[asset]
@@ -193,12 +183,3 @@ def command_argv(command: Path, store: Path, ex: Example) -> list[str]:
 def expected() -> dict[str, dict[str, object]]:
     """The command's recorded output for each program's first example."""
     return dict(json.loads(EXPECTED.read_text(encoding="utf-8")))
-
-
-def as_record(ex: Example, status: int | None, stdout: bytes, stderr: bytes) -> dict[str, object]:
-    return {
-        "argv": list(ex.argv),
-        "exit_code": status,
-        "stdout": stdout.decode("utf-8"),
-        "stderr": stderr.decode("utf-8"),
-    }

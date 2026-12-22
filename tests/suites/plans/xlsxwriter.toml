@@ -8,7 +8,6 @@ test_source = true
 wheel = "xlsxwriter-3.2.9-py3-none-any.whl"
 stage_folders = ["xlsxwriter/test"]
 cwd = "/tmp/work"
-markers = []
 cwd_folders = ["xlsxwriter/test/comparison/xlsx_files", "xlsxwriter/test/comparison/images"]
 package_inits = true
 

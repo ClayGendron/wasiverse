@@ -1,0 +1,11 @@
+[pypdf-r/no-processes]
+tests/generic/test_appearance_stream.py::test_appearance_stream__no_rtl_support[arabic_reshaper]
+tests/generic/test_appearance_stream.py::test_appearance_stream__no_rtl_support[bidi]
+tests/generic/test_font.py::test_font_from_font_file_no_fonttools
+tests/test_utils.py::test_rename_kwargs__stacklevel
+
+[pypdf-r/pillow-no-jpeg2k-or-tiff]
+tests/generic/test_image_xobject.py::test_handle_jpx__explicit_decode
+tests/test_filters.py::test_ccittfaxdecode__ccf_inline
+tests/test_reader.py::test_get_images[imagemagick-CCITTFaxDecode.pdf-expected_images5]
+tests/test_workflows.py::test_replace_image

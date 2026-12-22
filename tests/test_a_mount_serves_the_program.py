@@ -187,7 +187,8 @@ def test_a_read_only_mount_answers_as_a_read_only_grant_does(
 ) -> None:
     """The same tree as an in-memory mount and as a read-only grant on disk gives the same
     result or errno for every row; every write is EPERM on both, and on the mount it makes no
-    provider call."""
+    provider call. A file followed by `/.` is ENOTDIR on both, as CPython answers on a POSIX
+    host."""
     rows = _read_only_rows(tmp_path)
     grant = {name: value for name, (value, _) in rows["grant"].items()}
     mount = {name: value for name, (value, _) in rows["mount"].items()}
@@ -195,17 +196,7 @@ def test_a_read_only_mount_answers_as_a_read_only_grant_does(
     for name in WRITE_ROWS:
         assert grant[name] == mount[name] == ["errno", 63], (name, grant[name], mount[name])
     assert {k: (grant[k], mount[k]) for k in grant if grant[k] != mount[k]} == {}
-
-
-def test_a_file_followed_by_slash_dot_is_not_a_folder(
-    artifacts_ready: Path, tmp_path: Path
-) -> None:
-    """`open("a.txt/.")` names a folder inside a file, which a file does not have: CPython on a
-    POSIX host raises NotADirectoryError (ENOTDIR), as it does for `open("a.txt/")`. A grant and
-    a mount give the program the same answer."""
-    rows = _read_only_rows(tmp_path)
-    answers = {side: rows[side]["trailing slash-dot on a file"][0] for side in rows}
-    assert answers == {"grant": ["errno", 54], "mount": ["errno", 54]}, answers
+    assert mount["trailing slash-dot on a file"] == ["errno", 54]
 
 
 ROOT_MOUNT = r"""

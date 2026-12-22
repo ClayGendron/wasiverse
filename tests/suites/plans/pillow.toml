@@ -11,7 +11,6 @@ support_files = ["selftest.py"]
 docstring_modules = ["selftest"]
 extra_sys_path = [".", "Tests/oss-fuzz"]
 cwd = "tree"  # Pillow opens Tests/images/... by relative paths; none of its failures is the folder's
-markers = []
 
 [groups.pillow]
 paths = ["Tests", "checks"]
@@ -28,35 +27,24 @@ reason = "it reads docs/releasenotes/*.rst for a leftover TODO: Pillow's documen
 [[expected]]
 id = "no-mmap"
 group = "pillow"
-outcome = "failed"
 match = 'mmap is unavailable'
 reason = "no mmap: the stand-in raises OSError (README)"
 
 [[expected]]
 id = "no-mmap-silent"
 group = "pillow"
-outcome = "failed"
 match = '^assert None is not None$|^assert 0$'
 reason = "Pillow falls back from mmap silently, so a test that checks for a mapped buffer or readonly == 1 fails on the fallback (README)"
 
 [[expected]]
 id = "builtin-no-file"
 group = "pillow"
-outcome = "failed"
 match = "has no attribute '__file__'"
 reason = "PIL._imaging is a builtin module, without __file__ (README)"
 
 [[expected]]
-id = "wasm32-memory"
-group = "pillow"
-outcome = "failed"
-match = 'Out of memory|MemoryError'
-reason = "python.wasm declares no maximum memory, so wasm32's 4 GiB bounds it; these decompression samples ask for more (README)"
-
-[[expected]]
 id = "open-empty-path"
 group = "pillow"
-outcome = "failed"
 match = "Is a directory: ''"
 reason = "in the guest open('') answers IsADirectoryError (EISDIR), where the test expects FileNotFoundError (README)"
 
@@ -75,20 +63,17 @@ reason = "valgrind reproductions run by hand, not tests: each opens its crash sa
 [[expected]]
 id = "no-resource-module"
 group = "pillow"
-outcome = "failed"
 match = "Unsupported platform for standard library module 'resource'"
 reason = "WASI has no resource module (getrusage), which checks/check_imaging_leaks.py measures memory with (README)"
 
 [[expected]]
 id = "not-pillows-wheel"
 group = "pillow"
-outcome = "failed"
 match = "^AssertionError: assert (\\{|set\\(\\) ==)"
 reason = "checks/check_wheel.py asserts the modules, codecs and features of Pillow's PyPI wheels; the product builds Pillow with zlib and JPEG only"
 
 [[expected]]
 id = "fli-overflow-native"
 group = "pillow"
-outcome = "failed"
 match = "unrecognized data stream contents"
 reason = "checks/check_fli_overflow.py wants the crafted overflow file to load without raising; the repo's oracle, native Pillow 13.0.0, raises the same OSError (EXECUTED, the build), and Pillow's own test commands never run this check (testpaths = Tests): an upstream check that fails natively too, and does not crash in the guest"

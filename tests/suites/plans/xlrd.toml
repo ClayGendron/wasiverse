@@ -9,7 +9,6 @@ wheel = "xlrd-2.0.2-py2.py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.xlrd-smoke]
 paths = ["tests"]
@@ -19,7 +18,6 @@ fuel = 17_000_000_000
 [[expected]]
 id = "no-mmap"
 group = "xlrd-smoke"
-outcome = "failed"
 match = "mmap is unavailable|No module named 'mmap'|^AssertionError: False is not true$"
 reason = "no mmap: the stand-in raises OSError (README); xlrd opens a workbook with mmap, so a test that checks the error a bad workbook raises sees mmap's"
 

@@ -11,7 +11,6 @@
 //! code that writes the cache folder's files itself: whoever may write the folder as its owner
 //! may put any module there.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -75,13 +74,6 @@ pub fn built_in_catalog_toml() -> &'static str {
     wasiverse_catalog::EMBEDDED_MANIFEST_TOML
 }
 
-/// The manual built into the crate under the file name `file`, such as `jq.txt`, or `None` when
-/// no manual has that file name. A catalog names the file of each of its manuals;
-/// [`Wasiverse::manual`] finds one by a program's name.
-pub fn manual_text(file: &str) -> Option<&'static str> {
-    wasiverse_catalog::manual_text(file)
-}
-
 /// The catalog `text` writes as TOML, checked as the built-in one is, for a binding that
 /// words a refusal itself: the error is why the text is refused, with no words before it.
 pub fn catalog_from_toml(text: &str) -> Result<Catalog, String> {
@@ -103,11 +95,6 @@ pub fn catalog_from_json(json: &str) -> Result<Catalog, String> {
 /// [`from_parts`].
 pub fn store_of(root: PathBuf, catalog: Catalog) -> ArtifactStore {
     ArtifactStore::new(root, catalog.into_manifest())
-}
-
-/// What a store error is, for the bindings that name each kind with an error of their own.
-pub fn store_error(e: &crate::StoreError) -> &wasiverse_store::Error {
-    &e.0
 }
 
 /// An engine error without the words its message puts first to name its kind, for a binding
@@ -158,28 +145,6 @@ pub fn leave(session: &crate::Session) {
 /// The handle that waits for `session`'s end.
 pub fn end_watch(session: &crate::Session) -> EndWatch {
     EndWatch(session.shared_machine().clone())
-}
-
-/// The engine's rule for a working directory, for a binding that checks one before it prepares
-/// a program, so that a refused one costs no work: the spelling of `cwd`, then `PWD` among the
-/// names in `env`, then whether one of `served`, the sandbox paths of the call's root, grants
-/// and mounts, serves it. A run and a session check again when they start.
-pub fn check_cwd<'a>(
-    cwd: Option<&str>,
-    env: &BTreeMap<String, String>,
-    served: impl IntoIterator<Item = &'a str>,
-) -> Result<(), Error> {
-    wasiverse_core::cwd::check_cwd(cwd, env, served).map_err(Error::from_core)
-}
-
-/// Refuse in a forked copy of a process whose engine had started, in the words every other
-/// refusal of a fork uses. A binding asks this before it touches anything a parent made: it
-/// reads two atomics and takes no lock, where a thread of the parent may have held any lock at
-/// the fork.
-pub fn check_not_forked() -> Result<(), Error> {
-    wasiverse_core::process::process()
-        .check_not_forked()
-        .map_err(Error::from_core)
 }
 
 /// The refusal a forked child is given, for a binding that knows by its own record that a run

@@ -4,8 +4,8 @@ it there, what a packed wheel holds, and the command it installs, run as `wasive
 
 from __future__ import annotations
 
+import csv
 import email
-import importlib.util
 import io
 import os
 import stat
@@ -24,10 +24,10 @@ from tests._install import (
     built_command,
     check_the_commands,
     check_the_help,
-    check_the_signal,
     clean_env,
     version_line,
 )
+from tests.test_release_archives import load
 
 SCRIPT = REPO_ROOT / "release" / "pack_wheel.py"
 WHEEL_ENV = "WASIVERSE_WHEEL"
@@ -35,11 +35,7 @@ LICENCE_FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 
 
 def _pack_wheel() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("pack_wheel", SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load(SCRIPT, "pack_wheel")
 
 
 def _plain_wheel(
@@ -71,7 +67,7 @@ def test_a_packed_wheel_records_the_command_and_marks_it_executable() -> None:
     pw = _pack_wheel()
     binary = b"\x7fELF not really\n" * 100
     packed = pw.pack(_plain_wheel(), binary, "wasiverse")
-    assert pw.verify_record(packed) == []
+    assert _record_problems(packed) == []
     with zipfile.ZipFile(io.BytesIO(packed)) as z:
         info = z.getinfo("demo-1.0.data/scripts/wasiverse")
         assert z.read(info) == binary
@@ -100,24 +96,23 @@ def test_a_wheel_without_its_licence_or_notices_is_refused() -> None:
             pw.pack(_plain_wheel(licences=kept), b"binary", "wasiverse")
 
 
-def test_the_record_check_names_a_member_that_does_not_match() -> None:
+def _record_problems(wheel: bytes) -> list[str]:
+    """Each member whose bytes do not match its RECORD line, or that has none."""
     pw = _pack_wheel()
-    packed = pw.pack(_plain_wheel(), b"binary", "wasiverse")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(packed)) as src, zipfile.ZipFile(buf, "w") as dst:
-        for info in src.infolist():
-            data = src.read(info)
-            dst.writestr(info, b"VALUE = 2\n" if info.filename.endswith("__init__.py") else data)
-    assert pw.verify_record(buf.getvalue()) == ["demo/__init__.py: RECORD says " + _row(packed)]
-
-
-def _row(wheel: bytes) -> str:
+    problems = []
     with zipfile.ZipFile(io.BytesIO(wheel)) as z:
-        for line in z.read("demo-1.0.dist-info/RECORD").decode().splitlines():
-            name, digest, size = line.split(",")
-            if name == "demo/__init__.py":
-                return f"{digest} {size}"
-    raise AssertionError("no row")
+        record_name = next(n for n in z.namelist() if n.endswith(".dist-info/RECORD"))
+        rows = {r[0]: r for r in csv.reader(io.StringIO(z.read(record_name).decode())) if r}
+        for name in z.namelist():
+            if name == record_name:
+                continue
+            row = rows.get(name)
+            data = z.read(name)
+            if row is None:
+                problems.append(f"{name}: no RECORD line")
+            elif row[1] != pw._record_hash(data) or row[2] != str(len(data)):
+                problems.append(f"{name}: RECORD says {row[1]} {row[2]}")
+    return problems
 
 
 def _fresh_venv(tmp_path: Path, wheel: Path) -> Path:
@@ -171,9 +166,8 @@ def _release_wheel() -> Path:
 
 def test_the_wheel_holds_the_command_licences_and_readme() -> None:
     wheel = _release_wheel()
-    pw = _pack_wheel()
     data = wheel.read_bytes()
-    assert pw.verify_record(data) == []
+    assert _record_problems(data) == []
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         names = z.namelist()
         dist = next(n.split("/")[0] for n in names if n.split("/")[0].endswith(".dist-info"))
@@ -212,17 +206,6 @@ def test_the_wheels_command_passes_from_every_door(tmp_path: Path) -> None:
     check_the_commands([str(scripts / f"python{EXE}"), "-m", "wasiverse"], env, expected, demo)
     # The binary built from this tree, which the wheel's is a release build of.
     check_the_commands([str(cmd)], env, version_line(cmd), demo)
-
-
-def test_the_linux_only_checks_skip_elsewhere(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    demo = DemoCatalog(tmp_path / "demo")
-    monkeypatch.setattr(sys, "platform", "darwin")
-    with pytest.raises(pytest.skip.Exception, match="needs Linux"):
-        check_the_commands(["wasiverse"], {}, b"", demo)
-    with pytest.raises(pytest.skip.Exception, match="needs Linux"):
-        check_the_signal(["wasiverse"], {}, demo)
 
 
 def _without_the_command(wheel: bytes) -> tuple[bytes, bytes, str]:
@@ -272,7 +255,7 @@ def test_the_release_packs_a_built_wheel_with_its_unsigned_command(tmp_path: Pat
         outs.append((out / built.name).read_bytes())
     assert outs[0] == outs[1]
     packed = outs[0]
-    assert pw.verify_record(packed) == []
+    assert _record_problems(packed) == []
     record_hash = pw._record_hash(binary)
     with zipfile.ZipFile(io.BytesIO(packed)) as z:
         dist = next(n.split("/")[0] for n in z.namelist() if ".dist-info/" in n)
@@ -292,10 +275,7 @@ def test_the_release_packs_a_built_wheel_with_its_unsigned_command(tmp_path: Pat
     assert ran.returncode == 0 and ran.stdout.startswith(b"wasiverse "), ran
 
     # The archive, the npm package and the wheel of one row hold one set of bytes.
-    spec = importlib.util.spec_from_file_location("archives", REPO_ROOT / "release" / "archives.py")
-    assert spec and spec.loader
-    a = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(a)
+    a = load(REPO_ROOT / "release" / "archives.py", "archives")
     target = "x86_64-unknown-linux-gnu"
     archive = a.make_archive(target, binary, b"licence", b"readme", b"notices")
     package = tmp_path / "npm"

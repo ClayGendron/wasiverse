@@ -9,7 +9,6 @@ wheel = "annotated_types-0.8.0-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.annotated-types-smoke]
 paths = ["tests"]

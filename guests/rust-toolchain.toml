@@ -1,8 +1,7 @@
-# The Rust the programs with Rust in them (js, jq, rg and utils) build with: the version the release
-# workflow installs as RUST_TOOLCHAIN, with the parts their build scripts use. guests/common/rust.sh
-# reads the channel and makes rustup use it, whatever folder the build runs cargo from; a check
-# fails when this file and the workflow name different versions. The crates under crates/ do not
-# read this file.
+# The Rust the programs with Rust in them (js, jq, rg and utils) build with, and the parts their
+# build scripts use. guests/common/rust.sh reads the channel and makes rustup use it, whatever folder
+# the build runs cargo from. The crates under crates/ use the rust-toolchain.toml at the root, so
+# they can take a new Rust without a rebuild of the programs.
 [toolchain]
 channel = "1.100.0"
 profile = "minimal"

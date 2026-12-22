@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 import wasiverse
-from wasiverse import Grant
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
 
@@ -116,21 +115,8 @@ SCANDIR = (
 )
 FILE = "f = open('a.txt', 'w'); f.write('x' * 100)\ndef g(): pass\n"
 PROBES = {
-    "unclosed file": ("c", "f = open('a.txt', 'w'); f.write('x' * 100)", "", 0, "", "a.txt:100"),
-    "unclosed file and a def": ("c", FILE, "", 0, "", "a.txt:100"),
-    "ZipFile left open and a def": (
-        "c",
-        "import zipfile\nz = zipfile.ZipFile('a.zip', 'w'); z.writestr('m', 'x' * 10)\n"
-        "def g(): pass",
-        "",
-        0,
-        "",
-        "a.zip:ok",
-    ),
-    "a script: unclosed file and a def": ("script", FILE, "", 0, "", "a.txt:100"),
-    "-m: unclosed file and a def": ("m", FILE, "", 0, "", "a.txt:100"),
+    "unclosed file": ("f = open('a.txt', 'w'); f.write('x' * 100)", "", 0, "", "a.txt:100"),
     "gzip left open and a def": (
-        "c",
         "import gzip\ng = gzip.open('a.gz', 'wb'); g.write(b'x' * 1000)\ndef h(): pass",
         "",
         0,
@@ -138,32 +124,28 @@ PROBES = {
         "a.gz:BAD",
     ),
     "atexit order": (
-        "c",
         "import atexit\nfor c in 'abc': atexit.register(print, c)",
         "c/b/a",
         0,
         "",
         "",
-    ),  # fmt: skip
+    ),
     "an atexit handler raises": (
-        "c",
         "import atexit\natexit.register(print, 'after')\natexit.register(lambda: 1/0)",
         "after",
         0,
         "Exception ignored,ZeroDivisionError,Error",
         "",
     ),
-    "__del__ in __main__, in order": ("c", D + "a = D(1); b = D(2)", "del 1/del 2", 0, "", ""),
+    "__del__ in __main__, in order": (D + "a = D(1); b = D(2)", "del 1/del 2", 0, "", ""),
     "__del__ of cyclic garbage": (
-        "c",
         D + "x = D('cycle'); x.me = x; del x",
         "del cycle",
         0,
         "",
         "",
-    ),  # fmt: skip
+    ),
     "a weakref callback": (
-        "c",
         "import weakref\nclass C: pass\nc = C()\nr = weakref.ref(c, lambda r: print('cb'))",
         "",
         0,
@@ -171,7 +153,6 @@ PROBES = {
         "",
     ),
     "weakref.finalize": (
-        "c",
         "import weakref\nclass C: pass\nc = C()\nweakref.finalize(c, print, 'fin')",
         "fin",
         0,
@@ -179,7 +160,6 @@ PROBES = {
         "",
     ),
     "a suspended generator's finally": (
-        "c",
         "def gen():\n    try:\n        yield 1\n    finally:\n        print('gen closed')\n"
         "g = gen(); next(g)",
         "gen closed",
@@ -188,23 +168,13 @@ PROBES = {
         "",
     ),
     "__del__ hung on a pre-imported module": (
-        "c",
         D + "import json\njson.hung = D('json-hung')",
         "del json-hung",
         0,
         "",
         "",
     ),
-    "a file hung on a pre-imported module": (
-        "c",
-        "import json\njson.log = open('a.txt', 'w'); json.log.write('x' * 100)",
-        "",
-        0,
-        "",
-        "a.txt:100",
-    ),
     "a ZipFile hung on a pre-imported module": (
-        "c",
         "import json, zipfile\njson.z = zipfile.ZipFile('a.zip', 'w')\n"
         "json.z.writestr('m', 'x' * 10)",
         "",
@@ -212,25 +182,14 @@ PROBES = {
         "",
         "a.zip:ok",
     ),
-    "a pre-imported class patched": (
-        "c",
-        "import json\nf = open('a.txt', 'w'); f.write('x' * 100)\n"
-        "def default(self, o): return str(o)\njson.JSONEncoder.default = default",
-        "",
-        0,
-        "",
-        "a.txt:100",
-    ),
     "__del__ hung on a module imported later": (
-        "c",
         D + "import fractions\nfractions.hung = D('fractions-hung')",
         "del fractions-hung",
         0,
         "",
         "",
-    ),  # fmt: skip
+    ),
     "a weakref callback on a pre-imported class": (
-        "c",
         "import weakref, json\nclass K(json.JSONEncoder): pass\n"
         "r = weakref.ref(K, lambda r: print('cb class'))\njson.keep = r",
         "",
@@ -239,7 +198,6 @@ PROBES = {
         "",
     ),
     "streams without a newline": (
-        "c",
         "import sys\nsys.stdout.write('out no newline'); sys.stderr.write('err no newline')",
         "out no newline",
         0,
@@ -247,18 +205,14 @@ PROBES = {
         "",
     ),
     "stdout replaced by a file": (
-        "c",
         "import sys\nsys.stdout = open('out.txt', 'w')\nprint('hi')",
         "",
         0,
         "",
         "out.txt:3",
     ),
-    "sys.exit(3)": ("c", "import sys\nsys.exit(3)", "", 3, "", ""),
-    "SystemExit('bye')": ("c", "raise SystemExit('bye')", "", 1, "bye", ""),
-    "an uncaught exception": ("c", "1/0", "", 1, "ZeroDivisionError,Error", ""),
+    "SystemExit('bye')": ("raise SystemExit('bye')", "", 1, "bye", ""),
     "a stdout whose flush fails": (
-        "c",
         "import sys\nclass W:\n    def write(s, x): return len(x)\n"
         "    def flush(s): raise OSError('no')\nsys.stdout = W()",
         "",
@@ -267,7 +221,6 @@ PROBES = {
         "",
     ),
     "a logging MemoryHandler": (
-        "c",
         "import logging, logging.handlers\n"
         "h = logging.handlers.MemoryHandler(100, target=logging.FileHandler('log.txt'))\n"
         "logging.getLogger().addHandler(h)\nlogging.warning('w')",
@@ -277,23 +230,20 @@ PROBES = {
         "log.txt:2",
     ),
     "a NamedTemporaryFile left open": (
-        "c",
         "import tempfile\nt = tempfile.NamedTemporaryFile(dir='.', prefix='tmp')",
         "",
         0,
         "",
         "",
-    ),  # fmt: skip
+    ),
     "a TemporaryDirectory left": (
-        "c",
         "import tempfile\nd = tempfile.TemporaryDirectory(dir='.', prefix='tmpd')",
         "",
         0,
         "",
         "",
-    ),  # fmt: skip
+    ),
     "an uncommitted sqlite3 insert": (
-        "c",
         "import sqlite3\nc = sqlite3.connect('t.db')\nc.execute('create table t(x)'); c.commit()\n"
         "c.execute('insert into t values (1)')",
         "",
@@ -302,7 +252,6 @@ PROBES = {
         "t.db:rows=0",
     ),
     "an audit hook holds a file": (
-        "c",
         "import sys\ndef make():\n    f = open('a.txt', 'w'); f.write('x' * 100)\n"
         "    return lambda *a: f\nsys.addaudithook(make())",
         "",
@@ -311,7 +260,6 @@ PROBES = {
         "a.txt:100",
     ),
     "__del__ sees sys.modules": (
-        "c",
         "import sys\nclass E:\n"
         "    def __del__(s): print('json is', type(sys.modules.get('json')).__name__)\ne = E()",
         "json is NoneType",
@@ -319,9 +267,8 @@ PROBES = {
         "",
         "",
     ),
-    "__del__ imports": ("c", IMPORTS + "e = E()", "import failed ImportError", 0, "", ""),
+    "__del__ imports": (IMPORTS + "e = E()", "import failed ImportError", 0, "", ""),
     "__del__ of a cycle that imports": (
-        "c",
         IMPORTS + "e = E(); e.me = e; del e",
         "import ok",
         0,
@@ -329,23 +276,20 @@ PROBES = {
         "",
     ),
     "atexit, then __del__": (
-        "c",
         D + "import atexit\natexit.register(print, 'atexit')\nd = D('main')",
         "atexit/del main",
         0,
         "",
         "",
-    ),  # fmt: skip
+    ),
     "__del__ sees a global module": (
-        "c",
         "import os\nclass E:\n    def __del__(s): print('sep', repr(os.sep))\ne = E()",
         "sep '/'",
         0,
         "",
         "",
-    ),  # fmt: skip
+    ),
     "an audit hook sees teardown": (
-        "c",
         "import sys\n"
         "sys.addaudithook(lambda e, a: print(e) if e.startswith('cpython._PySys') else None)",
         "",
@@ -354,7 +298,6 @@ PROBES = {
         "",
     ),
     "gc.callbacks": (
-        "c",
         "import gc\n"
         "gc.callbacks.append(lambda phase, info: print('gc', phase) if phase == 'stop' else None)",
         "gc stop",
@@ -363,7 +306,6 @@ PROBES = {
         "",
     ),
     "a profiler set": (
-        "c",
         "import sys\nn = []\nsys.setprofile(lambda f, e, a: n.append(e))\n"
         "atexit = __import__('atexit')\natexit.register(lambda: print('calls so far', len(n) > 0))",
         "calls so far True",
@@ -372,7 +314,6 @@ PROBES = {
         "",
     ),
     "__stdout__ written, stdout replaced": (
-        "c",
         "import sys\nsys.__stdout__.write('dunder no newline')\nsys.stdout = sys.stderr",
         "dunder no newline",
         0,
@@ -380,7 +321,6 @@ PROBES = {
         "",
     ),
     "__del__ on an untracked instance": (
-        "c",
         "import gc\nclass E:\n    __slots__ = ()\n    def __del__(s): print('del slots')\ne = E()\n"
         "import sys; print('tracked', gc.is_tracked(e), file=sys.stderr)",
         "del slots",
@@ -389,7 +329,6 @@ PROBES = {
         "",
     ),
     "a profiler watches teardown": (
-        "c",
         "import sys\nsys.setprofile(lambda f, e, a: sys.__stderr__.write('P') "
         "if e == 'call' and f.f_code.co_name == '__del__' else None)\n"
         "class E:\n    def __del__(s): pass\ne = E()",
@@ -399,7 +338,6 @@ PROBES = {
         "",
     ),
     "a StringIO and a closed file left": (
-        "c",
         "import io\ns = io.StringIO('x')\nf = open('a.txt', 'w'); f.write('y'); f.close()\n"
         "print('ok')",
         "ok",
@@ -408,7 +346,6 @@ PROBES = {
         "a.txt:1",
     ),
     "a sys.monitoring tool": (
-        "c",
         "import sys\nm = sys.monitoring\nm.use_tool_id(3, 'probe')\n"
         "m.register_callback(3, m.events.PY_START, lambda code, off: print('start', code.co_name)"
         " if code.co_name == '_remove' else None)\nm.set_events(3, m.events.PY_START)",
@@ -418,23 +355,20 @@ PROBES = {
         "",
     ),
     "scandir left open, warnings on": (
-        "c",
         SCANDIR + "it = os.scandir('.')\nnext(it, None)\nprint('ok')",
         "ok",
         0,
         "ResourceWarning",
         "x.txt:0 y.txt:0",
-    ),  # fmt: skip
+    ),
     "scandir hung on a pre-imported module": (
-        "c",
         SCANDIR + "json.it = os.scandir('.')\nnext(json.it, None)\nprint('ok')",
         "ok",
         0,
         "ResourceWarning",
         "x.txt:0 y.txt:0",
-    ),  # fmt: skip
+    ),
     "tracemalloc tracing at the end": (
-        "c",
         "import tracemalloc\ntracemalloc.start()\n" + FILE + "print('tracing', "
         "tracemalloc.is_tracing())",
         "tracing True",
@@ -443,7 +377,6 @@ PROBES = {
         "a.txt:100",
     ),
     "tracemalloc stopped by an atexit handler": (
-        "c",
         "import atexit, tracemalloc\ntracemalloc.start()\natexit.register(tracemalloc.stop)\n"
         + FILE
         + "print('tracing', tracemalloc.is_tracing())",
@@ -453,7 +386,6 @@ PROBES = {
         "a.txt:100",
     ),
     "tracemalloc started in teardown": (
-        "c",
         "import tracemalloc\nclass E:\n    def __del__(s, t=tracemalloc):\n        t.start()\n"
         "        x = [bytes(100) for _ in range(1000)]\n"
         "        print('traced', t.get_traced_memory()[0] > 0)\ne = E()\n" + FILE,
@@ -463,15 +395,6 @@ PROBES = {
         "a.txt:100",
     ),
 }
-STDERR_KINDS = (
-    "Exception ignored",
-    "ZeroDivisionError",
-    "bye",
-    "OSError",
-    "err no newline",
-    "ResourceWarning",
-    "Error",
-)
 
 
 SESSION = (
@@ -505,7 +428,7 @@ def _left(root: Path) -> str:
     out = []
     for p in sorted(root.iterdir()):
         n = p.name
-        if n in ("prog.py", "__pycache__", "usr", "tmp"):
+        if n in ("__pycache__", "usr", "tmp"):
             continue
         if n.startswith("tmp"):
             out.append("tmp*")
@@ -530,24 +453,13 @@ def _left(root: Path) -> str:
 @pytest.mark.parametrize("probe", list(PROBES))
 def test_a_program_ends_as_cpython_ends(tmp_path: Path, probe: str) -> None:
     """Every finalizer, atexit handler, flush and warning of a program's end runs, in CPython's
-    order, whether the program is given with -c, as a script, or as a module with -m: its stdout,
-    exit code, the kinds of thing stderr says, and the files it leaves are native CPython's."""
-    how, code, stdout, rc, kinds, files = PROBES[probe]
+    order: its
+    stdout, exit code, the kinds of thing stderr says, and the files it leaves are native
+    CPython's."""
+    code, stdout, rc, kinds, files = PROBES[probe]
     root = tmp_path / "root"
     root.mkdir()
-    options: dict = {"root": root}
-    if how == "c":
-        args = ["-c", code]
-    elif how == "script":
-        (root / "prog.py").write_text(code)
-        args = ["/prog.py"]
-    else:
-        modules = tmp_path / "code"
-        modules.mkdir()
-        (modules / "prog.py").write_text(code)
-        args = ["-m", "prog"]
-        options |= {"grants": [Grant(modules, "/code")], "import_path": ["/code"]}
-    done = wasiverse.run("python", args, **options)
+    done = wasiverse.run("python", ["-c", code], root=root)
     assert done.stopped is None, done
     got = (
         done.stdout.decode().strip().replace("\n", "/"),

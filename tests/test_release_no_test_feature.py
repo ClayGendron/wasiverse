@@ -98,7 +98,7 @@ def test_the_names_read_for_are_those_the_switches_are_spelled_with() -> None:
     assert "pub const TEST_SWITCHES" in node and "TEST_SWITCHES" in names
     # The addon exports `plant_panic` by its JavaScript name, which a check calls.
     planted = (REPO_ROOT / "crates/wasiverse-node/src/planted.rs").read_text(encoding="utf-8")
-    checks = (REPO_ROOT / "crates/wasiverse-node/test/node_bun.test.mjs").read_text("utf-8")
+    checks = (REPO_ROOT / "crates/wasiverse-node/test/options.test.mjs").read_text("utf-8")
     assert "pub fn plant_panic(" in planted and "native.plantPanic(" in checks
     assert "plantPanic" in names
 

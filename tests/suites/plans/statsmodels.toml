@@ -67,7 +67,6 @@ stage_folders = [
 package_inits = true
 support_files = ["statsmodels/conftest.py"]
 cwd = "/tmp/work"
-markers = []
 
 [smoke_cover]
 "statsmodels.datasets" = "statsmodels/regression/tests/test_regression.py"
@@ -95,6 +94,9 @@ files = [
 ]
 reason = "each loads, at import, one of the thirteen datasets the product leaves out for their terms, so the file cannot load and every test in it is lost"
 
+[group_defaults]
+tier = "release"
+
 [groups.statsmodels-smoke]
 paths = [
     "statsmodels/regression/tests/test_regression.py",
@@ -120,32 +122,26 @@ paths = [
     "statsmodels/compat/tests",
     "statsmodels/datasets/tests",
 ]
-tier = "release"
 fuel = 280_000_000_000
 
 [groups.statsmodels-discrete-count-model-1]
 paths = ["statsmodels/discrete/tests/test_count_model.py"]
-tier = "release"
 fuel = 420_000_000_000
 
 [groups.statsmodels-discrete-count-model-2]
 paths = ["statsmodels/discrete/tests/test_count_model.py"]
-tier = "release"
 fuel = 570_000_000_000
 
 [groups.statsmodels-discrete-count-model-3]
 paths = ["statsmodels/discrete/tests/test_count_model.py"]
-tier = "release"
 fuel = 500_000_000_000
 
 [groups.statsmodels-discrete-discrete-1]
 paths = ["statsmodels/discrete/tests/test_discrete.py"]
-tier = "release"
 fuel = 390_000_000_000
 
 [groups.statsmodels-discrete-discrete-2]
 paths = ["statsmodels/discrete/tests/test_discrete.py"]
-tier = "release"
 fuel = 140_000_000_000
 
 [groups.statsmodels-discrete-1]
@@ -155,12 +151,10 @@ paths = [
     "statsmodels/discrete/tests/test_predict.py",
     "statsmodels/discrete/tests/test_sandwich_cov.py",
 ]
-tier = "release"
 fuel = 240_000_000_000
 
 [groups.statsmodels-discrete-2]
 paths = ["statsmodels/discrete/tests/test_truncated_model.py"]
-tier = "release"
 fuel = 480_000_000_000
 
 [groups.statsmodels-distributions-copula-to-duration]
@@ -169,22 +163,18 @@ paths = [
     "statsmodels/distributions/tests",
     "statsmodels/duration/tests",
 ]
-tier = "release"
 fuel = 290_000_000_000
 
 [groups.statsmodels-emplike]
 paths = ["statsmodels/emplike/tests"]
-tier = "release"
 fuel = 680_000_000_000
 
 [groups.statsmodels-gam]
 paths = ["statsmodels/gam/tests"]
-tier = "release"
 fuel = 400_000_000_000
 
 [groups.statsmodels-genmod]
 paths = ["statsmodels/genmod/tests"]
-tier = "release"
 fuel = 590_000_000_000
 
 [groups.statsmodels-graphics-to-multivariate-factor_rotation]
@@ -194,12 +184,10 @@ paths = [
     "statsmodels/miscmodels/tests",
     "statsmodels/multivariate/factor_rotation/tests",
 ]
-tier = "release"
 fuel = 420_000_000_000
 
 [groups.statsmodels-multivariate]
 paths = ["statsmodels/multivariate/tests"]
-tier = "release"
 fuel = 230_000_000_000
 
 [groups.statsmodels-nonparametric-1]
@@ -209,7 +197,6 @@ paths = [
     "statsmodels/nonparametric/tests/test_kde.py",
     "statsmodels/nonparametric/tests/test_kernel_density.py",
 ]
-tier = "release"
 fuel = 490_000_000_000
 
 [groups.statsmodels-nonparametric-2]
@@ -217,22 +204,18 @@ paths = [
     "statsmodels/nonparametric/tests/test_kernel_regression.py",
     "statsmodels/nonparametric/tests/test_kernels.py",
 ]
-tier = "release"
 fuel = 530_000_000_000
 
 [groups.statsmodels-othermod]
 paths = ["statsmodels/othermod/tests"]
-tier = "release"
 fuel = 54_000_000_000
 
 [groups.statsmodels-regression-lme-1]
 paths = ["statsmodels/regression/tests/test_lme.py"]
-tier = "release"
 fuel = 600_000_000_000
 
 [groups.statsmodels-regression-lme-2]
 paths = ["statsmodels/regression/tests/test_lme.py"]
-tier = "release"
 fuel = 390_000_000_000
 
 [groups.statsmodels-regression-1]
@@ -243,7 +226,6 @@ paths = [
     "statsmodels/regression/tests/test_glsar_stata.py",
     "statsmodels/regression/tests/test_predict.py",
 ]
-tier = "release"
 fuel = 91_000_000_000
 
 [groups.statsmodels-regression-2]
@@ -252,7 +234,6 @@ paths = [
     "statsmodels/regression/tests/test_quantile_regression.py",
     "statsmodels/regression/tests/test_recursive_ls.py",
 ]
-tier = "release"
 fuel = 640_000_000_000
 
 [groups.statsmodels-regression-3]
@@ -262,12 +243,10 @@ paths = [
     "statsmodels/regression/tests/test_theil.py",
     "statsmodels/regression/tests/test_tools.py",
 ]
-tier = "release"
 fuel = 400_000_000_000
 
 [groups.statsmodels-robust]
 paths = ["statsmodels/robust/tests"]
-tier = "release"
 fuel = 630_000_000_000
 
 [groups.statsmodels-sandbox-distributions-to-stats-libqsturng]
@@ -282,17 +261,14 @@ paths = [
     "statsmodels/sandbox/tsa/tests",
     "statsmodels/stats/libqsturng/tests",
 ]
-tier = "release"
 fuel = 170_000_000_000
 
 [groups.statsmodels-stats-1-corrpsd-1]
 paths = ["statsmodels/stats/tests/test_corrpsd.py"]
-tier = "release"
 fuel = 630_000_000_000
 
 [groups.statsmodels-stats-1-corrpsd-2]
 paths = ["statsmodels/stats/tests/test_corrpsd.py"]
-tier = "release"
 fuel = 110_000_000_000
 
 [groups.statsmodels-stats-1-1]
@@ -316,23 +292,19 @@ paths = [
     "statsmodels/stats/tests/test_influence.py",
     "statsmodels/stats/tests/test_inter_rater.py",
 ]
-tier = "release"
 fuel = 120_000_000_000
 
 [groups.statsmodels-stats-2-knockoff-1]
 paths = ["statsmodels/stats/tests/test_knockoff.py"]
-tier = "release"
 fuel = 110_000_000_000
 
 [groups.statsmodels-stats-2-knockoff-2]
 # One test past the 480 G bound (510.3 G measured), kept a group of its own: test_sim[tester3-3000-200-3.5-equi]
 paths = ["statsmodels/stats/tests/test_knockoff.py"]
-tier = "release"
 fuel = 770_000_000_000
 
 [groups.statsmodels-stats-2-knockoff-3]
 paths = ["statsmodels/stats/tests/test_knockoff.py"]
-tier = "release"
 fuel = 51_000_000_000
 
 [groups.statsmodels-stats-2-1]
@@ -340,7 +312,6 @@ paths = [
     "statsmodels/stats/tests/test_lilliefors.py",
     "statsmodels/stats/tests/test_limited_iteration_mixin.py",
 ]
-tier = "release"
 fuel = 51_000_000_000
 
 [groups.statsmodels-stats-3]
@@ -349,22 +320,18 @@ paths = [
     "statsmodels/stats/tests/test_meta.py",
     "statsmodels/stats/tests/test_moment_helpers.py",
 ]
-tier = "release"
 fuel = 400_000_000_000
 
 [groups.statsmodels-stats-proportion-1]
 paths = ["statsmodels/stats/tests/test_proportion.py"]
-tier = "release"
 fuel = 450_000_000_000
 
 [groups.statsmodels-stats-proportion-2]
 paths = ["statsmodels/stats/tests/test_proportion.py"]
-tier = "release"
 fuel = 480_000_000_000
 
 [groups.statsmodels-stats-proportion-3]
 paths = ["statsmodels/stats/tests/test_proportion.py"]
-tier = "release"
 fuel = 120_000_000_000
 
 [groups.statsmodels-stats-4]
@@ -388,7 +355,6 @@ paths = [
     "statsmodels/stats/tests/test_tost.py",
     "statsmodels/stats/tests/test_weightstats.py",
 ]
-tier = "release"
 fuel = 300_000_000_000
 
 [groups.statsmodels-tests-to-treatment]
@@ -398,12 +364,10 @@ paths = [
     "statsmodels/tools/validation/tests",
     "statsmodels/treatment/tests",
 ]
-tier = "release"
 fuel = 420_000_000_000
 
 [groups.statsmodels-tsa-ardl]
 paths = ["statsmodels/tsa/ardl/tests"]
-tier = "release"
 fuel = 660_000_000_000
 
 [groups.statsmodels-tsa-arima-estimators-to-tsa-base]
@@ -411,17 +375,14 @@ paths = [
     "statsmodels/tsa/arima/estimators/tests",
     "statsmodels/tsa/base/tests",
 ]
-tier = "release"
 fuel = 79_000_000_000
 
 [groups.statsmodels-tsa-forecasting]
 paths = ["statsmodels/tsa/forecasting/tests"]
-tier = "release"
 fuel = 550_000_000_000
 
 [groups.statsmodels-tsa-holtwinters]
 paths = ["statsmodels/tsa/holtwinters/tests"]
-tier = "release"
 fuel = 510_000_000_000
 
 [groups.statsmodels-tsa-interp-to-tsa-regime_switching]
@@ -429,7 +390,6 @@ paths = [
     "statsmodels/tsa/interp/tests",
     "statsmodels/tsa/regime_switching/tests",
 ]
-tier = "release"
 fuel = 110_000_000_000
 
 [groups.statsmodels-tsa-statespace-1]
@@ -448,7 +408,6 @@ paths = [
     "statsmodels/tsa/statespace/tests/test_exact_diffuse_filtering.py",
     "statsmodels/tsa/statespace/tests/test_exponential_smoothing.py",
 ]
-tier = "release"
 fuel = 540_000_000_000
 
 [groups.statsmodels-tsa-statespace-2]
@@ -467,7 +426,6 @@ paths = [
     "statsmodels/tsa/statespace/tests/test_prediction.py",
     "statsmodels/tsa/statespace/tests/test_representation.py",
 ]
-tier = "release"
 fuel = 230_000_000_000
 
 [groups.statsmodels-tsa-statespace-3]
@@ -476,7 +434,6 @@ paths = [
     "statsmodels/tsa/statespace/tests/test_save.py",
     "statsmodels/tsa/statespace/tests/test_simulate.py",
 ]
-tier = "release"
 fuel = 710_000_000_000
 
 [groups.statsmodels-tsa-statespace-4]
@@ -488,12 +445,10 @@ paths = [
     "statsmodels/tsa/statespace/tests/test_varmax.py",
     "statsmodels/tsa/statespace/tests/test_weights.py",
 ]
-tier = "release"
 fuel = 390_000_000_000
 
 [groups.statsmodels-tsa-stl]
 paths = ["statsmodels/tsa/stl/tests"]
-tier = "release"
 fuel = 190_000_000_000
 
 [groups.statsmodels-tsa-1]
@@ -504,7 +459,6 @@ paths = [
     "statsmodels/tsa/tests/test_arima_process.py",
     "statsmodels/tsa/tests/test_bds.py",
 ]
-tier = "release"
 fuel = 370_000_000_000
 
 [groups.statsmodels-tsa-2]
@@ -513,7 +467,6 @@ paths = [
     "statsmodels/tsa/tests/test_exponential_smoothing.py",
     "statsmodels/tsa/tests/test_seasonal.py",
 ]
-tier = "release"
 fuel = 440_000_000_000
 
 [groups.statsmodels-tsa-3]
@@ -523,12 +476,10 @@ paths = [
     "statsmodels/tsa/tests/test_varma_process.py",
     "statsmodels/tsa/tests/test_x13.py",
 ]
-tier = "release"
 fuel = 700_000_000_000
 
 [groups.statsmodels-tsa-vector_ar]
 paths = ["statsmodels/tsa/vector_ar/tests"]
-tier = "release"
 fuel = 390_000_000_000
 
 [[split]]
@@ -600,21 +551,18 @@ keywords = [
 [[expected]]
 id = "left-out-datasets"
 group = "statsmodels-base-to-datasets"
-outcome = "failed"
 match = "FileNotFoundError: .*statsmodels/datasets/\\w+/"
 reason = "the test loads one of the thirteen datasets the product leaves out for their terms (README)"
 
 [[expected]]
 id = "wasm-is-not-emscripten"
 group = "statsmodels-base-to-datasets"
-outcome = "failed"
 match = "SingularMatrixWarning: The design matrix is rank-deficient|Function is marked as not warning but the following warnings were found"
 reason = "upstream special-cases wasm by sys.platform 'emscripten' (Pyodide); the guest is wasm on WASI, so the case does not apply and the warning upstream expects of wasm (no floating-point exception flags) differs (README)"
 
 [[expected]]
 id = "left-out-datasets"
 group = "statsmodels-discrete-discrete-1"
-outcome = "failed"
 match = "FileNotFoundError: .*statsmodels/datasets/\\w+/"
 reason = "the test loads one of the thirteen datasets the product leaves out for their terms (README)"
 
@@ -628,14 +576,12 @@ reason = "the test loads one of the thirteen datasets the product leaves out for
 [[expected]]
 id = "left-out-datasets"
 group = "statsmodels-discrete-discrete-2"
-outcome = "failed"
 match = "FileNotFoundError: .*statsmodels/datasets/\\w+/"
 reason = "the test loads one of the thirteen datasets the product leaves out for their terms (README)"
 
 [[expected]]
 id = "left-out-datasets"
 group = "statsmodels-emplike"
-outcome = "failed"
 match = "FileNotFoundError: .*statsmodels/datasets/\\w+/"
 reason = "the test loads one of the thirteen datasets the product leaves out for their terms (README)"
 
@@ -649,7 +595,6 @@ reason = "the test loads one of the thirteen datasets the product leaves out for
 [[expected]]
 id = "left-out-datasets"
 group = "statsmodels-genmod"
-outcome = "failed"
 match = "FileNotFoundError: .*statsmodels/datasets/\\w+/"
 reason = "the test loads one of the thirteen datasets the product leaves out for their terms (README)"
 
@@ -663,21 +608,18 @@ reason = "the test loads one of the thirteen datasets the product leaves out for
 [[expected]]
 id = "left-out-datasets"
 group = "statsmodels-graphics-to-multivariate-factor_rotation"
-outcome = "failed"
 match = "FileNotFoundError: .*statsmodels/datasets/\\w+/"
 reason = "the test loads one of the thirteen datasets the product leaves out for their terms (README)"
 
 [[expected]]
 id = "no-processes"
 group = "statsmodels-graphics-to-multivariate-factor_rotation"
-outcome = "failed"
 match = "has no attribute 'pipe'|does not support processes"
 reason = "no processes: os has no pipe on WASI, so a multiprocessing pool fails (README)"
 
 [[expected]]
 id = "left-out-datasets"
 group = "statsmodels-smoke"
-outcome = "failed"
 match = "FileNotFoundError: .*statsmodels/datasets/\\w+/"
 reason = "the test loads one of the thirteen datasets the product leaves out for their terms (README)"
 
@@ -691,7 +633,6 @@ reason = "the test loads one of the thirteen datasets the product leaves out for
 [[expected]]
 id = "upstream-xfail-platform"
 group = "statsmodels-stats-4"
-outcome = "failed"
 match = "class: TestTTPowerOneS1, key: alpha"
 reason = "upstream xfails this alpha solve on Windows and macOS with recent scipy; the guest is neither, so it fails here as it does there unmarked"
 
@@ -705,7 +646,6 @@ reason = "the test loads one of the thirteen datasets the product leaves out for
 [[expected]]
 id = "pandas-inplace-deprecated"
 group = "statsmodels-graphics-to-multivariate-factor_rotation"
-outcome = "failed"
 match = "Pandas4Warning: The inplace keyword in"
 reason = "pandas 3.1.0 deprecates the inplace keyword (Pandas4Warning), which statsmodels 0.15.0 passes, and the test sees the warning as an error; the same natively (upstream: statsmodels' next release)"
 
@@ -719,6 +659,5 @@ reason = "pandas 3.1.0 deprecates the inplace keyword (Pandas4Warning), which st
 [[expected]]
 id = "pandas-inplace-deprecated"
 group = "statsmodels-tsa-statespace-2"
-outcome = "failed"
 match = "Pandas4Warning: The inplace keyword in"
 reason = "pandas 3.1.0 deprecates the inplace keyword (Pandas4Warning), which statsmodels 0.15.0 passes, and the test sees the warning as an error; the same natively (upstream: statsmodels' next release)"

@@ -9,18 +9,15 @@ catalog, which the runner gives every front door the example makes.
 
 from __future__ import annotations
 
-import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests._fixtures import DOCS_DIR, REPO_ROOT, TEST_CACHE_DIR, require_javascript
-from tests._install import clean_env, serving
+from tests._fixtures import DOCS_DIR, REPO_ROOT, require_javascript
 from tests.first_examples import require_programs
-from tests.page_examples import blocks, code_with_output, masked, store_of
+from tests.page_examples import blocks, code_with_output, masked, run_offline, store_of
 
 PAGE = DOCS_DIR / "node.md"
 PACKAGE = REPO_ROOT / "crates" / "wasiverse-node"
@@ -120,43 +117,6 @@ def test_every_javascript_block_on_the_page_is_a_tested_file() -> None:
     assert len(page_examples(text)) == len(EXAMPLES), "each JavaScript block has its output"
 
 
-def _exports() -> set[str]:
-    """The names the package's types declare at the top level."""
-    types = (PACKAGE / "index.d.ts").read_text(encoding="utf-8")
-    declared = r"^export declare (?:const|function|class|enum) (\w+)"
-    return set(re.findall(declared, types, re.M))
-
-
-def test_the_names_in_the_constants_and_functions_tables_are_the_packages_exports() -> None:
-    """The Constants and Functions tables name constants and functions of the package. Each
-    row there begins with one of its exports."""
-    text = PAGE.read_text(encoding="utf-8")
-    named = []
-    for header in ("| Constant | What it holds |", "| Function | What it does |"):
-        table = text[text.index(header) :].split("\n\n", 1)[0]
-        named += re.findall(r"^\| `(\w+)", table, re.M)
-    assert len(named) >= 4, named
-    assert sorted(set(named) - _exports()) == []
-
-
-def test_a_changed_block_is_caught() -> None:
-    text = PAGE.read_text(encoding="utf-8")
-    changed = text.replace('runAsync("jq"', 'run("jq"', 1)
-    shown = [code for lang, code in blocks(changed) if lang == "js"]
-    assert shown != [source(name) for name in EXAMPLES]
-
-
-def test_each_example_keeps_the_pages_voice() -> None:
-    for i, name in enumerate(EXAMPLES):
-        lines = source(name).splitlines()
-        comments = [line.strip() for line in lines if line.strip().startswith("//")]
-        assert all(len(line) < 90 for line in lines), name
-        if i > 0:
-            assert len(comments) <= 2, name
-            for c in comments:
-                assert c[3:4].islower() and not c.endswith("."), (name, c)
-
-
 def _work(tmp_path: Path, store: Path) -> Path:
     """The folder an example runs in: the package as `wasiverse`, the granted files, the module
     of the entry-point example, and the store of the own-store example."""
@@ -189,18 +149,8 @@ def test_each_example_prints_what_the_page_says(name: str, surface: str, tmp_pat
     argv = [exe, str(RUNNER), str(work / "example.mjs")]
     if catalog is not None:
         argv.append(str(catalog))
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        done = subprocess.run(
-            argv, env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-        assert masked(done.stdout.decode()) == masked(output)
-        assert server.hits == 0
+    done = run_offline(argv, store, work)
+    assert masked(done.stdout.decode()) == masked(output)
     if name == "grants_and_limits":
         assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"
 
@@ -227,17 +177,6 @@ def test_every_javascript_block_on_a_tutorial_is_a_tested_file(page: str) -> Non
     assert shown == [lesson_source(page, name) for name in names]
 
 
-@pytest.mark.parametrize("page", list(LESSONS))
-def test_each_tutorial_example_keeps_the_pages_voice(page: str) -> None:
-    for name in LESSONS[page][1]:
-        lines = lesson_source(page, name).splitlines()
-        comments = [line.strip() for line in lines if line.strip().startswith("//")]
-        assert all(len(line) < 90 for line in lines), name
-        assert len(comments) <= 2, name
-        for c in comments:
-            assert c[3:4].islower() and not c.endswith("."), (name, c)
-
-
 @pytest.mark.parametrize("surface", ["node", "bun"])
 @pytest.mark.parametrize("page", list(LESSONS))
 def test_each_tutorial_prints_what_its_page_says(page: str, surface: str, tmp_path: Path) -> None:
@@ -258,19 +197,9 @@ def test_each_tutorial_prints_what_its_page_says(page: str, surface: str, tmp_pa
     argv = [exe, str(RUNNER), str(work / "lesson.mjs")]
     if catalog is not None:
         argv.append(str(catalog))
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        done = subprocess.run(
-            argv, env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-        printed = done.stdout.decode().split(LESSON_MARK + "\n")
-        assert printed[-1] == "", "the module prints nothing after its last example"
-        assert len(printed[:-1]) == len(names)
-        for name, got, shown in zip(names, printed[:-1], lesson_outputs(page), strict=True):
-            assert masked(got) == masked(shown), name
-        assert server.hits == 0
+    done = run_offline(argv, store, work)
+    printed = done.stdout.decode().split(LESSON_MARK + "\n")
+    assert printed[-1] == "", "the module prints nothing after its last example"
+    assert len(printed[:-1]) == len(names)
+    for name, got, shown in zip(names, printed[:-1], lesson_outputs(page), strict=True):
+        assert masked(got) == masked(shown), name

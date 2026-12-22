@@ -5,8 +5,10 @@
 //! `toy` and `twin` have sessions and snapshots, `quiet` has sessions alone, and `plain` has
 //! neither. The package listing is checked on the built-in catalog.
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse::{Cache, WasiverseOptions};
@@ -14,20 +16,15 @@ use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasive
 use wasiverse::{SessionEnd, ShutdownOutcome, StopReason};
 use wasiverse_catalog::sha256_hex;
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
+use common::{empty_wasm, fixture};
 
 fn reactor() -> Vec<u8> {
-    let path = repo_root().join("crates/wasiverse-node/test/fixtures/session_program.wat");
-    wat::parse_file(path).unwrap()
+    common::node_fixture("session_program.wat")
 }
 
 /// The conformance suite's session program, whose `d` turns send their code as a host frame.
 fn door_reactor() -> Vec<u8> {
-    wat::parse_file(repo_root().join("conformance/fixtures/session_reactor.wat")).unwrap()
+    fixture("session_reactor.wat")
 }
 
 fn entry(
@@ -37,101 +34,49 @@ fn entry(
     snapshots: bool,
     file: (&str, &[u8]),
 ) -> String {
-    let (role, bytes) = file;
-    format!(
-        r#"
-[[programs]]
-name = "{name}"
-aliases = [{aliases}]
-version = "1.0"
-tier = 3
-exec_model = "command"
-description = "a program written for these checks"
-license = "MIT"
-upstream = "{name} 1.0"
-tools = false
-sessions = {sessions}
-snapshots = {snapshots}
-
-[[programs.files]]
-role = "{role}"
-asset_name = "{name}.wasm"
-local_path = "{name}/{name}.wasm"
-size_bytes = {size}
-sha256 = "{sha}"
-"#,
-        size = bytes.len(),
-        sha = sha256_hex(bytes),
-    )
+    let flags = format!(
+        "aliases = [{aliases}]\nsessions = {sessions}\nsnapshots = {snapshots}\ntools = false"
+    );
+    common::program_toml(name, &flags, file.0, file.1)
 }
 
 /// A front door over `store`, whose catalog holds the four programs and whose folder holds
 /// the files their runs read.
 fn front_door(store: &Path) -> Wasiverse {
     let reactor = reactor();
-    let command =
-        wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start")))"#)
-            .unwrap();
-    let mut toml = String::from(
-        "schema_version = 1\nrelease_tag = \"v0.1.0\"\nwasmtime_version = \"51.0\"\n\
-         base_url = \"https://example.invalid\"\n",
-    );
-    toml.push_str(&entry(
-        "toy",
-        "\"toy-alias\"",
-        true,
-        true,
-        ("reactor", &reactor),
-    ));
-    toml.push_str(&entry("twin", "", true, true, ("reactor", &reactor)));
-    toml.push_str(&entry("quiet", "", true, false, ("reactor", &reactor)));
-    toml.push_str(&entry("plain", "", false, false, ("plain", &command)));
+    let command = empty_wasm();
+    let plain = entry("plain", "", false, false, ("plain", &command));
     // Notices a download keeps and a run never reads; the store does not hold them here.
-    toml.push_str(&format!(
+    let notices = format!(
         "\n[[programs.files]]\nrole = \"notices\"\nasset_name = \"plain-notices.zip\"\n\
          local_path = \"plain/plain-notices.zip\"\nsize_bytes = 3\nsha256 = \"{}\"\n",
         sha256_hex(b"abc")
-    ));
+    );
     for (name, bytes) in [
         ("toy", &reactor),
         ("twin", &reactor),
         ("quiet", &reactor),
         ("plain", &command),
     ] {
-        let dir = store.join("v0.1.0").join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
+        common::install(store, name, bytes);
     }
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.to_path_buf());
-        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    common::catalog_door(
+        store,
+        &[
+            entry("toy", "\"toy-alias\"", true, true, ("reactor", &reactor)),
+            entry("twin", "", true, true, ("reactor", &reactor)),
+            entry("quiet", "", true, false, ("reactor", &reactor)),
+            plain + &notices,
+        ],
+    )
 }
 
 /// A front door over `store` whose one program, `doorman`, has sessions and the host door.
 fn door_front_door(store: &Path) -> Wasiverse {
     let doorman = door_reactor();
-    let mut toml = String::from(
-        "schema_version = 1\nrelease_tag = \"v0.1.0\"\nwasmtime_version = \"51.0\"\n\
-         base_url = \"https://example.invalid\"\n",
-    );
+    common::install(store, "doorman", &doorman);
     let program = entry("doorman", "", true, false, ("reactor", &doorman));
-    toml.push_str(&program.replace("tools = false", "tools = true"));
-    let dir = store.join("v0.1.0").join("doorman");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.to_path_buf());
-        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    common::catalog_door(store, &[program.replace("tools = false", "tools = true")])
 }
 
 fn fork_of(image: &Snapshot) -> SessionOptions {
@@ -612,8 +557,7 @@ fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasivers
     zip.write_all(b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n")
         .unwrap();
     let stdlib = zip.finish().unwrap().into_inner();
-    let guest = wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start")))"#)
-        .unwrap();
+    let guest = empty_wasm();
     let files: [(&str, &str, &[u8]); 3] = [
         ("plain", "python.wasm", &guest),
         ("stdlib", "python-stdlib.zip", &stdlib),

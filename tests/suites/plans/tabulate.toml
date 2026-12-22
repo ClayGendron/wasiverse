@@ -9,7 +9,6 @@ wheel = "tabulate-0.10.0-py3-none-any.whl"
 stage_folders = ["test"]
 extra_sys_path = ["test"]
 cwd = "tree"
-markers = []
 
 [groups.tabulate-smoke]
 paths = ["test"]
@@ -20,7 +19,6 @@ fuel = 27_000_000_000
 [[expected]]
 id = "no-processes"
 group = "tabulate-smoke"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 

@@ -34,10 +34,13 @@ stage_folders = [
 ]
 support_files = ["networkx/conftest.py"]
 cwd = "tree"
-markers = []
 args = ["--runslow"]
 opt_in_skips = ["need --runslow option to run"]
 package_inits = true
+
+[group_defaults]
+tier = "release"
+release_by = "path"
 
 [groups.networkx-smoke]
 paths = [
@@ -49,14 +52,10 @@ fuel = 44_000_000_000
 
 [groups.networkx-r-approximation-1]
 paths = ["networkx/algorithms/approximation/tests/test_traveling_salesman.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.networkx-r-approximation-2]
 paths = ["networkx/algorithms/approximation/tests/test_kcomponents.py"]
-tier = "release"
-release_by = "path"
 fuel = 160_000_000_000
 
 [groups.networkx-r-approximation-3]
@@ -74,14 +73,10 @@ paths = [
     "networkx/algorithms/approximation/tests/test_treewidth.py",
     "networkx/algorithms/approximation/tests/test_vertex_cover.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 75_000_000_000
 
 [groups.networkx-r-flow-1]
 paths = ["networkx/algorithms/flow/tests/test_maxflow_large_graph.py"]
-tier = "release"
-release_by = "path"
 fuel = 96_000_000_000
 
 [groups.networkx-r-flow-2]
@@ -91,14 +86,10 @@ paths = [
     "networkx/algorithms/flow/tests/test_mincost.py",
     "networkx/algorithms/flow/tests/test_networksimplex.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 800_000_000_000
 
 [groups.networkx-r-tree]
 paths = ["networkx/algorithms/tree/tests"]
-tier = "release"
-release_by = "path"
 fuel = 480_000_000_000
 
 [groups.networkx-r-alg-1]
@@ -115,14 +106,10 @@ paths = [
     "networkx/algorithms/minors/tests",
     "networkx/algorithms/operators/tests",
 ]
-tier = "release"
-release_by = "path"
 fuel = 810_000_000_000
 
 [groups.networkx-r-alg-2]
 paths = ["networkx/algorithms/shortest_paths/tests", "networkx/algorithms/traversal/tests"]
-tier = "release"
-release_by = "path"
 fuel = 96_000_000_000
 
 [groups.networkx-r-root-1]
@@ -185,20 +172,14 @@ paths = [
     "networkx/algorithms/tests/test_walks.py",
     "networkx/algorithms/tests/test_wiener.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 530_000_000_000
 
 [groups.networkx-r-classes]
 paths = ["networkx/classes/tests"]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.networkx-r-generators]
 paths = ["networkx/generators/tests"]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.networkx-r-other]
@@ -209,21 +190,15 @@ paths = [
     "networkx/readwrite/tests",
     "networkx/utils/tests",
 ]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.networkx-r-tests]
 paths = ["networkx/tests"]
-tier = "release"
-release_by = "path"
 fuel = 77_000_000_000
 
 [groups.networkx-r-doc]
 docstring_packages = ["networkx"]
 docstring_not_selected = ["networkx.readwrite.p2g", "networkx.drawing.nx_agraph", "networkx.drawing.nx_pydot"]
-tier = "release"
-release_by = "path"
 fuel = 160_000_000_000
 
 [[trap]]
@@ -236,21 +211,18 @@ ends = "out of fuel"
 [[expected]]
 id = "counted-clock"
 group = "networkx-r-root-1"
-outcome = "failed"
 match = "assert \\d\\.\\d+e-0\\d > \\d\\.\\d+e-0\\d|assert 3850070400 > 3850070400|Lists differ: \\[1, 2, 3\\] != \\[1, 2\\]|^assert 8\\.0 is None$"
 reason = "the guest's clock is the judge's counted clock (each read advances it one microsecond), so a test that times a sleep or a timeout, or expects two timestamps a second apart, sees other times than a wall clock gives (README)"
 
 [[expected]]
 id = "no-threads"
 group = "networkx-r-other"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed|start_new_thread|unable to start watchdog thread|TqdmMonitorWarning|instances still in existence|'NoneType' object does not support the context manager protocol"
 reason = "no threads: the guest cannot start one (README), so tqdm's monitor and write locks are absent too"
 
 [[expected]]
 id = "doctest-output"
 group = "networkx-r-doc"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring example whose printed output differs in the guest under the stdlib's doctest runner with upstream's flags (README)"
 

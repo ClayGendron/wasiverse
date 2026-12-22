@@ -1,8 +1,8 @@
 # Sourced by the build scripts of the programs with Rust in them, with REPO_ROOT set. It reads the
-# Rust version from guests/rust-toolchain.toml, the one the release workflow installs, and makes
-# every rustup proxy (cargo, rustc, rustfmt, clippy) use it for the rest of the build. It installs
-# nothing: when the version, rustfmt, clippy or the wasm32-wasip1 target is missing, it stops in
-# one line that names the rustup command to run.
+# Rust version from guests/rust-toolchain.toml, and makes every rustup proxy (cargo, rustc,
+# rustfmt, clippy) use it for the rest of the build. It installs nothing: when the version,
+# rustfmt, clippy or the wasm32-wasip1 target is missing, it stops in one line that names the
+# rustup command to run.
 GUEST_RUST="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$REPO_ROOT/guests/rust-toolchain.toml")"
 if [ -z "$GUEST_RUST" ]; then
   echo "guests/common/rust.sh: guests/rust-toolchain.toml names no channel" >&2

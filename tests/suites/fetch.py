@@ -1,5 +1,8 @@
 """Fetch what one shard of the suites reads: `python -m tests.suites.fetch --shard NAME`.
 
+The program the shard tests goes to the store. A shard of another program than Python then reads
+the archives `programs.py` names, by their lines in guests/SHA256SUMS, and nothing below.
+
 The pytest kit (`plans/kit.txt`) goes to build/suites/kit/; each source tarball a shard's
 families read goes to downloads/<name>, unpacked into build/ with tarfile's `data` filter and
 patched with the patches the build carries (`scripts/steps/apply_patches.sh`, the applier the
@@ -28,7 +31,8 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from tests.suites import package_suites, places, shards, sources
+import wasiverse
+from tests.suites import package_suites, places, programs, shards, sources
 from tests.suites import pytest_suites as upstream
 
 DOWNLOAD_SCRIPT = places.REPO / "scripts" / "00_download.sh"
@@ -204,18 +208,13 @@ def fetch_files(wheels: list[str], extras: list[str]) -> list[str]:
     return errors
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m tests.suites.fetch")
-    parser.add_argument("--shard", required=True, help="a shard of shards.toml")
-    args = parser.parse_args(argv)
-    plan = shards.load()
-    if args.shard not in plan:
-        print(f"error: no shard {args.shard} in shards.toml", file=sys.stderr)
-        return 2
-    groups = set(plan[args.shard].groups)
-    if not groups:
-        print(f"nothing to fetch: shard {args.shard} runs no group")
-        return 0
+def fetch_archives(groups: set[str]) -> list[str]:
+    """The archives the groups of JavaScript and Perl read."""
+    found = {programs.pinned(programs.GROUPS[group][0].source) for group in groups}
+    return [e for sha, name, url in found if (e := fetch(sha, url, places.DOWNLOADS, name))]
+
+
+def fetch_for_python(groups: set[str]) -> list[str]:
     configs = upstream.load_all()
     components = shard_components(groups, configs)
     errors: list[str] = []
@@ -225,6 +224,24 @@ def main(argv: list[str] | None = None) -> int:
         errors = fetch_trees(components)
     if not errors:
         errors = fetch_files(*shard_files(groups, configs))
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m tests.suites.fetch")
+    parser.add_argument("--shard", required=True, help="a shard of shards.toml")
+    args = parser.parse_args(argv)
+    plan = shards.load()
+    if args.shard not in plan:
+        print(f"error: no shard {args.shard} in shards.toml", file=sys.stderr)
+        return 2
+    groups = set(plan[args.shard].groups)
+    program = plan[args.shard].program
+    wasiverse.download(program)
+    if not groups:
+        print(f"nothing more to fetch: shard {args.shard} runs no group")
+        return 0
+    errors = fetch_for_python(groups) if program == "python" else fetch_archives(groups)
     for e in errors:
         print(e, file=sys.stderr)
     return 1 if errors else 0

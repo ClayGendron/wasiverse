@@ -58,3 +58,11 @@ cKDTree.query -> 0.221095584 0.299865876 0.300939377 [[17, 15, 6]]
 ConvexHull.volume -> 0.395745532
 Delaunay simplices -> 29
 linkage -> 0.193292065 0.237241754 0.400046111 0.575440105 0.639543953 0.782360791 0.895491246
+L-BFGS-B -> success=True x=1 1 fun<1e-12=True
+SLSQP -> success=True x=1.4 1.7 fun=0.8
+root hybr -> success=True x=0.841164 0.158836
+brentq -> 2.09455
+linprog -> status=0 x=10 -3 fun=-22
+linear_sum_assignment -> [[0, 1, 2], [1, 0, 2]]
+quad -> 0.0934076
+odeint -> 0.135887 1.32721 -0.421909 0.492816

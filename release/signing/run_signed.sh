@@ -4,9 +4,9 @@
 #     sh release/signing/run_signed.sh [--keep <folder> | --ready <folder>] <signed command> \
 #       [<folder of the release's jq files>]
 #
-# Under the hardened runtime a process may not make writable memory executable without its
-# entitlement, and the engine does exactly that for the code it compiles and for the precompiled
-# code it loads. So the command downloads jq (from the folder when given, else from the
+# Under the hardened runtime a process may not make writable memory executable, nor map a file
+# that is not signed as code, without an entitlement for each. The engine does the first for the
+# code it compiles, and the second for the precompiled code it loads. So the command downloads jq (from the folder when given, else from the
 # catalog's release), runs `jq -n 1` with an empty module cache, which must compile it
 # (`compiled` 1, `loaded_from_cache` 0), and again with the cache the download filled, which must load it
 # precompiled (`compiled` 0, `loaded_from_cache` 1). Each run's JSON is read by judge_run.py, as JSON.

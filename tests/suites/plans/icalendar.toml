@@ -13,7 +13,6 @@ wheel = "icalendar-7.3.2-py3-none-any.whl"
 stage_folders = ["src/icalendar/tests"]
 support_files = ["funding.json"]
 cwd = "tree"
-markers = []
 
 [package_paths]
 "icalendar" = "src/icalendar"
@@ -58,7 +57,6 @@ fuel = 860_000_000_000
 [[expected]]
 id = "examples-beside-the-package"
 group = "icalendar-r"
-outcome = "failed"
 match = "Not a directory: '\\S*\\.zip/icalendar/tests/"
 reason = "Component.example() reads its .ics files from icalendar/tests/ beside the package; the zip leaves the tests out and a path into the zip is not a folder, so it raises (README)"
 
@@ -72,34 +70,29 @@ reason = "these tests' fixtures read an example calendar beside the package, as 
 [[expected]]
 id = "sdist-lacks-data"
 group = "icalendar-r"
-outcome = "failed"
 match = "No such file or directory: '/upstream-icalendar/tree/generate_windows_to_olson_mapping.py'"
 reason = "the icalendar sdist does not carry generate_windows_to_olson_mapping.py, the script these tests run; only a git checkout has it (README)"
 
 [[expected]]
 id = "no-threads"
 group = "icalendar-r"
-outcome = "failed"
 match = "can't start new thread"
 reason = "no threads: the test starts several to import the zones at once, and starting one raises RuntimeError (README)"
 
 [[expected]]
 id = "dateutil-bundled-zones"
 group = "icalendar-r"
-outcome = "failed"
 match = "Atlantic/Jan_Mayen"
 reason = "the guest has no system zone folder, so dateutil's gettz reads the zone tarball dateutil bundles, where Arctic/Longyearbyen is a link that keeps its target's name, Atlantic/Jan_Mayen; natively the system's file keeps its own name (README)"
 
 [[expected]]
 id = "module-named-by-its-stage"
 group = "icalendar-r"
-outcome = "failed"
 match = "assert 'tests\\.test_with_doctest' in \\["
 reason = "the test expects its own module among the package's modules; the tests folder is staged without the package's source above it, so pytest's importlib mode names it tests.test_with_doctest (README)"
 
 [[expected]]
 id = "docs-not-staged"
 group = "icalendar-r"
-outcome = "failed"
 match = "^assert False$"
 reason = "the test looks for README.rst and docs/index.rst beside the test source's src folder; the documentation is not staged, so its examples are not run in the guest (README)"

@@ -1,0 +1,17 @@
+[pdfminer-six-r/no-cryptography]
+tests/test_tools_dumppdf.py::TestDumpPDF::test_encryption_aes128
+tests/test_tools_dumppdf.py::TestDumpPDF::test_encryption_aes256
+tests/test_tools_pdf2txt.py::TestPdf2Txt::test_encryption_aes128
+tests/test_tools_pdf2txt.py::TestPdf2Txt::test_encryption_aes128m
+tests/test_tools_pdf2txt.py::TestPdf2Txt::test_encryption_aes256
+tests/test_tools_pdf2txt.py::TestPdf2Txt::test_encryption_aes256_r6_owner
+tests/test_tools_pdf2txt.py::TestPdf2Txt::test_encryption_aes256_r6_user
+tests/test_tools_pdf2txt.py::TestPdf2Txt::test_encryption_aes256m
+
+[pdfminer-six-r/no-cjk-cmaps]
+tests/test_cmapdb_security.py::TestCMapSecurity::test_code2cid_key_conversion
+tests/test_cmapdb_security.py::TestCMapSecurity::test_json_format_loading
+tests/test_cmapdb_security.py::TestCMapSecurity::test_unicode_map_json_loading
+tests/test_highlevel_extracttext.py::TestExtractText::test_simple3_with_file
+tests/test_highlevel_extracttext.py::TestExtractText::test_simple3_with_string
+tests/test_pdffont.py::test_get_cmap

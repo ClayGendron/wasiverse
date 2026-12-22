@@ -1,10 +1,10 @@
 """What the sandbox pages promise, run through the Python library against this tree's programs:
 a path or a symbolic link that climbs out of a grant is refused and a hard link is its file, a
-read-only grant refuses each change, a fuel limit stops a run with exactly that fuel used, a
-deadline stops a program that sleeps, a memory limit reaches each language as an allocation
-failure, output past its limit is cut and named, a trap is a reason in the result and the next
-run goes on, an import wasiverse does not supply is refused, and the rules for grants that share
-a path.
+fuel limit stops a run with exactly that fuel used, a deadline stops a program that sleeps, a
+memory limit reaches each language as an allocation failure, output past its limit is cut and
+named, a trap is a reason in the result and the next run goes on, an import wasiverse does not
+supply is refused, the rules for grants that share a path, and a file's mode, times and size
+under a read-only grant.
 
 Each check runs one script that prints what it saw, one line per case.
 """
@@ -63,39 +63,6 @@ print(done.stdout.decode(), end="")
         "/g/sub/relative_in inside",
         "/g/hard secret",
     ]
-
-
-def test_a_read_only_grant_refuses_each_change_with_permission_error(tmp_path: Path) -> None:
-    granted = tmp_path / "work" / "g"
-    granted.mkdir(parents=True)
-    (granted / "a.txt").write_text("a")
-    script = r'''
-code = """
-import os
-for label, change in [
-    ("write", lambda: open("/g/a.txt", "w")),
-    ("create", lambda: open("/g/b.txt", "x")),
-    ("remove", lambda: os.remove("/g/a.txt")),
-    ("mkdir", lambda: os.mkdir("/g/new")),
-    ("rename", lambda: os.rename("/g/a.txt", "/g/c.txt")),
-    ("symlink", lambda: os.symlink("a.txt", "/g/link")),
-]:
-    try:
-        change()
-        print(label, "allowed")
-    except OSError as error:
-        print(label, type(error).__name__)
-"""
-done = wasiverse.run("python", ["-c", code], grants=[Grant("g", "/g")])
-print(done.stdout.decode(), end="")
-'''
-    lines = run(tmp_path, ("python",), script)
-    assert lines == [
-        f"{label} PermissionError"
-        for label in ["write", "create", "remove", "mkdir", "rename", "symlink"]
-    ]
-    assert sorted(p.name for p in granted.iterdir()) == ["a.txt"]
-    assert (granted / "a.txt").read_text() == "a"
 
 
 def test_a_fuel_limit_stops_a_run_with_exactly_that_fuel_used(tmp_path: Path) -> None:

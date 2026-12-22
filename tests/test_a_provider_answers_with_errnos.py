@@ -62,22 +62,12 @@ class _Raises(_Returns):
         raise OSError(getattr(errno, name), f"{name}: {SECRET}")
 
 
-def test_each_errno_is_the_programs_errno_of_that_name(artifacts_ready: Path) -> None:
-    """Each `Errno` member has the value of the program's own errno of that name, and a provider
-    that answers it makes the program raise OSError with that errno."""
-    done = wasiverse.run(
-        "python", ["-c", STAT_EACH, json.dumps(NAMES), "/work"], mounts=[Mount(_Returns(), "/work")]
-    )
-    assert done.exit_code == 0, done
-    same, raised = json.loads(done.stdout)
-    assert same == {e.name: e.value for e in Errno}
-    assert raised == {f"/work/{e.name}": e.value for e in Errno}
-
-
 def test_a_raised_oserror_is_the_answer_of_its_errno(artifacts_ready: Path) -> None:
-    """A provider that raises `OSError` with the host's own errno number for each name gives the
-    program exactly what one returning `Errno[name]` gives (matched by name, since the numbers
-    differ between the host and the program), with no fault, and the exception's message reaches
+    """Each `Errno` member has the value of the program's own errno of that name, and a provider
+    that answers it makes the program raise OSError with that errno. A provider that raises
+    `OSError` with the host's own errno number for each name gives the program exactly what one
+    returning `Errno[name]` gives (matched by name, since the numbers differ between the host and
+    the program), with no fault, and the exception's message reaches
     neither the program nor the result."""
     done = wasiverse.run(
         "python",
@@ -85,7 +75,8 @@ def test_a_raised_oserror_is_the_answer_of_its_errno(artifacts_ready: Path) -> N
         mounts=[Mount(_Returns(), "/r"), Mount(_Raises(), "/o")],
     )
     assert done.exit_code == 0, done
-    _, raised = json.loads(done.stdout)
+    same, raised = json.loads(done.stdout)
+    assert same == {e.name: e.value for e in Errno}
     for base in ("/r", "/o"):
         got = {name: raised[f"{base}/{name}"] for name in NAMES}
         assert got == {e.name: e.value for e in Errno}, (base, got)

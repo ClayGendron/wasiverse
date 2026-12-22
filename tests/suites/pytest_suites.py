@@ -16,6 +16,7 @@ comparisons are one, since their cases alone take a large share of the group's f
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
@@ -27,7 +28,6 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from tests.suites import findings as found_report
 from tests.suites import host_litter, places, sandbox, sources, tiers
 
 HERE = places.PLANS
@@ -175,12 +175,12 @@ class Klass:
 
 
 def klass_of(e: dict) -> Klass:
-    """A class from its TOML table."""
+    """A class from its TOML table. It claims failures unless it says `outcome` or `outcomes`."""
     nodes = e.get("nodes")
     return Klass(
         e["id"],
         e["group"],
-        e.get("outcome", ""),
+        e.get("outcome", "" if "outcomes" in e else "failed"),
         e["match"],
         e["reason"],
         None if nodes is None else tuple(nodes),
@@ -251,6 +251,19 @@ def load(package: str, directory: Path = HERE) -> Config:
     return from_raw(raw, directory)
 
 
+def group_tables(raw: dict) -> dict[str, dict]:
+    """The plan's `[groups.*]` tables, each filled from `[group_defaults]`. A group's own keys
+    win, a smoke group takes no default, and `release_by` fills a release group only."""
+    defaults = raw.get("group_defaults", {})
+    out = {}
+    for name, g in raw.get("groups", {}).items():
+        full = dict(g) if "smoke" in g else {**defaults, **g}
+        if full.get("tier") != "release" and "release_by" not in g:
+            full.pop("release_by", None)
+        out[name] = full
+    return out
+
+
 def group_of(name: str, g: dict) -> Group:
     """A pytest family's group, its tier fields read as the TOML gives them."""
     return Group(
@@ -286,7 +299,7 @@ def from_raw(raw: dict, directory: Path = HERE) -> Config:
         path_packages=list(raw["path_packages"]),
         markers=list(raw.get("markers", [])),
         support=list(raw.get("support", [])),
-        groups={name: group_of(name, g) for name, g in raw.get("groups", {}).items()},
+        groups={name: group_of(name, g) for name, g in group_tables(raw).items()},
         not_selected=[
             NotSelected(tuple(n["files"]), n["reason"]) for n in raw.get("not_selected", [])
         ],
@@ -348,22 +361,45 @@ def load_all(directory: Path = HERE) -> dict[str, Config]:
     return {p: load(p, directory) for p in names}
 
 
-def list_path(klass: Klass, expected_dir: Path = EXPECTED) -> Path:
-    return expected_dir / klass.group / f"{klass.id}.txt"
+SECTION = re.compile(r"\[([\w.-]+/[\w.-]+)\]")
+
+
+@dataclass(frozen=True)
+class Listed:
+    """One section of expected/<package>.txt: a `[group/class]` line, then a node id a line."""
+
+    package: str
+    section: str
+    nodes: list[str]
+
+
+@functools.cache
+def read_lists(expected_dir: Path = EXPECTED) -> tuple[dict[str, Listed], list[str]]:
+    """Every package's lists, by `group/class`, and what is wrong with the files' shape."""
+    lists: dict[str, Listed] = {}
+    errors: list[str] = []
+    for path in sorted(expected_dir.glob("*.txt")):
+        here: Listed | None = None
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            if m := SECTION.fullmatch(line):
+                if m[1] in lists:
+                    errors.append(f"expected/{path.name}: [{m[1]}] is listed twice")
+                here = lists[m[1]] = Listed(path.stem, m[1], [])
+            elif here is None:
+                errors.append(f"expected/{path.name}: {line!r} is under no [group/class] line")
+            else:
+                here.nodes.append(line)
+    return lists, errors
 
 
 def class_list(klass: Klass, expected_dir: Path = EXPECTED) -> list[str]:
-    """A class's node ids: a node-limited class's own nodes, any other's list file."""
+    """A class's node ids: a node-limited class's own nodes, any other's section."""
     if klass.nodes is not None:
         return sorted(klass.nodes)
-    return read_list(list_path(klass, expected_dir))
-
-
-def read_list(path: Path) -> list[str]:
-    """A class's node ids, one per line; a missing file is an empty list."""
-    if not path.is_file():
-        return []
-    return [line for line in path.read_text().splitlines() if line.strip()]
+    found = read_lists(expected_dir)[0].get(f"{klass.group}/{klass.id}")
+    return [] if found is None else list(found.nodes)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -398,18 +434,6 @@ def kit_errors(text: str) -> list[str]:
         elif not WHEEL_NAME.fullmatch(url.rsplit("/", 1)[1]):
             errors.append(f"kit.txt:{n}: not a py3-none-any wheel: {url.rsplit('/', 1)[1]}")
     return errors
-
-
-def kit_met(kit: Path = KIT, wheels: Path = WHEELS) -> bool:
-    """Every wheel of kit.txt is in `wheels` with its SHA-256 (the need `upstream kit`)."""
-    try:
-        entries = kit_entries(kit.read_text())
-    except OSError:
-        return False
-    return bool(entries) and all(
-        (wheels / name).is_file() and places.sha256_file(wheels / name) == sha
-        for sha, _, name in entries
-    )
 
 
 def safe_unzip(wheel: Path, dest: Path) -> None:
@@ -890,40 +914,8 @@ def combine(parts: list[tuple[Stream, GroupOutcome, str]], extra: list[str]) -> 
     )
 
 
-def class_findings(
-    actual: list[str], listed: list[str], moves: tuple[str, ...] | None = None
-) -> list[str]:
-    """One finding per member, plus `+id` for each not in the list and `-id` for each listed but
-    gone; none when the class is empty. The tests the
-    collector moves (`moves`) are left out, members or not, so they are never a finding."""
-    actual = [n for n in actual if n not in (moves or ())]
-    if not actual:
-        return []
-    now, was = sorted(set(actual)), set(listed)
-    return now + [f"+{n}" for n in now if n not in was] + [f"-{n}" for n in sorted(was - set(now))]
-
-
 # ---------------------------------------------------------------------------------------------
 # The rules
-
-
-def class_check(klass: Klass, outcome: GroupOutcome, listed: list[str]) -> tuple[list[str], str]:
-    """A class check's findings and its failure message: its members against its list, the
-    collector's moves left out, a group that did not finish, and the moved line under the
-    report's first line."""
-    findings = class_findings(outcome.members[klass.id], listed, klass.collector_moves)
-    if not outcome.finished:
-        findings.append(f"group {klass.group} did not finish")
-    message = found_report.report(findings, f"class {klass.group}-{klass.id}")
-    moved = found_report.moved(findings)
-    return findings, message + (f"\n{moved}" if moved else "")
-
-
-def moves_in(klass: Klass, outcome: GroupOutcome) -> list[str] | None:
-    """The fact a class that names collector moves records: those that were its members."""
-    if not klass.collector_moves:
-        return None
-    return sorted(set(outcome.members[klass.id]) & set(klass.collector_moves))
 
 
 # A test run alone's node: `file::function` or `file::Class::function`, with no parameters.
@@ -957,14 +949,6 @@ def fact_errors(pkg: str, cfg: Config) -> list[str]:
         if f.fuel <= 0:
             errors.append(f"{where}: fuel cap {f.fuel} is not positive")
     return errors
-
-
-def families(configs: dict[str, Config]) -> dict[str, dict[str, Config]]:
-    """The configs by grant: each family shares one stage, one grant and one fuel budget."""
-    out: dict[str, dict[str, Config]] = {}
-    for p, c in configs.items():
-        out.setdefault(c.grant, {})[p] = c
-    return out
 
 
 def class_shape_errors(k: Klass, runner: str = "pytest") -> list[str]:
@@ -1016,10 +1000,12 @@ def rule_errors(
     product: set[str] | None = None,
 ) -> list[str]:
     """Every plan is well formed: names unique, classes' lists present, sorted and unique, every
-    list file a class's, each family's own rules, and (with the tarballs) every path a member."""
+    list a class's, each family's own rules, and (with the tarballs) every path a member."""
     errors = kit_errors(KIT.read_text()) if KIT.is_file() else ["plans/kit.txt is missing"]
     names: set[str] = set()
-    lists: set[Path] = set()
+    lists, shape = read_lists(expected_dir)
+    errors += shape
+    named: set[tuple[str, str]] = set()  # (package, group/class) of every class with a list
     for pkg, cfg in configs.items():
         for g in cfg.groups:
             if g in names:
@@ -1035,7 +1021,7 @@ def rule_errors(
             names.add(f.id)
         errors += fact_errors(pkg, cfg)
         errors += tiers.rule_errors(pkg, cfg, (members or {}).get(pkg))
-        errors += _class_rule_errors(pkg, cfg, expected_dir, lists)
+        errors += _class_rule_errors(pkg, cfg, lists, named)
         if cfg.driver == "package":
             from tests.suites import package_suites
 
@@ -1062,17 +1048,20 @@ def rule_errors(
             files = [f for n in cfg.not_selected for f in n.files] + [t.file for t in cfg.traps]
             files += cfg.support + [f.file for f in cfg.fuel_facts]
             errors += [f"{pkg}: {f} is not a tarball member" for f in files if f not in have]
-    if expected_dir.is_dir():
-        for f in sorted(expected_dir.rglob("*.txt")):
-            if f not in lists:
-                errors.append(f"expected/{f.relative_to(expected_dir).as_posix()} names no class")
+    errors += [
+        f"expected/{found.package}.txt: [{found.section}] names no class"
+        for found in lists.values()
+        if (found.package, found.section) not in named
+    ]
     return errors
 
 
-def _class_rule_errors(pkg: str, cfg: Config, expected_dir: Path, lists: set[Path]) -> list[str]:
+def _class_rule_errors(
+    pkg: str, cfg: Config, lists: dict[str, Listed], named: set[tuple[str, str]]
+) -> list[str]:
     """A family's classes: each once, in a group of its own family, of a known shape, with a
-    match that compiles, and a list file (sorted and unique) unless its nodes are its list. Every
-    class also says why its tests fail, in words. `lists` gains every list file named."""
+    match that compiles, and a list (sorted and unique) unless its nodes are its list. Every
+    class also says why its tests fail, in words. `named` gains every list a class has."""
     errors: list[str] = []
     seen: set[tuple[str, str]] = set()
     limited: set[tuple[str, str]] = set()
@@ -1094,15 +1083,16 @@ def _class_rule_errors(pkg: str, cfg: Config, expected_dir: Path, lists: set[Pat
                 if (k.group, n) in limited:
                     errors.append(f"{pkg}: {n} is named by two node-limited classes")
                 limited.add((k.group, n))
-            continue  # its list is its nodes: it has no list file
-        f = list_path(k, expected_dir)
-        lists.add(f)
-        if not f.is_file():
-            errors.append(f"{pkg}: class {k.group}-{k.id} has no list file {f.name}")
+            continue  # its list is its nodes: it has no section
+        section = f"{k.group}/{k.id}"
+        named.add((pkg, section))
+        found = lists.get(section)
+        if found is None or found.package != pkg:
+            errors.append(f"{pkg}: class {k.group}-{k.id} has no list in expected/{pkg}.txt")
             continue
-        listed = read_list(f)
+        listed = found.nodes
         if listed != sorted(set(listed)):
-            errors.append(f"{pkg}: {k.group}/{k.id}.txt is not sorted and unique")
+            errors.append(f"{pkg}: [{section}] is not sorted and unique")
         errors += [
             f"{pkg}: class {k.group}-{k.id}: {n} is in its list and in its collector_moves"
             for n in sorted(set(listed) & set(k.collector_moves or ()))

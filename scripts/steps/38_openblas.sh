@@ -1,8 +1,8 @@
 #!/bin/sh
 # Step 38: OpenBLAS 0.3.34 for wasm32-wasip1, its C LAPACK the LAPACK:
-# unpacked from its pinned tarball, its three carried patches applied (every C LAPACK subroutine
-# returns void), copied, built in the copy with make (the judged tree stays its tarball plus the
-# patches whatever make writes) through scripts/wasi-cc, and installed under build/openblas-wasi/.
+# unpacked from its pinned tarball, every C LAPACK subroutine made to return void by
+# scripts/openblas_make_void.py, copied, built in the copy with make (the unpacked tree stays as
+# the script left it, whatever make writes) through scripts/wasi-cc, and installed under build/openblas-wasi/.
 # The five WASI fixes are make variables and one empty stand-in header, never a patch. Then the
 # link-whole gate: every object of the archive linked into a throwaway module, and the step stops on
 # any `signature mismatch`. Needs step 10.
@@ -18,7 +18,7 @@ GATE="$B/openblas-gate"
 remove "$SRC" "$WORK" "$INST" "$GATE"
 tar -xzf "$TARBALL" -C "$B"
 [ -d "$SRC" ] || die "the pinned tarball did not unpack to build/$TOP"
-patch_tree "$SRC"
+"$HOSTPY" -I "$HERE/scripts/openblas_make_void.py" "$SRC"
 cp -Rp "$SRC" "$WORK"
 
 # The make line. Every host fact that reaches a compile is pinned here: the Fortran

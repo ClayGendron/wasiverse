@@ -5,36 +5,19 @@
 //! a run stepped by hand, the gate and the tool as events, a call answered past its time limit or
 //! the run's deadline, a cancelled call, and the options refused before anything starts.
 
-use std::path::PathBuf;
+mod common;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasiverse::tools::{Gate, Tool, ToolRecord, Value};
-use wasiverse::{
-    Answer, CancelHandle, Error, Event, Next, OnHostCall, OnOutput, RunOptions, Wasiverse,
-};
-use wasiverse::{Cache, WasiverseOptions};
+use wasiverse::{Answer, CancelHandle, Error, Event, Next, OnHostCall, OnOutput, RunOptions};
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
+use common::{fixture, front_door};
 
 fn frames_program() -> Vec<u8> {
-    wat::parse_file(repo_root().join("conformance/fixtures/tool_frames.wat")).unwrap()
-}
-
-fn front_door() -> Wasiverse {
-    let store = tempfile::TempDir::new().unwrap();
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.path().to_path_buf());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    fixture("tool_frames.wat")
 }
 
 fn object_schema(props: &str, required: &str) -> Value {

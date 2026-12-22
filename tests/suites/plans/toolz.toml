@@ -8,7 +8,6 @@ test_source = true
 wheel = "toolz-1.2.0-py3-none-any.whl"
 stage_folders = ["toolz/tests", "toolz/sandbox/tests"]
 cwd = "tree"
-markers = []
 package_inits = true
 
 [groups.toolz-smoke]
@@ -19,7 +18,6 @@ fuel = 33_000_000_000
 [[expected]]
 id = "no-processes"
 group = "toolz-smoke"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 

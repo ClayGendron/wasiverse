@@ -117,13 +117,11 @@ struct ARecordIsReadOnly;
 #[cfg(doctest)]
 struct TheEngineCacheIsTheCratesOwn;
 
-/// The options a caller fills can gain a field, and the enums a caller names can gain a case,
-/// in a later minor release: a caller builds options from their default and sets the fields it
-/// needs, and a `match` on one of the enums ends with an arm for the rest.
+/// The options a caller fills can gain a field in a later minor release, so a caller builds
+/// them from their default and sets the fields it needs.
 ///
 /// ```
 /// use std::collections::BTreeMap;
-/// use std::time::Duration;
 /// use wasiverse::{Cache, Determinism, Grant, Mount, MountSource, Root, RunOptions};
 /// use wasiverse::{SessionOptions, TurnOptions, WasiverseOptions};
 ///
@@ -146,141 +144,12 @@ struct TheEngineCacheIsTheCratesOwn;
 /// fixed.sort_readdir = true;
 /// assert!(run.mounts[1].writable && !run.mounts[0].writable);
 /// assert_eq!(run.mounts[0].sandbox_path, "/reports");
-/// # let _ = Duration::ZERO;
-/// ```
-///
-/// ```compile_fail,E0639
-/// let opts = wasiverse::RunOptions { stdin: vec![], ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let opts = wasiverse::SessionOptions { idle_timeout: None, ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let opts = wasiverse::TurnOptions { stdin: vec![], ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let opts = wasiverse::WasiverseOptions { pooling: true, ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let fixed = wasiverse::Determinism { sort_readdir: true, ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let grant = wasiverse::Grant {
-///     host_path: "data".into(),
-///     sandbox_path: "/data".into(),
-///     writable: false,
-/// };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let mount = wasiverse::Mount {
-///     sandbox_path: "/reports".into(),
-///     writable: false,
-///     source: wasiverse::MountSource::Zip("reports.zip".into()),
-/// };
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(source: &wasiverse::MountSource) -> &str {
-///     match source {
-///         wasiverse::MountSource::Memory(_) => "memory",
-///         wasiverse::MountSource::Zip(_) => "zip",
-///         wasiverse::MountSource::Provider(_) => "provider",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(root: &wasiverse::Root) -> &str {
-///     match root {
-///         wasiverse::Root::Private => "private",
-///         wasiverse::Root::Folder(_) => "folder",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(cache: &wasiverse::Cache) -> &str {
-///     match cache {
-///         wasiverse::Cache::Default => "default",
-///         wasiverse::Cache::Folder(_) => "folder",
-///         wasiverse::Cache::Off => "off",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(from: &wasiverse::SnapshotFrom) -> &str {
-///     match from {
-///         wasiverse::SnapshotFrom::Code(_) => "code",
-///         wasiverse::SnapshotFrom::Packages(_) => "packages",
-///         wasiverse::SnapshotFrom::AllPackages => "all",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(entry: &wasiverse::Entrypoint) -> &str {
-///     match entry {
-///         wasiverse::Entrypoint::Command => "command",
-///         wasiverse::Entrypoint::Reactor => "reactor",
-///         wasiverse::Entrypoint::Export(_) => "export",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(results: wasiverse::results::Results) -> &'static str {
-///     match results {
-///         wasiverse::results::Results::Off => "off",
-///         wasiverse::results::Results::Values => "values",
-///         wasiverse::results::Results::Figures => "figures",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(data: &wasiverse::results::DisplayData) -> &str {
-///     match data {
-///         wasiverse::results::DisplayData::Text(_) => "text",
-///         wasiverse::results::DisplayData::Bytes(_) => "bytes",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(keep: wasiverse::OutputKeep) -> &'static str {
-///     match keep {
-///         wasiverse::OutputKeep::Head => "head",
-///         wasiverse::OutputKeep::Tail => "tail",
-///     }
-/// }
-/// ```
-///
-/// What a run or a tool call hands back can gain a field too, so a caller reads it and does not
-/// build it.
-///
-/// ```compile_fail,E0639
-/// fn call(tool: wasiverse::Tool) -> wasiverse::ToolCall {
-///     wasiverse::ToolCall {
-///         seq: 1,
-///         tool,
-///         arguments: wasiverse::tools::Value::Null,
-///         request_bytes: 0,
-///     }
-/// }
 /// ```
 #[cfg(doctest)]
 struct OptionsCanGrow;
 
 /// The file layer's types are this crate's: a provider builds its answers with their
-/// constructors, and a `match` on a request's parts ends with an arm for the rest, so a later
-/// minor release can add a field or a case.
+/// constructors.
 ///
 /// ```
 /// use wasiverse::{DirEntry, DirPage, FileStat, FileType, FsReply, OpenFlags, OpenedHandle};
@@ -294,121 +163,11 @@ struct OptionsCanGrow;
 /// flags.create = true;
 /// # let _ = (opened, page, flags);
 /// ```
-///
-/// ```compile_fail,E0639
-/// let stat = wasiverse::FileStat {
-///     dev: 1,
-///     ino: 7,
-///     file_type: wasiverse::FileType::RegularFile,
-///     nlink: 1,
-///     size: 0,
-///     atim_ns: 0,
-///     mtim_ns: 0,
-///     ctim_ns: 0,
-/// };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let entry = wasiverse::DirEntry {
-///     name: "a.txt".into(),
-///     file_type: wasiverse::FileType::RegularFile,
-///     ino: 7,
-/// };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let page = wasiverse::DirPage { entries: vec![], next_cursor: None };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let opened = wasiverse::OpenedHandle { handle: 3, stat: wasiverse::FileStat::regular(7, 0, 0) };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let flags = wasiverse::OpenFlags { create: true, ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let flags = wasiverse::FdFlags { append: true, ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let fault = wasiverse::FileFault {
-///     method: "open".into(),
-///     path: "/data/a.txt".into(),
-///     error: "gone".into(),
-/// };
-/// ```
-///
-/// ```compile_fail,E0639
-/// fn refused(w: wasiverse::RefusedWrite) -> wasiverse::RefusedWrite {
-///     wasiverse::RefusedWrite { ..w }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(errno: wasiverse::Errno) -> &'static str {
-///     use wasiverse::Errno::*;
-///     match errno {
-///         Success | TooBig | Acces | AddrInUse | AddrNotAvail | AfNoSupport | Again | Already
-///         | Badf | BadMsg | Busy | Canceled | Child | ConnAborted | ConnRefused | ConnReset
-///         | Deadlk | DestAddrReq | Dom | Dquot | Exist | Fault | Fbig | HostUnreach | Idrm
-///         | Ilseq | InProgress | Intr | Inval | Io | IsConn | IsDir | Loop | Mfile | Mlink
-///         | MsgSize | MultiHop | NameTooLong | NetDown | NetReset | NetUnreach | Nfile
-///         | NoBufs | NoDev | NoEnt | NoExec | NoLck | NoLink | NoMem | NoMsg | NoProtoOpt
-///         | NoSpc | NoSys | NotConn | NotDir | NotEmpty | NotRecoverable | NotSock | NotSup
-///         | NotTy | Nxio | Overflow | OwnerDead | Perm | Pipe | Proto | ProtoNoSupport
-///         | Prototype | Range | Rofs | SPipe | Srch | Stale | TimedOut | TxtBsy | Xdev
-///         | NotCapable => "errno",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(kind: wasiverse::FileType) -> &'static str {
-///     use wasiverse::FileType::*;
-///     match kind {
-///         Unknown | BlockDevice | CharacterDevice | Directory | RegularFile | SocketDgram
-///         | SocketStream | SymbolicLink => "kind",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(access: wasiverse::AccessMode) -> &'static str {
-///     match access {
-///         wasiverse::AccessMode::ReadOnly => "read",
-///         wasiverse::AccessMode::WriteOnly => "write",
-///         wasiverse::AccessMode::ReadWrite => "both",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(target: wasiverse::WriteTarget) -> &'static str {
-///     match target {
-///         wasiverse::WriteTarget::At(_) => "at",
-///         wasiverse::WriteTarget::Append => "append",
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// fn name(time: wasiverse::TimeSpec) -> &'static str {
-///     match time {
-///         wasiverse::TimeSpec::Omit => "omit",
-///         wasiverse::TimeSpec::Now => "now",
-///         wasiverse::TimeSpec::TimestampNs(_) => "at",
-///     }
-/// }
-/// ```
 #[cfg(doctest)]
 struct FileTypesCanGrow;
 
-/// The fields of a request, an event, an error, or an ending the library makes can grow too: an
-/// arm that names them ends with `..`. A caller builds a request with its constructor, never by
-/// its fields, and only the library builds an event, one of these errors, or an ending that
-/// carries text.
+/// The fields of a request, an event, an error, or an ending the library makes can grow, so an
+/// arm that names them ends with `..`.
 ///
 /// ```
 /// use wasiverse::{Error, Event, Feature, FsRequest};
@@ -453,77 +212,7 @@ struct FileTypesCanGrow;
 /// # let _ = (close, mount, name, with, trap, line);
 /// ```
 ///
-/// ```compile_fail,E0638
-/// fn close(request: &wasiverse::FsRequest) -> bool {
-///     match request {
-///         wasiverse::FsRequest::Close { mount_id, handle, commit } => *commit,
-///         _ => false,
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0638
-/// fn mount(event: &wasiverse::Event) -> Option<&str> {
-///     match event {
-///         wasiverse::Event::File { mount, request } => Some(mount),
-///         _ => None,
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0638
-/// fn ended(err: &wasiverse::Error) -> Option<&str> {
-///     match err {
-///         wasiverse::Error::SessionEnded { reason } => Some(reason),
-///         _ => None,
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0638
-/// fn with(feature: &wasiverse::Feature) -> usize {
-///     match feature {
-///         wasiverse::Feature::Sessions { with } => with.len(),
-///         _ => 0,
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0638
-/// fn trap(stop: &wasiverse::StopReason) -> Option<&str> {
-///     match stop {
-///         wasiverse::StopReason::Trap { message } => Some(message),
-///         _ => None,
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0638
-/// fn line(end: &wasiverse::SessionEnd) -> Option<&str> {
-///     match end {
-///         wasiverse::SessionEnd::CwdNotEntered { line } => Some(line),
-///         _ => None,
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0639
-/// let request = wasiverse::FsRequest::Close { mount_id: 0, handle: 1, commit: true };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let stop = wasiverse::StopReason::Trap { message: "stack overflow".into() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let end = wasiverse::SessionEnd::CwdNotEntered { line: "wasiverse: cannot enter".into() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let err = wasiverse::Error::NotDownloaded { program: "jq".into() };
-/// ```
-///
-/// A caller still builds the errors a tool, a gate, or a check returns.
+/// A caller builds the errors a tool, a gate, or a check returns.
 ///
 /// ```
 /// let failed = wasiverse::Error::ToolError { message: "no such row".into() };

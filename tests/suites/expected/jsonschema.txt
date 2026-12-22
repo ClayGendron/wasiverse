@@ -1,0 +1,10 @@
+[jsonschema-smoke/no-processes]
+jsonschema/tests/test_cli.py::TestCLIIntegration::test_no_arguments_shows_usage_notes
+jsonschema/tests/test_cli.py::TestCLIIntegration::test_version
+jsonschema/tests/test_deprecations.py::TestDeprecations::test_cli
+
+[jsonschema-smoke/no-threads]
+jsonschema/tests/test_validators.py::TestThreading::test_validation_across_a_second_thread
+
+[jsonschema-smoke/package-in-zip]
+jsonschema/tests/test_deprecations.py::TestDeprecations::test_import_cli

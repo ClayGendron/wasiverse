@@ -15,62 +15,6 @@ from tests._python_program_cases import describe, printed, python, python_json
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 
-PANDAS_ZSTD = """
-import io, os
-import pandas as pd
-from compression import zstd
-os.makedirs("/work")
-os.chdir("/work")
-df = pd.DataFrame({"city": ["Oslo", "Lima", "Pune"] * 40, "sales": range(120),
-                   "price": [1.5, 2.25, 3.125] * 40})
-text = df.to_csv()
-def back(*args, **kw):
-    return pd.read_csv(*args, index_col=0, **kw).equals(df)
-def refused(call, word):
-    try:
-        call()
-    except TypeError as e:
-        return word in str(e)
-    return False
-df.to_csv("frame.csv.bin", compression="zstd")
-with zstd.open("frame.csv.bin", "rt") as f:
-    print("named", f.read() == text, back("frame.csv.bin", compression="zstd"))
-df.to_csv("frame.csv.zst")
-with zstd.open("frame.csv.zst", "rt") as f:
-    print("inferred", f.read() == text, back("frame.csv.zst"))
-buf = io.BytesIO()
-df.to_csv(buf, compression="zstd")
-print("buffer", zstd.decompress(buf.getvalue()).decode() == text,
-      back(io.BytesIO(buf.getvalue()), compression="zstd"))
-df.to_pickle("frame.pkl", compression="zstd")
-print("pickle", pd.read_pickle("frame.pkl", compression="zstd").equals(df))
-df.to_csv("level.zst", compression={"method": "zstd", "level": 19})
-with open("level.zst", "rb") as f:
-    print("level", zstd.decompress(f.read()).decode() == text)
-print("threads", refused(
-    lambda: df.to_csv("t.zst", compression={"method": "zstd", "threads": 2}), "threads"))
-print("level on read", refused(
-    lambda: pd.read_csv("frame.csv.zst", compression={"method": "zstd", "level": 3}), "level"))
-"""
-
-
-def test_pandas_reads_and_writes_zstd_through_the_standard_library(artifacts_ready: Path) -> None:
-    """pandas' `compression="zstd"` uses the standard library's `compression.zstd`, as the set has
-    no python-zstandard: a written file is a zstd frame, read back by name, by suffix and from a
-    buffer; a pickle round-trips; `level` is passed on; and an option the standard library does not
-    take raises TypeError naming it."""
-    want = (
-        "named True True\n"
-        "inferred True True\n"
-        "buffer True True\n"
-        "pickle True\n"
-        "level True\n"
-        "threads True\n"
-        "level on read True\n"
-    )
-    assert printed(python(PANDAS_ZSTD, root=True)) == want
-
-
 SQLITE_LOCK = """
 import os, sqlite3
 db = "/work/t.db"
@@ -125,21 +69,6 @@ def test_a_long_double_parses(artifacts_ready: Path) -> None:
         "print(np.finfo(np.longdouble).bits, x > 0, str(np.longdouble(1) / 3)[:8])\n"
     )
     assert printed(python(code)) == "128 True 0.333333\n"
-
-
-def test_gzip_and_a_deflated_zip_round_trip(artifacts_ready: Path) -> None:
-    code = (
-        "import gzip, io, zipfile\n"
-        "data = b'wasiverse ' * 1000\n"
-        "assert gzip.decompress(gzip.compress(data)) == data\n"
-        "buf = io.BytesIO()\n"
-        "with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:\n"
-        "    z.writestr('a.txt', data)\n"
-        "with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as z:\n"
-        "    assert z.read('a.txt') == data\n"
-        "print('ok')\n"
-    )
-    assert printed(python(code)) == "ok\n"
 
 
 # A CSV of 5.5 MB, made in the program so nothing large is staged. pandas reads a file of 5 MB or

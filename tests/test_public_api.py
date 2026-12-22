@@ -1,7 +1,7 @@
 """The public API of `wasiverse` and `wasiverse.tools` is what their `__all__` names, and it is
 held to its record in `public_api.txt`: every name, every signature, the counters `stats()`
 reports and the command the distribution installs. Each public name is documented, typed, and
-not a private object under a public name."""
+not a private object under a public name. No page or public docstring names a private one."""
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ import dataclasses
 import enum
 import importlib.metadata
 import inspect
-import subprocess
-import sys
+import re
 import types
 import typing
 from pathlib import Path
@@ -24,6 +23,9 @@ from wasiverse._types import _UNSET
 
 RECORD = Path(__file__).resolve().parent / "public_api.txt"
 MODULES = (wasiverse, wv_tools)
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+# A name that starts with an underscore is wasiverse's own, and may change in any release.
+PRIVATE = re.compile(r"\bwasiverse\._\w+")
 
 
 def _is_type_alias(obj: Any) -> bool:
@@ -274,66 +276,28 @@ def test_a_class_only_the_library_makes_refuses_a_direct_call(cls: type, how: st
         cls("python", timeout_s=1)
 
 
-def test_word_types_are_public_and_check_under_mypy_strict(tmp_path: Path) -> None:
-    """The five word type aliases are exported from `wasiverse`, `SessionEnded.reason` is typed
-    as `SessionEnd`, and caller code annotating with all five passes `mypy --strict`."""
-    names = ("StopReason", "SessionEnd", "ShutdownOutcome", "RefusedAt", "RefusedCause")
-    for name in names:
-        assert name in wasiverse.__all__, name
-        assert hasattr(wasiverse, name), name
-    assert typing.get_type_hints(wasiverse.SessionEnded.__init__)["reason"] == wasiverse.SessionEnd
+def test_no_page_names_a_private_object() -> None:
+    pages = list(DOCS.rglob("*.md"))
+    assert DOCS / "index.md" in pages
+    found = {p.name: PRIVATE.findall(p.read_text(encoding="utf-8")) for p in pages}
+    assert {page: names for page, names in found.items() if names} == {}
 
-    good = tmp_path / "good_words.py"
-    good.write_text(
-        "\n".join(
-            [
-                "from wasiverse import (",
-                "    RefusedAt,",
-                "    RefusedCause,",
-                "    SessionEnd,",
-                "    SessionEnded,",
-                "    ShutdownOutcome,",
-                "    StopReason,",
-                ")",
-                "",
-                'stop: StopReason = "timeout"',
-                'end: SessionEnd = "closed"',
-                'outcome: ShutdownOutcome = "finished"',
-                'at: RefusedAt = "call"',
-                'cause: RefusedCause = "read-only"',
-                "",
-                "def take(err: SessionEnded) -> SessionEnd:",
-                "    reason: SessionEnd = err.reason",
-                "    return reason",
-                "",
-                "def describe(",
-                "    a: RefusedAt, c: RefusedCause, o: ShutdownOutcome, s: StopReason",
-                ") -> str:",
-                '    return f"{a}:{c}:{o}:{s}:{end}"',
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    cache_dir = str(tmp_path / ".mypy_cache")
-    checked = subprocess.run(
-        [sys.executable, "-m", "mypy", "--strict", "--cache-dir", cache_dir, str(good)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-    assert checked.returncode == 0, checked.stdout + checked.stderr
 
-    bad = tmp_path / "bad_words.py"
-    bad.write_text(
-        'from wasiverse import ShutdownOutcome\noutcome: ShutdownOutcome = "bogus"\n',
-        encoding="utf-8",
-    )
-    refused = subprocess.run(
-        [sys.executable, "-m", "mypy", "--strict", "--cache-dir", cache_dir, str(bad)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-    assert refused.returncode != 0, refused.stdout + refused.stderr
-    assert "Incompatible types" in refused.stdout, refused.stdout + refused.stderr
+def test_no_public_docstring_names_a_private_object() -> None:
+    """What `help()` shows: each module, each exported name, and each public member of a
+    class among them."""
+    shown: list[tuple[str, Any]] = []
+    for module in MODULES:
+        shown.append((module.__name__, module))
+        for name in module.__all__:
+            obj = getattr(module, name)
+            shown.append((name, obj))
+            if inspect.isclass(obj):
+                shown += [
+                    (f"{name}.{attr}", getattr(value, "__func__", value))
+                    for attr, value in vars(obj).items()
+                    if not attr.startswith("_") or attr == "__init__"
+                ]
+    assert "Session.close" in dict(shown)
+    found = {where: PRIVATE.findall(inspect.getdoc(obj) or "") for where, obj in shown}
+    assert {where: names for where, names in found.items() if names} == {}

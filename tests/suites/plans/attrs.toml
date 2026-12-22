@@ -9,7 +9,6 @@ wheel = "attrs-26.1.0-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 kit_extra = ["pympler"]
 
 [groups.attrs-smoke]

@@ -25,9 +25,7 @@ from tests import manual_examples
 from tests._fixtures import (
     DOCS_DIR,
     GUESTS_DIR,
-    REPO_ROOT,
     REQUIRE_BUILT_GUESTS,
-    REQUIRE_TREE_SET,
     _wasiverse_test_env,
     find_built_guests,
     require_built_guest,
@@ -747,38 +745,6 @@ def test_the_manual_example_loads_a_file_beside_it(
     assert [ex for ex in examples if ex.argv[: len(start)] == start], examples
     ran, failures = manual_examples.run_manuals([file], GUESTS_DIR)
     assert failures == [] and ran == len(examples)
-
-
-# The release's guest job runs these checks, and test_cwd's, against the guests it built.
-
-RELEASE = REPO_ROOT / ".github" / "workflows" / "release.yml"
-GUEST_CHECKS = "tests/test_cwd.py tests/test_files_beside_a_program.py"
-SESSION_CHECKS = "tests/test_program_sessions.py"
-
-
-def _all_guests_branch() -> str:
-    """The lines the release's guest step runs when it builds every guest."""
-    text = RELEASE.read_text(encoding="utf-8")
-    step = text.split("uv run --no-sync python guests/verify_all.py --require-upstream\n")[1]
-    return step.split("\n            fi\n")[0]
-
-
-def test_the_release_runs_the_guest_checks_with_absence_a_failure() -> None:
-    branch = _all_guests_branch()
-    run = (
-        f'{REQUIRE_BUILT_GUESTS}=1 {REQUIRE_TREE_SET}="$python_set" \\\n'
-        f"                uv run --no-sync pytest {GUEST_CHECKS} \\\n"
-        f"                {SESSION_CHECKS} -q"
-    )
-    assert run in branch
-    # The sessions of the programs this job built run from Rust too, by name.
-    assert (
-        f"{REQUIRE_BUILT_GUESTS}=1 cargo test --locked -p wasiverse --test real_programs" in branch
-    )
-    # The Python variants require the tree's set exactly when this job built one.
-    assert 'python_set=""\n              if [ "$BUILD_PYTHON" = "true" ]; then\n' in branch
-    assert '                python_set="1"\n              fi\n' in branch
-    assert "--floor 21" in branch
 
 
 def test_an_absent_guest_fails_where_the_guests_were_just_built(

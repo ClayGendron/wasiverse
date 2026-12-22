@@ -1,0 +1,5 @@
+[pyparsing-r-unit-6/no-processes]
+tests/test_unit.py::TestShowBestPractices::test_cli_invocation_with_module_flag
+
+[pyparsing-r/pyparsing-no-railroad]
+tests/test_examples.py::TestExamples::test_range_check

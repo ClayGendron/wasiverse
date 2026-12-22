@@ -1,0 +1,47 @@
+name: wasmtime
+
+# Looks for a new Wasmtime four times an hour. When there is one, it moves the workspace to it on a
+# branch of its own, starts a full build there, and opens a pull request into dev. So a fix is
+# already being built and tested when the owner hears of it, and what is left is to merge and to tag.
+
+on:
+  schedule:
+    # Not on the hour, when GitHub's queue is longest.
+    - cron: "8,23,38,53 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: wasmtime
+
+permissions: {}
+
+jobs:
+  update:
+    name: Move to a new Wasmtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      # To start the build. GitHub starts no workflow for a branch that a workflow pushed.
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          persist-credentials: false
+      - name: Look for a new Wasmtime
+        id: watch
+        run: |
+          set -euo pipefail
+          new="$(bash release/wasmtime_pr.sh look)"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup
+        if: steps.watch.outputs.new != ''
+      - name: Move the workspace, build it, and open the pull request
+        if: steps.watch.outputs.new != ''
+        env:
+          NEW: ${{ steps.watch.outputs.new }}
+        run: bash release/wasmtime_pr.sh open "$NEW"

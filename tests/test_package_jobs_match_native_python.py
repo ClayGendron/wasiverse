@@ -1,14 +1,12 @@
 """Each golden job prints in the sandbox what native CPython prints at the same package versions.
 
-A job exercises one family of packages the way a program would use them: numpy and pandas over a
-CSV, scipy's solvers, scikit-learn's models, statsmodels' fits, Matplotlib's and seaborn's
-figures, the PDF, Excel, Word and PowerPoint writers, lxml, regex, pydantic and the rest. Its
-expected output was recorded by native Python, so a wrong number, a missing codec or a broken
-compiled module in the program shows as a changed line. Jobs that draw print a hash of the
-figure's pixels, so equal output means equal pixels.
+A job exercises one or a few libraries the way a program would use them. Its expected output was
+recorded by native Python, so a wrong number, a missing codec or a broken compiled module in the
+program shows as a changed line. Jobs that draw print a hash of the pixels, so equal output means
+equal pixels.
 
 Each job runs as a user runs `python` with a folder of their own as its writable `/`. The jobs are
-slow for a test: about two minutes for all of them on one worker.
+slow tests.
 """
 
 from __future__ import annotations
@@ -43,59 +41,26 @@ LIMITS = {"timeout_s": None, "max_file_calls": None, "max_fuel": 200 * 10**9}
 PLAIN_JOBS = {
     # numpy, pandas and the standard library's files
     "numpy_csv": {},
-    "pandas_csv": {},
-    "numpy_random": {},
     "compress": {},
-    "zstd_files": {},
     "sqlite": {},
     "callbacks": {},
-    "pandas_tz": {},
     # Matplotlib and the libraries its figures use
-    "plot_callbacks": {},
     "jpeg_images": {},
     "svg_to_png": {},
-    # lxml and regex
+    # lxml
     "lxml_xml": {},
-    "regex_features": {},
-    # the pure-Python packages, one job per family
-    "excel": {},
-    "pdf": {},
-    "markup": {},
-    "text_formats": {},
-    "modelling": {},
-    "symbolic": {},
-    "utilities": {},
-    "files_from_the_zip": {},
     # scipy
     "scipy_numeric": {},
-    "scipy_solvers": {},
     "scipy_lapack": {},
     # scikit-learn and statsmodels
     "machine_learning": {},
     "statistical_models": {},
-    # seaborn imports Matplotlib, and reportlab and fpdf2 draw in its DejaVu fonts
-    "statistical_plots": {"env": MPL_ENV},
-    "pdf_reports": {"env": MPL_ENV},
-    "pdf_documents": {"env": MPL_ENV},
-    # documents, tables, charts and data
-    "documents": {},
-    "pdf_tables": {},
-    "labelled_arrays": {},
-    "vector_drawings": {},
-    "plotly_figures": {},
-    "vega_charts": {},
-    "time_zones": {},
-    "terminal_text": {},
-    "fake_data": {},
-    "web_maps": {},
-    "qr_codes": {},
-    "barcodes": {},
-    "calendars": {},
-    "public_holidays": {},
     # the packages compiled from Rust
     "pydantic_models": {},
     "jsonschema_validation": {},
     "calamine_excel": {},
+    # the libraries with no upstream suite here; fpdf2 draws in Matplotlib's DejaVu fonts
+    "no_suite_packages": {"env": MPL_ENV},
 }
 
 
@@ -105,16 +70,6 @@ def test_the_job_prints_what_native_python_prints(
 ) -> None:
     root = place_job(job, tmp_path / "root")
     done = run_job(job, root, **PLAIN_JOBS[job], **LIMITS)
-    why = difference(expected(job), rendered(done, root / "out"))
-    assert why is None, f"{job}: {why}"
-
-
-def test_scipys_edges_need_nothing_writable(artifacts_ready: Path, tmp_path: Path) -> None:
-    """Matrix Market through a buffer, Sobol's points, the functions that make `ctypes` values and
-    `loadarff`, with every folder read-only: none of them needs a temporary file."""
-    job = "scipy_edges"
-    root = place_job(job, tmp_path / "root")
-    done = run_job(job, root, writable=False, **LIMITS)
     why = difference(expected(job), rendered(done, root / "out"))
     assert why is None, f"{job}: {why}"
 

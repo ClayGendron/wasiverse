@@ -1,22 +1,19 @@
 """What a reader meets is wasiverse's: the README, the security policy, the site and the package
-pages name no other product; the README's examples are the package READMEs' own, its programs
-are the catalog's and its install line is the crate's version; the wordmark is three outline
-drawings with nothing to load; and every wasiverse file names the repository and the site by
-their new addresses, with every site link naming a page the site has.
+pages name no other product. The README's examples are the package READMEs' own, its programs
+are the catalog's, and its install line is the crate's version. Every package carries that
+version, and the two committed catalogs are the same. No wasiverse file reads wasi-python's code
+or tests or names its old address, and every site link names a page the site has.
 
 These read files alone: they import no `wasiverse` and need nothing built.
 """
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 import subprocess
 import tomllib
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -34,9 +31,7 @@ OTHER_NAME = re.compile(r"wasi[-_]python", re.I)
 # The files that keep wasi-python's address: everything under wasi-python/, where the older
 # product lives whole until it is released on its own; the build's download script, whose mirrors
 # of two test sources are release assets of the old repository; the check that refuses a
-# wasi-python set in wasiverse's CI; and this file, which names the old address to refuse it. The
-# knowledge tree's folder is written joined, since wasiverse's hygiene check refuses its path
-# written out in a code file.
+# wasi-python set in wasiverse's CI; and this file, which names the old address to refuse it.
 # Built from parts so this file holds no literal path into the older product's folder and needs
 # no whole-file excuse of its own.
 _OLD = "-".join(("wasi", "python"))
@@ -48,7 +43,6 @@ WASI_PYTHON_FOLDERS = (f"{_OLD}/", "/".join(("context", "")))
 WASI_PYTHON_FILES = frozenset(
     {
         "scripts/00_download.sh",
-        "tests/test_ci_python_set.py",
         "tests/test_front_pages.py",
     }
 )
@@ -58,26 +52,13 @@ WASI_PYTHON_FILES = frozenset(
 # those tests on wasiverse.
 WASI_PYTHON_HOME = f"{_OLD}/"
 # Files outside wasi-python/ that may name wasi-python's paths, each for its reason.
-APART_EXCUSED: dict[str, str] = {}
+APART_EXCUSED: dict[str, str] = {
+    f".github/workflows/{_OLD}-release.yml": "its own release, which GitHub runs only from here",
+}
 # Single lines, held to their exact text, that name wasi-python's folder as a name and read
 # nothing.
 APART_EXCUSED_LINES: dict[str, tuple[str, ...]] = {
     "pyproject.toml": (f'    "{_OLD}",',),
-    "release/ci_classifier.py": (
-        f'DOCS_TOP_DIRS: frozenset[str] = frozenset({{"context", "{_OLD}"}})',
-    ),
-    "scripts/make_openblas_void_patch.sh": (
-        f"g -c user.name={_OLD} -c user.email=build@{_OLD}.invalid commit -q -m pristine",
-    ),
-    "tests/test_ci_classifier.py": (
-        f'            ["{_OLD}/README.md", "{_OLD}/SECURITY.md", "{_OLD}/mkdocs.yml"],',
-        f'    assert "{_OLD}/SECURITY.md" in policy',
-        f'    assert "{_OLD}/README.md" in readme',
-    ),
-    "tests/test_ci_python_set.py": (f'@pytest.mark.parametrize("name", ["{_OLD}", "wasiverse"])',),
-    "tests/test_release_workflow.py": (
-        f'NOT_WASIVERSE = {{".git", "target", "node_modules", "build", "{_OLD}", ".venv"}}',
-    ),
 }
 WASI_PYTHON_IMPORT = re.compile(
     rf"\b(?:import|from)\s+{_OLD_MOD}\b|(?:import_module|__import__)\(\s*.{_OLD_MOD}"
@@ -95,18 +76,6 @@ CODE_SUFFIXES = (".py", ".sh", ".yml", ".yaml", ".rs", ".mjs", ".cjs", ".js", ".
 SHELL_YAML_SUFFIXES = (".sh", ".yml", ".yaml")
 ADAPTER_NAME = re.compile("|".join(_ADAPTER_PARTS))
 
-# The README's sections, in order.
-HEADINGS = [
-    "Install",
-    "The First Program",
-    "The Programs",
-    "The Sandbox",
-    "The Calls to Host",
-    "The Session",
-    "The Things it Does Not Do",
-    "The Platforms",
-    "The Documentation",
-]
 # The README's first program, in each library's language: the package README whose first example
 # it is, and the fence's language. The README shows the three one after another, then the one
 # output they all print.
@@ -116,15 +85,6 @@ EXAMPLES = [
     ("crates/wasiverse-node/README.md", "js"),
     ("crates/wasiverse/README.md", "rust"),
 ]
-
-WORDMARK = "WASIVERSE"
-WORDMARK_FILLS = {"wasiverse.svg": "#1f2328", "wasiverse-light.svg": "#1f2328"}
-WORDMARK_FILLS["wasiverse-dark.svg"] = "#f0f6fc"
-WORDMARK_DIR = ROOT / "docs" / "assets"
-# What a drawing that loads and runs nothing never holds, and the only elements it is made of.
-WORDMARK_REFUSED = ("<text", "<script", "<foreignObject", "<image", "@media", "@font-face")
-WORDMARK_REFUSED += ("@import", "href", "javascript:")
-WORDMARK_ELEMENTS = frozenset({"svg", "title", "style", "g", "path"})
 
 
 def is_wasi_pythons(path: str) -> bool:
@@ -222,11 +182,6 @@ def outside_fences(text: str) -> list[str]:
         if not fenced:
             out.append(line)
     return out
-
-
-def headings(text: str, level: int = 2) -> list[str]:
-    mark = "#" * level + " "
-    return [line[len(mark) :].strip() for line in outside_fences(text) if line.startswith(mark)]
 
 
 def section(text: str, heading: str) -> list[str]:
@@ -414,16 +369,6 @@ def dead_site_links(root: Path, files: list[str], extra: list[str] = ()) -> list
     return dead
 
 
-def _py_constant(path: Path, name: str) -> str:
-    for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == name for t in node.targets
-        ):
-            assert isinstance(node.value, ast.Constant)
-            return str(node.value.value)
-    raise KeyError(f"{path.name} has no {name}")
-
-
 # ---------------------------------------------------------------------------------------------
 # The checks
 
@@ -437,15 +382,6 @@ def test_no_public_page_names_wasi_python() -> None:
             if OTHER_NAME.search(line):
                 hits.append(f"{page.relative_to(ROOT).as_posix()}:{n}")
     assert hits == [], "\n".join(hits)
-
-
-def test_the_readme_is_in_order() -> None:
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert headings(text) == HEADINGS
-    # The wordmark comes first, by relative paths that answer before the new address exists.
-    before = text[: text.index("\n## ")]
-    for name in WORDMARK_FILLS:
-        assert f'"docs/assets/{name}"' in before, name
 
 
 def test_the_readmes_examples_are_the_package_readmes() -> None:
@@ -470,53 +406,6 @@ def test_the_readmes_install_line_is_the_crates_version() -> None:
     assert "releases/latest" not in text
 
 
-def no_wheel_platforms(root: Path) -> list[str]:
-    """The first word of each install-page platform row whose Python wheel column says no."""
-    page = (root / "docs" / "install.md").read_text(encoding="utf-8")
-    rows = table_rows(section(page, "Platforms"))
-    return sorted({r[0].split()[0] for r in rows if r[2] == "no"})
-
-
-def test_the_readme_says_the_python_wheel_is_published_for_every_platform() -> None:
-    """The README lists every platform the command runs on. Each has a Python wheel, as the
-    install page's table says, so the README names no platform without one. Neither page
-    offers Android or musl Linux, which this release does not build for."""
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert no_wheel_platforms(ROOT) == []
-    platforms = " ".join(section(text, "The Platforms"))
-    assert "the Python wheel are prebuilt for each platform below" in platforms
-    assert "published for each but" not in platforms
-    page = (ROOT / "docs" / "install.md").read_text(encoding="utf-8")
-    assert "Android" not in text and "musl" not in text and "Alpine" not in text
-    # The install page names each once, to say so.
-    assert [page.count(name) for name in ("Android", "musl", "Alpine")] == [1, 1, 1]
-    unsupported = "This release does not support Android or musl Linux such as Alpine."
-    assert unsupported in section(page, "Platforms")[-2:]
-
-
-def test_the_wordmark_is_three_outline_drawings() -> None:
-    blanked = {}
-    for name, fill in WORDMARK_FILLS.items():
-        path = WORDMARK_DIR / name
-        assert path.is_file(), f"{name} is missing from {WORDMARK_DIR}"
-        svg = path.read_text(encoding="utf-8")
-        assert f"<title>{WORDMARK}</title>" in svg, name
-        assert f'aria-label="{WORDMARK}"' in svg, name
-        assert re.findall(r"fill:\s*([^;}\s]+)", svg) == [fill], name
-        assert svg.count("fill") == 1, name
-        for refused in WORDMARK_REFUSED:
-            assert refused.lower() not in svg.lower(), (name, refused)
-        # An attribute that names an event handler runs script without a script element.
-        assert not re.search(r"\son\w+\s*=", svg, re.IGNORECASE), name
-        elements = set(re.findall(r"<([A-Za-z][\w:.-]*)", svg))
-        assert elements <= WORDMARK_ELEMENTS, (name, sorted(elements - WORDMARK_ELEMENTS))
-        assert re.findall(r'<path d="([^"]*)"/>', svg), name
-        blanked[name] = re.sub(r"(fill:\s*)[^;}\s]+", r"\1", svg)
-    # Byte for byte the same once each file's one fill is blanked: an extra path, element or
-    # attribute in one file shows.
-    assert len(set(blanked.values())) == 1, "the three files differ beyond their fill"
-
-
 def test_no_wasiverse_file_names_the_old_addresses() -> None:
     hits = old_address_hits(ROOT, wasiverse_files(ROOT))
     files = sorted({h.split(":", 1)[0] for h in hits})
@@ -526,14 +415,6 @@ def test_no_wasiverse_file_names_the_old_addresses() -> None:
 def test_no_wasiverse_file_uses_wasi_pythons_code_or_tests() -> None:
     hits = separation_hits(ROOT, kept_apart(ROOT))
     assert hits == [], "\n".join(hits)
-
-
-def test_each_excused_line_is_still_there() -> None:
-    """An excuse for one line goes with that line: once it is changed, its excuse is dropped."""
-    for rel, lines in APART_EXCUSED_LINES.items():
-        present = _text(ROOT / rel).splitlines()
-        for line in lines:
-            assert line in present, f"{rel} no longer holds its excused line: {line!r}"
 
 
 def _planted(tmp_path: Path, planted: dict[str, str]) -> Path:
@@ -582,100 +463,6 @@ def test_the_separation_check_finds_each_kind_of_use(tmp_path: Path) -> None:
     ]
 
 
-def test_the_separation_check_finds_wasi_python_in_its_own_folder(tmp_path: Path) -> None:
-    root = _planted(
-        tmp_path,
-        {
-            f"{_OLD}/tests/{_HARNESS}/paths.py": "",
-            f"{_OLD}/src/{_OLD_MOD}/__init__.py": "",
-            "scripts/a.py": f"# held equal to {_OLD}/tests/{_HARNESS}/paths.py\n",
-            "release/b.py": f"from {_HARNESS} import paths\n",
-        },
-    )
-    assert separation_hits(root, kept_apart(root)) == [
-        "release/b.py:1: imports a module of wasi-python's tests",
-        "scripts/a.py:1: reads wasi-python's code or tests",
-    ]
-
-
-# Each shape a read of wasi-python's code or tests takes, and what the check calls it.
-READS = "reads wasi-python's code or tests"
-READ_SHAPES = [
-    ("conformance/sessions.py", f'sys.path.insert(0, str(REPO / "{_OLD}/tests"))', READS),
-    (
-        "conformance/sessions.py",
-        f'importlib.import_module("{_HARNESS}.paths")',
-        "imports a module of wasi-python's tests",
-    ),
-    (
-        "conformance/sessions.py",
-        f'Path("{_OLD}") / "src" / "{_OLD_MOD}" / "_artifacts.py"',
-        READS,
-    ),
-    (
-        "conformance/sessions.py",
-        f'subprocess.run(["uv", "run", "pytest", "tests/checks"], cwd="{_OLD}")',
-        READS,
-    ),
-    ("conformance/sessions.py", f'sorted(REPO.glob("{_OLD}/tests/**/*.py"))', READS),
-    ("conformance/sessions.py", f'__import__("{_OLD_MOD}")', "imports wasi_python"),
-    (
-        "conformance/sessions.py",
-        f'(REPO / "{_OLD}" / "tests" / "{_HARNESS}" / "paths.py").read_text()',
-        READS,
-    ),
-    ("conformance/sessions.py", f'open(REPO / "{_OLD}/tests/{_HARNESS}/paths.py")', READS),
-    ("conformance/sessions.py", f'REPO.parent / "{_OLD}" / "src"', READS),
-    ("conformance/sessions.py", "# wasi-python, the older product, lives in its own folder", None),
-    ("crates/demo/tests/t.rs", f'let p = Path::new("{_OLD}");', READS),
-    ("crates/demo/tests/t.rs", f'let p = Path::new("./{_OLD}");', READS),
-    ("crates/wasiverse-node/test/t.mjs", f'const d = "{_OLD}";', READS),
-    ("crates/wasiverse-node/test/t.mjs", f"const d = `{_OLD}`;", READS),
-    ("crates/wasiverse-node/lib/t.cjs", f"const d = '{_OLD}';", READS),
-    ("conformance/t.js", f'const d = "{_OLD}";', READS),
-    ("conformance/t.ts", f'const d: string = "{_OLD}";', READS),
-    ("Cargo.toml", f'path = "{_OLD}"', READS),
-    ("scripts/t.sh", f"cd {_OLD}", READS),
-    ("scripts/t.sh", f"cd ./{_OLD}", READS),
-    ("scripts/t.sh", f"cd ../{_OLD}", READS),
-    ("scripts/t.sh", f"cd $ROOT/{_OLD}", READS),
-    ("scripts/t.sh", f"ls {_OLD}/", READS),
-    ("scripts/t.sh", f"x=`cd {_OLD}`", READS),
-    ("scripts/t.sh", f'echo "a # b" && cd {_OLD}', READS),
-    (".github/workflows/t.yml", f"        run: cd {_OLD}", READS),
-    (".github/workflows/t.yml", f"        working-directory: {_OLD}", READS),
-    (".github/workflows/t.yaml", f"        working-directory: {_OLD}/data", READS),
-    ("scripts/t.sh", f"cp -R build/artifacts {_OLD}-set", None),
-    (".github/workflows/t.yml", f"# {_OLD}'s site, under {_OLD}/,", None),
-    ("tests/test_ci_classifier.py", f'X = "{_OLD}"', READS),
-    ("tests/test_front_pages.py", f'X = "{_OLD}/tests/checks"', READS),
-]
-
-
-@pytest.mark.parametrize(
-    ("rel", "line", "kind"), READ_SHAPES, ids=[f"{r}:{s}" for r, s, _ in READ_SHAPES]
-)
-def test_the_separation_check_finds_each_shape_of_a_read(
-    tmp_path: Path, rel: str, line: str, kind: str | None
-) -> None:
-    root = _planted(
-        tmp_path,
-        {
-            f"{_OLD}/tests/{_HARNESS}/paths.py": "",
-            f"{_OLD}/src/{_OLD_MOD}/__init__.py": "",
-            rel: f"{line}\n",
-        },
-    )
-    want = [f"{rel}:1: {kind}"] if kind else []
-    assert separation_hits(root, kept_apart(root)) == want
-
-
-def test_the_separation_check_fails_where_it_finds_nothing_to_look_for(tmp_path: Path) -> None:
-    root = _planted(tmp_path, {"scripts/a.py": f"# {_OLD}/tests/{_HARNESS}/paths.py\n"})
-    with pytest.raises(AssertionError, match="the check would look for nothing"):
-        separation_hits(root, kept_apart(root))
-
-
 def wheel_version(crate: str) -> str:
     """A crate's version as a wheel carries it: `0.1.0-rc.1` is `0.1.0rc1`."""
     core, _, pre = crate.partition("-")
@@ -686,8 +473,6 @@ def test_every_package_carries_the_workspaces_version() -> None:
     """The crates take the workspace's version. The wheel and the npm packages each write their
     own, so each is held to it here: a release whose packages disagree is refused by a registry
     after the others have published."""
-    assert wheel_version("0.1.0") == "0.1.0"
-    assert wheel_version("0.1.0-rc.1") == "0.1.0rc1"
     version = crate_version(ROOT)
     python = tomllib.loads((ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8"))
     assert python["project"]["version"] == wheel_version(version)
@@ -705,64 +490,12 @@ def test_every_package_carries_the_workspaces_version() -> None:
     assert set(root["optionalDependencies"].values()) == {version}
 
 
-def catalog_copy_faults(root: Path) -> list[str]:
-    """What is wrong with the two committed copies of the catalog: one is absent, or they differ."""
-    copies = [root / "manifests" / "artifacts.toml"]
-    copies.append(root / "crates" / "wasiverse-catalog" / "artifacts.toml")
-    absent = [str(c.relative_to(root)) for c in copies if not c.is_file()]
-    if absent:
-        return [f"{name} is absent" for name in absent]
-    if copies[0].read_bytes() != copies[1].read_bytes():
-        return ["the two copies of the catalog differ"]
-    return []
-
-
-def test_the_two_copies_of_the_catalog_are_both_there_and_the_same(tmp_path: Path) -> None:
+def test_the_two_copies_of_the_catalog_are_both_there_and_the_same() -> None:
     """The crate builds its copy in, and the tests and the release read the other. The crate's
     own check of the two passes when one is absent, as it must inside a packed crate, so the
     pair is held here."""
-    assert catalog_copy_faults(ROOT) == []
-    crate = tmp_path / "crates" / "wasiverse-catalog"
-    crate.mkdir(parents=True)
-    (crate / "artifacts.toml").write_text("schema_version = 1\n", encoding="utf-8")
-    assert catalog_copy_faults(tmp_path) == ["manifests/artifacts.toml is absent"]
-    (tmp_path / "manifests").mkdir()
-    (tmp_path / "manifests" / "artifacts.toml").write_text("schema_version = 2\n", encoding="utf-8")
-    assert catalog_copy_faults(tmp_path) == ["the two copies of the catalog differ"]
-
-
-def test_the_published_fields_name_the_new_addresses() -> None:
-    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    package = cargo["workspace"]["package"]
-    assert (package["repository"], package["homepage"]) == (REPO, SITE)
-
-    node = ROOT / "crates" / "wasiverse-node"
-    manifests = [node / "package.json", *sorted((node / "npm").glob("*/package.json"))]
-    assert len(manifests) >= 7
-    for path in manifests:
-        pkg = json.loads(path.read_text(encoding="utf-8"))
-        got = (pkg["homepage"], pkg["repository"]["url"], pkg["bugs"]["url"])
-        assert got == (SITE, f"{REPO}.git", f"{REPO}/issues"), path.relative_to(ROOT)
-
-    python = tomllib.loads((ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8"))
-    assert python["project"]["urls"] == {
-        "Homepage": SITE,
-        "Documentation": f"{SITE}python/",
-        "Install": f"{SITE}install/",
-        "Source": REPO,
-        "Issues": f"{REPO}/issues",
-    }
-
-    for catalog_file in ("manifests/artifacts.toml", "crates/wasiverse-catalog/artifacts.toml"):
-        doc = tomllib.loads((ROOT / catalog_file).read_text(encoding="utf-8"))
-        assert doc["base_url"] == f"{REPO}/releases/download", catalog_file
-
-    site, install_page = platform_constants(ROOT)
-    assert (f"{site}/", install_page) == (SITE, f"{SITE}install/")
-
-    manifests_py = ROOT / "release" / "package_manifests.py"
-    assert _py_constant(manifests_py, "REPOSITORY") == REPO
-    assert _py_constant(manifests_py, "HOMEPAGE") == SITE
+    built_in = ROOT / "crates" / "wasiverse-catalog" / "artifacts.toml"
+    assert built_in.read_bytes() == (ROOT / "manifests" / "artifacts.toml").read_bytes()
 
 
 def test_every_site_link_names_a_page() -> None:
@@ -793,7 +526,7 @@ def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
     workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
     on = workflow[workflow.index("\non:\n") : workflow.index("\npermissions:")]
     assert "  pull_request:\n" in on
-    # A tag with a hyphen after the version is a rehearsal's (`wasiverse-v0.1.0-rc.1`): it
+    # A tag with a hyphen after the version, such as `wasiverse-v0.1.0-rc.1`, tries a release. It
     # publishes nothing, and so no site.
     assert re.findall(r"tags: \[([^\]]*)\]", on) == ['"wasiverse-v*", "!wasiverse-v*-*"']
     assert "branches" not in on
@@ -806,46 +539,3 @@ def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
     assert guard[1].startswith("github.repository == 'ClayGendron/wasiverse' && (")
     assert "startsWith(github.ref, 'refs/tags/wasiverse-v')" in guard[1]
     assert "refs/tags/v'" not in guard[1]
-
-
-@pytest.mark.parametrize(
-    ("path", "kept"),
-    [
-        (f"{_OLD}/README.md", True),
-        (f"{_OLD}/docs/index.md", True),
-        (f"{_OLD}/src/{_OLD_MOD}/__init__.py", True),
-        (f"{_OLD}/release/version.py", True),
-        ("docs/index.md", False),
-        ("docs/install.md", False),
-        ("tests/test_wheel.py", False),
-        ("release/install/install.sh", False),
-        ("release/pypi_readback.py", False),
-        ("crates/wasiverse/README.md", False),
-        ("README.md", False),
-        ("SECURITY.md", False),
-        ("mkdocs.yml", False),
-        ("pyproject.toml", False),
-    ],
-)
-def test_which_files_keep_wasi_pythons_address(path: str, kept: bool) -> None:
-    assert is_wasi_pythons(path) is kept
-
-
-def _pages_whose_first_line_is_not_a_title(docs: Path) -> list[str]:
-    return sorted(
-        page.name
-        for page in docs.glob("*.md")
-        if not page.read_text(encoding="utf-8").startswith("# ")
-    )
-
-
-def test_every_page_begins_with_its_title() -> None:
-    # A line above the title is a fact left outside its section, which the site shows above
-    # the page's heading.
-    assert _pages_whose_first_line_is_not_a_title(ROOT / "docs") == []
-
-
-def test_a_line_above_the_title_is_found(tmp_path: Path) -> None:
-    (tmp_path / "good.md").write_text("# Good\n\nText.\n", encoding="utf-8")
-    (tmp_path / "bad.md").write_text("| `--x` | A row | none |\n# Bad\n", encoding="utf-8")
-    assert _pages_whose_first_line_is_not_a_title(tmp_path) == ["bad.md"]

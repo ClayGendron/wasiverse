@@ -55,12 +55,14 @@ fn handle_args_sizes_get<T: WasiHostAccess>(
         let bytes: usize = args.iter().map(|a| a.len() + 1).sum();
         (count, bytes as u32)
     };
-    if let Err(e) = write_u32(caller, mem, argc_ptr, argc, "argc")? {
-        return Ok(e.as_i32());
-    }
-    if let Err(e) = write_u32(caller, mem, argv_buf_size_ptr, buf_size, "argv_buf_size")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_u32(caller, mem, argc_ptr, argc, "argc")?);
+    or_errno!(write_u32(
+        caller,
+        mem,
+        argv_buf_size_ptr,
+        buf_size,
+        "argv_buf_size"
+    )?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -96,18 +98,14 @@ fn handle_environ_sizes_get<T: WasiHostAccess>(
         let bytes: usize = env.iter().map(|(k, v)| k.len() + 1 + v.len() + 1).sum();
         (count, bytes as u32)
     };
-    if let Err(e) = write_u32(caller, mem, environc_ptr, count, "environc")? {
-        return Ok(e.as_i32());
-    }
-    if let Err(e) = write_u32(
+    or_errno!(write_u32(caller, mem, environc_ptr, count, "environc")?);
+    or_errno!(write_u32(
         caller,
         mem,
         environ_buf_size_ptr,
         buf_size,
         "environ_buf_size",
-    )? {
-        return Ok(e.as_i32());
-    }
+    )?);
     Ok(Errno::Success.as_i32())
 }
 

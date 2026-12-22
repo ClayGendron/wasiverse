@@ -9,7 +9,6 @@ wheel = "cssselect2-0.10.1-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.cssselect2-smoke]
 paths = ["tests"]

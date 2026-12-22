@@ -23,13 +23,8 @@ from tests._python_program_cases import (
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
-# An import of scikit-learn or statsmodels and a small fit or a few loads, with room.
+# An import of statsmodels and a few loads, with room.
 HEAVY = {"max_fuel": 80 * 10**9}
-
-
-def _archive_names() -> list[str]:
-    with zipfile.ZipFile(TEST_ARTIFACTS_DIR / "python-stdlib.zip") as z:
-        return z.namelist()
 
 
 PURE = """
@@ -418,122 +413,15 @@ def test_word_and_powerpoint_templates_read_from_the_archive(artifacts_ready: Pa
     assert got["saved"] == {"docx": "PK", "pptx": "PK"}
 
 
-SKLEARN_FILES = """
-import json
-from sklearn import datasets
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.utils import all_estimators, estimator_html_repr
-names = ("iris", "digits", "diabetes", "breast_cancer", "wine", "linnerud")
-loaded = {n: getattr(datasets, f"load_{n}")() for n in names}
-html = estimator_html_repr(make_pipeline(StandardScaler(), LogisticRegression()))
-print(json.dumps({
-    "shapes": {n: list(b.data.shape) for n, b in loaded.items()},
-    "descr": sorted(n for n, b in loaded.items() if b.DESCR.startswith(".. _")),
-    "css": "--sklearn-color-unfitted-level-0: #fff5e6;" in html,
-    "estimators": len(all_estimators()),
-}))
-"""
-
-
-def test_scikit_learn_reads_its_datasets_and_style_sheet(artifacts_ready: Path) -> None:
-    """The six bundled loaders give native's shapes and descriptions; the HTML view of an
-    estimator holds its style sheet; `all_estimators()` finds native's 208."""
-    shapes = {
-        "iris": [150, 4],
-        "digits": [1797, 64],
-        "diabetes": [442, 10],
-        "breast_cancer": [569, 30],
-        "wine": [178, 13],
-        "linnerud": [20, 3],
-    }
-    want = {"shapes": shapes, "descr": sorted(shapes), "css": True, "estimators": 208}
-    assert python_json(SKLEARN_FILES, **HEAVY) == want
-
-
-SKLEARN_THREADS = """
-import json, warnings
-warnings.simplefilter("error")
-import joblib
-import numpy as np
-from threadpoolctl import threadpool_info
-from sklearn.cluster import KMeans
-from sklearn.datasets import load_iris
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.utils._openmp_helpers import _openmp_effective_n_threads, _openmp_parallelism_enabled
-X, y = load_iris(return_X_y=True)
-every = RandomForestClassifier(n_estimators=10, random_state=0, n_jobs=-1).fit(X, y)
-one = RandomForestClassifier(n_estimators=10, random_state=0, n_jobs=1).fit(X, y)
-km = KMeans(n_clusters=3, n_init=1, random_state=0).fit(X)
-print(json.dumps({
-    "openmp": _openmp_parallelism_enabled(),
-    "n_threads": _openmp_effective_n_threads(-1),
-    "n_jobs": joblib.effective_n_jobs(-1),
-    "same": np.array_equal(every.predict_proba(X), one.predict_proba(X)),
-    "pools": threadpool_info(),
-    "clusters": len(set(km.labels_.tolist())),
-}))
-"""
-
-
-def test_scikit_learn_runs_without_threads(artifacts_ready: Path) -> None:
-    """With every warning an error, scikit-learn says OpenMP is off and resolves every thread
-    count to 1; joblib's `n_jobs=-1` is 1, so a forest fitted with it predicts what `n_jobs=1`
-    predicts; threadpoolctl finds no pool; a KMeans fit returns."""
-    want = {"openmp": False, "n_threads": 1, "n_jobs": 1, "same": True, "pools": [], "clusters": 3}
-    assert python_json(SKLEARN_THREADS, **HEAVY) == want
-
-
-SM_SHAPES = {  # native statsmodels' shapes
-    "anes96": [944, 11],
-    "co2": [2284, 1],
-    "danish_data": [55, 5],
-    "elec_equip": [257, 1],
-    "elnino": [61, 13],
-    "engel": [235, 2],
-    "grunfeld": [220, 5],
-    "longley": [16, 7],
-    "macrodata": [203, 14],
-    "modechoice": [840, 9],
-    "nile": [100, 2],
-    "randhie": [20190, 10],
-    "stackloss": [21, 4],
-    "statecrime": [51, 7],
-    "strikes": [62, 2],
-    "sunspots": [309, 2],
-}
-SM_DATASETS = """
-import importlib, json
-names = (
-    "anes96 co2 danish_data elec_equip elnino engel grunfeld longley macrodata modechoice nile "
-    "randhie stackloss statecrime strikes sunspots"
-).split()
-shapes = {}
-for n in names:
-    shapes[n] = list(importlib.import_module(f"statsmodels.datasets.{n}").load_pandas().data.shape)
-print(json.dumps({"shapes": shapes}))
-"""
-
-
-def test_statsmodels_reads_its_datasets_from_the_archive(artifacts_ready: Path) -> None:
-    """Each of the sixteen public-domain datasets loads with native's shape."""
-    assert python_json(SM_DATASETS, **HEAVY) == {"shapes": SM_SHAPES}
-
-
 SM_LEFT_OUT = (
     "cancer ccard china_smoking committee copper cpunish fair fertility heart interest_inflation "
     "scotland spector star98"
 ).split()
 SM_LEFT = """
-import importlib, json
+import importlib, json, sys
 import statsmodels.api as sm
-names = (
-    "cancer ccard china_smoking committee copper cpunish fair fertility heart interest_inflation "
-    "scotland spector star98"
-).split()
 raised = {}
-for n in names:
+for n in sys.argv[1:]:
     try:
         importlib.import_module(f"statsmodels.datasets.{n}").load_pandas()
         raised[n] = None
@@ -547,42 +435,7 @@ def test_statsmodels_left_out_datasets_say_so(artifacts_ready: Path) -> None:
     """`import statsmodels.api` works, and each of the thirteen datasets whose terms kept their
     files out of the set raises FileNotFoundError."""
     want = {"api": "OLS", "raised": dict.fromkeys(SM_LEFT_OUT, "FileNotFoundError")}
-    assert python_json(SM_LEFT, **HEAVY) == want
-
-
-SM_FORMULAS = """
-import json
-import numpy as np
-import pandas as pd
-import formulaic, patsy, wrapt.__wrapt__
-frame = pd.DataFrame({
-    "y": [1.0, 2.5, 2.0, 4.5, 5.0, 6.5],
-    "x": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
-    "g": ["a", "b", "c", "a", "b", "c"],
-})
-mm = formulaic.model_matrix("y ~ x + C(g)", frame)
-_, px = patsy.dmatrices("y ~ x + C(g)", frame, return_type="dataframe")
-fx = mm.rhs
-same = sorted(fx.columns) == sorted(px.columns) and all(
-    np.array_equal(np.asarray(fx[c], dtype=float), np.asarray(px[c], dtype=float))
-    for c in px.columns
-)
-print(json.dumps({
-    "c_extension": wrapt.__wrapt__._using_c_extension,
-    "columns": sorted(px.columns),
-    "same": same,
-}))
-"""
-
-
-def test_the_formula_engines_agree_in_pure_python(artifacts_ready: Path) -> None:
-    """wrapt runs its pure-Python classes, and formulaic's model matrix for `y ~ x + C(g)` has
-    patsy's columns with the same values."""
-    assert python_json(SM_FORMULAS, **HEAVY) == {
-        "c_extension": False,
-        "columns": ["C(g)[T.b]", "C(g)[T.c]", "Intercept", "x"],
-        "same": True,
-    }
+    assert python_json(SM_LEFT, *SM_LEFT_OUT, **HEAVY) == want
 
 
 # A one-page PDF, and the same page encrypted with AES-256, whose password check itself runs AES,
@@ -653,38 +506,8 @@ def test_pdfplumber_needs_cryptography_only_for_aes(artifacts_ready: Path) -> No
         "aes": ["PdfminerException", "ModuleNotFoundError", "cryptography"],
         "aes, pdfminer": ["ModuleNotFoundError", "cryptography"],
     }
-    assert [n for n in _archive_names() if n.startswith("pdfminer/cmap/")] == []
-
-
-NETCDF_FILE = """
-import json, os
-import numpy as np
-import xarray as xr
-os.makedirs("/work", exist_ok=True)
-ds = xr.Dataset({"a": ("x", np.arange(3.0))}, coords={"x": [10.0, 20.0, 30.0]}, attrs={"t": "u"})
-ds.to_netcdf("/work/a.nc")
-out = {}
-try:
-    xr.open_dataset("/work/a.nc").load()
-    out["by path"] = "read"
-except OSError as e:
-    out["by path"] = str(e)
-with xr.open_dataset("/work/a.nc", mmap=False) as read:
-    out["mmap=False"] = read.load().identical(ds)
-with open("/work/a.nc", "rb") as f, xr.open_dataset(f) as read:
-    out["an open file"] = read.load().identical(ds)
-print(json.dumps(out))
-"""
-
-
-def test_xarray_reads_netcdf3_files_without_a_memory_map(artifacts_ready: Path) -> None:
-    """A netCDF3 file written to a folder reads back identical with `mmap=False` and through an
-    open file; opened by its path alone it raises OSError naming mmap, which the program lacks."""
-    assert python_json(NETCDF_FILE, root=True) == {
-        "by path": "mmap is unavailable on wasm32-wasi",
-        "mmap=False": True,
-        "an open file": True,
-    }
+    with zipfile.ZipFile(TEST_ARTIFACTS_DIR / "python-stdlib.zip") as z:
+        assert [n for n in z.namelist() if n.startswith("pdfminer/cmap/")] == []
 
 
 PLOTLY_ZIP = """

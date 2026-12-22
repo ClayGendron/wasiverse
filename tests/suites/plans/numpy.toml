@@ -7,7 +7,7 @@
 # not_selected  files left out of their group, each with its reason
 # trap          tests that end the guest in a trap: deselected from their group, each run alone
 #               by its own check, which expects the trap the entry records
-# expected      the classes of known failures, each listed by node id under expected/<group>/
+# expected      the classes of known failures, each listed by node id in expected/numpy.txt
 # fuel_fact     tests run alone: deselected from their group and run in a second session inside
 #               the group's check, within a cap of their own (`fuel`); their outcomes count with
 #               the group's
@@ -137,14 +137,12 @@ reason = "each of its 84 cases turns six lists of 32,768 Python bools into array
 
 # The classes of known failures: a failed or errored test goes to the first class
 # of its group whose outcome and `match` (a regular expression searched in the one-line reason)
-# fit. Each class's members are listed in expected/<group>/<id>.txt, and its check passes only
-# when the class's members are exactly that list. A class a fix emptied keeps its id and an empty
-# list, as a record, so that a failure that comes back is caught by its cause.
+# fit. Each class's members are listed in a [group/id] section of expected/<package>.txt, and
+# its check passes only when the class's members are exactly that list.
 
 [[expected]]
 id = "no-dup"
 group = "numpy-core"
-outcome = "failed"
 match = 'OSError: \[Errno 58\] Not supported'
 reason = "no dup: tofile and fromfile on a real file need a duplicated descriptor, which WASI lacks (README: the platform's facts)"
 
@@ -158,76 +156,41 @@ reason = 'no dup: the file a failed fromfile left open is reported when it is fi
 [[expected]]
 id = "no-processes"
 group = "numpy-core"
-outcome = "failed"
 match = 'wasi does not support processes'
 reason = 'no processes: subprocess is unavailable on WASI'
 
 [[expected]]
 id = "no-ctypes"
 group = "numpy-core"
-outcome = "failed"
 match = 'ctypes is unavailable'
 reason = "no ctypes calls: the stand-in raises OSError (test_object_casts_NULL_None_equivalence)"
 
 [[expected]]
 id = "test-only-modules"
 group = "numpy-core"
-outcome = "failed"
 match = "No module named 'numpy\\._core\\._rational_tests'"
 reason = "numpy's C test modules are not linked into the product"
 
 [[expected]]
 id = "no-mmap"
 group = "numpy-lib"
-outcome = "failed"
 match = 'mmap is unavailable'
 reason = 'no mmap on WASI'
 
 [[expected]]
 id = "no-dev-null"
 group = "numpy-lib"
-outcome = "failed"
 match = "No such file or directory: '/dev/null'"
 reason = 'no /dev/null on WASI: os.devnull names a path that does not exist'
 
 [[expected]]
-id = "patch-0001-truncated-message"
-group = "numpy-lib"
-outcome = "failed"
-match = 'Regex pattern did not match'
-reason = 'carried patch 0001: reading a truncated .npy takes the buffer path, whose message differs'
-
-[[expected]]
-id = "no-ctypes"
-group = "numpy-others"
-outcome = "failed"
-match = 'ctypes is unavailable'
-reason = "closed: the ctypes stand-in holds numeric and c_void_p values, so these tests no longer meet its OSError (an empty class, kept so that a test that meets it again is classed)"
-
-[[expected]]
-id = "patch-0001-masked-save"
-group = "numpy-others"
-outcome = "failed"
-match = "DID NOT RAISE <class 'NotImplementedError'>"
-reason = 'carried patch 0001: np.save of a masked array writes its data instead of raising'
-
-[[expected]]
 id = "no-conftest"
 group = "numpy-others"
-outcome = "failed"
 match = "looked public and can not be imported: \\['numpy\\.conftest'\\]$"
 reason = "the product's zip carries no tests and no conftest.py, so numpy.conftest, listed in numpy's module list, does not import (README)"
 
 [[expected]]
 id = "test-only-modules"
 group = "numpy-others"
-outcome = "failed"
 match = "has no attribute '_multiarray_tests'"
 reason = '_multiarray_tests, a numpy C test module, is not in the product'
-
-[[expected]]
-id = "zip-code-names"
-group = "numpy-others"
-outcome = "failed"
-match = '^AssertionError: ?$'
-reason = "the zip's code objects carry relative file names, so a filter by module file misses (test_suppress_warnings_module)"

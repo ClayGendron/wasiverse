@@ -271,6 +271,26 @@ fn register_rename_and_link_ops<T: WasiHostAccess + 'static>(
 // Shared path helpers
 // ---------------------------------------------------------------------------
 
+fn read_path_and_dir<T: WasiHostAccess>(
+    caller: &Caller<'_, T>,
+    mem: Memory,
+    fd: u32,
+    path_ptr: u32,
+    path_len: u32,
+) -> Result<(Vec<u8>, DirContext), Errno> {
+    let raw_path = read_raw_path(caller, mem, path_ptr, path_len)?;
+    Ok((raw_path, dir_context(caller.data().wasi(), fd)?))
+}
+
+fn resolve_in(ctx: &DirContext, raw_path: &[u8]) -> Result<ResolvedPath, Errno> {
+    resolve_guest_path(
+        &ctx.mount_guest_path,
+        &ctx.dir_rel,
+        raw_path,
+        &ctx.nested_mounts,
+    )
+}
+
 fn resolve_dir_and_path<T: WasiHostAccess>(
     caller: &Caller<'_, T>,
     mem: Memory,
@@ -278,15 +298,60 @@ fn resolve_dir_and_path<T: WasiHostAccess>(
     path_ptr: u32,
     path_len: u32,
 ) -> Result<(DirContext, ResolvedPath), Errno> {
-    let raw_path = read_raw_path(caller, mem, path_ptr, path_len)?;
-    let ctx = dir_context(caller.data().wasi(), fd)?;
-    let resolved = resolve_guest_path(
-        &ctx.mount_guest_path,
-        &ctx.dir_rel,
-        &raw_path,
-        &ctx.nested_mounts,
-    )?;
+    let (raw_path, ctx) = read_path_and_dir(caller, mem, fd, path_ptr, path_len)?;
+    let resolved = resolve_in(&ctx, &raw_path)?;
     Ok((ctx, resolved))
+}
+
+/// Refuse a change through the descriptor: first on a read-only mount, which is recorded as
+/// `op` on `guest_abs`, then without `right`.
+fn may_change<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    ctx: &DirContext,
+    right: u64,
+    op: &'static str,
+    guest_abs: &str,
+) -> Result<(), Errno> {
+    if !ctx.writable {
+        return Err(record_mount_rofs(
+            caller.data_mut().wasi_mut(),
+            ctx.mount_idx,
+            op,
+            vec![guest_abs.to_string()],
+        ));
+    }
+    if (ctx.rights_base & right) == 0 {
+        return Err(Errno::NotCapable);
+    }
+    Ok(())
+}
+
+/// Refuse a change that names two paths: a read-only mount of either, the old one's first, then
+/// two mounts, then a right either descriptor lacks.
+fn may_change_pair<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    (old_ctx, old_res): (&DirContext, &ResolvedPath),
+    (new_ctx, new_res): (&DirContext, &ResolvedPath),
+    (old_right, new_right): (u64, u64),
+    op: &'static str,
+) -> Result<(), Errno> {
+    for ctx in [old_ctx, new_ctx] {
+        if !ctx.writable {
+            return Err(record_mount_rofs(
+                caller.data_mut().wasi_mut(),
+                ctx.mount_idx,
+                op,
+                vec![old_res.guest_abs.clone(), new_res.guest_abs.clone()],
+            ));
+        }
+    }
+    if old_ctx.mount_idx != new_ctx.mount_idx {
+        return Err(Errno::Xdev);
+    }
+    if (old_ctx.rights_base & old_right) == 0 || (new_ctx.rights_base & new_right) == 0 {
+        return Err(Errno::NotCapable);
+    }
+    Ok(())
 }
 
 /// Whether a path that names a folder, by a last `/` or `.`, names one: a folder is `Ok`,
@@ -586,19 +651,15 @@ async fn handle_path_open<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
     check_align(args.opened_fd_ptr, 4, "opened_fd")?;
-    let open_flags = match open_flags_from_bits(args.oflags_raw) {
-        Ok(f) => f,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let fd_flags = match fd_flags_from_bits(args.fdflags_raw) {
-        Ok(f) => f,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let (ctx, resolved) =
-        match resolve_dir_and_path(caller, mem, args.fd, args.path_ptr, args.path_len) {
-            Ok(pair) => pair,
-            Err(e) => return Ok(e.as_i32()),
-        };
+    let open_flags = or_errno!(open_flags_from_bits(args.oflags_raw));
+    let fd_flags = or_errno!(fd_flags_from_bits(args.fdflags_raw));
+    let (ctx, resolved) = or_errno!(resolve_dir_and_path(
+        caller,
+        mem,
+        args.fd,
+        args.path_ptr,
+        args.path_len
+    ));
 
     // A create never makes a file where a last `/` asks for a folder. The name itself is never
     // looked up, so the answer is EISDIR whatever is there, on a read-only folder too, once the
@@ -615,28 +676,22 @@ async fn handle_path_open<T: WasiHostAccess>(
                 ..open_flags
             }
         };
-        if let Err(e) = open_rights(&ctx, wanted) {
-            return Ok(e.as_i32());
-        }
-        let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-            Ok(walked) => walked,
-            Err(e) => return Ok(e.as_i32()),
-        };
-        if let Err(e) = parent_is_a_folder(caller, &ctx, &resolved).await? {
-            return Ok(e.as_i32());
-        }
+        or_errno!(open_rights(&ctx, wanted));
+        let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
+        or_errno!(parent_is_a_folder(caller, &ctx, &resolved).await?);
         return Ok(Errno::IsDir.as_i32());
     }
 
     let (wants_write, access) = open_access_mode(args.req_base, open_flags, fd_flags);
     let wasi = caller.data_mut().wasi_mut();
-    if let Err(e) = validate_open_access(wasi, &ctx, &resolved.guest_abs, open_flags, wants_write) {
-        return Ok(e.as_i32());
-    }
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    or_errno!(validate_open_access(
+        wasi,
+        &ctx,
+        &resolved.guest_abs,
+        open_flags,
+        wants_write
+    ));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
 
     // `O_DIRECTORY` and a last `/` ask the same thing, so the request names it once.
     let folder_only = (args.oflags_raw & oflags::DIRECTORY) != 0 || resolved.trailing_slash;
@@ -811,30 +866,12 @@ async fn handle_path_filestat_get<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
     check_align(buf_ptr, 8, "filestat")?;
-    let raw_path = match read_raw_path(caller, mem, path_ptr, path_len) {
-        Ok(p) => p,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let ctx = match dir_context(caller.data().wasi(), fd) {
-        Ok(c) => c,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (raw_path, ctx) = or_errno!(read_path_and_dir(caller, mem, fd, path_ptr, path_len));
     if (ctx.rights_base & rights::PATH_FILESTAT_GET) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    let resolved = match resolve_guest_path(
-        &ctx.mount_guest_path,
-        &ctx.dir_rel,
-        &raw_path,
-        &ctx.nested_mounts,
-    ) {
-        Ok(r) => r,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let resolved = or_errno!(resolve_in(&ctx, &raw_path));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
     let follow = (flags & lookupflags::SYMLINK_FOLLOW) != 0 || resolved.trailing_slash;
     let req = FsRequest::StatPath {
         mount_id: ctx.mount_id,
@@ -856,9 +893,7 @@ async fn handle_path_filestat_get<T: WasiHostAccess>(
     } else {
         stat
     };
-    if let Err(e) = write_filestat(caller, mem, buf_ptr, &final_stat)? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_filestat(caller, mem, buf_ptr, &final_stat)?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -874,30 +909,16 @@ async fn handle_path_filestat_set_times<T: WasiHostAccess>(
     fst_flags: u16,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (a_spec, m_spec) = match parse_time_specs(atim, mtim, fst_flags) {
-        Ok(s) => s,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let (ctx, resolved) = match resolve_dir_and_path(caller, mem, fd, path_ptr, path_len) {
-        Ok(pair) => pair,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    if !ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            ctx.mount_idx,
-            "set_times",
-            vec![resolved.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if (ctx.rights_base & rights::PATH_FILESTAT_SET_TIMES) == 0 {
-        return Ok(Errno::NotCapable.as_i32());
-    }
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (a_spec, m_spec) = or_errno!(parse_time_specs(atim, mtim, fst_flags));
+    let (ctx, resolved) = or_errno!(resolve_dir_and_path(caller, mem, fd, path_ptr, path_len));
+    or_errno!(may_change(
+        caller,
+        &ctx,
+        rights::PATH_FILESTAT_SET_TIMES,
+        "set_times",
+        &resolved.guest_abs
+    ));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
     // The file system is handed the path without its last `/` or `.`, so it would set the times
     // of a file the path cannot name.
     if resolved.trailing_slash
@@ -931,30 +952,12 @@ async fn handle_path_readlink<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
     check_align(bufused_ptr, 4, "bufused")?;
-    let raw_path = match read_raw_path(caller, mem, path_ptr, path_len) {
-        Ok(p) => p,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let ctx = match dir_context(caller.data().wasi(), fd) {
-        Ok(c) => c,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (raw_path, ctx) = or_errno!(read_path_and_dir(caller, mem, fd, path_ptr, path_len));
     if (ctx.rights_base & rights::PATH_READLINK) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    let resolved = match resolve_guest_path(
-        &ctx.mount_guest_path,
-        &ctx.dir_rel,
-        &raw_path,
-        &ctx.nested_mounts,
-    ) {
-        Ok(r) => r,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let resolved = or_errno!(resolve_in(&ctx, &raw_path));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
     // A path that names a folder names what a link points to, never the link: a folder is no
     // link, and anything else is not the folder the path asks for.
     if resolved.trailing_slash {
@@ -975,12 +978,19 @@ async fn handle_path_readlink<T: WasiHostAccess>(
             Err(e) => return Ok(e.as_i32()),
         };
     let copy_len = target.len().min(buf_len);
-    if let Err(e) = write_guest_bytes(caller, mem, buf_ptr, &target.as_bytes()[..copy_len]) {
-        return Ok(e.as_i32());
-    }
-    if let Err(e) = write_u32(caller, mem, bufused_ptr, copy_len as u32, "bufused")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_guest_bytes(
+        caller,
+        mem,
+        buf_ptr,
+        &target.as_bytes()[..copy_len]
+    ));
+    or_errno!(write_u32(
+        caller,
+        mem,
+        bufused_ptr,
+        copy_len as u32,
+        "bufused"
+    )?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -995,26 +1005,15 @@ async fn handle_path_create_directory<T: WasiHostAccess>(
     path_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (ctx, resolved) = match resolve_dir_and_path(caller, mem, fd, path_ptr, path_len) {
-        Ok(pair) => pair,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    if !ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            ctx.mount_idx,
-            "mkdir",
-            vec![resolved.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if (ctx.rights_base & rights::PATH_CREATE_DIRECTORY) == 0 {
-        return Ok(Errno::NotCapable.as_i32());
-    }
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (ctx, resolved) = or_errno!(resolve_dir_and_path(caller, mem, fd, path_ptr, path_len));
+    or_errno!(may_change(
+        caller,
+        &ctx,
+        rights::PATH_CREATE_DIRECTORY,
+        "mkdir",
+        &resolved.guest_abs
+    ));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
     if resolved.rel.is_empty() {
         return Ok(Errno::Exist.as_i32());
     }
@@ -1051,26 +1050,15 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
     path_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (ctx, resolved) = match resolve_dir_and_path(caller, mem, fd, path_ptr, path_len) {
-        Ok(pair) => pair,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    if !ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            ctx.mount_idx,
-            "remove",
-            vec![resolved.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if (ctx.rights_base & rights::PATH_UNLINK_FILE) == 0 {
-        return Ok(Errno::NotCapable.as_i32());
-    }
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (ctx, resolved) = or_errno!(resolve_dir_and_path(caller, mem, fd, path_ptr, path_len));
+    or_errno!(may_change(
+        caller,
+        &ctx,
+        rights::PATH_UNLINK_FILE,
+        "remove",
+        &resolved.guest_abs
+    ));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
     // A path that names a folder is never one to unlink: a folder there is EISDIR, anything
     // else ENOTDIR, and a missing name ENOENT. A last `.` or `..` looks through a link to the
     // folder it names, but a last `/` alone looks at the name itself, so a link there is
@@ -1112,26 +1100,15 @@ async fn handle_path_remove_directory<T: WasiHostAccess>(
     path_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (ctx, resolved) = match resolve_dir_and_path(caller, mem, fd, path_ptr, path_len) {
-        Ok(pair) => pair,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    if !ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            ctx.mount_idx,
-            "rmdir",
-            vec![resolved.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if (ctx.rights_base & rights::PATH_REMOVE_DIRECTORY) == 0 {
-        return Ok(Errno::NotCapable.as_i32());
-    }
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (ctx, resolved) = or_errno!(resolve_dir_and_path(caller, mem, fd, path_ptr, path_len));
+    or_errno!(may_change(
+        caller,
+        &ctx,
+        rights::PATH_REMOVE_DIRECTORY,
+        "rmdir",
+        &resolved.guest_abs
+    ));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
     // A folder cannot remove itself through its own `.`, which the path joined without it
     // would otherwise remove. This holds at the mount's own root as anywhere else. A last `..`
     // names a folder that holds the one the path climbed out of, so it is never empty.
@@ -1173,46 +1150,18 @@ async fn handle_path_rename<T: WasiHostAccess>(
     new_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (old_ctx, old_res, new_ctx, new_res) = match resolve_pair_paths(
+    let (old_ctx, old_res, new_ctx, new_res) = or_errno!(resolve_pair_paths(
         caller, mem, old_fd, old_ptr, old_len, new_fd, new_ptr, new_len,
-    ) {
-        Ok(quad) => quad,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    if !old_ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            old_ctx.mount_idx,
-            "rename",
-            vec![old_res.guest_abs, new_res.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if !new_ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            new_ctx.mount_idx,
-            "rename",
-            vec![old_res.guest_abs, new_res.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if old_ctx.mount_idx != new_ctx.mount_idx {
-        return Ok(Errno::Xdev.as_i32());
-    }
-    if (old_ctx.rights_base & rights::PATH_RENAME_SOURCE) == 0
-        || (new_ctx.rights_base & rights::PATH_RENAME_TARGET) == 0
-    {
-        return Ok(Errno::NotCapable.as_i32());
-    }
-    let old_res = match walk_climbs(caller, &old_ctx, old_res).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let new_res = match walk_climbs(caller, &new_ctx, new_res).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    ));
+    or_errno!(may_change_pair(
+        caller,
+        (&old_ctx, &old_res),
+        (&new_ctx, &new_res),
+        (rights::PATH_RENAME_SOURCE, rights::PATH_RENAME_TARGET),
+        "rename",
+    ));
+    let old_res = or_errno!(walk_climbs(caller, &old_ctx, old_res).await?);
+    let new_res = or_errno!(walk_climbs(caller, &new_ctx, new_res).await?);
     if old_res.rel.is_empty()
         || new_res.rel.is_empty()
         || blocks_nested_mount(&old_res.guest_abs, &old_ctx.nested_mounts)
@@ -1236,9 +1185,7 @@ async fn handle_path_rename<T: WasiHostAccess>(
     if new_res.rel.starts_with(&format!("{}/", old_res.rel)) {
         return Ok(Errno::Inval.as_i32());
     }
-    if let Err(e) = validate_rename_source(caller, &old_ctx, &old_res, &new_res).await? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(validate_rename_source(caller, &old_ctx, &old_res, &new_res).await?);
     let req = FsRequest::Rename {
         mount_id: old_ctx.mount_id,
         old_path: old_res.rel.clone(),
@@ -1280,18 +1227,8 @@ fn resolve_pair_paths<T: WasiHostAccess>(
     let raw_new = read_raw_path(caller, mem, new_ptr, new_len)?;
     let old_ctx = dir_context(caller.data().wasi(), old_fd)?;
     let new_ctx = dir_context(caller.data().wasi(), new_fd)?;
-    let old_res = resolve_guest_path(
-        &old_ctx.mount_guest_path,
-        &old_ctx.dir_rel,
-        &raw_old,
-        &old_ctx.nested_mounts,
-    )?;
-    let new_res = resolve_guest_path(
-        &new_ctx.mount_guest_path,
-        &new_ctx.dir_rel,
-        &raw_new,
-        &new_ctx.nested_mounts,
-    )?;
+    let old_res = resolve_in(&old_ctx, &raw_old)?;
+    let new_res = resolve_in(&new_ctx, &raw_new)?;
     Ok((old_ctx, old_res, new_ctx, new_res))
 }
 
@@ -1311,27 +1248,15 @@ async fn validate_rename_source<T: WasiHostAccess>(
     if !need_trailing_check && !may_grow {
         return Ok(Ok(()));
     }
-    let src_stat = match dispatch_fs(
-        caller,
-        old_ctx.mount_idx,
-        FsRequest::StatPath {
-            mount_id: old_ctx.mount_id,
-            path: old_res.rel.clone(),
-            follow_symlinks: false,
-        },
-        vec![old_res.guest_abs.clone()],
-        false,
-    )
-    .await?
+    let src_type = match stat_type(caller, old_ctx, &old_res.rel, &old_res.guest_abs, false).await?
     {
-        Ok(FsReply::Stat(st)) => st,
-        Ok(_) => return Ok(Err(Errno::Io)),
+        Ok(file_type) => file_type,
         Err(e) => return Ok(Err(e)),
     };
-    if need_trailing_check && src_stat.file_type != FileType::Directory {
+    if need_trailing_check && src_type != FileType::Directory {
         return Ok(Err(Errno::NotDir));
     }
-    if may_grow && src_stat.file_type == FileType::Directory {
+    if may_grow && src_type == FileType::Directory {
         if new_res.rel.starts_with(&format!("{}/", old_res.rel)) {
             return Ok(Err(Errno::Inval));
         }
@@ -1449,35 +1374,21 @@ async fn handle_path_symlink<T: WasiHostAccess>(
     new_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let raw_target = match read_raw_path(caller, mem, old_ptr, old_len) {
-        Ok(p) => p,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let raw_target = or_errno!(read_raw_path(caller, mem, old_ptr, old_len));
     let target = match std::str::from_utf8(&raw_target) {
         Ok(s) if !s.is_empty() && !s.contains('\0') => s.to_string(),
         Ok(_) => return Ok(Errno::Inval.as_i32()),
         Err(_) => return Ok(Errno::Ilseq.as_i32()),
     };
-    let (ctx, resolved) = match resolve_dir_and_path(caller, mem, fd, new_ptr, new_len) {
-        Ok(pair) => pair,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    if !ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            ctx.mount_idx,
-            "symlink",
-            vec![resolved.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if (ctx.rights_base & rights::PATH_SYMLINK) == 0 {
-        return Ok(Errno::NotCapable.as_i32());
-    }
-    let resolved = match walk_climbs(caller, &ctx, resolved).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (ctx, resolved) = or_errno!(resolve_dir_and_path(caller, mem, fd, new_ptr, new_len));
+    or_errno!(may_change(
+        caller,
+        &ctx,
+        rights::PATH_SYMLINK,
+        "symlink",
+        &resolved.guest_abs
+    ));
+    let resolved = or_errno!(walk_climbs(caller, &ctx, resolved).await?);
     if resolved.trailing_slash {
         return Ok(new_name_naming_a_folder(caller, &ctx, &resolved)
             .await?
@@ -1509,46 +1420,18 @@ async fn handle_path_link<T: WasiHostAccess>(
     new_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (old_ctx, old_res, new_ctx, new_res) = match resolve_pair_paths(
+    let (old_ctx, old_res, new_ctx, new_res) = or_errno!(resolve_pair_paths(
         caller, mem, old_fd, old_ptr, old_len, new_fd, new_ptr, new_len,
-    ) {
-        Ok(quad) => quad,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    if !old_ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            old_ctx.mount_idx,
-            "link",
-            vec![old_res.guest_abs, new_res.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if !new_ctx.writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            new_ctx.mount_idx,
-            "link",
-            vec![old_res.guest_abs, new_res.guest_abs],
-        );
-        return Ok(e.as_i32());
-    }
-    if old_ctx.mount_idx != new_ctx.mount_idx {
-        return Ok(Errno::Xdev.as_i32());
-    }
-    if (old_ctx.rights_base & rights::PATH_LINK_SOURCE) == 0
-        || (new_ctx.rights_base & rights::PATH_LINK_TARGET) == 0
-    {
-        return Ok(Errno::NotCapable.as_i32());
-    }
-    let old_res = match walk_climbs(caller, &old_ctx, old_res).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let new_res = match walk_climbs(caller, &new_ctx, new_res).await? {
-        Ok(walked) => walked,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    ));
+    or_errno!(may_change_pair(
+        caller,
+        (&old_ctx, &old_res),
+        (&new_ctx, &new_res),
+        (rights::PATH_LINK_SOURCE, rights::PATH_LINK_TARGET),
+        "link",
+    ));
+    let old_res = or_errno!(walk_climbs(caller, &old_ctx, old_res).await?);
+    let new_res = or_errno!(walk_climbs(caller, &new_ctx, new_res).await?);
     // The old name is looked up first, through a link when its path names a folder. A folder
     // is never linked, but a new name that cannot be made says so first.
     let old_is_folder = old_res.trailing_slash

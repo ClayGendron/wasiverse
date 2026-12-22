@@ -21,8 +21,10 @@
 //! grow fastest, then lightened until every large real program measured estimates under a third
 //! of the default.
 
-use wasmparser::{BlockType, Catch, CompositeInnerType, Operator, Parser, Payload, TypeRef};
-use wasmparser::{FunctionBody, WasmFeatures};
+use wasmtime::wasmparser::{
+    BlockType, Catch, CompositeInnerType, Operator, Parser, Payload, TypeRef,
+};
+use wasmtime::wasmparser::{FunctionBody, WasmFeatures};
 
 /// The largest WebAssembly file a call compiles by default: 128 MiB. The largest program
 /// wasiverse ships, Python, is about 119 MB.

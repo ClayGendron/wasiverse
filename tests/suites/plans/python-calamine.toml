@@ -9,7 +9,6 @@ test_source = true
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.python-calamine-smoke]
 paths = ["tests"]

@@ -10,6 +10,11 @@ mod posix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(unix)]
+use posix as os;
+#[cfg(windows)]
+use windows as os;
+
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,20 +38,7 @@ pub struct WalkedPath {
 }
 
 /// Current operating system process identifier (used for lock-free post-engine fork detection).
-pub fn current_pid() -> u32 {
-    #[cfg(unix)]
-    {
-        posix::current_pid()
-    }
-    #[cfg(windows)]
-    {
-        windows::current_pid()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        std::process::id()
-    }
-}
+pub use os::current_pid;
 
 /// A signal's handler as an address, with whether it is handed each fault's details, or `None`
 /// when it cannot be read.
@@ -76,18 +68,7 @@ pub fn default_cache_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(val));
     }
-    #[cfg(unix)]
-    {
-        posix::default_cache_dir()
-    }
-    #[cfg(windows)]
-    {
-        windows::default_cache_dir()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        None
-    }
+    os::default_cache_dir()
 }
 
 /// Return the default system-wide shared cache directory (`/usr/local/share/wasiverse/cache` on
@@ -116,14 +97,7 @@ pub fn all_computable_cache_dirs(explicit_cache: Option<&Path>) -> Vec<PathBuf> 
     {
         dirs.push(PathBuf::from(val));
     }
-    #[cfg(unix)]
-    {
-        dirs.extend(posix::all_default_cache_dirs());
-    }
-    #[cfg(windows)]
-    {
-        dirs.extend(windows::all_default_cache_dirs());
-    }
+    dirs.extend(os::all_default_cache_dirs());
     dirs.push(default_system_cache_dir());
     let mut dedup = Vec::new();
     for d in dirs {
@@ -141,137 +115,27 @@ pub fn default_artifacts_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(val));
     }
-    #[cfg(unix)]
-    {
-        posix::default_artifacts_dir()
-    }
-    #[cfg(windows)]
-    {
-        windows::default_artifacts_dir()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        None
-    }
+    os::default_artifacts_dir()
 }
 
 /// Walk `path` resolving OS file identities for every existing ancestor and refusing symlinks
 /// inside user-writable directories when `refuse_writable_symlinks` is true.
-pub fn walk_host_path(
-    path: &Path,
-    refuse_writable_symlinks: bool,
-    allow_missing: bool,
-) -> io::Result<WalkedPath> {
-    #[cfg(unix)]
-    {
-        posix::walk_host_path(path, refuse_writable_symlinks, allow_missing)
-    }
-    #[cfg(windows)]
-    {
-        windows::walk_host_path(path, refuse_writable_symlinks, allow_missing)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (path, refuse_writable_symlinks, allow_missing);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::walk_host_path;
 
 /// Read the OS file identity of an existing file or directory path without following the final link.
-pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
-    #[cfg(unix)]
-    {
-        posix::path_identity(path)
-    }
-    #[cfg(windows)]
-    {
-        windows::path_identity(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::path_identity;
 
 /// Ensure `cache_dir` exists with guarded private ownership and permissions (mode `0700` on POSIX,
 /// or root-owned `0755` when `allow_system_cache` is true) and verify every ancestor directory on
 /// the way to it cannot be modified by another user.
-pub fn verify_or_create_cache_dir(
-    cache_dir: &Path,
-    allow_system_cache: bool,
-) -> io::Result<PathBuf> {
-    #[cfg(unix)]
-    {
-        posix::verify_or_create_cache_dir(cache_dir, allow_system_cache)
-    }
-    #[cfg(windows)]
-    {
-        windows::verify_or_create_cache_dir(cache_dir, allow_system_cache)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (cache_dir, allow_system_cache);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::verify_or_create_cache_dir;
 
 /// Verify an existing cache directory without creating missing directories (read-only safe).
-pub fn verify_existing_cache_dir(
-    cache_dir: &Path,
-    allow_system_cache: bool,
-) -> io::Result<PathBuf> {
-    #[cfg(unix)]
-    {
-        posix::verify_existing_cache_dir(cache_dir, allow_system_cache)
-    }
-    #[cfg(windows)]
-    {
-        windows::verify_existing_cache_dir(cache_dir, allow_system_cache)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (cache_dir, allow_system_cache);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::verify_existing_cache_dir;
 
 /// Open a `.cwasm` file inside an already-verified cache directory without check-to-open TOCTOU,
 /// verifying regular file type, `nlink == 1`, private ownership/mode, and no unexpected ACLs.
-pub fn open_verified_cache_file(
-    cache_dir: &Path,
-    file_name: &str,
-    allow_system_cache: bool,
-) -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        posix::open_verified_cache_file(cache_dir, file_name, allow_system_cache)
-    }
-    #[cfg(windows)]
-    {
-        windows::open_verified_cache_file(cache_dir, file_name, allow_system_cache)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (cache_dir, file_name, allow_system_cache);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::open_verified_cache_file;
 
 /// A stamp of the file `file` is open on, which changes when the file is replaced or written
 /// again: the file's own identity, its size, and the time of its last write. On POSIX the
@@ -302,38 +166,12 @@ pub fn file_stamp(file: &File) -> io::Result<String> {
             meta.len()
         ))
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        Ok(format!("{}:{written}", meta.len()))
-    }
 }
 
 /// Atomically write `bytes` into `cache_dir / file_name` with restrictive permissions (`0600`, or
 /// `0644` for system caches), calling `sync_all` before rename so active `MAP_PRIVATE` readers
 /// never observe `SIGBUS` or partial contents.
-pub fn write_atomic_cache_file(
-    cache_dir: &Path,
-    file_name: &str,
-    bytes: &[u8],
-    allow_system_cache: bool,
-) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        posix::write_atomic_cache_file(cache_dir, file_name, bytes, allow_system_cache)
-    }
-    #[cfg(windows)]
-    {
-        windows::write_atomic_cache_file(cache_dir, file_name, bytes, allow_system_cache)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (cache_dir, file_name, bytes, allow_system_cache);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::write_atomic_cache_file;
 
 /// Make the empty file `file_name` in the cache folder `cache_dir` when no file there has that
 /// name, with the mode and owner the folder's other files are made with. Whatever is already at
@@ -369,45 +207,11 @@ pub fn create_cache_file_if_absent(
 /// Verify a saved snapshot file is owned by the current user, regular, single-link, and not
 /// writable by group/others, without creating nonexistent parent directories or rejecting
 /// ordinary `0755` parent directories.
-pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    {
-        posix::open_verified_private_file(path)
-    }
-    #[cfg(windows)]
-    {
-        windows::open_verified_private_file(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::open_verified_private_file;
 
 /// Atomically write a private file (`0600` on POSIX) into an existing or newly created user
 /// directory without requiring the parent directory itself to be `0700`.
-pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        posix::write_atomic_private_file(path, bytes)
-    }
-    #[cfg(windows)]
-    {
-        windows::write_atomic_private_file(path, bytes)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (path, bytes);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported host platform",
-        ))
-    }
-}
+pub use os::write_atomic_private_file;
 
 /// Create one new folder that only the current user may read, write or enter (`0700` on POSIX;
 /// on Windows a folder under the user's own temporary folder inherits its owner-only access).
@@ -428,28 +232,7 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
 /// identity is `existing_id`, each for this user alone on Unix. An entry already there is taken
 /// only if it is a folder this user could have made for the same purpose; a link, a file, or a
 /// folder of anyone else's is refused. Returns the identity of the last folder.
-pub fn make_private_dirs(
-    existing: &Path,
-    existing_id: FileIdentity,
-    missing: &[String],
-) -> io::Result<FileIdentity> {
-    #[cfg(unix)]
-    {
-        posix::make_private_dirs(existing, existing_id, missing)
-    }
-    #[cfg(windows)]
-    {
-        windows::make_private_dirs(existing, existing_id, missing)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (existing, existing_id, missing);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "folders cannot be made safely here",
-        ))
-    }
-}
+pub use os::make_private_dirs;
 
 /// Remove the empty folder at `path`, waiting a little on Windows for another process that
 /// holds it for a moment to let it go.
@@ -511,11 +294,6 @@ pub fn lock_mark(folder: &Path) -> Option<String> {
     {
         windows::on_fixed_drive(folder).then(String::new)
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = folder;
-        None
-    }
 }
 
 /// Make a new lock file at `path` that holds `mark`, for this user alone, and take its lock.
@@ -567,16 +345,12 @@ pub fn read_file_bytes(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(unix)]
-pub use posix::OwnPrivateDir;
-#[cfg(windows)]
-pub use windows::OwnPrivateDir;
+pub use os::OwnPrivateDir;
 
 /// Take the lock of the lock file `name` in `folder` when no process holds it and it can be
 /// trusted: a plain file of this user's, not a link, that carries `mark`. `None` when the lock
 /// is held, when its state cannot be read, or when the file is not one this user's lock would
 /// be.
-#[cfg(any(unix, windows))]
 pub fn take_free_lock(folder: &OwnPrivateDir, name: &str, mark: &str) -> Option<File> {
     use std::io::Read;
     let mut file = folder.open_lock(name).ok()?;

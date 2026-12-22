@@ -687,7 +687,7 @@ export interface Stats {
   snapshotsMade: number;
   snapshotStarts: number;
   sessionsOpen: number;
-  /** The tool calls whose threads still run, answered or not. */
+  /** The threads running a tool call. Your tools run on JavaScript's own thread and are not counted. */
   toolThreadsRunning: number;
   /** The tool calls answered as timed out or cancelled that have not ended, across the process. */
   toolCallsLeftRunning: number;

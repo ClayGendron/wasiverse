@@ -10,7 +10,6 @@ stage_folders = ["tests"]
 support_files = ["conftest.py"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.threadpoolctl-smoke]
 paths = ["tests"]
@@ -20,14 +19,12 @@ fuel = 21_000_000_000
 [[expected]]
 id = "no-processes"
 group = "threadpoolctl-smoke"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
 id = "no-threads"
 group = "threadpoolctl-smoke"
-outcome = "failed"
 match = "can't start new thread|thread constructor failed|start_new_thread|unable to start watchdog thread|TqdmMonitorWarning|instances still in existence|'NoneType' object does not support the context manager protocol"
 reason = "no threads: the guest cannot start one (README), so tqdm's monitor and write locks are absent too"
 

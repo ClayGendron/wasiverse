@@ -57,11 +57,8 @@ pub struct Program {
 /// imports, and the guard that keeps its writable grants registered. The guard must live until
 /// the run ends; [`drive`] holds it for as long as the run lasts.
 pub struct PreparedProgram {
-    /// Serves the crate's own command and bindings; it may change in any release.
     pub entry: ProgramEntry,
-    /// Serves the crate's own command and bindings; it may change in any release.
     pub pre: InstancePre<StoreState>,
-    /// Serves the crate's own command and bindings; it may change in any release.
     pub grant_guard: ActiveGrantGuard,
 }
 
@@ -210,12 +207,8 @@ pub fn prepare_session_judged(
 }
 
 /// Check that the program a starting image names is in the store with the files that made it,
-/// without writing, and that the image fits `max_memory_bytes`.
-pub fn check_snapshot(
-    store: &ArtifactStore,
-    image: &Snapshot,
-    max_memory_bytes: Option<usize>,
-) -> Result<(), Error> {
+/// without writing.
+pub fn check_snapshot(store: &ArtifactStore, image: &Snapshot) -> Result<(), Error> {
     let entry = resolve(store.manifest(), &image.origin().program)?;
     if !installed(store, &entry) {
         return Err(Error::NotDownloaded {
@@ -224,12 +217,7 @@ pub fn check_snapshot(
     }
     let (guest, library) = verified_guest(store, &entry, true)?;
     let library_sha256 = library.map(|lib| lib.file.sha256).unwrap_or_default();
-    image.check(
-        &entry.name,
-        &guest.sha256,
-        &library_sha256,
-        max_memory_bytes,
-    )?;
+    image.check(&entry.name, &guest.sha256, &library_sha256, None)?;
     Ok(())
 }
 

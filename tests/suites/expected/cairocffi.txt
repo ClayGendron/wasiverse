@@ -1,0 +1,15 @@
+[cairocffi-smoke/no-pikepdf]
+cairocffi/test_cairo.py::test_metadata
+cairocffi/test_cairo.py::test_outline
+cairocffi/test_cairo.py::test_page_label
+cairocffi/test_cairo.py::test_pdf_surface
+cairocffi/test_cairo.py::test_tag
+
+[cairocffi-smoke/no-ctypes-address]
+cairocffi/test_cairo.py::test_image_bytearray_buffer
+
+[cairocffi-smoke/no-tmpfile]
+cairocffi/test_cairo.py::test_ps_surface
+
+[cairocffi-r/no-ctypes-address]
+cairocffi/test_numpy.py::test_numpy

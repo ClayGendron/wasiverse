@@ -1,0 +1,12 @@
+[mpmath-smoke/numpy-2-promotion]
+mpmath/tests/test_convert.py::test_compatibility
+
+[mpmath-r-doc-functions-2/doctest-output]
+::docstrings:mpmath.functions.orthogonal.spherharm
+
+[mpmath-r-doc-libmp/doctest-output]
+::docstrings:mpmath.libmp.gammazeta.bernfrac
+::docstrings:mpmath.libmp.libmpi.mpi_to_str
+
+[mpmath-r-doc-matrices/doctest-output]
+::docstrings:mpmath.matrices.linalg

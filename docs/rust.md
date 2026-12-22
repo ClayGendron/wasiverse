@@ -606,7 +606,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `max_file_calls` | File-call limit of a turn | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
 | `on_host_call`, `max_host_call_bytes` | As in `RunOptions` | none, 1 MiB |
-| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `max_memory_bytes` and 64 MiB |
+| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, as in `RunOptions` | the smaller of `max_memory_bytes` and 64 MiB |
 | `tools`, `gate` | Tools the program may call in every turn, and the gate that sees each call | none |
 | `max_tool_requests` | Limit on a turn's tool requests | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of a turn's tool requests | 16 MiB |

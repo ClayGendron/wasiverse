@@ -17,6 +17,7 @@ import wasiverse
 from wasiverse.tools import ToolCall, tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._tool_threads import SIX_CALLS, until_tool_threads_are
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -27,16 +28,6 @@ BACKSTOP_S = 60.0
 
 def _loop_threads() -> set[threading.Thread]:
     return {t for t in threading.enumerate() if t.name == LOOP_THREAD}
-
-
-def _until_tool_threads_are(count: int) -> int:
-    """Wait, a bounded number of short rounds, for the process's tool threads to come to
-    `count`; give the count seen last."""
-    for _ in range(3000):
-        if wasiverse.stats()["tool_threads_running"] == count:
-            break
-        threading.Event().wait(0.01)
-    return int(wasiverse.stats()["tool_threads_running"])
 
 
 def _child(script: str, *args: str) -> list[str]:
@@ -85,7 +76,7 @@ def test_a_program_calls_async_tools_under_run(artifacts_ready: Path) -> None:
         return True
 
     before_loops = _loop_threads()
-    before = _until_tool_threads_are(0)
+    before = until_tool_threads_are(0)
     done = wasiverse.run("python", ["-c", TOOL_PROGRAM], tools=[lookup_region, reverse], gate=gate)
     assert (done.exit_code, done.stdout) == (0, b"EMEA 60 ['month', 'sales']\nb'\\x00cba'\n"), done
     assert done.tools is not None
@@ -95,7 +86,7 @@ def test_a_program_calls_async_tools_under_run(artifacts_ready: Path) -> None:
         ("call", "reverse", "ok"),
     ]
     assert seen == [LOOP_THREAD, LOOP_THREAD]
-    assert _until_tool_threads_are(before) == before
+    assert until_tool_threads_are(before) == before
     assert _loop_threads() - before_loops == set()
 
 
@@ -306,16 +297,6 @@ def test_ctrl_c_during_an_async_tool(artifacts_ready: Path) -> None:
     assert _child(_ASYNC_TOOL_CHILD, "ctrl-c") == ["KeyboardInterrupt [1] True"]
 
 
-SIX_CALLS = """
-from host import tools
-for i in range(6):
-    try:
-        tools.stall()
-    except TimeoutError as e:
-        print(e)
-"""
-
-
 def test_async_tools_that_ignore_their_cancel_are_bounded(artifacts_ready: Path) -> None:
     """Four calls whose tasks ignore their cancel are left running, then two are answered at
     once without starting. `run` returns without waiting for the tasks; the process counts
@@ -340,7 +321,7 @@ def test_async_tools_that_ignore_their_cancel_are_bounded(artifacts_ready: Path)
         if "loop" in held:
             held["loop"].call_soon_threadsafe(held["event"].set)
 
-    before = _until_tool_threads_are(0)
+    before = until_tool_threads_are(0)
     result: dict[str, wasiverse.Completed] = {}
     call = threading.Thread(
         target=lambda: result.update(
@@ -366,7 +347,7 @@ def test_async_tools_that_ignore_their_cancel_are_bounded(artifacts_ready: Path)
         assert wasiverse.stats()["tool_threads_running"] == before + 5
     finally:
         let_go()
-    assert _until_tool_threads_are(before) == before
+    assert until_tool_threads_are(before) == before
     assert not _loop_threads()
 
 

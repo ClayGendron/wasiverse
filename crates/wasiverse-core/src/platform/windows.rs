@@ -609,7 +609,22 @@ pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
     open_verified_file_path(path, false, false)
 }
 
+/// Write a cache file whole, and say whether the file there is now this one. It is not when another
+/// process has the file open or has just written it. That is no error, since a program whose entry
+/// and record do not match is compiled again.
 pub fn write_atomic_cache_file(
+    cache_dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    allow_system_cache: bool,
+) -> io::Result<bool> {
+    match write_atomic(cache_dir, file_name, bytes, allow_system_cache) {
+        Err(e) if matches!(e.raw_os_error(), Some(32) | Some(183)) => Ok(false),
+        done => done.map(|()| true),
+    }
+}
+
+fn write_atomic(
     cache_dir: &Path,
     file_name: &str,
     bytes: &[u8],
@@ -627,15 +642,7 @@ pub fn write_atomic_cache_file(
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        match std::fs::rename(&tmp_path, &final_path) {
-            Ok(()) => Ok(()),
-            // Concurrent immutable publish: another process already mapped/wrote the identical file.
-            Err(e) if matches!(e.raw_os_error(), Some(32) | Some(183)) => {
-                let _ = std::fs::remove_file(&tmp_path);
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+        std::fs::rename(&tmp_path, &final_path)
     })();
     if write_res.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
@@ -651,7 +658,7 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid UTF-8 file name"))?;
-    write_atomic_cache_file(parent, file_name, bytes, false)
+    write_atomic(parent, file_name, bytes, false)
 }
 
 /// Make the folders `missing` names, one inside the next, in `existing`, which must still be the
@@ -924,6 +931,30 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
         return Some(PathBuf::from(format!(r"\\{unc}")));
     }
     Some(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text)))
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::write_atomic_private_file;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn a_private_file_that_cannot_be_replaced_is_an_error() {
+        let base = tempfile::tempdir().expect("a folder");
+        let path = base.path().join("saved");
+        write_atomic_private_file(&path, b"one").expect("written");
+        // Opened to share nothing, as a virus scanner or a backup may, so no one can replace it.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("held");
+        assert!(write_atomic_private_file(&path, b"two").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&path).expect("read"), b"one");
+        write_atomic_private_file(&path, b"two").expect("written once let go");
+        assert_eq!(std::fs::read(&path).expect("read"), b"two");
+    }
 }
 
 #[cfg(test)]

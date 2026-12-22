@@ -156,14 +156,13 @@ def test_a_node_run_of_a_program_not_downloaded_throws_not_installed(tmp_path: P
         assert server.hits == 0
 
 
-# The TypeScript the type check runs, pinned: CI unpacks exactly these from the registry's
+# The TypeScript the type check runs, pinned: the build unpacks exactly these from the registry's
 # tarballs, each held to a SHA-256 in the workflow.
 TYPESCRIPT = "6.0.2"
 TYPES_NODE = "26.1.2"
 # Set to "1" where the pinned TypeScript is installed, as in CI: there a skip of the type check is
 # a failure.
 REQUIRE_TYPESCRIPT = "WASIVERSE_REQUIRE_TYPESCRIPT"
-CI = REPO_ROOT / ".github" / "workflows" / "wasiverse-ci.yml"
 
 
 def _skip_or_fail_typescript(reason: str) -> NoReturn:
@@ -195,10 +194,10 @@ def _typescript() -> tuple[str, Path]:
     return tsc, types
 
 
-def test_the_workflow_installs_the_typescript_the_check_pins() -> None:
-    text = CI.read_text(encoding="utf-8")
-    assert f"/typescript/-/typescript-{TYPESCRIPT}.tgz" in text
-    assert f"/@types/node/-/node-{TYPES_NODE}.tgz" in text
+def test_the_build_fetches_the_typescript_the_check_pins() -> None:
+    fetched = (REPO_ROOT / "release" / "test_tools.sh").read_text(encoding="utf-8")
+    assert f" typescript-{TYPESCRIPT}:typescript " in fetched
+    assert f" types-node-{TYPES_NODE}:@types/node " in fetched
 
 
 def test_the_node_readmes_example_type_checks_against_the_packages_types(tmp_path: Path) -> None:

@@ -51,6 +51,12 @@ def python_set() -> Path:
     return found[0].parent
 
 
+def program_file(program: str, name: str) -> Path:
+    """One file of another program, in the store `WASIVERSE_STORE` names."""
+    (found,) = Path(os.environ[STORE_ENV]).resolve().glob(f"*/{program}/{name}")
+    return found
+
+
 def set_file(name: str) -> Path:
     """One file of the Python set (`MANIFEST`, `python-stdlib.zip`)."""
     return python_set() / name

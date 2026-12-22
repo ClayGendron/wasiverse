@@ -828,10 +828,8 @@ impl NativeSession {
     /// close.
     #[napi(catch_unwind)]
     pub fn step_sync(&self, env: Env, serve: JsFunction) -> Result<Value> {
-        let server: options::Server =
-            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
         session_or_end(&self.session, || {
-            options::serving(self.owner, server, || {
+            options::serving(self.owner, server_of(env, serve), || {
                 planted("step");
                 self.session.step()
             })
@@ -872,12 +870,7 @@ impl NativeSession {
             })
         };
         match serve {
-            Some(serve) => {
-                let server: options::Server = std::rc::Rc::new(move |mount, request| {
-                    serve_by_call(&env, &serve, mount, request)
-                });
-                options::serving(self.owner, server, answered)
-            }
+            Some(serve) => options::serving(self.owner, server_of(env, serve), answered),
             None => answered(),
         }
     }
@@ -902,9 +895,9 @@ impl NativeSession {
     /// each file call it makes to a mount JavaScript serves, as a turn's file event is answered.
     #[napi(catch_unwind)]
     pub fn close(&self, env: Env, serve: JsFunction) {
-        let server: options::Server =
-            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
-        options::serving(self.owner, server, || self.session.request_close());
+        options::serving(self.owner, server_of(env, serve), || {
+            self.session.request_close();
+        });
     }
 
     /// Give up the event the last step handed JavaScript, which it will never answer: the turn
@@ -912,9 +905,7 @@ impl NativeSession {
     /// to a mount JavaScript serves.
     #[napi(catch_unwind)]
     pub fn abandon(&self, env: Env, serve: JsFunction) {
-        let server: options::Server =
-            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
-        options::serving(self.owner, server, || self.session.abandon());
+        options::serving(self.owner, server_of(env, serve), || self.session.abandon());
     }
 }
 
@@ -975,17 +966,12 @@ fn answer_json(text: &str) -> Result<Value> {
 /// comes tagged as a BigInt's digits.
 fn as_javascript_numbers(v: Value) -> Value {
     match v {
-        Value::Number(n) if n.as_u64().is_some_and(|u| u > MAX_JS_SAFE_INTEGER) => {
-            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MAX))
-                .map_or(Value::Number(n), Value::Number)
-        }
-        Value::Number(n)
-            if n.as_i64()
-                .is_some_and(|i| i.unsigned_abs() > MAX_JS_SAFE_INTEGER) =>
-        {
-            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MIN))
-                .map_or(Value::Number(n), Value::Number)
-        }
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.abs() > MAX_JS_SAFE_INTEGER as f64 => {
+                serde_json::Number::from_f64(f).map_or(Value::Number(n), Value::Number)
+            }
+            _ => Value::Number(n),
+        },
         Value::Array(items) => Value::Array(items.into_iter().map(as_javascript_numbers).collect()),
         Value::Object(map) => Value::Object(
             map.into_iter()
@@ -994,6 +980,11 @@ fn as_javascript_numbers(v: Value) -> Value {
         ),
         other => other,
     }
+}
+
+/// What serves a session's mounts through `serve` while a call of JavaScript's is under way.
+fn server_of(env: Env, serve: JsFunction) -> options::Server {
+    std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request))
 }
 
 /// Answer a file call at a close by calling `serve` with the call as a turn's file event, and

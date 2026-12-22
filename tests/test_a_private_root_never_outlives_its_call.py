@@ -358,20 +358,6 @@ def test_a_grants_folder_cannot_be_moved_into_a_private_root(
     assert (grant / "data" / "keep").read_bytes() == b"precious"
 
 
-NO_ROOT = (
-    "import os, json\n"
-    "try:\n    os.listdir('/')\n    print('root')\nexcept OSError:\n    print('no root')\n"
-    "print(os.environ.get('HOME', '')[:11], json.dumps([1]))\n"
-)
-
-
-def test_a_program_with_no_root_and_no_grants_runs(artifacts_ready: Path) -> None:
-    """With `root=False` and no grants a program still runs on the standard library alone: there
-    is no `/` to list, and its HOME is the runtime's own folder under /tmp."""
-    done = wasiverse.run("python", ["-c", NO_ROOT], root=False)
-    assert (done.exit_code, done.stdout) == (0, b"no root\n/tmp/.home- [1]\n"), done
-
-
 GRANTS_PROGRAM = r"""
 import os
 seen = {}

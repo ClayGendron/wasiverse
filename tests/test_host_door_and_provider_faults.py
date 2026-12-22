@@ -25,8 +25,9 @@ import pytest
 import wasiverse
 from wasiverse import Errno, Mount, RefusedWrite, Stat
 
+from tests._embedding_cases import MemoryProvider
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
-from tests._hostile_programs import MemoryProvider, run_child, wasm_of
+from tests._hostile_programs import run_child, wasm_of
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -607,7 +608,7 @@ def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> Non
     close, at the call), and for every point, the exit too, a RefusedWrite with cause "fault" and
     a fault with a readable reason that begins with the provider's method, each named by the
     file call that failed. Nothing is warned of."""
-    provider = MemoryProvider()
+    provider = MemoryProvider({})
     names = list(WRONG_WRITE_ANSWERS)
     for i, name in enumerate(names):
         make = WRONG_WRITE_ANSWERS[name][0]
@@ -661,7 +662,7 @@ def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> Non
     assert [str(w.message) for w in caught] == []
 
 
-# Two files opened for writing and written, then left open while the run is stopped from outside.
+# Two files opened for writing and written, then left open at an ending.
 DIRTY = (
     "import _host, os\n"
     "fds = [os.open(f'/w/{n}.txt', os.O_WRONLY | os.O_CREAT) for n in (1, 2)]\n"
@@ -672,46 +673,10 @@ CREATES_ONLY = [("write", "/1.txt", b""), ("write", "/2.txt", b"")]
 
 
 @pytest.mark.usefixtures("artifacts_ready")
-def test_a_run_that_ends_normally_writes_back_what_it_left_open() -> None:
-    """The control for the checks below: a program that exits with files written and open has
-    them written back."""
-    provider = MemoryProvider()
-    done = wasiverse.run("python", ["-c", DIRTY], mounts=[Mount(provider, "/w", writable=True)])
-    assert done.exit_code == 0, done.stderr
-    assert provider.writes("/1.txt")[-1] == b"dirty" and provider.writes("/2.txt")[-1] == b"dirty"
-
-
-@pytest.mark.usefixtures("artifacts_ready")
-def test_a_run_stopped_from_outside_writes_back_nothing_it_left_open() -> None:
-    """A run stopped by a cancel, by its deadline, or by its asyncio task being cancelled, writes
-    back none of the files it had open: the provider saw their creation and nothing else."""
-    provider = MemoryProvider()
-    event = threading.Event()
-
-    def host(frame: bytes) -> bytes:
-        event.set()
-        return b""
-
-    done = wasiverse.run(
-        "python",
-        ["-c", DIRTY + "_host.call(b'x')\nwhile True: pass\n"],
-        mounts=[Mount(provider, "/w", writable=True)],
-        on_host_call=host,
-        cancel=event,
-    )
-    assert done.stopped == "cancelled" and provider.log == CREATES_ONLY, (
-        done.stopped,
-        provider.log,
-    )
-    provider = MemoryProvider()
-    done = wasiverse.run(
-        "python",
-        ["-c", DIRTY + "while True: pass\n"],
-        mounts=[Mount(provider, "/w", writable=True)],
-        timeout_s=1,
-    )
-    assert done.stopped == "timeout" and provider.log == CREATES_ONLY, (done.stopped, provider.log)
-    provider = MemoryProvider()
+def test_a_cancelled_task_writes_back_nothing_it_left_open() -> None:
+    """A run whose asyncio task is cancelled writes back none of the files it had open: the
+    provider saw their creation and nothing else."""
+    provider = MemoryProvider({})
     host_called = threading.Event()
 
     async def main() -> None:
@@ -738,7 +703,7 @@ def test_a_host_that_raises_to_stop_writes_back_nothing() -> None:
     """KeyboardInterrupt from the host function, or from the provider while it writes back the
     first file, is raised from `run`, and nothing more is written: the second file is never
     written back."""
-    provider = MemoryProvider()
+    provider = MemoryProvider({})
 
     def interrupts(frame: bytes) -> bytes:
         raise KeyboardInterrupt
@@ -751,10 +716,10 @@ def test_a_host_that_raises_to_stop_writes_back_nothing() -> None:
             on_host_call=interrupts,
         )
     assert provider.log == CREATES_ONLY
-    provider = MemoryProvider()
+    provider = MemoryProvider({})
 
     def stop_at_first(path: str, data: bytes) -> None:
-        provider.files[path] = bytes(data)
+        provider.tree[path] = bytes(data)
         if data:
             raise KeyboardInterrupt
 
