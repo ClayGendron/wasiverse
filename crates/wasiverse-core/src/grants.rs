@@ -223,10 +223,9 @@ fn name_below(grant: &WalkedPath, folder: &WalkedPath) -> Option<String> {
     })
 }
 
-fn check_writable_walked(
+fn check_no_snapshot_in_use(
     grant: &HostGrant,
     walked: &WalkedPath,
-    protected: &[ProtectedDir],
     active_snapshot_chains: &[(FileIdentity, Vec<FileIdentity>)],
 ) -> Result<(), CoreError> {
     let Some(&grant_id) = walked.chain.first() else {
@@ -253,6 +252,16 @@ fn check_writable_walked(
             grant.host_path.display()
         )));
     }
+    Ok(())
+}
+
+fn check_writable_walked(
+    grant: &HostGrant,
+    walked: &WalkedPath,
+    protected: &[ProtectedDir],
+    active_snapshot_chains: &[(FileIdentity, Vec<FileIdentity>)],
+) -> Result<(), CoreError> {
+    check_no_snapshot_in_use(grant, walked, active_snapshot_chains)?;
     for prot in protected {
         if paths_overlap(walked, &prot.walked) {
             return Err(CoreError::InvalidGrant(format!(
@@ -396,9 +405,20 @@ pub fn judge_host_grants_with_identities(
         }
     }
 
+    register_judged(&final_entries)
+}
+
+/// Register the writable folders of the grants that were judged, and return every folder's identity.
+/// A snapshot may have come into use since they were judged, so each is held against the snapshots
+/// again, under the lock that registers it. Whichever of the two comes second sees the first.
+fn register_judged(
+    entries: &[(&HostGrant, WalkedPath)],
+) -> Result<(ActiveGrantGuard, Vec<FileIdentity>), CoreError> {
     let mut writable_ids = Vec::new();
-    let mut all_ids = Vec::with_capacity(final_entries.len());
-    for (grant, walked) in &final_entries {
+    let mut all_ids = Vec::with_capacity(entries.len());
+    let mut reg = process().live_dirs.lock().unwrap();
+    let snapshots = reg.active_snapshot_chains();
+    for (grant, walked) in entries {
         let Some(&id) = walked.chain.first() else {
             return Err(CoreError::InvalidGrant(format!(
                 "cannot resolve host identity for grant '{}'",
@@ -406,17 +426,15 @@ pub fn judge_host_grants_with_identities(
             )));
         };
         if grant.writable {
+            check_no_snapshot_in_use(grant, walked, &snapshots)?;
             writable_ids.push(id);
         }
         all_ids.push(id);
     }
-
-    if let Ok(mut reg) = process().live_dirs.lock() {
-        for id in &writable_ids {
-            reg.register_writable(*id);
-        }
+    for id in &writable_ids {
+        reg.register_writable(*id);
     }
-
+    drop(reg);
     Ok((ActiveGrantGuard { writable_ids }, all_ids))
 }
 
@@ -775,5 +793,42 @@ mod missing_folder_tests_windows {
         // Between the walk and the making, a file appears at the first name to be made.
         std::fs::write(base.path().join("other"), b"x").expect("a file");
         assert!(create_missing_folders(&walked).is_err());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_race_tests {
+    use super::*;
+
+    /// A session can start from a snapshot between the moment a grant is judged and the moment it
+    /// is registered. One of the two has to see the other.
+    #[test]
+    fn a_snapshot_opened_while_a_grant_is_judged_still_refuses_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let snapshot = folder.path().join("snapshot");
+        std::fs::create_dir(&snapshot).unwrap();
+        let grant = HostGrant {
+            host_path: folder.path().to_path_buf(),
+            guest_path: "/work".to_string(),
+            writable: true,
+        };
+        let judged = walk_host_path(&grant.host_path, true, false).unwrap();
+        let in_use = check_snapshot_dir_against_writable_grants(&snapshot).unwrap();
+
+        let entries = [(&grant, judged)];
+        let Err(e) = register_judged(&entries) else {
+            panic!("the program could write to a snapshot in use");
+        };
+        assert!(
+            e.to_string().contains("overlaps a snapshot folder in use"),
+            "{e}"
+        );
+        let id = entries[0].1.chain[0];
+        assert!(!process().live_dirs.lock().unwrap().is_writable_active(&id));
+
+        drop(in_use);
+        let (guard, _) = register_judged(&entries).unwrap();
+        assert!(process().live_dirs.lock().unwrap().is_writable_active(&id));
+        drop(guard);
     }
 }
