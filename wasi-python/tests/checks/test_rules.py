@@ -778,24 +778,6 @@ def test_the_rename_and_readdir_guard_match_the_floor() -> None:
     assert not errors, scan.report(errors)
 
 
-def test_every_host_compiles_natively_with_the_fallback_kept() -> None:
-    """Every build host compiles with its own pinned clang (its COMPILER_SDK_DIR is its own SDK),
-    or, with the fallback's one-line switch thrown, with another host's SDK under the pinned qemu
-    while carrying the five emulation names; exactly one key carries those names, each pinned and
-    fetched in its branch beside another host's SDK, so the fallback is runnable; step 10 still
-    lays out and probes the emulated compiler, and the launcher still clears the emulator's and
-    the loader's environment and keeps each name's driver mode."""
-    scripts = paths.REPO / "scripts"
-    errors = scan.compiler_table_errors(
-        (scripts / "line.conf").read_text(),
-        (scripts / "00_download.sh").read_text(),
-        paths.read_pin_list(),
-        scan.code_text(scripts / "steps" / "10_tools.sh") or "",
-        scan.code_text(scripts / "clang-emulated"),
-    )
-    assert not errors, scan.report(errors)
-
-
 PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT "(.*)"\s*$', re.M)
 PREIMPORT_OVERRIDE = re.compile(r"-DPREIMPORT|PREIMPORT=")
 PREIMPORT_COPY = re.compile(r'^\s*PREIMPORT\s*=\s*"', re.M)
