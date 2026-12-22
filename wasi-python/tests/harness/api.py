@@ -134,7 +134,9 @@ def own_doc(obj: Any) -> str:
     elif inspect.isfunction(obj) or inspect.ismodule(obj):
         raw = obj.__doc__
     elif isinstance(obj, type):
-        raw = vars(obj).get("__doc__")
+        # The class's own and not one it inherits. From Python 3.15 a dataclass keeps an object there
+        # that writes the text when the class is asked for it.
+        raw = obj.__doc__ if vars(obj).get("__doc__") else None
         if raw and dataclasses.is_dataclass(obj) and raw.startswith(f"{obj.__name__}("):
             raw = None  # the text dataclasses generates is no documentation
     else:
