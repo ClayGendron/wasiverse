@@ -167,7 +167,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-      # Two of the services sign in with the job's identity token.
+      # The service signs in with the job's identity token.
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,11 +184,6 @@ jobs:
           TRUSTED_SIGNING_ENDPOINT: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
           TRUSTED_SIGNING_ACCOUNT: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
           TRUSTED_SIGNING_PROFILE: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
-          WINDOWS_SIGNING_API_KEY: ${{ secrets.WINDOWS_SIGNING_API_KEY }}
-          WINDOWS_SIGNING_CREDENTIAL: ${{ secrets.WINDOWS_SIGNING_CREDENTIAL }}
-          WINDOWS_SIGNING_CERTIFICATE_ID: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_ID }}
-          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
-          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
           WASIVERSE_WINDOWS_SIGNER: ${{ vars.WASIVERSE_WINDOWS_SIGNER }}
         run: |
           set -euo pipefail
@@ -225,11 +220,6 @@ jobs:
           TRUSTED_SIGNING_ENDPOINT: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
           TRUSTED_SIGNING_ACCOUNT: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
           TRUSTED_SIGNING_PROFILE: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
-          WINDOWS_SIGNING_API_KEY: ${{ secrets.WINDOWS_SIGNING_API_KEY }}
-          WINDOWS_SIGNING_CREDENTIAL: ${{ secrets.WINDOWS_SIGNING_CREDENTIAL }}
-          WINDOWS_SIGNING_CERTIFICATE_ID: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_ID }}
-          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
-          AZURE_KEY_VAULT_CERTIFICATE: ${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}
         run: |
           set -euo pipefail
           python -I release/signing/sign_windows.py "$WASIVERSE_WINDOWS_SIGNING_SERVICE" \
@@ -418,7 +408,7 @@ jobs:
           bash release/gather_release.sh
           # npm refuses a package that names a repository other than the one that publishes it.
           uv run --no-project python -I release/npm_release.py repository --dir release-assets \
-            --root crates/wasiverse-node --repository "$REPOSITORY" --strict
+            --root crates/wasiverse-node --repository "$REPOSITORY"
           echo "sums=$(sha256sum release-assets/SHA256SUMS | cut -c1-64)" >> "$GITHUB_OUTPUT"
       # What publishes to npm is checked before anything is out, since a release cannot be taken back.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -535,9 +525,9 @@ jobs:
       - name: Publish each wheel with its attestation, and read it back
         run: |
           set -euo pipefail
-          python3 -I release/pypi_readback.py wasiverse publish --dir dist-wheels \
+          python3 -I release/pypi_release.py publish --dir dist-wheels \
             --sums release-assets/SHA256SUMS --version "$VERSION"
-          python3 -I release/pypi_readback.py wasiverse readback --sums release-assets/SHA256SUMS \
+          python3 -I release/pypi_release.py readback --sums release-assets/SHA256SUMS \
             --repository "$GITHUB_REPOSITORY" --version "$VERSION" --url-out wheel-urls.txt
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

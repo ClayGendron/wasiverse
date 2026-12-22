@@ -1,7 +1,3 @@
 # The tools the Windows signing job downloads, each checked against its SHA-256 before use.
 # Microsoft's Trusted Signing client library, read from nuget.org.
 3bfcf1e0a3cb42af1692f0a8ed45c15de070c2de86f28a59b2795d904d8a920f  microsoft.trusted.signing.client.1.0.95.nupkg  https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/1.0.95/microsoft.trusted.signing.client.1.0.95.nupkg
-# Not pinned yet, the owner's to supply by a reviewed change before a tag signs through it:
-#   AzureSignTool-x64.exe    AzureSignTool's x64 release executable (azure-key-vault)
-# A certificate authority's cloud HSM (ca-cloud-hsm) gets its tool's pin, with its command line,
-# once the authority is chosen.

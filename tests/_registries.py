@@ -1,25 +1,24 @@
-"""Stand-ins for npm's registry, crates.io and PyPI on a loopback address, for the release's
-rehearsals.
+"""Stand-ins for npm's registry, crates.io, and PyPI on a loopback address, and uploads in the
+shape each real upload tool sends.
 
-Each answers the few requests the release's publish and read-back scripts make, in the shape the
-real registry answers them, and keeps what it was sent in memory:
+Each server answers the few requests the release's publish and read-back scripts make, in the shape
+the real registry answers them, and keeps what it was sent in memory:
 
     npm        GET /<name>, PUT /<name>, GET /-/npm/v1/attestations/<name>@<version>
     crates.io  GET /api/v1/crates/<crate>/<version>, PUT /api/v1/crates/new
     PyPI       GET /pypi/<project>/<version>/json, POST /legacy/,
                GET /integrity/<project>/<version>/<file>/provenance
 
-A rehearsal can make one package wrong: `faults[name]` set to "digest" serves another digest for
-it, "provenance" serves it without its provenance, and "missing" answers 404 for it whatever was
-uploaded. "repository", "ref", "workflow" and "environment" serve its provenance as made by
+A test can make one package wrong: `faults[name]` set to "digest" serves another digest for it,
+"provenance" serves it without its provenance, and "missing" answers 404 for it whatever was
+uploaded. "repository", "ref", "workflow", and "environment" serve its provenance as made by
 another repository, at another ref, by another workflow file, or (PyPI) in another environment.
 "shape" serves npm's package document with its versions as a list, not the documented object.
 `listing = (kind, n)` makes PyPI's listing of a version wrong from its n-th request on, counted
 from 1: "shape" lists strings, not file objects; "redirect" moves it to another host; "big"
 answers a body of 64 KiB, past a lowered cap.
 `held` puts a version on the registry before the run, as an earlier run would have. Every upload
-is recorded in order in `uploads`. No request leaves the machine: the server binds
-127.0.0.1 and the scripts are pointed at it. Standard library only.
+is recorded in order in `uploads`. The server binds 127.0.0.1.
 """
 
 from __future__ import annotations
@@ -29,12 +28,15 @@ import hashlib
 import json
 import struct
 import threading
+import uuid
 from dataclasses import dataclass, field
 from email.parser import BytesParser
 from email.policy import HTTP as HTTP_POLICY
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
+from urllib.request import Request, urlopen
 
 SLSA = "https://slsa.dev/provenance/v1"
 FILES_HOST = "https://files.pythonhosted.org/packages/"
@@ -84,7 +86,6 @@ class Loopback:
         self.listing: tuple[str, int] | None = None
         self.listings = 0
         self.uploads: list[str] = []
-        self.requests = 0
         self.lock = threading.Lock()
         outer = self
 
@@ -120,7 +121,6 @@ class Loopback:
 
     def _answer(self, h: BaseHTTPRequestHandler, method: str, body: bytes) -> None:
         with self.lock:
-            self.requests += 1
             try:
                 status, out = getattr(self, f"_{self.kind}")(method, h.path, body, h.headers)
             except (ValueError, KeyError, struct.error) as e:
@@ -292,3 +292,57 @@ class Loopback:
                 publisher[fault] = OTHER[fault]
             return 200, {"attestation_bundles": [{"publisher": publisher, "attestations": [{}]}]}
         return 404, {"message": "Not Found"}
+
+
+# The uploads.
+
+
+def _send(url: str, data: bytes, method: str, headers: dict[str, str] | None = None) -> None:
+    with urlopen(Request(url, data=data, method=method, headers=headers or {}), timeout=30):
+        pass
+
+
+def put_like_cargo(api: str, name: str, version: str, data: bytes) -> None:
+    """`cargo publish`: the metadata as JSON and the tarball, each after its length as a 32-bit
+    little-endian number."""
+    meta = json.dumps({"name": name, "vers": version, "deps": []}).encode()
+    body = struct.pack("<I", len(meta)) + meta + struct.pack("<I", len(data)) + data
+    _send(f"{api}/api/v1/crates/new", body, "PUT")
+
+
+def put_like_npm(registry: str, path: Path, name: str, version: str) -> None:
+    """`npm publish`: the package document with the tarball as a base64 attachment."""
+    data = path.read_bytes()
+    dist = {"integrity": sha512_integrity(data)}
+    attachment = {"data": base64.b64encode(data).decode(), "length": len(data)}
+    doc = {
+        "name": name,
+        "versions": {version: {"name": name, "version": version, "dist": dist}},
+        "_attachments": {path.name: attachment},
+    }
+    _send(f"{registry}/{quote(name, safe='@')}", json.dumps(doc).encode(), "PUT")
+
+
+def post_like_uv(index: str, path: Path, version: str) -> None:
+    """PyPI's upload API: a multipart form with the wheel, its digest, and its attestation."""
+    data = path.read_bytes()
+    attestation = (path.parent / (path.name + ".publish.attestation")).read_bytes()
+    boundary = uuid.uuid4().hex
+    fields = [
+        ("name", None, b"wasiverse"),
+        ("version", None, version.encode()),
+        ("filetype", None, b"bdist_wheel"),
+        ("sha256_digest", None, hashlib.sha256(data).hexdigest().encode()),
+        ("attestations", None, b"[" + attestation + b"]"),
+        ("content", path.name, data),
+    ]
+    body = b""
+    for name, filename, value in fields:
+        disposition = f'form-data; name="{name}"'
+        if filename:
+            disposition += f'; filename="{filename}"'
+        body += f"--{boundary}\r\nContent-Disposition: {disposition}\r\n\r\n".encode()
+        body += value + b"\r\n"
+    body += f"--{boundary}--\r\n".encode()
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+    _send(f"{index}/legacy/", body, "POST", headers)

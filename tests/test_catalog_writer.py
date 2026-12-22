@@ -50,7 +50,7 @@ def built(tmp_path: Path) -> tuple[Path, Path]:
     guests.mkdir()
     cwasm.mkdir()
     for entries in GEN._PROGRAM_LAYOUT.values():
-        for role, _local, name, compressed, _required in entries:
+        for role, _local, name, compressed in entries:
             payload = f"payload:{name}".encode()
             (guests / name).write_bytes(payload)
             if compressed is not None:
@@ -78,12 +78,13 @@ def _cargo_wasmtime() -> str:
 
 
 def test_a_release_pins_every_program_and_its_compiled_files(
-    tmp_path: Path, built: tuple[Path, Path]
+    tmp_path: Path, built: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     guests, cwasm = built
+    monkeypatch.chdir(ROOT)
     out, mirror = tmp_path / "artifacts.toml", tmp_path / "mirror.toml"
-    argv = ["--template", str(TEMPLATE), "--guests-dir", str(guests), "--cwasm-dir", str(cwasm)]
-    argv += ["--release-tag", "wasiverse-v9.9.9", "--require-all-programs"]
+    argv = ["--guests-dir", str(guests), "--cwasm-dir", str(cwasm)]
+    argv += ["--release-tag", "wasiverse-v9.9.9"]
     assert GEN.main([*argv, "--out", str(out), "--mirror", str(mirror)]) == 0
     assert out.read_bytes() == mirror.read_bytes()
 
@@ -109,7 +110,7 @@ def test_new_compiled_files_leave_every_program_as_it_was(tmp_path: Path) -> Non
     before = tomllib.loads(TEMPLATE.read_text("utf-8"))
     for program in before["programs"]:
         pinned = {f["role"]: f["sha256"] for f in program["files"]}
-        for role, _local, name, _compressed, _required in GEN._PROGRAM_LAYOUT[program["name"]]:
+        for role, _local, name, _compressed in GEN._PROGRAM_LAYOUT[program["name"]]:
             if role in GEN._CWASM_ROLES:
                 _compiled(tmp_path, name.removesuffix(".wasm"), pinned[role])
     after = tomllib.loads(_write(None, tmp_path, "engine-51.0.9"))
@@ -133,12 +134,11 @@ def test_a_file_compiled_from_another_program_is_refused(built: tuple[Path, Path
         _write(guests, cwasm)
 
 
-@pytest.mark.parametrize("all_programs", [True, False])
-def test_a_missing_platform_stops_the_catalog(built: tuple[Path, Path], all_programs: bool) -> None:
+def test_a_missing_platform_stops_the_catalog(built: tuple[Path, Path]) -> None:
     guests, cwasm = built
     (cwasm / "awk-windows-aarch64-portable.cwasm.zst").unlink()
     with pytest.raises(ValueError, match="windows-aarch64"):
-        _write(guests, cwasm, require_all_programs=all_programs)
+        _write(guests, cwasm)
 
 
 @pytest.mark.parametrize("missing", ["python-notices.zip", "js-notices.zip"])
@@ -147,8 +147,3 @@ def test_a_missing_notices_file_stops_the_catalog(built: tuple[Path, Path], miss
     (guests / missing).unlink()
     with pytest.raises(FileNotFoundError, match=missing):
         _write(guests, cwasm)
-
-
-def test_no_programs_notices_file_is_optional() -> None:
-    for name, entries in GEN._PROGRAM_LAYOUT.items():
-        assert [e[4] for e in entries if e[0] == "notices"] == [True], name

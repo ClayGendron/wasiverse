@@ -3,7 +3,6 @@
     python3 -I release/committed_pins.py tags --manifest <artifacts.toml> [--manifest ...]
     python3 -I release/committed_pins.py check --manifest <artifacts.toml> [--manifest ...]
         --release <tag>=<folder> [--release ...]
-    python3 -I release/committed_pins.py precompiled --manifest <artifacts.toml> [--manifest ...]
 
 A release lane that builds no guests publishes the manifest as it is committed. Each program file
 there must then be pinned as the release it names published it, because the command downloads that
@@ -14,17 +13,14 @@ caller has downloaded and whose attestations it has verified. It fails when the 
 `artifacts.toml` is not the one its `SHA256SUMS` lists; when a program file's pins (role, asset
 name, SHA-256 and size, compressed or not) differ from that release's `artifacts.toml`; or when
 that release's `SHA256SUMS` does not list the file's asset at the digest pinned for it. Compiled
-files (`role = "cwasm"`) are left out there: they are compiled per platform and checked by
-`precompiled`, which fails when a program lacks a precompiled module for any platform in
-`release/platforms.py`. Each fault is one line on stderr naming the program and its file, or the
-program and its missing platforms. Standard library only.
+files (`role = "cwasm"`) are left out: the catalog's writer stops where a platform's is missing.
+Each fault is one line on stderr naming the program and its file. Standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import re
 import sys
 import tomllib
@@ -41,16 +37,6 @@ PIN_FIELDS = (
     "compressed_size_bytes",
 )
 COMPILED = "cwasm"
-
-
-def _platforms() -> tuple[str, ...]:
-    spec = importlib.util.spec_from_file_location(
-        "platforms", Path(__file__).resolve().parent / "platforms.py"
-    )
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return tuple(module.NAMES)
 
 
 class PinFault(Exception):
@@ -148,20 +134,6 @@ def check(manifests: list[Path], releases: dict[str, Path]) -> tuple[list[str], 
     return faults, compared
 
 
-def missing_precompiled(doc: dict[str, Any]) -> list[str]:
-    """One fault for each program that lacks a precompiled module for a platform the release is
-    made for; a module of any CPU profile counts."""
-    want = set(_platforms())
-    faults = []
-    for program in doc.get("programs") or []:
-        have = {f.get("platform") for f in program.get("files") or [] if f.get("role") == COMPILED}
-        missing = sorted(want - have)
-        if missing:
-            name = program.get("name")
-            faults.append(f"program {name!r} lacks a precompiled module for {', '.join(missing)}")
-    return faults
-
-
 def _release_arg(value: str) -> tuple[str, Path]:
     tag, sep, folder = value.partition("=")
     if not sep or not TAG.fullmatch(tag) or not folder:
@@ -171,7 +143,7 @@ def _release_arg(value: str) -> tuple[str, Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("action", choices=("tags", "check", "precompiled"))
+    parser.add_argument("action", choices=("tags", "check"))
     parser.add_argument("--manifest", type=Path, action="append", required=True)
     parser.add_argument("--release", type=_release_arg, action="append", default=[])
     args = parser.parse_args(argv)
@@ -179,19 +151,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "tags":
             for tag in release_tags(args.manifest):
                 print(tag)
-            return 0
-        if args.action == "precompiled":
-            faults = [
-                f"{path}: {fault}"
-                for path in args.manifest
-                for fault in missing_precompiled(_load(path))
-            ]
-            for fault in faults:
-                print(f"ERROR: {fault}", file=sys.stderr)
-            if faults:
-                return 1
-            programs = len(_load(args.manifest[0]).get("programs") or [])
-            print(f"precompiled: {programs} programs, each for {', '.join(_platforms())}")
             return 0
         faults, compared = check(args.manifest, dict(args.release))
     except (PinFault, OSError, tomllib.TOMLDecodeError) as err:

@@ -4,6 +4,7 @@ it there, what a packed wheel holds, and the command it installs, run as `wasive
 
 from __future__ import annotations
 
+import csv
 import email
 import importlib.util
 import io
@@ -71,7 +72,7 @@ def test_a_packed_wheel_records_the_command_and_marks_it_executable() -> None:
     pw = _pack_wheel()
     binary = b"\x7fELF not really\n" * 100
     packed = pw.pack(_plain_wheel(), binary, "wasiverse")
-    assert pw.verify_record(packed) == []
+    assert _record_problems(packed) == []
     with zipfile.ZipFile(io.BytesIO(packed)) as z:
         info = z.getinfo("demo-1.0.data/scripts/wasiverse")
         assert z.read(info) == binary
@@ -108,7 +109,26 @@ def test_the_record_check_names_a_member_that_does_not_match() -> None:
         for info in src.infolist():
             data = src.read(info)
             dst.writestr(info, b"VALUE = 2\n" if info.filename.endswith("__init__.py") else data)
-    assert pw.verify_record(buf.getvalue()) == ["demo/__init__.py: RECORD says " + _row(packed)]
+    assert _record_problems(buf.getvalue()) == ["demo/__init__.py: RECORD says " + _row(packed)]
+
+
+def _record_problems(wheel: bytes) -> list[str]:
+    """Each member whose bytes do not match its RECORD line, or that has none."""
+    pw = _pack_wheel()
+    problems = []
+    with zipfile.ZipFile(io.BytesIO(wheel)) as z:
+        record_name = next(n for n in z.namelist() if n.endswith(".dist-info/RECORD"))
+        rows = {r[0]: r for r in csv.reader(io.StringIO(z.read(record_name).decode())) if r}
+        for name in z.namelist():
+            if name == record_name:
+                continue
+            row = rows.get(name)
+            data = z.read(name)
+            if row is None:
+                problems.append(f"{name}: no RECORD line")
+            elif row[1] != pw._record_hash(data) or row[2] != str(len(data)):
+                problems.append(f"{name}: RECORD says {row[1]} {row[2]}")
+    return problems
 
 
 def _row(wheel: bytes) -> str:
@@ -171,9 +191,8 @@ def _release_wheel() -> Path:
 
 def test_the_wheel_holds_the_command_licences_and_readme() -> None:
     wheel = _release_wheel()
-    pw = _pack_wheel()
     data = wheel.read_bytes()
-    assert pw.verify_record(data) == []
+    assert _record_problems(data) == []
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         names = z.namelist()
         dist = next(n.split("/")[0] for n in names if n.split("/")[0].endswith(".dist-info"))
@@ -272,7 +291,7 @@ def test_the_release_packs_a_built_wheel_with_its_unsigned_command(tmp_path: Pat
         outs.append((out / built.name).read_bytes())
     assert outs[0] == outs[1]
     packed = outs[0]
-    assert pw.verify_record(packed) == []
+    assert _record_problems(packed) == []
     record_hash = pw._record_hash(binary)
     with zipfile.ZipFile(io.BytesIO(packed)) as z:
         dist = next(n.split("/")[0] for n in z.namelist() if ".dist-info/" in n)

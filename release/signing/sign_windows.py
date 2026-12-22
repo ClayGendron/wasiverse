@@ -1,34 +1,23 @@
-"""Sign the Windows commands with the signing service the owner chose.
+"""Sign the Windows commands through Microsoft's Trusted Signing.
 
-    python -I release/signing/sign_windows.py <service> --tools <folder> [--pins <file>]
+    python -I release/signing/sign_windows.py trusted-signing --tools <folder> [--pins <file>]
         [--signtool <signtool.exe>] <file>...
 
-A publicly trusted code-signing key lives in hardware, so no key file sits in a secret: a service
-holds the key and signs. The workflow calls this one script with the service named by the
-repository variable `WASIVERSE_WINDOWS_SIGNING_SERVICE`, so it does not change with the choice:
+A publicly trusted code-signing key lives in hardware, so no key file sits in a secret: the service
+holds the key and signs. `signtool.exe` from the runner's Windows SDK signs through Microsoft's
+client library (`Azure.CodeSigning.Dlib.dll`, from its NuGet package, pinned), which signs in with
+the job's OIDC token as the federated credential's workload identity. Microsoft countersigns with
+an RFC 3161 timestamp. The first argument is the repository variable
+`WASIVERSE_WINDOWS_SIGNING_SERVICE`, and any other name signs nothing.
 
-    trusted-signing   Microsoft's Trusted Signing. `signtool.exe` from the runner's Windows SDK
-                      signs through Microsoft's client library (`Azure.CodeSigning.Dlib.dll`, from
-                      its NuGet package, pinned), which signs in with the job's OIDC token as the
-                      federated credential's workload identity. RFC 3161 timestamp from Microsoft.
-    ca-cloud-hsm      A certificate authority's cloud HSM. No authority is chosen yet, so this
-                      fails in one line before it reads a pin, downloads or runs anything: the
-                      authority's tool, its pin and its command line are a reviewed change of
-                      their own, made with the choice.
-    azure-key-vault   Azure Key Vault holding a certificate authority's certificate, through
-                      AzureSignTool, pinned; the job's OIDC token is exchanged for a Key Vault
-                      access token. RFC 3161 timestamp.
+`signtool` runs with this service's secrets alone: the macOS ones and the runner's OIDC request
+token are removed from its environment. Every secret is read from this process's environment, where
+the job's `env:` puts it. None is printed, and the token is masked in the log before it is used.
+The token file and the signing metadata live in a temporary folder removed when the signing ends.
 
-Each service's command runs with that service's secrets alone: the other services' secrets, the
-macOS ones and the runner's OIDC request token are removed from its environment. Every secret is
-read from this process's environment, where the job's `env:` puts it; none is printed, and a
-token is masked in the log before it is used. The OIDC token file and the signing metadata live
-in a temporary folder removed when the signing ends.
-
-Every tool downloaded is pinned in `release/signing/SHA256SUMS` (`<sha256>  <name>  <https
+The client library is pinned in `release/signing/SHA256SUMS` (`<sha256>  <name>  <https
 address>`), checked before use, and kept in `--tools`; a file already there with another digest
-is refused. A service whose tool has no pin there fails, in one line naming the pin the owner
-must supply, before anything is signed. An unknown service and an empty secret fail too.
+is refused.
 
 Standard library only, and Python 3.9 or later, as the runner's own Python runs it from a checkout
 of this folder alone.
@@ -50,31 +39,18 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 PINS = HERE / "SHA256SUMS"
 DIGEST = re.compile(r"[0-9a-f]{64}")
 TIMEOUT = 120
-TRUSTED_SIGNING_CLIENT = "microsoft.trusted.signing.client.1.0.95.nupkg"
-AZURE_SIGN_TOOL = "AzureSignTool-x64.exe"
+CLIENT = "microsoft.trusted.signing.client.1.0.95.nupkg"
 # Microsoft's timestamp authority, the one its Trusted Signing client documents.
-TRUSTED_SIGNING_TIMESTAMP = "http://timestamp.acs.microsoft.com"
-# A public RFC 3161 timestamp authority for a Key Vault certificate; the certificate
-# authority that issued the certificate may name its own, which then replaces this.
-KEY_VAULT_TIMESTAMP = "http://timestamp.digicert.com"
+TIMESTAMP = "http://timestamp.acs.microsoft.com"
 OIDC_AUDIENCE = "api://AzureADTokenExchange"
-AUTHORITY = "https://login.microsoftonline.com"
-KEY_VAULT_SCOPE = "https://vault.azure.net/.default"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
-# What the owner supplies for a tool not yet pinned, by the tool's name in the pins file.
-OWNER_SUPPLIES = {
-    AZURE_SIGN_TOOL: (
-        "the owner supplies the https address and SHA-256 of AzureSignTool's x64 release "
-        "executable there, read from its release page"
-    ),
-}
 REQUEST_VARIABLES = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 
 
@@ -100,10 +76,7 @@ def pin(name: str, text: str, where: str = "release/signing/SHA256SUMS") -> tupl
         parts = line.split()
         if len(parts) >= 3 and not parts[0].startswith("#") and parts[1] == name:
             found.append((parts[0], parts[2]))
-    if not found:
-        hint = OWNER_SUPPLIES.get(name, "the owner supplies its https address and SHA-256 there")
-        raise SigningError(f"{where} pins no {name}: {hint}")
-    if len(found) > 1:
+    if len(found) != 1:
         raise SigningError(f"{where} pins {name} {len(found)} times, not once")
     digest, address = found[0]
     if not DIGEST.fullmatch(digest):
@@ -173,35 +146,10 @@ def github_oidc_token(environ: dict[str, str]) -> str:
     return token
 
 
-def key_vault_access_token(environ: dict[str, str], assertion: str) -> str:
-    """A Key Vault access token for the federated credential, given the job's OIDC token."""
-    authority = environ.get("AZURE_AUTHORITY_HOST", "").strip() or AUTHORITY
-    tenant = quote(environ["AZURE_TENANT_ID"], safe="")
-    url = checked_url(f"{authority.rstrip('/')}/{tenant}/oauth2/v2.0/token")
-    form = {
-        "client_id": environ["AZURE_CLIENT_ID"],
-        "scope": KEY_VAULT_SCOPE,
-        "grant_type": "client_credentials",
-        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        "client_assertion": assertion,
-    }
-    body = urlencode(form).encode("utf-8")
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    doc = read_json(Request(url, data=body, headers=headers, method="POST"))
-    token = doc.get("access_token")
-    if not isinstance(token, str) or not token:
-        raise SigningError("Microsoft's token endpoint answered with no access token")
-    mask(token)
-    return token
-
-
-def child_environment(service: str, environ: dict[str, str]) -> dict[str, str]:
-    """This process's environment less every signing secret, then the service's own."""
-    dropped = set(SECRETS.EVERY_SECRET) | set(REQUEST_VARIABLES)
-    env = {k: v for k, v in environ.items() if k not in dropped}
-    for name in SECRETS.WINDOWS[service]:
-        env[name] = environ[name]
-    return env
+def child_environment(environ: dict[str, str]) -> dict[str, str]:
+    """This process's environment less every signing secret but the service's own."""
+    dropped = set(SECRETS.MACOS) - set(SECRETS.WINDOWS) | set(REQUEST_VARIABLES)
+    return {k: v for k, v in environ.items() if k not in dropped}
 
 
 def find_signtool() -> Path:
@@ -229,7 +177,7 @@ def private_folder() -> Iterator[Path]:
 
 def trusted_signing_client(text: str, tools: Path, where: str) -> Path:
     """Microsoft's x64 client library, unpacked from its pinned NuGet package."""
-    package = tool(TRUSTED_SIGNING_CLIENT, text, tools, where)
+    package = tool(CLIENT, text, tools, where)
     out = tools / "trusted-signing-client"
     out.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(package) as z:
@@ -239,32 +187,14 @@ def trusted_signing_client(text: str, tools: Path, where: str) -> Path:
                 (out / Path(member).name).write_bytes(z.read(member))
     dlib = out / "Azure.CodeSigning.Dlib.dll"
     if not dlib.is_file():
-        raise SigningError(f"{TRUSTED_SIGNING_CLIENT} holds no bin/x64/Azure.CodeSigning.Dlib.dll")
+        raise SigningError(f"{CLIENT} holds no bin/x64/Azure.CodeSigning.Dlib.dll")
     return dlib
 
 
-def run_signer(argv: list[str], env: dict[str, str], target: Path) -> None:
-    done = subprocess.run(argv, env=env, check=False)
-    if done.returncode != 0:
-        raise SigningError(f"signing {target} failed with exit status {done.returncode}")
-    print(f"signed {target}", flush=True)
-
-
-def sign(service: str, files: list[Path], ns: argparse.Namespace, env: dict[str, str]) -> None:
-    text = ns.pins.read_text(encoding="utf-8")
-    where = str(ns.pins)
-    child = child_environment(service, env)
-    if service == "azure-key-vault":
-        signer = tool(AZURE_SIGN_TOOL, text, ns.tools, where)
-        access = key_vault_access_token(env, github_oidc_token(env))
-        for target in files:
-            argv = [str(signer), "sign", "-kvu", env["AZURE_KEY_VAULT_URL"]]
-            argv += ["-kvc", env["AZURE_KEY_VAULT_CERTIFICATE"], "-kva", access]
-            argv += ["-tr", KEY_VAULT_TIMESTAMP, "-td", "sha256", "-fd", "sha256", str(target)]
-            run_signer(argv, child, target)
-        return
-    dlib = trusted_signing_client(text, ns.tools, where)
+def sign(files: list[Path], ns: argparse.Namespace, env: dict[str, str]) -> None:
+    dlib = trusted_signing_client(ns.pins.read_text(encoding="utf-8"), ns.tools, str(ns.pins))
     signtool = ns.signtool or find_signtool()
+    child = child_environment(env)
     token = github_oidc_token(env)
     with private_folder() as folder:
         token_file = folder / "federated-token"
@@ -283,9 +213,12 @@ def sign(service: str, files: list[Path], ns: argparse.Namespace, env: dict[str,
         child["AZURE_FEDERATED_TOKEN_FILE"] = str(token_file)
         for target in files:
             argv = [str(signtool), "sign", "/v", "/fd", "SHA256"]
-            argv += ["/tr", TRUSTED_SIGNING_TIMESTAMP, "/td", "SHA256"]
+            argv += ["/tr", TIMESTAMP, "/td", "SHA256"]
             argv += ["/dlib", str(dlib), "/dmdf", str(metadata), str(target)]
-            run_signer(argv, child, target)
+            done = subprocess.run(argv, env=child, check=False)
+            if done.returncode != 0:
+                raise SigningError(f"signing {target} failed with exit status {done.returncode}")
+            print(f"signed {target}", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -298,18 +231,17 @@ def main(argv: list[str] | None = None) -> int:
     ns = parser.parse_args(argv)
     env = dict(os.environ)
     try:
-        if ns.service not in SECRETS.WINDOWS:
-            known = ", ".join(sorted(SECRETS.WINDOWS))
-            raise SigningError(f"unknown Windows signing service {ns.service!r}; one of {known}")
-        if ns.service in SECRETS.UNCHOSEN:
-            raise SigningError(SECRETS.UNCHOSEN[ns.service])
-        empty = SECRETS.empty(SECRETS.WINDOWS[ns.service], env)
+        if ns.service != SECRETS.SERVICE:
+            raise SigningError(
+                f"unknown Windows signing service {ns.service!r}; only {SECRETS.SERVICE} signs"
+            )
+        empty = SECRETS.empty(SECRETS.WINDOWS, env)
         if empty:
             raise SigningError(f"{ns.service} needs these empty secrets: {', '.join(empty)}")
         for target in ns.files:
             if not target.is_file():
                 raise SigningError(f"no file to sign at {target}")
-        sign(ns.service, list(ns.files), ns, env)
+        sign(list(ns.files), ns, env)
     except SigningError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

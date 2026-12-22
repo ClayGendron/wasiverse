@@ -154,21 +154,15 @@ def test_binstalls_address_names_each_archive() -> None:
 NPM = REPO_ROOT / "crates" / "wasiverse-node"
 
 
-def test_each_row_names_its_npm_package_and_whether_it_has_a_wheel() -> None:
+def test_each_row_has_its_npm_package() -> None:
     import json
 
-    a = archives()
     root = json.loads((NPM / "package.json").read_text(encoding="utf-8"))
-    names = {}
-    for t in a.TARGETS:
-        folder = NPM / "npm" / a.npm_folder(t)
-        names[t] = json.loads((folder / "package.json").read_text(encoding="utf-8"))["name"]
-        assert names[t] == f"@wasiverse/native-{a.npm_folder(t)}"
-        assert a.has_wheel(t)
-    assert sorted(root["optionalDependencies"]) == sorted(names.values())
-    assert sorted(p.name for p in (NPM / "npm").iterdir()) == sorted(a.NPM_FOLDERS.values())
-    with pytest.raises(ValueError):
-        a.npm_folder("riscv64gc-unknown-linux-gnu")
+    platforms = sorted(p.name for p in (NPM / "npm").iterdir())
+    assert sorted(root["optionalDependencies"]) == [f"@wasiverse/native-{p}" for p in platforms]
+    for folder in platforms:
+        manifest = json.loads((NPM / "npm" / folder / "package.json").read_text(encoding="utf-8"))
+        assert manifest["name"] == f"@wasiverse/native-{folder}"
 
 
 def _npm_tgz(target: str, binary: bytes) -> bytes:
@@ -234,10 +228,6 @@ def test_every_packed_copy_of_the_command_is_the_bare_binary(target: str) -> Non
         target, binary, archive, _npm_tgz(target, other), _wheel_with(binary, script)
     )
     assert [line.split(":")[0] for line in wrong] == ["npm package"]
-    # A row with a wheel must be given it.
-    assert a.same_binary(target, binary, archive, _npm_tgz(target, binary), None) == [
-        f"{target} has a wheel and none was given"
-    ]
 
 
 @pytest.mark.parametrize(
@@ -255,11 +245,8 @@ def test_android_and_musl_are_not_rows_of_the_release(target: str) -> None:
     for name in (a.archive_name, a.binary_name):
         with pytest.raises(ValueError, match=refused):
             name(VERSION, target)
-    for of_row in (a.npm_folder, a.has_wheel):
-        with pytest.raises(ValueError, match=refused):
-            of_row(target)
     with pytest.raises(ValueError, match=refused):
-        a.same_binary(target, b"x", b"x", b"x", None)
+        a.same_binary(target, b"x", b"x", b"x", b"x")
 
 
 def test_the_wheels_record_line_and_mode_must_say_the_same() -> None:

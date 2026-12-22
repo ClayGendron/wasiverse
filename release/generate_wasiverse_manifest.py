@@ -10,58 +10,47 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import re
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
 
-
-def _platforms() -> tuple[str, ...]:
-    spec = importlib.util.spec_from_file_location(
-        "platforms", Path(__file__).resolve().parent / "platforms.py"
-    )
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return tuple(module.NAMES)
-
-
-# Every platform the release is made for, as release/platforms.py lists them.
-REQUIRED_CWASM_PLATFORMS: tuple[str, ...] = _platforms()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from platforms import NAMES as REQUIRED_CWASM_PLATFORMS  # noqa: E402
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 
-# (role, local_path, unpacked_stage_name, compressed_asset_name_or_none, required)
-_PROGRAM_LAYOUT: dict[str, list[tuple[str, str, str, str | None, bool]]] = {
+# (role, local_path, unpacked_stage_name, compressed_asset_name_or_none). Every one is required.
+_PROGRAM_LAYOUT: dict[str, list[tuple[str, str, str, str | None]]] = {
     "python": [
-        ("snapshot", "python/python-snapshot.wasm", "python-snapshot.wasm", None, True),
-        ("plain", "python/python.wasm", "python.wasm", None, True),
-        ("stdlib", "python/python-stdlib.zip", "python-stdlib.zip", None, True),
-        ("manifest", "python/MANIFEST", "python-MANIFEST", None, True),
-        ("checksums", "python/SHA256SUMS", "python-SHA256SUMS", None, True),
-        ("notices", "python/python-notices.zip", "python-notices.zip", None, True),
+        ("snapshot", "python/python-snapshot.wasm", "python-snapshot.wasm", None),
+        ("plain", "python/python.wasm", "python.wasm", None),
+        ("stdlib", "python/python-stdlib.zip", "python-stdlib.zip", None),
+        ("manifest", "python/MANIFEST", "python-MANIFEST", None),
+        ("checksums", "python/SHA256SUMS", "python-SHA256SUMS", None),
+        ("notices", "python/python-notices.zip", "python-notices.zip", None),
     ],
     "js": [
-        ("plain", "js/js.wasm", "js.wasm", "js.wasm.zst", True),
-        ("reactor", "js/js-reactor.wasm", "js-reactor.wasm", "js-reactor.wasm.zst", True),
-        ("notices", "js/js-notices.zip", "js-notices.zip", None, True),
+        ("plain", "js/js.wasm", "js.wasm", "js.wasm.zst"),
+        ("reactor", "js/js-reactor.wasm", "js-reactor.wasm", "js-reactor.wasm.zst"),
+        ("notices", "js/js-notices.zip", "js-notices.zip", None),
     ],
     "perl": [
-        ("plain", "perl/perl.wasm", "perl.wasm", "perl.wasm.zst", True),
-        ("reactor", "perl/perl-reactor.wasm", "perl-reactor.wasm", "perl-reactor.wasm.zst", True),
-        ("stdlib", "perl/perl-lib.zip", "perl-lib.zip", None, True),
-        ("notices", "perl/perl-notices.zip", "perl-notices.zip", None, True),
+        ("plain", "perl/perl.wasm", "perl.wasm", "perl.wasm.zst"),
+        ("reactor", "perl/perl-reactor.wasm", "perl-reactor.wasm", "perl-reactor.wasm.zst"),
+        ("stdlib", "perl/perl-lib.zip", "perl-lib.zip", None),
+        ("notices", "perl/perl-notices.zip", "perl-notices.zip", None),
     ],
     "jq": [
-        ("plain", "jq/jq.wasm", "jq.wasm", "jq.wasm.zst", True),
-        ("notices", "jq/jq-notices.zip", "jq-notices.zip", None, True),
+        ("plain", "jq/jq.wasm", "jq.wasm", "jq.wasm.zst"),
+        ("notices", "jq/jq-notices.zip", "jq-notices.zip", None),
     ],
     "awk": [
-        ("plain", "awk/awk.wasm", "awk.wasm", "awk.wasm.zst", True),
-        ("notices", "awk/awk-notices.zip", "awk-notices.zip", None, True),
+        ("plain", "awk/awk.wasm", "awk.wasm", "awk.wasm.zst"),
+        ("notices", "awk/awk-notices.zip", "awk-notices.zip", None),
     ],
     "utils": [
         (
@@ -69,21 +58,20 @@ _PROGRAM_LAYOUT: dict[str, list[tuple[str, str, str, str | None, bool]]] = {
             "utils/wasiverse-utils.wasm",
             "wasiverse-utils.wasm",
             "wasiverse-utils.wasm.zst",
-            True,
         ),
-        ("notices", "utils/wasiverse-utils-notices.zip", "wasiverse-utils-notices.zip", None, True),
+        ("notices", "utils/wasiverse-utils-notices.zip", "wasiverse-utils-notices.zip", None),
     ],
     "sqlite3": [
-        ("plain", "sqlite3/sqlite3.wasm", "sqlite3.wasm", "sqlite3.wasm.zst", True),
-        ("notices", "sqlite3/sqlite3-notices.zip", "sqlite3-notices.zip", None, True),
+        ("plain", "sqlite3/sqlite3.wasm", "sqlite3.wasm", "sqlite3.wasm.zst"),
+        ("notices", "sqlite3/sqlite3-notices.zip", "sqlite3-notices.zip", None),
     ],
     "rg": [
-        ("plain", "rg/rg.wasm", "rg.wasm", "rg.wasm.zst", True),
-        ("notices", "rg/rg-notices.zip", "rg-notices.zip", None, True),
+        ("plain", "rg/rg.wasm", "rg.wasm", "rg.wasm.zst"),
+        ("notices", "rg/rg-notices.zip", "rg-notices.zip", None),
     ],
     "sed": [
-        ("plain", "sed/sed.wasm", "sed.wasm", "sed.wasm.zst", True),
-        ("notices", "sed/sed-notices.zip", "sed-notices.zip", None, True),
+        ("plain", "sed/sed.wasm", "sed.wasm", "sed.wasm.zst"),
+        ("notices", "sed/sed-notices.zip", "sed-notices.zip", None),
     ],
 }
 
@@ -212,15 +200,13 @@ def _build_program_files(program_name: str, guests_dir: Path) -> list[dict[str, 
     if layout is None:
         raise ValueError(f"unsupported catalog program '{program_name}'")
     files: list[dict[str, Any]] = []
-    for role, local_path, unpacked_name, compressed_name, required in layout:
+    for role, local_path, unpacked_name, compressed_name in layout:
         unpacked_path = guests_dir / unpacked_name
         if not unpacked_path.is_file():
-            if required:
-                raise FileNotFoundError(
-                    f"missing required Stage 1 file '{unpacked_name}' for '{program_name}' "
-                    f"in {guests_dir}"
-                )
-            continue
+            raise FileNotFoundError(
+                f"missing required Stage 1 file '{unpacked_name}' for '{program_name}' "
+                f"in {guests_dir}"
+            )
         sha, size = _sha256_file(unpacked_path)
         rec: dict[str, Any] = {
             "role": role,
@@ -311,8 +297,6 @@ def generate_manifest(
     release_tag: str,
     repo_root: Path,
     selected_programs: list[str] | None = None,
-    require_all_programs: bool = False,
-    base_url: str | None = None,
 ) -> str:
     """The catalog with the programs of `guests_dir` and the compiled files of `cwasm_dir` pinned.
 
@@ -324,8 +308,6 @@ def generate_manifest(
     doc = tomllib.loads(template_path.read_text(encoding="utf-8"))
     if doc.get("schema_version") != 1:
         raise ValueError(f"unsupported schema_version {doc.get('schema_version')!r}")
-    if base_url is not None:
-        doc["base_url"] = base_url
     if cwasm_dir is not None:
         cargo = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
         doc["wasmtime_version"] = cargo["workspace"]["dependencies"]["wasmtime"]["version"]
@@ -362,12 +344,6 @@ def generate_manifest(
         updated_programs.append(new_prog | {"files": files})
     doc["programs"] = updated_programs
 
-    if require_all_programs:
-        names = {str(p["name"]) for p in doc["programs"]}
-        missing_progs = sorted(set(_PROGRAM_LAYOUT) - names)
-        if missing_progs:
-            raise ValueError(f"manifest missing catalog programs: {', '.join(missing_progs)}")
-
     rendered = render_manifest_toml(doc)
     # Round-trip parse verification before returning.
     reparsed = tomllib.loads(rendered)
@@ -381,10 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--guests-dir", type=Path, default=None)
     parser.add_argument("--cwasm-dir", type=Path, default=None)
     parser.add_argument("--release-tag", required=True)
-    parser.add_argument("--base-url", default=None)
     parser.add_argument("--programs", default=None, help="Comma-separated subset of programs")
-    parser.add_argument("--require-all-programs", action="store_true")
-    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--mirror", type=Path, action="append", default=[])
     ns = parser.parse_args(argv)
@@ -399,10 +372,8 @@ def main(argv: list[str] | None = None) -> int:
         guests_dir=ns.guests_dir,
         cwasm_dir=ns.cwasm_dir,
         release_tag=ns.release_tag,
-        repo_root=ns.repo_root,
+        repo_root=Path(__file__).resolve().parent.parent,
         selected_programs=selected,
-        require_all_programs=ns.require_all_programs,
-        base_url=ns.base_url,
     )
     for target in (ns.out, *ns.mirror):
         target.parent.mkdir(parents=True, exist_ok=True)

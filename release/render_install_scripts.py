@@ -17,13 +17,14 @@ fail and write nothing. Standard library only.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import re
 import sys
 from pathlib import Path
-from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import archives  # noqa: E402
+
 TEMPLATES = HERE / "install"
 BEGIN = "# release data begins"
 END = "# release data ends"
@@ -38,15 +39,6 @@ ASSIGN = {
     "install.sh": ("own_version='{}'", "own_sums='{}'"),
     "install.ps1": ("$OwnVersion = '{}'", "$OwnSums = '{}'"),
 }
-
-
-def _archives() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("archives", HERE / "archives.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules.setdefault("archives", module)
-    spec.loader.exec_module(module)
-    return module
 
 
 class RenderError(Exception):
@@ -67,7 +59,6 @@ def render(template: str, script: str, version: str, sums: list[tuple[str, str]]
     """`template` with its release-data block holding `version` and `sums`. The values are
     written inside single quotes, so a version, a name or a digest outside its own pattern (a
     quote or a line break among them) is refused here, whoever calls."""
-    archives = _archives()
     if not archives.VERSION.fullmatch(version):
         raise RenderError(f"{version!r} is not a version")
     for name, digest in sums:
@@ -91,7 +82,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("sums", type=Path, help="the release's ARCHIVE_SHA256SUMS")
     parser.add_argument("out", type=Path, help="folder for the rendered scripts")
     ns = parser.parse_args(argv)
-    archives = _archives()
     windows = [t for t in archives.TARGETS if archives.is_windows(t)]
     unix = [t for t in archives.TARGETS if not archives.is_windows(t)]
     try:

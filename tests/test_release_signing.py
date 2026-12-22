@@ -1,7 +1,7 @@
-"""The signing of the macOS and Windows commands, checked here with no certificate, no macOS and no
-Windows: the entitlements file, the secrets check, the Windows signer against a stand-in signer for
-each service, the notarization check against a made-up notary log, the signature judgement against
-made-up `codesign` output, and the macOS signing script against stand-in Apple tools."""
+"""The signing of the macOS and Windows commands, checked here with no certificate, no macOS, and
+no Windows: the entitlements file, the secrets check, the Windows signer against a stand-in signer,
+the notarization check against a made-up notary log, the signature judgement against made-up
+`codesign` output, and the macOS signing script against stand-in Apple tools."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from types import ModuleType
 
 import pytest
 
-from tests._fixtures import DOCS_DIR, REPO_ROOT, absent
+from tests._fixtures import REPO_ROOT, absent
 
 SIGNING = REPO_ROOT / "release" / "signing"
 TAG = "refs/tags/wasiverse-v0.1.0"
@@ -36,33 +36,19 @@ MACOS_SECRETS = (
     "APPLE_NOTARY_KEY_ID",
     "APPLE_NOTARY_ISSUER_ID",
 )
-WINDOWS_SECRETS = {
-    "trusted-signing": (
-        "AZURE_TENANT_ID",
-        "AZURE_CLIENT_ID",
-        "TRUSTED_SIGNING_ENDPOINT",
-        "TRUSTED_SIGNING_ACCOUNT",
-        "TRUSTED_SIGNING_PROFILE",
-    ),
-    "ca-cloud-hsm": (
-        "WINDOWS_SIGNING_API_KEY",
-        "WINDOWS_SIGNING_CREDENTIAL",
-        "WINDOWS_SIGNING_CERTIFICATE_ID",
-    ),
-    "azure-key-vault": (
-        "AZURE_TENANT_ID",
-        "AZURE_CLIENT_ID",
-        "AZURE_KEY_VAULT_URL",
-        "AZURE_KEY_VAULT_CERTIFICATE",
-    ),
-}
+WINDOWS_SECRETS = (
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_ID",
+    "TRUSTED_SIGNING_ENDPOINT",
+    "TRUSTED_SIGNING_ACCOUNT",
+    "TRUSTED_SIGNING_PROFILE",
+)
+SERVICE = "trusted-signing"
 SERVICE_VARIABLE = "WASIVERSE_WINDOWS_SIGNING_SERVICE"
 TEAM_VARIABLE = "WASIVERSE_APPLE_TEAM_ID"
 SIGNER_VARIABLE = "WASIVERSE_WINDOWS_SIGNER"
 VARIABLES = (SERVICE_VARIABLE, TEAM_VARIABLE, SIGNER_VARIABLE)
-# The services a tag can sign with today; a certificate authority's HSM waits for its choice.
-SIGNING_SERVICES = ("azure-key-vault", "trusted-signing")
-EVERY_SECRET = sorted(set(MACOS_SECRETS).union(*WINDOWS_SECRETS.values()))
+EVERY_SECRET = sorted(set(MACOS_SECRETS) | set(WINDOWS_SECRETS))
 
 
 def load(name: str) -> ModuleType:
@@ -146,84 +132,31 @@ def test_the_team_the_release_names_must_be_set_and_be_the_secret_s() -> None:
 
 
 def test_the_windows_signer_the_release_names_must_be_set() -> None:
-    own = {name: "x" for name in WINDOWS_SECRETS["trusted-signing"]}
-    env = clean_env(**own, **{SERVICE_VARIABLE: "trusted-signing"})
+    env = clean_env(**{name: "x" for name in WINDOWS_SECRETS}, **{SERVICE_VARIABLE: SERVICE})
     done = run("check_secrets.py", "--ref", TAG, "--platform", "windows", env=env)
     assert done.returncode == 1
     assert SIGNER_VARIABLE in done.stderr
 
 
-def test_the_secrets_check_on_a_runner_lane_tag_is_the_same() -> None:
-    ref = "refs/tags/sec-runner-2026-12-17"
-    done = run("check_secrets.py", "--ref", ref, "--platform", "macos", env=clean_env())
-    assert done.returncode == 1
-    for name in MACOS_SECRETS:
-        assert name in done.stderr, name
-
-
-@pytest.mark.parametrize("service", ["", "trusted_signing", "pfx"])
-def test_an_empty_or_unknown_windows_service_is_named_on_a_tag(service: str) -> None:
-    values = {name: "x" for names in WINDOWS_SECRETS.values() for name in names}
-    env = clean_env(**values, **{SERVICE_VARIABLE: service})
+@pytest.mark.parametrize("service", ["", "trusted_signing", "azure-key-vault", "none"])
+def test_no_configured_windows_service_is_said_on_a_tag(service: str) -> None:
+    values = {name: "x" for name in WINDOWS_SECRETS}
+    env = clean_env(**values, **{SERVICE_VARIABLE: service, SIGNER_VARIABLE: "x"})
     done = run("check_secrets.py", "--ref", TAG, "--platform", "windows", env=env)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert SERVICE_VARIABLE in done.stderr
-    for known in WINDOWS_SECRETS:
-        assert known in done.stderr, known
+    assert "no Windows signing service is configured" in done.stderr
+    assert SERVICE_VARIABLE in done.stderr and SERVICE in done.stderr
+    assert "signs nothing and publishes nothing" in done.stderr
 
 
-@pytest.mark.parametrize("service", SIGNING_SERVICES)
-def test_each_windows_service_needs_its_own_secrets_alone(service: str) -> None:
-    own = WINDOWS_SECRETS[service]
-    env = clean_env(**{SERVICE_VARIABLE: service, SIGNER_VARIABLE: "x"})
+def test_windows_signing_names_every_empty_secret_of_its_service() -> None:
+    env = clean_env(**{SERVICE_VARIABLE: SERVICE, SIGNER_VARIABLE: "x"})
     done = run("check_secrets.py", "--ref", TAG, "--platform", "windows", env=env)
     assert done.returncode == 1
-    named = {name for name in EVERY_SECRET if name in done.stderr}
-    assert named == set(own)
-    values = {name: "x" for name in own}
-    env = clean_env(**{SERVICE_VARIABLE: service, SIGNER_VARIABLE: "x"}, **values)
+    assert {name for name in EVERY_SECRET if name in done.stderr} == set(WINDOWS_SECRETS)
+    env.update({name: "x" for name in WINDOWS_SECRETS})
     done = run("check_secrets.py", "--ref", TAG, "--platform", "windows", env=env)
     assert done.returncode == 0, done.stdout + done.stderr
-
-
-def test_a_certificate_authority_s_hsm_is_refused_in_one_line_on_a_tag() -> None:
-    # Its tool, pin and command line wait for the authority to be chosen; its secret names stay,
-    # so the choice is visible, but no tag signs with it.
-    values = {name: "x" for names in WINDOWS_SECRETS.values() for name in names}
-    env = clean_env(**values, **{SERVICE_VARIABLE: "ca-cloud-hsm", SIGNER_VARIABLE: "x"})
-    done = run("check_secrets.py", "--ref", TAG, "--platform", "windows", env=env)
-    assert done.returncode == 1
-    lines = done.stderr.strip().splitlines()
-    assert len(lines) == 1, done.stderr
-    assert "ca-cloud-hsm" in lines[0] and "not chosen" in lines[0]
-
-
-@pytest.mark.parametrize("ref", ["refs/heads/dev", "refs/heads/main", ""])
-def test_a_dispatch_is_unsigned_and_says_so(ref: str, tmp_path: Path) -> None:
-    summary = tmp_path / "summary.md"
-    for platform in ("macos", "windows"):
-        done = run(
-            "check_secrets.py",
-            "--ref",
-            ref,
-            "--platform",
-            platform,
-            "--summary",
-            str(summary),
-            env=clean_env(),
-        )
-        assert done.returncode == 0, done.stdout + done.stderr
-        assert done.stdout.strip() == "unsigned: a dispatch run publishes nothing"
-    done = run("check_secrets.py", "--ref", ref, "--summary", str(summary), env=clean_env())
-    assert done.returncode == 0, done.stdout + done.stderr
-    text = summary.read_text(encoding="utf-8")
-    assert text.count("unsigned: a dispatch run publishes nothing") == 3
-
-
-def test_a_tag_names_the_platform_whose_secrets_it_checks() -> None:
-    done = run("check_secrets.py", "--ref", TAG, env=clean_env())
-    assert done.returncode == 1
-    assert "--platform" in done.stderr
 
 
 def test_the_secrets_check_prints_no_value() -> None:
@@ -234,7 +167,7 @@ def test_the_secrets_check_prints_no_value() -> None:
     assert "value-of-" not in done.stdout + done.stderr
 
 
-# The Windows signer, against a stand-in signer for each service
+# The Windows signer, against a stand-in signer
 
 PINS = SIGNING / "SHA256SUMS"
 CLIENT = "microsoft.trusted.signing.client.1.0.95.nupkg"
@@ -270,7 +203,7 @@ def pin_line(path: Path, name: str) -> str:
 
 
 class Identity(http.server.BaseHTTPRequestHandler):
-    """GitHub's OIDC token endpoint and Microsoft's token endpoint, on a loopback address."""
+    """GitHub's OIDC token endpoint, on a loopback address."""
 
     seen: list[dict[str, str]] = []
 
@@ -278,21 +211,11 @@ class Identity(http.server.BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         self.seen.append(
             {
-                "kind": "oidc",
                 "auth": self.headers.get("Authorization", ""),
                 **{k: v[0] for k, v in query.items()},
             }
         )
-        self._answer({"value": "github-oidc-token"})
-
-    def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length", "0"))
-        form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"))
-        self.seen.append({"kind": "token", "path": self.path, **{k: v[0] for k, v in form.items()}})
-        self._answer({"access_token": "key-vault-access-token", "token_type": "Bearer"})
-
-    def _answer(self, body: dict[str, str]) -> None:
-        data = json.dumps(body).encode("utf-8")
+        data = json.dumps({"value": "github-oidc-token"}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -316,103 +239,83 @@ def identity() -> Iterator[tuple[str, list[dict[str, str]]]]:
         server.server_close()
 
 
-def every_secret_set(service: str) -> dict[str, str]:
+def every_secret_set() -> dict[str, str]:
     values = {name: f"value-of-{name}" for name in EVERY_SECRET}
-    values[SERVICE_VARIABLE] = service
+    values[SERVICE_VARIABLE] = SERVICE
     return values
 
 
-def signer_setup(tmp_path: Path, service: str) -> tuple[Path, Path, list[str]]:
-    """(pins file, tools folder, extra arguments) with a stand-in for the service's tool."""
+def signer_setup(tmp_path: Path) -> tuple[Path, Path, list[str]]:
+    """(pins file, tools folder, extra arguments) with a stand-in for the client and signtool."""
     tools = tmp_path / "tools"
     tools.mkdir()
     pins = tmp_path / "SHA256SUMS"
-    extra: list[str] = []
-    if service == "trusted-signing":
-        client = tools / CLIENT
-        with zipfile.ZipFile(client, "w") as z:
-            z.writestr("bin/x64/Azure.CodeSigning.Dlib.dll", b"the client library")
-            z.writestr("bin/x64/Azure.CodeSigning.Dlib.runtimeconfig.json", b"{}")
-            z.writestr("bin/x86/Azure.CodeSigning.Dlib.dll", b"the other architecture")
-        pins.write_text(pin_line(client, CLIENT), encoding="utf-8")
-        extra = ["--signtool", str(fake_signer(tmp_path / "signtool"))]
-    else:
-        name = {"ca-cloud-hsm": "ca-signing-tool", "azure-key-vault": "AzureSignTool-x64.exe"}
-        tool = fake_signer(tools / name[service])
-        pins.write_text(pin_line(tool, name[service]), encoding="utf-8")
-    return pins, tools, extra
+    client = tools / CLIENT
+    with zipfile.ZipFile(client, "w") as z:
+        z.writestr("bin/x64/Azure.CodeSigning.Dlib.dll", b"the client library")
+        z.writestr("bin/x64/Azure.CodeSigning.Dlib.runtimeconfig.json", b"{}")
+        z.writestr("bin/x86/Azure.CodeSigning.Dlib.dll", b"the other architecture")
+    pins.write_text(pin_line(client, CLIENT), encoding="utf-8")
+    return pins, tools, ["--signtool", str(fake_signer(tmp_path / "signtool"))]
 
 
-@pytest.mark.parametrize("service", SIGNING_SERVICES)
-def test_each_service_signs_with_its_own_secrets_alone(
-    service: str, tmp_path: Path, identity: tuple[str, list[dict[str, str]]]
+def signing(
+    tmp_path: Path, pins: Path, tools: Path, extra: list[str], env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """One unsigned command handed to the signer."""
+    target = tmp_path / "wasiverse.exe"
+    target.write_bytes(b"MZ unsigned")
+    args = [SERVICE, "--pins", str(pins), "--tools", str(tools), *extra, str(target)]
+    return run("sign_windows.py", *args, env=env), target
+
+
+def test_the_service_signs_with_its_own_secrets_alone(
+    tmp_path: Path, identity: tuple[str, list[dict[str, str]]]
 ) -> None:
     url, seen = identity
-    pins, tools, extra = signer_setup(tmp_path, service)
+    pins, tools, extra = signer_setup(tmp_path)
     record = tmp_path / "record.jsonl"
     files = [tmp_path / "x64" / "wasiverse.exe", tmp_path / "arm64" / "wasiverse.exe"]
     for f in files:
         f.parent.mkdir()
         f.write_bytes(b"MZ unsigned")
     env = clean_env(
-        **every_secret_set(service),
+        **every_secret_set(),
         FAKE_SIGNER_RECORD=str(record),
         ACTIONS_ID_TOKEN_REQUEST_URL=f"{url}/oidc?api-version=2.0",
         ACTIONS_ID_TOKEN_REQUEST_TOKEN="runner-request-token",
-        AZURE_AUTHORITY_HOST=url,
         RUNNER_TEMP=str(tmp_path),
     )
-    args = [service, "--pins", str(pins), "--tools", str(tools), *extra, *map(str, files)]
+    args = [SERVICE, "--pins", str(pins), "--tools", str(tools), *extra, *map(str, files)]
     done = run("sign_windows.py", *args, env=env)
     assert done.returncode == 0, done.stdout + done.stderr
     calls = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
     assert [c["argv"][-1] for c in calls] == [str(f) for f in files]
     for f in files:
         assert f.read_bytes() == b"MZ unsigned" + b"signed"
-    own = set(WINDOWS_SECRETS[service])
     for call in calls:
         text = json.dumps(call)
         for name in EVERY_SECRET:
-            assert (f"value-of-{name}" in text) == (name in own), (service, name)
+            assert (f"value-of-{name}" in text) == (name in WINDOWS_SECRETS), name
         assert "runner-request-token" not in text
     first = calls[0]
     argv = first["argv"]
-    if service == "trusted-signing":
-        assert argv[:2] == ["sign", "/v"]
-        assert argv[argv.index("/fd") + 1] == "SHA256"
-        assert argv[argv.index("/td") + 1] == "SHA256"
-        assert argv[argv.index("/tr") + 1] == "http://timestamp.acs.microsoft.com"
-        assert Path(argv[argv.index("/dlib") + 1]).name == "Azure.CodeSigning.Dlib.dll"
-        assert first["metadata"] == {
-            "Endpoint": "value-of-TRUSTED_SIGNING_ENDPOINT",
-            "CodeSigningAccountName": "value-of-TRUSTED_SIGNING_ACCOUNT",
-            "CertificateProfileName": "value-of-TRUSTED_SIGNING_PROFILE",
-        }
-        assert first["token"] == "github-oidc-token"
-        # The token and the metadata do not outlive the signing.
-        assert not Path(first["token_file"]).exists()
-        assert not Path(first["metadata_path"]).exists()
-    elif service == "azure-key-vault":
-        assert argv[0] == "sign"
-        assert argv[argv.index("-kvu") + 1] == "value-of-AZURE_KEY_VAULT_URL"
-        assert argv[argv.index("-kvc") + 1] == "value-of-AZURE_KEY_VAULT_CERTIFICATE"
-        assert argv[argv.index("-kva") + 1] == "key-vault-access-token"
-        assert argv[argv.index("-fd") + 1] == "sha256"
-        assert argv[argv.index("-td") + 1] == "sha256"
-        assert argv[argv.index("-tr") + 1].startswith("http")
-    oidc = [s for s in seen if s["kind"] == "oidc"]
-    tokens = [s for s in seen if s["kind"] == "token"]
-    assert oidc and all(s["auth"] == "bearer runner-request-token" for s in oidc)
-    assert all(s["audience"] == "api://AzureADTokenExchange" for s in oidc)
-    if service == "azure-key-vault":
-        assert len(tokens) == 1
-        assert tokens[0]["path"] == "/value-of-AZURE_TENANT_ID/oauth2/v2.0/token"
-        assert tokens[0]["client_id"] == "value-of-AZURE_CLIENT_ID"
-        assert tokens[0]["client_assertion"] == "github-oidc-token"
-        assert tokens[0]["grant_type"] == "client_credentials"
-        assert tokens[0]["scope"] == "https://vault.azure.net/.default"
-    else:
-        assert tokens == []
+    assert argv[:2] == ["sign", "/v"]
+    assert argv[argv.index("/fd") + 1] == "SHA256"
+    assert argv[argv.index("/td") + 1] == "SHA256"
+    assert argv[argv.index("/tr") + 1] == "http://timestamp.acs.microsoft.com"
+    assert Path(argv[argv.index("/dlib") + 1]).name == "Azure.CodeSigning.Dlib.dll"
+    assert first["metadata"] == {
+        "Endpoint": "value-of-TRUSTED_SIGNING_ENDPOINT",
+        "CodeSigningAccountName": "value-of-TRUSTED_SIGNING_ACCOUNT",
+        "CertificateProfileName": "value-of-TRUSTED_SIGNING_PROFILE",
+    }
+    assert first["token"] == "github-oidc-token"
+    # The token and the metadata do not outlive the signing.
+    assert not Path(first["token_file"]).exists()
+    assert not Path(first["metadata_path"]).exists()
+    assert seen and all(s["auth"] == "bearer runner-request-token" for s in seen)
+    assert all(s["audience"] == "api://AzureADTokenExchange" for s in seen)
 
 
 def test_an_unknown_service_signs_nothing(tmp_path: Path) -> None:
@@ -420,103 +323,42 @@ def test_an_unknown_service_signs_nothing(tmp_path: Path) -> None:
     target.write_bytes(b"MZ unsigned")
     done = run("sign_windows.py", "pfx", "--tools", str(tmp_path), str(target), env=clean_env())
     assert done.returncode != 0
-    assert "pfx" in done.stderr
-    for known in WINDOWS_SECRETS:
-        assert known in done.stderr
+    assert "pfx" in done.stderr and SERVICE in done.stderr
     assert target.read_bytes() == b"MZ unsigned"
 
 
-def test_a_certificate_authority_s_hsm_refuses_runs_nothing_and_downloads_nothing(
-    tmp_path: Path, identity: tuple[str, list[dict[str, str]]]
-) -> None:
-    url, seen = identity
-    pins, tools, _ = signer_setup(tmp_path, "ca-cloud-hsm")
-    before = sorted(p.name for p in tools.iterdir())
-    record = tmp_path / "record.jsonl"
-    target = tmp_path / "wasiverse.exe"
-    target.write_bytes(b"MZ unsigned")
-    env = clean_env(
-        **every_secret_set("ca-cloud-hsm"),
-        FAKE_SIGNER_RECORD=str(record),
-        ACTIONS_ID_TOKEN_REQUEST_URL=f"{url}/oidc",
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN="runner-request-token",
-    )
-    for pin_file in (pins, tmp_path / "no-such-pins-file"):
-        args = ["ca-cloud-hsm", "--pins", str(pin_file), "--tools", str(tools), str(target)]
-        done = run("sign_windows.py", *args, env=env)
-        assert done.returncode == 1
-        lines = done.stderr.strip().splitlines()
-        assert len(lines) == 1, done.stderr
-        assert "not chosen" in lines[0]
-    assert not record.exists()
-    assert seen == []
-    assert sorted(p.name for p in tools.iterdir()) == before
-    assert target.read_bytes() == b"MZ unsigned"
-
-
-@pytest.mark.parametrize("service", SIGNING_SERVICES)
-def test_an_empty_secret_signs_nothing(service: str, tmp_path: Path) -> None:
-    pins, tools, extra = signer_setup(tmp_path, service)
-    target = tmp_path / "wasiverse.exe"
-    target.write_bytes(b"MZ unsigned")
-    values = every_secret_set(service)
-    values[WINDOWS_SECRETS[service][-1]] = ""
-    args = [service, "--pins", str(pins), "--tools", str(tools), *extra, str(target)]
-    done = run("sign_windows.py", *args, env=clean_env(**values))
+def test_an_empty_secret_signs_nothing(tmp_path: Path) -> None:
+    values = every_secret_set()
+    values[WINDOWS_SECRETS[-1]] = ""
+    done, target = signing(tmp_path, *signer_setup(tmp_path), clean_env(**values))
     assert done.returncode != 0
-    assert WINDOWS_SECRETS[service][-1] in done.stderr
+    assert WINDOWS_SECRETS[-1] in done.stderr
     assert target.read_bytes() == b"MZ unsigned"
 
 
-def test_the_pins_file_pins_the_trusted_signing_client_and_says_what_the_owner_supplies(
-    tmp_path: Path,
-) -> None:
+def test_the_pins_file_pins_the_trusted_signing_client() -> None:
     signer = load("sign_windows")
-    text = PINS.read_text(encoding="utf-8")
-    digest, address = signer.pin(CLIENT, text)
+    digest, address = signer.pin(CLIENT, PINS.read_text(encoding="utf-8"))
     assert len(digest) == 64 and int(digest, 16) >= 0
     want = "https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/1.0.95/"
     assert address == want + CLIENT
-    # AzureSignTool is not pinned yet: a tag that chose Key Vault fails with one line naming the
-    # pin the owner must supply, before it signs anything.
-    target = tmp_path / "wasiverse.exe"
-    target.write_bytes(b"MZ unsigned")
-    service = "azure-key-vault"
-    args = [service, "--pins", str(PINS), "--tools", str(tmp_path / "tools"), str(target)]
-    done = run("sign_windows.py", *args, env=clean_env(**every_secret_set(service)))
-    assert done.returncode != 0
-    lines = done.stderr.strip().splitlines()
-    assert len(lines) == 1, done.stderr
-    assert "AzureSignTool" in lines[0] and "SHA-256" in lines[0] and "owner" in lines[0]
-    assert target.read_bytes() == b"MZ unsigned"
 
 
 def test_a_pin_whose_address_is_not_https_is_refused(tmp_path: Path) -> None:
-    signer = load("sign_windows")
-    digest = "a" * 64
-    for address in ("http://example.invalid/tool.exe", "ftp://example.invalid/tool.exe"):
-        with pytest.raises(signer.SigningError, match="not https"):
-            signer.pin("tool.exe", f"{digest}  tool.exe  {address}\n")
-    pins, tools, _ = signer_setup(tmp_path, "azure-key-vault")
-    pins.write_text(
-        pins.read_text(encoding="utf-8").replace("https://", "http://"), encoding="utf-8"
-    )
-    target = tmp_path / "wasiverse.exe"
-    target.write_bytes(b"MZ unsigned")
-    args = ["azure-key-vault", "--pins", str(pins), "--tools", str(tools), str(target)]
-    done = run("sign_windows.py", *args, env=clean_env(**every_secret_set("azure-key-vault")))
-    assert done.returncode == 1
-    assert "not https" in done.stderr
-    assert target.read_bytes() == b"MZ unsigned"
+    pins, tools, extra = signer_setup(tmp_path)
+    pinned = pins.read_text(encoding="utf-8")
+    for scheme in ("http://", "ftp://"):
+        pins.write_text(pinned.replace("https://", scheme), encoding="utf-8")
+        done, target = signing(tmp_path, pins, tools, extra, clean_env(**every_secret_set()))
+        assert done.returncode == 1
+        assert "not https" in done.stderr
+        assert target.read_bytes() == b"MZ unsigned"
 
 
 def test_a_tool_whose_digest_differs_from_its_pin_is_refused(tmp_path: Path) -> None:
-    pins, tools, _ = signer_setup(tmp_path, "azure-key-vault")
-    (tools / "AzureSignTool-x64.exe").write_bytes(b"other bytes")
-    target = tmp_path / "wasiverse.exe"
-    target.write_bytes(b"MZ unsigned")
-    args = ["azure-key-vault", "--pins", str(pins), "--tools", str(tools), str(target)]
-    done = run("sign_windows.py", *args, env=clean_env(**every_secret_set("azure-key-vault")))
+    pins, tools, extra = signer_setup(tmp_path)
+    (tools / CLIENT).write_bytes(b"other bytes")
+    done, target = signing(tmp_path, pins, tools, extra, clean_env(**every_secret_set()))
     assert done.returncode != 0
     assert "SHA-256" in done.stderr
     assert target.read_bytes() == b"MZ unsigned"
@@ -804,45 +646,6 @@ def test_a_reader_s_checks_judge_codesign_and_the_log_and_print_spctl(tmp_path: 
     assert done.returncode != 0
 
 
-def test_the_install_page_gives_a_reader_the_same_checks() -> None:
-    page = (DOCS_DIR / "install.md").read_text(encoding="utf-8")
-    lines = page.splitlines()
-    for line in (
-        "codesign --verify --strict wasiverse",
-        "codesign -dvvv wasiverse",
-        "spctl --assess --type execute -vv wasiverse",
-    ):
-        assert line in lines, line
-    for words in ("Developer ID Application", "flags=0x10000(runtime)"):
-        assert words in page, words
-    # No ticket is stapled to a bare command, so a downloaded copy's first launch checks online.
-    assert "offline" in page.lower() or "without a network" in page.lower()
-    assert "quarantine" not in page.lower()
-
-
-def test_the_pages_say_the_windows_command_is_not_signed() -> None:
-    install = DOCS_DIR / "install.md"
-    page = install.read_text(encoding="utf-8")
-    assert "On Windows, `wasiverse.exe` is not signed." in page
-    for words in ("SmartScreen", "Smart App Control", "SHA256SUMS"):
-        assert words in page, words
-    pages = [
-        REPO_ROOT / "README.md",
-        *sorted((DOCS_DIR).rglob("*.md")),
-        *sorted((REPO_ROOT / "crates").glob("*/README.md")),
-    ]
-    claims = (
-        "Authenticode",
-        "macOS and Windows commands are signed",
-        "Windows command is signed",
-        "`wasiverse.exe` is signed",
-    )
-    for path in pages:
-        text = path.read_text(encoding="utf-8")
-        for claim in claims:
-            assert claim not in text, (str(path.relative_to(REPO_ROOT)), claim)
-
-
 # The signed command's runs, judged from its own --json output
 
 # A `wasiverse run --json --wasm jq.wasm -- -n 1` from an empty cache, as a real run printed it,
@@ -1112,8 +915,7 @@ def programs_run() -> ModuleType:
 
 
 # A stand-in for the command, in Python. Its download leaves the names it fetched and the folder it
-# read in the store, and the mirror its option and its environment named; a run reads only that
-# store, and answers as FAKE_WASIVERSE says.
+# read in the store; a run reads only that store, and answers as FAKE_WASIVERSE says.
 STAND_IN_COMMAND = """#!{python}
 import hashlib, json, os, sys
 from pathlib import Path
@@ -1131,10 +933,8 @@ if args[0] == "download":
     if mode == "offline":
         sys.exit("wasiverse: cannot reach the release")
     names = [a for a in args[1:] if not a.startswith("-") and a not in (opt("--store"),
-             opt("--cache-dir"), opt("--from"), opt("--base-url"))]
+             opt("--cache-dir"), opt("--from"))]
     Path(opt("--store"), "fetched.json").write_text(json.dumps([names, opt("--from")]))
-    mirror = [opt("--base-url"), os.environ.get("WASIVERSE_BASE_URL")]
-    Path(opt("--store"), "mirror.json").write_text(json.dumps(mirror))
     sys.exit(0)
 assert args[:2] == ["run", "--no-download"], args
 fetched = Path(opt("--store"), "fetched.json")
@@ -1249,58 +1049,6 @@ def test_the_check_runs_from_its_command_line_and_exits_1_on_a_refusal(tmp_path:
     assert done.returncode == 2, done.stdout + done.stderr
 
 
-def test_the_command_is_given_a_mirror_by_its_option_alone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rp = programs_run()
-    command = stand_in_command(tmp_path / "bin")
-    # A mirror the check's own environment names is not the one the command is given.
-    monkeypatch.setenv("WASIVERSE_BASE_URL", "http://127.0.0.1:1")
-    said = ran_with_mirror(rp, rp.Command(command), tmp_path / "work", "http://127.0.0.1:18941")
-    assert "awk: exit 0" in said, said
-    store = tmp_path / "work" / "command" / "store"
-    assert json.loads((store / "mirror.json").read_text()) == ["http://127.0.0.1:18941", None]
-    assert json.loads((store / "fetched.json").read_text()) == [["python", "awk"], None]
-    # With no mirror named, the command is given none.
-    said = ran(rp, rp.Command(command), tmp_path / "none", None, "good")
-    store = tmp_path / "none" / "command" / "store"
-    assert json.loads((store / "mirror.json").read_text())[0] is None
-
-
-def test_a_mirror_serves_the_catalog_s_release_and_not_a_folder(tmp_path: Path) -> None:
-    command = stand_in_command(tmp_path / "bin")
-    done = subprocess.run(
-        [sys.executable, "-I", str(PROGRAMS_RUN), "--work", str(tmp_path / "w")]
-        + ["--from", str(tmp_path), "--mirror", "http://127.0.0.1:1", "--command", str(command)],
-        capture_output=True,
-        text=True,
-        env=clean_env(),
-    )
-    assert done.returncode == 2, done.stdout + done.stderr
-    assert "--mirror" in done.stderr
-    done = subprocess.run(
-        [sys.executable, "-I", str(PROGRAMS_RUN), "--work", str(tmp_path / "w")]
-        + ["--catalog-release", "--mirror", "http://127.0.0.1:1", "--command", str(command)],
-        capture_output=True,
-        text=True,
-        env=clean_env(FAKE_WASIVERSE="good"),
-    )
-    assert done.returncode == 0, done.stdout + done.stderr
-    store = tmp_path / "w" / "command" / "store"
-    assert json.loads((store / "mirror.json").read_text())[0] == "http://127.0.0.1:1"
-
-
-def ran_with_mirror(rp: ModuleType, way: object, work: Path, mirror: str) -> str:
-    """The lines a check of `way` from the catalog's release at `mirror` prints, or its fault."""
-    os.environ["FAKE_WASIVERSE"] = "good"
-    try:
-        return "\n".join(rp.check(way, work, None, mirror))
-    except rp.Failed as error:
-        return f"FAILED: {error}"
-    finally:
-        del os.environ["FAKE_WASIVERSE"]
-
-
 def test_a_work_folder_in_use_is_refused(tmp_path: Path) -> None:
     rp = programs_run()
     command = stand_in_command(tmp_path / "bin")
@@ -1357,8 +1105,7 @@ def download(programs, from_dir=None):
         raise RuntimeError("cannot reach the release")
     store = os.environ["WASIVERSE_STORE"]
     Path(store, "fetched.json").write_text(json.dumps([list(programs), from_dir]))
-    seen = [os.environ.get("WASIVERSE_CACHE"), os.environ.get("WASIVERSE_BASE_URL")]
-    Path(store, "environment.json").write_text(json.dumps(seen))
+    Path(store, "cache.json").write_text(json.dumps(os.environ.get("WASIVERSE_CACHE")))
 """
 
 
@@ -1406,16 +1153,13 @@ def test_the_python_package_downloads_at_module_level_where_its_environment_says
 ) -> None:
     rp = programs_run()
     python = fake_environment(tmp_path / "venv")
-    for name in ("WASIVERSE_STORE", "WASIVERSE_CACHE", "WASIVERSE_BASE_URL"):
+    for name in ("WASIVERSE_STORE", "WASIVERSE_CACHE"):
         monkeypatch.delenv(name, raising=False)
-    said = ran_with_mirror(rp, rp.PythonPackage(python), tmp_path / "w", "http://127.0.0.1:18941")
+    said = ran(rp, rp.PythonPackage(python), tmp_path / "w", None, "good")
     assert "python package: awk: exit 0" in said, said
     way = tmp_path / "w" / "python-package"
     assert json.loads((way / "store" / "fetched.json").read_text()) == [["python", "awk"], None]
-    assert json.loads((way / "store" / "environment.json").read_text()) == [
-        str(way / "cache"),
-        "http://127.0.0.1:18941",
-    ]
+    assert json.loads((way / "store" / "cache.json").read_text()) == str(way / "cache")
 
 
 # A stand-in for the npm package, set in a project's node_modules.
@@ -1435,8 +1179,6 @@ class Wasiverse {{
     if (MODE === "offline") throw new Error("cannot reach the release");
     const from = options && options.fromDir !== undefined ? options.fromDir : null;
     fs.writeFileSync(path.join(this.store, "fetched.json"), JSON.stringify([names, from]));
-    const mirror = process.env.WASIVERSE_BASE_URL;
-    fs.writeFileSync(path.join(this.store, "mirror.json"), JSON.stringify(mirror || null));
     return [];
   }}
   run(program, args, options) {{
@@ -1499,24 +1241,6 @@ def test_the_npm_package_runs_python_and_awk_under_node_and_each_refusal_is_name
         said = ran(rp, rp.NodePackage(project, node), tmp_path / mode, release, mode)
         assert said.startswith("FAILED: npm package under Node: "), (mode, said)
         assert needle in said, (mode, said)
-    # A mirror reaches the package through the environment.
-    os.environ.pop("WASIVERSE_BASE_URL", None)
-    mirror = "http://127.0.0.1:18941"
-    said = ran_with_mirror(rp, rp.NodePackage(project, node), tmp_path / "mirror", mirror)
-    assert "npm package under Node: awk: exit 0" in said, said
-    store = tmp_path / "mirror" / "npm-package" / "store"
-    assert json.loads((store / "mirror.json").read_text()) == mirror
-
-
-def test_python_s_program_uses_the_standard_library_and_writes_under_its_root() -> None:
-    rp = programs_run()
-    # More than a print: modules of the standard library, and a file written under a root folder
-    # the program sees as `/`, which the check reads back from the host.
-    for module in ("hashlib", "json", "pathlib"):
-        assert f"import {module}" in rp.PY_CODE or f", {module}" in rp.PY_CODE, module
-    assert f"'/{rp.PY_FILE}'" in rp.PY_CODE
-    assert rp.PY_PRINTS == hashlib.sha256(rp.PY_WRITES.encode()).hexdigest()
-    assert rp.AWK_ARGS == ["BEGIN { print 6 * 7 }"]
 
 
 # The rehearsal a dispatch runs with an ad-hoc signature

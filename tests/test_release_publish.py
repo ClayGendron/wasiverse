@@ -1,8 +1,8 @@
-"""The release's publish scripts, against stand-in registries on a loopback address: npm, crates.io
+"""The release's publish scripts, against stand-in registries on a loopback address: npm, crates.io,
 and PyPI each take the attested files in order, skip a version already held with the same bytes,
-stop on one held with other bytes, and fail at read-back, naming the package, on a wrong
-digest, a missing provenance and a missing package. Also the files the release names exactly
-(the crates' tarballs, the npm set), the GitHub release made as a draft, and the pinned images."""
+stop on one held with other bytes, and fail at read-back, naming the package, on a wrong digest, a
+missing provenance, and a missing package. Also the files the release names exactly (the crates'
+tarballs, the npm set), the GitHub release made as a draft, and the pinned images."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from tests import _registries as reg
 from tests._fixtures import REPO_ROOT
 
 RELEASE = REPO_ROOT / "release"
@@ -57,12 +58,6 @@ def run_script(name: str, *args: str) -> subprocess.CompletedProcess[str]:
 # npm
 
 
-def npm_release_files(tmp: Path, root: Path = NODE) -> tuple[ModuleType, Path, str]:
-    npm = load("npm_release")
-    folder, sums = npm._stage(tmp, root)
-    return npm, folder, sums
-
-
 # The version every package of the release carries: the workspace's. The scripts read it from the
 # tree, so what they say is held to it here and not to one release's number.
 VERSION = str(
@@ -72,6 +67,32 @@ VERSION = str(
 )
 NPM_NOT_OURS = f"npm's SLSA provenance for @wasiverse/native-linux-x86_64@{VERSION} does not name"
 PYPI_NOT_OURS = "wasiverse-1.0.0-cp311-abi3-win_amd64.whl's provenance does not name"
+REPOSITORY = "ClayGendron/wasiverse"
+REF = "refs/tags/wasiverse-v0.0.0"
+
+
+def _tgz(manifest: dict[str, Any]) -> bytes:
+    data = json.dumps(manifest).encode()
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as t:
+        info = tarfile.TarInfo("package/package.json")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
+
+
+def npm_release_files(tmp: Path) -> tuple[ModuleType, Path, str]:
+    """Made-up tarballs for every package of the set, and their SHA256SUMS."""
+    npm = load("npm_release")
+    folder = tmp / "assets"
+    folder.mkdir()
+    sums = ""
+    for name, version in npm.package_set(NODE):
+        file = npm.tarball_name(name, version)
+        data = _tgz({"name": name, "version": version})
+        (folder / file).write_bytes(data)
+        sums += f"{sha256(data)}  {file}\n"
+    return npm, folder, sums
 
 
 def npm_case(
@@ -80,24 +101,25 @@ def npm_case(
     """One run of publish and read-back against the stand-in npm registry; the first platform
     package is the one held or made wrong."""
     npm, folder, sums = npm_release_files(tmp)
-    reg = load("loopback_registries")
     release = npm.Release(folder, sums, NODE)
     first = release.order()[0]
-    workflow = reg.Workflow(npm.REHEARSAL_REPOSITORY, npm.REHEARSAL_REF)
     lines: list[str] = []
-    with reg.Loopback("npm", workflow) as server:
+    with reg.Loopback("npm", reg.Workflow(REPOSITORY, REF)) as server:
+
+        def upload(path: Path) -> None:
+            reg.put_like_npm(server.url, path, *release.files[path.name])
+
         if held:
             data = release.data[first] if held == "same" else b"another build"
             server.held[release.files[first]] = reg.Held(data)
         if fault:
             server.faults[release.files[first][0]] = fault
         code = npm.publish(
-            folder, sums, NODE, registry=server.url, upload=npm._put_like_npm(server.url),
-            out=lines.append,
+            folder, sums, NODE, registry=server.url, upload=upload, out=lines.append
         )  # fmt: skip
         if code == 0:
             code = npm.readback(
-                folder, sums, NODE, npm.REHEARSAL_REPOSITORY, npm.REHEARSAL_REF,
+                folder, sums, NODE, REPOSITORY, REF,
                 registry=server.url, out=lines.append, wait=0, sleep=lambda _: None,
             )  # fmt: skip
         uploads = list(server.uploads)
@@ -198,13 +220,8 @@ def _set_with_repository(tmp: Path, urls: dict[str, Any]) -> Path:
     folder.mkdir()
     for name, version in npm.package_set(NODE):
         repository = urls.get(name, {"type": "git", "url": "git+https://github.com/O/R.git"})
-        manifest = json.dumps({"name": name, "version": version, "repository": repository})
-        raw = io.BytesIO()
-        with tarfile.open(fileobj=raw, mode="w:gz") as t:
-            info = tarfile.TarInfo("package/package.json")
-            info.size = len(manifest.encode())
-            t.addfile(info, io.BytesIO(manifest.encode()))
-        (folder / npm.tarball_name(name, version)).write_bytes(raw.getvalue())
+        data = _tgz({"name": name, "version": version, "repository": repository})
+        (folder / npm.tarball_name(name, version)).write_bytes(data)
     return folder
 
 
@@ -223,12 +240,8 @@ def test_every_npm_package_names_the_repository_that_publishes_it(tmp_path: Path
         "@wasiverse/native-linux-x86_64 names its repository "
         f"{other}, and https://github.com/O/R publishes it"
     ]
-    summary = tmp_path / "summary.md"
     args = ["repository", "--dir", str(folder), "--root", str(NODE), "--repository", "O/R"]
-    done = run_script("npm_release", *args, "--summary", str(summary))
-    assert done.returncode == 0 and problems[0] in done.stdout
-    assert problems[0] in summary.read_text(encoding="utf-8")
-    done = run_script("npm_release", *args, "--strict")
+    done = run_script("npm_release", *args)
     assert done.returncode == 1 and f"FAIL: {problems[0]}" in done.stdout
 
 
@@ -284,10 +297,10 @@ def test_the_real_npm_upload_stages_the_file_with_provenance(
         return subprocess.CompletedProcess(command, 0, stdout="")
 
     monkeypatch.setattr(npm.subprocess, "run", fake_run)
-    npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.0.tgz")
-    npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.1-rc.1.tgz")
-    # A person puts a staged version live, with a second factor. A rehearsal's version is never
-    # the one a plain install takes.
+    npm.npm_stage(tmp_path / "wasiverse-0.1.0.tgz")
+    npm.npm_stage(tmp_path / "wasiverse-0.1.1-rc.1.tgz")
+    # A person puts a staged version live, with a second factor. A pre-release is never the one a
+    # plain install takes.
     assert seen == [
         ["npm", "stage", "publish", str((tmp_path / name).resolve()), "--provenance"]
         + ["--access", "public", "--tag", tag]
@@ -305,10 +318,10 @@ def test_a_version_staged_by_an_earlier_attempt_stops_nothing(
         return subprocess.CompletedProcess(command, 1, stdout=said)
 
     monkeypatch.setattr(npm.subprocess, "run", fake_run)
-    npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.1.tgz")
+    npm.npm_stage(tmp_path / "wasiverse-0.1.1.tgz")
     said = "npm error 403 Forbidden\n"
     with pytest.raises(npm.common.Wrong, match="exited 1"):
-        npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.1.tgz")
+        npm.npm_stage(tmp_path / "wasiverse-0.1.1.tgz")
 
 
 def test_the_real_npm_upload_names_the_file_by_its_whole_path(
@@ -325,7 +338,7 @@ def test_the_real_npm_upload_names_the_file_by_its_whole_path(
 
     monkeypatch.setattr(npm.subprocess, "run", fake_run)
     monkeypatch.chdir(tmp_path)
-    npm.npm_stage(npm.REGISTRY)(Path("release-assets") / "wasiverse-0.1.0.tgz")
+    npm.npm_stage(Path("release-assets") / "wasiverse-0.1.0.tgz")
     (command,) = seen
     assert Path(command[3]).is_absolute(), command
     assert Path(command[3]) == (tmp_path / "release-assets" / "wasiverse-0.1.0.tgz").resolve()
@@ -469,12 +482,6 @@ def test_the_npm_publisher_guard_reads_the_runner_as_it_is(tmp_path: Path) -> No
     assert done.returncode == 1 and "npm" in done.stderr, done
 
 
-def test_npm_rehearsal_passes() -> None:
-    done = run_script("npm_release", "rehearse")
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.count(": as it should be") == 10
-
-
 # crates.io
 
 
@@ -486,7 +493,6 @@ def crates_case(
     tmp: Path, held: str = "", fault: str = ""
 ) -> tuple[int, list[str], list[str], ModuleType]:
     crates = load("crates_release")
-    reg = load("loopback_registries")
     meta = metadata()
     lines_sums = []
     for crate, version in crates.crate_set(meta):
@@ -498,15 +504,16 @@ def crates_case(
     first = release.order()[0]
     lines: list[str] = []
     with reg.Loopback("crates", reg.Workflow("", "")) as server:
+
+        def upload(file: str) -> None:
+            reg.put_like_cargo(server.url, *release.crates[file], release.data[file])
+
         if held:
             data = release.data[first] if held == "same" else b"another build"
             server.held[release.crates[first]] = reg.Held(data)
         if fault:
             server.faults["wasiverse-catalog"] = fault
-        code = crates.publish(
-            tmp, sums, meta, api=server.url, upload=crates._put_like_cargo(server.url, release),
-            out=lines.append,
-        )  # fmt: skip
+        code = crates.publish(tmp, sums, meta, api=server.url, upload=upload, out=lines.append)
         if code == 0:
             code = crates.readback(
                 tmp, sums, meta, api=server.url, out=lines.append, wait=0, sleep=lambda _: None
@@ -543,6 +550,26 @@ def test_crates_skip_the_same_bytes_and_stop_on_others(tmp_path: Path) -> None:
     assert code == 1 and uploads == []
     assert lines[-1].startswith(f"FAIL: wasiverse-catalog-{VERSION}.crate is on"), lines
     assert sha256(b"another build") in lines[-1]
+
+
+def test_a_crate_that_packs_to_other_bytes_than_the_attested_file_is_not_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crates = load("crates_release")
+    meta = metadata()
+    packed = tmp_path / "packed"
+    packed.mkdir()
+    sums = ""
+    for crate, version in crates.crate_set(meta):
+        name = crates.tarball_name(crate, version)
+        (tmp_path / name).write_bytes(name.encode())
+        (packed / name).write_bytes(b"other bytes" if crate == "wasiverse" else name.encode())
+        sums += f"{sha256(name.encode())}  {name}\n"
+    monkeypatch.setattr(crates, "source_copy", lambda repo, into: into)
+    monkeypatch.setattr(crates, "pack", lambda source: packed)
+    out: list[str] = []
+    assert crates.publish(tmp_path, sums, meta, api="http://127.0.0.1:9", out=out.append) == 1
+    assert len(out) == 1 and "not the attested" in out[0], out
 
 
 def test_each_crate_is_read_by_its_exact_name(tmp_path: Path) -> None:
@@ -646,19 +673,7 @@ def test_a_crate_packs_the_same_at_another_commit_of_the_same_source(tmp_path: P
     assert "wasiverse-one-1.0.0/.cargo_vcs_info.json" not in names
 
 
-def test_crates_rehearsal_passes() -> None:
-    done = run_script("crates_release", "rehearse")
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.count(": as it should be") == 5
-
-
 # PyPI
-
-
-def test_pypi_wasiverse_rehearsal_passes_and_each_case_names_the_wheel() -> None:
-    done = run_script("pypi_readback", "wasiverse", "rehearse")
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.count(": as it should be") == 9
 
 
 def pypi_case(
@@ -668,8 +683,7 @@ def pypi_case(
     attest: bool = True,
     listing: tuple[str, int] | None = None,
 ) -> tuple[int, list[str], list[str]]:
-    pypi = load("pypi_readback")
-    reg = load("loopback_registries")
+    pypi = load("pypi_release")
     names = ["wasiverse-1.0.0-cp311-abi3-win_amd64.whl", "wasiverse-1.0.0-cp311-abi3-x.whl"]
     sums = ""
     for name in names:
@@ -679,20 +693,21 @@ def pypi_case(
             (tmp / (name + ".publish.attestation")).write_bytes(b"{}")
         sums += f"{sha256(data)}  {name}\n"
     lines: list[str] = []
-    with reg.Loopback("pypi", reg.Workflow("ClayGendron/wasiverse", "")) as server:
+    with reg.Loopback("pypi", reg.Workflow(REPOSITORY, "")) as server:
+
+        def upload(path: Path) -> None:
+            reg.post_like_uv(server.url, path, "1.0.0")
+
         if held:
             data = names[0].encode() if held == "same" else b"another build"
             server.held[(names[0], "1.0.0")] = reg.Held(data, {"attested": True})
         if fault:
             server.faults[names[0]] = fault
         server.listing = listing
-        code = pypi.wasiverse_publish(
-            tmp, sums, "1.0.0", index=server.url, upload=pypi._post_like_uv(server.url, "1.0.0"),
-            out=lines.append,
-        )  # fmt: skip
+        code = pypi.publish(tmp, sums, "1.0.0", index=server.url, upload=upload, out=lines.append)
         if code == 0:
-            code = pypi.wasiverse_readback(
-                sums, "ClayGendron/wasiverse", "1.0.0", index=server.url, out=lines.append,
+            code = pypi.readback(
+                sums, REPOSITORY, "1.0.0", index=server.url, out=lines.append,
                 wait=0, sleep=lambda _: None,
             )  # fmt: skip
         uploads = list(server.uploads)
@@ -731,6 +746,26 @@ def test_pypi_skips_the_same_bytes_stops_on_others_and_needs_each_attestation(
     code, lines, uploads = pypi_case(tmp_path / "unattested", attest=False)
     assert code == 1 and uploads == []
     assert "has no wasiverse-1.0.0-cp311-abi3-win_amd64.whl.publish.attestation" in lines[-1]
+
+
+def test_pypi_stops_on_a_file_the_release_did_not_build(tmp_path: Path) -> None:
+    pypi = load("pypi_release")
+    name = "wasiverse-1.0.0-cp311-abi3-x.whl"
+    (tmp_path / name).write_bytes(b"ours")
+    (tmp_path / (name + ".publish.attestation")).write_bytes(b"{}")
+    sums = f"{sha256(b'ours')}  {name}\n"
+    lines: list[str] = []
+    with reg.Loopback("pypi", reg.Workflow(REPOSITORY, "")) as server:
+        stray = "wasiverse-1.0.0.tar.gz"
+        server.held[(stray, "1.0.0")] = reg.Held(b"not ours", {"attested": True})
+        assert pypi.publish(tmp_path, sums, "1.0.0", index=server.url, out=lines.append) == 1
+        assert server.uploads == []
+        assert f"PyPI lists {stray}" in lines[-1] and "did not build" in lines[-1], lines
+        assert pypi.readback(
+            sums, REPOSITORY, "1.0.0", index=server.url, out=lines.append,
+            wait=0, sleep=lambda _: None,
+        )  # fmt: skip
+        assert f"PyPI lists {stray}" in lines[-1], lines
 
 
 LISTING_FAULTS = {
@@ -1083,85 +1118,3 @@ def test_a_release_not_given_and_a_strange_tag_are_refused(tmp_path: Path) -> No
     done = run_script("committed_pins", "tags", "--manifest", str(strange))
     assert done.returncode == 1
     assert "not a release tag" in done.stderr
-
-
-def with_precompiled(text: str, platforms: dict[str, tuple[str, ...]]) -> str:
-    """The catalog with a precompiled module of each named program for each platform given."""
-    out = text
-    for program, names in platforms.items():
-        # The rows go at the end of the program's table, before the next program's.
-        start = out.index(f'\nname = "{program}"\n')
-        end = out.find("\n[[programs]]", start)
-        end = len(out) if end < 0 else end
-        rows = "".join(
-            f'\n[[programs.files]]\nrole = "cwasm"\nlocal_path = "{program}/{program}-{p}.cwasm"\n'
-            f'asset_name = "{program}-{p}-portable.cwasm.zst"\nsha256 = "{"0" * 64}"\n'
-            f'size_bytes = 1\nplatform = "{p}"\ncpu_profile = "portable"\n'
-            for p in names
-        )
-        out = out[:end] + rows + out[end:]
-    return out
-
-
-def precompiled(tmp: Path, text: str) -> subprocess.CompletedProcess[str]:
-    return run_script("committed_pins", "precompiled", "--manifest", str(committed_copy(tmp, text)))
-
-
-def test_a_committed_catalog_needs_a_precompiled_module_for_every_platform(tmp_path: Path) -> None:
-    """A lane without Stage 1 publishes the committed catalog, and a program it names with no
-    precompiled module for one of the six platforms would be compiled on each first run there."""
-    platforms = load("platforms").NAMES
-    text = COMMITTED.read_text(encoding="utf-8")
-    names = [p["name"] for p in tomllib.loads(text)["programs"]]
-    every = {name: platforms for name in names}
-    done = precompiled(tmp_path, with_precompiled(text, every))
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.startswith(f"precompiled: {len(names)} programs, each for ")
-    # The catalog as committed today names none.
-    done = run_script("committed_pins", "precompiled", "--manifest", str(COMMITTED))
-    assert done.returncode == 1
-    assert done.stderr.count("lacks a precompiled module for") == len(names), done.stderr
-
-
-def test_each_missing_platform_of_each_program_is_named(tmp_path: Path) -> None:
-    pins = load("committed_pins")
-    platforms = load("platforms").NAMES
-    text = COMMITTED.read_text(encoding="utf-8")
-    names = [p["name"] for p in tomllib.loads(text)["programs"]]
-    every = {name: platforms for name in names}
-    # One platform short, every platform short, and a module that names no platform.
-    short = {**every, "awk": platforms[:-1], "jq": ()}
-    doc = tomllib.loads(with_precompiled(text, short))
-    nameless = doc["programs"][names.index("sed")]["files"]
-    next(f for f in nameless if f["role"] == "cwasm").pop("platform")
-    faults = pins.missing_precompiled(doc)
-    # In the catalog's order, jq before awk.
-    assert faults == [
-        f"program 'jq' lacks a precompiled module for {', '.join(sorted(platforms))}",
-        f"program 'awk' lacks a precompiled module for {platforms[-1]}",
-        f"program 'sed' lacks a precompiled module for {platforms[0]}",
-    ], faults
-    # A row of another role that names a platform is no precompiled module.
-    doc = tomllib.loads(with_precompiled(text, every))
-    for f in doc["programs"][names.index("rg")]["files"]:
-        if f["role"] == "cwasm" and f["platform"] == platforms[1]:
-            f["role"] = "plain"
-    assert pins.missing_precompiled(doc) == [
-        f"program 'rg' lacks a precompiled module for {platforms[1]}"
-    ]
-
-
-def test_both_committed_catalogs_are_held_to_every_platform(tmp_path: Path) -> None:
-    text = COMMITTED.read_text(encoding="utf-8")
-    names = [p["name"] for p in tomllib.loads(text)["programs"]]
-    platforms = load("platforms").NAMES
-    good = committed_copy(tmp_path, with_precompiled(text, {n: platforms for n in names}))
-    done = run_script(
-        "committed_pins", "precompiled", "--manifest", str(good), "--manifest", str(COMMITTED)
-    )
-    assert done.returncode == 1, done.stdout
-    assert str(COMMITTED) in done.stderr
-    bad = tmp_path / "bad.toml"
-    bad.write_text("programs = [", encoding="utf-8")
-    done = run_script("committed_pins", "precompiled", "--manifest", str(bad))
-    assert done.returncode == 1 and "ERROR:" in done.stderr

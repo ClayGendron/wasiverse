@@ -20,19 +20,19 @@ shape the registry documents is wrong, never a traceback. Standard library only.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archives import read_sums  # noqa: E402
+
 TRIES = 6
 WAIT = 20
 TIMEOUT = 30
@@ -54,18 +54,6 @@ class Missing(Exception):
 class Wrong(Exception):
     """The registry holds something other than the release's, or will not answer; never asked
     again."""
-
-
-def sibling(name: str) -> ModuleType:
-    """Another script of this folder, loaded by path, as the release runs them with `-I`."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 class _SameHost(HTTPRedirectHandler):
@@ -131,7 +119,10 @@ def sha256(data: bytes) -> str:
 def attested_files(folder: Path, sums_text: str, names: Iterable[str]) -> dict[str, bytes]:
     """Each named file's bytes, read from the release's folder: refused, naming the file, when it
     is absent, has no line in `SHA256SUMS`, or is not the bytes that line gives."""
-    sums = sibling("archives").read_sums(sums_text)
+    try:
+        sums = read_sums(sums_text)
+    except ValueError as error:
+        raise Wrong(f"SHA256SUMS: {error}") from error
     files: dict[str, bytes] = {}
     for name in names:
         if name not in sums:
@@ -211,13 +202,3 @@ def read_back(
                 out(f"try {attempt} of {tries} for {name}: {error}; again in {wait} seconds")
                 sleep(wait)
     return 0
-
-
-def expect(label: str, got: int, want: int, lines: list[str], needle: str, out: Out) -> bool:
-    """One rehearsal case: the exit status it should have, and a text its output must hold."""
-    text = "\n".join(lines)
-    if got == want and needle in text:
-        out(f"rehearsal: {label}: as it should be")
-        return True
-    out(f"rehearsal: {label}: FAIL: exit {got} (want {want}); {needle!r} not in:\n{text}")
-    return False

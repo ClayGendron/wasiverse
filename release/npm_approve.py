@@ -23,6 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import archives  # noqa: E402
 import npm_release  # noqa: E402
 import publish_common as common  # noqa: E402
 from check_npm_publisher import FIRST_NPM  # noqa: E402
@@ -73,7 +74,7 @@ def approve(
     work: Path,
     live: Callable[[str, str], bool] = on_npm,
 ) -> int:
-    listed = common.sibling("archives").read_sums(sums)
+    listed = archives.read_sums(sums)
     ready = []
     try:
         version = _said(npm, ["--version"], work).strip()
