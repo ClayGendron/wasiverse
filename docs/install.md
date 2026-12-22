@@ -179,7 +179,7 @@ done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 
 ## Without a Network
 
-Copy the release's files for a program into a folder on the offline machine, then install them from there. A program's files are the release's assets named for it, such as `jq.wasm.zst`, `jq-notices.zip`, and its compiled program, `jq-linux-x86_64-portable.cwasm.zst` on Linux x86-64. The files of `utils` start with `wasiverse-utils`. Copy every asset whose name starts with the program's name, or copy them all. Programs with sessions ship more than one WebAssembly file and more than one `.cwasm.zst` file per platform. The command reads only the files the program needs, by name, checks every pin, and opens no connection.
+Copy a program's files into a folder on the offline machine, then install them from there. Take them from the release of the wasiverse version you installed, which holds every file its catalog names. A program's files are the release's assets named for it, such as `jq.wasm.zst`, `jq-notices.zip`, and its compiled program, `jq-linux-x86_64-portable.cwasm.zst` on Linux x86-64. The files of `utils` start with `wasiverse-utils`. Copy every asset whose name starts with the program's name, or copy them all. Programs with sessions ship more than one WebAssembly file and more than one `.cwasm.zst` file per platform. The command reads only the files the program needs, by name, checks every pin, and opens no connection.
 
 ```sh
 wasiverse download --from ./release-files jq

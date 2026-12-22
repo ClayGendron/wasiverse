@@ -331,7 +331,7 @@ jobs:
             "dist/packed/$env:PLATFORM/wasiverse-$env:VERSION-$env:TARGET.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed-packed-${{ matrix.platform }}
+          name: repacked-${{ matrix.platform }}
           path: dist/packed/${{ matrix.platform }}/
           if-no-files-found: error
           overwrite: true
@@ -392,10 +392,11 @@ jobs:
           run-id: ${{ needs.plan.outputs.build }}
           github-token: ${{ github.token }}
           digest-mismatch: error
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: github.ref_type == 'tag'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: signed-packed-*
-          path: incoming/signed
+          pattern: repacked-*
+          path: incoming/repacked
           digest-mismatch: error
       - name: Gather the release's files, the signed platforms' in place of the build's
         id: gather
@@ -411,7 +412,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             for platform in $(jq -r '.include[].platform' <<< "$SIGNED"); do
               rm -r "dist/packed/$platform"
-              cp -R "incoming/signed/signed-packed-$platform" "dist/packed/$platform"
+              cp -R "incoming/repacked/repacked-$platform" "dist/packed/$platform"
             done
           fi
           bash release/gather_release.sh
