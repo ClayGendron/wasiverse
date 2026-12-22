@@ -111,27 +111,20 @@ VARIANTS = _variants()
 IDS = [v.name for v in VARIANTS]
 
 
-def _guest(v: Variant) -> str:
-    """The one of the nine `v` starts."""
-    return next(name for name in NINE if READS[name] is v.read)
-
-
-def _catalog_for(v: Variant, monkeypatch: pytest.MonkeyPatch, tmp: Path) -> Path:
-    """Find the variant's own guest in `build/guests`, or Python in `build/artifacts`, as built
-    here; a variant skips only for its own guest's files."""
-    if v.read.program == "python":
-        require_staged_python_set()
-    require_built_guest(_guest(v), v.guest_files, GUESTS)
-    find_built_guests(monkeypatch, GUESTS)
-    (tmp / "lib").mkdir(exist_ok=True)  # the folder granted at /lib for the import-path case
-    return tmp
-
-
 @pytest.fixture
 def catalog(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Path:
-    return _catalog_for(request.node.callspec.params["v"], monkeypatch, tmp_path)
+    """Find the variant's own guest in `build/guests`, or Python in `build/artifacts`, as built
+    here; a variant skips only for its own guest's files."""
+    v = request.node.callspec.params["v"]
+    if v.read.program == "python":
+        require_staged_python_set()
+    guest = next(name for name in NINE if READS[name] is v.read)
+    require_built_guest(guest, v.guest_files, GUESTS)
+    find_built_guests(monkeypatch, GUESTS)
+    (tmp_path / "lib").mkdir(exist_ok=True)  # the folder granted at /lib for the import-path case
+    return tmp_path
 
 
 def _library_grants(tmp: Path) -> list[Grant]:
@@ -179,17 +172,6 @@ def _provider(v: Variant, folder: str = "/work") -> SyncProvider:
 RUNTIME_PREFIXES = ("/usr/local/", "/usr/lib/python3")
 
 
-def _program_calls(calls: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    return [c for c in calls if not c[1].startswith(RUNTIME_PREFIXES)]
-
-
-def _assert_entered_once(calls: list[tuple[str, str]], cwd: str = "/work") -> None:
-    """The step's one call comes before any other call of the program, and it is the only
-    `stat` of the directory."""
-    assert _program_calls(calls)[0] == ("stat", cwd), calls
-    assert calls.count(("stat", cwd)) == 1, calls
-
-
 # A relative name reaches the provider under cwd, for every program.
 
 
@@ -199,7 +181,11 @@ def test_a_relative_name_resolves_under_cwd_with_one_stat(v: Variant, catalog: P
     provider = _provider(v)
     done = _start(v, v.read.argv, catalog, mounts=[Mount(provider, "/")], cwd="/work")
     assert (done.exit_code, done.stopped, done.stdout) == (0, None, v.read.stdout), done.stderr
-    _assert_entered_once(provider.calls)
+    # The step's one call comes before any other call of the program, and it is the only
+    # `stat` of the directory.
+    own = [c for c in provider.calls if not c[1].startswith(RUNTIME_PREFIXES)]
+    assert own[0] == ("stat", "/work"), provider.calls
+    assert provider.calls.count(("stat", "/work")) == 1, provider.calls
     assert ("read", "/work/data.txt") in provider.calls
     assert not [c for c in provider.calls if c[1] == "/data.txt"], provider.calls
 
@@ -444,6 +430,15 @@ def test_each_bad_cwd_is_refused_with_no_call_and_no_module(
         before["compiled"],
         before["loaded_from_cache"],
     )
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_the_spies_sit_on_the_path_an_accepted_cwd_takes(
+    entry: str, module_work: list[str]
+) -> None:
+    with pytest.raises(_Reached):
+        _entries(SyncProvider({"/work/data.txt": b"abc\n"}))[entry](cwd="/work")
+    assert len(module_work) == 1, module_work
 
 
 def test_the_reserved_runtime_path_is_refused_for_python() -> None:

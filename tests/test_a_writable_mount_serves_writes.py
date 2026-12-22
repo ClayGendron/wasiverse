@@ -384,6 +384,7 @@ def _end_with(ending: str, places: dict[str, object]) -> tuple[wasiverse.Complet
         cancel=cancel,
         timeout_s=3.0 if ending == "timeout" else 600,
         max_fuel=100_000_000 if ending == "out of fuel" else 10**12,
+        max_file_calls=5 if ending == "out of file calls" else 100_000,
         **places,  # type: ignore[arg-type]
     )
     return done, written.is_set()
@@ -410,12 +411,12 @@ def test_a_file_left_open_is_written_back_when_the_program_exits(
     assert (tmp_path / "f.txt").read_bytes() == b"data"
 
 
-@pytest.mark.parametrize("ending", ["out of fuel", "timeout", "cancelled"])
+@pytest.mark.parametrize("ending", ["out of fuel", "timeout", "cancelled", "out of file calls"])
 def test_a_file_left_open_is_thrown_away_when_the_run_is_stopped(
     artifacts_ready: Path, tmp_path: Path, ending: str
 ) -> None:
-    """A mount holds the writes to a file the program has open, and a run stopped from outside,
-    by its fuel limit, its deadline or a cancel, throws them away: the provider got the create
+    """A mount holds the writes to a file the program has open, and a run stopped at a limit
+    (fuel, its deadline, file calls) or by a cancel throws them away: the provider got the create
     at open and is called no more. A writable grant is a real folder, so the same file there
     keeps its bytes. The deadline case takes about three seconds."""
     provider = MemoryProvider({})
@@ -425,21 +426,6 @@ def test_a_file_left_open_is_thrown_away_when_the_run_is_stopped(
     granted, _ = _end_with(ending, {"grants": [Grant(tmp_path, "/work", writable=True)]})
     assert (granted.exit_code, granted.stopped) == (None, ending), granted
     assert (tmp_path / "f.txt").read_bytes() == b"data"
-
-
-def test_a_file_left_open_at_the_file_call_limit_is_thrown_away(artifacts_ready: Path) -> None:
-    """A run stopped at its file-call limit is stopped at a limit like any other: the bytes of
-    a file left open are not written back, and the provider is called no more."""
-    provider = MemoryProvider({})
-    done = wasiverse.run(
-        "python",
-        ["-c", LEFT_OPEN, "out of file calls"],
-        mounts=[Mount(provider, "/work", writable=True)],
-        on_host_call=lambda frame: b"",
-        max_file_calls=5,
-    )
-    assert (done.exit_code, done.stopped) == (None, "out of file calls"), done
-    assert provider.log == [("write", "/f.txt", b"")]
 
 
 THREE_LEFT_OPEN = r"""

@@ -17,34 +17,6 @@ from tests._fixtures import _wasiverse_test_env, artifacts_ready
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 
-def test_raw_host_door_and_pre_copy_cap(artifacts_ready: Path) -> None:
-    seen: list[bytes] = []
-
-    def _echo(req: bytes) -> bytes:
-        seen.append(req)
-        return req.upper()
-
-    done = wasiverse.run(
-        "python",
-        [
-            "-c",
-            "import _host\n"
-            "assert _host.call(b'hello') == b'HELLO'\n"
-            "try:\n"
-            "    _host.call(b'x' * 2048)\n"
-            "    raise AssertionError('expected oversize failure')\n"
-            "except OSError:\n"
-            "    pass\n"
-            "print('door-ok')\n",
-        ],
-        on_host_call=_echo,
-        max_host_call_bytes=128,
-    )
-    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
-    assert done.stdout.strip() == b"door-ok"
-    assert seen == [b"hello"]
-
-
 def test_each_entry_limits_raw_host_requests_given_on_the_call(artifacts_ready: Path) -> None:
     """`max_host_call_bytes` given on the call, or on the session for its turns, refuses a
     longer request before the host sees it, whether it is an int or has `__index__`."""
@@ -146,54 +118,9 @@ def test_tools_protocol_gate_stubs_budget_and_async_tools(artifacts_ready: Path)
     asyncio.run(_run_async_tools())
 
 
-def test_sync_tool_timeout_tracks_abandoned_in_stats(artifacts_ready: Path) -> None:
-    from wasiverse._process import process
-
-    fake_now = [100.0]
-    release = threading.Event()
-    entered = threading.Event()
-
-    def _clock() -> float:
-        if entered.is_set():
-            fake_now[0] += 15.0
-        return fake_now[0]
-
-    process().clock = _clock
-
-    @tool(timeout_s=10.0)
-    def slow_tool() -> str:
-        """Signal entry so injectable clock advances past timeout_s, then block until released."""
-        entered.set()
-        release.wait(5.0)
-        return "late"
-
-    try:
-        done = wasiverse.run(
-            "python",
-            [
-                "-c",
-                "from host import tools\n"
-                "try:\n"
-                "    tools.slow_tool()\n"
-                "except Exception as e:\n"
-                "    print('caught', str(e))\n",
-            ],
-            tools=[slow_tool],
-            timeout_s=None,
-        )
-        assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
-        assert b"timed out" in done.stdout
-        assert entered.is_set()
-        assert done.tools is not None
-        assert done.tools.abandoned == 1
-        assert wasiverse.stats()["tool_threads_running"] >= 1
-    finally:
-        release.set()
-
-
 def test_the_process_counts_the_tool_calls_it_left_running(artifacts_ready: Path) -> None:
-    """A call answered as timed out is counted as left running across the process until its
-    function returns, beside the per-run count."""
+    """A call to a sync tool past its limit is answered as timed out, and counted as left
+    running, by the run and across the process, until its function returns."""
     from wasiverse._process import process
 
     fake_now = [100.0]
@@ -226,11 +153,20 @@ def test_the_process_counts_the_tool_calls_it_left_running(artifacts_ready: Path
     try:
         done = wasiverse.run(
             "python",
-            ["-c", "from host import tools\ntry:\n    tools.held()\nexcept Exception:\n    pass\n"],
+            [
+                "-c",
+                "from host import tools\ntry:\n    tools.held()\nexcept Exception as e:\n"
+                "    print('caught', str(e))\n",
+            ],
             tools=[held],
             timeout_s=None,
         )
-        assert done.tools is not None and done.tools.abandoned == 1
+        assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+        assert b"timed out" in done.stdout
+        assert entered.is_set()
+        assert done.tools is not None
+        assert done.tools.abandoned == 1
+        assert wasiverse.stats()["tool_threads_running"] >= 1
         assert wasiverse.stats()["tool_calls_left_running"] == before + 1
     finally:
         release.set()

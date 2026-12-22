@@ -168,19 +168,10 @@ LAUGHS = "<!DOCTYPE r [<!ENTITY a 'aaaaaaaaaa'>" + "".join(
 case("billion laughs", lambda: len(etree.tostring(etree.fromstring(
     LAUGHS.encode(), etree.XMLParser(resolve_entities=True)))))
 
-# A host path outside every grant, given to the program on its command line: the program has no
-# such path. Its control reads the same file by its path in the grant.
-def outside(label, url):
-    doc = f"<!DOCTYPE r [<!ENTITY e SYSTEM '{url}'>]><r>&e;</r>".encode()
-    try:
-        root = etree.fromstring(doc, etree.XMLParser(resolve_entities=True))
-        out[label] = ["ok", etree.tostring(root).decode()]
-    except Exception as e:
-        out[label] = [type(e).__name__, str(e)]
-
+# A host path outside every grant, given to the program on its command line: the program has
+# no such path. "entity resolved" reads the same file by its path in the grant.
 import sys
-outside("entity by its path in the grant", "file:///ro/secret.txt")
-outside("entity outside grants", "file://" + sys.argv[1])
+case("entity outside grants", lambda: entity("file://" + sys.argv[1], resolve_entities=True))
 print(json.dumps(out))
 """
 
@@ -213,7 +204,6 @@ def test_stylesheets_and_entities_reach_only_grants(artifacts_ready: Path, tmp_p
     expect("xslt exsl:document rw", "ok", "<o>w</o>")
     expect("entity default", "XMLSyntaxError", "Entity 'e' not defined")
     expect("entity resolved", "ok", "<r>SECRET\n</r>")
-    expect("entity by its path in the grant", "ok", "<r>SECRET\n</r>")
     if sys.platform == "win32":
         # A Windows path's drive and backslashes are refused by name, so libxml2 reports that the
         # load failed instead of an empty element.

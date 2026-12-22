@@ -117,7 +117,7 @@ def _bytecode(source_path: str, files: dict[str, bytes], body: str, *, sourceles
     return base64.b64decode(done.stdout)
 
 
-# Criterion 1: the layout imports from any place that serves the folder.
+# The layout imports from any place that serves the folder.
 
 
 @pytest.mark.parametrize("place", ["mount", "writable-mount", "grant", "writable-root"])
@@ -157,7 +157,7 @@ def test_run_async_takes_the_switch(python_from_this_tree: Path) -> None:
     assert (done.exit_code, done.stdout) == (0, PRINTED), done.stderr
 
 
-# Criterion 2: with the switch off nothing changes; an import-path entry keeps its finder.
+# With the switch off nothing changes; an import-path entry keeps its finder.
 
 
 def test_with_the_switch_off_the_layout_fails_and_the_path_is_the_stdlib_alone(
@@ -200,7 +200,7 @@ def test_an_entry_under_the_folder_that_holds_only_bytecode_still_imports(
         assert (turn.exit_code, turn.stdout) == (0, b"emb from bytecode 42\n"), turn.stderr
 
 
-# Criterion 3: -c, -m and a session take the working directory, fixed at the start.
+# -c, -m and a session take the working directory, fixed at the start.
 
 
 def test_c_and_m_import_from_the_working_directory_after_a_chdir(
@@ -247,7 +247,7 @@ def test_without_cwd_or_for_a_top_level_script_the_path_gains_nothing(
         assert eval(s.run(PATH).stdout) == stdlib  # noqa: S307
 
 
-# Criterion 4: the order is the standard library, the import-path entries, the folder.
+# The order is the standard library, the import-path entries, the folder.
 
 
 def _lib(tmp_path: Path, files: dict[str, bytes]) -> list[Grant]:
@@ -340,7 +340,7 @@ def test_a_starting_image_that_imported_pandas_asks_the_folder_for_nothing(
     assert provider.calls == [("stat", "/work")]  # the working directory's step alone
 
 
-# Criterion 5: stored code is loaded from source, wherever a bytecode file is planted.
+# Stored code is loaded from source, wherever a bytecode file is planted.
 
 HELPER = LAYOUT["/work/helper.py"]
 PLANTED_BODY = "def double(x):\n    return 'PLANTED'\n"
@@ -446,7 +446,7 @@ def test_with_the_switch_off_the_hooks_and_bytecode_are_todays(
     assert from_image.stdout == STOCK_HOOKS
 
 
-# Criterion 6: what the provider is asked.
+# What the provider is asked.
 
 
 @pytest.mark.parametrize("writable", [False, True], ids=["mount", "writable-mount"])
@@ -483,7 +483,7 @@ def test_each_miss_costs_one_stat_of_the_folder(python_from_this_tree: Path) -> 
     assert +extra == Counter({("stat", "/work"): 20})
 
 
-# Criterion 7: the argument's checks, before any work.
+# The argument's checks, before any work.
 
 
 def test_the_switch_is_checked_before_any_work(artifacts_ready: Path) -> None:
@@ -512,7 +512,7 @@ def test_python3_takes_the_switch(python_from_this_tree: Path) -> None:
     assert (done.exit_code, done.stdout) == (0, PRINTED), done.stderr
 
 
-# Criterion 8: starting images, and a module imported once in a session.
+# Starting images, and a module imported once in a session.
 
 
 def test_a_run_from_a_starting_image_follows_its_own_switch(python_from_this_tree: Path) -> None:

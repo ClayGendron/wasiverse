@@ -59,11 +59,6 @@ def _manifest() -> dict[str, Any]:
     return tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text(encoding="utf-8"))
 
 
-def _cli() -> Path:
-    """Build the command line (a no-op when it is fresh) and return its path."""
-    return built_command()
-
-
 @pytest.fixture
 def fresh_catalog() -> Iterator[None]:
     process().reset_catalog()
@@ -120,22 +115,17 @@ def test_catalog_returns_the_manifest_programs_in_the_command_line_order(
     progs = wasiverse.catalog()
     assert len(progs) == 9 and all(isinstance(p, wasiverse.Program) for p in progs)
     out = subprocess.run(
-        [str(_cli()), "catalog", "--json"], capture_output=True, check=True, cwd=REPO_ROOT
+        [str(built_command()), "catalog", "--json"], capture_output=True, check=True, cwd=REPO_ROOT
     )
     assert [p.name for p in progs] == [p["name"] for p in json.loads(out.stdout)["programs"]]
     by_name = {p["name"]: p for p in _manifest()["programs"]}
-    flags = {
-        "sessions": "sessions",
-        "snapshots": "snapshots",
-        "tools": "tools",
-    }
     for p in progs:
         want = by_name[p.name]
         assert p.aliases == tuple(want["aliases"])
         for field in ("version", "license", "description"):
             assert getattr(p, field) == want[field], (p.name, field)
-        for field, key in flags.items():
-            assert getattr(p, field) is bool(want.get(key, False)), (p.name, field)
+        for field in ("sessions", "snapshots", "tools"):
+            assert getattr(p, field) is bool(want.get(field, False)), (p.name, field)
         assert p.packages is (p.name == "python")
         assert p.downloaded is False
     assert hash(progs[0]) == hash(progs[0])
@@ -257,7 +247,7 @@ def test_python_manual_examples_run_against_the_built_set(artifacts_ready: Path)
 
 
 def test_command_line_manual_prints_the_same_bytes_and_refuses_unknown_names() -> None:
-    cli = _cli()
+    cli = built_command()
     done = subprocess.run([str(cli), "manual", "jq"], capture_output=True, check=True)
     assert done.stdout == wasiverse.manual("jq").encode("utf-8")
     bad = subprocess.run([str(cli), "manual", "nosuch"], capture_output=True)

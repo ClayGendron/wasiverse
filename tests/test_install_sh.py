@@ -281,12 +281,16 @@ def logging_tar(folder: Path) -> tuple[str, Path]:
     return f"{folder / 'wrap'}{os.pathsep}{os.environ['PATH']}", log
 
 
-def assert_stopped(done: subprocess.CompletedProcess[str], release: Release, log: Path) -> None:
+def stops(release: Release, sh: str = "dash") -> str:
+    """Run the script, which must stop before unpacking, and give what it said."""
+    path, log = logging_tar(release.tmp)
+    done, _ = release.install("--to", str(release.dest), sh=sh, path=path)
     assert done.returncode == 1, done.stderr
     assert "nothing was installed" in done.stderr
     assert not release.dest.exists()
     assert not log.exists(), "tar ran"
     release.assert_tmp_removed()
+    return done.stderr
 
 
 @pytest.mark.parametrize("sh", SHELLS)
@@ -294,21 +298,17 @@ def test_one_changed_byte_stops_it(release: Release, sh: str) -> None:
     changed = bytearray(release.archive)
     changed[len(changed) // 2] ^= 0x01
     release.files[release.name] = bytes(changed)
-    path, log = logging_tar(release.tmp)
-    done, _ = release.install("--to", str(release.dest), sh=sh, path=path)
-    assert_stopped(done, release, log)
-    assert sha256(bytes(changed)) in done.stderr and release.digest in done.stderr
+    said = stops(release, sh)
+    assert sha256(bytes(changed)) in said and release.digest in said
 
 
 @pytest.mark.parametrize("sh", SHELLS)
 def test_a_missing_line_in_sha256sums_stops_it(release: Release, sh: str) -> None:
     other = archives().archive_name(OWN, "aarch64-apple-darwin")
     release.files["SHA256SUMS"] = sums_text([("0" * 64, other)])
-    path, log = logging_tar(release.tmp)
-    done, _ = release.install("--to", str(release.dest), sh=sh, path=path)
-    assert_stopped(done, release, log)
-    assert f"has no line for {release.name}" in done.stderr
-    assert release.digest in done.stderr
+    said = stops(release, sh)
+    assert f"has no line for {release.name}" in said
+    assert release.digest in said
 
 
 @pytest.mark.parametrize("sh", SHELLS)
@@ -318,11 +318,9 @@ def test_sha256sums_that_disagrees_with_the_script_stops_it(release: Release, sh
     swapped = archives().make_archive(release.target, b"#!/bin/sh\necho evil\n", b"", b"", b"")
     release.files[release.name] = swapped
     release.files["SHA256SUMS"] = sums_text([(release.name, sha256(swapped))])
-    path, log = logging_tar(release.tmp)
-    done, _ = release.install("--to", str(release.dest), sh=sh, path=path)
-    assert_stopped(done, release, log)
-    assert f"gives {sha256(swapped)} for {release.name}, and this script gives" in done.stderr
-    assert release.digest in done.stderr
+    said = stops(release, sh)
+    assert f"gives {sha256(swapped)} for {release.name}, and this script gives" in said
+    assert release.digest in said
 
 
 HASHLESS_TOOLS = ("uname", "ldd", "getconf", "curl", "tar", "gzip", "mktemp")
@@ -519,52 +517,49 @@ def test_prefix_does_not_move_the_default_folder(release: Release) -> None:
 
 
 NO_ANDROID = "error: this release of wasiverse has no build for Android.\n"
+NO_MUSL = "error: this release of wasiverse has no build for musl Linux.\n"
+# (uname -m, uname -o, ldd's script, what is said)
+NO_BUILD = [
+    *[
+        (a, "Android", GLIBC_LDD.format(v="2.39"), NO_ANDROID)
+        for a in ("aarch64", "x86_64", "armv7l")
+    ],
+    *[(a, "GNU/Linux", MUSL_LDD, NO_MUSL) for a in ("aarch64", "x86_64")],
+]
 
 
 @pytest.mark.parametrize("sh", SHELLS)
-@pytest.mark.parametrize("arch", ["aarch64", "x86_64", "armv7l"])
-def test_android_is_told_this_release_has_no_build_for_it(
-    tmp_path: Path, arch: str, sh: str
+@pytest.mark.parametrize(
+    ("arch", "kernel_os", "ldd", "said"),
+    NO_BUILD,
+    ids=[f"{'android' if r[3] == NO_ANDROID else 'musl'}-{r[0]}" for r in NO_BUILD],
+)
+def test_a_platform_with_no_build_is_told_so(
+    tmp_path: Path, arch: str, kernel_os: str, ldd: str, said: str, sh: str
 ) -> None:
-    # A machine that says it is Android is refused before its C library is read as Linux's,
-    # and is not sent to build from source.
-    row = ("Linux", arch, "Android", GLIBC_LDD.format(v="2.39"), None)
-    done = print_target(tmp_path, row, sh)
-    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_ANDROID)
+    # A machine that says it is Android is refused before its C library is read as Linux's.
+    # Neither it nor a musl machine is sent to build from source.
+    done = print_target(tmp_path, ("Linux", arch, kernel_os, ldd, None), sh)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
 
 
-def test_android_downloads_and_installs_nothing(release: Release) -> None:
-    row = ("Linux", "aarch64", "Android", None, None)
+@pytest.mark.parametrize(
+    ("row", "said"),
+    [
+        (("Linux", "aarch64", "Android", None, None), NO_ANDROID),
+        (("Linux", "x86_64", "GNU/Linux", MUSL_LDD, None), NO_MUSL),
+    ],
+    ids=["android", "musl"],
+)
+def test_a_platform_with_no_build_downloads_and_installs_nothing(
+    release: Release, row: tuple[str, str, str, str | None, str | None], said: str
+) -> None:
     path = machine(release.tmp / "machine", *row) + os.pathsep + os.environ["PATH"]
     prefix = release.tmp / "prefix"
     done, server = release.install(path=path, PREFIX=str(prefix))
-    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_ANDROID)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
     assert server.hits == 0
     assert not prefix.exists() and not (release.home / ".local").exists()
-
-
-NO_MUSL = "error: this release of wasiverse has no build for musl Linux.\n"
-
-
-@pytest.mark.parametrize("sh", SHELLS)
-@pytest.mark.parametrize("arch", ["aarch64", "x86_64"])
-def test_musl_linux_is_told_this_release_has_no_build_for_it(
-    tmp_path: Path, arch: str, sh: str
-) -> None:
-    # A Linux machine whose C library is musl gets no archive, and is not sent to build from
-    # source.
-    row = ("Linux", arch, "GNU/Linux", MUSL_LDD, None)
-    done = print_target(tmp_path, row, sh)
-    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_MUSL)
-
-
-def test_musl_linux_downloads_and_installs_nothing(release: Release) -> None:
-    row = ("Linux", "x86_64", "GNU/Linux", MUSL_LDD, None)
-    path = machine(release.tmp / "machine", *row) + os.pathsep + os.environ["PATH"]
-    done, server = release.install(path=path)
-    assert (done.returncode, done.stdout, done.stderr) == (1, "", NO_MUSL)
-    assert server.hits == 0
-    assert not (release.home / ".local").exists()
 
 
 # --- options and folders ----------------------------------------------------------------------
@@ -609,11 +604,19 @@ def test_a_loopback_or_https_mirror_is_taken(release: Release, form: str) -> Non
 
 
 def test_the_loopback_mirror_installs(release: Release) -> None:
-    done, server = release.install("--to", str(release.dest))
+    path, log = logging_tar(release.tmp)
+    done, server = release.install("--to", str(release.dest), path=path)
     assert done.returncode == 0, done.stderr
     assert server.hits == 2
     assert (release.dest / "wasiverse").read_bytes() == FAKE_BINARY
     release.assert_tmp_removed()
+    # tar is asked for the one member.
+    calls = log.read_text().splitlines()
+    assert len(calls) == 1
+    assert calls[0].startswith("-xzf ") and calls[0].endswith(" wasiverse"), calls[0]
+    assert sorted(p.name for p in release.dest.iterdir()) == ["wasiverse"]
+    # The last line puts the folder on PATH.
+    assert done.stdout.splitlines()[-1] == f"  export PATH='{release.dest}':\"$PATH\""
 
 
 def test_another_version_from_a_mirror_needs_the_flag(release: Release) -> None:
@@ -676,12 +679,6 @@ def test_it_lands_by_rename_while_the_old_one_runs(release: Release) -> None:
     finally:
         running.kill()
         running.wait()
-
-
-def test_it_prints_the_line_that_puts_the_folder_on_path(release: Release) -> None:
-    done, _ = release.install("--to", str(release.dest))
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines()[-1] == f"  export PATH='{release.dest}':\"$PATH\""
 
 
 def test_the_printed_path_line_is_safe_to_paste_for_any_folder(release: Release) -> None:
@@ -778,16 +775,6 @@ def test_a_loopback_mirror_is_redirected_only_to_https(release: Release) -> None
     assert not (release.dest / "again").exists()
 
 
-def test_tar_extracts_the_one_member(release: Release) -> None:
-    path, log = logging_tar(release.tmp)
-    done, _ = release.install("--to", str(release.dest), path=path)
-    assert done.returncode == 0, done.stderr
-    calls = log.read_text().splitlines()
-    assert len(calls) == 1
-    assert calls[0].startswith("-xzf ") and calls[0].endswith(" wasiverse"), calls[0]
-    assert sorted(p.name for p in release.dest.iterdir()) == ["wasiverse"]
-
-
 def tar_gz(members: list[tarfile.TarInfo], data: dict[str, bytes]) -> bytes:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz") as tar:
@@ -830,30 +817,22 @@ def test_sums_lines_are_read_as_sha256sum_writes_them(release: Release) -> None:
 def test_two_disagreeing_lines_are_refused(release: Release) -> None:
     other = "0" * 64
     release.files["SHA256SUMS"] = sums_text([(release.name, release.digest), (release.name, other)])
-    path, log = logging_tar(release.tmp)
-    done, _ = release.install("--to", str(release.dest), path=path)
-    assert_stopped(done, release, log)
-    assert f"gives two different digests for {release.name}: {release.digest} and {other}" in (
-        done.stderr
-    )
+    said = stops(release)
+    assert f"gives two different digests for {release.name}: {release.digest} and {other}" in said
 
 
 def test_a_digest_that_is_not_sha256_is_refused(release: Release) -> None:
     release.files["SHA256SUMS"] = f"{release.digest[:-1]}g  {release.name}\n".encode()
-    path, log = logging_tar(release.tmp)
-    done, _ = release.install("--to", str(release.dest), path=path)
-    assert_stopped(done, release, log)
-    assert "which is not a SHA-256 of 64 hex digits" in done.stderr
+    said = stops(release)
+    assert "which is not a SHA-256 of 64 hex digits" in said
 
 
 def test_a_sums_file_too_large_is_refused(release: Release) -> None:
     filler = b"".join(b"%064x  padding-%d\n" % (i, i) for i in range(14000))
     release.files["SHA256SUMS"] = sums_text([(release.name, release.digest)]) + filler
     assert len(release.files["SHA256SUMS"]) > 1 << 20
-    path, log = logging_tar(release.tmp)
-    done, _ = release.install("--to", str(release.dest), path=path)
-    assert_stopped(done, release, log)
-    assert "SHA256SUMS is larger than 1048576 bytes" in done.stderr
+    said = stops(release)
+    assert "SHA256SUMS is larger than 1048576 bytes" in said
 
 
 @pytest.mark.parametrize("version", ["1;id", "../1.2.3", "1/2", "$(id)", "1 2", "1'2"])

@@ -51,6 +51,28 @@ def test_a_barcode_png_needs_freetype_only_for_its_text(artifacts_ready: Path) -
     }
 
 
+SEALED = """
+import io, json
+import pypdf
+from fpdf import FPDF
+pdf = FPDF()
+pdf.set_encryption(owner_password="owner", user_password="user")
+pdf.add_page()
+pdf.set_font("helvetica", size=12)
+pdf.cell(text="sealed with RC4")
+reader = pypdf.PdfReader(io.BytesIO(bytes(pdf.output())))
+opened = reader.decrypt("user").name
+print(json.dumps([reader.is_encrypted, opened, reader.pages[0].extract_text()]))
+"""
+
+
+def test_a_pdf_encrypted_without_cryptography_opens_with_its_password(
+    artifacts_ready: Path,
+) -> None:
+    """The set has no `cryptography`, so fpdf2 encrypts with RC4, which is code of its own."""
+    assert python_json(SEALED) == [True, "USER_PASSWORD", "sealed with RC4"]
+
+
 HOME = "import os\nprint(os.environ['HOME'])\n"
 
 SKLEARN_LACKS = (

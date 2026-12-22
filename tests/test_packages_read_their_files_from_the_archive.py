@@ -27,11 +27,6 @@ __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 HEAVY = {"max_fuel": 80 * 10**9}
 
 
-def _archive_names() -> list[str]:
-    with zipfile.ZipFile(TEST_ARTIFACTS_DIR / "python-stdlib.zip") as z:
-        return z.namelist()
-
-
 PURE = """
 import json, sys, zipfile
 import yaml
@@ -423,14 +418,10 @@ SM_LEFT_OUT = (
     "scotland spector star98"
 ).split()
 SM_LEFT = """
-import importlib, json
+import importlib, json, sys
 import statsmodels.api as sm
-names = (
-    "cancer ccard china_smoking committee copper cpunish fair fertility heart interest_inflation "
-    "scotland spector star98"
-).split()
 raised = {}
-for n in names:
+for n in sys.argv[1:]:
     try:
         importlib.import_module(f"statsmodels.datasets.{n}").load_pandas()
         raised[n] = None
@@ -444,7 +435,7 @@ def test_statsmodels_left_out_datasets_say_so(artifacts_ready: Path) -> None:
     """`import statsmodels.api` works, and each of the thirteen datasets whose terms kept their
     files out of the set raises FileNotFoundError."""
     want = {"api": "OLS", "raised": dict.fromkeys(SM_LEFT_OUT, "FileNotFoundError")}
-    assert python_json(SM_LEFT, **HEAVY) == want
+    assert python_json(SM_LEFT, *SM_LEFT_OUT, **HEAVY) == want
 
 
 # A one-page PDF, and the same page encrypted with AES-256, whose password check itself runs AES,
@@ -515,7 +506,8 @@ def test_pdfplumber_needs_cryptography_only_for_aes(artifacts_ready: Path) -> No
         "aes": ["PdfminerException", "ModuleNotFoundError", "cryptography"],
         "aes, pdfminer": ["ModuleNotFoundError", "cryptography"],
     }
-    assert [n for n in _archive_names() if n.startswith("pdfminer/cmap/")] == []
+    with zipfile.ZipFile(TEST_ARTIFACTS_DIR / "python-stdlib.zip") as z:
+        assert [n for n in z.namelist() if n.startswith("pdfminer/cmap/")] == []
 
 
 PLOTLY_ZIP = """

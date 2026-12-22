@@ -14,7 +14,7 @@ from wasiverse._process import process
 from wasiverse.tools import tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
-from tests._stored_modules import raises_both, run_wasm_both
+from tests._stored_modules import raises_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -87,23 +87,6 @@ def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_pa
     assert out2.exit_code == 0 and out2.stdout.strip() == b"[1, 2]"
 
 
-def test_run_wasm_runs_a_binary_and_refuses_an_import_from_outside_wasi(tmp_path: Path) -> None:
-    exits_7 = wasmtime.wat2wasm(
-        """(module
-          (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
-          (memory (export "memory") 1)
-          (func (export "_start") i32.const 7 call $exit))"""
-    )
-    done = run_wasm_both(bytes(exits_7))
-    assert done.exit_code == 7
-    assert done.stopped is None
-
-    outside = wasmtime.wat2wasm(
-        '(module (import "env" "evil" (func $e)) (export "_start" (func $e)))'
-    )
-    raises_both(RuntimeError, "disallowed import", bytes(outside))
-
-
 def test_a_snapshot_over_the_memory_limit_is_a_value_error(artifacts_ready: Path) -> None:
     # A snapshot over the memory limit is a limit passed, not another program's snapshot.
     snap = wasiverse.make_snapshot("python", "M = 1\n")
@@ -162,56 +145,12 @@ def test_session_mid_turn_close_returns_and_the_root_goes_once_the_turn_lets_go(
     assert sess.ended_reason == "closed"
 
 
-def test_session_abandoned_tool_limit_holds_across_turns(artifacts_ready: Path) -> None:
-    fake_now = [200.0]
-    release = threading.Event()
-    entered_count = [0]
-
-    def _clock() -> float:
-        if entered_count[0] > 0:
-            fake_now[0] += 15.0
-        return fake_now[0]
-
-    process().clock = _clock
-
-    @tool(timeout_s=10.0)
-    def stuck() -> str:
-        """Signal entry so injectable clock advances past timeout_s, then block until released."""
-        entered_count[0] += 1
-        release.wait(5.0)
-        return "done"
-
-    try:
-        with wasiverse.open_session(
-            "python", tools=[stuck], idle_timeout_s=None, lifetime_s=None, timeout_s=None
-        ) as sess:
-            for _ in range(4):
-                r = sess.run(
-                    "from host import tools\n"
-                    "try:\n"
-                    "    tools.stuck()\n"
-                    "except Exception as e:\n"
-                    "    print(e)\n"
-                )
-                assert r.exit_code == 0
-                assert b"timed out" in r.stdout
-            fifth = sess.run(
-                "from host import tools\n"
-                "try:\n"
-                "    tools.stuck()\n"
-                "except Exception as e:\n"
-                "    print(e)\n"
-            )
-            assert fifth.exit_code == 0
-            assert b"4 earlier tool calls are still running" in fifth.stdout
-            assert entered_count[0] == 4
-    finally:
-        release.set()
-
-
-def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Path) -> None:
-    """Four tool calls time out in a session and are left running. Once their functions finish,
-    the front door hears it, and the next turn's tool call is served."""
+def test_calls_left_running_fill_their_places_across_turns_and_free_them_when_they_end(
+    artifacts_ready: Path,
+) -> None:
+    """Four tool calls time out in a session, one a turn, and are left running. A fifth is
+    refused without starting. Once their functions finish, the front door hears it, and the
+    next turn's tool call is served."""
     fake_now = [300.0]
     release = threading.Event()
     stuck_in = [0]
@@ -248,7 +187,12 @@ def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Pat
         ) as sess:
             for _ in range(4):
                 r = sess.run(code.replace("N", "0"))
+                assert r.exit_code == 0
                 assert b"timed out" in r.stdout
+            fifth = sess.run(code.replace("N", "0"))
+            assert fifth.exit_code == 0
+            assert b"4 earlier tool calls are still running" in fifth.stdout
+            assert stuck_in[0] == 4
             release.set()
             for _ in range(4):
                 assert ended.acquire(timeout=30.0)

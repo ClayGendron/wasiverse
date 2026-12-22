@@ -41,185 +41,118 @@ except MemoryError as e:
 """
 STACK_OVERFLOW = r"Stack overflow \(used 11[23] kB\)"  # the window less CPython's 16 KiB guard
 PARSER = r"Parser stack overflowed"
+# These end in the parser's MemoryError. Every other ends in a RecursionError for the stack.
+PARSED = ("eval", "exec")
 
-# name: (the recursive body, its exception's class, the message's pattern, the depth floor)
+# name: (the recursive body, the depth floor)
 RECURSIONS = {
     "repr": (
         "class A:\n    def __repr__(self):\n        mark(); return repr(self)\ndef go(): repr(A())",
-        "RecursionError",
-        STACK_OVERFLOW,
         190,
     ),
     "getattr": (
         "class A:\n    def __getattr__(self, k):\n        mark(); return getattr(self, k)\n"
         "def go(): A().x",
-        "RecursionError",
-        STACK_OVERFLOW,
         190,
     ),
     "eq": (
         "class A:\n    def __eq__(self, o):\n        mark(); return self == o\ndef go(): A() == 1",
-        "RecursionError",
-        STACK_OVERFLOW,
         215,
     ),
     "hash": (
         "class A:\n    def __hash__(self):\n        mark(); return hash(self)\ndef go(): hash(A())",
-        "RecursionError",
-        STACK_OVERFLOW,
         195,
     ),
     "str": (
         "class A:\n    def __str__(self):\n        mark(); return str(self)\ndef go(): str(A())",
-        "RecursionError",
-        STACK_OVERFLOW,
         210,
     ),
     "format": (
         "class A:\n    def __format__(self, s):\n        mark(); return format(self, s)\n"
         "def go(): format(A(), '')",
-        "RecursionError",
-        STACK_OVERFLOW,
         155,
     ),
     "iter": (
         "class A:\n    def __iter__(self):\n        mark(); return iter(self)\ndef go(): iter(A())",
-        "RecursionError",
-        STACK_OVERFLOW,
         190,
     ),
     "len": (
         "class A:\n    def __len__(self):\n        mark(); return len(self)\ndef go(): len(A())",
-        "RecursionError",
-        STACK_OVERFLOW,
         205,
     ),
-    "map": (
-        "def go():\n    f = lambda x: (mark(), list(map(f, [x])))\n    f(1)",
-        "RecursionError",
-        STACK_OVERFLOW,
-        195,
-    ),
-    "sorted-key": (
-        "def k(x):\n    mark(); return sorted([1], key=k)\ndef go(): k(1)",
-        "RecursionError",
-        STACK_OVERFLOW,
-        45,
-    ),
+    "map": ("def go():\n    f = lambda x: (mark(), list(map(f, [x])))\n    f(1)", 195),
+    "sorted-key": ("def k(x):\n    mark(); return sorted([1], key=k)\ndef go(): k(1)", 45),
     "cmp-to-key": (
         "import functools\ndef c(a, b):\n    mark(); sorted([1, 2], key=functools.cmp_to_key(c))"
         "\n    return 0\ndef go(): c(1, 2)",
-        "RecursionError",
-        STACK_OVERFLOW,
         45,
     ),
-    "min-key": (
-        "def k(x):\n    mark(); return min([1, 2], key=k)\ndef go(): k(1)",
-        "RecursionError",
-        STACK_OVERFLOW,
-        165,
-    ),
+    "min-key": ("def k(x):\n    mark(); return min([1, 2], key=k)\ndef go(): k(1)", 165),
     "reduce": (
         "import functools\ndef f(a, b):\n    mark(); return functools.reduce(f, [1, 2])\n"
         "def go(): f(0, 0)",
-        "RecursionError",
-        STACK_OVERFLOW,
         220,
     ),
     "lru-cache": (
         "import functools\n@functools.lru_cache(None)\ndef f(k):\n    mark(); return f(k + 1)\n"
         "def go(): f(0)",
-        "RecursionError",
-        STACK_OVERFLOW,
         185,
     ),
     "heapq": (  # the thinnest margin measured
         "import heapq\nclass A:\n    def __lt__(self, o):\n        mark(); h = [A(), A()]; "
         "heapq.heapify(h); return True\ndef go(): heapq.heapify([A(), A()])",
-        "RecursionError",
-        STACK_OVERFLOW,
         215,
     ),
     "repr-list-of-self": (
         "class M:\n    def __repr__(s):\n        mark(); return repr([s])\ndef go(): repr(M())",
-        "RecursionError",
-        STACK_OVERFLOW,
         180,
     ),
     "pickle-reduce": (
         "import pickle\nclass A:\n    def __reduce__(self):\n        mark(); return (A, (A(),))\n"
         "def go(): pickle.dumps(A())",
-        "RecursionError",
-        STACK_OVERFLOW,
         145,
     ),
     "pickle-partial": (  # a partial that holds itself
         "import functools, pickle\ndef go():\n    f = functools.partial(min)\n"
         "    f.__setstate__((f, (), {}, {}))\n    pickle.dumps(f)",
-        "RecursionError",
-        STACK_OVERFLOW,
         0,
     ),
     "re-sub": (
         "import re\ndef r(m):\n    mark(); return re.sub('a', r, 'a')\ndef go(): r(None)",
-        "RecursionError",
-        STACK_OVERFLOW,
         130,
     ),
     "np-vectorize": (
         "import numpy as np\ndef f(x):\n    mark(); return np.vectorize(f)(np.array([x]))[0]\n"
         "def go(): f(1)",
-        "RecursionError",
-        STACK_OVERFLOW,
         85,
     ),
     "np-frompyfunc": (
         "import numpy as np\ndef f(x):\n    mark(); return u(x)\nu = np.frompyfunc(f, 1, 1)\n"
         "def go(): f(1)",
-        "RecursionError",
-        STACK_OVERFLOW,
         45,
     ),
     "np-apply-along-axis": (
         "import numpy as np\ndef f(a):\n    mark(); return np.apply_along_axis(f, 0, a)\n"
         "def go(): f(np.zeros(1))",
-        "RecursionError",
-        STACK_OVERFLOW,
         90,
     ),
     "pd-map": (
         "import pandas as pd\ndef f(x):\n    mark(); return pd.Series([x]).map(f).iloc[0]\n"
         "def go(): f(1)",
-        "RecursionError",
-        STACK_OVERFLOW,
         140,
     ),
-    "eval": (
-        "def f():\n    mark(); return eval('f()')\ndef go(): f()",
-        "MemoryError",
-        PARSER,
-        160,
-    ),
-    "exec": (
-        "def f():\n    mark(); exec('f()')\ndef go(): f()",
-        "MemoryError",
-        PARSER,
-        140,
-    ),
+    "eval": ("def f():\n    mark(); return eval('f()')\ndef go(): f()", 160),
+    "exec": ("def f():\n    mark(); exec('f()')\ndef go(): f()", 140),
     # Callbacks into Python out of lxml's C libraries.
     "lxml-target": (
         "from lxml import etree\nclass Tg:\n    def start(self, tag, attrib):\n        mark(); "
         "etree.fromstring('<a/>', etree.XMLParser(target=Tg()))\n    def close(self): return None\n"
         "def go(): etree.fromstring('<a/>', etree.XMLParser(target=Tg()))",
-        "RecursionError",
-        STACK_OVERFLOW,
         60,
     ),
     "lxml-xpath-extension": (
         "from lxml import etree\ndoc = etree.fromstring('<a/>')\ndef f(ctx):\n    mark(); "
         "return doc.xpath('f()', extensions={(None, 'f'): f})\ndef go(): f(None)",
-        "RecursionError",
-        STACK_OVERFLOW,
         70,
     ),
     "lxml-resolver": (
@@ -227,8 +160,6 @@ RECURSIONS = {
         "        mark(); parse(); return self.resolve_string('', ctx)\ndef parse():\n"
         "    p = etree.XMLParser(load_dtd=True, no_network=False); p.resolvers.add(R())\n"
         "    etree.fromstring('<!DOCTYPE a SYSTEM \"x.dtd\"><a/>', p)\ndef go(): parse()",
-        "RecursionError",
-        STACK_OVERFLOW,
         75,
     ),
     "xslt-extension": (
@@ -237,15 +168,11 @@ RECURSIONS = {
         '<a><xsl:value-of select="x:f()"/></a></xsl:template></xsl:stylesheet>\')\n'
         "DOC = etree.XML('<a/>')\ndef f(ctx):\n    mark(); etree.XSLT(SHEET)(DOC); return 'x'\n"
         "etree.FunctionNamespace('urn:x')['f'] = f\ndef go(): etree.XSLT(SHEET)(DOC)",
-        "RecursionError",
-        STACK_OVERFLOW,
         65,
     ),
     "setrecursionlimit": (
         "import sys\nsys.setrecursionlimit(100000)\nclass A:\n    def __repr__(self):\n"
         "        mark(); return repr(self)\ndef go(): repr(A())",
-        "RecursionError",
-        STACK_OVERFLOW,
         190,
     ),
 }
@@ -411,7 +338,10 @@ def test_recursion_through_python_raises(name: str) -> None:
     builtin, the standard library, numpy, pandas or lxml's C libraries, raises RecursionError (or
     the parser's MemoryError, for eval and exec) instead of trapping, at no less than the depth
     measured for it less a tenth, with a message that says the stack overflowed."""
-    body, kind, pattern, floor = RECURSIONS[name]
+    body, floor = RECURSIONS[name]
+    kind, pattern = ("RecursionError", STACK_OVERFLOW)
+    if name in PARSED:
+        kind, pattern = ("MemoryError", PARSER)
     done = wasiverse.run("python", ["-c", COUNTED.format(body=body)])
     got, depth, message = _recursed(done)
     assert got == kind and re.match(pattern, message), (got, depth, message)

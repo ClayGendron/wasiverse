@@ -662,7 +662,7 @@ def test_each_wrong_answer_to_a_write_is_an_error_a_refusal_and_a_fault() -> Non
     assert [str(w.message) for w in caught] == []
 
 
-# Two files opened for writing and written, then left open while the run is stopped from outside.
+# Two files opened for writing and written, then left open at an ending.
 DIRTY = (
     "import _host, os\n"
     "fds = [os.open(f'/w/{n}.txt', os.O_WRONLY | os.O_CREAT) for n in (1, 2)]\n"
@@ -673,45 +673,9 @@ CREATES_ONLY = [("write", "/1.txt", b""), ("write", "/2.txt", b"")]
 
 
 @pytest.mark.usefixtures("artifacts_ready")
-def test_a_run_that_ends_normally_writes_back_what_it_left_open() -> None:
-    """The control for the checks below: a program that exits with files written and open has
-    them written back."""
-    provider = MemoryProvider({})
-    done = wasiverse.run("python", ["-c", DIRTY], mounts=[Mount(provider, "/w", writable=True)])
-    assert done.exit_code == 0, done.stderr
-    assert provider.writes("/1.txt")[-1] == b"dirty" and provider.writes("/2.txt")[-1] == b"dirty"
-
-
-@pytest.mark.usefixtures("artifacts_ready")
-def test_a_run_stopped_from_outside_writes_back_nothing_it_left_open() -> None:
-    """A run stopped by a cancel, by its deadline, or by its asyncio task being cancelled, writes
-    back none of the files it had open: the provider saw their creation and nothing else."""
-    provider = MemoryProvider({})
-    event = threading.Event()
-
-    def host(frame: bytes) -> bytes:
-        event.set()
-        return b""
-
-    done = wasiverse.run(
-        "python",
-        ["-c", DIRTY + "_host.call(b'x')\nwhile True: pass\n"],
-        mounts=[Mount(provider, "/w", writable=True)],
-        on_host_call=host,
-        cancel=event,
-    )
-    assert done.stopped == "cancelled" and provider.log == CREATES_ONLY, (
-        done.stopped,
-        provider.log,
-    )
-    provider = MemoryProvider({})
-    done = wasiverse.run(
-        "python",
-        ["-c", DIRTY + "while True: pass\n"],
-        mounts=[Mount(provider, "/w", writable=True)],
-        timeout_s=1,
-    )
-    assert done.stopped == "timeout" and provider.log == CREATES_ONLY, (done.stopped, provider.log)
+def test_a_cancelled_task_writes_back_nothing_it_left_open() -> None:
+    """A run whose asyncio task is cancelled writes back none of the files it had open: the
+    provider saw their creation and nothing else."""
     provider = MemoryProvider({})
     host_called = threading.Event()
 

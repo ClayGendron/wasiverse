@@ -5,6 +5,7 @@ says every guest was just built, as in the release's job that runs them on the g
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from pathlib import Path
 from types import ModuleType
@@ -96,20 +97,24 @@ sha256 = "not a file's pin"
 """
 
 
+def _pins_of(folder: Path) -> dict[str, object]:
+    raw = (folder / "demo.wasm").read_bytes()
+    packed = (folder / "demo.wasm.zst").read_bytes()
+    return {
+        "raw": hashlib.sha256(raw).hexdigest(),
+        "raw_size": len(raw),
+        "packed": hashlib.sha256(packed).hexdigest(),
+        "packed_size": len(packed),
+        "zero": "0" * 64,
+    }
+
+
 def _built(folder: Path) -> dict[str, object]:
     """A built program under `folder`, and the pins of its bytes."""
-    import hashlib
-
     folder.mkdir()
     (folder / "demo.wasm").write_bytes(b"raw bytes")
     (folder / "demo.wasm.zst").write_bytes(b"packed")
-    return {
-        "raw": hashlib.sha256(b"raw bytes").hexdigest(),
-        "raw_size": 9,
-        "packed": hashlib.sha256(b"packed").hexdigest(),
-        "packed_size": 6,
-        "zero": "0" * 64,
-    }
+    return _pins_of(folder)
 
 
 def test_a_catalog_whose_pins_are_the_built_bytes_is_left_as_it_is(tmp_path: Path) -> None:
@@ -157,23 +162,9 @@ def test_only_the_built_programs_switch_pins_the_catalog_to_them(
     module = _with_built_programs(monkeypatch, tmp_path, differ=True)
     written = module.catalog_for_built(tmp_path / "work")
     assert written is not None and written.parent == tmp_path / "work"
-    assert written.read_text(encoding="utf-8") == CATALOG.format(**_pins_of(tmp_path))
+    assert written.read_text(encoding="utf-8") == CATALOG.format(**_pins_of(tmp_path / "guests"))
     monkeypatch.delenv(module.BUILT)
     assert module.catalog_for_built(tmp_path / "work") is None
-
-
-def _pins_of(tmp_path: Path) -> dict[str, object]:
-    import hashlib
-
-    raw = (tmp_path / "guests" / "demo.wasm").read_bytes()
-    packed = (tmp_path / "guests" / "demo.wasm.zst").read_bytes()
-    return {
-        "raw": hashlib.sha256(raw).hexdigest(),
-        "raw_size": len(raw),
-        "packed": hashlib.sha256(packed).hexdigest(),
-        "packed_size": len(packed),
-        "zero": "0" * 64,
-    }
 
 
 def test_where_every_surface_is_required_built_bytes_unlike_the_pins_fail(
@@ -186,8 +177,6 @@ def test_where_every_surface_is_required_built_bytes_unlike_the_pins_fail(
 
 
 def test_a_staged_python_set_unlike_its_pins_is_pinned_to_its_files(tmp_path: Path) -> None:
-    import hashlib
-
     staged = tmp_path / "set"
     staged.mkdir()
     (staged / "MANIFEST").write_bytes(b"a set built elsewhere")

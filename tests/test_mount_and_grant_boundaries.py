@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import wasiverse
 
+from tests._embedding_cases import MemoryProvider
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
 from tests._python_session_cases import LoggingSource
 
@@ -270,9 +271,7 @@ def test_a_create_with_a_trailing_slash_is_eisdir_and_a_read_of_a_missing_name_e
         (tmp_path / "sub").mkdir()
         options: dict[str, Any] = {"grants": [wasiverse.Grant(tmp_path, "/w", writable=True)]}
     else:
-        source = _Tree()
-        source.files.clear()
-        source.dirs = {"/", "/sub"}
+        source = MemoryProvider({"/sub": None})
         options = {"mounts": [wasiverse.Mount(source, "/w", writable=True)]}
     done = wasiverse.run("python", ["-c", MISSING_WITH_A_SLASH], **options)
     assert done.exit_code == 0, done
@@ -281,52 +280,7 @@ def test_a_create_with_a_trailing_slash_is_eisdir_and_a_read_of_a_missing_name_e
     by_mode = {"wb": "EISDIR", "rb": "ENOENT", "ab": "EISDIR", "xb": "EISDIR"}
     assert [line.split()[2] for line in lines[:-1]] == list(by_mode.values()) * 2, done
     if where == "source":
-        assert (source.files, source.dirs) == ({}, {"/", "/sub"})
-
-
-class _Tree:
-    """A writable source by path with the file `/f` and the folder `/d`, which holds the empty
-    folder `/d/e`."""
-
-    def __init__(self) -> None:
-        self.files: dict[str, bytes] = {"/f": b"x"}
-        self.dirs: set[str] = {"/", "/d", "/d/e"}
-
-    def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
-        if path in self.dirs:
-            return wasiverse.Stat("dir")
-        if path in self.files:
-            return wasiverse.Stat("file", len(self.files[path]))
-        return wasiverse.Errno.ENOENT
-
-    def list(self, path: str) -> list[tuple[str, str]] | wasiverse.Errno:
-        if path not in self.dirs:
-            return wasiverse.Errno.ENOTDIR if path in self.files else wasiverse.Errno.ENOENT
-        base = path.rstrip("/") + "/"
-        return [
-            (name[len(base) :], kind)
-            for kind, names in (("dir", self.dirs), ("file", self.files))
-            for name in sorted(names)
-            if name != path and name.startswith(base) and "/" not in name[len(base) :]
-        ]
-
-    def read(self, path: str) -> bytes | wasiverse.Errno:
-        return self.files.get(path, wasiverse.Errno.ENOENT)
-
-    def write(self, path: str, data: bytes) -> None:
-        self.files[path] = bytes(data)
-
-    def mkdir(self, path: str) -> None:
-        self.dirs.add(path)
-
-    def remove(self, path: str) -> None:
-        self.files.pop(path, None)
-
-    def rmdir(self, path: str) -> None:
-        self.dirs.discard(path)
-
-    def rename(self, old_path: str, new_path: str) -> None:
-        self.files[new_path] = self.files.pop(old_path)
+        assert source.tree == {"/sub": None}
 
 
 ANSWERS = r"""
@@ -341,16 +295,20 @@ for row in sys.argv[1:]:
 """
 
 
+# A file `f` and a folder `d` that holds the empty folder `e`.
+HELD: dict[str, bytes | None] = {"/f": b"x", "/d": None, "/d/e": None}
+
+
 def _answers(where: str, tmp_path: Path, rows: list[str]) -> list[str]:
     """What each of `rows`, an `os` call and its paths, answers in a program, on a writable
-    grant or a writable mount served by path, either at `/w` over a file `f` and a folder `d`
-    that holds the empty folder `e`. No row changes the tree."""
+    grant or a writable mount served by path, either at `/w` over `HELD`. No row changes the
+    tree."""
     if where == "grant":
         (tmp_path / "f").write_bytes(b"x")
         (tmp_path / "d" / "e").mkdir(parents=True)
         options: dict[str, Any] = {"grants": [wasiverse.Grant(tmp_path, "/w", writable=True)]}
     else:
-        source = _Tree()
+        source = MemoryProvider(HELD)
         options = {"mounts": [wasiverse.Mount(source, "/w", writable=True)]}
     done = wasiverse.run("python", ["-c", ANSWERS, *rows], **options)
     assert done.exit_code == 0, done
@@ -358,7 +316,8 @@ def _answers(where: str, tmp_path: Path, rows: list[str]) -> list[str]:
         assert sorted(p.name for p in tmp_path.iterdir()) == ["d", "f"]
         assert [p.name for p in (tmp_path / "d").iterdir()] == ["e"]
     else:
-        assert (source.files, source.dirs) == ({"/f": b"x"}, {"/", "/d", "/d/e"})
+        assert source.tree == HELD
+        assert source.log == []
     return done.stdout.decode().split()
 
 

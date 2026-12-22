@@ -217,6 +217,9 @@ def test_a_hook_carries_and_the_tools_are_each_starts_own(artifacts_ready: Path)
         assert _ok(fork.run("print(tools.other())")) == "hooked other\n"
         done = fork.run("try:\n    kept()\nexcept Exception as e:\n    print(e.kind)")
         assert _ok(done) == "hooked unknown_tool\n"
+    code = "print(tools.other())\nprint(hasattr(tools, 'ping'))"
+    done = wasiverse.run("python", ["-c", code], snapshot=made, tools=[other])
+    assert _ok(done) == "hooked other\nhooked False\n"
 
 
 # A snapshot made from code
