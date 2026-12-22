@@ -180,6 +180,7 @@ jobs:
           # These compile whole programs, which only an optimized compiler does in good time.
           cargo test --release --locked -p wasiverse-core --test python_snapshot_e2e
           cargo test --release --locked -p wasiverse --test real_programs
+          cargo test --release --locked -p wasiverse --test compile_limits -- --ignored
           cargo test --release --locked -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
 
   compiler:
