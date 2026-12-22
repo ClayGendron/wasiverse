@@ -34,7 +34,7 @@ BAD = [{"opened": True}, {"status": 1, "stdout": "", "stderr": "no\n"}]
 
 def test_a_matching_case_passes_and_a_different_one_fails_naming_the_step() -> None:
     module = _sessions()
-    assert module.judge(CASE, "rust", GOOD) == "pass"
+    module.judge(CASE, "rust", GOOD)
     with pytest.raises(AssertionError, match=r"case demo through rust, step 1"):
         module.judge(CASE, "rust", BAD)
     with pytest.raises(AssertionError, match="1 steps, not 2"):
@@ -46,11 +46,11 @@ def test_a_skip_is_said_by_name_and_fails_where_every_case_is_required(
 ) -> None:
     module = _sessions()
     monkeypatch.delenv(module.REQUIRE, raising=False)
-    assert module.skip("python", module.NO_OPEN_SESSION) == "python"
-    assert "skip python: the Python library has no open_session yet" in capsys.readouterr().out
+    assert module.skip("python", "no driver") == "python"
+    assert "skip python: no driver" in capsys.readouterr().out
     monkeypatch.setenv(module.REQUIRE, "1")
-    with pytest.raises(AssertionError, match="python cannot run: the Python library has no"):
-        module.skip("python", module.NO_OPEN_SESSION)
+    with pytest.raises(AssertionError, match="python cannot run: no driver"):
+        module.skip("python", "no driver")
 
 
 def test_a_program_this_tree_did_not_build_is_required_only_where_every_one_is_built(
@@ -71,8 +71,8 @@ def test_a_program_this_tree_did_not_build_is_required_only_where_every_one_is_b
 
 def test_the_summary_never_reports_a_pass_over_nothing() -> None:
     module = _sessions()
-    line = module.summary([], [], ["python", "node", "bun"], pinned=False)
+    line = module.summary([], ["python", "node", "bun"], pinned=False)
     assert line.startswith("SESSIONS SKIPPED") and "PASS" not in line
-    line = module.summary(["a/rust"], ["b/rust"], ["node"], pinned=True)
+    line = module.summary(["a/rust"], ["node"], pinned=True)
     assert line.startswith("SESSIONS PASS: 1 case runs, against the catalog pinned")
-    assert "1 pending (b/rust)" in line and "1 skipped (node)" in line
+    assert "1 skipped (node)" in line

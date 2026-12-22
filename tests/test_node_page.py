@@ -10,16 +10,14 @@ catalog, which the runner gives every front door the example makes.
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests._fixtures import DOCS_DIR, REPO_ROOT, TEST_CACHE_DIR, require_javascript
-from tests._install import clean_env, serving
+from tests._fixtures import DOCS_DIR, REPO_ROOT, require_javascript
 from tests.first_examples import require_programs
-from tests.page_examples import blocks, code_with_output, masked, store_of
+from tests.page_examples import blocks, code_with_output, masked, run_offline, store_of
 
 PAGE = DOCS_DIR / "node.md"
 PACKAGE = REPO_ROOT / "crates" / "wasiverse-node"
@@ -151,18 +149,8 @@ def test_each_example_prints_what_the_page_says(name: str, surface: str, tmp_pat
     argv = [exe, str(RUNNER), str(work / "example.mjs")]
     if catalog is not None:
         argv.append(str(catalog))
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        done = subprocess.run(
-            argv, env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-        assert masked(done.stdout.decode()) == masked(output)
-        assert server.hits == 0
+    done = run_offline(argv, store, work)
+    assert masked(done.stdout.decode()) == masked(output)
     if name == "grants_and_limits":
         assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"
 
@@ -209,19 +197,9 @@ def test_each_tutorial_prints_what_its_page_says(page: str, surface: str, tmp_pa
     argv = [exe, str(RUNNER), str(work / "lesson.mjs")]
     if catalog is not None:
         argv.append(str(catalog))
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        done = subprocess.run(
-            argv, env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-        printed = done.stdout.decode().split(LESSON_MARK + "\n")
-        assert printed[-1] == "", "the module prints nothing after its last example"
-        assert len(printed[:-1]) == len(names)
-        for name, got, shown in zip(names, printed[:-1], lesson_outputs(page), strict=True):
-            assert masked(got) == masked(shown), name
-        assert server.hits == 0
+    done = run_offline(argv, store, work)
+    printed = done.stdout.decode().split(LESSON_MARK + "\n")
+    assert printed[-1] == "", "the module prints nothing after its last example"
+    assert len(printed[:-1]) == len(names)
+    for name, got, shown in zip(names, printed[:-1], lesson_outputs(page), strict=True):
+        assert masked(got) == masked(shown), name

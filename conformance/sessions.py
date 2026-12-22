@@ -15,9 +15,6 @@ no session driver yet is skipped by name. Where `WASIVERSE_REQUIRE_PROGRAM_CASES
 CI, a skip fails the run instead, save one: a program other than Python that this tree has not
 built, since CI builds Python alone. Where `WASIVERSE_REQUIRE_BUILT_GUESTS` is `1` too, as in the
 release, every program was just built there, and that skip fails as well.
-
-A case may name a surface as pending, with the reason: its result is printed, the run goes on,
-and the run fails once the surface gives the expected result, so the mark cannot outlive it.
 """
 
 from __future__ import annotations
@@ -47,7 +44,6 @@ REQUIRE_BUILT = programs.REQUIRE_BUILT_GUESTS
 SURFACES = ("rust", "python", "node", "bun")
 NODE_DRIVER = HERE / "session_driver.mjs"
 ADDON = REPO_ROOT / "crates" / "wasiverse-node" / "wasiverse.node"
-NO_OPEN_SESSION = "the Python library has no open_session yet"
 
 Rows = dict[str, list[dict[str, Any]]]
 
@@ -99,11 +95,6 @@ def surface_driver(surface: str) -> str | None:
     if surface in ("node", "bun"):
         if shutil.which(runtime(surface)) is None or not ADDON.is_file():
             return f"{surface} or the addon (wasiverse.node) is absent"
-    if surface == "python":
-        import wasiverse
-
-        if not hasattr(wasiverse, "open_session"):
-            return NO_OPEN_SESSION
     return None
 
 
@@ -118,18 +109,9 @@ def case_on_surface(
     return None
 
 
-def judge(case: dict[str, Any], surface: str, got: list[dict[str, Any]]) -> str:
-    """`pass`, `pending` (printed), or a failure raised, for one case through one surface."""
+def judge(case: dict[str, Any], surface: str, got: list[dict[str, Any]]) -> None:
+    """Raise unless one case through one surface gave the expected result."""
     want = expected(case)
-    pending = (case.get("pending") or {}).get(surface)
-    if pending is not None:
-        if got == want:
-            raise AssertionError(
-                f"case {case['id']} through {surface} now gives the expected result; "
-                f"drop its pending mark ({pending})"
-            )
-        print(f"pending {case['id']} through {surface}: {pending}")
-        return "pending"
     for i, (g, w) in enumerate(zip(got, want, strict=False)):
         if g != w:
             raise AssertionError(
@@ -140,7 +122,6 @@ def judge(case: dict[str, Any], surface: str, got: list[dict[str, Any]]) -> str:
         raise AssertionError(
             f"case {case['id']} through {surface}: {len(got)} steps, not {len(want)}"
         )
-    return "pass"
 
 
 def rust_rows(ids: list[str], catalog: Path | None, env: dict[str, str]) -> Rows:
@@ -311,14 +292,12 @@ DRIVERS = {
 }
 
 
-def summary(passed: list[str], pending: list[str], skipped: list[str], pinned: bool) -> str:
+def summary(passed: list[str], skipped: list[str], pinned: bool) -> str:
     """The last line: never a pass over nothing."""
     against = ", against the catalog pinned to build/guests" if pinned else ""
     if not passed:
         return f"SESSIONS SKIPPED: no case passed through any surface{against}."
     line = f"SESSIONS PASS: {len(passed)} case runs{against}"
-    if pending:
-        line += f"; {len(pending)} pending ({', '.join(pending)})"
     if skipped:
         line += f"; {len(skipped)} skipped ({', '.join(skipped)})"
     return line + "."
@@ -328,7 +307,6 @@ def run_session_cases() -> int:
     """Run every case through every surface that can run it; return the passes."""
     cases = load_suite()
     passed: list[str] = []
-    pending: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
     with tempfile.TemporaryDirectory(prefix="wasiverse-sessions-") as tmp:
@@ -369,13 +347,13 @@ def run_session_cases() -> int:
                 if case["id"] not in mine:
                     continue
                 try:
-                    said = judge(case, surface, rows[case["id"]])
+                    judge(case, surface, rows[case["id"]])
                 except AssertionError as fault:
                     print(f"FAIL {fault}")
                     failed.append(f"{case['id']}/{surface}")
                     continue
-                (passed if said == "pass" else pending).append(f"{case['id']}/{surface}")
-        print(summary(passed, pending, skipped, catalog is not None))
+                passed.append(f"{case['id']}/{surface}")
+        print(summary(passed, skipped, catalog is not None))
         if failed:
             raise AssertionError(f"{len(failed)} case runs failed: {', '.join(failed)}")
     return len(passed)

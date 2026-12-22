@@ -107,6 +107,37 @@ _w.download({programs!r}, from_dir={guests!r})
 """
 
 
+def run_offline(
+    argv: list[str],
+    store: Path,
+    work: Path,
+    *,
+    stdin: bytes | None = None,
+    cache: Path = TEST_CACHE_DIR,
+    **variables: str,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run `argv` in `work` against `store`, with a server in place of the releases that must get
+    no request. It must exit cleanly."""
+    with serving() as server:
+        env = clean_env(
+            WASIVERSE_BASE_URL=server.url,
+            WASIVERSE_STORE=str(store),
+            WASIVERSE_CACHE=str(cache),
+            **variables,
+        )
+        done = subprocess.run(
+            argv,
+            env=env,
+            capture_output=True,
+            cwd=work,
+            input=stdin,
+            stdin=subprocess.DEVNULL if stdin is None else None,
+        )
+        assert done.returncode == 0, done.stderr.decode()[-2000:]
+        assert server.hits == 0, server.paths
+    return done
+
+
 def run_python(
     tmp_path: Path, programs: tuple[str, ...], script: str, stdin: bytes, work: Path
 ) -> subprocess.CompletedProcess[bytes]:
@@ -118,22 +149,7 @@ def run_python(
     others = [p for p in programs if p != "python"]
     if others:
         prelude += INSTALL.format(programs=others, guests=str(GUESTS_DIR))
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        done = subprocess.run(
-            [sys.executable, "-c", prelude + script],
-            input=stdin,
-            env=env,
-            capture_output=True,
-            cwd=work,
-        )
-        assert done.returncode == 0, done.stderr.decode()[-2000:]
-        assert server.hits == 0, server.paths
-    return done
+    return run_offline([sys.executable, "-c", prelude + script], store, work, stdin=stdin)
 
 
 # Runs a page's blocks in order in one process, each block's code read from standard input as a

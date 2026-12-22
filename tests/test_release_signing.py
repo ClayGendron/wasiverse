@@ -975,7 +975,7 @@ def stand_in_command(folder: Path) -> Path:
     return command
 
 
-def ran(rp: ModuleType, way: object, work: Path, from_dir: Path | None, mode: str) -> str:
+def ran(rp: ModuleType, way: object, work: Path, from_dir: Path, mode: str) -> str:
     """The lines a check of `way` prints, or the fault it names."""
     os.environ["FAKE_WASIVERSE"] = mode
     try:
@@ -1012,11 +1012,6 @@ def test_the_command_runs_python_and_awk_from_the_release_s_files(tmp_path: Path
     names, folder = json.loads((store / "fetched.json").read_text(encoding="utf-8"))
     assert names == ["python", "awk"] and folder == str(release)
     assert (tmp_path / "good" / "command" / "root" / rp.PY_FILE).read_text() == rp.PY_WRITES
-    # With no folder, the download takes the release the built-in catalog names.
-    said = ran(rp, rp.Command(command), tmp_path / "catalog", None, "good")
-    assert "awk: exit 0" in said, said
-    store = tmp_path / "catalog" / "command" / "store"
-    assert json.loads((store / "fetched.json").read_text(encoding="utf-8"))[1] is None
 
 
 @pytest.mark.parametrize("mode", sorted(REFUSED_RUNS))
@@ -1155,10 +1150,11 @@ def test_the_python_package_downloads_at_module_level_where_its_environment_says
     python = fake_environment(tmp_path / "venv")
     for name in ("WASIVERSE_STORE", "WASIVERSE_CACHE"):
         monkeypatch.delenv(name, raising=False)
-    said = ran(rp, rp.PythonPackage(python), tmp_path / "w", None, "good")
+    said = ran(rp, rp.PythonPackage(python), tmp_path / "w", tmp_path, "good")
     assert "python package: awk: exit 0" in said, said
     way = tmp_path / "w" / "python-package"
-    assert json.loads((way / "store" / "fetched.json").read_text()) == [["python", "awk"], None]
+    fetched = json.loads((way / "store" / "fetched.json").read_text())
+    assert fetched == [["python", "awk"], str(tmp_path)]
     assert json.loads((way / "store" / "cache.json").read_text()) == str(way / "cache")
 
 

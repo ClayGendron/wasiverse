@@ -12,16 +12,15 @@ from __future__ import annotations
 
 import functools
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests._fixtures import DOCS_DIR, REPO_ROOT, TEST_CACHE_DIR
-from tests._install import built_example, clean_env, serving
+from tests._fixtures import DOCS_DIR, REPO_ROOT
+from tests._install import built_example
 from tests.first_examples import require_programs
-from tests.page_examples import blocks, code_with_output, masked, store_of
+from tests.page_examples import blocks, code_with_output, masked, run_offline, store_of
 
 PAGE = DOCS_DIR / "rust.md"
 SOURCES = REPO_ROOT / "crates" / "wasiverse" / "examples" / "rust_page"
@@ -88,20 +87,8 @@ def run_example(example: str, args: list[str], programs: tuple[str, ...], tmp_pa
     (work / "out").mkdir()
     # the own-store example keeps its programs in `programs`, here the test's store
     (work / "programs").symlink_to(store, target_is_directory=True)
-    exe = built_example(example)
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        if catalog is not None:
-            env["WASIVERSE_PAGE_CATALOG"] = str(catalog)
-        done = subprocess.run(
-            [str(exe), *args], env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-        assert server.hits == 0
+    catalog_variable = {} if catalog is None else {"WASIVERSE_PAGE_CATALOG": str(catalog)}
+    done = run_offline([str(built_example(example)), *args], store, work, **catalog_variable)
     (tmp_path / "stdout.txt").write_bytes(done.stdout)
     return work
 

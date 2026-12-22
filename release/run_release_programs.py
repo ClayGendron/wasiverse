@@ -1,7 +1,7 @@
 """Run the release's programs with each way a row installs wasiverse, as a user would.
 
     python3 -I release/run_release_programs.py --work <new folder>
-        (--from <folder> | --catalog-release)
+        --from <folder>
         [--command <wasiverse>] [--python <python>] [--node-project <folder> [--node <node>]]
 
 Each way wasiverse is installed here downloads `python` and `awk`, then runs each once: the
@@ -9,9 +9,8 @@ command (`--command`), the Python package in the environment whose Python is `--
 npm package installed in the project folder `--node-project`, under Node. Each way has a store and
 a compile cache of its own under `<work>/<way>/`, and the store stays there when the check ends.
 The files come from the folder `--from` names, which holds the release's own files by their
-names, or with `--catalog-release` from the release the built-in catalog names. Either way the
-built-in catalog pins every file, so the download takes a user's path and needs no switch of a
-test's.
+names. The built-in catalog pins every file, so the download takes a user's path and needs no
+switch of a test's.
 
 The Python package downloads with its module-level `wasiverse.download`, which finds the store
 and the compile cache in `WASIVERSE_STORE` and `WASIVERSE_CACHE`, as a user's script would. Its
@@ -106,7 +105,7 @@ class Way:
     label = ""
     folder = ""
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
+    def download(self, store: Path, cache: Path, from_dir: Path) -> None:
         raise NotImplementedError
 
     def run(
@@ -123,10 +122,9 @@ class Command(Way):
     def __init__(self, path: Path) -> None:
         self.path = str(Path(path).resolve())
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
+    def download(self, store: Path, cache: Path, from_dir: Path) -> None:
         argv = [self.path, "download", *PROGRAMS, "--store", str(store), "--cache-dir", str(cache)]
-        if from_dir is not None:
-            argv += ["--from", str(from_dir)]
+        argv += ["--from", str(from_dir)]
         _spawn(argv, "the download")
 
     def run(
@@ -158,9 +156,8 @@ class PythonPackage(Way):
             env_set=env_set,
         )
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
-        source = None if from_dir is None else str(from_dir)
-        call = {"do": "download", "from": source}
+    def download(self, store: Path, cache: Path, from_dir: Path) -> None:
+        call = {"do": "download", "from": str(from_dir)}
         env_set = {"WASIVERSE_STORE": str(store), "WASIVERSE_CACHE": str(cache)}
         self._call("the download", call, env_set)
 
@@ -184,8 +181,7 @@ def library_call(call: dict[str, Any]) -> str:
 
     if call["do"] == "download":
         # The module-level download, with the store and the cache the environment names.
-        options = {} if call["from"] is None else {"from_dir": call["from"]}
-        wasiverse.download(list(PROGRAMS), **options)
+        wasiverse.download(list(PROGRAMS), from_dir=call["from"])
         return ""
     w = wasiverse.Wasiverse(store=call["store"], cache_dir=call["cache"])
     before = wasiverse.stats()
@@ -213,7 +209,7 @@ const counts = (s) => ({{ compiled: s.compiled, loaded_from_cache: s.loadedFromC
 (async () => {{
   const w = new wasiverse.Wasiverse({{ store: call.store, cacheDir: call.cache }});
   if (call.do === "download") {{
-    await w.download(call.programs, call.from === null ? {{}} : {{ fromDir: call.from }});
+    await w.download(call.programs, {{ fromDir: call.from }});
     return;
   }}
   const before = counts(wasiverse.stats());
@@ -250,14 +246,13 @@ class NodePackage(Way):
         call = {**call, "project": str(self.project)}
         return _spawn([self.node, str(script)], what, call=call, cwd=self.project)
 
-    def download(self, store: Path, cache: Path, from_dir: Path | None) -> None:
-        source = None if from_dir is None else str(from_dir)
+    def download(self, store: Path, cache: Path, from_dir: Path) -> None:
         call = {
             "do": "download",
             "store": str(store),
             "cache": str(cache),
             "programs": list(PROGRAMS),
-            "from": source,
+            "from": str(from_dir),
         }
         self._call("the download", call)
 
@@ -282,10 +277,10 @@ def _private_folder(path: Path) -> Path:
     return path
 
 
-def check(way: Way, work: Path, from_dir: Path | None) -> list[str]:
+def check(way: Way, work: Path, from_dir: Path) -> list[str]:
     """Download both programs with `way` and run each once; the judged lines, or Failed."""
     base = Path(work).resolve() / way.folder
-    source = None if from_dir is None else Path(from_dir).resolve()
+    source = Path(from_dir).resolve()
     try:
         base.mkdir(parents=True)
     except FileExistsError as error:
@@ -327,9 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--work", type=Path, required=True)
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--from", dest="from_dir", type=Path)
-    source.add_argument("--catalog-release", action="store_true")
+    parser.add_argument("--from", dest="from_dir", type=Path, required=True)
     parser.add_argument("--command", type=Path)
     parser.add_argument("--python", type=Path)
     parser.add_argument("--node-project", type=Path)
@@ -344,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
         ways.append(NodePackage(ns.node_project, ns.node))
     if not ways:
         parser.error("name at least one of --command, --python, and --node-project")
-    if ns.from_dir is not None and not ns.from_dir.is_dir():
+    if not ns.from_dir.is_dir():
         parser.error(f"--from {ns.from_dir} is not a folder")
     for way in ways:
         try:

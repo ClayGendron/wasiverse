@@ -326,20 +326,16 @@ def test_the_container_check_runs_from_folders_named_by_relative_paths(tmp_path:
     _script(tools / "bun" / "bun", says)
     # The container's Python runs the programs' check; the stand-in keeps the words it was given.
     _script(tools / "python" / "bin" / "python3", 'echo "$@" > "$(dirname "$0")/said"\n')
-    for release, source in (
-        ("check/stage1", f"--from {tmp_path}/check/stage1"),
-        ("catalog", "--catalog-release"),
-    ):
-        done = subprocess.run(
-            ["sh", str(CONTAINER_CHECK), "check/packed", "linux-x86_64", "check/tools", release],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-        )
-        assert done.returncode == 0, done.stderr
-        assert "ok: every packed copy of the command runs here" in done.stdout
-        assert "ok: the archive's command, the wheel and the npm package run" in done.stdout
-        said = (tools / "python" / "bin" / "said").read_text(encoding="utf-8").split()
-        assert said[:3] == ["-I", str(REPO_ROOT / "release" / "run_release_programs.py"), "--work"]
-        assert " ".join(said[4:]).startswith(source + " --command "), said
-        assert said[said.index("--node") + 1] == str(tools / "node" / "bin" / "node")
+    done = subprocess.run(
+        ["sh", str(CONTAINER_CHECK), "check/packed", "linux-x86_64", "check/tools", "check/stage1"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "ok: every packed copy of the command runs here" in done.stdout
+    assert "ok: the archive's command, the wheel and the npm package run" in done.stdout
+    said = (tools / "python" / "bin" / "said").read_text(encoding="utf-8").split()
+    assert said[:3] == ["-I", str(REPO_ROOT / "release" / "run_release_programs.py"), "--work"]
+    assert " ".join(said[4:]).startswith(f"--from {tmp_path}/check/stage1 --command "), said
+    assert said[said.index("--node") + 1] == str(tools / "node" / "bin" / "node")

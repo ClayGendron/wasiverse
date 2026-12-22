@@ -14,16 +14,15 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 from conformance.programs import catalog_for_built
 
 from tests._fixtures import DOCS_DIR, TEST_CACHE_DIR
-from tests._install import built_command, clean_env, serving
+from tests._install import built_command
 from tests.first_examples import require_programs
-from tests.page_examples import code_with_output, masked, store_of
+from tests.page_examples import code_with_output, masked, run_offline, store_of
 
 PAGE = DOCS_DIR / "cli.md"
 
@@ -91,22 +90,8 @@ def test_each_block_prints_what_the_page_says(index: int, tmp_path: Path) -> Non
         (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_text(body, encoding="utf-8")
     cache = tmp_path / "cache" if own_cache else TEST_CACHE_DIR
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(cache),
-        )
-        env["PATH"] = f"{command_folder(tmp_path, catalog)}{os.pathsep}{env.get('PATH', '')}"
-        done = subprocess.run(
-            [bash, "-e", "-c", code],
-            env=env,
-            capture_output=True,
-            cwd=work,
-            stdin=subprocess.DEVNULL,
-        )
-        assert done.returncode == 0, done.stderr.decode()[-2000:]
-        assert server.hits == 0, server.paths
+    path = f"{command_folder(tmp_path, catalog)}{os.pathsep}{os.environ.get('PATH', '')}"
+    done = run_offline([bash, "-e", "-c", code], store, work, cache=cache, PATH=path)
     if output is not None:
         assert masked(done.stdout.decode()) == masked(output)
     if "--grant-writable ./work:/work" in code:

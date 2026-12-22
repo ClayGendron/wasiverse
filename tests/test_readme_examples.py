@@ -16,16 +16,15 @@ prompt is local to its function, prints it itself.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 from conformance.programs import catalog_for_built
 
-from tests._fixtures import REPO_ROOT, TEST_CACHE_DIR, require_javascript
-from tests._install import built_example, clean_env, serving
+from tests._fixtures import REPO_ROOT, require_javascript
+from tests._install import built_example
 from tests.first_examples import require_programs
-from tests.page_examples import code_with_output, masked, run_python, store_of
+from tests.page_examples import code_with_output, masked, run_offline, run_python, store_of
 
 README = REPO_ROOT / "README.md"
 PACKAGE = REPO_ROOT / "crates" / "wasiverse-node"
@@ -136,17 +135,7 @@ def test_node_and_bun(name: str, surface: str, tmp_path: Path) -> None:
     argv = [exe, str(NODE_RUNNER), str(work / "example.mjs")]
     if catalog is not None:
         argv.append(str(catalog))
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        done = subprocess.run(
-            argv, env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-        assert server.hits == 0
+    done = run_offline(argv, store, work)
     _judge(name, work, done.stdout.decode(), want)
 
 
@@ -157,18 +146,7 @@ def test_rust(name: str, tmp_path: Path) -> None:
     store = store_of(tmp_path, ("python",), catalog)
     work = tmp_path / "work"
     work.mkdir()
+    catalog_variable = {} if catalog is None else {"WASIVERSE_PAGE_CATALOG": str(catalog)}
     exe = built_example("readme_examples")
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_STORE=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        if catalog is not None:
-            env["WASIVERSE_PAGE_CATALOG"] = str(catalog)
-        done = subprocess.run(
-            [str(exe), name], env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-        assert server.hits == 0
+    done = run_offline([str(exe), name], store, work, **catalog_variable)
     _judge(name, work, done.stdout.decode(), _want(name, tmp_path))
