@@ -8,8 +8,8 @@ name: build
 # is held to its SHA-256. What a new Wasmtime changes is built here, on six machines at once: every
 # program compiled for every platform, and the command and the libraries around them.
 #
-# Source that has already passed is not tested twice. A pull request, its merge into dev, and the
-# merge into main are often the same files, and then the later runs find the first one's result.
+# Source that has already passed is not tested twice. A pull request and its merge into dev are often
+# the same files, and then the later run finds the first one's result.
 
 on:
   pull_request:

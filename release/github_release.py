@@ -20,9 +20,9 @@ when it already holds every file with its SHA-256, which is what a re-run after 
 
 `check` reads the release's assets back and requires exactly those files, each with the SHA-256
 SHA256SUMS gives (GitHub's own digest of each asset; an asset without one is downloaded and
-hashed). `publish` turns the draft into the release with "latest" still off: the repository's
-other product holds GitHub's "latest". `unpublished` fails when the release is out already. Every
-call goes through `gh`. Standard library only.
+hashed). `publish` turns the draft into the release, and GitHub marks it "latest" when it is
+wasiverse's own and not one of its programs'. `unpublished` fails when the release is out already.
+Every call goes through `gh`. Standard library only.
 """
 
 from __future__ import annotations
@@ -256,7 +256,8 @@ def publish(run: Run, repo: str, tag: str, out: Callable[[str], object]) -> None
     if not release.draft:
         out(f"the release of {tag} is already published")
         return
-    code, _ = run(["release", "edit", tag, "--repo", repo, "--draft=false", "--latest=false"])
+    latest = f"--latest={str(tag.startswith('wasiverse-v')).lower()}"
+    code, _ = run(["release", "edit", tag, "--repo", repo, "--draft=false", latest])
     if code != 0:
         raise ReleaseError(f"the draft of {tag} could not be published")
     out(f"published the release of {tag}, not marked latest")

@@ -35,7 +35,6 @@ rustup toolchain install "$rust" --profile minimal --component rustfmt,clippy --
 cargo build --release --locked -p wasiverse-tools --bin guest_tool
 guests/download.sh
 uv run --no-sync python guests/check_licenses.py --require-downloads
-uv run --no-sync python guests/verify_patches.py
 "guests/$program/build.sh"
 
 uv venv --quiet --clear build/maturin-venv

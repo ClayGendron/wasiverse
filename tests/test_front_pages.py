@@ -526,7 +526,7 @@ def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
     workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
     on = workflow[workflow.index("\non:\n") : workflow.index("\npermissions:")]
     assert "  pull_request:\n" in on
-    # A tag with a hyphen after the version is a rehearsal's (`wasiverse-v0.1.0-rc.1`): it
+    # A tag with a hyphen after the version, such as `wasiverse-v0.1.0-rc.1`, tries a release. It
     # publishes nothing, and so no site.
     assert re.findall(r"tags: \[([^\]]*)\]", on) == ['"wasiverse-v*", "!wasiverse-v*-*"']
     assert "branches" not in on

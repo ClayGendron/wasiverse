@@ -4,9 +4,10 @@
 #     GH_TOKEN=... PUBLISH=<true|...> WINDOWS_SERVICE=<none|...> bash release/plan_release.sh
 #
 # It prints the workflow's outputs. A tag must name the tree's own version. A release's tag must be
-# on main and a candidate's, whose version has a hyphen, on dev. Either way dev must have held exactly
-# this source, so nothing is released that skipped it. The files come from a passed build of exactly
-# this source, and without one it fails.
+# on main. A candidate's, whose version has a hyphen, must be on dev. It signs and packs as a release
+# does, and it never publishes, since what PyPI and crates.io take cannot be taken back. Either way
+# dev must have held exactly this source, so nothing is released that skipped it. The files come from
+# a passed build of exactly this source, and without one it fails.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() {
@@ -21,7 +22,7 @@ if [ "$GITHUB_REF_TYPE" = tag ]; then
   [ "$GITHUB_REF_NAME" = "wasiverse-v$version" ] \
     || fail "the tag is $GITHUB_REF_NAME, and the tree's version is $version"
   branch=main
-  case "$version" in *-*) branch=dev ;; esac
+  case "$version" in *-*) branch=dev PUBLISH=false ;; esac
   git merge-base --is-ancestor HEAD "origin/$branch" || fail "$GITHUB_REF_NAME is not on $branch"
   grep -qxF -- "$tree" <<< "$(git log --format=%T origin/dev)" \
     || fail "dev never held the source of $GITHUB_REF_NAME"

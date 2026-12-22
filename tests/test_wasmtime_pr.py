@@ -27,8 +27,6 @@ if args[:2] == ["pr", "list"]:
     print(state["asked"])
 elif args[:2] == ["run", "list"]:
     print(state["runs"])
-elif args[:2] == ["release", "view"]:
-    sys.exit(0 if args[2] in state["released"] else 1)
 elif args[:2] == ["pr", "create"]:
     sys.exit(1 if state.get("refuses") else 0)
 """
@@ -62,6 +60,7 @@ class Watched:
         self.git("add", "-A")
         self.git("commit", "-qm", "dev")
         self.git("push", "-q", "origin", "dev")
+        self.git("push", "-q", "origin", "dev:refs/tags/wasiverse-v1.2.3")
 
     def git(self, *args: str) -> str:
         who = ("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false")
@@ -82,7 +81,7 @@ class Watched:
 
     def run(self, *args: str, **state: object) -> subprocess.CompletedProcess[str]:
         self.calls.write_text("")
-        known = {"asked": 0, "runs": 0, "released": ["wasiverse-v1.2.3"]}
+        known = {"asked": 0, "runs": 0}
         self.state.write_text(json.dumps(known | state))
         env = {
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
@@ -123,7 +122,8 @@ def test_an_offer_moves_the_workspace_and_starts_its_build(tmp_path: Path) -> No
 
 def test_a_version_that_is_not_out_is_kept(tmp_path: Path) -> None:
     watched = Watched(tmp_path)
-    assert watched.run("open", "60.0.1", released=[]).returncode == 0
+    watched.git("push", "-q", "origin", ":refs/tags/wasiverse-v1.2.3")
+    assert watched.run("open", "60.0.1").returncode == 0
     assert watched.offered(":Cargo.toml") == 'version = "1.2.3"'
 
 

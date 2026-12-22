@@ -52,8 +52,12 @@ class Missing(Exception):
 
 
 class Wrong(Exception):
-    """The registry holds something other than the release's, or will not answer; never asked
-    again."""
+    """The registry holds something other than the release's; never asked again."""
+
+
+class NoAnswer(Wrong):
+    """The registry could not be asked. A read-back asks again. Anything else stops, since what the
+    registry holds is not known."""
 
 
 class _SameHost(HTTPRedirectHandler):
@@ -85,12 +89,14 @@ def fetch_url(url: str, accept: str = "application/json") -> tuple[int, bytes]:
 
 
 def get_json(fetch: Fetch, url: str, what: str) -> dict[str, Any]:
-    """The JSON object at `url`; a 404 is Missing, any other failure Wrong."""
+    """The JSON object at `url`. A 404 is Missing, a lost connection or a busy or broken server is
+    NoAnswer, and any other failure is Wrong."""
     status, body = fetch(url)
     if status == 404:
         raise Missing(f"{what} answered 404")
     if status != 200:
-        raise Wrong(f"{what} answered {status or 'no connection'}")
+        kind = NoAnswer if status in (0, 429) or status >= 500 else Wrong
+        raise kind(f"{what} answered {status or 'no connection'}")
     try:
         doc = json.loads(body)
     except ValueError as error:
@@ -182,23 +188,23 @@ def read_back(
     out: Out = print,
 ) -> int:
     """Judge each name until the registry answers: `judge` returns a line saying what holds, or
-    raises Missing (asked again) or Wrong (fails at once). 0 when every name holds, else 1 with one
-    line naming the first that does not."""
+    raises Missing or NoAnswer (asked again) or Wrong (fails at once). 0 when every name holds, else
+    1 with one line naming the first that does not."""
     for name in names:
         for attempt in range(1, tries + 1):
             try:
                 out(judge(name))
                 break
+            except (Missing, NoAnswer) as error:
+                if attempt == tries:
+                    out(f"FAIL: {name}: after {tries} tries, {error}")
+                    return 1
+                out(f"try {attempt} of {tries} for {name}: {error}; again in {wait} seconds")
+                sleep(wait)
             except Wrong as error:
                 out(f"FAIL: {name}: {error}")
                 return 1
             except SHAPE_ERRORS as error:
                 out(f"FAIL: {name}: {_shape(error)}")
                 return 1
-            except Missing as error:
-                if attempt == tries:
-                    out(f"FAIL: {name}: after {tries} tries, {error}")
-                    return 1
-                out(f"try {attempt} of {tries} for {name}: {error}; again in {wait} seconds")
-                sleep(wait)
     return 0

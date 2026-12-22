@@ -82,7 +82,7 @@ def test_an_update_moves_the_manifest_and_the_lock(tmp_path):
 
 def test_a_lock_at_another_version_changes_nothing(tmp_path):
     root = _workspace(tmp_path)
-    before = {n: (root / n).read_bytes() for n in ("Cargo.toml", "Cargo.lock")}
+    before = {n: (root / n).read_bytes() for n in _tool().FILES}
     new = _next_patch(_tool().current(root))
     with pytest.raises(SystemExit, match="locked"):
         _tool().update(root, new, resolve=_resolver(_next_patch(new)))
@@ -116,10 +116,10 @@ def test_a_wasmtime_that_needs_an_older_rust_changes_no_claim(tmp_path):
     assert _oldest_rust(root) == before
 
 
-def test_a_wasmtime_that_needs_more_than_our_own_rust_changes_nothing(tmp_path):
+def test_a_wasmtime_that_needs_more_than_our_own_rust_raises_that_too(tmp_path):
     root = _workspace(tmp_path)
-    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     new = _next_patch(_tool().current(root))
-    with pytest.raises(SystemExit, match=r"needs Rust 1\.999.*rust-toolchain\.toml"):
-        _tool().update(root, new, resolve=_resolver(new, "1.999.0"))
-    assert before == {path: path.read_bytes() for path in before}
+    _tool().update(root, new, resolve=_resolver(new, "1.999"))
+    ours = tomllib.loads((root / "rust-toolchain.toml").read_text())["toolchain"]
+    assert (_oldest_rust(root), ours["channel"]) == ("1.999.0", "1.999.0")
+    assert ours["components"] == ["rustfmt", "clippy"]

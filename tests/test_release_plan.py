@@ -146,10 +146,11 @@ def test_a_release_that_is_out_is_not_made_again(tmp_path: Path) -> None:
     assert "re-run the failed jobs of its own run" in done.stderr
 
 
-def test_a_candidate_is_released_from_dev(tmp_path: Path) -> None:
+def test_a_candidate_on_dev_is_tried_and_never_published(tmp_path: Path) -> None:
+    """What PyPI and crates.io take cannot be taken back, so no setting lets a trial reach them."""
     tree = Tree(tmp_path / "r", "1.2.3-rc.1")
     said = _outputs(tree.plan("dev", "wasiverse-v1.2.3-rc.1", PUBLISH="true"))
-    assert said["publish"] == "true"
+    assert (said["build"], said["publish"]) == ("77", "false")
 
 
 def _notes(version: str, *more: str) -> str:

@@ -2,7 +2,8 @@ name: release
 
 # Publishes a version that build.yml has already built and tested. A tag on main starts it. It finds
 # the build that tested exactly the tag's files, signs the macOS commands, packs those platforms
-# again around them, and attests and publishes every file. It compiles nothing.
+# again around them, and attests and publishes every file. It compiles nothing. A tag on dev whose
+# version has a hyphen tries all of that and publishes nothing.
 #
 # npm is last and waits for a person. A run can only stage the npm packages, and the owner puts them
 # live with release/npm_approve.py. No other registry waits for that.

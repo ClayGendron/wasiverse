@@ -32,7 +32,8 @@ else
   python3 -I release/wasmtime_update.py "$new"
   # A version that is out is never released twice, so the next one is made ready here.
   now="$(version)"
-  if gh release view "wasiverse-v$now" --repo "$repo" > /dev/null 2>&1; then
+  out="$(git ls-remote origin "refs/tags/wasiverse-v$now")"
+  if [ -n "$out" ]; then
     python3 -I release/set_version.py "${now%.*}.$((${now##*.} + 1))"
   fi
   git switch --quiet --create "$branch"

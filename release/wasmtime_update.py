@@ -5,8 +5,9 @@
 The version is written once, in the root `Cargo.toml`. This changes it there, has cargo resolve the
 lock again, and checks that the lock holds that version and no other. When the new version needs a
 newer Rust than the crates claim to build with, the claim is raised, in `Cargo.toml` and on the
-pages that state it. A fault puts every file back as it was, so the workspace is moved whole or not
-at all. Standard library only.
+pages that state it. The Rust that every build uses is raised too when it is older still. A fault
+puts every file back as it was, so the workspace is moved whole or not at all. Uses the
+standard library only.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pathlib import Path
 RELEASE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 # Wasmtime, and the part of it that is read for its version. Both move together.
 PACKAGES = ("wasmtime", "wasmtime-environ")
-FILES = ("Cargo.toml", "Cargo.lock")
+FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
 
 
 def current(root: Path) -> str:
@@ -55,15 +56,17 @@ def _rust(version: str) -> tuple[int, ...]:
 
 
 def _raise_rust(root: Path, needs: str) -> None:
-    """Claim no older Rust than the packages need. The toolchain here must have it too."""
+    """Claim no older Rust than the packages need, and build with no older one."""
+    needs = ".".join([*needs.split("."), "0", "0"][:3])
     text = (root / "Cargo.toml").read_text(encoding="utf-8")
     claimed = str(tomllib.loads(text)["workspace"]["package"]["rust-version"])
     if _rust(needs) <= _rust(claimed):
         return
-    toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))
-    ours = str(toolchain["toolchain"]["channel"])
+    toolchain = (root / "rust-toolchain.toml").read_text(encoding="utf-8")
+    ours = str(tomllib.loads(toolchain)["toolchain"]["channel"])
     if _rust(needs) > _rust(ours):
-        sys.exit(f"ERROR: this Wasmtime needs Rust {needs}, and rust-toolchain.toml has {ours}")
+        toolchain = toolchain.replace(f'channel = "{ours}"', f'channel = "{needs}"')
+        (root / "rust-toolchain.toml").write_text(toolchain, encoding="utf-8")
     line = f'rust-version = "{claimed}"'
     (root / "Cargo.toml").write_text(
         text.replace(line, f'rust-version = "{needs}"'), encoding="utf-8"

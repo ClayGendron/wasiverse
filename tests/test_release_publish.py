@@ -156,6 +156,24 @@ def test_npm_read_back_fails_naming_the_package(tmp_path: Path, fault: str, need
     assert needle in lines[-1], lines
 
 
+def test_a_registry_that_does_not_answer_is_asked_again() -> None:
+    """A lost connection in an hour of waiting is not a wrong release. Before a publish it still
+    stops everything, since what the registry holds is then not known."""
+    common = load("publish_common")
+    answers = [(0, b""), (429, b""), (503, b""), (404, b""), (200, b"{}")]
+
+    def judge(name: str) -> str:
+        common.get_json(lambda _: answers.pop(0), "u", name)
+        return f"ok: {name}"
+
+    lines: list[str] = []
+    code = common.read_back(["a"], judge, wait=0, sleep=lambda _: None, out=lines.append)
+    assert (code, lines[-1]) == (0, "ok: a"), lines
+    for status in (0, 429, 503):
+        with pytest.raises(common.Wrong, match="answered"):
+            common.get_json_or_none(lambda _, s=status: (s, b""), "u", "a")
+
+
 class _Redirects:
     """A loopback server that redirects, or answers a body of a given size."""
 
@@ -860,7 +878,8 @@ class FakeGitHub:
                         del rel["assets"][name]
             return 0, ""
         if args[:2] == ["release", "edit"]:
-            assert "--draft=false" in args and "--latest=false" in args
+            latest = str(args[2].startswith("wasiverse-v")).lower()
+            assert "--draft=false" in args and f"--latest={latest}" in args
             self.releases[args[2]]["draft"] = False
             return 0, ""
         raise AssertionError(f"unexpected gh call {args}")
@@ -890,9 +909,11 @@ def _assets(tmp: Path, files: dict[str, bytes]) -> tuple[Path, Path]:
     return folder, notes
 
 
-def gh_release(fake: Any, verb: str, folder: Path, notes: Path) -> int:
+def gh_release(
+    fake: Any, verb: str, folder: Path, notes: Path, tag: str = "wasiverse-v1.0.0"
+) -> int:
     gr = load("github_release")
-    args = [verb, "--repo", "o/r", "--tag", "wasiverse-v1.0.0"]
+    args = [verb, "--repo", "o/r", "--tag", tag]
     if verb != "publish":
         args += ["--dir", str(folder), "--sums", str(folder / "SHA256SUMS")]
     if verb == "upload":
@@ -900,14 +921,17 @@ def gh_release(fake: Any, verb: str, folder: Path, notes: Path) -> int:
     return int(gr.main(args, run=fake))
 
 
-def test_the_release_is_a_draft_until_whole_then_published_not_latest(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tag", ["wasiverse-v1.0.0", "programs-7"])
+def test_the_release_is_a_draft_until_whole_and_only_wasiverse_is_latest(
+    tmp_path: Path, tag: str
+) -> None:
     fake = FakeGitHub()
     folder, notes = _assets(tmp_path, {"a.tar.gz": b"a", "b.whl": b"b"})
-    assert gh_release(fake, "upload", folder, notes) == 0
-    rel = fake.releases["wasiverse-v1.0.0"]
+    assert gh_release(fake, "upload", folder, notes, tag) == 0
+    rel = fake.releases[tag]
     assert rel["draft"] and set(rel["assets"]) == {"a.tar.gz", "b.whl", "SHA256SUMS"}
-    assert gh_release(fake, "check", folder, notes) == 0
-    assert gh_release(fake, "publish", folder, notes) == 0
+    assert gh_release(fake, "check", folder, notes, tag) == 0
+    assert gh_release(fake, "publish", folder, notes, tag) == 0
     assert not rel["draft"]
     creates = [c for c in fake.calls if c[:2] == ["release", "create"]]
     assert len(creates) == 1
