@@ -93,11 +93,15 @@ def run(script: str, *args: str, env: dict[str, str]) -> subprocess.CompletedPro
 # The entitlements
 
 
-def test_the_entitlements_hold_exactly_unsigned_executable_memory() -> None:
-    # The engine maps its code read-write without MAP_JIT and then turns it read-execute, so the
-    # hardened runtime must allow unsigned executable memory, and nothing else is asked for.
+def test_the_entitlements_hold_what_the_engine_needs_and_no_more() -> None:
+    # The engine makes memory it wrote executable, for code it compiles, and maps a precompiled
+    # program's file as code. That file has no signature of ours, and macOS 27 refuses it unless
+    # library validation is off.
     doc = plistlib.loads((SIGNING / "wasiverse.entitlements").read_bytes())
-    assert doc == {"com.apple.security.cs.allow-unsigned-executable-memory": True}
+    assert doc == {
+        "com.apple.security.cs.allow-unsigned-executable-memory": True,
+        "com.apple.security.cs.disable-library-validation": True,
+    }
 
 
 # The secrets check

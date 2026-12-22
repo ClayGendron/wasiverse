@@ -331,23 +331,6 @@ jobs:
       - name: Run them on the oldest glibc
         if: runner.os == 'Linux'
         run: bash release/check_container.sh "$PLATFORM" build/release-files
-      # The release signs the macOS command with a stricter runtime. A fault in what that runtime
-      # allows would first show after the tag, so a signature with no certificate tries it here.
-      - name: Run the macOS command under the hardened runtime
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          for kind in control entitled; do
-            mkdir -p "build/hardened/$kind"
-            cp "dist/built/$PLATFORM/wasiverse" "build/hardened/$kind/wasiverse"
-            chmod 755 "build/hardened/$kind/wasiverse"
-          done
-          codesign --force --sign - --options runtime build/hardened/control/wasiverse
-          codesign --force --sign - --options runtime \
-            --entitlements release/signing/wasiverse.entitlements build/hardened/entitled/wasiverse
-          sh release/signing/rehearse_macos.sh build/hardened/control/wasiverse \
-            build/hardened/entitled/wasiverse "$GITHUB_STEP_SUMMARY" build/release-files
       - name: Run install.ps1 under both PowerShells
         if: runner.os == 'Windows'
         shell: bash
@@ -377,6 +360,55 @@ jobs:
           name: npm-root
           path: dist/npm-root/
           overwrite: true
+
+  # The release signs the macOS command with a stricter runtime. A fault in what that runtime allows
+  # would first show after the tag, so a signature with no certificate tries it here. What it allows
+  # changes from one macOS to the next, so the newest one GitHub has is tried beside the oldest.
+  hardened:
+    name: Hardened runtime (${{ matrix.runner }})
+    needs: host
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: macos-aarch64 }
+          - { runner: macos-26, platform: macos-aarch64 }
+          - { runner: macos-15-intel, platform: macos-x86_64 }
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-${{ matrix.platform }}
+          path: dist/built/${{ matrix.platform }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-${{ matrix.platform }}
+          path: build/release-files
+          digest-mismatch: error
+      - name: Run the command under the hardened runtime
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.14 python -I release/stage_programs.py --assets build/release-files
+          for kind in control entitled; do
+            mkdir -p "build/hardened/$kind"
+            cp "dist/built/$PLATFORM/wasiverse" "build/hardened/$kind/wasiverse"
+            chmod 755 "build/hardened/$kind/wasiverse"
+          done
+          codesign --force --sign - --options runtime build/hardened/control/wasiverse
+          codesign --force --sign - --options runtime \
+            --entitlements release/signing/wasiverse.entitlements build/hardened/entitled/wasiverse
+          sh release/signing/rehearse_macos.sh build/hardened/control/wasiverse \
+            build/hardened/entitled/wasiverse "$GITHUB_STEP_SUMMARY" build/release-files
 
   # The libraries as the tests need them, with switches that no build that ships has.
   test-libraries:
@@ -490,7 +522,7 @@ jobs:
   # counts a job that was skipped as one that passed.
   build:
     name: build
-    needs: [plan, lint, oldest-rust, rust, compiler, compile, catalog, host, test-libraries, python, node, upstream]
+    needs: [plan, lint, oldest-rust, rust, compiler, compile, catalog, host, hardened, test-libraries, python, node, upstream]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
