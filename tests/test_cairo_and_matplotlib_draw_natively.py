@@ -1,7 +1,7 @@
 """Drawing in the `python` program: cairocffi draws through the cairo built into the program, its
 text in Matplotlib's DejaVu fonts, and fails by name where the sandbox cannot follow; Matplotlib
 finds its own data, its C++ errors reach Python as native's, and its solvers and contours run on
-one thread.
+one thread; Pillow goes on after a broken JPEG and after a division that overflows.
 """
 
 from __future__ import annotations
@@ -347,4 +347,34 @@ def test_a_broken_jpeg_raises_and_the_next_decodes(artifacts_ready: Path, tmp_pa
         f"{golden[0].decode()}\n"
         "jpg True\n"
         "savefig JPEG RGB (200, 150)\n"
+    )
+
+
+# The lowest 32-bit integer over -1 does not fit in 32 bits, and WebAssembly traps on the
+# instruction that divides them, which ends the run. The second pixel is ordinary arithmetic.
+IMAGE_MATH = """
+from PIL import Image, ImageMath
+low = Image.new("I", (2, 1), -(2**31))
+low.putpixel((1, 0), 7)
+divisor = Image.new("I", (2, 1), -1)
+divisor.putpixel((1, 0), 2)
+for name, compute in {
+    "divide": lambda args: args["a"] / args["b"],
+    "modulo": lambda args: args["a"] % args["b"],
+    "divide by a number": lambda args: args["a"] / -1,
+    "modulo a number": lambda args: args["a"] % -1,
+}.items():
+    out = ImageMath.lambda_eval(compute, a=low, b=divisor)
+    print(name, out.mode, out.getpixel((0, 0)), out.getpixel((1, 0)))
+"""
+
+
+def test_an_image_division_that_overflows_does_not_end_the_run(artifacts_ready: Path) -> None:
+    """ImageMath divides the lowest 32-bit integer by -1, and takes its remainder, in a run that
+    goes on. The quotient stays the lowest integer, and the remainder is 0."""
+    assert printed(python(IMAGE_MATH)) == (
+        "divide I -2147483648 3\n"
+        "modulo I 0 1\n"
+        "divide by a number I -2147483648 -7\n"
+        "modulo a number I 0 0\n"
     )
