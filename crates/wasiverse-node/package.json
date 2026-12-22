@@ -1,6 +1,6 @@
 {
   "name": "wasiverse",
-  "version": "0.1.0",
+  "version": "0.1.1-rc.1",
   "description": "Zero-dependency Node 22 and Bun 1.2 WebAssembly sandbox runtime backed by wasiverse-core",
   "license": "Apache-2.0",
   "homepage": "https://claygendron.github.io/wasiverse/",
@@ -45,11 +45,11 @@
   },
   "dependencies": {},
   "optionalDependencies": {
-    "@wasiverse/native-linux-x86_64": "0.1.0",
-    "@wasiverse/native-linux-aarch64": "0.1.0",
-    "@wasiverse/native-macos-x86_64": "0.1.0",
-    "@wasiverse/native-macos-aarch64": "0.1.0",
-    "@wasiverse/native-windows-x86_64": "0.1.0",
-    "@wasiverse/native-windows-aarch64": "0.1.0"
+    "@wasiverse/native-linux-x86_64": "0.1.1-rc.1",
+    "@wasiverse/native-linux-aarch64": "0.1.1-rc.1",
+    "@wasiverse/native-macos-x86_64": "0.1.1-rc.1",
+    "@wasiverse/native-macos-aarch64": "0.1.1-rc.1",
+    "@wasiverse/native-windows-x86_64": "0.1.1-rc.1",
+    "@wasiverse/native-windows-aarch64": "0.1.1-rc.1"
   }
 }
