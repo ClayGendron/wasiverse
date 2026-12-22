@@ -6,7 +6,7 @@ In this tutorial you build one loop in Rust, for one conversation about overdue 
 
 This lesson is also written for [Python](agent-loop.md) and [Node and Bun](agent-loop-node.md).
 
-You need Rust 1.97 or later, with wasiverse added by `cargo add wasiverse` and Python downloaded by `wv.download(&["python"])`, as [Your First Run in Rust](first-run-rust.md) shows. This program makes the download call itself, in `main`, so it needs a network connection the first time. Make a project and add two crates.
+You need Rust 1.98 or later, with wasiverse added by `cargo add wasiverse` and Python downloaded by `wv.download(&["python"])`, as [Your First Run in Rust](first-run-rust.md) shows. This program makes the download call itself, in `main`, so it needs a network connection the first time. Make a project and add two crates.
 
 ```sh
 cargo new agent-loop
