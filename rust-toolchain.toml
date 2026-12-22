@@ -1,0 +1,6 @@
+# The one Rust every build here uses, on a person's machine, in CI, and for a release. The published
+# crates build with the older `rust-version` in Cargo.toml too, and CI checks that they do.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
