@@ -1,0 +1,815 @@
+[fault-clock]
+# A fault of the program. POSIX::clock counts nanoseconds in 32 bits, so it is below 0 when a run is
+# 2 seconds old, which a slow machine sees. The sandbox also has no time zones, so 2 more fail.
+shows: tzset
+ext/POSIX/t/time.t 28-29
+
+[fault-empty-name]
+# A fault of the program. An empty file name opens the current folder, where it should name no
+# file.
+shows: isa 'autodie::exception'
+cpan/autodie/t/open.t 14
+
+[other-systems]
+# It is for another system, and says so or needs what only that system has.
+shows: left itself out|FsType|Can't locate Win32|bad salt|telldir
+cpan/ExtUtils-MakeMaker/t/04-xs-rpath-darwin.t
+cpan/ExtUtils-MakeMaker/t/MM_BeOS.t
+cpan/ExtUtils-MakeMaker/t/MM_Cygwin.t
+cpan/ExtUtils-MakeMaker/t/MM_NW5.t
+cpan/ExtUtils-MakeMaker/t/MM_OS2.t
+cpan/ExtUtils-MakeMaker/t/MM_VMS.t
+cpan/ExtUtils-MakeMaker/t/MM_Win32.t
+cpan/ExtUtils-PL2Bat/t/make_executable.t
+cpan/File-Path/t/Path_win32.t
+dist/PathTools/t/win32.t
+dist/Tie-File/t/21_win32.t
+t/lib/cygwin.t
+t/win32/ 197
+
+[source-tree]
+# It checks the files of Perl's source, and needs git, a native Perl, or a file that only the
+# authors have.
+shows: left itself out|is not available in the wasi-perl sandbox|No such file
+cpan/ExtUtils-MakeMaker/t/00compile.t
+t/porting/FindExt.t
+t/porting/args_assert.t
+t/porting/authors.t
+t/porting/bench.t
+t/porting/bench_selftest.t
+t/porting/checkcfgvar.t
+t/porting/cmp_version.t
+t/porting/copyright.t
+t/porting/cpphdrcheck.t
+t/porting/diag.t
+t/porting/dual-life.t
+t/porting/exec-bit.t
+t/porting/extrefs.t
+t/porting/globvar.t
+t/porting/libperl.t
+t/porting/maintainers.t
+t/porting/manifest.t
+t/porting/perlfunc.t
+t/porting/pod_rules.t
+t/porting/podcheck.t
+t/porting/regen.t
+t/porting/ss_dup.t
+t/porting/test_testlist.t
+t/porting/update_authors.t
+t/porting/utils.t
+
+[own-harness]
+# It leaves itself out of the tests that run as part of Perl's own.
+shows: left itself out
+cpan/Encode/t/piconv.t
+cpan/Locale-Maketext-Simple/t/2-load_po_without_i_default.t
+cpan/Locale-Maketext-Simple/t/3-load_po_with_i_default.t
+cpan/Test-Harness/t/compat/nonumbers.t
+
+[asked-for]
+# It runs only when a variable asks for it, since it is long, needs a network, or is for the
+# author of the module.
+shows: left itself out
+cpan/CPAN/t/32pushyhttps.t
+cpan/Compress-Raw-Zlib/t/07bufsize.t
+cpan/IO-Compress/t/020isize.t
+cpan/IO-Compress/t/101truncate-bzip2.t
+cpan/IO-Compress/t/101truncate-deflate.t
+cpan/IO-Compress/t/101truncate-gzip.t
+cpan/IO-Compress/t/101truncate-rawdeflate.t
+cpan/IO-Compress/t/101truncate-zip.t
+cpan/IO-Compress/t/105oneshot-zip-store-only.t
+cpan/IO-Compress/t/106prime-bzip2.t
+cpan/IO-Compress/t/106prime-deflate.t
+cpan/IO-Compress/t/106prime-gzip.t
+cpan/IO-Compress/t/106prime-rawdeflate.t
+cpan/IO-Compress/t/106prime-zip.t
+cpan/IPC-Cmd/t/02_Interactive.t
+cpan/PerlIO-via-QuotedPrint/t/changes.t
+cpan/PerlIO-via-QuotedPrint/t/critic.t
+cpan/PerlIO-via-QuotedPrint/t/pod.t
+cpan/PerlIO-via-QuotedPrint/t/pod_coverage.t
+cpan/Pod-Perldoc/t/pod.t
+cpan/Test-Simple/t/Legacy/Regression/789-read-only.t
+cpan/Test-Simple/t/Test2/regression/ipc_files_abort_exit.t
+cpan/Test-Simple/t/acceptance/Workflow-Acceptance.t
+cpan/Test-Simple/t/regression/132-bool.t
+cpan/Text-Balanced/t/94_changes.t
+cpan/Text-Balanced/t/95_critic.t
+cpan/Text-Balanced/t/96_pmv.t
+cpan/Text-Balanced/t/97_pod.t
+cpan/Text-Balanced/t/98_pod_coverage.t
+cpan/Time-Piece/t/02core_dst.t
+cpan/Time-Piece/t/06large.t
+cpan/Time-Piece/t/09locales.t
+cpan/autodie/t/version.t
+cpan/podlators/t/docs/
+cpan/podlators/t/style/
+dist/Net-Ping/t/190_alarm.t
+dist/Net-Ping/t/200_ping_tcp.t
+dist/Net-Ping/t/250_ping_hires.t
+dist/Net-Ping/t/300_ping_stream.t
+dist/Net-Ping/t/400_ping_syn.t
+dist/Net-Ping/t/410_syn_host.t
+dist/Net-Ping/t/420_ping_syn_port.t
+lib/Unicode/testnorm.t
+t/io/eintr_print.t
+t/op/dump.t
+
+[not-written]
+# It leaves itself out on every system, since it is not written yet, or since it tests just that.
+shows: left itself out
+cpan/IO-Compress/t/109merge-zip.t
+cpan/Test-Simple/t/Legacy/plan_skip_all.t
+cpan/Test-Simple/t/Legacy/strays.t
+cpan/Test-Simple/t/Test2/acceptance/try_it_skip.t
+cpan/Test-Simple/t/modules/Tools/Spec.t
+cpan/Test-Simple/t/modules/Workflow.t
+cpan/Test-Simple/t/modules/Workflow/BlockBase.t
+cpan/Test-Simple/t/modules/Workflow/Build.t
+cpan/Test-Simple/t/modules/Workflow/Runner.t
+cpan/Test-Simple/t/modules/Workflow/Task.t
+cpan/Test-Simple/t/modules/Workflow/Task/Group.t
+t/test_pl/plan_skip_all.t
+
+[memory]
+# It needs more than the 4 GB that a 32-bit program can reach.
+shows: left itself out|Regexp out of space|APItest
+dist/Data-Dumper/t/huge.t
+dist/Storable/t/huge.t
+dist/Storable/t/hugeids.t
+t/bigmem/
+
+[devices]
+# The sandbox has no /dev/null and no /dev/tty.
+shows: left itself out|Operation not permitted
+cpan/Test-Harness/t/compat/test-harness-compat.t
+dist/ExtUtils-CBuilder/t/00-have-compiler.t 2
+dist/Storable/t/code.t 35
+dist/Storable/t/forgive.t 2
+dist/Term-ReadLine/t/ReadLine-STDERR.t
+lib/perl5db.t
+
+[time-zone]
+# The sandbox has no time zones, so a change of TZ changes nothing.
+shows: TZ|tzset|-18000
+cpan/Time-Piece/t/02core.t 98
+t/op/time.t 71
+
+[unsaid]
+# It starts another Perl, as those under processes do, but catches the refusal, or has closed the
+# output that would tell of it.
+shows: results of|not ok: (8|27)|pipe\(PVBM|simple lives
+cpan/Test-Harness/t/compat/failure.t 2
+dist/IO/t/io_dup.t 1
+t/comp/colon.t 23
+t/io/crlf_through.t
+t/io/dup.t 1
+t/io/pvbm.t 26
+t/op/die_exit.t
+t/op/override.t 30
+t/op/recurse.t 27
+t/re/substT.t 161
+t/re/subst_wamp.t 161
+t/run/cloexec.t 2
+
+[built-tree]
+# It reads what a build of Perl leaves in its tree, or needs make and a compiler.
+shows: left itself out|TestProp|perlxs\.pod
+cpan/ExtUtils-Constant/t/Constant.t
+cpan/ExtUtils-Install/t/InstallWithMM.t
+cpan/ExtUtils-MakeMaker/t/INSTALL_BASE.t
+cpan/ExtUtils-MakeMaker/t/PL_FILES.t
+cpan/ExtUtils-MakeMaker/t/basic.t
+cpan/ExtUtils-MakeMaker/t/echo.t
+cpan/ExtUtils-MakeMaker/t/min_perl_version.t
+cpan/ExtUtils-MakeMaker/t/miniperl.t
+cpan/ExtUtils-MakeMaker/t/pm_to_blib.t
+cpan/ExtUtils-MakeMaker/t/recurs.t
+cpan/ExtUtils-MakeMaker/t/several_authors.t
+cpan/ExtUtils-MakeMaker/t/unicode.t
+dist/ExtUtils-CBuilder/t/01-basic.t
+dist/ExtUtils-CBuilder/t/02-link.t
+dist/ExtUtils-CBuilder/t/03-cplusplus.t
+dist/ExtUtils-ParseXS/t/001-basic.t 26
+lib/ExtUtils/t/Embed.t
+lib/h2ph.t
+lib/h2xs.t
+lib/perlbug.t
+t/re/uniprops01.t
+t/re/uniprops02.t
+t/re/uniprops03.t
+t/re/uniprops04.t
+t/re/uniprops05.t
+t/re/uniprops06.t
+t/re/uniprops07.t
+t/re/uniprops08.t
+t/re/uniprops09.t
+t/re/uniprops10.t
+
+[processes]
+# It starts another Perl or another program, such as diff or gzip, or makes a pipe to one, which
+# the sandbox refuses.
+shows: \b(backticks|system|exec|open|pipe|waitpid|kill) is not available|Can't find a perl to use|left itself out|not yet locatable
+cpan/Archive-Tar/t/08_ptargrep.t
+cpan/Archive-Tar/t/10_ptar.t
+cpan/AutoLoader/t/02AutoSplit.t 1
+cpan/Config-Perl-V/t/10_base.t 21
+cpan/Encode/t/Unicode_trailing_nul.t
+cpan/ExtUtils-MakeMaker/t/02-xsdynamic.t
+cpan/ExtUtils-MakeMaker/t/03-xsstatic.t
+cpan/ExtUtils-MakeMaker/t/FIRST_MAKEFILE.t 2
+cpan/ExtUtils-MakeMaker/t/INST.t 3
+cpan/ExtUtils-MakeMaker/t/INST_PREFIX.t 3
+cpan/ExtUtils-MakeMaker/t/Liblist.t 2
+cpan/ExtUtils-MakeMaker/t/VERSION_FROM.t
+cpan/ExtUtils-MakeMaker/t/WriteEmptyMakefile.t 4
+cpan/ExtUtils-MakeMaker/t/build_man.t 4
+cpan/ExtUtils-MakeMaker/t/oneliner.t 1
+cpan/ExtUtils-MakeMaker/t/pm.t 4
+cpan/ExtUtils-MakeMaker/t/postamble.t 3
+cpan/ExtUtils-MakeMaker/t/prereq.t 4
+cpan/ExtUtils-MakeMaker/t/prereq_print.t 2
+cpan/ExtUtils-MakeMaker/t/split_command.t
+cpan/ExtUtils-MakeMaker/t/vstrings.t 29
+cpan/ExtUtils-MakeMaker/t/writemakefile_args.t 4
+cpan/Filter-Util-Call/t/call.t
+cpan/Filter-Util-Call/t/rt_54452-rebless.t
+cpan/IO-Compress/t/011-streamzip.t 1
+cpan/IO-Compress/t/050interop-gzip.t
+cpan/IO-Zlib/t/external.t
+cpan/Pod-Usage/t/pod/headwithmarkup.t
+cpan/Pod-Usage/t/pod/pod2usage2.t 1
+cpan/Pod-Usage/t/pod/selectheaders.t
+cpan/Pod-Usage/t/pod/selectsections.t
+cpan/Term-Cap/test.pl
+cpan/Test-Harness/t/compat/env.t
+cpan/Test-Harness/t/compat/env_opts.t
+cpan/Test-Harness/t/compat/inc-propagation.t
+cpan/Test-Harness/t/compat/inc_taint.t
+cpan/Test-Harness/t/compat/regression.t
+cpan/Test-Harness/t/compat/subclass.t
+cpan/Test-Harness/t/compat/switches.t
+cpan/Test-Harness/t/file.t 3
+cpan/Test-Harness/t/harness-subclass.t 11
+cpan/Test-Harness/t/harness.t 44
+cpan/Test-Harness/t/iterators.t 41
+cpan/Test-Harness/t/multiplexer.t 14
+cpan/Test-Harness/t/nofork-mux.t 14
+cpan/Test-Harness/t/parse.t 232
+cpan/Test-Harness/t/parser-config.t 2
+cpan/Test-Harness/t/parser-subclass.t 1
+cpan/Test-Harness/t/perl5lib.t
+cpan/Test-Harness/t/process.t
+cpan/Test-Harness/t/proverun.t 2
+cpan/Test-Harness/t/regression.t 1041
+cpan/Test-Harness/t/source_handler.t 36
+cpan/Test-Harness/t/taint.t
+cpan/Test-Harness/t/testargs.t
+cpan/Test-Harness/t/unicode.t 5
+cpan/Test-Simple/t/Legacy/exit.t
+cpan/autodie/t/exec.t
+cpan/autodie/t/kill.t
+cpan/autodie/t/no-default.t
+cpan/libnet/t/hostname.t
+dist/Carp/t/Carp.t 39
+dist/Carp/t/stack_after_err.t
+dist/Devel-SelfStubber/t/Devel-SelfStubber.t 6
+dist/ExtUtils-ParseXS/t/002-more.t 1
+dist/IO/t/gh17447.t
+dist/IO/t/io_taint.t 4
+dist/PathTools/t/rel2abs2rel.t
+dist/Safe/t/safeops.t 426
+ext/B/t/concise.t 1
+ext/B/t/o.t 1
+ext/B/t/optree_check.t 17
+ext/B/t/optree_concise.t 19
+ext/B/t/optree_constants.t 81
+ext/B/t/optree_misc.t 4
+ext/B/t/optree_samples.t 17
+ext/B/t/optree_sort.t 3
+ext/B/t/optree_specials.t 1
+ext/B/t/optree_varinit.t 9
+ext/B/t/showlex.t
+ext/B/t/strict.t
+ext/B/t/sv_stash.t
+ext/B/t/terse.t 15
+ext/Devel-Peek/t/Peek.t 136
+ext/File-Glob/t/taint.t 1
+ext/IPC-Open3/t/fd.t
+ext/POSIX/t/mb.t 2
+ext/Pod-Functions/t/Functions.t 8
+ext/Pod-Html/t/htmldir3.t 1
+ext/re/t/intflags.t
+ext/re/t/lexical_debug.t
+ext/re/t/regop.t
+lib/B/Deparse.t 301
+lib/Config.t 147
+lib/English.t 6
+lib/FileHandle.t 10
+lib/Pod/t/Usage.t 5
+lib/Tie/Array/splice.t 33
+lib/Tie/Array/std.t 72
+lib/builtin.t 200
+lib/charnames.t
+lib/diagnostics.t 25
+lib/feature.t
+lib/open.t 10
+lib/overload.t 5011
+lib/source/source_encoding.t
+lib/strict.t
+lib/subs.t
+lib/utf8.t 15
+lib/warnings.t
+t/base/term.t 1
+t/comp/hints.t 30
+t/comp/multiline.t 4
+t/comp/parser_run.t
+t/io/argv.t
+t/io/bom.t
+t/io/data.t
+t/io/errno.t
+t/io/fflush.t 1
+t/io/fs.t
+t/io/inplace.t
+t/io/iprefix.t
+t/io/layers.t 49
+t/io/open.t 1
+t/io/perlio.t 46
+t/io/tell.t 35
+t/io/through.t
+t/japh/abigail.t 49
+t/lib/croak.t
+t/lib/no_load.t
+t/lib/overload_fallback.t 2
+t/lib/universal.t
+t/mro/basic.t 61
+t/mro/package_aliases.t 4
+t/mro/package_aliases_utf8.t 4
+t/op/anonsub.t
+t/op/array.t 72
+t/op/attrs.t
+t/op/blocks.t
+t/op/bop.t 166
+t/op/caller.t 32
+t/op/chdir.t 23
+t/op/closure.t 50
+t/op/cmpchain.t 1749
+t/op/concat2.t 2
+t/op/coresubs.t 1103
+t/op/current_sub.t 21
+t/op/dbm.t
+t/op/debug.t
+t/op/die.t 25
+t/op/die_unwind.t 12
+t/op/each.t 57
+t/op/eval.t 99
+t/op/exec.t
+t/op/glob.t
+t/op/goto.t 6
+t/op/groups.t
+t/op/gv.t 93
+t/op/heredoc.t 1
+t/op/hexfp.t 123
+t/op/hook/require.t
+t/op/incfilter.t 12
+t/op/join.t 41
+t/op/kill0.t
+t/op/lc.t 131
+t/op/leaky-magic.t 2
+t/op/lex.t 4
+t/op/lex_assign.t
+t/op/lexsub.t 21
+t/op/list.t 71
+t/op/magic.t 60
+t/op/method.t 97
+t/op/multideref.t 64
+t/op/my_stash.t 7
+t/op/pack.t 4177
+t/op/packagev.t 301
+t/op/print.t
+t/op/range.t 161
+t/op/readdir.t 12
+t/op/readline.t 3
+t/op/ref.t 127
+t/op/repeat.t 47
+t/op/require_errors.t 57
+t/op/reset.t 34
+t/op/runlevel.t
+t/op/smartmatch.t 349
+t/op/sort.t 164
+t/op/splice.t 33
+t/op/split.t 31
+t/op/sprintf2.t 1393
+t/op/srand.t 3
+t/op/stash.t
+t/op/stash_parse_gv.t
+t/op/stat.t 30-31
+t/op/sub.t 11
+t/op/sub_lval.t 133
+t/op/substr.t 389
+t/op/taint.t 317
+t/op/tie.t
+t/op/tr.t 224
+t/op/tr_latin1.t
+t/op/undef.t 74
+t/op/universal.t 112
+t/op/utf8cache.t
+t/op/utftaint.t 86
+t/op/waitpid.t
+t/op/warn.t 18
+t/op/while.t 25
+t/op/write.t 477
+t/re/anyof.t
+t/re/bigfuzzy_not_utf8.t
+t/re/pat.t 669
+t/re/pat_advanced.t 1341
+t/re/pat_psycho.t 13
+t/re/pat_re_eval.t 440
+t/re/pat_rt_report.t 143
+t/re/recompile.t
+t/re/reg_60508.t
+t/re/reg_eval.t
+t/re/reg_eval_scope.t
+t/re/regex_sets.t 76
+t/re/regexp_unicode_prop.t 1108
+t/re/script_run.t 186
+t/re/speed.t 25
+t/re/subst.t 161
+t/run/exit.t
+t/run/fresh_perl.t
+t/run/locale.t
+t/run/script.t
+t/run/switch-I-and-M.t
+t/run/switchC.t
+t/run/switchF1.t
+t/run/switchF2.t
+t/run/switchI.t 2
+t/run/switchM.t
+t/run/switchd.t
+t/run/switches.t
+t/run/switcht.t 1
+t/run/switchx.t
+t/run/todo.t 1
+t/test_pl/tempfile.t 16
+t/uni/attrs.t
+t/uni/gv.t 77
+t/uni/method.t 24
+t/uni/overload.t 192
+t/uni/parser.t 51
+t/uni/upper.t 1
+
+[signals]
+# It handles, sends, or blocks a signal, or sets an alarm, which the sandbox refuses.
+shows: SIG\w+ is not available|(kill|alarm) is not available|failed to add signal|left itself out
+cpan/CPAN/t/01loadme.t
+cpan/CPAN/t/02nox.t 1
+cpan/HTTP-Tiny/t/020_headers.t 3
+cpan/HTTP-Tiny/t/040_content.t
+cpan/HTTP-Tiny/t/050_chunked_body.t
+cpan/HTTP-Tiny/t/100_get.t 103
+cpan/HTTP-Tiny/t/101_head.t
+cpan/HTTP-Tiny/t/102_put.t
+cpan/HTTP-Tiny/t/103_delete.t
+cpan/HTTP-Tiny/t/104_post.t
+cpan/HTTP-Tiny/t/110_mirror.t 5
+cpan/HTTP-Tiny/t/130_redirect.t 6
+cpan/HTTP-Tiny/t/150_post_form.t
+cpan/HTTP-Tiny/t/161_basic_auth.t
+cpan/HTTP-Tiny/t/162_proxy_auth.t
+cpan/Math-BigInt/t/bigrat.t 166
+cpan/Test-Simple/t/Test2/acceptance/try_it_fork.t
+cpan/Test-Simple/t/Test2/acceptance/try_it_threads.t
+cpan/Test-Simple/t/Test2/behavior/err_var.t 2
+cpan/Test-Simple/t/Test2/behavior/ipc_wait_timeout.t
+cpan/Test-Simple/t/Test2/modules/API.t 86
+cpan/Test-Simple/t/Test2/modules/API/Breakage.t 13
+cpan/Test-Simple/t/Test2/modules/API/Instance.t 87
+cpan/Test-Simple/t/Test2/modules/API/Stack.t 26
+cpan/Test-Simple/t/Test2/modules/Hub.t 8
+cpan/Test-Simple/t/Test2/modules/IPC.t 3
+cpan/Test-Simple/t/Test2/modules/IPC/ 17
+cpan/Test-Simple/t/Test2/modules/Tools/Tiny.t 57
+cpan/Test-Simple/t/Test2/regression/693_ipc_ordering.t
+cpan/Test-Simple/t/Test2/regression/746-forking-subtest.t
+cpan/Test-Simple/t/acceptance/OO.t 10
+cpan/Test-Simple/t/acceptance/Tools.t 2
+cpan/Test-Simple/t/acceptance/Workflow-Acceptance2.t 2
+cpan/Test-Simple/t/acceptance/Workflow-Acceptance3.t 1
+cpan/Test-Simple/t/acceptance/Workflow-Acceptance4.t 1
+cpan/Test-Simple/t/acceptance/Workflow-Acceptance5.t 2
+cpan/Test-Simple/t/acceptance/skip.t
+cpan/Test-Simple/t/acceptance/spec.t 2
+cpan/Test-Simple/t/behavior/ 44
+cpan/Test-Simple/t/modules/AsyncSubtest.t 14
+cpan/Test-Simple/t/modules/Tools/AsyncSubtest.t 7
+cpan/Test-Simple/t/regression/async_subtest_missing_parent.t 1
+cpan/Test-Simple/t/regression/fork_first.t
+cpan/Test-Simple/t/regression/skip_reason_object_ipc.t
+cpan/Text-ParseWords/t/ParseWords.t 26
+cpan/autodie/t/recv.t
+cpan/libnet/t/datasend.t 1
+dist/Math-Complex/
+dist/Safe/t/safesig.t
+dist/Tie-File/t/29_downcopy.t 2
+dist/Tie-File/t/29a_upcopy.t 1
+dist/Time-HiRes/t/itimer.t
+ext/POSIX/t/posix.t 6
+ext/POSIX/t/sigaction.t
+ext/POSIX/t/sigset.t 380
+ext/POSIX/t/wrappers.t 3
+lib/DB.t 105
+lib/sigtrap.t 6
+t/io/closepid.t
+t/io/errnosig.t
+t/io/openpid.t
+t/mro/recursion_c3.t
+t/mro/recursion_c3_utf8.t
+t/mro/recursion_dfs.t
+t/mro/recursion_dfs_utf8.t
+t/op/local.t 236
+t/op/sigdispatch.t
+t/op/signame_canonical.t
+
+[signals-unsaid]
+# It handles a signal or sets an alarm, as those under signals do, but catches the refusal.
+shows: left itself out: $|request data|Keep-alive|version < 0\.95|proper exception
+cpan/CPAN/t/03pkgs.t 9
+cpan/HTTP-Tiny/t/160_cookies.t
+cpan/HTTP-Tiny/t/170_keepalive.t 5
+cpan/Term-Table/t/issue-9.t 5
+dist/Tie-File/t/24_cache_loop.t
+
+[no-fork]
+# It leaves itself out, since there is no fork, pipe, or alarm.
+shows: left itself out
+cpan/File-Temp/t/fork.t
+cpan/Socket/t/socketpair.t
+cpan/Test-Harness/t/nofork.t
+cpan/Test-Simple/t/Legacy/Builder/fork_with_new_stdout.t
+cpan/Test-Simple/t/Legacy/fork.t
+cpan/Test-Simple/t/Legacy/subtest/fork.t
+cpan/Test-Simple/t/regression/291-async-subtest-done-testing.t
+cpan/libnet/t/nntp_ipv6.t
+cpan/libnet/t/pop3_ipv6.t
+cpan/libnet/t/smtp_ipv6.t
+dist/IO/t/io_multihomed.t
+dist/IO/t/io_pipe.t
+dist/IO/t/io_sock.t
+dist/IO/t/io_unix.t
+dist/Time-HiRes/t/ualarm.t
+ext/IPC-Open3/t/IPC-Open2.t
+ext/IPC-Open3/t/IPC-Open3.t
+ext/POSIX/t/waitpid.t
+t/io/eintr.t
+t/io/pipe.t
+t/op/alarm.t
+t/op/fork.t
+t/op/getppid.t
+t/op/readline_nb.t
+t/op/setpgrpstack.t
+t/op/sigsystem.t
+t/run/runenv.t
+t/run/runenv_hashseed.t
+t/run/runenv_randseed.t
+
+[threads]
+# The program is built without threads.
+shows: left itself out
+cpan/Digest-MD5/t/threads.t
+cpan/Memoize/t/threadsafe.t
+cpan/Test-Simple/t/Legacy/Regression/637.t
+cpan/Test-Simple/t/Legacy/Regression/683_thread_todo.t
+cpan/Test-Simple/t/Legacy/is_deeply_with_threads.t
+cpan/Test-Simple/t/Legacy/subtest/threads.t
+cpan/Test-Simple/t/Legacy/threads.t
+cpan/Test-Simple/t/Legacy_And_Test2/thread_init_warning.t
+cpan/Test-Simple/t/Test2/behavior/disable_ipc_d.t
+cpan/Tie-RefHash/t/threaded.t
+dist/Storable/t/threads.t
+ext/File-Glob/t/threads.t
+ext/PerlIO-encoding/t/threads.t
+ext/PerlIO-via/t/thread.t
+lib/Thread.t
+lib/locale_threads.t
+t/class/threads.t
+t/op/getpid.t
+t/op/index_thr.t
+t/op/substr_thr.t
+t/op/threads-dirh.t
+t/op/threads.t
+t/re/pat_advanced_thr.t
+t/re/pat_psycho_thr.t
+t/re/pat_re_eval_thr.t
+t/re/pat_rt_report_thr.t
+t/re/pat_special_cc_thr.t
+t/re/pat_thr.t
+t/re/reg_email_thr.t
+t/re/regexp_qr_embed_thr.t
+t/re/regexp_unicode_prop_thr.t
+t/re/speed_thr.t
+t/re/stclass_threads.t
+t/re/user_prop_race_thr.t
+
+[sockets]
+# The sandbox gives no sockets, and no list of hosts, services, or protocols.
+shows: left itself out|Unsupported socket function|IO::Socket::errstr
+cpan/HTTP-Tiny/t/190_find_CA.t
+cpan/IO-Socket-IP/t/01local-client-v4.t
+cpan/IO-Socket-IP/t/02local-server-v4.t
+cpan/IO-Socket-IP/t/03local-cross-v4.t
+cpan/IO-Socket-IP/t/04local-client-v6.t
+cpan/IO-Socket-IP/t/05local-server-v6.t
+cpan/IO-Socket-IP/t/06local-cross-v6.t
+cpan/IO-Socket-IP/t/11sockopts.t
+cpan/IO-Socket-IP/t/12port-fallback.t
+cpan/IO-Socket-IP/t/13addrinfo.t
+cpan/IO-Socket-IP/t/14fileno.t
+cpan/IO-Socket-IP/t/15io-socket.t
+cpan/IO-Socket-IP/t/16v6only.t
+cpan/IO-Socket-IP/t/17gai-flags.t
+cpan/IO-Socket-IP/t/18fdopen.t
+cpan/IO-Socket-IP/t/19no-addrs.t
+cpan/IO-Socket-IP/t/20subclass.t
+cpan/IO-Socket-IP/t/21as-inet.t
+cpan/IO-Socket-IP/t/22timeout.t
+cpan/IO-Socket-IP/t/30nonblocking-connect.t
+cpan/IPC-Cmd/t/01_IPC-Cmd.t 317
+cpan/Socket/t/Socket.t
+cpan/Socket/t/getaddrinfo.t
+cpan/Socket/t/getnameinfo.t 8
+cpan/Socket/t/ip_mreq.t
+cpan/Socket/t/ipv6_mreq.t
+cpan/libnet/t/ftp.t
+cpan/libnet/t/nntp.t
+cpan/libnet/t/nntp_ssl.t
+cpan/libnet/t/pop3_ssl.t
+cpan/libnet/t/smtp.t
+cpan/libnet/t/smtp_ssl.t
+cpan/libnet/t/time.t 2
+dist/IO/t/cachepropagate-tcp.t
+dist/IO/t/cachepropagate-udp.t
+dist/IO/t/cachepropagate-unix.t
+dist/IO/t/io_sel.t 23
+dist/IO/t/io_sock_errstr.t 1
+dist/IO/t/io_udp.t
+dist/IO/t/io_xs.t 11
+dist/Net-Ping/t/001_new.t
+dist/Net-Ping/t/010_pingecho.t
+dist/Net-Ping/t/110_icmp_inst.t
+dist/Net-Ping/t/120_udp_inst.t
+dist/Net-Ping/t/130_tcp_inst.t
+dist/Net-Ping/t/140_stream_inst.t
+dist/Net-Ping/t/150_syn_inst.t
+dist/Net-Ping/t/450_service.t
+dist/Net-Ping/t/500_ping_icmp.t
+dist/Net-Ping/t/501_ping_icmpv6.t
+dist/Net-Ping/t/510_ping_udp.t 1
+dist/Net-Ping/t/520_icmp_ttl.t
+lib/Net/ 1
+t/io/semctl.t
+t/io/socket.t
+t/io/socketpair.t
+t/op/coreamp.t 21
+
+[modules]
+# It needs a module that Perl's own source does not have, or that the program is built without.
+shows: left itself out
+cpan/Archive-Tar/t/99_pod.t
+cpan/Compress-Raw-Bzip2/t/99pod.t
+cpan/IO-Compress/t/999pod.t
+cpan/IO-Socket-IP/t/99pod.t
+cpan/Memoize/t/tie_db.t
+cpan/Memoize/t/tie_gdbm.t
+cpan/Memoize/t/tie_ndbm.t
+cpan/Memoize/t/tie_odbm.t
+cpan/autodie/t/import-into.t
+cpan/bignum/t/backend-gmp-bigfloat.t
+cpan/bignum/t/backend-gmp-bigint.t
+cpan/bignum/t/backend-gmp-bignum.t
+cpan/bignum/t/backend-gmp-bigrat.t
+cpan/bignum/t/backend-pari-bigfloat.t
+cpan/bignum/t/backend-pari-bigint.t
+cpan/bignum/t/backend-pari-bignum.t
+cpan/bignum/t/backend-pari-bigrat.t
+cpan/version/t/11_taint.t
+dist/IO/t/io_leak.t
+dist/Module-CoreList/t/pod.t
+dist/Storable/t/leaks.t
+dist/Term-ReadLine/t/AE.t
+dist/Term-ReadLine/t/AETk.t
+dist/Term-ReadLine/t/Tk.t
+t/io/msg.t
+t/io/sem.t
+t/io/shm.t
+t/op/svleak.t
+t/re/regexp_nonull.t
+
+[fault-folders]
+# A fault of the program. After chdir to the folder above, the name of the current folder keeps
+# its "..", and is lost once the folder it went through is removed. File::Path removes a tree in
+# that way, so it stops at a folder in a folder.
+shows: chdir to \.\.|chdir \.\.|non-existent directory|when cwd is
+cpan/Archive-Tar/t/02_methods.t 1
+cpan/AutoLoader/t/01AutoLoader.t 21
+cpan/ExtUtils-Install/t/Install.t 28
+cpan/ExtUtils-Install/t/Installapi2.t 28
+cpan/ExtUtils-MakeMaker/t/fixin.t 24
+cpan/File-Path/t/Path.t 24
+cpan/File-Path/t/taint.t 3
+cpan/File-Temp/t/tempfile.t 27
+cpan/Module-Metadata/t/metadata.t 72
+dist/PathTools/t/cwd.t 20
+dist/PathTools/t/cwd_enoent.t 4
+dist/XSLoader/t/XSLoader.t 24
+dist/lib/t/01lib.t 13
+ext/File-Glob/t/basic.t 22
+
+[file-modes]
+# The sandbox keeps no owner, group, or mode for a file, so chmod and chown fail, umask gives
+# nothing, and no file is a command.
+shows: [Ff]unction not implemented|chmod|chown|[Pp]ermission|Can't locate Carp|is a command|expected: '416'|can_write_dir
+cpan/Archive-Tar/t/04_resolved_issues.t 33
+cpan/ExtUtils-Install/t/can_write_dir.t 11
+cpan/ExtUtils-MakeMaker/t/MM_Unix.t 117
+cpan/ExtUtils-MakeMaker/t/eu_command.t 10
+cpan/File-Temp/t/rmtree.t 1
+cpan/IO-Compress/t/109merge-deflate.t 163
+cpan/IO-Compress/t/109merge-gzip.t 163
+cpan/IO-Compress/t/109merge-rawdeflate.t 163
+cpan/autodie/t/chmod.t 5
+cpan/autodie/t/chown.t
+cpan/autodie/t/version_tag.t 8
+ext/SDBM_File/t/sdbm.t 132
+lib/AnyDBM_File.t 11
+lib/File/stat.t 234
+t/lib/deprecate.t 10
+t/op/filetest.t 5
+t/op/tie_fetch_count.t 341
+
+[users]
+# The sandbox has no list of users or groups.
+shows: left itself out|tilde expansion
+cpan/File-Path/t/Path_root.t
+lib/User/
+t/op/grent.t
+t/op/pwent.t
+
+[locks]
+# The sandbox has no lock on a file.
+shows: left itself out|flock
+cpan/File-Temp/t/lock.t
+cpan/Memoize/t/tie_storable.t 3
+cpan/autodie/t/flock.t
+dist/Storable/t/lock.t
+dist/Tie-File/t/14_lock.t
+
+[locales]
+# The sandbox has the C locale alone, and its C library takes any name for it. The test of locales
+# tries more than 2,000 names and runs out of fuel.
+shows: stopped: out of fuel|turkic locale
+lib/locale.t 119
+t/re/fold_grind_T.t
+
+[speed]
+# It compares speeds, for so long that its fuel runs out. Perl's own runner leaves it out.
+shows: stopped: out of fuel
+t/benchmark/gh7094-speed-up-keys-on-empty-hash.t
+
+[rounding]
+# WebAssembly rounds to the nearest number, and has no other way.
+shows: FE_TOWARDZERO
+ext/POSIX/t/iv_const.t 29
+
+[system-name]
+# The module does not know a system named wasi.
+shows: os_type
+cpan/Perl-OSType/t/OSType.t 18
+
+[options]
+# It tests a part of Perl that this version or this build does not have.
+shows: left itself out
+cpan/Encode/t/enc_data.t
+cpan/Encode/t/enc_eucjp.t
+cpan/Encode/t/enc_module.t
+cpan/Encode/t/enc_utf8.t
+cpan/Encode/t/encoding.t
+cpan/Encode/t/jperl.t
+cpan/Test-Simple/t/Legacy/Regression/870-experimental-warnings.t
+cpan/autodie/t/exceptions-smartmatch.t
+cpan/parent/t/parent-pmc.t
+dist/Storable/t/compat01.t
+dist/base/t/fields-5_6_0.t
+dist/base/t/fields-5_8_0.t
+dist/encoding-warnings/t/2-fatal.t
+dist/encoding-warnings/t/3-normal.t
+dist/encoding-warnings/t/4-lexical.t
+ext/Fcntl/t/syslfs.t
+ext/POSIX/t/termios.t
+t/io/getcwd.t
+t/op/lfs.t
+t/op/refstack.t
+t/run/dtrace.t
+t/run/switchDx.t
+t/uni/greek.t
+t/uni/latin2.t

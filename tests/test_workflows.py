@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -106,8 +107,10 @@ def test_devs_check_waits_for_every_other_job() -> None:
         ({"host": "cancelled"}, False),
         ({"host": "skipped"}, False),
         ({"upstream": "skipped"}, False),
-        ({"upstream": "skipped", "new-python": "false"}, True),
-        ({"upstream": "failure", "new-python": "false"}, False),
+        ({"upstream": "skipped", "new-programs": "js perl"}, False),
+        ({"upstream": "skipped", "new-programs": ""}, False),
+        ({"upstream": "skipped", "new-programs": "none"}, True),
+        ({"upstream": "failure", "new-programs": "none"}, False),
         ({"plan": "failure"}, False),
         ({"host": "skipped", "tested": "123"}, True),
     ],
@@ -125,13 +128,73 @@ def test_devs_check_passes_only_what_was_tested(
         "TREE": "abc",
         "PLAN": results["plan"],
         "RESULTS": json.dumps({name: {"result": r} for name, r in results.items()}),
-        "NEW_PYTHON": change.get("new-python", "true"),
+        "NEW_PROGRAMS": change.get("new-programs", "python"),
     }
     assert set(last["steps"][0]["env"]) == set(env) - {"PATH"}
     done = subprocess.run(["bash", "-c", last["steps"][0]["run"]], env=env, cwd=tmp_path)
     assert (done.returncode == 0) == passes
     # The mark is written only for a source that this run tested.
     assert (tmp_path / "tested").exists() == (passes and not change.get("tested"))
+
+
+@pytest.mark.parametrize(
+    ("changed", "role", "said"),
+    [
+        ([], "plain", "none"),
+        (["js"], "plain", "js"),
+        (["perl", "python"], "plain", "perl python"),
+        (["jq"], "plain", "none"),  # it has no suite
+        (["perl"], "stdlib", "perl"),
+    ],
+)
+def test_a_build_waits_for_the_suites_of_the_programs_it_pins_anew(
+    tmp_path: Path, changed: list[str], role: str, said: str
+) -> None:
+    """The catalog of dev is this one, with one file of each changed program under another hash."""
+    if os.name == "nt":
+        pytest.skip("the workflows run in bash on Linux")
+    catalog = REPO_ROOT / "manifests" / "artifacts.toml"
+    before = catalog.read_text(encoding="utf-8")
+    for name in changed:
+        files = next(p for p in tomllib.loads(before)["programs"] if p["name"] == name)["files"]
+        sha = next(f["sha256"] for f in files if f["role"] == role)
+        before = before.replace(sha, "0" * 64)
+    (tmp_path / "before.toml").write_text(before, encoding="utf-8")
+    git = tmp_path / "git"
+    git.write_text('#!/bin/sh\n[ "$1" != show ] || cat "${0%/*}/before.toml"\n', encoding="utf-8")
+    git.chmod(0o755)
+    done = subprocess.run(
+        ["bash", str(REPO_ROOT / "release" / "new_programs.sh")],
+        env={"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, said), done.stderr
+
+
+@pytest.mark.parametrize(("script", "passes"), [("echo js", True), ("exit 1", False)])
+def test_the_plan_fails_when_it_cannot_tell_which_programs_are_new(
+    tmp_path: Path, script: str, passes: bool
+) -> None:
+    if os.name == "nt":
+        pytest.skip("the workflows run in bash on Linux")
+    (step,) = (s for s in _jobs("build.yml")["plan"]["steps"] if s.get("id") == "plan")
+    (tmp_path / "release").mkdir()
+    for name in ("tested_build.py", "platforms.py"):
+        (tmp_path / "release" / name).write_text("print()\n", encoding="utf-8")
+    (tmp_path / "release" / "new_programs.sh").write_text(script, encoding="utf-8")
+    shutil.copy(REPO_ROOT / "Cargo.toml", tmp_path)
+    git = tmp_path / "git"
+    git.write_text("#!/bin/sh\necho abc\n", encoding="utf-8")
+    git.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    done = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=tmp_path)
+    assert (done.returncode == 0) == passes
 
 
 def test_a_release_publishes_only_from_a_tag_and_builds_nothing() -> None:

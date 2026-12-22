@@ -43,7 +43,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       platforms: ${{ steps.plan.outputs.platforms }}
       tested: ${{ steps.plan.outputs.tested }}
-      new-python: ${{ steps.plan.outputs.new_python }}
+      new-programs: ${{ steps.plan.outputs.new_programs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,12 +58,13 @@ jobs:
           set -euo pipefail
           tree="$(git rev-parse 'HEAD^{tree}')"
           tested="$(python3 -I release/tested_build.py --repo "$GITHUB_REPOSITORY" --tree "$tree")"
+          new_programs="$(bash release/new_programs.sh)"
           {
             echo "tree=$tree"
             echo "version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
             echo "platforms=$(python3 -I release/platforms.py matrix)"
             echo "tested=$tested"
-            echo "new_python=$(bash release/new_python.sh)"
+            echo "new_programs=$new_programs"
           } >> "$GITHUB_OUTPUT"
           [ -z "$tested" ] || echo "Run $tested tested this source." >> "$GITHUB_STEP_SUMMARY"
 
@@ -513,14 +514,16 @@ jobs:
           uv run --no-sync python conformance/run_conformance.py
           uv run --no-sync python conformance/sessions.py
 
-  # The suites of CPython and its packages, when this source pins another Python than dev does.
+  # The suites of Python, JavaScript, and Perl, for each of them that this source pins anew.
   upstream:
     name: Upstream suites
     needs: plan
-    if: needs.plan.outputs.tested == '' && needs.plan.outputs.new-python == 'true'
+    if: needs.plan.outputs.tested == '' && needs.plan.outputs.new-programs != 'none'
     permissions:
       contents: read
     uses: ./.github/workflows/upstream.yml
+    with:
+      programs: ${{ needs.plan.outputs.new-programs }}
 
   # dev takes a change only when this job passes. It runs whatever the others did, because GitHub
   # counts a job that was skipped as one that passed.
@@ -538,7 +541,7 @@ jobs:
           TREE: ${{ needs.plan.outputs.tree }}
           PLAN: ${{ needs.plan.result }}
           RESULTS: ${{ toJSON(needs) }}
-          NEW_PYTHON: ${{ needs.plan.outputs.new-python }}
+          NEW_PROGRAMS: ${{ needs.plan.outputs.new-programs }}
         run: |
           set -euo pipefail
           [ "$PLAN" = success ] || { echo "ERROR: the plan ended '$PLAN'" >&2; exit 1; }
@@ -547,8 +550,8 @@ jobs:
             exit 0
           fi
           jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$RESULTS" | while read -r job result; do
-            # Only the upstream suites may be left out, and only for a Python that dev has already.
-            [ "$job $result $NEW_PYTHON" != "upstream skipped false" ] || continue
+            # Only the upstream suites may be left out, and only for programs that dev has already.
+            [ "$job $result $NEW_PROGRAMS" != "upstream skipped none" ] || continue
             [ "$result" = success ] || { echo "ERROR: $job ended '$result'" >&2; exit 1; }
           done
           echo "$TREE" > tested

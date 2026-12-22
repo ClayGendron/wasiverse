@@ -2,7 +2,8 @@
 
 The release workflow's planning step runs this file with the system Python, before any
 environment is installed (`python3 -I tests/suites/shards.py --list`), to make one job
-for each shard, so it imports nothing but the standard library.
+for each shard, so it imports nothing but the standard library. Names after `--list` are the
+programs whose shards it lists, and none means every program's.
 """
 
 from __future__ import annotations
@@ -23,19 +24,24 @@ class Shard:
     name: str
     groups: tuple[str, ...]
     minutes: float | None = None
+    program: str = "python"
 
 
 def load(path: Path = SHARD_LIST) -> dict[str, Shard]:
     """Every shard, in the file's order."""
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     return {
-        name: Shard(name, tuple(s.get("groups", ())), s.get("minutes"))
+        name: Shard(name, tuple(s.get("groups", ())), s.get("minutes"), s.get("program", "python"))
         for name, s in raw.get("shard", {}).items()
     }
 
 
-def names(path: Path = SHARD_LIST) -> list[str]:
-    return list(load(path))
+def names(programs: list[str]) -> list[str]:
+    """The shards of `programs`, or every shard when none is named. None when one has no shard."""
+    shards = load().values()
+    if not {s.program for s in shards}.issuperset(programs):
+        return []
+    return [s.name for s in shards if not programs or s.program in programs]
 
 
 def errors(shards: dict[str, Shard], groups: set[str]) -> list[str]:
@@ -59,10 +65,14 @@ def errors(shards: dict[str, Shard], groups: set[str]) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if argv != ["--list"]:
-        print("usage: shards.py --list", file=sys.stderr)
+    if argv[:1] != ["--list"]:
+        print("usage: shards.py --list [PROGRAM ...]", file=sys.stderr)
         return 2
-    print(json.dumps(names()))
+    found = names(argv[1:])
+    if not found:
+        print(f"error: not every one of {' '.join(argv[1:])} has a shard", file=sys.stderr)
+        return 1
+    print(json.dumps(found))
     return 0
 
 

@@ -7,6 +7,8 @@ deselections, environment entries and per-system results. A check passes only wh
 the recorded one, so a test that starts to pass fails its class's check as surely as a new failure
 fails its group's: the plan and the list change together, with their reason.
 
+The groups of JavaScript and Perl run through `programs.py`, which judges them by lists of its own.
+
 Nothing is skipped. A group that cannot run (no Python set, no source tree, a test source that is
 not the one the set was built from) fails each of its checks, and the run exits 1. A record of
 every check is written to build/suites/results/<shard>.json.
@@ -20,25 +22,11 @@ import sys
 import tempfile
 import time
 import traceback
-from dataclasses import dataclass, field
 from pathlib import Path
 
-from tests.suites import cpython_suite, package_suites, places, shards, sources
-from tests.suites import findings as found_report
+from tests.suites import cpython_suite, package_suites, places, programs, shards, sources
 from tests.suites import pytest_suites as upstream
-
-
-@dataclass
-class Check:
-    kind: str
-    name: str
-    ok: bool
-    detail: str = ""
-    found: list[str] = field(default_factory=list)  # what the check found, recorded in full
-
-
-def _report(found: list[str], what: str) -> str:
-    return found_report.report(found, what) if found else ""
+from tests.suites.findings import Check, report
 
 
 class Runner:
@@ -117,7 +105,7 @@ def group_checks(runner: Runner, cfg: upstream.Config, group: str) -> list[Check
         ]
     else:
         found = run.outcome.findings
-        checks.append(Check("group", group, not found, _report(found, group), list(found)))
+        checks.append(Check("group", group, not found, report(found, group), list(found)))
         for k in cfg.expected:
             if k.group != group:
                 continue
@@ -131,7 +119,7 @@ def group_checks(runner: Runner, cfg: upstream.Config, group: str) -> list[Check
             if not run.outcome.finished:
                 bad.append(f"group {group} did not finish")
             name = f"{group}/{k.id}"
-            detail = found_report.report(bad, f"class {name}") if bad else ""
+            detail = report(bad, f"class {name}")
             checks.append(Check("class", name, not bad, detail, members))
     for t in traps_of(cfg, group):
         checks.append(trap_check(runner, cfg, t))
@@ -220,8 +208,8 @@ def meta_checks(configs: dict[str, upstream.Config], workdir: Path) -> list[Chec
     )
     errors += package_suites.lxml_errors(configs, members.get("lxml"))
     errors += package_suites.extra_errors(package_suites.KIT_EXTRA.read_text())
-    errors += shards.errors(plan, groups)
-    checks.append(Check("meta", "plans", not errors, _report(errors, "plans"), errors))
+    errors += shards.errors(plan, groups | programs.GROUPS.keys())
+    checks.append(Check("meta", "plans", not errors, report(errors, "plans"), errors))
     try:
         names = package_suites.builtin_names(workdir)
     except AssertionError as e:
@@ -233,7 +221,7 @@ def meta_checks(configs: dict[str, upstream.Config], workdir: Path) -> list[Chec
         cfg = configs[package]
         compiled = package_suites.compiled_families(names, package_suites.top_name(cfg))
         errors += package_suites.cover_errors(package, cfg, compiled)
-    checks.append(Check("meta", "smoke-cover", not errors, _report(errors, "smoke cover"), errors))
+    checks.append(Check("meta", "smoke-cover", not errors, report(errors, "smoke cover"), errors))
     return checks
 
 
@@ -274,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         label, groups = args.shard, list(plan[args.shard].groups)
     else:
-        unknown = [g for g in args.group if g not in package_of]
+        unknown = [g for g in args.group if g not in package_of and g not in programs.GROUPS]
         if unknown:
             print(f"error: no plan has the group(s) {', '.join(unknown)}", file=sys.stderr)
             return 2
@@ -282,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     workdir = Path(tempfile.mkdtemp(prefix="shard-", dir=places.runs_dir()))
     checks: list[Check] = []
-    group_lines: list[str] = []
+    counts: dict[str, dict[str, int]] = {}  # what each group of another program counted
     runner = Runner(workdir, configs)
     try:
         if label == shards.META:
@@ -290,13 +278,18 @@ def main(argv: list[str] | None = None) -> int:
                 _say(c)
                 checks.append(c)
         for group in groups:
-            cfg = configs[package_of[group]]
-            print(f"---- {group} ({cfg.package})", flush=True)
-            mine = group_checks(runner, cfg, group)
+            if group in programs.GROUPS:
+                print(f"---- {group}", flush=True)
+                mine, counts[group] = programs.run_group(group, workdir)
+                line = f"      group {group}: {json.dumps(counts[group])}"
+            else:
+                cfg = configs[package_of[group]]
+                print(f"---- {group} ({cfg.package})", flush=True)
+                mine = group_checks(runner, cfg, group)
+                line = _group_line(group, runner.runs.get(group))
             for c in mine:
                 _say(c)
-            group_lines.append(_group_line(group, runner.runs.get(group)))
-            print(group_lines[-1], flush=True)
+            print(line, flush=True)
             checks += mine
     finally:
         runner.close()
@@ -313,7 +306,8 @@ def main(argv: list[str] | None = None) -> int:
         "shard": label,
         "system": cpython_suite.system(),
         "minutes": round(minutes, 2),
-        "groups": {
+        "groups": counts
+        | {
             g: (
                 {
                     "fuel": r.fuel,
@@ -333,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": c.ok,
                 "detail": c.detail,
                 "found": c.found,
-                "report": found_report.report(c.found, c.name) if c.found else "",
+                "report": report(c.found, c.name),
             }
             for c in checks
         ],

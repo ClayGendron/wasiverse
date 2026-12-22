@@ -6,10 +6,23 @@
 # environment and host entry of that group is checked. Every group of every plan is in exactly one
 # shard, and `upstream-meta` (no groups) checks that every plan is well formed instead.
 # `minutes` is about how long the shard took on a release runner, which packs the shards so that
-# none is far past the others; a shard without `minutes` is a short one.
+# none is far past the others; a shard without `minutes` is a short one. `program` is the program
+# its groups test, and Python when it names none.
 
 [shard.upstream-meta]
 groups = []
+
+[shard.upstream-js-language]
+program = "js"
+groups = ["js-language", "js-others", "js-scripts"]
+
+[shard.upstream-js-built-ins]
+program = "js"
+groups = ["js-built-ins"]
+
+[shard.upstream-perl]
+program = "perl"
+groups = ["perl-core", "perl-modules"]
 
 [shard.upstream-groupby]
 groups = ["pandas-groupby"]

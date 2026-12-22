@@ -1,12 +1,16 @@
 name: upstream
 
-# Runs the test suites of CPython, NumPy, pandas, and the other packages inside the Python program.
-# They take much longer than a build. What they test changes with the program, so a build that pins
-# a new Python waits for them. It can also change with the engine, so they start beside the build of
-# a new Wasmtime, which does not wait. Otherwise they run on dev each night.
+# Runs the test suites of CPython, NumPy, pandas, and the other packages inside the Python program,
+# test262 inside the JavaScript program, and Perl's own tests inside the Perl program. They take
+# much longer than a build. What they test changes with the program, so a build that pins a new one
+# of the three waits for its suites. It can also change with the engine, so they start beside the
+# build of a new Wasmtime, which does not wait. Otherwise they run on dev each night.
 
 on:
   workflow_call:
+    inputs:
+      programs:
+        type: string
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:
@@ -15,6 +19,9 @@ on:
         description: How many suites run at once
         type: string
         default: "14"
+      programs:
+        description: The programs whose suites run, or every program's when empty
+        type: string
 
 permissions: {}
 
@@ -39,7 +46,13 @@ jobs:
       - name: Build the wheel
         run: bash release/build_test_libraries.sh linux-x86_64
       - id: shards
-        run: echo "shards=$(python3 -I tests/suites/shards.py --list)" >> "$GITHUB_OUTPUT"
+        env:
+          PROGRAMS: ${{ inputs.programs }}
+        run: |
+          set -euo pipefail
+          read -ra programs <<< "$PROGRAMS"
+          shards="$(python3 -I tests/suites/shards.py --list "${programs[@]}")"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upstream-wheel
@@ -79,6 +92,5 @@ jobs:
           WASIVERSE_STORE="$(mktemp -d)"
           WASIVERSE_CACHE="$(mktemp -d)"
           export WASIVERSE_STORE WASIVERSE_CACHE
-          uv run --no-sync python -c 'import wasiverse; wasiverse.download("python")'
           uv run --no-sync python -m tests.suites.fetch --shard "$SHARD"
           uv run --no-sync python -m tests.suites --shard "$SHARD"

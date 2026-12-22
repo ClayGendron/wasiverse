@@ -1,9 +1,9 @@
 """The test suites of the programs' own sources, run against the built programs.
 
-Onetrueawk's `testdir/p.*`, FreeBSD's sed regressions, jaq's golden tests, quickjs-ng's scripts,
-Perl's `t/base`, and the one-liners in `perl/tests/` compared with a native Perl. Each needs a
-pinned download or a native build. One that is absent is skipped with a line that says so, unless
-the caller requires it.
+Onetrueawk's `testdir/p.*`, FreeBSD's sed regressions, jaq's golden tests, and the one-liners in
+`perl/tests/` compared with a native Perl. Each needs a pinned download or a native build. One that
+is absent is skipped with a line that says so, unless the caller requires it. Perl's own tests and
+those of JavaScript take too long for a build, and `tests/suites` runs them.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import json
 import pathlib
-import re
 import shutil
 import subprocess
 import tarfile
@@ -287,69 +286,6 @@ def jq(require: bool) -> None:
             assert _json_stream(got) == _json_stream(want), (fmt, got)
 
 
-# quickjs-ng's tests of the language and its builtins. Left out are those that need the qjs:os or
-# qjs:std modules, or the `with` statement, which strict mode forbids.
-QUICKJS_TESTS = (
-    "array-fromasync-enumerable.js",
-    "array-sort-identical-values.js",
-    "bug1352.js",
-    "bug1552.js",
-    "bug1735.js",
-    "bug1835.js",
-    "bug488-upstream.js",
-    "bug904.js",
-    "callsite-isconstructor.js",
-    "callsite-native-position.js",
-    "destructured-export.js",
-    "for-await-normal-close.js",
-    "function_source.js",
-    "global-reference-column.js",
-    "iterator-filter-leak.js",
-    "iterator-tostringtag-setter.js",
-    "null_or_undefined.js",
-    "parse-error-column.js",
-    "reexport-error-module.js",
-    "resize_array_buffer_index_valueOf.js",
-    "str-pad-leak.js",
-    "test_bigint.js",
-    "test_domexception.js",
-    "test_dynamic_import_line_numbers.js",
-    "test_for_of_line_numbers.js",
-    "test_string_exports.js",
-    "typedarray-lastindexof-shrink.js",
-    "typedarray-set-invalid-index.js",
-    "typedarray-slice-overlap.js",
-    "typedarray-subarray-species.js",
-    "wasi-stack-limit.js",
-)
-
-
-def js(require: bool) -> None:
-    tb = DOWNLOADS_DIR / "quickjs-ng-v0.18.0.tar.gz"
-    if _absent(require, "quickjs-ng tests", tb):
-        return
-    wasm = (OUT_DIR / "js.wasm").read_bytes()
-    with tempfile.TemporaryDirectory() as td:
-        _unpack(tb, "quickjs-0.18.0/tests/", pathlib.Path(td))
-        grants = [wasiverse.Grant(td, "/work", writable=False)]
-        for name in QUICKJS_TESTS:
-            assert pathlib.Path(td, name).is_file(), f"missing quickjs upstream test {name}"
-            r = wasiverse.run_wasm(
-                wasm,
-                args=["node", f"/work/{name}"],
-                grants=grants,
-                allow_host_call=True,
-                max_fuel=500_000_000,
-            )
-            assert r.exit_code == 0 and not r.stopped, (
-                name,
-                r.exit_code,
-                r.stopped,
-                r.stdout[:200],
-                r.stderr[:200],
-            )
-
-
 def perl_lib_grants(dest: pathlib.Path) -> list[wasiverse.Grant]:
     """Unpack the built library under `dest`, and grant it where Perl looks for it."""
     with zipfile.ZipFile(OUT_DIR / "perl-lib.zip") as zf:
@@ -358,47 +294,6 @@ def perl_lib_grants(dest: pathlib.Path) -> list[wasiverse.Grant]:
         wasiverse.Grant(str(dest / "lib" / "perl5"), "/usr/local/lib/perl5", writable=False),
         wasiverse.Grant(str(dest / "dev"), "/dev", writable=False),
     ]
-
-
-# The files of t/base that cannot pass, each with what its output must say and the fewest tests
-# it must pass before it stops. One that passes is reported, so it leaves this list.
-PERL_T_EXCLUDED = {
-    "base/term.t": ("backticks is not available in the wasi-perl sandbox", 1),
-}
-
-
-def _perl_base_tests(wasm: bytes, lib: list[wasiverse.Grant], require: bool) -> None:
-    tb = DOWNLOADS_DIR / "perl-5.42.3.tar.xz"
-    if _absent(require, "Perl t/base", tb):
-        return
-    passed = 0
-    excluded = 0
-    with tempfile.TemporaryDirectory() as td:
-        _unpack(tb, "perl-5.42.3/t/base/", pathlib.Path(td) / "base")
-        for tfile in sorted(pathlib.Path(td, "base").glob("*.t")):
-            rel = f"base/{tfile.name}"
-            r = wasiverse.run_wasm(
-                wasm, args=["perl", rel], root=td, grants=lib, allow_host_call=True
-            )
-            assert not r.stopped, f"perl t/{rel} trapped: {r.stopped}"
-            out = r.stdout.decode("utf-8", errors="replace")
-            ok = len(re.findall(r"^ok \d+", out, flags=re.M))
-            if rel in PERL_T_EXCLUDED:
-                says, at_least = PERL_T_EXCLUDED[rel]
-                assert r.exit_code != 0, f"stale exclusion: {rel} passed!"
-                assert ok >= at_least, (rel, ok, at_least)
-                assert says in out + r.stderr.decode("utf-8", errors="replace"), (rel, says)
-                excluded += 1
-            else:
-                plan = re.search(r"^1\.\.(\d+)\b", out, flags=re.M)
-                assert (
-                    r.exit_code == 0
-                    and ok > 0
-                    and not re.search(r"^not ok\b", out, flags=re.M)
-                    and (plan is None or ok == int(plan.group(1)))
-                ), (rel, r.exit_code, ok, out, r.stderr)
-                passed += 1
-    assert passed >= 8 and excluded >= 1, (passed, excluded)
 
 
 def _write_files(root: pathlib.Path, entries: dict[str, Any]) -> None:
@@ -476,7 +371,6 @@ def perl(require: bool) -> None:
     with tempfile.TemporaryDirectory() as td:
         lib = perl_lib_grants(pathlib.Path(td))
         _perl_oneliners(wasm, lib, require)
-        _perl_base_tests(wasm, lib, require)
 
 
-SUITES = {"awk": awk, "sed": sed, "jq": jq, "perl": perl, "js": js}
+SUITES = {"awk": awk, "sed": sed, "jq": jq, "perl": perl}
