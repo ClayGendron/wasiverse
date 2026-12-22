@@ -431,7 +431,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB | yes | yes |
 | `onOutput` | Receives each piece of output as it is written, as an `OutputChunk` | none | no | yes |
 | `signal` | An `AbortSignal` that stops the run. One aborted before the run starts stops it before any of its code runs. `run` and `runWasm` hold JavaScript's thread, so while they run only your own code, in a call the library makes to it, can abort it. `runAsync` and `runWasmAsync` see any abort | none | no | yes |
-| `snapshot` | A `Snapshot` to start from | none | yes | no |
+| `snapshot` | A `Snapshot` to start from, and [a run can start from one of `python` alone](run-or-session.md) | none | yes | no |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs, as `Determinism` | none | yes | yes |
 | `results` | Keep Python's last value and its displays in the `Completed` | `false` | yes | yes |
 | `figures` | With `results`, add a display for each figure shown | `false` | yes | yes |

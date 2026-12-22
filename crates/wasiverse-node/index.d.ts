@@ -434,7 +434,7 @@ export interface RunOptions extends CommonOptions {
   onOutput?: (chunk: OutputChunk) => void | Promise<void>;
   /** Stops an async run. */
   signal?: AbortSignal;
-  /** A snapshot to start a catalog program from. */
+  /** A snapshot to start a catalog program from. For `js` and `perl`, open a session from it. */
   snapshot?: Snapshot;
 }
 

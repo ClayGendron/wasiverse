@@ -90,7 +90,7 @@ class Snapshot:
 
     def check(self) -> None:
         """Verify that the program that made this snapshot is in the store with the same files,
-        so a session or a run can start from it."""
+        so a session can start from it, and a run of any program but `js` and `perl`."""
         from wasiverse import _run
 
         door = _run.front_door(None)

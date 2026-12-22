@@ -420,7 +420,8 @@ pub struct RunOptions {
     pub cancel: Option<CancelHandle>,
     pub determinism: Determinism,
     /// A snapshot to start from. The program's catalog entry must have snapshots, and the
-    /// engine refuses one another program made.
+    /// engine refuses one another program made. A run of `js` or `perl` cannot start from one;
+    /// open a session from it.
     pub snapshot: Option<Snapshot>,
     /// The largest WebAssembly file of the caller's own that `run_wasm` compiles, in bytes;
     /// `None` for no limit. Nothing stops a compile once it starts, so these two refuse a file

@@ -10,7 +10,7 @@ import {
 } from "../index.mjs";
 import {
   loadWasm, testCase, INDEX_URL, runChild, frontSource, sessionPrograms, handleStat, fileHandles,
-  missing, emptyFolder, keepingProvider, EMPTY, catalogEntry, catalogStore, sessionStore, storeFront,
+  missing, emptyFolder, keepingProvider, EMPTY, catalogEntry, catalogStore, sessionStore, storeFront, freshFront,
   throwsWith, settles, main,
 } from "./helpers.mjs";
 
@@ -880,6 +880,23 @@ testCase("a_program_without_sessions_or_snapshots_is_refused_by_name", () => {
       () => wv.run("toy", [], { entrypoint: "reactor" }),
       (err) => err.code === ERROR_CODES.INVALID
     );
+  } finally {
+    fs.rmSync(store.dir, { recursive: true, force: true });
+  }
+});
+
+// JavaScript's and Perl's programs start a session from a snapshot, and no run of either can. The
+// store holds neither, so the refusal comes before a file is looked for.
+testCase("a_js_or_perl_run_from_a_snapshot_is_refused_before_any_work", async () => {
+  const store = sessionStore();
+  try {
+    const image = storeFront(store).makeSnapshot("toy", { code: "one;" });
+    const wv = freshFront();
+    for (const name of ["js", "node", "perl"]) {
+      const words = `a run of '${name}' cannot start from a snapshot; open a session from it instead`;
+      throwsWith(() => wv.run(name, [], { snapshot: image }), ERROR_CODES.INVALID, words);
+      await assert.rejects(wv.runAsync(name, [], { snapshot: image }), { code: ERROR_CODES.INVALID, message: words });
+    }
   } finally {
     fs.rmSync(store.dir, { recursive: true, force: true });
   }

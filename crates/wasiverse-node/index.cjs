@@ -963,8 +963,8 @@ class Snapshot {
   }
 
   // Check that the program that made the snapshot is in the store with the same files, so a
-  // session or a run can start from it: the store of the front door that made it, or the
-  // default front door's for a snapshot loaded from a file.
+  // session can start from it, and a run of any program but `js` and `perl`: the store of the
+  // front door that made it, or the default front door's for a snapshot loaded from a file.
   check() {
     const wv = this._maker ?? front();
     rethrow(() => wv._native.checkSnapshot(this._native));

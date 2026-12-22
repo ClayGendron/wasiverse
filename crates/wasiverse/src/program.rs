@@ -411,6 +411,18 @@ fn session_guest_file(entry: &ProgramEntry) -> Option<&wasiverse_catalog::Artifa
     }
 }
 
+/// The refusal of a run from a snapshot of a program that can only open a session from one;
+/// `None` for any other. The JavaScript program has no `run` export, and Perl's stops itself once
+/// a turn came first, as one has before every snapshot. A program of a caller's own catalog can
+/// run from its snapshot, so the two are named.
+pub(crate) fn run_from_snapshot_refusal(entry: &ProgramEntry, name: &str) -> Option<Error> {
+    matches!(entry.name.as_str(), "js" | "perl").then(|| {
+        crate::options::invalid(format!(
+            "a run of '{name}' cannot start from a snapshot; open a session from it instead"
+        ))
+    })
+}
+
 fn provenance_of(
     entry: &ProgramEntry,
     guest: &DownloadedFile,
