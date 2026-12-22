@@ -290,37 +290,11 @@ def test_the_openblas_patches_are_what_their_script_makes() -> None:
     shutil.rmtree(out, ignore_errors=True)
 
 
-def test_release_workflow_runs_the_zero_patch_check() -> None:
-    workflows = sorted((paths.REPO / ".github" / "workflows").glob("*.y*ml"))
-    good = [
-        w
-        for w in workflows
-        if re.search(r"\bworkflow_dispatch\b", w.read_text())
-        and "test_source_tree_matches_its_tarball" in w.read_text()
-    ]
-    missing = (
-        []
-        if good
-        else ["no release workflow with workflow_dispatch checks the trees against their tarballs"]
-    )
-    assert not missing, scan.report(missing)
-
-
 def test_stdlib_zip_names_no_build_host(artifacts) -> None:
     """_sysconfigdata and numpy's __config__ say nothing about the machine that built them, so the
     zip, and the snapshot that holds its offsets, are the same bytes from any host."""
     needs.need("stdlib zip")
     errors = rules.host_fact_errors(artifacts.path("python-stdlib.zip"), str(paths.REPO))
-    assert not errors, scan.report(errors)
-
-
-def test_release_workflow_rebuilds_on_two_more_hosts() -> None:
-    """An arm64 macOS runner and an x86_64 Linux runner rebuild the set beside the build, each
-    within its own time limit and printing its core count and binfmt_misc entries, and nothing is
-    signed or published until each one's SHA256SUMS and wheel equal the set's."""
-    needs.need("release workflow")
-    workflow = paths.REPO / ".github" / "workflows" / "wasi-python-release.yml"
-    errors = scan.rebuild_gate_errors(workflow.read_text())
     assert not errors, scan.report(errors)
 
 

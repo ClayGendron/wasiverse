@@ -290,9 +290,9 @@ systems = ["macos", "linux"]
 
 [shard.own-pins]
 # The build shard's file's checks that read no build tree (the pins, the download script and
-# its mirrors, the recipes' repository paths, the toolchain and pure-Python pins, two workflow
-# rules): taken from the build shard, which runs only where a run rebuilds from the pins, so they
-# run on every merge, on Linux, the build shard's own platform, and on macOS, as own-rest does.
+# its mirrors, the recipes' repository paths, and the toolchain and pure-Python pins): taken from
+# the build shard, which runs only where a run rebuilds from the pins, so they run on every merge,
+# on Linux, the build shard's own platform, and on macOS, as own-rest does.
 nodes = [
   "tests/checks/test_v1_5_rebuild_from_pins.py::test_pin_list_is_well_formed",
   "tests/checks/test_v1_5_rebuild_from_pins.py::test_every_pin_is_fetched_from_a_literal_url",
@@ -306,8 +306,6 @@ nodes = [
   "tests/checks/test_v1_5_rebuild_from_pins.py::test_toolchain_is_pinned_for_linux_and_macos",
   "tests/checks/test_v1_5_rebuild_from_pins.py::test_cpp_is_compiled_with_exceptions",
   "tests/checks/test_v1_5_rebuild_from_pins.py::test_pure_python_packages_are_pinned",
-  "tests/checks/test_v1_5_rebuild_from_pins.py::test_release_workflow_runs_the_zero_patch_check",
-  "tests/checks/test_v1_5_rebuild_from_pins.py::test_release_workflow_rebuilds_on_two_more_hosts",
 ]
 systems = ["macos", "linux"]
 

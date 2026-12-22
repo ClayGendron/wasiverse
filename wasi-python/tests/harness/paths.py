@@ -94,12 +94,6 @@ def guest_tmp() -> Path:
 REFERENCE_BUILD = BUILD / "brett-3.14.7"
 EMBEDDERS = CONTEXT / "embedders.txt"
 KNOWN_GAPS = PROJECT / "tests" / "known_gaps.toml"
-# wasi-python's release workflows and its pull-request template, taken out of the repository when
-# wasi-python moved under its own folder. The checks of their text need them, and skip until
-# wasi-python has them again.
-RELEASE_WORKFLOW_FILE = REPO / ".github" / "workflows" / "wasi-python-release.yml"
-ACCEPT_WORKFLOW_FILE = REPO / ".github" / "workflows" / "accept-release.yml"
-PR_TEMPLATE_FILE = REPO / ".github" / "PULL_REQUEST_TEMPLATE.md"
 README = PROJECT / "README.md"
 
 ARTIFACTS_ENV = "WASI_PYTHON_ARTIFACTS"

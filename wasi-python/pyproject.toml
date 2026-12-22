@@ -120,7 +120,7 @@ follow_imports = "silent"
 testpaths = ["tests"]
 pythonpath = ["tests"]
 # tests/jobs holds guest programs and the oracle project, not tests. tests/lint holds the writing
-# conventions, which the quick job runs by its path (`uv run pytest tests/lint`): not goal checks,
+# conventions, which run by their path (`uv run pytest tests/lint`): not goal checks,
 # and not in the fast tier.
 norecursedirs = ["jobs", "lint", ".*", "build"]
 markers = [
