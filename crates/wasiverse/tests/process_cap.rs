@@ -19,6 +19,10 @@ use wasiverse_catalog::sha256_hex;
 
 use common::front_door;
 
+/// The process has one count of snapshots and one bound on calls left running, so the checks that
+/// move either take turns.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// A run of the frame program that sends `calls` calls of `wait`, a tool that never returns of
 /// its own: the caller answers each one.
 fn run_of(wv: &Wasiverse, calls: u32) -> wasiverse::Run {
@@ -55,6 +59,7 @@ fn leave_each_call_running(mut run: wasiverse::Run) -> (u32, String) {
 
 #[test]
 fn a_process_with_sixty_four_calls_left_running_refuses_the_next_until_one_ends() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let wv = front_door();
     // Sixteen runs leave four calls each running: each run's own bound is reached, and so is the
     // process's.
@@ -103,6 +108,7 @@ fn a_process_with_sixty_four_calls_left_running_refuses_the_next_until_one_ends(
 /// thread of their own, and in one with nothing to bound it.
 #[test]
 fn a_tool_call_is_counted_while_it_runs() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for timeout in [Some(Duration::from_secs(60)), None] {
         let wv = front_door();
         let seen = Arc::new(AtomicU64::new(0));
@@ -118,8 +124,9 @@ fn a_tool_call_is_counted_while_it_runs() {
         opts.stdin =
             b"{\"v\":1,\"id\":1,\"op\":\"call\",\"tool\":\"count\",\"args\":{}}\n".to_vec();
         let program = common::fixture("tool_frames.wat");
-        wv.run_wasm(&program, &["frames"], opts).unwrap();
-        assert_eq!(seen.load(Ordering::SeqCst), 1, "{timeout:?}");
+        let done = wv.run_wasm(&program, &["frames"], opts).unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "{timeout:?}: {said}");
         // The call's own thread answers, and ends a moment after.
         let late = Instant::now() + Duration::from_secs(10);
         while wv.stats().tool_threads_running != 0 {
@@ -128,9 +135,6 @@ fn a_tool_call_is_counted_while_it_runs() {
         }
     }
 }
-
-/// The process counts snapshots in one counter, so the checks that make snapshots take turns.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// A front door whose one program, `life`, has sessions and snapshots.
 fn life_door(store: &Path) -> Wasiverse {
