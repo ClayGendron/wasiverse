@@ -506,22 +506,19 @@ impl DoorHostAccess for StoreState {
     }
 }
 
-/// Sleep up to `duration_ns` on a synchronous host driver, stopping early when `deadline_at` is
-/// reached or `cancel` is triggered.
-pub fn sleep_bounded(duration_ns: u64, deadline_at: Option<Instant>, cancel: &CancelHandle) {
+/// Sleep for `duration_ns` on a synchronous host driver, stopping early when `cancel` is
+/// triggered. The engine asks for no more than its own time limit leaves, and a little over, so
+/// the driver sleeps all it is asked. Cut any sooner, the program would wake with time left and
+/// run on as if it had slept in full.
+pub fn sleep_bounded(duration_ns: u64, cancel: &CancelHandle) {
     if duration_ns == 0 || cancel.is_cancelled() {
         return;
     }
     let requested = Duration::from_nanos(duration_ns);
     let now = Instant::now();
-    let mut target = now
+    let target = now
         .checked_add(requested)
         .unwrap_or(now + Duration::from_secs(3600));
-    if let Some(dl) = deadline_at
-        && dl < target
-    {
-        target = dl;
-    }
     const SLICE: Duration = Duration::from_millis(20);
     while !cancel.is_cancelled() {
         let cur = Instant::now();

@@ -22,7 +22,7 @@ Version 0.1.1 is an overhaul of how wasiverse is built, tested, and released. A 
 - **npm by staged publish.** The release stages the seven npm packages, and the owner makes them public with one command and a second factor. The read-back of each package follows. Version 0.1.0 reached npm by hand, so its npm packages carry no provenance.
 - **One way to `main`.** Work goes from a branch to `dev`, and from `dev` to `main`. `main` takes only a commit that `dev` holds, and a release stops when its source was never on `dev`.
 - **A smaller repository.** Tests that repeated one another, tests of the tests, and files with no reader are gone. Each promise to a user keeps its test.
-- **Faults fixed.** On macOS 27 the signed command loads a program's compiled file, where 0.1.0 compiled the program again at each run. A grant and a snapshot that start together cannot miss each other. A snapshot save that Windows refuses is an error. A tool's number bounds are exact for integers of any size. `tool_threads_running` counts the Rust library's threads. A download that began on HTTPS stays on it.
+- **Faults fixed.** On macOS 27 the signed command loads a program's compiled file, where 0.1.0 compiled the program again at each run. A grant and a snapshot that start together cannot miss each other. A snapshot save that Windows refuses is an error. A tool's number bounds are exact for integers of any size. `tool_threads_running` counts the Rust library's threads. A download that began on HTTPS stays on it. A sleep that the time limit cuts always ends the run as `timeout`, where on a busy machine it could end as a success. In Node, a list with a hole and a key of its own is refused as not a list of strings.
 
 ## 0.1.2
 

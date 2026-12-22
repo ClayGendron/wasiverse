@@ -1761,7 +1761,6 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
             },
         )
         .unwrap();
-    let deadline_at = Some(std::time::Instant::now() + deadline + Duration::from_millis(2));
     let cancel = machine.cancel_handle();
     let mut reply: Option<HostReply> = None;
     let mut sleep_yields = 0u32;
@@ -1775,7 +1774,7 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
             } => {
                 sleep_yields += 1;
                 max_yielded_ns = max_yielded_ns.max(duration_ns);
-                wasiverse_core::step::sleep_bounded(duration_ns, deadline_at, &cancel);
+                wasiverse_core::step::sleep_bounded(duration_ns, &cancel);
                 reply = Some(HostReply::Slept { seq });
             }
             Step::NeedsHost { seq, .. } => {

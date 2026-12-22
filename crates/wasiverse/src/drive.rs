@@ -533,7 +533,7 @@ impl HostSide {
         let (reply, event) = match request {
             HostRequest::Sleep { duration_ns } => {
                 if let Some(cancel) = &self.engine_cancel {
-                    sleep_bounded(duration_ns, self.deadline_at, cancel);
+                    sleep_bounded(duration_ns, cancel);
                 }
                 (Some(HostReply::Slept { seq }), None)
             }
@@ -1034,5 +1034,43 @@ pub(crate) fn completed(
         displays_truncated: kept.cut,
         files: out.file_record,
         peak_memory_bytes: out.peak_memory_bytes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{RunOptions, StopReason, Wasiverse, WasiverseOptions};
+    use std::time::{Duration, Instant};
+
+    /// A program that sleeps ten seconds and does nothing after.
+    const SLEEPS: &str = r#"(module
+      (import "wasi_snapshot_preview1" "poll_oneoff"
+        (func $poll (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (i32.store (i32.const 16) (i32.const 1))
+        (i64.store (i32.const 24) (i64.const 10000000000))
+        (drop (call $poll (i32.const 0) (i32.const 64) (i32.const 1) (i32.const 128)))))"#;
+
+    #[test]
+    fn a_sleep_the_time_limit_cuts_is_stopped_for_time_when_this_side_s_clock_is_early() {
+        let store = tempfile::TempDir::new().unwrap();
+        let door = Wasiverse::with_options(WasiverseOptions {
+            store: Some(store.path().to_path_buf()),
+            ..WasiverseOptions::default()
+        })
+        .unwrap();
+        let opts = RunOptions {
+            timeout: Some(Duration::from_millis(100)),
+            ..RunOptions::default()
+        };
+        let mut run = door
+            .start_wasm(&wat::parse_str(SLEEPS).unwrap(), &[], opts)
+            .unwrap();
+        // This side reads the clock before the engine does, and on a busy machine long before.
+        run.host.deadline_at = Some(Instant::now());
+        let done = run.finish().unwrap();
+        assert_eq!(done.stopped, Some(StopReason::Timeout));
+        assert_eq!(done.exit_code, None);
     }
 }

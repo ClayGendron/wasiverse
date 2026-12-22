@@ -1113,13 +1113,12 @@ impl ShutdownWork {
                 ShutdownOutcome::Skipped
             }
             (Some(live), None) => {
-                // A sleep in the shutdown is a real wait, cut at the shutdown's own bound or by
-                // a cancel, whatever the handler does with the requests it is handed.
-                let until = Instant::now().checked_add(self.timeout);
+                // A sleep in the shutdown is a real wait, which the engine cuts at the shutdown's
+                // own bound, whatever the handler does with the requests it is handed.
                 let cancel = self.cancel;
                 let mut waiting = |seq: u64, request: HostRequest| match request {
                     HostRequest::Sleep { duration_ns } => {
-                        crate::step::sleep_bounded(duration_ns, until, &cancel);
+                        crate::step::sleep_bounded(duration_ns, &cancel);
                         HostReply::Slept { seq }
                     }
                     other => host_handler(seq, other),
