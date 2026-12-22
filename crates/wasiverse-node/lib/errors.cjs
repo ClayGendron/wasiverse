@@ -289,7 +289,10 @@ function jsonText(value, where, mend = false, depth = 0) {
       if (!Number.isFinite(value)) throw invalid(`${where} must be a finite number`);
       return JSON.stringify(value);
     case "string": {
-      const text = wellFormedText(value, where, mend);
+      // A lone surrogate is refused, or with `mend` made U+FFFD, as a string reaches the addon
+      // in any other way.
+      if (!mend && !value.isWellFormed()) throw invalid(`${where} holds a lone surrogate, which is not text`);
+      const text = value.toWellFormed();
       return joining(() => JSON.stringify(text));
     }
     case "object": {
@@ -298,7 +301,7 @@ function jsonText(value, where, mend = false, depth = 0) {
         throw invalid(`${where} is nested more than ${MAX_DEPTH} deep, or holds itself`, RangeError);
       }
       if (Array.isArray(value)) {
-        checkArray(value, where);
+        if (!isPlainArray(value)) throw invalid(`${where} must be an array`);
         const items = [];
         for (let i = 0; i < value.length; i++) {
           const item = Object.hasOwn(value, i) ? value[i] : undefined;
@@ -324,19 +327,6 @@ function jsonText(value, where, mend = false, depth = 0) {
     default:
       throw invalid(`${where} cannot be sent`);
   }
-}
-
-// Text the addon can read: refused when it holds a lone surrogate, or with `mend`, each one made
-// U+FFFD, as a string reaches the addon in any other way.
-function wellFormedText(text, where, mend) {
-  if (text.isWellFormed()) return text;
-  if (mend) return text.toWellFormed();
-  throw invalid(`${where} holds a lone surrogate, which is not text`);
-}
-
-// Refuse a value that is not an array of the kind JSON writes as one.
-function checkArray(value, where) {
-  if (!isPlainArray(value)) throw invalid(`${where} must be an array`);
 }
 
 // The runtime's own refusals of a string past the longest, met while the library joined text.
@@ -582,7 +572,6 @@ module.exports = {
   jsonText,
   withinOneString,
   joining,
-  MAX_DEPTH,
   ownValue,
   hasTestSwitches,
   refuseUnknown,

@@ -966,17 +966,12 @@ fn answer_json(text: &str) -> Result<Value> {
 /// comes tagged as a BigInt's digits.
 fn as_javascript_numbers(v: Value) -> Value {
     match v {
-        Value::Number(n) if n.as_u64().is_some_and(|u| u > MAX_JS_SAFE_INTEGER) => {
-            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MAX))
-                .map_or(Value::Number(n), Value::Number)
-        }
-        Value::Number(n)
-            if n.as_i64()
-                .is_some_and(|i| i.unsigned_abs() > MAX_JS_SAFE_INTEGER) =>
-        {
-            serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::MIN))
-                .map_or(Value::Number(n), Value::Number)
-        }
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.abs() > MAX_JS_SAFE_INTEGER as f64 => {
+                serde_json::Number::from_f64(f).map_or(Value::Number(n), Value::Number)
+            }
+            _ => Value::Number(n),
+        },
         Value::Array(items) => Value::Array(items.into_iter().map(as_javascript_numbers).collect()),
         Value::Object(map) => Value::Object(
             map.into_iter()

@@ -36,9 +36,6 @@ function answered(copy, handle, request, how) {
 // A writable provider over `/a`, a file, and `/d`, an empty folder, whose functions that change
 // files make no change and return `value`.
 function returning(value, wrap = (v) => v) {
-  const missing = () => {
-    throw Object.assign(new Error("missing"), { code: "ENOENT" });
-  };
   const st = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : p === "/a" ? { kind: "file", size: 1 } : missing());
   return {
     stat: (p) => wrap(st(p)),
@@ -358,10 +355,7 @@ testCase("an_errno_from_any_copy_of_the_library_is_that_error_and_any_other_valu
   ]) {
     for (const runner of [runWasm, runWasmAsync]) {
       const store = returning(value);
-      store.stat = (p) => {
-        if (p === "/") return { kind: "dir" };
-        throw Object.assign(new Error("missing"), { code: "ENOENT" });
-      };
+      store.stat = (p) => (p === "/" ? { kind: "dir" } : missing());
       const done = await runner(writeWasm, ["prog"], { mounts: [new Mount(store, "/", { writable: true })] });
       assert.equal(done.files.refused.length, 1, JSON.stringify(done.files));
       assert.equal(done.files.refused[0].cause, cause);

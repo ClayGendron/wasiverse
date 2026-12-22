@@ -268,9 +268,6 @@ testCase("a_download_that_cannot_reach_its_file_throws_download_failed", async (
     assert.match(message, /'jq\.wasm/);
     assert.doesNotMatch(message, /hidden/);
   }
-  const dts = fs.readFileSync(path.join(PKG_DIR, "index.d.ts"), "utf8");
-  assert.match(dts, /DOWNLOAD_FAILED: "ERR_WASIVERSE_DOWNLOAD_FAILED"/);
-  assert.match(dts, /\| "ERR_WASIVERSE_DOWNLOAD_FAILED"/);
 });
 
 testCase("download_then_run_and_runAsync_print_3", async (server) => {

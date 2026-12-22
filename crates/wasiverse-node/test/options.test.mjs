@@ -120,32 +120,21 @@ testCase("every_option_is_checked_for_its_type_before_it_is_sent", () => {
       [{ env: { ["K\ud800"]: "1" } }, "options.env has a key with a lone surrogate, which is not text"],
       [{ grants: [{ hostPath: "/tmp\ud800", sandboxPath: "/g" }] }, "options.grants[0].hostPath holds a lone surrogate, which is not text"],
     ]) {
-      assert.throws(
-        () => wv.runWasm(wasm, ["0"], options),
-        (err) => err.code === ERROR_CODES.INVALID && err.message === message,
-        message
-      );
+      throwsWith(() => wv.runWasm(wasm, ["0"], options), ERROR_CODES.INVALID, message);
     }
     for (const [options, message] of [
       [{ importPath: [{ toJSON: () => "/x" }] }, "importPath must be an array of strings"],
       [{ importPath: "/x" }, "importPath must be an array of strings"],
     ]) {
-      assert.throws(
-        () => wv.run("toy", [], options),
-        (err) => err.code === ERROR_CODES.INVALID && err.message === message,
-        message
-      );
+      throwsWith(() => wv.run("toy", [], options), ERROR_CODES.INVALID, message);
     }
     for (const [schema, message] of [
       [{ type: "object", properties: { d: new Date(0) } }, "t: inputSchema.properties.d must be a plain object"],
       [{ type: "object", toJSON: () => ({}) }, "t: inputSchema.toJSON cannot be sent"],
     ]) {
-      assert.throws(() => t(schema), (err) => err.code === ERROR_CODES.INVALID && err.message === message, message);
+      throwsWith(() => t(schema), ERROR_CODES.INVALID, message);
     }
-    assert.throws(
-      () => new Wasiverse({ store: new URL("file:///tmp/s") }),
-      (err) => err.code === ERROR_CODES.INVALID && err.message === "store must be a string"
-    );
+    throwsWith(() => new Wasiverse({ store: new URL("file:///tmp/s") }), ERROR_CODES.INVALID, "store must be a string");
   } finally {
     fs.rmSync(store.dir, { recursive: true, force: true });
   }
@@ -535,11 +524,7 @@ testCase("every_options_object_refuses_a_key_it_does_not_take_and_a_wrong_type",
       [() => wv.makeSnapshot("toy", { code: 1n }), "makeSnapshot's code must be a string"],
       [() => wv.makeSnapshot("toy", { packages: [1n] }), "packages must be an array of strings, or null"],
     ]) {
-      assert.throws(
-        call,
-        (err) => err.code === ERROR_CODES.INVALID && err.message === message,
-        message
-      );
+      throwsWith(call, ERROR_CODES.INVALID, message);
     }
   } finally {
     fs.rmSync(store.dir, { recursive: true, force: true });

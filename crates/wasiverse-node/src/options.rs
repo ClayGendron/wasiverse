@@ -385,14 +385,19 @@ pub fn session_options(o: &Value, owner: u64) -> napi::Result<SessionOptions> {
     Ok(opts)
 }
 
-/// A timeout as the caller left it, for a session or a turn: a field left out names none,
-/// `null` lifts it, and a value sets it.
+/// A limit a turn or a session names itself: one left out is `None`, and `read` takes `null`,
+/// which lifts it, or a value, which sets it.
+fn named<T>(
+    o: &Value,
+    field: &str,
+    read: impl FnOnce() -> napi::Result<T>,
+) -> napi::Result<Option<T>> {
+    o.get(field).map(|_| read()).transpose()
+}
+
+/// The time limit a turn or a session names, read as [`named`] reads one.
 fn timeout_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
-    match o.get("timeoutMs") {
-        None => Ok(None),
-        Some(Value::Null) => Ok(Some(None)),
-        Some(_) => Ok(Some(millis(o, "timeoutMs", None)?)),
-    }
+    named(o, "timeoutMs", || millis(o, "timeoutMs", None))
 }
 
 /// The time making a snapshot with these session options may take, in milliseconds; `None`
@@ -404,18 +409,13 @@ pub fn snapshot_deadline_ms(o: &Value) -> napi::Result<Option<f64>> {
 
 /// A turn's options: a limit left out is the session's, and `null` lifts it for this turn.
 pub fn turn_options(o: &Value) -> napi::Result<TurnOptions> {
-    let lifted = |field: &str| o.get(field).map(|v| v.is_null());
     let mut turn = TurnOptions::default();
     turn.stdin = stdin(o)?;
     turn.timeout = timeout_named(o)?;
-    turn.max_fuel = match lifted("maxFuel") {
-        None => None,
-        Some(_) => Some(limit(o, "maxFuel", None)?),
-    };
-    turn.max_output_bytes = match lifted("maxOutputBytes") {
-        None => None,
-        Some(_) => Some(limit_usize(o, "maxOutputBytes", None)?),
-    };
+    turn.max_fuel = named(o, "maxFuel", || limit(o, "maxFuel", None))?;
+    turn.max_output_bytes = named(o, "maxOutputBytes", || {
+        limit_usize(o, "maxOutputBytes", None)
+    })?;
     turn.output_keep = keep(o);
     turn.on_output = streams(o);
     Ok(turn)

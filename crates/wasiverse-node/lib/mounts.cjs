@@ -370,29 +370,12 @@ class HandleAdapter {
     this.handle = handle;
   }
 
-  // A blocking run cannot wait for a promise, so one is that call's fault, as a path provider's
-  // is, and its rejection is caught here, so it never fires as an unhandled one. Any other
-  // thenable is a fault too, and its `then` is never called. A returned
-  // `Errno`, from any copy of the library, is that error, as from a path provider's function.
+  // A returned `Errno`, from any copy of the library, is that error, as from a path provider's
+  // function.
   dispatchSync(req) {
     const { request, answer } = requestFor(req, Object.prototype);
     if (answer) return answer;
-    let reply;
-    try {
-      reply = this.handle(request);
-    } catch (err) {
-      throw thrownBy(err);
-    }
-    let then;
-    try {
-      then = thenOf(reply);
-    } catch (err) {
-      throw readingFault(err, "handle: ");
-    }
-    if (then) {
-      catchIfPromise(reply, then);
-      throw providerFault("handle: returned a promise, and a blocking run cannot wait for one: use runAsync");
-    }
+    const reply = blockingCall("handle", () => this.handle(request));
     return handleReply(req, answered("handle", reply));
   }
 
@@ -700,17 +683,29 @@ function thenOf(reply) {
   }
 }
 
-// Catch the rejection of `value`, a reply a blocking call cannot wait for, when it is a promise,
-// so it never fires as an unhandled one, which ends a host process that has no handler for it.
-// `then` is the one its reply gave. Any other thenable's `then` is never called: calling it may
-// start the work it stands for, after the program was told EIO.
-function catchIfPromise(value, then) {
-  if (!isPromise(value)) return;
+// What `call`, a call of the provider's function `name`, returns to a blocking run, a session's
+// blocking turn, or a session's close, none of which can wait for a promise. What it throws
+// comes back with `prefix` before a fault's reason. A promise is the mount's fault for that
+// call, and its rejection is caught here, so it never fires as an unhandled one, which ends a
+// host process that has no handler for it. Any other thenable is a fault too, and its `then` is
+// never called: calling it may start the work it stands for, after the program was told EIO.
+function blockingCall(name, call, prefix) {
+  let value;
   try {
-    Reflect.apply(then, value, [undefined, () => {}]);
-  } catch {
-    // A `then` that throws has no rejection to catch.
+    value = call();
+  } catch (err) {
+    throw thrownBy(err, prefix);
   }
+  const then = thenOf(value);
+  if (!then) return value;
+  if (isPromise(value)) {
+    try {
+      Reflect.apply(then, value, [undefined, () => {}]);
+    } catch {
+      // A `then` that throws has no rejection to catch.
+    }
+  }
+  throw providerFault(`${name}: returned a promise, and a blocking run cannot wait for one: use runAsync`);
 }
 
 // The value a reply settles to. Its `then` is read once, so a getter cannot answer twice.
@@ -902,13 +897,6 @@ class StagingBudget {
   release(held) {
     if (held > 0) this.usedBytes = Math.max(0, this.usedBytes - held);
   }
-}
-
-// A failure of the provider's method `name`: an error that names an errno, EIO among them, is
-// the program's answer, and any other is a fault whose reason names the method, as the record
-// keeps it.
-function namedFault(name, err) {
-  return thrownBy(err, `${name}: `);
 }
 
 // The keys a stat takes, and the keys a listing's entry takes, as Python's `Stat` and its
@@ -1209,28 +1197,9 @@ class PathMountAdapter {
     throw fsErr("missing", "ENOENT");
   }
 
-  // Call the provider's method `name`, and check its answer, in a blocking run, a session's
-  // blocking turn, or a session's close, none of which can wait for a promise. A promise from any
-  // method is the mount's fault for that call, and its rejection is caught here, so it never
-  // fires as an unhandled one, which ends a host process that has no handler for it. Any other
-  // thenable is a fault too, and its `then` is never called.
+  // Call the provider's method `name`, and check its answer.
   _ask(name, args, check = (v) => v) {
-    let value;
-    try {
-      value = this.h[name](...args);
-    } catch (err) {
-      throw namedFault(name, err);
-    }
-    let then;
-    try {
-      then = thenOf(value);
-    } catch (err) {
-      throw readingFault(err, `${name}: `);
-    }
-    if (then) {
-      catchIfPromise(value, then);
-      throw providerFault(`${name}: returned a promise, and a blocking run cannot wait for one: use runAsync`);
-    }
+    const value = blockingCall(name, () => this.h[name](...args), `${name}: `);
     return readAnswer(name, value, check);
   }
 
@@ -1239,7 +1208,7 @@ class PathMountAdapter {
     try {
       value = await settled(this.h[name](...args));
     } catch (err) {
-      throw namedFault(name, err);
+      throw thrownBy(err, `${name}: `);
     }
     return readAnswer(name, value, check);
   }
@@ -1273,6 +1242,22 @@ class PathMountAdapter {
     const h = this.handles.get(id);
     if (!h) throw fsErr("bad handle", "EBADF");
     return h;
+  }
+
+  // The open file `id` names, for a change to its bytes. A file is open for writing only where
+  // the mount is writable.
+  _changeable(id) {
+    const h = this._requireHandle(id);
+    if (!h.writable) throw fsErr("read-only", "EPERM");
+    return h;
+  }
+
+  // The open file now holds `len` bytes, which a sync or a close writes unless it was removed.
+  _resized(h, len) {
+    h.len = len;
+    h.held = len;
+    h.dirty = !h.removed;
+    h.stat.size = len;
   }
 
   _reserveHandleBytes(oldHeld, newHeld) {
@@ -1362,8 +1347,7 @@ class PathMountAdapter {
       return { Bytes: Array.from(h.buf.subarray(start, end)) };
     }
     if (kind === "Write") {
-      const h = this._requireHandle(p.handle);
-      if (!this.writable || !h.writable) throw fsErr("read-only", "EPERM");
+      const h = this._changeable(p.handle);
       const chunk = p.data;
       const isAppend = p.target === "Append" || h.append;
       const offset = isAppend
@@ -1377,15 +1361,11 @@ class PathMountAdapter {
       // A gap between the end of the file and the write is already zeros.
       this._makeRoom(h, nextLen, offset);
       chunk.copy(h.buf, offset);
-      h.len = nextLen;
-      h.held = nextLen;
-      h.dirty = !h.removed;
-      h.stat.size = nextLen;
+      this._resized(h, nextLen);
       return { Written: chunk.length };
     }
     if (kind === "SetSize") {
-      const h = this._requireHandle(p.handle);
-      if (!this.writable || !h.writable) throw fsErr("read-only", "EPERM");
+      const h = this._changeable(p.handle);
       const nextSize = Number(p.size);
       if (!Number.isSafeInteger(nextSize) || nextSize < 0) {
         throw fsErr("invalid file size", "EINVAL");
@@ -1403,10 +1383,7 @@ class PathMountAdapter {
       } else {
         h.buf.fill(0, nextSize, h.len);
       }
-      h.len = nextSize;
-      h.held = nextSize;
-      h.dirty = !h.removed;
-      h.stat.size = nextSize;
+      this._resized(h, nextSize);
       return "Unit";
     }
     if (kind === "SetFlags") {
@@ -1433,72 +1410,54 @@ class PathMountAdapter {
   dispatchSync(req) {
     const { request, answer } = requestFor(req, null);
     if (answer) return answer;
-    let reply;
     try {
-      reply = this._dispatchSync(request);
+      const steps = this._steps(request);
+      let next = steps.next();
+      while (!next.done) {
+        let got;
+        try {
+          got = this._ask(...next.value);
+        } catch (err) {
+          next = steps.throw(err);
+          continue;
+        }
+        next = steps.next(got);
+      }
+      return toWire(next.value);
     } catch (err) {
       throw readingFault(err);
     }
-    return toWire(reply);
   }
 
   async dispatchAsync(req) {
     const { request, answer } = requestFor(req, null);
     if (answer) return answer;
-    let reply;
     try {
-      reply = await this._dispatchAsync(request);
+      const steps = this._steps(request);
+      let next = steps.next();
+      while (!next.done) {
+        let got;
+        try {
+          got = await this._askAsync(...next.value);
+        } catch (err) {
+          next = steps.throw(err);
+          continue;
+        }
+        next = steps.next(got);
+      }
+      return toWire(next.value);
     } catch (err) {
       throw readingFault(err);
     }
-    return toWire(reply);
   }
 
-  _dispatchSync(req) {
-    const kind = Object.keys(req)[0];
-    const p = req[kind];
-    const local = this._dispatchLocal(kind, p);
-    if (local !== null) return local;
-    const steps = this._steps(kind, p);
-    let next = steps.next();
-    while (!next.done) {
-      const [name, args, check] = next.value;
-      let answer;
-      try {
-        answer = this._ask(name, args, check);
-      } catch (err) {
-        next = steps.throw(err);
-        continue;
-      }
-      next = steps.next(answer);
-    }
-    return next.value;
-  }
-
-  async _dispatchAsync(req) {
-    const kind = Object.keys(req)[0];
-    const p = req[kind];
-    const local = this._dispatchLocal(kind, p);
-    if (local !== null) return local;
-    const steps = this._steps(kind, p);
-    let next = steps.next();
-    while (!next.done) {
-      const [name, args, check] = next.value;
-      let answer;
-      try {
-        answer = await this._askAsync(name, args, check);
-      } catch (err) {
-        next = steps.throw(err);
-        continue;
-      }
-      next = steps.next(answer);
-    }
-    return next.value;
-  }
-
-  // The answer to a request that needs the provider. It yields each call it makes, as
+  // The answer to a request. It yields each call it makes of the provider, as
   // `[method, args, check]`, and the run, sync or async, makes it and sends back the answer.
-  *_steps(kind, p) {
+  *_steps(req) {
+    const kind = Object.keys(req)[0];
+    const p = req[kind];
+    const local = this._dispatchLocal(kind, p);
+    if (local !== null) return local;
     if (kind === "StatPath") {
       const pathKey = normMountPath(p.path);
       return { Stat: makeStat(yield ["stat", [pathKey], checkedStatAt(pathKey)], this._ino(pathKey)) };

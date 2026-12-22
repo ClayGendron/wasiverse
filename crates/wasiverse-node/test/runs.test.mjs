@@ -13,7 +13,7 @@ import apiDefault, {
 import {
   __dirname, DTS_PATH, CJS_PATH, TEST_CATALOG, tmpWasmDir, loadWasm, freshFront, refusingChanges,
   testCase, INDEX_URL, runChild, missing, emptyFolder, awaited, keepingProvider, frames, answers,
-  toolSet, catalogEntry, CATALOG_HEAD, sessionStore, storeFront, throwsWith, main,
+  toolSet, catalogEntry, catalogStore, sessionStore, storeFront, throwsWith, main,
 } from "./helpers.mjs";
 
 testCase("cjs_esm_and_dts_export_parity", async () => {
@@ -243,16 +243,12 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
 // caller's own text in the message, a path, a key, or a schema's keyword, comes back as it was
 // given, whatever option names, quotes, or apostrophes it holds.
 testCase("a_message_names_options_as_node_spells_them_and_keeps_the_callers_text", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-names-"));
   const plain = loadWasm("exit_code");
-  const manifestPath = path.join(dir, "catalog.toml");
-  fs.writeFileSync(
-    manifestPath,
-    CATALOG_HEAD +
-      catalogEntry(dir, "python", "", false, false, "plain", plain) +
-      catalogEntry(dir, "plain", "", false, false, "plain", plain)
-  );
-  const wv = storeFront({ dir, manifestPath });
+  const store = catalogStore("names", (dir) => [
+    catalogEntry(dir, "python", "", false, false, "plain", plain),
+    catalogEntry(dir, "plain", "", false, false, "plain", plain),
+  ]);
+  const wv = storeFront(store);
   const python = (args, options) => () => wv.run("python", args, options);
   const notPython = (options) => () => wv.run("plain", [], options);
   const wasm = (options) => () => wv.runWasm(plain, ["m"], options);
@@ -478,9 +474,10 @@ testCase("cwd_sets_pwd_and_a_refused_cwd_throws_before_the_guest_starts", async 
       JSON.stringify(opts)
     );
   }
-  assert.throws(
+  throwsWith(
     () => runWasm(envPrint, ["env"], { grants: [{ hostPath: tmp, guestPath: "/data" }] }),
-    (err) => err.code === ERROR_CODES.INVALID && err.message === "grants[0] needs hostPath and sandboxPath strings"
+    ERROR_CODES.INVALID,
+    "grants[0] needs hostPath and sandboxPath strings"
   );
   fs.rmSync(tmp, { recursive: true, force: true });
 });

@@ -9,7 +9,7 @@ import {
 } from "../index.mjs";
 import {
   loadWasm, refusingChanges, testCase, sessionPrograms, handleStat, fileHandles, missing, awaited,
-  keepingProvider, BLOB, frames, main,
+  keepingProvider, BLOB, frames, throwsWith, main,
 } from "./helpers.mjs";
 
 testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_containment", async () => {
@@ -160,10 +160,7 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
     () => runWasm(fsWasm, ["fs"], { mounts: [{ files: {} }] }),
     (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID && err.message === "each mount must be a Mount"
   );
-  assert.throws(
-    () => runWasm(fsWasm, ["fs"], { mounts: { "/": roMount } }),
-    (err) => err.code === ERROR_CODES.INVALID && err.message === "mounts must be an array of Mount"
-  );
+  throwsWith(() => runWasm(fsWasm, ["fs"], { mounts: { "/": roMount } }), ERROR_CODES.INVALID, "mounts must be an array of Mount");
 
   // A mount served by open handle gets each file request as the engine writes it, sync and async.
   let handleOps = 0;
@@ -308,19 +305,13 @@ testCase("a_listing_hashes_each_name_once_however_many_pages_it_takes", async ()
 // the mount's fault: the call it answered fails with EIO, and the run goes on.
 testCase("a_mount_answers_counts_to_2_64_and_any_other_number_is_its_fault", async () => {
   const statWasm = loadWasm("stat_inode");
-  const stat = (ino, size) => handleStat({ ino, size });
-  const serving = (ino, size) =>
-    new Mount(
-      {
-        handle: (req) => {
-          const kind = Object.keys(req)[0];
-          if (kind === "StatPath" && req[kind].path === "a") return { Stat: stat(ino, size) };
-          if (kind === "StatPath") return { Stat: { ...stat(1, 0), file_type: "Directory" } };
-          throw Object.assign(new Error("missing"), { code: "ENOENT" });
-        },
-      },
-      "/"
-    );
+  const serving = (ino, size) => {
+    const handle = fileHandles((kind, p) => {
+      if (kind === "StatPath" && p.path === "a") return { Stat: handleStat({ ino, size }) };
+      if (kind !== "StatPath") missing();
+    });
+    return new Mount({ handle }, "/");
+  };
   const read = [
     [2 ** 53 - 1, 5, 2n ** 53n - 1n, 5n],
     [2n ** 64n - 1n, 2n ** 40n, 2n ** 64n - 1n, 2n ** 40n],
@@ -434,26 +425,15 @@ testCase("a_request_field_has_one_type_whatever_its_size", async () => {
     if (v === null || typeof v !== "object") return v === null ? "null" : typeof v;
     return Object.fromEntries(Object.entries(v).map(([k, item]) => [k, typeOf(item)]));
   };
-  const stat = (type) => handleStat({ file_type: type });
   const serving = (handleId = 4) => {
     const asked = [];
-    const mount = new Mount(
-      {
-        handle(req) {
-          const kind = Object.keys(req)[0];
-          const p = req[kind];
-          if (kind === "StatPath") return { Stat: stat(p.path === "f" ? "RegularFile" : "Directory") };
-          if (kind === "Open") return { Opened: { handle: handleId, stat: stat("RegularFile") } };
-          asked.push({ [kind]: kind === "SetTimes" ? p : typeOf(p) });
-          if (kind === "Write") return { Written: p.data.length };
-          if (kind === "ReadAt") return { Bytes: [] };
-          return "Unit";
-        },
-      },
-      "/",
-      { writable: true }
-    );
-    return { asked, mount };
+    const handle = fileHandles((kind, p) => {
+      if (kind === "StatPath") return p.path === "f" ? { Stat: handleStat() } : undefined;
+      if (kind === "Open") return { Opened: { handle: handleId, stat: handleStat() } };
+      asked.push({ [kind]: kind === "SetTimes" ? p : typeOf(p) });
+      if (kind === "ReadAt") return { Bytes: [] };
+    });
+    return { asked, mount: new Mount({ handle }, "/", { writable: true }) };
   };
   const counts = (done) => [...Array(11).keys()].map((i) => done.stdout.readUInt32LE(4 * i));
   const number = { mount_id: "number", handle: "number" };
@@ -505,26 +485,13 @@ testCase("a_request_field_has_one_type_whatever_its_size", async () => {
 // byte value the library hands a caller does, from a blocking run and from one that is not.
 testCase("a_handle_providers_write_arrives_as_a_buffer", async () => {
   const wasm = loadWasm("write_and_trap");
-  const stat = (type) => handleStat({ file_type: type });
   for (const sync of [true, false]) {
     const writes = [];
-    const mount = new Mount(
-      {
-        handle(req) {
-          const kind = Object.keys(req)[0];
-          const p = req[kind];
-          if (kind === "StatPath") return { Stat: stat(p.path === "out.txt" ? "RegularFile" : "Directory") };
-          if (kind === "Open") return { Opened: { handle: 4, stat: stat("RegularFile") } };
-          if (kind === "Write") {
-            writes.push([Buffer.isBuffer(p.data), Buffer.from(p.data).toString()]);
-            return { Written: p.data.length };
-          }
-          return "Unit";
-        },
-      },
-      "/",
-      { writable: true }
-    );
+    const handle = fileHandles((kind, p) => {
+      if (kind === "StatPath") return p.path === "out.txt" ? { Stat: handleStat() } : undefined;
+      if (kind === "Write") writes.push([Buffer.isBuffer(p.data), Buffer.from(p.data).toString()]);
+    });
+    const mount = new Mount({ handle }, "/", { writable: true });
     const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
     assert.equal(done.exitCode, 0, done.stderr.toString());
     assert.deepEqual(done.files.faults, []);

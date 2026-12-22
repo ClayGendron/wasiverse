@@ -10,7 +10,7 @@ import {
 } from "../index.mjs";
 import {
   loadWasm, testCase, INDEX_URL, runChild, frontSource, sessionPrograms, handleStat, fileHandles,
-  missing, emptyFolder, keepingProvider, EMPTY, catalogEntry, CATALOG_HEAD, sessionStore, storeFront,
+  missing, emptyFolder, keepingProvider, EMPTY, catalogEntry, catalogStore, sessionStore, storeFront,
   throwsWith, settles, main,
 } from "./helpers.mjs";
 
@@ -214,14 +214,10 @@ testCase("no_answer_or_thrown_value_of_a_mount_leaves_a_session_busy", () => {
 // A store of two session programs that use the host door: `door` counts its turns and answers
 // `d-<text>` through the door, and `broken` has no `host_alloc`, so a door turn of it fails.
 function doorStore() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-door-"));
-  const manifest =
-    CATALOG_HEAD +
-    catalogEntry(dir, "door", "", true, false, "reactor", loadWasm("session_reactor"), true) +
-    catalogEntry(dir, "broken", "", true, false, "reactor", loadWasm("broken_reactor"), true);
-  const manifestPath = path.join(dir, "catalog.toml");
-  fs.writeFileSync(manifestPath, manifest);
-  return { dir, manifestPath };
+  return catalogStore("door", (dir) => [
+    catalogEntry(dir, "door", "", true, false, "reactor", loadWasm("session_reactor"), true),
+    catalogEntry(dir, "broken", "", true, false, "reactor", loadWasm("broken_reactor"), true),
+  ]);
 }
 
 testCase("an_idle_session_ends_at_its_idle_time_and_frees_its_memory", async () => {
@@ -288,11 +284,9 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
 // `d` sends the rest of its code through the door, `s` sleeps until the turn is cancelled, `q`
 // quits, and any other code is written back.
 function lifeStore() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-life-"));
-  const manifest = CATALOG_HEAD + catalogEntry(dir, "life", "", true, true, "reactor", loadWasm("session_life"), true);
-  const manifestPath = path.join(dir, "catalog.toml");
-  fs.writeFileSync(manifestPath, manifest);
-  return { dir, manifestPath };
+  return catalogStore("life", (dir) => [
+    catalogEntry(dir, "life", "", true, true, "reactor", loadWasm("session_life"), true),
+  ]);
 }
 
 const TURN_RUNNING = "a turn is already running in this session";

@@ -96,16 +96,23 @@ export function frontSource({ dir, manifestPath }) {
   return `new Wasiverse({ store: ${JSON.stringify(dir)}, disableCache: true, [Symbol.for("wasiverse.testCatalog")]: ${JSON.stringify(manifestPath)} })`;
 }
 
-// A store of its own whose catalog holds these session programs, each running the fixture or
-// the module given for it, and a front door over it.
-export function sessionPrograms(programs) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-programs-"));
-  const entries = Object.entries(programs).map(([name, wasm]) =>
-    catalogEntry(dir, name, "", true, false, "reactor", typeof wasm === "string" ? loadWasm(wasm) : wasm)
-  );
+// A store of its own with the catalog `entries(dir)` writes.
+export function catalogStore(label, entries) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wasiverse-node-${label}-`));
   const manifestPath = path.join(dir, "catalog.toml");
-  fs.writeFileSync(manifestPath, CATALOG_HEAD + entries.join(""));
-  return { dir, manifestPath, wv: storeFront({ dir, manifestPath }) };
+  fs.writeFileSync(manifestPath, CATALOG_HEAD + entries(dir).join(""));
+  return { dir, manifestPath };
+}
+
+// A store of these session programs, each running the fixture or the module given for it, and
+// a front door over it.
+export function sessionPrograms(programs) {
+  const store = catalogStore("programs", (dir) =>
+    Object.entries(programs).map(([name, wasm]) =>
+      catalogEntry(dir, name, "", true, false, "reactor", typeof wasm === "string" ? loadWasm(wasm) : wasm)
+    )
+  );
+  return { ...store, wv: storeFront(store) };
 }
 
 // The stat a mount served by handle answers with, a file's unless `fields` say otherwise.
@@ -156,17 +163,16 @@ export function awaited(provider) {
 
 // A writable path provider over a Map, which keeps each Buffer `write` gives it, as it is.
 export function keepingProvider(files = new Map(), onWrite = () => {}) {
-  const missing = () => Object.assign(new Error("missing"), { code: "ENOENT" });
   return {
     files,
     stat: (p) => {
       if (p === "/") return { kind: "dir" };
-      if (!files.has(p)) throw missing();
+      if (!files.has(p)) missing();
       return { kind: "file", size: files.get(p).length };
     },
     list: () => [...files.keys()].map((p) => ({ name: p.slice(1), kind: "file" })),
     read: (p) => {
-      if (!files.has(p)) throw missing();
+      if (!files.has(p)) missing();
       return files.get(p);
     },
     write: (p, data) => {
@@ -294,18 +300,15 @@ export const CATALOG_HEAD =
 // A store of four programs, all the shared session program but `plain`: `toy` (alias `toy-alias`)
 // and `twin` have sessions and snapshots, `quiet` has sessions alone, `plain` has neither.
 export function sessionStore() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-store-"));
-  const reactor = loadWasm("session_program");
-  const plain = loadWasm("exit_code");
-  const manifest =
-    CATALOG_HEAD +
-    catalogEntry(dir, "toy", '"toy-alias"', true, true, "reactor", reactor) +
-    catalogEntry(dir, "twin", "", true, true, "reactor", reactor) +
-    catalogEntry(dir, "quiet", "", true, false, "reactor", reactor) +
-    catalogEntry(dir, "plain", "", false, false, "plain", plain);
-  const manifestPath = path.join(dir, "catalog.toml");
-  fs.writeFileSync(manifestPath, manifest);
-  return { dir, manifestPath };
+  return catalogStore("store", (dir) => {
+    const reactor = loadWasm("session_program");
+    return [
+      catalogEntry(dir, "toy", '"toy-alias"', true, true, "reactor", reactor),
+      catalogEntry(dir, "twin", "", true, true, "reactor", reactor),
+      catalogEntry(dir, "quiet", "", true, false, "reactor", reactor),
+      catalogEntry(dir, "plain", "", false, false, "plain", loadWasm("exit_code")),
+    ];
+  });
 }
 
 export function storeFront({ dir, manifestPath }) {
