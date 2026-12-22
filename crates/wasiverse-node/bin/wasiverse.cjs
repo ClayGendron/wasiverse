@@ -6,12 +6,21 @@
 // with its exit status or by the signal that stopped it. It reads no stream and prints nothing of
 // its own, except why the binary could not be started.
 
-const { spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
 const { nativePackageDir } = require("../lib/platform.cjs");
+
+let command = null;
+// Ctrl-C reaches the binary too, which decides what it means; this process waits for it. The other
+// two reach this process alone when a supervisor sends them, so they are passed on. Without that
+// the binary would run on with nobody waiting for it.
+const handlers = { SIGINT: () => {} };
+if (process.platform !== "win32") {
+  for (const signal of ["SIGTERM", "SIGHUP"]) handlers[signal] = () => command?.kill(signal);
+}
 
 function commandFile() {
   const name = process.platform === "win32" ? "wasiverse.exe" : "wasiverse";
@@ -19,10 +28,19 @@ function commandFile() {
 }
 
 function start(file, args) {
-  return spawnSync(file, args, { stdio: "inherit", windowsHide: false });
+  return new Promise((resolve) => {
+    try {
+      command = spawn(file, args, { stdio: "inherit", windowsHide: false });
+    } catch (error) {
+      resolve({ error });
+      return;
+    }
+    command.once("error", (error) => resolve({ error }));
+    command.once("exit", (status, signal) => resolve({ status, signal }));
+  });
 }
 
-function main() {
+async function main() {
   let file;
   try {
     file = commandFile();
@@ -30,21 +48,19 @@ function main() {
     process.stderr.write(`${err.message}\n`);
     return 1;
   }
-  // Ctrl-C reaches the binary too, which decides what it means; this process waits for it.
-  const ignore = () => {};
-  process.on("SIGINT", ignore);
+  for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
   const args = process.argv.slice(2);
-  let result = start(file, args);
+  let result = await start(file, args);
   if (result.error && result.error.code === "EACCES") {
     // A package manager that dropped the executable bit: restore it once and try again.
     try {
       fs.chmodSync(file, 0o755);
-      result = start(file, args);
+      result = await start(file, args);
     } catch {
       // Keep the first error.
     }
   }
-  process.removeListener("SIGINT", ignore);
+  for (const [signal, handler] of Object.entries(handlers)) process.removeListener(signal, handler);
   if (result.error) {
     process.stderr.write(`wasiverse: could not start ${file}: ${result.error.message}\n`);
     return 1;
@@ -58,4 +74,6 @@ function main() {
   return result.status === null ? 1 : result.status;
 }
 
-process.exitCode = main();
+main().then((status) => {
+  process.exitCode = status;
+});

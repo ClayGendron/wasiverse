@@ -1,8 +1,10 @@
 // The native package each platform resolves to, and the one message a machine gets when its
 // package cannot be loaded. Runs under `node --test` and `bun run`.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -157,6 +159,56 @@ testCase("the_shim_without_its_platform_package_says_which_to_install", () => {
   assert.equal(done.status, 1);
   assert.equal(done.stdout, "");
   assert.equal(done.stderr, `${problem.message}\n`);
+});
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(what, holds) {
+  for (let i = 0; i < 2000; i += 1) {
+    if (holds()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(`waited 10 seconds for ${what}`);
+}
+
+// A supervisor stops the process it started, which is the shim. The command must not run on.
+testCase("a_signal_that_stops_the_shim_stops_the_command", async () => {
+  if (process.platform === "win32") return; // Windows has no such signals.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-shim-"));
+  const shim = path.join(root, "node_modules", "wasiverse");
+  for (const folder of ["bin", "lib"]) {
+    fs.cpSync(path.join(PKG_DIR, folder), path.join(shim, folder), { recursive: true });
+  }
+  const [name] = platform.nativePackageProblem(platform.currentPlatform()).message.match(/@wasiverse\/[\w-]+/);
+  const native = path.join(root, "node_modules", name);
+  fs.mkdirSync(path.join(native, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(native, "package.json"), JSON.stringify({ name, version: "0.0.0" }));
+  const stand_in = '#!/bin/sh\necho $$ > "$1.new" && mv "$1.new" "$1"\nexec sleep 60\n';
+  fs.writeFileSync(path.join(native, "bin", "wasiverse"), stand_in, { mode: 0o755 });
+  for (const signal of ["SIGTERM", "SIGHUP"]) {
+    const noted = path.join(root, signal);
+    const started = spawn(process.execPath, [path.join(shim, "bin", "wasiverse.cjs"), noted], {
+      stdio: "ignore",
+    });
+    const ended = once(started, "exit");
+    await until("the command to start", () => fs.existsSync(noted));
+    const command = Number(fs.readFileSync(noted, "utf8"));
+    try {
+      started.kill(signal);
+      assert.deepEqual(await ended, [null, signal]);
+      await until(`${signal} to end the command`, () => !alive(command));
+    } finally {
+      if (alive(command)) process.kill(command, "SIGKILL");
+    }
+  }
+  fs.rmSync(root, { recursive: true });
 });
 
 async function main() {
