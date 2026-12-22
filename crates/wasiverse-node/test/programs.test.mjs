@@ -8,7 +8,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_DIR = path.resolve(__dirname, "..");
@@ -116,7 +116,8 @@ let scriptCount = 0;
 function child(body, { store, baseUrl }) {
   scriptCount += 1;
   const file = path.join(scratch, `child-${scriptCount}.mjs`);
-  const entry = JSON.stringify(path.join(PKG_DIR, "index.mjs"));
+  // An address, not a path: on Windows a path's drive letter reads as a scheme.
+  const entry = JSON.stringify(pathToFileURL(path.join(PKG_DIR, "index.mjs")).href);
   fs.writeFileSync(
     file,
     `import * as api from ${entry};\n` +

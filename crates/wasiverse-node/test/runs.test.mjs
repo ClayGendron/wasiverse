@@ -791,6 +791,13 @@ testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () =>
   assert.throws(() => runWasm(tmpWasmDir, []), (err) => err.code === ERROR_CODES.INVALID && err.cause?.code === "EISDIR");
 });
 
+testCase("an_async_method_called_off_its_object_rejects_and_does_not_throw", async () => {
+  const { runAsync, runWasmAsync } = new Wasiverse();
+  for (const call of [() => runAsync("jq"), () => runWasmAsync(Buffer.alloc(8))]) {
+    await assert.rejects(call(), TypeError);
+  }
+});
+
 testCase("a_step_after_the_end_is_answered_as_the_library_answers", () => {
   const { stepper } = freshFront()._startWasm(loadWasm("exit_code"), ["0"], {});
   let ev = stepper.stepSync();

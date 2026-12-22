@@ -733,4 +733,78 @@ testCase("a_handle_provider_that_returns_nothing_has_answered_a_call_with_no_val
   }
 });
 
+// The record keeps a fault's first 200 characters, so each reason a provider's wrong answer gives
+// says what came, and what to return, within them. Each is built here at its longest: the
+// longest method or request, a type, a key, and a name of 300 characters, which a reason cuts,
+// the longest errno, and the largest count.
+testCase("every_reason_for_a_provider_s_wrong_answer_fits_the_record", async () => {
+  const here = libraryCopy(false);
+  const RECORD = 200;
+  const long = "L".repeat(300);
+  const Long = { [long]: class {} }[long];
+  const longest = Object.keys(Errno).reduce((a, b) => (b.length > a.length ? b : a));
+  const stat = { dev: 1, ino: 2, file_type: "RegularFile", nlink: 1, size: 3, atim_ns: 0, mtim_ns: 0, ctim_ns: 0 };
+  const entry = { name: "x", ino: 3, file_type: "RegularFile" };
+  const fits = (got, end, what) => {
+    assert.equal(got.is_fault, true, `${what}: ${JSON.stringify(got)}`);
+    assert.ok(got.message.length <= RECORD, `${what} is ${got.message.length} long: ${got.message}`);
+    assert.ok(got.message.endsWith(end), `${what} ends ${JSON.stringify(end)}: ${got.message}`);
+  };
+  const byHandle = (reply, request) => {
+    const mount = new Mount({ handle: () => reply }, "/h", { writable: true });
+    return asked(here, here.mounts.prepareMounts([mount]).served.get("/h"), request, "sync");
+  };
+  const fields = { mount_id: 1, handle: 1, path: "a", size: 0, old_path: "a", new_path: "b", target: "Append" };
+
+  // A path provider's change, and a value that names an errno but is none, from any function.
+  for (const name of Object.keys(CHANGE_REQUESTS)) {
+    fits(await servedBy(here, returning(new Long()), CHANGE_REQUESTS[name], "sync"), "as a block body does.", name);
+    fits(await servedBy(here, returning(10n ** 99n), CHANGE_REQUESTS[name], "sync"), "as a block body does.", name);
+    const errnoLike = Object.assign(new Long(), { code: longest });
+    fits(await servedBy(here, returning(errnoLike), CHANGE_REQUESTS[name], "sync"), "whose code is its name.", name);
+  }
+  // A path provider's stat and listing.
+  const keyed = returning(undefined);
+  keyed.stat = (p) => (p === "/" || p === "/d" ? { kind: "dir" } : { kind: "file", [long]: 1 });
+  fits(await servedBy(here, keyed, { StatPath: { path: "/a", follow_symlinks: true } }, "sync"), "...", "stat key");
+  for (const [item, end] of [
+    [{ name: long, kind: "file" }, '..."'],
+    [{ name: "x", kind: "file", [long]: 1 }, "..."],
+  ]) {
+    const listing = returning(undefined);
+    listing.list = () => [item];
+    fits(await servedBy(here, listing, CHANGE_REQUESTS.rmdir, "sync"), end, "listing");
+  }
+
+  // A handle provider's change, write, and answer of another variant.
+  for (const kind of ["SetSize", "SetFlags", "Sync", "Close", "Mkdir", "Remove", "Rmdir", "Rename", "SetTimes", "Symlink", "Link"]) {
+    fits(await byHandle(new Long(), { [kind]: fields }), "as a block body does.", kind);
+  }
+  // A write that claims the largest count. The Buffer the provider is handed is made from what
+  // `valueOf` gives, no bytes, so the check spends no memory on bytes it never reads.
+  const write = { Write: { ...fields, data: { length: Number.MAX_SAFE_INTEGER, valueOf: () => [] } } };
+  fits(await byHandle(new Long(), write), "or an Errno.", "write");
+  fits(await byHandle({ Written: 10n ** 99n }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");
+  fits(await byHandle({ Written: new Long() }, write), `from 0 to ${Number.MAX_SAFE_INTEGER}.`, "count");
+  for (const kind of ["Open", "ReadAt", "StatHandle", "StatPath", "ReaddirPage", "Readlink"]) {
+    fits(await byHandle(new Long(), { [kind]: { ...fields, offset: 0, max_bytes: 1 } }), "or an Errno", kind);
+    fits(await byHandle({ [long]: 1 }, { [kind]: { ...fields, offset: 0, max_bytes: 1 } }), "or an Errno", kind);
+  }
+  // A handle provider's bytes, text, and keys. A read's bad byte is named by its place, which
+  // takes at most ten digits more than the first.
+  const read = { ReadAt: { ...fields, offset: 0, max_bytes: 1 } };
+  fits(await byHandle({ Bytes: new Long() }, read), `an object of type ${long.slice(0, 40)}...`, "bytes");
+  const item = await byHandle({ Bytes: [new Long()] }, read);
+  fits({ ...item, message: item.message + "0".repeat(9) }, "0".repeat(9), "a byte");
+  fits(await byHandle({ LinkTarget: new Long() }, { Readlink: fields }), "...", "link");
+  const list = { ReaddirPage: { ...fields, cursor: null, max_entries: 1 } };
+  fits(await byHandle({ DirPage: { entries: [{ ...entry, name: new Long() }] } }, list), "...", "name");
+  fits(await byHandle({ DirPage: { entries: [long] } }, list), '..."', "entry");
+  fits(await byHandle({ DirPage: { entries: [{ ...entry, [long]: 1 }] } }, list), "...", "entry key");
+  fits(await byHandle({ DirPage: { entries: [], [long]: 1 } }, list), "...", "page key");
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, ...fields } };
+  fits(await byHandle({ Opened: { handle: 1, stat, [long]: 1 } }, open), "...", "open key");
+  fits(await byHandle({ Opened: { handle: 1, stat: { ...stat, [long]: 1 } } }, open), "...", "stat key");
+});
+
 await main();

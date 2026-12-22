@@ -1241,7 +1241,7 @@ class Wasiverse {
     return this._run(options, OPTIONS_NAMES.run, (o) => this._start(program, args, o));
   }
 
-  runAsync(program, args, options) {
+  async runAsync(program, args, options) {
     return this._runAsync(options, OPTIONS_NAMES.run, (o) => this._start(program, args, o));
   }
 
@@ -1251,7 +1251,7 @@ class Wasiverse {
     return this._run(options, OPTIONS_NAMES.wasm, (o) => this._startWasm(wasm, args, o));
   }
 
-  runWasmAsync(wasm, args, options) {
+  async runWasmAsync(wasm, args, options) {
     return this._runAsync(options, OPTIONS_NAMES.wasm, (o) => this._startWasm(wasm, args, o));
   }
 
