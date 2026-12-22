@@ -201,8 +201,6 @@ fn each_program_runs_by_name() {
     }
 }
 
-/// A session whose working folder does not exist ends at its first turn. A stepped turn is
-/// refused at its first step with the program's one line as the reason, since no code ran.
 /// The runs start from files the process has checked before, and each still reads Python's library
 /// from a place of its own in the file.
 #[test]
@@ -232,6 +230,8 @@ fn eight_python_runs_at_once_each_read_the_library() {
     });
 }
 
+/// A session whose working folder does not exist ends at its first turn. A stepped turn is
+/// refused at its first step with the program's one line as the reason, since no code ran.
 #[test]
 fn a_stepped_session_on_a_missing_folder_ends_at_its_first_step() {
     let Some((_store, wv)) = front_door(&["perl"]) else {

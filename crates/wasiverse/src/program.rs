@@ -58,8 +58,9 @@ pub struct Program {
 /// How a call checks the program's files against their pins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileCheck {
-    /// Each file is read whole: for a caller who asks whether the files are right, and for a new
-    /// snapshot, whose file names their digests and outlives the process.
+    /// Each file is read whole: for a caller who asks whether the files are right, and for a
+    /// snapshot made from code, whose file names their digests and outlives the process. One of an
+    /// open session names them as the session's own start found them.
     Whole,
     /// A file this process has read whole is read again only once it changes: for a start.
     Remembered,
