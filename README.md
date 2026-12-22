@@ -24,7 +24,7 @@ cargo install wasiverse
 Or install the command alone on Linux and macOS.
 
 ```sh
-curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1/install.sh | sh
+curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.2/install.sh | sh
 ```
 
 ## The First Program
