@@ -9,7 +9,6 @@ wheel = "pypdf-6.21.4-py3-none-any.whl"
 stage_folders = ["tests", "resources"]
 extra_sys_path = ["."]
 cwd = "/tmp/work"
-markers = []
 args = ["-m", "not enable_socket"]
 deselect_reason = "the enable_socket tests download their files; the guest has no network"
 
@@ -30,14 +29,12 @@ fuel = 540_000_000_000
 [[expected]]
 id = "no-processes"
 group = "pypdf-r"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
 id = "pillow-no-jpeg2k-or-tiff"
 group = "pypdf-r"
-outcome = "failed"
 match = "(en|de)coder (jpeg2k|libtiff) not available"
 reason = "Pillow is built with zlib and JPEG: a test that needs JPEG 2000 or TIFF's codecs without its own feature guard (README)"
 

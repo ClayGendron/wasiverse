@@ -9,7 +9,6 @@ wheel = "tomli_w-1.2.0-py3-none-any.whl"
 stage_folders = ["tests", "benchmark"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 kit_extra = ["tomli"]
 
 [groups.tomli-w-smoke]

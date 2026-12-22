@@ -15,7 +15,6 @@ grant = "/upstream-lxml"
 stage_folders = ["src/lxml/tests", "src/lxml/html/tests"]
 cwd = "/tmp/work"
 cwd_files = ["doc/test.xml", "samples/simple.xml", "samples/simple-ns.xml"]
-markers = []
 keep_from_test_suite = true
 doctest_preimport = ["lxml.doctestcompare"]
 docstring_modules = [
@@ -76,13 +75,11 @@ reason = "it imports from ...tests.common_imports, three levels up, beyond the t
 [[expected]]
 id = "include-dir-in-zip"
 group = "lxml"
-outcome = "failed"
 match = "Not a directory: '/usr/local/lib/python315.zip/lxml/include"
 reason = "lxml.get_include() names folders inside the zip, which are not folders (README)"
 
 [[expected]]
 id = "isoschematron-stand-in"
 group = "lxml"
-outcome = "failed"
 match = 'doctest failed'
 reason = "validation.txt's ISO-Schematron part meets the product's stand-in"

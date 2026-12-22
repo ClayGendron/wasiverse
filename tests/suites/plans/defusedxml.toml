@@ -10,7 +10,6 @@ stage_folders = ["xmltestdata"]
 support_files = ["tests.py"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.defusedxml-smoke]
 paths = ["tests.py"]
@@ -28,7 +27,6 @@ reason = "defusedxml's own runner's suite builder, which pytest collects by its 
 [[expected]]
 id = "warning-filter-reset"
 group = "defusedxml-smoke"
-outcome = "failed"
 match = "DeprecationWarning not raised"
 reason = "tests.py makes defusedxml's DeprecationWarnings errors at import; pytest's per-test warning capture undoes that filter, which its own runner keeps (README)"
 

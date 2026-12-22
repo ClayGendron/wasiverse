@@ -11,7 +11,6 @@ test_source = true
 stage_folders = ["tests", "samples", "tools"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.pdfminer-six-smoke]
 paths = ["tests/test_pdfdocument.py", "tests/test_utils.py"]
@@ -27,13 +26,11 @@ fuel = 130_000_000_000
 [[expected]]
 id = "no-cryptography"
 group = "pdfminer-six-r"
-outcome = "failed"
 match = "No module named 'cryptography'"
 reason = "AES decryption needs cryptography, a compiled package the set does not carry; the carried patch imports it only where AES runs, so these files raise ModuleNotFoundError naming it (README)"
 
 [[expected]]
 id = "no-cjk-cmaps"
 group = "pdfminer-six-r"
-outcome = "failed"
 match = 'CMapNotFound: (H|to-unicode-Adobe-Japan1)$|^AssertionError: .Hello\\n\\nHello\\n\\nWorld\\n\\nWorld\\n\\n\\x0c. != .Hello\\n\\nHello\\nあ|^AssertionError: assert None == .UniGB-UCS2-H.$'
 reason = "pdfminer's predefined CJK character maps (its cmap folder) are left out of the zip: these tests load one by name, or read a font that names one and has no ToUnicode table, whose text then reads empty (README)"

@@ -11,11 +11,14 @@ stage_folders = ["xarray/tests", "properties"]
 support_files = ["conftest.py"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 # pytest-asyncio for the backends' async tests; pytz, which two test files import at their top
 # (the product does not carry it: zoneinfo serves time zones), for those tests only
 kit_extra = ["pytest-asyncio", "pytz"]
 package_inits = true
+
+[group_defaults]
+tier = "release"
+release_by = "path"
 
 [groups.xarray-smoke]
 paths = ["xarray/tests/test_options.py", "xarray/tests/test_nputils.py", "xarray/tests/test_hashable.py"]
@@ -26,16 +29,12 @@ fuel = 59_000_000_000
 paths = [
     "xarray/tests/test_dataarray.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 86_000_000_000
 
 [groups.xarray-r-rolling]
 paths = [
     "xarray/tests/test_rolling.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 228_000_000_000
 
 [groups.xarray-r-backends]
@@ -49,8 +48,6 @@ paths = [
     "xarray/tests/test_backends_locks.py",
     "xarray/tests/test_backends_lru_cache.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 118_000_000_000
 
 [groups.xarray-r-dataset]
@@ -58,8 +55,6 @@ paths = [
     "xarray/tests/test_dataset.py",
     "xarray/tests/test_groupby.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 155_000_000_000
 
 [groups.xarray-r-plot]
@@ -67,8 +62,6 @@ paths = [
     "xarray/tests/test_plot.py",
     "xarray/tests/test_weighted.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 737_000_000_000
 
 [groups.xarray-r-arrays]
@@ -79,8 +72,6 @@ paths = [
     "xarray/tests/test_variable.py",
     "properties",
 ]
-tier = "release"
-release_by = "path"
 fuel = 525_000_000_000
 
 [groups.xarray-r-coding]
@@ -96,8 +87,6 @@ paths = [
     "xarray/tests/test_coding_times.py",
     "xarray/tests/test_conventions.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 119_000_000_000
 
 [groups.xarray-r-rest]
@@ -143,28 +132,23 @@ paths = [
     "xarray/tests/test_units.py",
     "xarray/tests/test_utils.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 338_000_000_000
 
 [[expected]]
 id = "no-mmap"
 group = "xarray-r-backends"
-outcome = "failed"
 match = 'mmap is unavailable|^Failed: DID NOT WARN\. No warnings of type \(<class .UserWarning.>,\) were emitted\.$'
 reason = "no mmap: scipy's netCDF3 reader maps a file it is given by path, and the stand-in raises OSError (README); two tests that expect a warning from such a read see the error first, as natively with mmap disabled (EXECUTED: the same 160 fail there). open_dataset(path, mmap=False) or a file object reads the same files"
 
 [[expected]]
 id = "no-mmap"
 group = "xarray-r-rest"
-outcome = "failed"
 match = "mmap is unavailable"
 reason = "no mmap: scipy's netCDF3 reader maps a file it is given by path, and the stand-in raises OSError (README)"
 
 [[expected]]
 id = "no-threads"
 group = "xarray-r-backends"
-outcome = "failed"
 match = "can't start new thread"
 reason = "no threads: the guest cannot start one (README)"
 
@@ -185,41 +169,35 @@ reason = "an operation WASI does not support answers ENOTSUP: asyncio's event lo
 [[expected]]
 id = "wasm32-int32"
 group = "xarray-r-coding"
-outcome = "failed"
 match = "dtype\\('int32'\\) == dtype\\('int64'\\)"
 reason = "numpy's default integer is 32 bits on wasm32, so an integer array these tests make without a dtype is int32 where they expect int64 (README)"
 
 [[expected]]
 id = "wasm32-int32"
 group = "xarray-r-dataset"
-outcome = "failed"
 match = "^assert False$"
 reason = "numpy's default integer is 32 bits on wasm32: the array DataArray(range(12)) makes is int32, so its DataFrame does not equal the int64 frame pandas builds from range(12) (README)"
 
 [[expected]]
 id = "wasm32-int32"
 group = "xarray-r-rest"
-outcome = "failed"
 match = 'dtype\(.int32.\) == <class .numpy\.int64.>|\.\.\. int32 8B 5 2. == .Left and rig\.\.\.int64 16B 5 2.$|  int64 8B 36. == .<xarray\.Data\.\.\.  int32 4B 36.$|^AssertionError: assert .<xarray\.Data\.\.\.\. 7\.0 7\.0 7\.0. == |^AssertionError: assert .<xarray\.Data\.\.\.4 32B 1 2 1 2. == '
 reason = "numpy's default integer is 32 bits on wasm32, so an integer array these tests make without a dtype is int32: its repr's dtype and byte size, or its dtype, differ from the int64 the tests expect (README)"
 
 [[expected]]
 id = "fails-natively"
 group = "xarray-r-dataset"
-outcome = "failed"
 match = "^AssertionError: assert '<xarray\\.Data"
 reason = "fails natively at these pins too (EXECUTED: CPython 3.15, numpy 2.5.4, pandas 3.1.0, without pyarrow): the expected repr gives a categorical variable 32 bytes where pandas reports 36"
 
 [[expected]]
 id = "staged-tests-folder"
 group = "xarray-r-rest"
-outcome = "failed"
 match = "^assert 1 == 2$"
 reason = "find_stack_level counts a frame in xarray's own tests folder as xarray's; here the tests run from the stage, outside the package's folder in the zip, so the test's frame is not counted (README)"
 
 [[expected]]
 id = "pandas-multiindex-sel"
 group = "xarray-r-rest"
-outcome = "failed"
 match = 'Key length \(3\) exceeds index depth \(2\)'
 reason = "pandas 3.1.0's MultiIndex.get_loc raises KeyError for a key longer than the index's depth where xarray 2026.9.0's test expects its own error; the same natively; the owner accepted it as a known upstream failure on 2026-10-31 (upstream: xarray's next release)"

@@ -9,7 +9,6 @@ wheel = "interface_meta-2.0.1-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.interface-meta-smoke]
 paths = ["tests"]

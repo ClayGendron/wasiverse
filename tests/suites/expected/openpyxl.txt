@@ -1,0 +1,11 @@
+[openpyxl-r/openpyxl-lxml-only]
+openpyxl/xml/tests/test_functions.py::test_iterparse[<?xml version="1.0" encoding="ISO-8859-1"?>\n            <!DOCTYPE foo [\n            <!ELEMENT foo ANY >\n            <!ENTITY xxe SYSTEM "file:///dev/random" >]>\n            <foo>&xxe;</foo>]
+openpyxl/xml/tests/test_functions.py::test_iterparse[<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n        <!DOCTYPE bomb [\n        <!ENTITY a "{loads_of_bs}">\n        ]>\n        <foo>&a;&a;&a;</foo>]
+openpyxl/xml/tests/test_functions.py::test_iterparse[<?xml version="1.0" encoding="UTF-8"?>\n          <!DOCTYPE test [\n          <!ENTITY % one SYSTEM "http://127.0.0.1:8100/x.xml" >\n          %one;\n          ]>]
+openpyxl/xml/tests/test_functions.py::test_iterparse[<?xml version="1.0" encoding="UTF-8"?>\n          <!DOCTYPE xmlbomb [\n          <!ENTITY a "1234567890" >\n          <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">\n          <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;">\n          <!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;">\n          ]>\n          <foo>&d;</foo>]
+
+[openpyxl-r/pillow-no-jpeg2k-or-tiff]
+openpyxl/drawing/tests/test_image.py::TestImage::test_convert
+
+[openpyxl-r/read-only-source]
+openpyxl/reader/tests/test_excel.py::test_file_closes

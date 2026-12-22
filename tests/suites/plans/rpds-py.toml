@@ -10,7 +10,6 @@ test_source = true
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "/tmp/work"
-markers = []
 
 [groups.rpds-py-smoke]
 paths = ["tests"]

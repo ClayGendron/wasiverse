@@ -1,0 +1,9 @@
+[threadpoolctl-smoke/no-processes]
+tests/test_threadpoolctl.py::test_command_line_command_flag
+tests/test_threadpoolctl.py::test_command_line_empty_or_system_openmp
+tests/test_threadpoolctl.py::test_command_line_import_flag
+
+[threadpoolctl-smoke/no-threads]
+tests/test_api_introspection.py::test_determine_thread_limit_scope_processwide[17]
+tests/test_api_introspection.py::test_determine_thread_limit_scope_processwide[1]
+tests/test_api_introspection.py::test_determine_thread_limit_scope_thread_local

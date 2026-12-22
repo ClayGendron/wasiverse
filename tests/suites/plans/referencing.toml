@@ -9,7 +9,6 @@ test_source = true
 wheel = "referencing-0.37.0-py3-none-any.whl"
 stage_folders = ["referencing/tests", "suite"]
 cwd = "tree"
-markers = []
 package_inits = true
 
 [groups.referencing-smoke]

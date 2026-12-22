@@ -16,7 +16,6 @@ support_files = [
     "patsy/test_state.py",
 ]
 cwd = "tree"
-markers = []
 
 [package_paths]
 "patsy" = "patsy"

@@ -11,7 +11,6 @@ test_source = true
 stage_folders = []
 support_files = ["cairosvg/test_api.py"]
 cwd = "tree"
-markers = []
 
 [package_paths]
 "cairosvg" = "cairosvg"
@@ -24,6 +23,5 @@ fuel = 25_000_000_000
 [[expected]]
 id = "no-tmpfile"
 group = "cairosvg-smoke"
-outcome = "failed"
 match = "CAIRO_STATUS_TEMP_FILE_ERROR"
 reason = "cairo's PostScript surface writes through a temporary file, which the guest cannot make (wasi-libc has no tmpfile), so PostScript output raises OSError; PNG, PDF and SVG work (README)"

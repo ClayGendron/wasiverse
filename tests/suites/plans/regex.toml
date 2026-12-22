@@ -6,7 +6,6 @@ driver = "package"
 grant = "/upstream-regex"
 stage_folders = ["regex/tests"]
 cwd = "/tmp/work"
-markers = []
 
 [package_paths]
 "regex" = "regex"

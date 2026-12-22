@@ -9,8 +9,11 @@ wheel = "fonttools-4.67.0-py3-none-any.whl"
 stage_folders = ["Tests"]
 extra_sys_path = [".", "Tests/ttLib", "Tests/ttLib/tables"]
 cwd = "tree"
-markers = []
 docstring_flags = 8
+
+[group_defaults]
+tier = "release"
+release_by = "path"
 
 [groups.fonttools-smoke]
 paths = [
@@ -23,14 +26,10 @@ fuel = 30_000_000_000
 
 [groups.fonttools-r-ttlib]
 paths = ["Tests/ttLib"]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [groups.fonttools-r-varlib]
 paths = ["Tests/varLib"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.fonttools-r-rest]
@@ -60,8 +59,6 @@ paths = [
     "Tests/config_test.py",
     "Tests/unicodedata_test.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.fonttools-r-doc]
@@ -72,8 +69,6 @@ docstring_not_selected = [
     "fontTools.ttLib.removeOverlaps",
     "fontTools.varLib.interpolatablePlot",
 ]
-tier = "release"
-release_by = "path"
 fuel = 50_000_000_000
 
 [[not_selected]]
@@ -83,21 +78,18 @@ reason = "it runs MetaTools/check_table_coverage.py, which puts the source tree'
 [[expected]]
 id = "no-processes"
 group = "fonttools-r-ttlib"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
 id = "host-file-times"
 group = "fonttools-r-rest"
-outcome = "failed"
 match = "assert 3850070400 > \\d{10}$"
 reason = "the sandbox's clock is virtual and starts at 2026-01-01, while a file's times are the host's (file details are not normalized): ttx stamps the font with the clock's time and the test expects it newer than the source file's modification time, which is the host's time now"
 
 [[expected]]
 id = "counted-clock"
 group = "fonttools-r-rest"
-outcome = "failed"
 match = "assert \\d\\.\\d+e-0\\d > \\d\\.\\d+e-0\\d|assert 3850070400 > 3850070400|Lists differ: \\[1, 2, 3\\] != \\[1, 2\\]|^assert 8\\.0 is None$"
 reason = "the guest's clock is the judge's counted clock (each read advances it one microsecond), so a test that times a sleep or a timeout, or expects two timestamps a second apart, sees other times than a wall clock gives (README)"
 # test_split asserts its second lap is the longer; a collector pass reads the counted clock at
@@ -108,42 +100,36 @@ collector_moves = ["Tests/misc/loggingTools_test.py::TimerTest::test_split"]
 [[expected]]
 id = "importlib-module-names"
 group = "fonttools-r-rest"
-outcome = "failed"
 match = "'Tests\\.misc\\.l.*gTools_test\\.A' == 'loggingTools_test\\.A'|'tests\\.test_utils\\.X object' == 'test_utils\\.X object'|<FunctionWrapper at \\w+ for function at \\w+> is not None|No module named 'test_platypus_xref'"
 reason = "the driver imports test modules with pytest's importlib mode, so no test folder goes on sys.path and a test module is named by its package path; a test that checks its own module's name, or imports itself by that name, sees the longer one (README)"
 
 [[expected]]
 id = "no-processes"
 group = "fonttools-r-rest"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
 id = "read-only-source"
 group = "fonttools-r-rest"
-outcome = "failed"
 match = "PermissionError: \\[Errno \\d+\\] Operation not permitted: '/upstream-|Read-only file system|Operation not permitted: 'empty_with_no_properties-copy\\.xlsx'"
 reason = "the test writes beside its own files in the test source, a read-only grant (README)"
 
 [[expected]]
 id = "sdist-lacks-data"
 group = "fonttools-r-rest"
-outcome = "failed"
 match = "No such file or directory: '/upstream-fonttools/tree/Tests/(cffLib|tfmLib|voltLib)/data"
 reason = "the fontTools sdist does not carry this test's data file (its MANIFEST.in leaves it out); only a git checkout has it (README)"
 
 [[expected]]
 id = "zip-no-source"
 group = "fonttools-r-rest"
-outcome = "failed"
 match = "could not get source code|source code not available|could not find class definition"
 reason = "the product's modules are bytecode in a zip: inspect finds no source (README)"
 
 [[expected]]
 id = "doctest-output"
 group = "fonttools-r-doc"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring example whose printed output differs in the guest under the stdlib's doctest runner with upstream's flags (README)"
 

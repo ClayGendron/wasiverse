@@ -10,7 +10,6 @@ stage_folders = []
 support_files = ["test_cycler.py"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.cycler-smoke]
 paths = ["test_cycler.py"]

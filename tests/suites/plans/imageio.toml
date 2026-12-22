@@ -13,7 +13,6 @@ wheel = "imageio-2.38.1-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = [".", "tests"]
 cwd = "tree"
-markers = []
 args = ["-m", "not needs_internet"]
 deselect_reason = "the needs_internet tests download their files, as imageio's conftest marks them; the guest has no network"
 
@@ -37,7 +36,6 @@ fuel = 413_000_000_000
 [[expected]]
 id = "fails-natively"
 group = "imageio-smoke"
-outcome = "failed"
 match = "^ValueError: Invalid mode for data type"
 reason = "fails natively at these pins too (EXECUTED: CPython 3.15.2, Pillow 13.0.0, numpy 2.5.4): Pillow 13 no longer takes the 16-bit array mode imageio 2.38.1 passes"
 
@@ -48,48 +46,41 @@ reason = "the FreeImage plugin's tests load the FreeImage library through ctypes
 [[expected]]
 id = "no-ctypes"
 group = "imageio-r"
-outcome = "failed"
 match = "ctypes is unavailable on wasm32-wasi"
 reason = "these tests reach a plugin that loads its library through ctypes (FreeImage's, or numpy's ctypes types in the SPE and SWF readers), and the guest's ctypes stand-in loads nothing: it raises OSError (README)"
 
 [[expected]]
 id = "no-processes"
 group = "imageio-r"
-outcome = "failed"
 match = "wasi does not support processes"
 reason = "no processes: these tests start a Python subprocess to time imageio's import (README)"
 
 [[expected]]
 id = "fails-natively"
 group = "imageio-r"
-outcome = "failed"
 match = "^ValueError: Invalid mode for data type"
 reason = "fails natively at these pins too (EXECUTED: CPython 3.15.2, Pillow 13.0.0, numpy 2.5.4): Pillow 13 no longer takes the 16-bit array mode imageio 2.38.1 passes"
 
 [[expected]]
 id = "wasi-platform"
 group = "imageio-r"
-outcome = "failed"
 match = "assert None in"
 reason = "imageio's get_platform() names Windows, Linux, macOS and FreeBSD hosts only; the guest's sys.platform is wasi, so it answers None (README)"
 
 [[expected]]
 id = "bundled-tifffile"
 group = "imageio-r"
-outcome = "failed"
 match = "has no attribute 'tostring'"
 reason = "imageio writes this TIFF through its bundled legacy tifffile here, which calls ndarray.tostring, removed in numpy 2; natively the same test passes, its writer chosen otherwise (README)"
 
 [[expected]]
 id = "importlib-module-names"
 group = "imageio-r"
-outcome = "failed"
 match = "^assert False$"
 reason = "the test loads a dummy plugin from the module named test_core and checks it is the test's own class; the driver collects in pytest's importlib mode, where the test module is not sys.modules['test_core'], so the plugin comes from a second copy (natively in the importlib mode it fails the same, EXECUTED) (README)"
 
 [[expected]]
 id = "no-ctypes-warning"
 group = "imageio-r"
-outcome = "failed"
 match = "DID NOT WARN"
 reason = "an unknown extension hint makes imageio try its legacy FreeImage plugin, which loads its library through ctypes; the guest's ctypes stand-in raises OSError there, so the UserWarning imageio gives natively for the hint is not given (EXECUTED) (README)"

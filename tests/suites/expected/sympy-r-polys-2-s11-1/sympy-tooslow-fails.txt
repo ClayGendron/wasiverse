@@ -1,1 +1,0 @@
-sympy/polys/tests/test_constructor.py::test_rootof_primitive_element

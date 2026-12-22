@@ -11,7 +11,6 @@ test_source = true
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "/tmp/work"
-markers = []
 kit_extra = ["dirty-equals", "inline-snapshot", "asttokens", "executing", "pytest-mock"]
 
 [groups.pydantic-core-smoke]
@@ -67,13 +66,11 @@ reason = "it imports pytest-examples at its top, which checks the docstrings' ex
 [[expected]]
 id = "no-processes"
 group = "pydantic-core-r"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README); these tests start Python again in another process, to set an environment variable before the first error or to swap decimal for _pydecimal"
 
 [[expected]]
 id = "pydecimal-exponents"
 group = "pydantic-core-r"
-outcome = "failed"
 match = "DID NOT RAISE <class 'pydantic_core\\._pydantic_core\\.ValidationError'>"
 reason = "the guest has no _decimal, CPython's C accelerator, so decimal is _pydecimal, whose exponents are unbounded (guest filesystem): a three-tuple with an exponent of 10**30 builds a Decimal, where the test expects the C module's OverflowError, as on PyPy, which the test skips"

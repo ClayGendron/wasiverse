@@ -66,6 +66,8 @@ def test_a_class_or_entry_whose_listed_tests_all_stopped_failing_fails() -> None
 
     cfg = pytest_suites.load_all()["python"]
     group = "cpython-fs"
+    # A class that lists no test, so that an empty list beside an empty run is seen to pass.
+    cfg.expected.append(pytest_suites.Klass("none-listed", group, "failed", "x", "y", nodes=()))
     outcome = cpython_suite.GroupOutcome(
         findings=[],
         members={k.id: [] for k in cfg.expected if k.group == group},
@@ -74,8 +76,6 @@ def test_a_class_or_entry_whose_listed_tests_all_stopped_failing_fails() -> None
         passes=0,
         passed_digest="",
         counts={},
-        states={},
-        env_altered=[],
         host_seen={},
         finished=True,
     )
