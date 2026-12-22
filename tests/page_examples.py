@@ -7,7 +7,6 @@ A fuel count varies a little from run to run. The pages show one, and no check r
 
 from __future__ import annotations
 
-import hashlib
 import re
 import subprocess
 import sys
@@ -59,11 +58,6 @@ def code_with_output(text: str, lang: str) -> list[tuple[str, str | None]]:
         for i, (kind, code) in enumerate(found)
         if kind == lang
     ]
-
-
-def fingerprint(code: str) -> str:
-    """A short digest of a block, which the check that runs it records."""
-    return hashlib.sha256(code.encode()).hexdigest()[:12]
 
 
 def masked(text: str) -> str:

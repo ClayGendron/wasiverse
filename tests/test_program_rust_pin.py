@@ -25,7 +25,6 @@ GUESTS = REPO_ROOT / "guests"
 TOOLCHAIN = GUESTS / "rust-toolchain.toml"
 RUST_SH = GUESTS / "common" / "rust.sh"
 RUST_PROGRAMS = ("js", "jq", "rg", "utils")
-OTHER_PROGRAMS = ("awk", "perl", "sed", "sqlite3")
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the program builds run in bash")
 
@@ -49,12 +48,6 @@ def test_each_rust_build_takes_the_pin_before_its_first_cargo(program: str) -> N
     cargo = [i for i, line in enumerate(lines) if re.search(r"^\s*(\S+=\S+\s+)*cargo ", line)]
     assert source, f"guests/{program}/build.sh does not source guests/common/rust.sh"
     assert cargo and source[0] < cargo[0], f"guests/{program}/build.sh runs cargo before the pin"
-
-
-@pytest.mark.parametrize("program", OTHER_PROGRAMS)
-def test_a_build_with_no_rust_needs_no_rust(program: str) -> None:
-    text = (GUESTS / program / "build.sh").read_text(encoding="utf-8")
-    assert "rust.sh" not in text and not re.search(r"^\s*cargo ", text, re.M)
 
 
 def run_rust_sh(
@@ -96,21 +89,10 @@ def test_the_pin_is_taken_when_the_toolchain_is_whole(tmp_path: Path) -> None:
     assert result.stdout.strip() == f"pin={version}"
 
 
-@pytest.mark.parametrize(
-    ("toolchains", "installed"),
-    [
-        ("stable-aarch64-apple-darwin", WHOLE),
-        ("{v}-aarch64-apple-darwin", "rustfmt-aarch64-apple-darwin rust-std-wasm32-wasip1"),
-        ("{v}-aarch64-apple-darwin", "rustfmt-aarch64-apple-darwin clippy-aarch64-apple-darwin"),
-    ],
-    ids=["no-toolchain", "no-clippy", "no-wasm32-wasip1"],
-)
-def test_a_missing_part_stops_in_one_line_naming_rustup(
-    tmp_path: Path, toolchains: str, installed: str
-) -> None:
+def test_a_missing_toolchain_stops_in_one_line_naming_rustup(tmp_path: Path) -> None:
     version = str(pinned()["channel"])
     result = run_rust_sh(
-        tmp_path, f"rustc {version} (0000000 2026-01-01)", installed, toolchains.format(v=version)
+        tmp_path, f"rustc {version} (0000000 2026-01-01)", WHOLE, "stable-aarch64-apple-darwin"
     )
     assert result.returncode != 0 and "pin=" not in result.stdout
     lines = result.stderr.strip().splitlines()

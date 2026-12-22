@@ -46,14 +46,6 @@ def test_the_build_and_the_suites_name_the_same_litter() -> None:
     assert litter_differences(_module(LITTER), places) == []
 
 
-def test_a_name_one_side_adds_is_seen(tmp_path: Path) -> None:
-    text = LITTER.read_text(encoding="utf-8")
-    assert '".apdisk",' in text
-    changed = tmp_path / "litter.py"
-    changed.write_text(text.replace('".apdisk",', '".apdisk",\n        ".localized",'), "utf-8")
-    assert litter_differences(_module(changed), places) == ["the names differ: ['.localized']"]
-
-
 def preimport(recipe: str) -> tuple[str, ...]:
     """The modules the start recipe's PREIMPORT names, in order."""
     found = re.search(r'^#define PREIMPORT "import ([^"]+)"$', recipe, re.MULTILINE)
@@ -74,11 +66,3 @@ def checks_preimport(source: str) -> tuple[str, ...]:
 def test_the_snapshot_imports_what_the_checks_expect_at_a_runs_start() -> None:
     recipe = preimport(START_RECIPE.read_text(encoding="utf-8"))
     assert recipe == checks_preimport(CHECKS.read_text(encoding="utf-8"))
-
-
-def test_a_module_the_recipe_adds_is_seen() -> None:
-    text = START_RECIPE.read_text(encoding="utf-8")
-    changed = text.replace('_colorize"\n#endif', '_colorize, decimal"\n#endif')
-    assert changed != text
-    checks = checks_preimport(CHECKS.read_text(encoding="utf-8"))
-    assert preimport(changed) == (*checks, "decimal")

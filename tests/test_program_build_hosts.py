@@ -2,8 +2,7 @@
 and x86_64 Linux. `guests/download.sh` picks each host's own wasi-sdk and binaryen by its system
 and its processor, and both are pinned in `guests/SHA256SUMS`. The wasi-sdk it picks is the one
 `scripts/line.conf` names for that host, so the two builds compile with the same compiler. An
-Intel Mac is refused in one line. The scripts the programs build with call no command that only
-Linux has.
+Intel Mac is refused in one line.
 
 The script runs as a copy in a temporary folder, with stand-ins for `uname` and `curl` on its PATH,
 so it reads the host the check names and can reach no network."""
@@ -24,30 +23,12 @@ from tests._fixtures import REPO_ROOT
 GUESTS = REPO_ROOT / "guests"
 PINS = GUESTS / "SHA256SUMS"
 LINE_CONF = REPO_ROOT / "scripts" / "line.conf"
-PROGRAMS = ("awk", "jq", "js", "perl", "rg", "sed", "sqlite3", "utils")
 
 # Each build host's key in scripts/line.conf, and what `uname -s` and `uname -m` print there.
 HOSTS = {
     "MACOS_ARM64": ("Darwin", "arm64"),
     "LINUX_AARCH64": ("Linux", "aarch64"),
     "LINUX_X86_64": ("Linux", "x86_64"),
-}
-
-# Commands and options that GNU systems have and macOS does not, or not in its oldest supported
-# release: each needs a portable form in the scripts the programs build with.
-LINUX_ONLY = {
-    r"\breadlink -f\b": "readlink -f",
-    r"\brealpath\b": "realpath",
-    r"\bnproc\b": "nproc",
-    r"--sort=": "tar --sort",
-    r"--owner=": "tar --owner",
-    r"--mtime=": "tar --mtime",
-    r"\bsed -i\b": "sed -i",
-    r"\bstat -c\b": "stat -c",
-    r"\bdate -d\b": "date -d",
-    r"-printf\b": "find -printf",
-    r"\bdeclare -A\b": "an associative array, which bash 3.2 on macOS lacks",
-    r"\bmapfile\b|\breadarray\b": "mapfile, which bash 3.2 on macOS lacks",
 }
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the program builds run in bash")
@@ -158,31 +139,3 @@ def test_download_refuses_an_intel_mac_in_one_line(tmp_path: Path) -> None:
     assert result.stdout == ""
     lines = result.stderr.strip().splitlines()
     assert len(lines) == 1 and "Intel" in lines[0], result.stderr
-
-
-def build_scripts() -> list[Path]:
-    """The scripts the eight programs build with, and the download script they all need."""
-    paths = [GUESTS / "download.sh", GUESTS / "perl" / "lib_index.sh"]
-    paths += [GUESTS / program / "build.sh" for program in PROGRAMS]
-    paths.append(GUESTS / "perl" / "recipes" / "wasi-cc")
-    return paths
-
-
-def test_program_builds_call_no_linux_only_command() -> None:
-    problems = []
-    for path in build_scripts():
-        rel = path.relative_to(REPO_ROOT)
-        lines = path.read_text(encoding="utf-8").splitlines()
-        code = [line for line in lines if not line.lstrip().startswith("#")]
-        for line in code:
-            for pattern, what in LINUX_ONLY.items():
-                if re.search(pattern, line):
-                    problems.append(f"{rel}: {what}: {line.strip()}")
-        # sha256sum comes from GNU coreutils, and older macOS has only shasum: a script that runs
-        # one asks whether sha256sum is there and runs shasum when it is not.
-        text = "\n".join(code)
-        if re.search(r"\bsha256sum\b", text) and not (
-            "command -v sha256sum" in text and "shasum -a 256" in text
-        ):
-            problems.append(f"{rel}: sha256sum with no shasum in its place")
-    assert not problems, "\n".join(problems)

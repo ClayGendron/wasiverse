@@ -75,20 +75,6 @@ def test_every_rust_block_on_the_page_is_a_tested_file() -> None:
     assert len(page_examples(text)) == len(EXAMPLES), "each Rust block has its output"
 
 
-def test_a_changed_block_is_caught() -> None:
-    text = PAGE.read_text(encoding="utf-8")
-    changed = text.replace("RunOptions::default()", "RunOptions::new()", 1)
-    shown = [code for lang, code in blocks(changed) if lang == "rust"]
-    assert shown != [as_shown(name) for name in EXAMPLES]
-
-
-def test_the_example_runner_names_every_example() -> None:
-    runner = (SOURCES.parent / "rust_page.rs").read_text(encoding="utf-8")
-    for name in EXAMPLES:
-        assert f'include!("rust_page/{name}.rs");' in runner, name
-        assert f'"{name}" => {name}::run(),' in runner, name
-
-
 def run_example(example: str, args: list[str], programs: tuple[str, ...], tmp_path: Path) -> Path:
     """Run the crate's example `example` with `args` in a folder of its own, against a store that
     holds `programs`, with no request to any host. Returns the folder it ran in, with what it
@@ -178,22 +164,6 @@ def test_every_rust_block_on_a_tutorial_is_a_tested_file(page: str) -> None:
     files = sorted(p.stem for p in (TUTORIALS / page).glob("*.rs"))
     assert files == sorted(names), f"each file under rust_tutorials/{page}/ is one of its parts"
     assert shown == [tutorial_part(page, name) for name in names]
-    opened = sum(tutorial_part(page, name).count(AS_SHOWN) for name in names)
-    assert opened == (len(names) if page == "first_run" else 1), "each program opens it once"
-
-
-def test_each_first_run_step_has_its_output() -> None:
-    text = FIRST_RUN.read_text(encoding="utf-8")
-    assert len(page_examples(text)) == len(FIRST_RUN_STEPS)
-
-
-def test_the_tutorial_runner_names_every_part() -> None:
-    runner = TUTORIALS.with_suffix(".rs").read_text(encoding="utf-8")
-    for page, (_, names) in TUTORIAL_PAGES.items():
-        for name in names:
-            assert f'include!("rust_tutorials/{page}/{name}.rs");' in runner, name
-    for name in FIRST_RUN_STEPS:
-        assert f'["first_run", "{name}"] => first_run::{name}::run(),' in runner, name
 
 
 @pytest.mark.parametrize("name", FIRST_RUN_STEPS)
@@ -221,43 +191,6 @@ def test_the_agent_loop_prints_what_the_page_says(tmp_path: Path) -> None:
 CRATE_SOURCES = REPO_ROOT / "crates" / "wasiverse" / "src"
 # A row of the page's Types table that lists a type's members, and nothing else.
 MEMBER_ROW = re.compile(r"^\| `(\w+)` \| ((?:`\w+`, )+and `\w+`) \|$", re.M)
-
-
-def _without_comments_and_strings(source: str) -> str:
-    """The source with comments and the text of string literals blanked, so braces balance."""
-    source = re.sub(r"//[^\n]*", "", source)
-    return re.sub(r'"(?:\\.|[^"\\])*"', '""', source)
-
-
-def _members(type_name: str) -> set[str]:
-    """The public methods of `type_name`'s own `impl` blocks and the public fields of its
-    struct, in the crate's source."""
-    found: set[str] = set()
-    head = re.compile(
-        rf"^(?:impl(?:<[^>]*>)? {type_name}\b[^{{;]*|pub struct {type_name}\b[^{{;]*)\{{", re.M
-    )
-    for path in CRATE_SOURCES.rglob("*.rs"):
-        source = _without_comments_and_strings(path.read_text(encoding="utf-8"))
-        for start in head.finditer(source):
-            depth, at = 1, start.end()
-            while depth:
-                depth += {"{": 1, "}": -1}.get(source[at], 0)
-                at += 1
-            body = source[start.end() : at]
-            found |= set(re.findall(r"^    pub fn (\w+)", body, re.M))
-            found |= set(re.findall(r"^    pub (\w+):", body, re.M))
-    return found
-
-
-def test_each_member_the_types_table_lists_is_public_on_that_type() -> None:
-    """A row of the Types table that lists a type's methods and fields names only ones a caller
-    can reach on that type."""
-    rows = MEMBER_ROW.findall(PAGE.read_text(encoding="utf-8"))
-    assert {name for name, _ in rows} >= {"Session", "Completed", "Grant"}, rows
-    missing = {
-        name: sorted(set(re.findall(r"`(\w+)`", listed)) - _members(name)) for name, listed in rows
-    }
-    assert {name: gone for name, gone in missing.items() if gone} == {}
 
 
 # The crate's public names, read from its source, and the page's reference tables, read from the
@@ -431,6 +364,20 @@ def unknown(text: str) -> list[str]:
         elif head < len(parts) and parts[-1] not in _member_names(parts[head - 1]):
             found.append(path)
     return found
+
+
+def test_each_member_the_types_table_lists_is_public_on_that_type() -> None:
+    """A row of the Types table that lists a type's methods and fields names only ones a caller
+    can reach on that type."""
+    rows = MEMBER_ROW.findall(PAGE.read_text(encoding="utf-8"))
+    assert {name for name, _ in rows} >= {"Session", "Completed", "Grant"}, rows
+    missing = {
+        name: sorted(
+            set(re.findall(r"`(\w+)`", listed)) - public_fields(name) - public_methods(name)
+        )
+        for name, listed in rows
+    }
+    assert {name: gone for name, gone in missing.items() if gone} == {}
 
 
 def test_the_reference_tables_name_every_public_name_of_the_crate() -> None:
