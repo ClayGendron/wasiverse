@@ -57,14 +57,13 @@ WASI_PYTHON_FILES = frozenset(
 # those tests on wasiverse.
 WASI_PYTHON_HOME = f"{_OLD}/"
 # Files outside wasi-python/ that may name wasi-python's paths, each for its reason.
-APART_EXCUSED: dict[str, str] = {}
+APART_EXCUSED: dict[str, str] = {
+    f".github/workflows/{_OLD}-release.yml": "its own release, which GitHub runs only from here",
+}
 # Single lines, held to their exact text, that name wasi-python's folder as a name and read
 # nothing.
 APART_EXCUSED_LINES: dict[str, tuple[str, ...]] = {
     "pyproject.toml": (f'    "{_OLD}",',),
-    "scripts/make_openblas_void_patch.sh": (
-        f"g -c user.name={_OLD} -c user.email=build@{_OLD}.invalid commit -q -m pristine",
-    ),
 }
 WASI_PYTHON_IMPORT = re.compile(
     rf"\b(?:import|from)\s+{_OLD_MOD}\b|(?:import_module|__import__)\(\s*.{_OLD_MOD}"

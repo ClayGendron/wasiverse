@@ -149,18 +149,6 @@ case "$HOST_KEY" in
     get https://static.rust-lang.org/dist/2026-11-12/rustc-1.100.0-x86_64-unknown-linux-gnu.tar.xz rustc-1.100.0-x86_64-unknown-linux-gnu.tar.xz
     get https://static.rust-lang.org/dist/2026-11-12/cargo-1.100.0-x86_64-unknown-linux-gnu.tar.xz cargo-1.100.0-x86_64-unknown-linux-gnu.tar.xz
     get https://static.rust-lang.org/dist/2026-11-12/rust-std-1.100.0-x86_64-unknown-linux-gnu.tar.xz rust-std-1.100.0-x86_64-unknown-linux-gnu.tar.xz
-    # The fallback's compiler: the arm64 Linux
-    # SDK's clang, under Debian's qemu-aarch64 (a static binary) with the four aarch64 libraries
-    # that clang loads, each a snapshot.debian.org URL, which does not change when Debian moves on.
-    # Fetched only when scripts/line.conf's switch names that SDK; a native build never asks for them.
-    if [ "$COMPILER_SDK_DIR" != "$WASI_SDK_DIR" ]; then
-      get https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz wasi-sdk-34.0-arm64-linux.tar.gz
-      get https://snapshot.debian.org/archive/debian/20260905T205002Z/pool/main/q/qemu/qemu-user_10.0.13%2Bds-0%2Bdeb13u1_amd64.deb qemu-user_10.0.13+ds-0+deb13u1_amd64.deb
-      get https://snapshot.debian.org/archive/debian/20260711T202405Z/pool/main/g/glibc/libc6_2.41-12%2Bdeb13u4_arm64.deb libc6_2.41-12+deb13u4_arm64.deb
-      get https://snapshot.debian.org/archive/debian/20250317T031857Z/pool/main/g/gcc-14/libstdc%2B%2B6_14.2.0-19_arm64.deb libstdc++6_14.2.0-19_arm64.deb
-      get https://snapshot.debian.org/archive/debian/20250317T031857Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb libgcc-s1_14.2.0-19_arm64.deb
-      get https://snapshot.debian.org/archive/debian/20250306T211336Z/pool/main/n/ncurses/libtinfo6_6.5%2B20250216-2_arm64.deb libtinfo6_6.5+20250216-2_arm64.deb
-    fi
     ;;
 esac
 # The wasm runtime every host links, the same bytes for each: wasi-sdk's host-neutral sysroot and
