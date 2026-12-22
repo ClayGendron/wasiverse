@@ -220,6 +220,54 @@ def test_a_release_publishes_only_from_a_tag_and_builds_nothing() -> None:
     assert "npm publish" not in text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the release's own scripts run on Linux")
+@pytest.mark.parametrize("bad", ["", "b.whl"])
+def test_each_files_attestation_is_checked_with_trust_roots_fetched_once(
+    tmp_path: Path, bad: str
+) -> None:
+    """A check that fetches the trust roots for itself fails when that one answer does. So they are
+    fetched once, asked for again when GitHub does not answer, and every file is checked by them."""
+    steps = _jobs("release.yml")["gather"]["steps"]
+    (step,) = [s for s in steps if s.get("name") == "Verify the attestation of every file"]
+    names = ["SHA256SUMS", "a.whl", "b.whl"]
+    (tmp_path / "release-assets").mkdir()
+    for name in names:
+        (tmp_path / "release-assets" / name).write_text(name)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/sleep").write_text("#!/bin/sh\n")
+    gh = tmp_path / "bin/gh"
+    gh.write_text(
+        "#!/bin/bash\n"
+        'echo "$*" >> "$LOG"\n'
+        'if [ "$2" = trusted-root ]; then\n'
+        '  [ -e "$LOG.asked" ] || { touch "$LOG.asked"; echo half; exit 1; }\n'
+        "  echo roots; exit 0\n"
+        "fi\n"
+        '[ -z "$BAD" ] || [ "$3" != "release-assets/$BAD" ]\n'
+    )
+    for tool in ("bin/gh", "bin/sleep"):
+        (tmp_path / tool).chmod(0o755)
+    env = os.environ | {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "LOG": str(tmp_path / "log"),
+        "BAD": bad,
+        "BUNDLE": "bundle.json",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_REF": "refs/tags/t",
+    }
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, cwd=tmp_path)
+    assert (done.returncode == 0) == (bad == "")
+    assert (tmp_path / "trusted-root.jsonl").read_text() == "roots\n"
+    calls = (tmp_path / "log").read_text().splitlines()
+    assert sum(" trusted-root" in call for call in calls) == 2
+    with_bundle = [call for call in calls if "--bundle" in call]
+    assert sorted(call.split()[2] for call in with_bundle) == [f"release-assets/{n}" for n in names]
+    for call in with_bundle:
+        assert f"--custom-trusted-root {tmp_path / 'trusted-root.jsonl'}" in call
+        assert "--deny-self-hosted-runners" in call and "--source-ref refs/tags/t" in call
+
+
 def test_no_registry_is_given_a_stored_token() -> None:
     for path in OURS:
         text = path.read_text(encoding="utf-8")
