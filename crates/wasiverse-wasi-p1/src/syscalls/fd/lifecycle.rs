@@ -133,9 +133,7 @@ async fn handle_fd_allocate<T: WasiHostAccess>(
             handle,
             size: end,
         };
-        if let Err(e) = dispatch_fs(caller, mount_idx, req, vec![rel_path], true).await? {
-            return Ok(e.as_i32());
-        }
+        or_errno!(dispatch_fs(caller, mount_idx, req, vec![rel_path], true).await?);
         if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd) {
             *dirty = true;
         }

@@ -431,10 +431,6 @@ impl WasiState {
         self.max_open_files
     }
 
-    pub fn max_file_calls(&self) -> Option<u64> {
-        self.max_file_calls
-    }
-
     pub fn max_staged_bytes(&self) -> usize {
         self.staged_budget.limit()
     }
@@ -643,12 +639,6 @@ impl WasiState {
         self.file_record = FileRecord::default();
         self.stdout = OutputBuffer::new(stdout_limit, keep, stream_output);
         self.stderr = OutputBuffer::new(stderr_limit, keep, stream_output);
-    }
-
-    /// Replace stdin contents and reset the stdin read position to zero.
-    pub fn set_stdin(&mut self, stdin: Vec<u8>) {
-        self.stdin_data = stdin;
-        self.stdin_pos = 0;
     }
 
     pub fn stdout_bytes(&self) -> Vec<u8> {

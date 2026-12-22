@@ -122,14 +122,6 @@ impl OutputBuffer {
             }
         }
     }
-
-    /// Reset captured contents (for a new session turn).
-    pub fn clear(&mut self) {
-        self.head.clear();
-        self.tail.clear();
-        self.dropped_bytes = 0;
-        self.total_bytes = 0;
-    }
 }
 
 #[cfg(test)]

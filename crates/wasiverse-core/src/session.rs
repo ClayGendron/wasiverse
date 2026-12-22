@@ -41,9 +41,9 @@ use crate::limiter::WasiverseLimiter;
 use crate::process::process;
 use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
-    AwaitStepReply, CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET,
-    SharedStepSlot, StepPhase, StoreState, arm_guest_fuel, arm_store_epoch, classify_error,
-    end_open_files, is_pool_exhausted_error, leave_open_files, restore_memory_image,
+    CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET, SharedStepSlot, StepPhase,
+    StoreState, arm_guest_fuel, arm_store_epoch, classify_error, end_open_files,
+    is_pool_exhausted_error, leave_open_files, restore_memory_image,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -146,13 +146,11 @@ pub struct SessionMachine {
     phase: SessionPhase,
     ended_reason: Option<SessionEnd>,
     shutdown_outcome: Option<ShutdownOutcome>,
-    engine: Arc<Engine>,
     ticker_reg: Arc<TickerRegistration>,
     slot: SharedStepSlot,
     cancel: CancelHandle,
     door_max_request_bytes: Arc<AtomicUsize>,
     live: Option<LiveInstance>,
-    memory_limit: Option<usize>,
     default_fuel_limit: Option<u64>,
     fuel_slice: u64,
     default_deadline: Option<Duration>,
@@ -297,13 +295,11 @@ impl SessionMachine {
             phase: SessionPhase::Open,
             ended_reason: None,
             shutdown_outcome: None,
-            engine,
             ticker_reg,
             slot,
             cancel,
             door_max_request_bytes,
             live: Some(live),
-            memory_limit,
             default_fuel_limit: config.default_fuel_limit,
             fuel_slice: config.fuel_slice,
             default_deadline: config.default_deadline,
@@ -476,7 +472,7 @@ impl SessionMachine {
         let work = self.begin_checkpoint()?;
         let (made, shutdown) = self.end_checkpoint(work.run(), provenance);
         if let Some(shutdown) = shutdown {
-            let mut noop = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
+            let mut noop = noop_reply;
             let done = shutdown.run(&mut noop);
             self.end_shutdown(done);
         }
@@ -567,8 +563,7 @@ impl SessionMachine {
 
     /// Close the session cleanly, invoking the guest `shutdown` export within `shutdown_timeout`.
     pub fn close(&mut self) {
-        let mut noop = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
-        self.close_with_handler(&mut noop);
+        self.close_with_handler(&mut noop_reply);
     }
 
     /// Close the session cleanly while forwarding any shutdown host requests to `host_handler`:
@@ -683,8 +678,6 @@ impl SessionMachine {
                 .sessions_open
                 .fetch_sub(1, Ordering::Relaxed);
         }
-        let _ = &self.engine;
-        let _ = self.memory_limit;
         Released {
             _live: live,
             _grant_guard: grant_guard,
@@ -935,7 +928,7 @@ impl SessionMachine {
     /// Re-attach the returned `(Store, Instance)` from a completed [`TurnStepMachine`], releasing
     /// the turn's fiber stack and transitioning the session back to `Open` (or `Ended` on quit/trap).
     pub fn finish_turn_step(&mut self, finished: TurnStepFinished) -> TurnOutput {
-        let mut noop = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
+        let mut noop = noop_reply;
         self.finish_turn_step_with_handler(finished, &mut noop)
     }
 
@@ -1295,7 +1288,7 @@ impl CheckpointWork {
             fuel,
             slice,
         } = self;
-        let mut noop_host = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
+        let mut noop_host = noop_reply;
         CheckpointRan(poll_sync_future(
             &slot,
             Box::pin(async move {
@@ -1992,11 +1985,7 @@ where
 }
 
 /// The reply of a host that answers nothing: no file, no tool, no clock, no randomness.
-pub fn noop_reply(seq: u64, req: HostRequest) -> HostReply {
-    default_noop_reply(seq, req)
-}
-
-pub(crate) fn default_noop_reply(seq: u64, req: HostRequest) -> HostReply {
+fn noop_reply(seq: u64, req: HostRequest) -> HostReply {
     match req {
         HostRequest::Fs(_) => HostReply::Fs {
             seq,
@@ -2025,7 +2014,3 @@ pub(crate) fn default_noop_reply(seq: u64, req: HostRequest) -> HostReply {
         },
     }
 }
-
-// Keep AwaitStepReply referenced for module cohesion.
-#[allow(dead_code)]
-fn _assert_await_send(_: &AwaitStepReply) {}

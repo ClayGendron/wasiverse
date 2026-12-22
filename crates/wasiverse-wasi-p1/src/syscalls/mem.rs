@@ -334,14 +334,8 @@ pub(crate) fn write_string_table<T: WasiHostAccess>(
     let total_bytes: usize = entries.iter().map(Vec::len).sum();
     let ptrs_bytes = entries.len().saturating_mul(4);
     let mem_len = mem.data(&*caller).len();
-    let ptr_range = match check_bounds(mem_len, ptrs_ptr, ptrs_bytes) {
-        Ok(r) => r,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let buf_range = match check_bounds(mem_len, buf_ptr, total_bytes) {
-        Ok(r) => r,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let ptr_range = or_errno!(check_bounds(mem_len, ptrs_ptr, ptrs_bytes));
+    let buf_range = or_errno!(check_bounds(mem_len, buf_ptr, total_bytes));
 
     let mut ptr_table = Vec::with_capacity(ptrs_bytes);
     let mut flat_buf = Vec::with_capacity(total_bytes);

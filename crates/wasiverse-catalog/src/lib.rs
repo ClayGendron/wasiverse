@@ -188,19 +188,6 @@ impl ProgramEntry {
                 && f.guest_role.is_none()
         })
     }
-
-    /// Sum of all unpacked file sizes recorded for this program.
-    pub fn total_unpacked_bytes(&self) -> u64 {
-        self.files.iter().map(|f| f.size_bytes).sum()
-    }
-
-    /// Sum of compressed wire sizes (falling back to unpacked size when uncompressed).
-    pub fn total_download_bytes(&self) -> u64 {
-        self.files
-            .iter()
-            .map(|f| f.compressed_size_bytes.unwrap_or(f.size_bytes))
-            .sum()
-    }
 }
 
 /// Parsed guest catalog manifest.
@@ -289,21 +276,6 @@ impl CatalogManifest {
             .or(program.release_tag.as_deref())
             .unwrap_or(&self.release_tag);
         format!("{base}/{tag}/{}", file.asset_name)
-    }
-
-    /// Look up any pinned `.cwasm` entry matching an exact SHA-256 digest.
-    pub fn find_pinned_cwasm_by_sha256(
-        &self,
-        sha256: &str,
-    ) -> Option<(&ProgramEntry, &ArtifactFile)> {
-        for program in &self.programs {
-            for file in &program.files {
-                if file.role == "cwasm" && file.sha256.eq_ignore_ascii_case(sha256) {
-                    return Some((program, file));
-                }
-            }
-        }
-        None
     }
 
     /// Return the manual text for any name the catalog answers to, or `None` for an unknown name.

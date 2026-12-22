@@ -228,14 +228,8 @@ async fn handle_readdir<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
     check_align(bufused_ptr, 4, "bufused")?;
-    let buf_range = match check_bounds(mem.data(&*caller).len(), buf_ptr, buf_len) {
-        Ok(r) => r,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let dir = match ensure_readdir_handle(caller, fd).await? {
-        Ok(h) => h,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let buf_range = or_errno!(check_bounds(mem.data(&*caller).len(), buf_ptr, buf_len));
+    let dir = or_errno!(ensure_readdir_handle(caller, fd).await?);
     if cookie == 0
         && let Some(stream) = dir_stream_mut(caller.data_mut().wasi_mut(), fd)
     {
@@ -274,9 +268,7 @@ async fn handle_readdir<T: WasiHostAccess>(
 
     let used = out.len();
     mem.data_mut(&mut *caller)[buf_range.start..buf_range.start + used].copy_from_slice(&out);
-    if let Err(e) = write_u32(caller, mem, bufused_ptr, used as u32, "bufused")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_u32(caller, mem, bufused_ptr, used as u32, "bufused")?);
     Ok(Errno::Success.as_i32())
 }
 

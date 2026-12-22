@@ -63,14 +63,7 @@ pub fn cmd_packages(args: &[String]) -> u8 {
             .collect();
         outln!("{}", json!({ "packages": rows }))
     } else {
-        let mut text = String::new();
-        for p in &found {
-            text.push_str(&format!("{} {}", p.name, p.version));
-            if !p.imports.is_empty() {
-                text.push_str(&format!(" (import {})", p.imports.join(", ")));
-            }
-            text.push('\n');
-        }
+        let text: String = found.iter().map(|p| format!("{p}\n")).collect();
         output::out(text.as_bytes())
     };
     written.err().unwrap_or(0)

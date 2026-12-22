@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use wasiverse_catalog::{current_host_platform, sha256_hex, verify_bytes_sha256};
 use wasmtime::{Engine, Module};
 
@@ -162,9 +162,6 @@ pub struct CacheConfig {
     /// compiled again. A compiled module is native code, and the record that vouches for a copied
     /// entry came with the copy, so whoever made the copy chose what runs.
     pub trust_copied_cache: bool,
-    /// Optional explicit 16-hex engine compatibility hash override (used by AOT-only builds
-    /// compiled without Cranelift to match manifest-pinned precompiled `.cwasm` filenames).
-    pub engine_compat_hash_override: Option<String>,
 }
 
 impl Default for CacheConfig {
@@ -174,7 +171,6 @@ impl Default for CacheConfig {
             allow_system_cache: false,
             verify_blake3_on_load: false,
             trust_copied_cache: false,
-            engine_compat_hash_override: None,
         }
     }
 }
@@ -254,12 +250,8 @@ impl ModuleCache {
         cpu_profile: impl Into<String>,
         config: CacheConfig,
     ) -> Result<Self, CoreError> {
-        let engine_hash = match config.engine_compat_hash_override.as_deref() {
-            Some(explicit) if !explicit.is_empty() => explicit.to_string(),
-            _ => engine_compat_hash(engine)?,
-        };
         Ok(Self {
-            engine_hash,
+            engine_hash: engine_compat_hash(engine)?,
             platform: current_host_platform().to_string(),
             cpu_profile: cpu_profile.into(),
             config,
@@ -275,15 +267,15 @@ impl ModuleCache {
         self.config.dir.as_deref()
     }
 
-    /// Return the exact `.cwasm` filename for this engine's compatibility hash and CPU profile.
-    pub fn candidate_filenames(&self, program_sha256: &str) -> Vec<String> {
-        vec![cwasm_filename(
+    /// The `.cwasm` filename for the program with this engine and CPU profile.
+    fn entry_filename(&self, program_sha256: &str) -> String {
+        cwasm_filename(
             program_sha256,
             wasmtime_environ::VERSION,
             &self.platform,
             &self.cpu_profile,
             &self.engine_hash,
-        )]
+        )
     }
 
     /// Whether a module for the program is in memory, or on disk where a load would use it. It
@@ -301,12 +293,9 @@ impl ModuleCache {
         else {
             return false;
         };
-        self.candidate_filenames(program_sha256)
-            .iter()
-            .any(|filename| {
-                self.open_entry(&resolved_dir, filename, program_sha256, Purpose::Ask)
-                    .is_ok()
-            })
+        let filename = self.entry_filename(program_sha256);
+        self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Ask)
+            .is_ok()
     }
 
     /// Open the entry `filename` for the program `program_sha256`, only when its record names that
@@ -530,47 +519,45 @@ impl ModuleCache {
             }
         };
 
-        for filename in self.candidate_filenames(program_sha256) {
-            match self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Load) {
-                Ok(mut file) => {
-                    let has_start = if self.config.verify_blake3_on_load {
-                        match verify_sidecar_for_file(
-                            &resolved_dir,
-                            &filename,
-                            &mut file,
-                            self.config.allow_system_cache,
-                        ) {
-                            Ok(has_start) => has_start,
-                            Err(reason) => {
-                                process().emit_warning("cache", reason);
-                                continue;
-                            }
-                        }
-                    } else {
-                        true
-                    };
-                    match deserialize_verified_file(engine, file) {
-                        Ok(module) => {
-                            process().stats.loaded.fetch_add(1, Ordering::Relaxed);
-                            self.in_memory
-                                .lock()
-                                .unwrap()
-                                .insert(program_sha256.to_string(), (module.clone(), has_start));
-                            return Ok(Some((module, has_start)));
-                        }
-                        Err(e) => {
-                            process().emit_warning(
-                                "cache",
-                                format!("cached program '{filename}' failed to load: {e}"),
-                            );
+        let filename = self.entry_filename(program_sha256);
+        match self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Load) {
+            Ok(mut file) => {
+                let has_start = if self.config.verify_blake3_on_load {
+                    match verify_sidecar_for_file(
+                        &resolved_dir,
+                        &filename,
+                        &mut file,
+                        self.config.allow_system_cache,
+                    ) {
+                        Ok(has_start) => has_start,
+                        Err(reason) => {
+                            process().emit_warning("cache", reason);
+                            return Ok(None);
                         }
                     }
+                } else {
+                    true
+                };
+                match deserialize_verified_file(engine, file) {
+                    Ok(module) => {
+                        process().stats.loaded.fetch_add(1, Ordering::Relaxed);
+                        self.in_memory
+                            .lock()
+                            .unwrap()
+                            .insert(program_sha256.to_string(), (module.clone(), has_start));
+                        return Ok(Some((module, has_start)));
+                    }
+                    Err(e) => {
+                        process().emit_warning(
+                            "cache",
+                            format!("cached program '{filename}' failed to load: {e}"),
+                        );
+                    }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    process()
-                        .emit_warning("cache", format!("refusing cache entry '{filename}': {e}"));
-                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                process().emit_warning("cache", format!("refusing cache entry '{filename}': {e}"));
             }
         }
         Ok(None)
@@ -585,17 +572,8 @@ impl ModuleCache {
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
         let (module, hash, _has_start) =
-            self.load_or_compile_wasm_with_start_info(engine, wasm_bytes, expected_sha256)?;
+            self.load_or_compile_bytes(engine, wasm_bytes, expected_sha256, true)?;
         Ok((module, hash))
-    }
-
-    pub(crate) fn load_or_compile_wasm_with_start_info(
-        &self,
-        engine: &Engine,
-        wasm_bytes: &[u8],
-        expected_sha256: Option<&str>,
-    ) -> Result<(Module, String, bool), CoreError> {
-        self.load_or_compile_bytes(engine, wasm_bytes, expected_sha256, true)
     }
 
     /// Load or compile `wasm_bytes`, looking in the cache first only when `look` is set. A caller
@@ -1115,22 +1093,6 @@ impl ArbitraryWasmCache {
             ))
         }
     }
-
-    pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn total_bytes(&self) -> usize {
-        self.inner.lock().unwrap().total_bytes
-    }
-
-    pub fn into_arc(self) -> Arc<Self> {
-        Arc::new(self)
-    }
 }
 
 #[cfg(test)]
@@ -1248,9 +1210,11 @@ mod tests {
     fn said() -> Vec<String> {
         static SINK: std::sync::Once = std::sync::Once::new();
         SINK.call_once(|| {
-            crate::process::set_warning_sink(Some(Arc::new(|w: crate::process::Warning| {
-                SAID.with(|s| s.borrow_mut().push(w.message));
-            })));
+            crate::process::set_warning_sink(Some(std::sync::Arc::new(
+                |w: crate::process::Warning| {
+                    SAID.with(|s| s.borrow_mut().push(w.message));
+                },
+            )));
         });
         SAID.with(|s| s.take())
     }
@@ -1797,9 +1761,9 @@ mod engine_version_tests {
     #[test]
     fn an_entry_is_named_by_the_full_version_of_wasmtime() {
         let cache = ModuleCache::new(&Engine::default(), "portable", CacheConfig::default());
-        let names = cache.unwrap().candidate_filenames(&"a".repeat(64));
+        let name = cache.unwrap().entry_filename(&"a".repeat(64));
         let version = format!("-wt{}-", locked_wasmtime());
-        assert!(names.iter().all(|n| n.contains(&version)), "{names:?}");
+        assert!(name.contains(&version), "{name}");
     }
 
     /// Wasmtime's own check of a compiled module reads the major version alone, so a build with no

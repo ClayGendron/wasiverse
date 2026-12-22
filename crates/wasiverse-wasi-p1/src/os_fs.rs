@@ -165,11 +165,6 @@ impl HostDirFs {
         {
             set_windows_dir_times(dir, ".", times)
         }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = (dir, times);
-            Err(FsError::errno(Errno::NotSup))
-        }
     }
 
     fn set_dir_times_by_path(&self, path: &str, times: FileTimes) -> Result<(), FsError> {
@@ -907,19 +902,6 @@ fn cap_metadata_to_stat(meta: &Metadata) -> FileStat {
             ctim_ns,
         }
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        FileStat {
-            dev: 1,
-            ino: 1,
-            file_type,
-            nlink: 1,
-            size: meta.len(),
-            atim_ns,
-            mtim_ns,
-            ctim_ns,
-        }
-    }
 }
 
 fn cap_metadata_ino(meta: &Metadata, fallback_name: &str) -> u64 {
@@ -932,11 +914,6 @@ fn cap_metadata_ino(meta: &Metadata, fallback_name: &str) -> u64 {
     #[cfg(windows)]
     {
         _WindowsByHandle::file_index(meta).unwrap_or_else(|| fallback_ino(fallback_name))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        fallback_ino(fallback_name)
     }
 }
 

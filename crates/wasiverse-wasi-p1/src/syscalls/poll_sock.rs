@@ -132,17 +132,11 @@ async fn handle_poll_oneoff<T: WasiHostAccess>(
     check_align(out_ptr, 8, "poll_oneoff out")?;
     check_align(nevents_ptr, 4, "nevents")?;
 
-    let in_bytes = match read_guest_bytes(caller, mem, in_ptr, count * 48) {
-        Ok(b) => b,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let in_bytes = or_errno!(read_guest_bytes(caller, mem, in_ptr, count * 48));
     if check_bounds(mem.data(&*caller).len(), out_ptr, count * 32).is_err() {
         return Ok(Errno::Fault.as_i32());
     }
-    let subs = match parse_subscriptions(&in_bytes, count) {
-        Ok(s) => s,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let subs = or_errno!(parse_subscriptions(&in_bytes, count));
 
     let mut events = collect_fd_events(caller.data().wasi(), &subs);
     if events.is_empty() {
@@ -153,12 +147,14 @@ async fn handle_poll_oneoff<T: WasiHostAccess>(
     }
 
     let out_bytes = encode_poll_events(&events);
-    if let Err(e) = write_guest_bytes(caller, mem, out_ptr, &out_bytes) {
-        return Ok(e.as_i32());
-    }
-    if let Err(e) = write_u32(caller, mem, nevents_ptr, events.len() as u32, "nevents")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_guest_bytes(caller, mem, out_ptr, &out_bytes));
+    or_errno!(write_u32(
+        caller,
+        mem,
+        nevents_ptr,
+        events.len() as u32,
+        "nevents"
+    )?);
     Ok(Errno::Success.as_i32())
 }
 

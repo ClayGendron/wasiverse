@@ -178,14 +178,12 @@ async fn handle_read<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
     check_align(nread_ptr, 4, "nread")?;
-    let iovecs = match read_iovecs(caller, mem, iovs_ptr, iovs_len)? {
-        Ok(v) => v,
-        Err(e) => return Ok(e.as_i32()),
-    };
-    let source = match resolve_read_source(caller.data().wasi(), fd, explicit_offset) {
-        Ok(src) => src,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let iovecs = or_errno!(read_iovecs(caller, mem, iovs_ptr, iovs_len)?);
+    let source = or_errno!(resolve_read_source(
+        caller.data().wasi(),
+        fd,
+        explicit_offset
+    ));
     match source {
         ReadSource::Stdin => {
             let capped = iovecs
@@ -194,9 +192,7 @@ async fn handle_read<T: WasiHostAccess>(
                 .min(PREAD_CHUNK_BYTES);
             let chunk = caller.data_mut().wasi_mut().read_stdin(capped).to_vec();
             let written = scatter_to_iovecs(caller, mem, &iovecs, 0, &chunk);
-            if let Err(e) = write_u32(caller, mem, nread_ptr, written as u32, "nread")? {
-                return Ok(e.as_i32());
-            }
+            or_errno!(write_u32(caller, mem, nread_ptr, written as u32, "nread")?);
             Ok(Errno::Success.as_i32())
         }
         ReadSource::File {
@@ -245,9 +241,7 @@ async fn handle_read<T: WasiHostAccess>(
                     break;
                 }
             }
-            if let Err(e) = write_u32(caller, mem, nread_ptr, done as u32, "nread")? {
-                return Ok(e.as_i32());
-            }
+            or_errno!(write_u32(caller, mem, nread_ptr, done as u32, "nread")?);
             Ok(Errno::Success.as_i32())
         }
     }
@@ -372,10 +366,7 @@ async fn handle_write<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
     check_align(nwritten_ptr, 4, "nwritten")?;
-    let iovecs = match read_iovecs(caller, mem, iovs_ptr, iovs_len)? {
-        Ok(v) => v,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let iovecs = or_errno!(read_iovecs(caller, mem, iovs_ptr, iovs_len)?);
     let goal = call_goal(&iovecs);
     let mut done = 0usize;
     // The host copies one bounded piece at a time and stores it before it copies the next, so
@@ -411,9 +402,13 @@ async fn handle_write<T: WasiHostAccess>(
             Err(_) => break,
         }
     }
-    if let Err(e) = write_u32(caller, mem, nwritten_ptr, done as u32, "nwritten")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_u32(
+        caller,
+        mem,
+        nwritten_ptr,
+        done as u32,
+        "nwritten"
+    )?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -554,9 +549,7 @@ async fn handle_fd_seek<T: WasiHostAccess>(
     if let Some(FdEntry::File { offset: off, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd) {
         *off = new_off;
     }
-    if let Err(e) = write_u64(caller, mem, newoffset_ptr, new_off, "newoffset")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_u64(caller, mem, newoffset_ptr, new_off, "newoffset")?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -585,8 +578,6 @@ fn handle_fd_tell<T: WasiHostAccess>(
             *offset
         }
     };
-    if let Err(e) = write_u64(caller, mem, offset_ptr, off, "offset")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_u64(caller, mem, offset_ptr, off, "offset")?);
     Ok(Errno::Success.as_i32())
 }

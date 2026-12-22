@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use wasiverse_core::error::Termination;
 use wasiverse_core::grants::ActiveGrantGuard;
+use wasiverse_core::process::process;
 use wasiverse_core::step::{
     CancelHandle as EngineCancel, HostReply, HostRequest, RunOutput, Step, StepMachine,
     sleep_bounded,
@@ -878,7 +879,7 @@ impl Run {
     pub fn step(&mut self) -> Result<Next, Error> {
         // A forked child is refused before it is handed anything: an event that waited here
         // would otherwise reach the child's caller, and its tool would run in both processes.
-        crate::internal::check_not_forked()?;
+        process().check_not_forked().map_err(Error::from_core)?;
         if self.done {
             return Err(invalid_state("the run has ended"));
         }
@@ -932,7 +933,7 @@ impl Run {
 
     /// Answer the event the last step returned.
     pub fn answer(&mut self, answer: Answer) -> Result<(), Error> {
-        crate::internal::check_not_forked()?;
+        process().check_not_forked().map_err(Error::from_core)?;
         self.host.answer(answer)
     }
 

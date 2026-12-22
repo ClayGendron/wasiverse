@@ -131,52 +131,6 @@ pub fn wasm_has_start_section(wasm_bytes: &[u8]) -> bool {
     false
 }
 
-/// Stream section headers of a `.wasm` file on disk and return `true` if a `start` section
-/// (section ID 8) is present or if reading/framing fails (fail-closed).
-pub fn wasm_file_has_start_section(path: &std::path::Path) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let Ok(mut file) = crate::platform::open_readonly_file(path) else {
-        return true;
-    };
-    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
-        return true;
-    };
-    let mut header = [0u8; 8];
-    if file.read_exact(&mut header).is_err() || &header != b"\0asm\x01\0\0\0" {
-        return true;
-    }
-    let mut pos = 8u64;
-    while pos < file_len {
-        let mut id_buf = [0u8; 1];
-        if file.read_exact(&mut id_buf).is_err() {
-            return true;
-        }
-        pos += 1;
-        let Some((payload_len, leb_bytes)) = read_leb128_u32_reader(&mut file) else {
-            return true;
-        };
-        pos = match pos.checked_add(leb_bytes) {
-            Some(p) => p,
-            None => return true,
-        };
-        if id_buf[0] == WASM_START_SECTION_ID {
-            return true;
-        }
-        let Some(next_pos) = pos.checked_add(u64::from(payload_len)) else {
-            return true;
-        };
-        if next_pos > file_len {
-            return true;
-        }
-        if file.seek(SeekFrom::Start(next_pos)).is_err() {
-            return true;
-        }
-        pos = next_pos;
-    }
-    false
-}
-
 fn read_leb128_u32_slice(bytes: &[u8], mut pos: usize) -> Option<(u32, usize)> {
     let mut result = 0u32;
     let mut shift = 0u32;
@@ -190,26 +144,6 @@ fn read_leb128_u32_slice(bytes: &[u8], mut pos: usize) -> Option<(u32, usize)> {
         result |= low << shift;
         if (byte & 0x80) == 0 {
             return Some((result, pos));
-        }
-        shift += 7;
-    }
-    None
-}
-
-fn read_leb128_u32_reader<R: std::io::Read>(reader: &mut R) -> Option<(u32, u64)> {
-    let mut result = 0u32;
-    let mut shift = 0u32;
-    for i in 1..=5u64 {
-        let mut buf = [0u8; 1];
-        reader.read_exact(&mut buf).ok()?;
-        let byte = buf[0];
-        let low = u32::from(byte & 0x7f);
-        if shift == 28 && low > 0x0f {
-            return None;
-        }
-        result |= low << shift;
-        if (byte & 0x80) == 0 {
-            return Some((result, i));
         }
         shift += 7;
     }

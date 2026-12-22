@@ -157,27 +157,6 @@ impl ArtifactStore {
         check_pin(program, file, path, actual).map(|_| bytes)
     }
 
-    /// Download and SHA-256 verify all pinned files for `program_name` (including matching platform
-    /// precompiled `.cwasm` into `cache` when present). Runs read-only check first so read-only
-    /// filesystems succeed with zero writes and zero HTTP calls when artifacts are already staged.
-    /// With no `base_url_override`, `$WASIVERSE_BASE_URL` names a mirror when it is set.
-    #[cfg(feature = "download")]
-    pub fn download_program(
-        &self,
-        program_name: &str,
-        base_url_override: Option<&str>,
-        cache: Option<&dyn PrecompiledCache>,
-        cpu_profile: &str,
-    ) -> Result<Vec<DownloadedFile>, Error> {
-        self.download_program_from(
-            program_name,
-            DownloadSource::Url(base_url_override),
-            cache,
-            cpu_profile,
-            &mut |_, _| {},
-        )
-    }
-
     /// The files of `program_name` a download would fetch now, and their bytes on the wire: those
     /// absent from the store or of another size, and the precompiled module when `cache` lacks it.
     pub fn files_to_fetch(
@@ -210,8 +189,11 @@ impl ArtifactStore {
         Ok((count, bytes))
     }
 
-    /// Download `program_name` from `source`, as [`Self::download_program`] does, calling
-    /// `progress(done, total)` with the bytes read off the wire so far.
+    /// Download and SHA-256 verify all pinned files for `program_name` from `source` (including
+    /// matching platform precompiled `.cwasm` into `cache` when present), calling
+    /// `progress(done, total)` with the bytes read off the wire so far. Runs a read-only check
+    /// first so read-only filesystems succeed with zero writes and zero HTTP calls when artifacts
+    /// are already staged.
     #[cfg(feature = "download")]
     pub fn download_program_from(
         &self,

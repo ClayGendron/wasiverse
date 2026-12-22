@@ -116,9 +116,7 @@ fn handle_fd_prestat_get<T: WasiHostAccess>(
     let mut out = [0u8; 8];
     out[0] = 0; // PREOPENTYPE_DIR
     out[4..8].copy_from_slice(&name_len.to_le_bytes());
-    if let Err(e) = write_guest_bytes(caller, mem, buf_ptr, &out) {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_guest_bytes(caller, mem, buf_ptr, &out));
     Ok(Errno::Success.as_i32())
 }
 
@@ -141,9 +139,7 @@ fn handle_fd_prestat_dir_name<T: WasiHostAccess>(
     if path_len < name.len() {
         return Ok(Errno::NameTooLong.as_i32());
     }
-    if let Err(e) = write_guest_bytes(caller, mem, path_ptr, &name) {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_guest_bytes(caller, mem, path_ptr, &name));
     Ok(Errno::Success.as_i32())
 }
 
@@ -206,9 +202,9 @@ fn handle_fd_fdstat_get<T: WasiHostAccess>(
         ),
         None => return Ok(Errno::Badf.as_i32()),
     };
-    if let Err(e) = write_fdstat(caller, mem, stat_ptr, info.0, info.1, info.2, info.3)? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_fdstat(
+        caller, mem, stat_ptr, info.0, info.1, info.2, info.3
+    )?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -217,10 +213,7 @@ async fn handle_fd_fdstat_set_flags<T: WasiHostAccess>(
     fd: u32,
     flags: u16,
 ) -> WasmtimeResult<i32> {
-    let parsed = match fd_flags_from_bits(flags) {
-        Ok(f) => f,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let parsed = or_errno!(fd_flags_from_bits(flags));
     let target = match caller.data().wasi().fds.get(&fd) {
         Some(FdEntry::File {
             mount_idx, handle, ..
@@ -237,9 +230,7 @@ async fn handle_fd_fdstat_set_flags<T: WasiHostAccess>(
             handle,
             fd_flags: parsed,
         };
-        if let Err(e) = dispatch_fs(caller, mount_idx, req, vec![], false).await? {
-            return Ok(e.as_i32());
-        }
+        or_errno!(dispatch_fs(caller, mount_idx, req, vec![], false).await?);
     }
     if let Some(entry) = caller.data_mut().wasi_mut().fds.get_mut(&fd) {
         match entry {
@@ -304,19 +295,14 @@ async fn handle_fd_filestat_get<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
     check_align(buf_ptr, 8, "filestat")?;
-    let stat = match fetch_fd_stat(caller, fd).await? {
-        Ok(st) => st,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let stat = or_errno!(fetch_fd_stat(caller, fd).await?);
     let determinism = caller.data().wasi().determinism();
     let final_stat = if determinism.normalize_filestat() {
         stat.normalized(determinism.normalized_file_time_ns())
     } else {
         stat
     };
-    if let Err(e) = write_filestat(caller, mem, buf_ptr, &final_stat)? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_filestat(caller, mem, buf_ptr, &final_stat)?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -470,10 +456,7 @@ async fn handle_fd_filestat_set_times<T: WasiHostAccess>(
     mtim: u64,
     fst_flags: u16,
 ) -> WasmtimeResult<i32> {
-    let (a_spec, m_spec) = match parse_time_specs(atim, mtim, fst_flags) {
-        Ok(specs) => specs,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let (a_spec, m_spec) = or_errno!(parse_time_specs(atim, mtim, fst_flags));
     let (mount_idx, mount_id, handle, path_opt, rel_path, writable) = {
         let state = caller.data().wasi();
         match state.fds.get(&fd) {

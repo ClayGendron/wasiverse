@@ -163,10 +163,6 @@ impl SandboxEngine {
         &self.module_cache
     }
 
-    pub fn arbitrary_cache(&self) -> &ArbitraryWasmCache {
-        &self.arbitrary_cache
-    }
-
     /// Load a module from the guarded cache or compile from `.wasm` bytes.
     pub fn load_or_compile_wasm(
         &self,
