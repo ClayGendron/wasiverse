@@ -149,61 +149,21 @@ fn handle_fd_fdstat_get<T: WasiHostAccess>(
     stat_ptr: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let info = match caller.data().wasi().fds.get(&fd) {
-        Some(
-            FdEntry::Stdin {
-                rights_base,
-                rights_inheriting,
-                fd_flags,
-            }
-            | FdEntry::Stdout {
-                rights_base,
-                rights_inheriting,
-                fd_flags,
-            }
-            | FdEntry::Stderr {
-                rights_base,
-                rights_inheriting,
-                fd_flags,
-            },
-        ) => (
-            // Captured memory/pipe stdio streams are non-TTY pipes (matching wasmtime-wasi).
-            FileType::Unknown,
-            *fd_flags,
-            *rights_base,
-            *rights_inheriting,
-        ),
-        Some(FdEntry::Preopen {
-            rights_base,
-            rights_inheriting,
-            fd_flags,
-            ..
-        }) => (
-            FileType::Directory,
-            *fd_flags,
-            *rights_base,
-            *rights_inheriting,
-        ),
-        Some(FdEntry::File {
-            is_dir,
-            rights_base,
-            rights_inheriting,
-            fd_flags,
-            ..
-        }) => (
-            if *is_dir {
-                FileType::Directory
-            } else {
-                FileType::RegularFile
-            },
-            *fd_flags,
-            *rights_base,
-            *rights_inheriting,
-        ),
-        None => return Ok(Errno::Badf.as_i32()),
+    let Some(entry) = caller.data_mut().wasi_mut().fds.get_mut(&fd) else {
+        return Ok(Errno::Badf.as_i32());
     };
+    let file_type = match entry {
+        // Captured memory/pipe stdio streams are non-TTY pipes (matching wasmtime-wasi).
+        FdEntry::Stdin { .. } | FdEntry::Stdout { .. } | FdEntry::Stderr { .. } => {
+            FileType::Unknown
+        }
+        FdEntry::Preopen { .. } | FdEntry::File { is_dir: true, .. } => FileType::Directory,
+        FdEntry::File { .. } => FileType::RegularFile,
+    };
+    let (fd_flags, rights_base, rights_inheriting) = entry.status_mut();
+    let (fd_flags, base, inheriting) = (*fd_flags, *rights_base, *rights_inheriting);
     or_errno!(write_fdstat(
-        caller, mem, stat_ptr, info.0, info.1, info.2, info.3
+        caller, mem, stat_ptr, file_type, fd_flags, base, inheriting
     )?);
     Ok(Errno::Success.as_i32())
 }
@@ -233,13 +193,7 @@ async fn handle_fd_fdstat_set_flags<T: WasiHostAccess>(
         or_errno!(dispatch_fs(caller, mount_idx, req, vec![], false).await?);
     }
     if let Some(entry) = caller.data_mut().wasi_mut().fds.get_mut(&fd) {
-        match entry {
-            FdEntry::Stdin { fd_flags, .. }
-            | FdEntry::Stdout { fd_flags, .. }
-            | FdEntry::Stderr { fd_flags, .. }
-            | FdEntry::Preopen { fd_flags, .. }
-            | FdEntry::File { fd_flags, .. } => *fd_flags = parsed,
-        }
+        *entry.status_mut().0 = parsed;
     }
     Ok(Errno::Success.as_i32())
 }
@@ -253,33 +207,7 @@ fn handle_fd_fdstat_set_rights<T: WasiHostAccess>(
     let Some(entry) = caller.data_mut().wasi_mut().fds.get_mut(&fd) else {
         return Ok(Errno::Badf.as_i32());
     };
-    let (base, inh) = match entry {
-        FdEntry::Stdin {
-            rights_base,
-            rights_inheriting,
-            ..
-        }
-        | FdEntry::Stdout {
-            rights_base,
-            rights_inheriting,
-            ..
-        }
-        | FdEntry::Stderr {
-            rights_base,
-            rights_inheriting,
-            ..
-        }
-        | FdEntry::Preopen {
-            rights_base,
-            rights_inheriting,
-            ..
-        }
-        | FdEntry::File {
-            rights_base,
-            rights_inheriting,
-            ..
-        } => (rights_base, rights_inheriting),
-    };
+    let (_, base, inh) = entry.status_mut();
     if (new_base & !*base) != 0 || (new_inh & !*inh) != 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
@@ -306,85 +234,95 @@ async fn handle_fd_filestat_get<T: WasiHostAccess>(
     Ok(Errno::Success.as_i32())
 }
 
-enum StatTarget {
-    Stdio,
-    Preopen {
-        mount_idx: usize,
-        mount_id: u32,
-    },
-    File {
-        mount_idx: usize,
-        mount_id: u32,
-        handle: FsHandle,
-        rel_path: String,
-    },
-}
-
 async fn fetch_fd_stat<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     fd: u32,
 ) -> WasmtimeResult<Result<FileStat, Errno>> {
-    let target = match caller.data().wasi().fds.get(&fd) {
+    let state = caller.data().wasi();
+    let (mount_idx, req, rel_path) = match state.fds.get(&fd) {
         None => return Ok(Err(Errno::Badf)),
         Some(FdEntry::Stdin { .. } | FdEntry::Stdout { .. } | FdEntry::Stderr { .. }) => {
-            StatTarget::Stdio
+            return Ok(Ok(FileStat {
+                dev: 0,
+                ino: 0,
+                file_type: FileType::Unknown,
+                nlink: 1,
+                size: 0,
+                atim_ns: 0,
+                mtim_ns: 0,
+                ctim_ns: 0,
+            }));
         }
-        Some(FdEntry::Preopen { mount_idx, .. }) => StatTarget::Preopen {
-            mount_idx: *mount_idx,
-            mount_id: caller.data().wasi().mounts[*mount_idx].mount_id,
-        },
+        Some(FdEntry::Preopen { mount_idx, .. }) => {
+            let req = FsRequest::StatPath {
+                mount_id: state.mounts[*mount_idx].mount_id,
+                path: String::new(),
+                follow_symlinks: true,
+            };
+            (*mount_idx, req, String::new())
+        }
         Some(FdEntry::File {
             mount_idx,
             handle,
             rel_path,
             ..
-        }) => StatTarget::File {
-            mount_idx: *mount_idx,
-            mount_id: caller.data().wasi().mounts[*mount_idx].mount_id,
-            handle: *handle,
-            rel_path: rel_path.clone(),
-        },
-    };
-    match target {
-        StatTarget::Stdio => Ok(Ok(FileStat {
-            dev: 0,
-            ino: 0,
-            file_type: FileType::Unknown,
-            nlink: 1,
-            size: 0,
-            atim_ns: 0,
-            mtim_ns: 0,
-            ctim_ns: 0,
-        })),
-        StatTarget::Preopen {
-            mount_idx,
-            mount_id,
-        } => {
-            let req = FsRequest::StatPath {
-                mount_id,
-                path: String::new(),
-                follow_symlinks: true,
+        }) => {
+            let req = FsRequest::StatHandle {
+                mount_id: state.mounts[*mount_idx].mount_id,
+                handle: *handle,
             };
-            match dispatch_fs(caller, mount_idx, req, vec![String::new()], false).await? {
-                Ok(FsReply::Stat(st)) => Ok(Ok(st)),
-                Ok(_) => Ok(Err(Errno::Io)),
-                Err(e) => Ok(Err(e)),
-            }
+            (*mount_idx, req, rel_path.clone())
         }
-        StatTarget::File {
+    };
+    match dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await? {
+        Ok(FsReply::Stat(st)) => Ok(Ok(st)),
+        Ok(_) => Ok(Err(Errno::Io)),
+        Err(e) => Ok(Err(e)),
+    }
+}
+
+/// The open file behind `fd` whose size a call may change under the right `right`: its mount,
+/// its handle and its path. A read-only mount refuses before the right is looked at, and the
+/// run's record names it.
+pub(super) fn resizable_file<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    fd: u32,
+    right: u64,
+) -> Result<(usize, u32, FsHandle, String), Errno> {
+    let state = caller.data().wasi();
+    let (mount_idx, handle, rel_path, has_right) = match state.fds.get(&fd) {
+        Some(FdEntry::File { is_dir: true, .. } | FdEntry::Preopen { .. }) => {
+            return Err(Errno::IsDir);
+        }
+        Some(FdEntry::File {
             mount_idx,
-            mount_id,
             handle,
             rel_path,
-        } => {
-            let req = FsRequest::StatHandle { mount_id, handle };
-            match dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await? {
-                Ok(FsReply::Stat(st)) => Ok(Ok(st)),
-                Ok(_) => Ok(Err(Errno::Io)),
-                Err(e) => Ok(Err(e)),
-            }
-        }
+            rights_base,
+            ..
+        }) => (
+            *mount_idx,
+            *handle,
+            rel_path.clone(),
+            (*rights_base & right) != 0,
+        ),
+        _ => return Err(Errno::Badf),
+    };
+    let mount = &state.mounts[mount_idx];
+    let (mount_id, writable) = (mount.mount_id, mount.writable);
+    if !writable {
+        let state = caller.data_mut().wasi_mut();
+        return Err(record_mount_rofs(
+            state,
+            mount_idx,
+            "set_size",
+            vec![rel_path],
+        ));
     }
+    if !has_right {
+        return Err(Errno::Badf);
+    }
+    Ok((mount_idx, mount_id, handle, rel_path))
 }
 
 async fn handle_fd_filestat_set_size<T: WasiHostAccess>(
@@ -392,46 +330,8 @@ async fn handle_fd_filestat_set_size<T: WasiHostAccess>(
     fd: u32,
     size: u64,
 ) -> WasmtimeResult<i32> {
-    let (mount_idx, mount_id, handle, rel_path, writable, has_right) = {
-        let state = caller.data().wasi();
-        match state.fds.get(&fd) {
-            Some(FdEntry::File {
-                mount_idx,
-                handle,
-                rel_path,
-                is_dir,
-                rights_base,
-                ..
-            }) => {
-                if *is_dir {
-                    return Ok(Errno::IsDir.as_i32());
-                }
-                let m = &state.mounts[*mount_idx];
-                (
-                    *mount_idx,
-                    m.mount_id,
-                    *handle,
-                    rel_path.clone(),
-                    m.writable,
-                    (*rights_base & rights::FD_FILESTAT_SET_SIZE) != 0,
-                )
-            }
-            Some(FdEntry::Preopen { .. }) => return Ok(Errno::IsDir.as_i32()),
-            Some(_) | None => return Ok(Errno::Badf.as_i32()),
-        }
-    };
-    if !writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            mount_idx,
-            "set_size",
-            vec![rel_path],
-        );
-        return Ok(e.as_i32());
-    }
-    if !has_right {
-        return Ok(Errno::Badf.as_i32());
-    }
+    let right = rights::FD_FILESTAT_SET_SIZE;
+    let (mount_idx, mount_id, handle, rel_path) = or_errno!(resizable_file(caller, fd, right));
     let req = FsRequest::SetSize {
         mount_id,
         handle,

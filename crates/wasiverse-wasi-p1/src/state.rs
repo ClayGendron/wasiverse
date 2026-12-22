@@ -263,6 +263,41 @@ pub(crate) enum FdEntry {
     },
 }
 
+impl FdEntry {
+    /// The flags and the two sets of rights, which every kind of descriptor has.
+    pub(crate) fn status_mut(&mut self) -> (&mut FdFlags, &mut u64, &mut u64) {
+        match self {
+            Self::Stdin {
+                fd_flags,
+                rights_base,
+                rights_inheriting,
+            }
+            | Self::Stdout {
+                fd_flags,
+                rights_base,
+                rights_inheriting,
+            }
+            | Self::Stderr {
+                fd_flags,
+                rights_base,
+                rights_inheriting,
+            }
+            | Self::Preopen {
+                fd_flags,
+                rights_base,
+                rights_inheriting,
+                ..
+            }
+            | Self::File {
+                fd_flags,
+                rights_base,
+                rights_inheriting,
+                ..
+            } => (fd_flags, rights_base, rights_inheriting),
+        }
+    }
+}
+
 /// Complete WASI preview1 runtime state held inside a Wasmtime `Store`.
 pub struct WasiState {
     args: Vec<String>,
@@ -333,14 +368,17 @@ impl WasiState {
             });
         }
 
+        let stdio = |access| {
+            access
+                | rights::FD_FDSTAT_SET_FLAGS
+                | rights::FD_FILESTAT_GET
+                | rights::POLL_FD_READWRITE
+        };
         let mut fds = BTreeMap::new();
         fds.insert(
             0,
             FdEntry::Stdin {
-                rights_base: rights::FD_READ
-                    | rights::FD_FDSTAT_SET_FLAGS
-                    | rights::FD_FILESTAT_GET
-                    | rights::POLL_FD_READWRITE,
+                rights_base: stdio(rights::FD_READ),
                 rights_inheriting: 0,
                 fd_flags: FdFlags::default(),
             },
@@ -348,10 +386,7 @@ impl WasiState {
         fds.insert(
             1,
             FdEntry::Stdout {
-                rights_base: rights::FD_WRITE
-                    | rights::FD_FDSTAT_SET_FLAGS
-                    | rights::FD_FILESTAT_GET
-                    | rights::POLL_FD_READWRITE,
+                rights_base: stdio(rights::FD_WRITE),
                 rights_inheriting: 0,
                 fd_flags: FdFlags::default(),
             },
@@ -359,10 +394,7 @@ impl WasiState {
         fds.insert(
             2,
             FdEntry::Stderr {
-                rights_base: rights::FD_WRITE
-                    | rights::FD_FDSTAT_SET_FLAGS
-                    | rights::FD_FILESTAT_GET
-                    | rights::POLL_FD_READWRITE,
+                rights_base: stdio(rights::FD_WRITE),
                 rights_inheriting: 0,
                 fd_flags: FdFlags::default(),
             },
@@ -545,16 +577,22 @@ impl WasiState {
     /// Record that the file-call limit kept a turn's end from handing descriptor `fd`'s writes
     /// over; they stay with the descriptor for a later turn.
     pub fn record_turn_end_limit(&mut self, fd: u32) {
+        self.record_dropped_writes(fd, "sync", Errno::Io, RefusedCause::Limit);
+    }
+
+    /// Record the writes descriptor `fd` held as refused at the end, when no call was made that
+    /// could have answered why.
+    fn record_dropped_writes(&mut self, fd: u32, method: &str, errno: Errno, cause: RefusedCause) {
         if let Some((mount_idx, path)) = self.holds_writes(fd) {
             let mount = self.mounts[mount_idx].guest_path.clone();
             let path = self.sandbox_path(mount_idx, &path);
             self.file_record.record_refused(
                 &mount,
-                "sync",
+                method,
                 vec![path],
-                Errno::Io,
+                errno,
                 RefusedAt::End,
-                RefusedCause::Limit,
+                cause,
             );
         }
     }
@@ -598,18 +636,7 @@ impl WasiState {
         if self.mounts[*mount_idx].is_inline() {
             return;
         }
-        if let Some((mount_idx, path)) = self.holds_writes(fd) {
-            let mount = self.mounts[mount_idx].guest_path.clone();
-            let path = self.sandbox_path(mount_idx, &path);
-            self.file_record.record_refused(
-                &mount,
-                "close",
-                vec![path],
-                Errno::Canceled,
-                RefusedAt::End,
-                RefusedCause::Stopped,
-            );
-        }
+        self.record_dropped_writes(fd, "close", Errno::Canceled, RefusedCause::Stopped);
     }
 
     /// Record the failure of a close the run's end sent for `fd`, before the descriptor leaves

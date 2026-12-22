@@ -553,19 +553,7 @@ pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline: Option<Du
     store.data_mut().deadline_instant = deadline_instant;
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(|store| {
-        if store.data().cancelled.load(Ordering::Acquire) {
-            return Err(wasmtime::Error::new(EpochStop::Cancelled));
-        }
-        if let Some(target) = store.data().deadline_tick
-            && store.data().ticker.current_tick() >= target
-        {
-            return Err(wasmtime::Error::new(EpochStop::Deadline));
-        }
-        if let Some(at) = store.data().deadline_instant
-            && Instant::now() >= at
-        {
-            return Err(wasmtime::Error::new(EpochStop::Deadline));
-        }
+        WasiHostAccess::check_interrupted(store.data())?;
         Ok(UpdateDeadline::Continue(1))
     });
 }
@@ -593,8 +581,29 @@ pub(crate) fn arm_guest_fuel(
     Ok(budget)
 }
 
+/// Count a new instance's memory, and restore the starting image over it when there is one.
+pub(crate) fn start_memory(
+    store: &mut Store<StoreState>,
+    instance: &Instance,
+    image: Option<&[u8]>,
+    memory_limit: Option<usize>,
+) -> Result<(), CoreError> {
+    if let Some(mem) = instance.get_memory(&mut *store, "memory") {
+        let size = mem.data_size(&*store);
+        store.data_mut().limiter.record_initial_memory(size);
+    }
+    if let Some(image) = image {
+        restore_memory_image(store, instance, image, memory_limit)?;
+        crate::process::process()
+            .stats
+            .snapshot_starts
+            .fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
 /// Restore a validated page-aligned linear memory image into `instance` on the setup budget.
-pub(crate) fn restore_memory_image(
+fn restore_memory_image(
     store: &mut Store<StoreState>,
     instance: &Instance,
     image: &[u8],
@@ -754,39 +763,19 @@ pub(crate) fn classify_error(
         };
     }
     if let Some(trap) = err.downcast_ref::<Trap>() {
-        return match trap {
-            Trap::OutOfFuel => (Termination::OutOfFuel, Some(fuel_used)),
-            Trap::Interrupt => (Termination::Deadline, None),
-            Trap::StackOverflow => (
-                Termination::Trap("stack overflow".to_string()),
-                Some(fuel_used),
-            ),
-            Trap::MemoryOutOfBounds => (
-                Termination::Trap("out of bounds memory access".to_string()),
-                Some(fuel_used),
-            ),
-            Trap::IntegerDivisionByZero => (
-                Termination::Trap("integer divide by zero".to_string()),
-                Some(fuel_used),
-            ),
+        let termination = match trap {
+            Trap::OutOfFuel => Termination::OutOfFuel,
+            Trap::Interrupt => return (Termination::Deadline, None),
+            Trap::StackOverflow => Termination::Trap("stack overflow".to_string()),
+            Trap::MemoryOutOfBounds => Termination::Trap("out of bounds memory access".to_string()),
+            Trap::IntegerDivisionByZero => Termination::Trap("integer divide by zero".to_string()),
+            _ if memory_limit_hit => Termination::MemoryLimitExceeded,
             Trap::UnreachableCodeReached => {
-                if memory_limit_hit {
-                    (Termination::MemoryLimitExceeded, Some(fuel_used))
-                } else {
-                    (
-                        Termination::Trap("wasm `unreachable` instruction executed".to_string()),
-                        Some(fuel_used),
-                    )
-                }
+                Termination::Trap("wasm `unreachable` instruction executed".to_string())
             }
-            other => {
-                if memory_limit_hit {
-                    (Termination::MemoryLimitExceeded, Some(fuel_used))
-                } else {
-                    (Termination::Trap(format!("{other}")), Some(fuel_used))
-                }
-            }
+            other => Termination::Trap(format!("{other}")),
         };
+        return (termination, Some(fuel_used));
     }
     if err.downcast_ref::<wasmtime::ThrownException>().is_some() {
         return (Termination::UncaughtException, Some(fuel_used));
@@ -817,6 +806,45 @@ pub(crate) fn is_pool_exhausted_error(err: &wasmtime::Error) -> bool {
     }
     let msg = format!("{err:#}");
     msg.contains("maximum concurrent limit") || msg.contains("pool") && msg.contains("limit")
+}
+
+/// The result of a run or a turn that ended as `termination` says, with what the program wrote
+/// and did, taken from its store.
+pub(crate) fn run_output(
+    store: &mut Store<StoreState>,
+    termination: Termination,
+    fuel_used: Option<u64>,
+) -> RunOutput {
+    let peak_memory_bytes = store.data().limiter.peak_memory_bytes();
+    let wasi = &mut store.data_mut().wasi;
+    RunOutput {
+        termination,
+        stdout: wasi.stdout_bytes(),
+        stderr: wasi.stderr_bytes(),
+        stdout_truncated: wasi.stdout_truncated(),
+        stderr_truncated: wasi.stderr_truncated(),
+        stdout_dropped_bytes: wasi.stdout_dropped_bytes(),
+        stderr_dropped_bytes: wasi.stderr_dropped_bytes(),
+        fuel_used,
+        peak_memory_bytes,
+        file_record: wasi.take_file_record(),
+    }
+}
+
+/// Call the export `name`, which gives a status or nothing; `None` when neither form of it is
+/// exported.
+async fn call_export(
+    store: &mut Store<StoreState>,
+    instance: &Instance,
+    name: &str,
+) -> Option<wasmtime::Result<u8>> {
+    if let Ok(f) = instance.get_typed_func::<(), i32>(&mut *store, name) {
+        Some(f.call_async(store, ()).await.map(|c| (c & 0xff) as u8))
+    } else if let Ok(f) = instance.get_typed_func::<(), ()>(&mut *store, name) {
+        Some(f.call_async(store, ()).await.map(|()| 0))
+    } else {
+        None
+    }
 }
 
 type StepFuture = Pin<Box<dyn Future<Output = Result<RunOutput, CoreError>> + Send>>;
@@ -894,18 +922,7 @@ impl StepMachine {
             // Immediate max_fuel == Some(0) exits with OutOfFuel before running guest code.
             if max_fuel == Some(0) {
                 end_open_files(&mut store, Ending::Stopped).await;
-                return Ok(RunOutput {
-                    termination: Termination::OutOfFuel,
-                    stdout: store.data().wasi.stdout_bytes(),
-                    stderr: store.data().wasi.stderr_bytes(),
-                    stdout_truncated: store.data().wasi.stdout_truncated(),
-                    stderr_truncated: store.data().wasi.stderr_truncated(),
-                    stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
-                    stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
-                    fuel_used: Some(0),
-                    peak_memory_bytes: 0,
-                    file_record: store.data_mut().wasi.take_file_record(),
-                });
+                return Ok(run_output(&mut store, Termination::OutOfFuel, Some(0)));
             }
 
             // Modules proven to lack a WebAssembly `start` section run no guest bytecode during
@@ -938,31 +955,15 @@ impl StepMachine {
                     let mem_hit = store.data().limiter.memory_limit_hit();
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                     end_open_files(&mut store, Ending::Stopped).await;
-                    return Ok(RunOutput {
-                        termination: term,
-                        stdout: store.data().wasi.stdout_bytes(),
-                        stderr: store.data().wasi.stderr_bytes(),
-                        stdout_truncated: store.data().wasi.stdout_truncated(),
-                        stderr_truncated: store.data().wasi.stderr_truncated(),
-                        stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
-                        stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
-                        fuel_used: fuel_opt,
-                        peak_memory_bytes: store.data().limiter.peak_memory_bytes(),
-                        file_record: store.data_mut().wasi.take_file_record(),
-                    });
+                    return Ok(run_output(&mut store, term, fuel_opt));
                 }
             };
-            if let Some(mem) = instance.get_memory(&mut store, "memory") {
-                let sz = mem.data_size(&store);
-                store.data_mut().limiter.record_initial_memory(sz);
-            }
-            if let Some(ref img) = snapshot_image {
-                restore_memory_image(&mut store, &instance, img, max_memory_bytes)?;
-                crate::process::process()
-                    .stats
-                    .snapshot_starts
-                    .fetch_add(1, Ordering::Relaxed);
-            }
+            start_memory(
+                &mut store,
+                &instance,
+                snapshot_image.as_deref(),
+                max_memory_bytes,
+            )?;
 
             let budget = match pre_budget {
                 Some(b) => b,
@@ -986,36 +987,14 @@ impl StepMachine {
                     };
                     match init_res {
                         Err(err) => Err(err),
-                        Ok(()) => {
-                            if let Ok(run_i32) =
-                                instance.get_typed_func::<(), i32>(&mut store, "run")
-                            {
-                                run_i32
-                                    .call_async(&mut store, ())
-                                    .await
-                                    .map(|c| (c & 0xff) as u8)
-                            } else if let Ok(run_unit) =
-                                instance.get_typed_func::<(), ()>(&mut store, "run")
-                            {
-                                run_unit.call_async(&mut store, ()).await.map(|()| 0u8)
-                            } else {
-                                return Err(CoreError::MissingExport("run".to_string()));
-                            }
-                        }
-                    }
-                }
-                Entrypoint::NamedExport(ref name) => {
-                    if let Ok(f_i32) = instance.get_typed_func::<(), i32>(&mut store, name) {
-                        f_i32
-                            .call_async(&mut store, ())
+                        Ok(()) => call_export(&mut store, &instance, "run")
                             .await
-                            .map(|c| (c & 0xff) as u8)
-                    } else if let Ok(f_unit) = instance.get_typed_func::<(), ()>(&mut store, name) {
-                        f_unit.call_async(&mut store, ()).await.map(|()| 0u8)
-                    } else {
-                        return Err(CoreError::MissingExport(name.clone()));
+                            .ok_or_else(|| CoreError::MissingExport("run".to_string()))?,
                     }
                 }
+                Entrypoint::NamedExport(ref name) => call_export(&mut store, &instance, name)
+                    .await
+                    .ok_or_else(|| CoreError::MissingExport(name.clone()))?,
             };
 
             let rem = store.get_fuel().unwrap_or(0);
@@ -1050,18 +1029,7 @@ impl StepMachine {
                     (termination, reported_fuel)
                 };
 
-            Ok(RunOutput {
-                termination,
-                stdout: store.data().wasi.stdout_bytes(),
-                stderr: store.data().wasi.stderr_bytes(),
-                stdout_truncated: store.data().wasi.stdout_truncated(),
-                stderr_truncated: store.data().wasi.stderr_truncated(),
-                stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
-                stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
-                fuel_used: reported_fuel,
-                peak_memory_bytes: store.data().limiter.peak_memory_bytes(),
-                file_record: store.data_mut().wasi.take_file_record(),
-            })
+            Ok(run_output(&mut store, termination, reported_fuel))
         });
 
         Ok(Self {
@@ -1181,17 +1149,11 @@ impl StepMachine {
 
         let mut cx = Context::from_waker(Waker::noop());
         match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(Ok(out)) => {
+            Poll::Ready(out) => {
                 self.fut = None;
                 self.grant_guard = None;
                 self.phase = StepPhase::Done;
-                Ok(Step::Done(out))
-            }
-            Poll::Ready(Err(e)) => {
-                self.fut = None;
-                self.grant_guard = None;
-                self.phase = StepPhase::Done;
-                Err(e)
+                out.map(Step::Done)
             }
             Poll::Pending => {
                 let budget = self.fuel_budget.load(Ordering::Acquire);

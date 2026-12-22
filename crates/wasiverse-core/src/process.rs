@@ -154,14 +154,6 @@ impl LiveDirRegistry {
         self.writable_grants.contains_key(id)
     }
 
-    pub fn is_snapshot_active(&self, id: &FileIdentity) -> bool {
-        self.snapshot_dirs.contains_key(id)
-    }
-
-    pub fn active_snapshot_ids(&self) -> Vec<FileIdentity> {
-        self.snapshot_dirs.keys().copied().collect()
-    }
-
     pub fn active_snapshot_chains(&self) -> Vec<(FileIdentity, Vec<FileIdentity>)> {
         self.snapshot_dirs
             .iter()

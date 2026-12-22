@@ -3,8 +3,8 @@
 //! `.wasm` module given by path. Every word after the program goes to the program.
 
 use crate::args::{
-    format_bytes, load_manifest, next_val, resolve_cache_config, resolve_store_dir,
-    validate_cpu_profile,
+    format_bytes, load_manifest, next_val, open_front_door, resolve_cache_config,
+    resolve_store_dir, validate_cpu_profile,
 };
 use crate::download::fetch_program;
 use crate::output::{self, errln};
@@ -12,11 +12,11 @@ use serde_json::json;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use wasiverse::internal::{self, ArtifactStore, PoolConfig};
+use wasiverse::internal;
 use wasiverse::{
     Completed, Determinism, DownloadedFile, Entrypoint, Error, Grant, Root, RunOptions, Wasiverse,
 };
-use wasiverse_core::config::{Defaults, HostGrant};
+use wasiverse_core::config::Defaults;
 use wasiverse_core::process::process;
 use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
 
@@ -82,7 +82,7 @@ struct RunOpts {
     max_open_files: Option<usize>,
     max_wasm_bytes: Option<usize>,
     max_wasm_function_cost: Option<u64>,
-    grants: Vec<HostGrant>,
+    grants: Vec<Grant>,
     root: Option<PathBuf>,
     cwd: Option<String>,
     env: std::collections::BTreeMap<String, String>,
@@ -129,7 +129,7 @@ fn default_run_opts() -> RunOpts {
     }
 }
 
-fn parse_grant_spec(spec: &str, writable: bool) -> Result<HostGrant, String> {
+fn parse_grant_spec(spec: &str, writable: bool) -> Result<Grant, String> {
     let Some((host, guest)) = spec.rsplit_once(':') else {
         return Err(format!(
             "invalid grant '{spec}' (expected '<host_dir>:<sandbox_path>')"
@@ -140,11 +140,9 @@ fn parse_grant_spec(spec: &str, writable: bool) -> Result<HostGrant, String> {
             "invalid grant '{spec}' (the host path must be non-empty and the sandbox path must start with '/')"
         ));
     }
-    Ok(HostGrant {
-        host_path: PathBuf::from(host),
-        guest_path: guest.to_string(),
-        writable,
-    })
+    let mut grant = Grant::read_only(host, guest);
+    grant.writable = writable;
+    Ok(grant)
 }
 
 fn parse_hex_seed(hex: &str) -> Result<[u8; 32], String> {
@@ -197,6 +195,18 @@ pub(crate) fn compile_limit(
     }
 }
 
+/// The value of the flag `name`, which must be `kind`.
+fn number<T: std::str::FromStr>(
+    args: &[String],
+    idx: &mut usize,
+    name: &str,
+    kind: &str,
+) -> Result<T, String> {
+    next_val(args, idx, name)?
+        .parse()
+        .map_err(|_| format!("{name} must be {kind}"))
+}
+
 fn apply_limit_flag(
     flag: &str,
     args: &[String],
@@ -205,9 +215,7 @@ fn apply_limit_flag(
 ) -> Result<bool, String> {
     match flag {
         "--max-memory-bytes" => {
-            let bytes: u64 = next_val(args, idx, "--max-memory-bytes")?
-                .parse()
-                .map_err(|_| "--max-memory-bytes must be a positive integer")?;
+            let bytes: u64 = number(args, idx, flag, "a positive integer")?;
             if bytes == 0 || bytes > 4 << 30 {
                 return Err(
                     "--max-memory-bytes must be between 1 and 4294967296 (4 GiB)".to_string(),
@@ -219,9 +227,7 @@ fn apply_limit_flag(
             );
         }
         "--timeout-s" => {
-            let secs: f64 = next_val(args, idx, "--timeout-s")?
-                .parse()
-                .map_err(|_| "--timeout-s must be a positive number")?;
+            let secs: f64 = number(args, idx, flag, "a positive number")?;
             if !secs.is_finite() || secs <= 0.0 {
                 return Err("--timeout-s must be finite and positive".to_string());
             }
@@ -235,33 +241,19 @@ fn apply_limit_flag(
             opts.deadline = Some(deadline);
         }
         "--max-fuel" => {
-            let fuel: u64 = next_val(args, idx, "--max-fuel")?
-                .parse()
-                .map_err(|_| "--max-fuel must be a non-negative integer")?;
-            opts.max_fuel = Some(fuel);
+            opts.max_fuel = Some(number(args, idx, flag, "a non-negative integer")?);
         }
         "--max-output-bytes" => {
-            let n: usize = next_val(args, idx, "--max-output-bytes")?
-                .parse()
-                .map_err(|_| "--max-output-bytes must be a non-negative integer")?;
-            opts.max_output_bytes = Some(n);
+            opts.max_output_bytes = Some(number(args, idx, flag, "a non-negative integer")?);
         }
         "--max-stdin-bytes" => {
-            let n: usize = next_val(args, idx, "--max-stdin-bytes")?
-                .parse()
-                .map_err(|_| "--max-stdin-bytes must be a non-negative integer")?;
-            opts.max_stdin_bytes = n;
+            opts.max_stdin_bytes = number(args, idx, flag, "a non-negative integer")?;
         }
         "--max-file-calls" => {
-            let n: u64 = next_val(args, idx, "--max-file-calls")?
-                .parse()
-                .map_err(|_| "--max-file-calls must be a non-negative integer")?;
-            opts.max_file_calls = Some(n);
+            opts.max_file_calls = Some(number(args, idx, flag, "a non-negative integer")?);
         }
         "--max-open-files" => {
-            let n: usize = next_val(args, idx, "--max-open-files")?
-                .parse()
-                .map_err(|_| "--max-open-files must be a positive integer")?;
+            let n: usize = number(args, idx, flag, "a positive integer")?;
             if n == 0 {
                 return Err("--max-open-files must be positive".to_string());
             }
@@ -314,13 +306,10 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
                 opts.cpu_profile =
                     validate_cpu_profile(&next_val(args, &mut idx, "--cpu-profile")?)?
             }
-            "--grant" => {
-                let g = parse_grant_spec(&next_val(args, &mut idx, "--grant")?, false)?;
-                opts.grants.push(g);
-            }
-            "--grant-writable" => {
-                let g = parse_grant_spec(&next_val(args, &mut idx, "--grant-writable")?, true)?;
-                opts.grants.push(g);
+            "--grant" | "--grant-writable" => {
+                let writable = arg == "--grant-writable";
+                let spec = next_val(args, &mut idx, arg)?;
+                opts.grants.push(parse_grant_spec(&spec, writable)?);
             }
             "--root" => opts.root = Some(PathBuf::from(next_val(args, &mut idx, "--root")?)),
             "--cwd" => opts.cwd = Some(next_val(args, &mut idx, "--cwd")?),
@@ -390,12 +379,7 @@ fn front_door(opts: &RunOpts) -> Result<Wasiverse, String> {
     let store_dir = resolve_store_dir(opts.dir.as_deref())?;
     let mut cache_cfg = resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache)?;
     cache_cfg.trust_copied_cache = opts.trust_copied_cache;
-    let mut pool_cfg = PoolConfig::on_demand();
-    pool_cfg.cpu_profile = opts.cpu_profile.clone();
-    let store = ArtifactStore::new(store_dir, manifest);
-    let wv = internal::from_parts(store, pool_cfg, cache_cfg)
-        .map_err(|e| format!("engine init failed: {e}"))?;
-    Ok(wv)
+    open_front_door(manifest, store_dir, cache_cfg, &opts.cpu_profile)
 }
 
 fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -422,51 +406,37 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
     // The library's preset, with the random source and the clocks only as the flags ask.
     let mut determinism = Determinism::default();
     if opts.seed.is_some() || opts.virtual_clock {
-        let preset = Determinism::deterministic([0; 32]);
-        determinism = {
-            let mut o = preset.clone();
-            o.seed = opts.seed;
-            o
-        };
+        let host = determinism;
+        determinism = Determinism::deterministic([0; 32]);
+        determinism.seed = opts.seed;
         if !opts.virtual_clock {
-            let d = Determinism::default();
-            determinism.realtime_start_ns = d.realtime_start_ns;
-            determinism.monotonic_start_ns = d.monotonic_start_ns;
-            determinism.tick_per_call_ns = d.tick_per_call_ns;
-            determinism.advance_on_poll_sleep = d.advance_on_poll_sleep;
+            determinism.realtime_start_ns = host.realtime_start_ns;
+            determinism.monotonic_start_ns = host.monotonic_start_ns;
+            determinism.tick_per_call_ns = host.tick_per_call_ns;
+            determinism.advance_on_poll_sleep = host.advance_on_poll_sleep;
         }
     }
-    {
-        let mut o = RunOptions::default();
-        o.stdin = stdin;
-        o.grants = opts
-            .grants
-            .iter()
-            .map(|g| {
-                let mut grant = Grant::read_only(g.host_path.clone(), g.guest_path.clone());
-                grant.writable = g.writable;
-                grant
-            })
-            .collect();
-        o.root = opts.root.clone().map(Root::Folder);
-        o.cwd = opts.cwd.clone();
-        o.env = opts.env.clone();
-        o.entrypoint = match opts.entrypoint.as_deref() {
-            None | Some("command") => Entrypoint::Command,
-            Some("reactor") => Entrypoint::Reactor,
-            Some(name) => Entrypoint::Export(name.to_string()),
-        };
-        o.max_memory_bytes = opts.max_memory_bytes;
-        o.timeout = opts.deadline;
-        o.max_fuel = opts.max_fuel;
-        o.max_output_bytes = opts.max_output_bytes;
-        o.max_file_calls = opts.max_file_calls;
-        o.max_open_files = opts.max_open_files;
-        o.max_wasm_bytes = opts.max_wasm_bytes;
-        o.max_wasm_function_cost = opts.max_wasm_function_cost;
-        o.determinism = determinism;
-        o
-    }
+    let mut o = RunOptions::default();
+    o.stdin = stdin;
+    o.grants = opts.grants.clone();
+    o.root = opts.root.clone().map(Root::Folder);
+    o.cwd = opts.cwd.clone();
+    o.env = opts.env.clone();
+    o.entrypoint = match opts.entrypoint.as_deref() {
+        None | Some("command") => Entrypoint::Command,
+        Some("reactor") => Entrypoint::Reactor,
+        Some(name) => Entrypoint::Export(name.to_string()),
+    };
+    o.max_memory_bytes = opts.max_memory_bytes;
+    o.timeout = opts.deadline;
+    o.max_fuel = opts.max_fuel;
+    o.max_output_bytes = opts.max_output_bytes;
+    o.max_file_calls = opts.max_file_calls;
+    o.max_open_files = opts.max_open_files;
+    o.max_wasm_bytes = opts.max_wasm_bytes;
+    o.max_wasm_function_cost = opts.max_wasm_function_cost;
+    o.determinism = determinism;
+    o
 }
 
 fn run_arbitrary_wasm(wv: &Wasiverse, opts: &RunOpts, wasm_path: &Path) -> u8 {

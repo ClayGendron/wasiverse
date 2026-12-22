@@ -599,7 +599,7 @@ impl Wasiverse {
     /// Check that `image` can start a session or a run here: the program it names is in the store
     /// with the same files that made it. A changed file is refused, as a start from it would be.
     pub fn check_snapshot(&self, image: &Snapshot) -> Result<(), Error> {
-        program::check_snapshot(&self.store, image, None)
+        program::check_snapshot(&self.store, image)
     }
 
     /// The packages the program `program` carries, by name, read without starting it. Only

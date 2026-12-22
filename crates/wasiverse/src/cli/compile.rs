@@ -2,7 +2,8 @@
 //! `wasiverse compile` subcommand compiling verified catalog modules or cross-compiling to `--out`.
 
 use crate::args::{
-    load_manifest, next_val, resolve_cache_config, resolve_store_dir, validate_cpu_profile,
+    load_manifest, next_val, pool_config, resolve_cache_config, resolve_store_dir,
+    validate_cpu_profile,
 };
 use crate::output::{self, errln, outln};
 use crate::run::{compile_limit, in_flag_words};
@@ -10,7 +11,7 @@ use serde_json::json;
 
 const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--store <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--max-wasm-bytes <N|none>] [--max-wasm-function-cost <N|none>] [--catalog <path>] [--json]";
 use std::path::{Path, PathBuf};
-use wasiverse::internal::{ArtifactStore, PoolConfig};
+use wasiverse::internal::ArtifactStore;
 use wasiverse_catalog::sha256_hex;
 use wasiverse_core::platform::write_atomic_private_file;
 use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
@@ -100,77 +101,55 @@ pub fn cmd_compile(args: &[String]) -> u8 {
         errln!("error: specify exactly one of --program <name> or --wasm <path>");
         return 2;
     }
-    if let Some(wasm_path) = opts.wasm.as_deref() {
-        let Some(out_path) = opts.out.as_deref() else {
-            errln!(
-                "error: --wasm requires explicit --out <path> (a WebAssembly file of your own is never written into the guarded cache)"
-            );
-            return 2;
-        };
-        return compile_to_out(&opts, wasm_path, out_path);
-    }
-    compile_catalog_program(&opts)
+    let done = match opts.wasm.as_deref() {
+        Some(wasm_path) => match opts.out.as_deref() {
+            Some(out_path) => compile_to_out(&opts, wasm_path, out_path),
+            None => Err((
+                2,
+                "--wasm requires explicit --out <path> (a WebAssembly file of your own is never written into the guarded cache)".to_string(),
+            )),
+        },
+        None => compile_catalog_program(&opts),
+    };
+    done.unwrap_or_else(|(status, e)| {
+        errln!("error: {e}");
+        status
+    })
 }
 
-fn compile_catalog_program(opts: &CompileOpts) -> u8 {
+/// Compile a catalog program into the cache, or to `--out`. A failure is the status the command
+/// ends with and the words it says.
+fn compile_catalog_program(opts: &CompileOpts) -> Result<u8, (u8, String)> {
+    let failed = |e: String| (1, e);
     let program_name = opts.program.as_deref().unwrap();
-    let (manifest, _) = match load_manifest(opts.manifest.as_deref()) {
-        Ok(m) => m,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let store_dir = match resolve_store_dir(opts.dir.as_deref()) {
-        Ok(d) => d,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
+    let (manifest, _) = load_manifest(opts.manifest.as_deref()).map_err(failed)?;
+    let store_dir = resolve_store_dir(opts.dir.as_deref()).map_err(failed)?;
     let Some(entry) = manifest.resolve_program(program_name).cloned() else {
-        errln!("error: unknown catalog program '{program_name}'");
-        return 2;
+        return Err((2, format!("unknown catalog program '{program_name}'")));
     };
     let store = ArtifactStore::new(store_dir, manifest);
-    let verified = match store.verify_program_readonly(&entry.name) {
-        Ok(v) => v,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
+    let verified = store
+        .verify_program_readonly(&entry.name)
+        .map_err(|e| failed(e.to_string()))?;
     let Some(guest) = entry.primary_guest_file().and_then(|p| {
         verified
             .iter()
             .find(|f| f.role == p.role && f.sha256 == p.sha256)
     }) else {
-        errln!("error: program '{program_name}' has no staged wasm file");
-        return 1;
+        return Err(failed(format!(
+            "program '{program_name}' has no staged wasm file"
+        )));
     };
     if let Some(out_path) = opts.out.as_deref() {
         return compile_to_out(opts, &guest.path, out_path);
     }
-    let cache_cfg = match resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache) {
-        Ok(c) => c,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let mut pool_cfg = PoolConfig::on_demand();
-    pool_cfg.cpu_profile = opts.cpu_profile.clone();
-    let engine = match SandboxEngine::new(pool_cfg, cache_cfg) {
-        Ok(e) => e,
-        Err(e) => {
-            errln!("error: engine init failed: {e}");
-            return 1;
-        }
-    };
-    if let Err(e) = engine.load_or_compile_wasm_file(&guest.path, Some(&guest.sha256)) {
-        errln!("error: compile failed: {e}");
-        return 1;
-    }
+    let cache_cfg =
+        resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache).map_err(failed)?;
+    let engine = SandboxEngine::new(pool_config(&opts.cpu_profile), cache_cfg)
+        .map_err(|e| failed(format!("engine init failed: {e}")))?;
+    engine
+        .load_or_compile_wasm_file(&guest.path, Some(&guest.sha256))
+        .map_err(|e| failed(format!("compile failed: {e}")))?;
     let compat = engine.module_cache().engine_compat_hash();
     let written = if opts.json {
         outln!(
@@ -187,7 +166,7 @@ fn compile_catalog_program(opts: &CompileOpts) -> u8 {
     } else {
         outln!("compiled {program_name} into cache (compat={compat})")
     };
-    written.err().unwrap_or(0)
+    Ok(written.err().unwrap_or(0))
 }
 
 /// The compile cache that `out_path` would be written inside, if any. A compiled program is native
@@ -227,65 +206,43 @@ fn cache_holding(opts: &CompileOpts, out_path: &Path) -> Result<Option<PathBuf>,
     Ok(None)
 }
 
-fn compile_to_out(opts: &CompileOpts, wasm_path: &Path, out_path: &Path) -> u8 {
-    match cache_holding(opts, out_path) {
-        Ok(None) => {}
-        Ok(Some(cache)) => {
-            errln!(
-                "error: --out '{}' is inside the compile cache '{}'; only wasiverse writes there, from a program it has checked",
+fn compile_to_out(
+    opts: &CompileOpts,
+    wasm_path: &Path,
+    out_path: &Path,
+) -> Result<u8, (u8, String)> {
+    if let Some(cache) = cache_holding(opts, out_path).map_err(|e| (2, e))? {
+        return Err((
+            2,
+            format!(
+                "--out '{}' is inside the compile cache '{}'; only wasiverse writes there, from a program it has checked",
                 out_path.display(),
                 cache.display()
-            );
-            return 2;
-        }
-        Err(e) => {
-            errln!("error: {e}");
-            return 2;
-        }
+            ),
+        ));
     }
-    let target = match opts.target.as_deref() {
+    let target = match opts.target.as_deref().or_else(|| host_target_triple()) {
         Some(t) => t.to_string(),
-        None => match host_target_triple() {
-            Some(t) => t.to_string(),
-            None => {
-                errln!("error: cannot determine target triple; pass --target <triple>");
-                return 2;
-            }
-        },
-    };
-    let wasm_bytes = match std::fs::read(wasm_path) {
-        Ok(b) => b,
-        Err(e) => {
-            errln!("error: cannot read '{}': {e}", wasm_path.display());
-            return 1;
+        None => {
+            return Err((
+                2,
+                "cannot determine target triple; pass --target <triple>".to_string(),
+            ));
         }
     };
+    let failed = |e: String| (1, e);
+    let wasm_bytes = std::fs::read(wasm_path)
+        .map_err(|e| failed(format!("cannot read '{}': {e}", wasm_path.display())))?;
     // Compiling a file of the caller's own costs as much here as before a run, so it is held to
     // the same limits.
-    if let Err(e) = check_wasm_limits(&wasm_bytes, &opts.limits) {
-        errln!("error: {}", in_flag_words(&e));
-        return 1;
-    }
-    let mut pool_cfg = PoolConfig::on_demand();
-    pool_cfg.cpu_profile = opts.cpu_profile.clone();
-    let cwasm = match SandboxEngine::precompile_for_target(&pool_cfg, &target, &wasm_bytes) {
-        Ok(b) => b,
-        Err(e) => {
-            errln!("error: precompile for '{target}' failed: {e}");
-            return 1;
-        }
-    };
-    let compat = match SandboxEngine::engine_compat_hash_for_target(&pool_cfg, &target) {
-        Ok(h) => h,
-        Err(e) => {
-            errln!("error: engine_compat_hash failed: {e}");
-            return 1;
-        }
-    };
-    if let Err(e) = write_atomic_private_file(out_path, &cwasm) {
-        errln!("error: writing '{}' failed: {e}", out_path.display());
-        return 1;
-    }
+    check_wasm_limits(&wasm_bytes, &opts.limits).map_err(|e| failed(in_flag_words(&e)))?;
+    let pool_cfg = pool_config(&opts.cpu_profile);
+    let cwasm = SandboxEngine::precompile_for_target(&pool_cfg, &target, &wasm_bytes)
+        .map_err(|e| failed(format!("precompile for '{target}' failed: {e}")))?;
+    let compat = SandboxEngine::engine_compat_hash_for_target(&pool_cfg, &target)
+        .map_err(|e| failed(format!("engine_compat_hash failed: {e}")))?;
+    write_atomic_private_file(out_path, &cwasm)
+        .map_err(|e| failed(format!("writing '{}' failed: {e}", out_path.display())))?;
     let cwasm_sha = sha256_hex(&cwasm);
     let written = if opts.json {
         outln!(
@@ -309,5 +266,5 @@ fn compile_to_out(opts: &CompileOpts, wasm_path: &Path, out_path: &Path) -> u8 {
             compat
         )
     };
-    written.err().unwrap_or(0)
+    Ok(written.err().unwrap_or(0))
 }

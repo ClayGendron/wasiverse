@@ -43,7 +43,7 @@ use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
     CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET, SharedStepSlot, StepPhase,
     StoreState, arm_guest_fuel, arm_store_epoch, classify_error, end_open_files,
-    is_pool_exhausted_error, leave_open_files, restore_memory_image,
+    is_pool_exhausted_error, leave_open_files, run_output, start_memory,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -133,6 +133,24 @@ pub enum ShutdownOutcome {
     Clean,
     Trapped(String),
     Skipped,
+}
+
+/// A turn's result, from what its program wrote and did.
+fn turn_output(run: RunOutput, ended_session: bool) -> TurnOutput {
+    TurnOutput {
+        termination: run.termination,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        stdout_truncated: run.stdout_truncated,
+        stderr_truncated: run.stderr_truncated,
+        stdout_dropped_bytes: run.stdout_dropped_bytes,
+        stderr_dropped_bytes: run.stderr_dropped_bytes,
+        fuel_used: run.fuel_used,
+        peak_memory_bytes: run.peak_memory_bytes,
+        file_record: run.file_record,
+        ended_session,
+        cwd_not_entered: false,
+    }
 }
 
 struct LiveInstance {
@@ -258,17 +276,12 @@ impl SessionMachine {
                         CoreError::Wasmtime(format!("session instantiate failed: {e:#}"))
                     }
                 })?;
-                if let Some(mem) = instance.get_memory(&mut store, "memory") {
-                    let sz = mem.data_size(&store);
-                    store.data_mut().limiter.record_initial_memory(sz);
-                }
-                if let Some(ref img) = snapshot_image {
-                    restore_memory_image(&mut store, &instance, img, memory_limit)?;
-                    process()
-                        .stats
-                        .snapshot_starts
-                        .fetch_add(1, Ordering::Relaxed);
-                }
+                start_memory(
+                    &mut store,
+                    &instance,
+                    snapshot_image.as_deref(),
+                    memory_limit,
+                )?;
                 if is_start_free {
                     let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }
@@ -415,23 +428,22 @@ impl SessionMachine {
             return Ok(());
         }
         let now = Instant::now();
-        if let Some(life) = self.lifetime
-            && now.duration_since(self.opened_at) >= life
+        let over = if self
+            .lifetime
+            .is_some_and(|life| now.duration_since(self.opened_at) >= life)
         {
-            self.mark_ended_and_drop(SessionEnd::Lifetime, ShutdownOutcome::Skipped);
-            return Err(CoreError::SessionEnded {
-                reason: SessionEnd::Lifetime.to_string(),
-            });
-        }
-        if let Some(idle) = self.idle_timeout
-            && now.duration_since(self.last_activity) >= idle
+            SessionEnd::Lifetime
+        } else if self
+            .idle_timeout
+            .is_some_and(|idle| now.duration_since(self.last_activity) >= idle)
         {
-            self.mark_ended_and_drop(SessionEnd::Idle, ShutdownOutcome::Skipped);
-            return Err(CoreError::SessionEnded {
-                reason: SessionEnd::Idle.to_string(),
-            });
-        }
-        Ok(())
+            SessionEnd::Idle
+        } else {
+            return Ok(());
+        };
+        let reason = over.to_string();
+        self.mark_ended_and_drop(over, ShutdownOutcome::Skipped);
+        Err(CoreError::SessionEnded { reason })
     }
 
     /// Execute one turn synchronously by driving `TurnStepMachine` and re-attaching
@@ -771,23 +783,10 @@ impl SessionMachine {
                 // A turn with no fuel is stopped at its limit before its code runs, and the
                 // files an earlier turn left open go as at any stop.
                 end_open_files(&mut live.store, Ending::Stopped).await;
-                let out = TurnOutput {
-                    termination: Termination::OutOfFuel,
-                    stdout: Vec::new(),
-                    stderr: Vec::new(),
-                    stdout_truncated: false,
-                    stderr_truncated: false,
-                    stdout_dropped_bytes: 0,
-                    stderr_dropped_bytes: 0,
-                    fuel_used: Some(0),
-                    peak_memory_bytes: live.store.data().limiter.peak_memory_bytes(),
-                    file_record: live.store.data_mut().wasi.take_file_record(),
-                    ended_session: true,
-                    cwd_not_entered: false,
-                };
+                let run = run_output(&mut live.store, Termination::OutOfFuel, Some(0));
                 return Ok(TurnStepFinished {
                     live,
-                    output: out,
+                    output: turn_output(run, true),
                     fatal_reason: Some(SessionEnd::Stopped(Termination::OutOfFuel)),
                     ending: Ending::Stopped,
                 });
@@ -893,20 +892,8 @@ impl SessionMachine {
                     (term, fuel_opt, ended_reason, ending)
                 };
 
-            let output = TurnOutput {
-                termination: term,
-                stdout: live.store.data().wasi.stdout_bytes(),
-                stderr: live.store.data().wasi.stderr_bytes(),
-                stdout_truncated: live.store.data().wasi.stdout_truncated(),
-                stderr_truncated: live.store.data().wasi.stderr_truncated(),
-                stdout_dropped_bytes: live.store.data().wasi.stdout_dropped_bytes(),
-                stderr_dropped_bytes: live.store.data().wasi.stderr_dropped_bytes(),
-                fuel_used: fuel_opt,
-                peak_memory_bytes: live.store.data().limiter.peak_memory_bytes(),
-                file_record: live.store.data_mut().wasi.take_file_record(),
-                ended_session: ended_reason.is_some(),
-                cwd_not_entered: false,
-            };
+            let run = run_output(&mut live.store, term, fuel_opt);
+            let output = turn_output(run, ended_reason.is_some());
             Ok(TurnStepFinished {
                 live,
                 output,
@@ -1732,21 +1719,6 @@ where
             } else {
                 Some(arm_guest_fuel(&mut store, max_fuel, fuel_slice)?)
             };
-            let capture_out =
-                |store: &mut Store<StoreState>, term: Termination, fuel_opt: Option<u64>| {
-                    Box::new(RunOutput {
-                        termination: term,
-                        stdout: store.data().wasi.stdout_bytes(),
-                        stderr: store.data().wasi.stderr_bytes(),
-                        stdout_truncated: store.data().wasi.stdout_truncated(),
-                        stderr_truncated: store.data().wasi.stderr_truncated(),
-                        stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
-                        stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
-                        fuel_used: fuel_opt,
-                        peak_memory_bytes: store.data().limiter.peak_memory_bytes(),
-                        file_record: store.data_mut().wasi.take_file_record(),
-                    })
-                };
             let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
                 if is_pool_exhausted_error(&e) {
                     CoreError::PoolExhausted
@@ -1762,12 +1734,8 @@ where
                     let reason = term
                         .trapped_string()
                         .unwrap_or_else(|| "stopped".to_string());
-                    let output = Some(capture_out(&mut store, term, fuel_opt));
-                    CoreError::SnapshotFailed {
-                        reason,
-                        message: format!("the program could not start to run the code: {e:#}"),
-                        output,
-                    }
+                    let message = format!("the program could not start to run the code: {e:#}");
+                    refused(&mut store, reason, message, term, fuel_opt)
                 }
             })?;
             let budget = match pre_budget {
@@ -1795,25 +1763,18 @@ where
                         let reason = term
                             .trapped_string()
                             .unwrap_or_else(|| "stopped".to_string());
-                        let output = Some(capture_out(&mut store, term, fuel_opt));
-                        CoreError::SnapshotFailed {
-                            reason,
-                            message: format!("the program could not take the code: {e:#}"),
-                            output,
-                        }
+                        let message = format!("the program could not take the code: {e:#}");
+                        refused(&mut store, reason, message, term, fuel_opt)
                     })?;
                 if p == 0 {
-                    let output = Some(capture_out(
+                    return Err(refused(
                         &mut store,
+                        "memory".to_string(),
+                        "the program's host_alloc returned null for the snapshot's code"
+                            .to_string(),
                         Termination::MemoryLimitExceeded,
                         None,
                     ));
-                    return Err(CoreError::SnapshotFailed {
-                        reason: "memory".to_string(),
-                        message: "the program's host_alloc returned null for the snapshot's code"
-                            .to_string(),
-                        output,
-                    });
                 }
                 write_guest_bytes(&mut store, &instance, p as u32, &prelude_bytes)?;
                 p
@@ -1827,15 +1788,7 @@ where
                     let rem = store.get_fuel().unwrap_or(0);
                     let used = budget.saturating_sub(rem);
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
-                    let err_bytes = store.data().wasi.stderr_bytes();
-                    let detail = String::from_utf8_lossy(&err_bytes);
-                    let last_line = detail
-                        .lines()
-                        .rev()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
+                    let last_line = last_stderr_line(&store);
                     // Code that ends the program outright was not stopped at a limit: it exited,
                     // and the refusal says so in the words of code that returned a failure.
                     let (reason, msg) = match term.trapped_string() {
@@ -1857,51 +1810,36 @@ where
                             (reason, msg)
                         }
                     };
-                    let output = Some(capture_out(&mut store, term, fuel_opt));
-                    CoreError::SnapshotFailed {
-                        reason,
-                        message: msg,
-                        output,
-                    }
+                    refused(&mut store, reason, msg, term, fuel_opt)
                 })?;
             let rem = store.get_fuel().unwrap_or(0);
             let used = budget.saturating_sub(rem);
 
             if rc != 0 {
-                let err_bytes = store.data().wasi.stderr_bytes();
-                let detail = String::from_utf8_lossy(&err_bytes);
-                let last_line = detail
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
+                let last_line = last_stderr_line(&store);
                 let msg = if last_line.is_empty() {
                     format!("the code exited with status {rc}")
                 } else {
                     format!("the code exited with status {rc}: {last_line}")
                 };
-                let output = Some(capture_out(
+                return Err(refused(
                     &mut store,
+                    "exit".to_string(),
+                    msg,
                     Termination::Exited((rc & 0xff) as u8),
                     Some(used),
                 ));
-                return Err(CoreError::SnapshotFailed {
-                    reason: "exit".to_string(),
-                    message: msg,
-                    output,
-                });
             }
             let open_fds = store.data().wasi.open_guest_fds();
             if open_fds > 0 {
                 let noun = if open_fds == 1 { "file" } else { "files" };
-                let output = Some(capture_out(&mut store, Termination::Exited(0), Some(used)));
-                return Err(CoreError::SnapshotFailed {
-                    reason: "open file".to_string(),
-                    message: format!("prepare left {open_fds} {noun} open"),
-                    output,
-                });
+                return Err(refused(
+                    &mut store,
+                    "open file".to_string(),
+                    format!("prepare left {open_fds} {noun} open"),
+                    Termination::Exited(0),
+                    Some(used),
+                ));
             }
             let mem = instance
                 .get_memory(&mut store, "memory")
@@ -1913,6 +1851,33 @@ where
 
     let origin = provenance.prelude_origin(&image, prelude_code, Some(used_fuel));
     Snapshot::made(image, origin)
+}
+
+/// The last line the program wrote to standard error that says anything.
+fn last_stderr_line(store: &Store<StoreState>) -> String {
+    let written = store.data().wasi.stderr_bytes();
+    String::from_utf8_lossy(&written)
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// A snapshot refused after its code began to run, with what the program wrote until then.
+fn refused(
+    store: &mut Store<StoreState>,
+    reason: String,
+    message: String,
+    termination: Termination,
+    fuel_used: Option<u64>,
+) -> CoreError {
+    CoreError::SnapshotFailed {
+        reason,
+        message,
+        output: Some(Box::new(run_output(store, termination, fuel_used))),
+    }
 }
 
 async fn alloc_guest_input_raw(

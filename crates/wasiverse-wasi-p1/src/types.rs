@@ -365,45 +365,18 @@ impl FileStat {
 
     /// A regular file of `size` bytes, numbered `ino`, whose times are all `mtim_ns`.
     pub fn regular(ino: u64, size: u64, mtim_ns: u64) -> Self {
-        Self {
-            dev: 1,
-            ino,
-            file_type: FileType::RegularFile,
-            nlink: 1,
-            size,
-            atim_ns: mtim_ns,
-            mtim_ns,
-            ctim_ns: mtim_ns,
-        }
+        Self::new(FileType::RegularFile, ino, size, mtim_ns)
     }
 
     /// A folder numbered `ino`, whose times are all `mtim_ns`.
     pub fn directory(ino: u64, mtim_ns: u64) -> Self {
-        Self {
-            dev: 1,
-            ino,
-            file_type: FileType::Directory,
-            nlink: 1,
-            size: 0,
-            atim_ns: mtim_ns,
-            mtim_ns,
-            ctim_ns: mtim_ns,
-        }
+        Self::new(FileType::Directory, ino, 0, mtim_ns)
     }
 
     /// A symbolic link numbered `ino`, whose target is `size` bytes long, and whose times are
     /// all `mtim_ns`.
     pub fn symlink(ino: u64, size: u64, mtim_ns: u64) -> Self {
-        Self {
-            dev: 1,
-            ino,
-            file_type: FileType::SymbolicLink,
-            nlink: 1,
-            size,
-            atim_ns: mtim_ns,
-            mtim_ns,
-            ctim_ns: mtim_ns,
-        }
+        Self::new(FileType::SymbolicLink, ino, size, mtim_ns)
     }
 
     /// Return a deterministic copy with normalized device and link count, and `time_ns` as each

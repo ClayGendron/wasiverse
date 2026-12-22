@@ -72,6 +72,18 @@ impl Inode {
     }
 }
 
+/// Where a walk down a path ended.
+enum Walked {
+    /// At this node: a file, a folder, or a symbolic link left unfollowed.
+    Node(u64),
+    /// At a name that the folder `parent` does not hold; `last` when it ends the path.
+    Missing {
+        parent: u64,
+        name: String,
+        last: bool,
+    },
+}
+
 struct OpenMemHandle {
     inode: u64,
     writable: bool,
@@ -151,13 +163,26 @@ impl MemFsInner {
     }
 
     fn release_link(&mut self, ino: u64) {
-        let should_gc = if let Some(node) = self.inodes.get_mut(&ino) {
+        if let Some(node) = self.inodes.get_mut(&ino) {
             node.nlink = node.nlink.saturating_sub(1);
-            node.nlink == 0 && node.open_handles == 0
-        } else {
-            false
-        };
-        if should_gc
+        }
+        self.collect(ino);
+    }
+
+    fn release_handle_ref(&mut self, ino: u64) {
+        if let Some(node) = self.inodes.get_mut(&ino) {
+            node.open_handles = node.open_handles.saturating_sub(1);
+        }
+        self.collect(ino);
+    }
+
+    /// Drop a node that no name and no handle holds, and give its bytes back to the budget.
+    fn collect(&mut self, ino: u64) {
+        let unheld = self
+            .inodes
+            .get(&ino)
+            .is_some_and(|node| node.nlink == 0 && node.open_handles == 0);
+        if unheld
             && let Some(removed) = self.inodes.remove(&ino)
             && let NodeKind::MemoryFile(buf) = removed.kind
         {
@@ -165,33 +190,61 @@ impl MemFsInner {
         }
     }
 
-    fn release_handle_ref(&mut self, ino: u64) {
-        let should_gc = if let Some(node) = self.inodes.get_mut(&ino) {
-            node.open_handles = node.open_handles.saturating_sub(1);
-            node.nlink == 0 && node.open_handles == 0
-        } else {
-            false
-        };
-        if should_gc
-            && let Some(removed) = self.inodes.remove(&ino)
-            && let NodeKind::MemoryFile(buf) = removed.kind
-        {
-            self.budget.release(buf.capacity());
+    /// The node `name` of the folder `dir`; `None` when `dir` is no folder or has no such name.
+    fn entry(&self, dir: u64, name: &str) -> Option<u64> {
+        match self.inodes.get(&dir) {
+            Some(Inode {
+                kind: NodeKind::Dir(children),
+                ..
+            }) => children.get(name).copied(),
+            _ => None,
         }
+    }
+
+    fn insert_entry(&mut self, dir: u64, name: String, ino: u64) {
+        if let Some(Inode {
+            kind: NodeKind::Dir(children),
+            ..
+        }) = self.inodes.get_mut(&dir)
+        {
+            children.insert(name, ino);
+        }
+    }
+
+    fn remove_entry(&mut self, dir: u64, name: &str) {
+        if let Some(Inode {
+            kind: NodeKind::Dir(children),
+            ..
+        }) = self.inodes.get_mut(&dir)
+        {
+            children.remove(name);
+        }
+    }
+
+    /// Mark the folder `dir` as changed at `now`.
+    fn touch(&mut self, dir: u64, now: u64) {
+        if let Some(node) = self.inodes.get_mut(&dir) {
+            node.mtim_ns = now;
+            node.ctim_ns = now;
+        }
+    }
+
+    /// Put a new file of `kind` at `name` in the folder `parents` lead to, making the folders
+    /// and replacing whatever had the name.
+    fn replace_file(&mut self, parents: &[&str], name: &str, kind: NodeKind, mtim_ns: u64) {
+        let parent = self.ensure_dir_chain(parents);
+        if let Some(old) = self.entry(parent, name) {
+            self.release_link(old);
+        }
+        let ino = self.alloc_inode(kind, mtim_ns);
+        self.insert_entry(parent, name.to_string(), ino);
     }
 
     fn ensure_dir_chain(&mut self, segments: &[&str]) -> u64 {
         let mut cur = ROOT_INO;
         let now = now_ns();
         for seg in segments {
-            let existing = match self.inodes.get(&cur) {
-                Some(Inode {
-                    kind: NodeKind::Dir(children),
-                    ..
-                }) => children.get(*seg).copied(),
-                _ => None,
-            };
-            if let Some(child_ino) = existing {
+            if let Some(child_ino) = self.entry(cur, seg) {
                 if matches!(
                     self.inodes.get(&child_ino).map(|n| &n.kind),
                     Some(NodeKind::Dir(_))
@@ -203,22 +256,16 @@ impl MemFsInner {
             }
             let dir_ino =
                 self.alloc_inode_with_parent(NodeKind::Dir(BTreeMap::new()), Some(cur), now);
-            if let Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) = self.inodes.get_mut(&cur)
-            {
-                children.insert((*seg).to_string(), dir_ino);
-            }
+            self.insert_entry(cur, (*seg).to_string(), dir_ino);
             cur = dir_ino;
         }
         cur
     }
 
-    fn resolve_inode(&self, path: &str, follow_final: bool) -> Result<u64, Errno> {
-        if path.is_empty() {
-            return Ok(ROOT_INO);
-        }
+    /// Walk `path` from the root, following each symbolic link inside the tree and no further:
+    /// a `..` or a link's target that would leave the root is refused. A link at the end is
+    /// followed only with `follow_final`. With `exclusive`, a last name that exists is refused.
+    fn walk(&self, path: &str, follow_final: bool, exclusive: bool) -> Result<Walked, Errno> {
         let mut queue: VecDeque<String> = path
             .split('/')
             .filter(|s| !s.is_empty())
@@ -228,7 +275,7 @@ impl MemFsInner {
         let mut symlinks_followed = 0usize;
 
         while let Some(seg) = queue.pop_front() {
-            if seg.is_empty() || seg == "." {
+            if seg == "." {
                 continue;
             }
             if seg == ".." {
@@ -239,22 +286,32 @@ impl MemFsInner {
                 continue;
             }
             let cur = *stack.last().unwrap();
-            let child_ino = match self.inodes.get(&cur) {
+            let child = match self.inodes.get(&cur) {
                 Some(Inode {
                     kind: NodeKind::Dir(children),
                     ..
-                }) => children.get(&seg).copied().ok_or(Errno::NoEnt)?,
+                }) => children.get(&seg).copied(),
                 Some(_) => return Err(Errno::NotDir),
                 None => return Err(Errno::NoEnt),
             };
             let is_last = queue.is_empty();
+            let Some(child_ino) = child else {
+                return Ok(Walked::Missing {
+                    parent: cur,
+                    name: seg,
+                    last: is_last,
+                });
+            };
+            if is_last && exclusive {
+                return Err(Errno::Exist);
+            }
             match self.inodes.get(&child_ino) {
                 Some(Inode {
                     kind: NodeKind::Symlink(target),
                     ..
                 }) => {
                     if is_last && !follow_final {
-                        return Ok(child_ino);
+                        return Ok(Walked::Node(child_ino));
                     }
                     symlinks_followed += 1;
                     if symlinks_followed > MAX_SYMLINK_DEPTH {
@@ -275,12 +332,19 @@ impl MemFsInner {
                     if !is_last {
                         return Err(Errno::NotDir);
                     }
-                    return Ok(child_ino);
+                    return Ok(Walked::Node(child_ino));
                 }
                 None => return Err(Errno::NoEnt),
             }
         }
-        Ok(*stack.last().unwrap())
+        Ok(Walked::Node(*stack.last().unwrap()))
+    }
+
+    fn resolve_inode(&self, path: &str, follow_final: bool) -> Result<u64, Errno> {
+        match self.walk(path, follow_final, false)? {
+            Walked::Node(ino) => Ok(ino),
+            Walked::Missing { .. } => Err(Errno::NoEnt),
+        }
     }
 
     fn resolve_parent_and_leaf(&self, path: &str) -> Result<(u64, String), Errno> {
@@ -304,113 +368,35 @@ impl MemFsInner {
         }
     }
 
+    /// The node an open of `path` reads or writes, made when the open may make it. A link at
+    /// the end that the open does not follow is refused.
     fn resolve_for_open(
         &mut self,
         path: &str,
         folder_only: bool,
         follow_symlinks: bool,
         open_flags: OpenFlags,
-    ) -> Result<(u64, bool), Errno> {
-        if path.is_empty() {
-            if open_flags.create && open_flags.exclusive {
-                return Err(Errno::Exist);
-            }
-            return Ok((ROOT_INO, false));
+    ) -> Result<u64, Errno> {
+        let exclusive = open_flags.create && open_flags.exclusive;
+        if path.is_empty() && exclusive {
+            return Err(Errno::Exist);
         }
-
-        let mut queue: VecDeque<String> = path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        let mut stack: Vec<u64> = vec![ROOT_INO];
-        let mut symlinks_followed = 0usize;
-
-        while let Some(seg) = queue.pop_front() {
-            if seg.is_empty() || seg == "." {
-                continue;
-            }
-            if seg == ".." {
-                if stack.len() <= 1 {
-                    return Err(Errno::Perm);
+        match self.walk(path, follow_symlinks, exclusive)? {
+            Walked::Node(ino) => match self.inodes.get(&ino).map(|n| &n.kind) {
+                Some(NodeKind::Symlink(_)) => Err(Errno::Loop),
+                _ => Ok(ino),
+            },
+            Walked::Missing { parent, name, last } => {
+                if !last || !open_flags.create || folder_only {
+                    return Err(Errno::NoEnt);
                 }
-                stack.pop();
-                continue;
-            }
-            let cur = *stack.last().unwrap();
-            let lookup = match self.inodes.get(&cur) {
-                Some(Inode {
-                    kind: NodeKind::Dir(children),
-                    ..
-                }) => children.get(&seg).copied(),
-                Some(_) => return Err(Errno::NotDir),
-                None => return Err(Errno::NoEnt),
-            };
-            let is_last = queue.is_empty();
-            match lookup {
-                None => {
-                    if !is_last || !open_flags.create {
-                        return Err(Errno::NoEnt);
-                    }
-                    if folder_only {
-                        return Err(Errno::NoEnt);
-                    }
-                    let now = now_ns();
-                    let new_ino = self.alloc_inode(NodeKind::MemoryFile(Vec::new()), now);
-                    if let Some(Inode {
-                        kind: NodeKind::Dir(children),
-                        mtim_ns,
-                        ctim_ns,
-                        ..
-                    }) = self.inodes.get_mut(&cur)
-                    {
-                        children.insert(seg, new_ino);
-                        *mtim_ns = now;
-                        *ctim_ns = now;
-                    }
-                    return Ok((new_ino, true));
-                }
-                Some(child_ino) => {
-                    if is_last && open_flags.create && open_flags.exclusive {
-                        return Err(Errno::Exist);
-                    }
-                    let symlink_target = match self.inodes.get(&child_ino) {
-                        Some(Inode {
-                            kind: NodeKind::Symlink(target),
-                            ..
-                        }) => Some(target.clone()),
-                        Some(Inode {
-                            kind: NodeKind::Dir(_),
-                            ..
-                        }) => {
-                            stack.push(child_ino);
-                            continue;
-                        }
-                        Some(_) => {
-                            if !is_last {
-                                return Err(Errno::NotDir);
-                            }
-                            return Ok((child_ino, false));
-                        }
-                        None => return Err(Errno::NoEnt),
-                    };
-                    if let Some(target) = symlink_target {
-                        if is_last && !follow_symlinks {
-                            return Err(Errno::Loop);
-                        }
-                        symlinks_followed += 1;
-                        if symlinks_followed > MAX_SYMLINK_DEPTH {
-                            return Err(Errno::Loop);
-                        }
-                        if target.starts_with('/') {
-                            return Err(Errno::Perm);
-                        }
-                        push_target_front(&mut queue, &target);
-                    }
-                }
+                let now = now_ns();
+                let ino = self.alloc_inode(NodeKind::MemoryFile(Vec::new()), now);
+                self.insert_entry(parent, name, ino);
+                self.touch(parent, now);
+                Ok(ino)
             }
         }
-        Ok((*stack.last().unwrap(), false))
     }
 
     fn is_ancestor_of(&self, ancestor_ino: u64, mut candidate_ino: u64) -> bool {
@@ -467,27 +453,8 @@ impl MemFs {
         data.shrink_to_fit();
         let data_cap = data.capacity();
         let mut guard = self.inner.lock().unwrap();
-        let parent_ino = guard.ensure_dir_chain(parent_segs);
-        let existing = match guard.inodes.get(&parent_ino) {
-            Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) => children.get(*leaf).copied(),
-            _ => None,
-        };
-        if let Some(old_ino) = existing {
-            guard.release_link(old_ino);
-        }
-        let now = now_ns();
-        let file_ino = guard.alloc_inode(NodeKind::MemoryFile(data), now);
+        guard.replace_file(parent_segs, leaf, NodeKind::MemoryFile(data), now_ns());
         guard.budget.force_add(data_cap);
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            ..
-        }) = guard.inodes.get_mut(&parent_ino)
-        {
-            children.insert((*leaf).to_string(), file_ino);
-        }
     }
 
     /// Mount a read-only host file directly into the tree without loading its contents into RAM.
@@ -521,25 +488,8 @@ impl MemFs {
             ));
         };
         let mut guard = self.inner.lock().unwrap();
-        let parent_ino = guard.ensure_dir_chain(parent_segs);
-        let existing = match guard.inodes.get(&parent_ino) {
-            Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) => children.get(*leaf).copied(),
-            _ => None,
-        };
-        if let Some(old_ino) = existing {
-            guard.release_link(old_ino);
-        }
-        let file_ino = guard.alloc_inode(NodeKind::ReadOnlyHostFile(backing), mtim_ns);
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            ..
-        }) = guard.inodes.get_mut(&parent_ino)
-        {
-            children.insert((*leaf).to_string(), file_ino);
-        }
+        let kind = NodeKind::ReadOnlyHostFile(backing);
+        guard.replace_file(parent_segs, leaf, kind, mtim_ns);
         Ok(())
     }
 
@@ -565,8 +515,7 @@ impl HandleFs for MemFs {
         }
 
         let mut guard = self.inner.lock().unwrap();
-        let (ino, _created) =
-            guard.resolve_for_open(path, folder_only, follow_symlinks, open_flags)?;
+        let ino = guard.resolve_for_open(path, folder_only, follow_symlinks, open_flags)?;
 
         let handle_writable = {
             let node = guard.inodes.get(&ino).ok_or(Errno::NoEnt)?;
@@ -834,28 +783,14 @@ impl HandleFs for MemFs {
         }
         let mut guard = self.inner.lock().unwrap();
         let (parent_ino, leaf) = guard.resolve_parent_and_leaf(path)?;
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            ..
-        }) = guard.inodes.get(&parent_ino)
-            && children.contains_key(&leaf)
-        {
+        if guard.entry(parent_ino, &leaf).is_some() {
             return Err(FsError::errno(Errno::Exist));
         }
         let now = now_ns();
         let dir_ino =
             guard.alloc_inode_with_parent(NodeKind::Dir(BTreeMap::new()), Some(parent_ino), now);
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&parent_ino)
-        {
-            children.insert(leaf, dir_ino);
-            *mtim_ns = now;
-            *ctim_ns = now;
-        }
+        guard.insert_entry(parent_ino, leaf, dir_ino);
+        guard.touch(parent_ino, now);
         Ok(())
     }
 
@@ -868,13 +803,7 @@ impl HandleFs for MemFs {
         }
         let mut guard = self.inner.lock().unwrap();
         let (parent_ino, leaf) = guard.resolve_parent_and_leaf(path)?;
-        let target_ino = match guard.inodes.get(&parent_ino) {
-            Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) => children.get(&leaf).copied().ok_or(Errno::NoEnt)?,
-            _ => return Err(FsError::errno(Errno::NotDir)),
-        };
+        let target_ino = guard.entry(parent_ino, &leaf).ok_or(Errno::NoEnt)?;
         if matches!(
             guard.inodes.get(&target_ino).map(|n| &n.kind),
             Some(NodeKind::Dir(_))
@@ -882,17 +811,8 @@ impl HandleFs for MemFs {
             return Err(FsError::errno(Errno::IsDir));
         }
         let now = now_ns();
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&parent_ino)
-        {
-            children.remove(&leaf);
-            *mtim_ns = now;
-            *ctim_ns = now;
-        }
+        guard.remove_entry(parent_ino, &leaf);
+        guard.touch(parent_ino, now);
         guard.release_link(target_ino);
         Ok(())
     }
@@ -906,13 +826,7 @@ impl HandleFs for MemFs {
         }
         let mut guard = self.inner.lock().unwrap();
         let (parent_ino, leaf) = guard.resolve_parent_and_leaf(path)?;
-        let target_ino = match guard.inodes.get(&parent_ino) {
-            Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) => children.get(&leaf).copied().ok_or(Errno::NoEnt)?,
-            _ => return Err(FsError::errno(Errno::NotDir)),
-        };
+        let target_ino = guard.entry(parent_ino, &leaf).ok_or(Errno::NoEnt)?;
         match guard.inodes.get(&target_ino) {
             Some(Inode {
                 kind: NodeKind::Dir(children),
@@ -926,17 +840,8 @@ impl HandleFs for MemFs {
             None => return Err(FsError::errno(Errno::NoEnt)),
         }
         let now = now_ns();
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&parent_ino)
-        {
-            children.remove(&leaf);
-            *mtim_ns = now;
-            *ctim_ns = now;
-        }
+        guard.remove_entry(parent_ino, &leaf);
+        guard.touch(parent_ino, now);
         guard.release_link(target_ino);
         Ok(())
     }
@@ -952,13 +857,7 @@ impl HandleFs for MemFs {
         let (old_parent, old_leaf) = guard.resolve_parent_and_leaf(old_path)?;
         let (new_parent, new_leaf) = guard.resolve_parent_and_leaf(new_path)?;
 
-        let old_ino = match guard.inodes.get(&old_parent) {
-            Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) => children.get(&old_leaf).copied().ok_or(Errno::NoEnt)?,
-            _ => return Err(FsError::errno(Errno::NotDir)),
-        };
+        let old_ino = guard.entry(old_parent, &old_leaf).ok_or(Errno::NoEnt)?;
 
         if old_parent == new_parent && old_leaf == new_leaf {
             return Ok(());
@@ -972,13 +871,7 @@ impl HandleFs for MemFs {
             return Err(FsError::errno(Errno::Inval));
         }
 
-        let existing_new = match guard.inodes.get(&new_parent) {
-            Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) => children.get(&new_leaf).copied(),
-            _ => return Err(FsError::errno(Errno::NotDir)),
-        };
+        let existing_new = guard.entry(new_parent, &new_leaf);
 
         if let Some(target_ino) = existing_new {
             if target_ino == old_ino {
@@ -1004,28 +897,10 @@ impl HandleFs for MemFs {
         }
 
         let now = now_ns();
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&old_parent)
-        {
-            children.remove(&old_leaf);
-            *mtim_ns = now;
-            *ctim_ns = now;
-        }
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&new_parent)
-        {
-            children.insert(new_leaf, old_ino);
-            *mtim_ns = now;
-            *ctim_ns = now;
-        }
+        guard.remove_entry(old_parent, &old_leaf);
+        guard.touch(old_parent, now);
+        guard.insert_entry(new_parent, new_leaf, old_ino);
+        guard.touch(new_parent, now);
         if old_is_dir && let Some(moved) = guard.inodes.get_mut(&old_ino) {
             moved.parent = Some(new_parent);
             moved.ctim_ns = now;
@@ -1099,27 +974,13 @@ impl HandleFs for MemFs {
         }
         let mut guard = self.inner.lock().unwrap();
         let (parent_ino, leaf) = guard.resolve_parent_and_leaf(link_path)?;
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            ..
-        }) = guard.inodes.get(&parent_ino)
-            && children.contains_key(&leaf)
-        {
+        if guard.entry(parent_ino, &leaf).is_some() {
             return Err(FsError::errno(Errno::Exist));
         }
         let now = now_ns();
         let link_ino = guard.alloc_inode(NodeKind::Symlink(target.to_string()), now);
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&parent_ino)
-        {
-            children.insert(leaf, link_ino);
-            *mtim_ns = now;
-            *ctim_ns = now;
-        }
+        guard.insert_entry(parent_ino, leaf, link_ino);
+        guard.touch(parent_ino, now);
         Ok(())
     }
 
@@ -1136,12 +997,7 @@ impl HandleFs for MemFs {
             return Err(FsError::errno(Errno::Perm));
         }
         let (new_parent, new_leaf) = guard.resolve_parent_and_leaf(new_path)?;
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            ..
-        }) = guard.inodes.get(&new_parent)
-            && children.contains_key(&new_leaf)
-        {
+        if guard.entry(new_parent, &new_leaf).is_some() {
             return Err(FsError::errno(Errno::Exist));
         }
         let now = now_ns();
@@ -1149,17 +1005,8 @@ impl HandleFs for MemFs {
             node.nlink += 1;
             node.ctim_ns = now;
         }
-        if let Some(Inode {
-            kind: NodeKind::Dir(children),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&new_parent)
-        {
-            children.insert(new_leaf, target_ino);
-            *mtim_ns = now;
-            *ctim_ns = now;
-        }
+        guard.insert_entry(new_parent, new_leaf, target_ino);
+        guard.touch(new_parent, now);
         Ok(())
     }
 }
