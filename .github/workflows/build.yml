@@ -90,7 +90,8 @@ jobs:
           uv run --no-sync ruff check release python tests guests conformance
           uv run --no-sync ruff format --check release python tests guests conformance
           uv run --no-sync mypy --strict python/wasiverse
-          uv run --no-sync pytest -q tests/test_workflows.py tests/test_front_pages.py
+          uv run --no-sync pytest -q tests/test_workflows.py tests/test_front_pages.py \
+            tests/test_no_embedder_is_named.py
           cargo fmt --all -- --check
       - name: What the crates are built from and what they package
         run: bash release/check_crates.sh

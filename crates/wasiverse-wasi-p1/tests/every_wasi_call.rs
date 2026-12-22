@@ -1,91 +1,20 @@
 #![forbid(unsafe_code)]
-//! Comprehensive WASI preview1 conformance testsuite exercising all 46 syscalls with explicit
-//! return-code and post-state assertions across both `MemFs` and `HostDirFs`, plus adversarial
-//! negative edge-case checks (rights narrowing, path escapes, symlink escapes, and errno matrix).
+//! Every preview1 call in one program, with its return code and what it leaves behind, on both
+//! `MemFs` and `HostDirFs`. Then the refusals, on both: narrowed rights, escaping paths and
+//! links, and the errno of each wrong call.
 
+mod common;
+
+use common::{read_u32_le, read_u64_le, run_wat, run_wat_with_host};
 use std::collections::BTreeMap;
-use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
 #[cfg(feature = "os-fs")]
 use tempfile::TempDir;
 #[cfg(feature = "os-fs")]
 use wasiverse_wasi_p1::HostDirFs;
 use wasiverse_wasi_p1::{
     ALL_WASI_P1_FUNCTIONS, ClockMode, Determinism, Errno, MemFs, MountBackend, MountSpec,
-    RandomMode, WasiConfig, WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState,
-    register_wasi_p1,
+    RandomMode, WasiConfig, WasiExit, WasiHostReply, WasiHostRequest,
 };
-use wasmtime::{Config, Engine, Linker, Module, Store};
-
-struct TestStore {
-    wasi: WasiState,
-}
-
-impl WasiHostAccess for TestStore {
-    fn wasi(&self) -> &WasiState {
-        &self.wasi
-    }
-    fn wasi_mut(&mut self) -> &mut WasiState {
-        &mut self.wasi
-    }
-    fn yield_host(
-        &self,
-        req: WasiHostRequest,
-    ) -> Pin<Box<dyn std::future::Future<Output = WasiHostReply> + Send>> {
-        let reply = match req {
-            WasiHostRequest::Sleep { .. } => WasiHostReply::Slept,
-            WasiHostRequest::OutputFlush { .. } => {
-                WasiHostReply::OutputFlushed { broken_pipe: false }
-            }
-            _ => panic!("unexpected host request in inline testsuite: {req:?}"),
-        };
-        Box::pin(async move { reply })
-    }
-}
-
-fn run_wat(wat_src: &str, config: WasiConfig) -> (Result<(), wasmtime::Error>, WasiState, Vec<u8>) {
-    let mut eng_cfg = Config::new();
-    eng_cfg.consume_fuel(true);
-    let engine = Engine::new(&eng_cfg).unwrap();
-    let wasm = wat::parse_str(wat_src).unwrap();
-    let module = Module::new(&engine, wasm).unwrap();
-    let mut linker = Linker::<TestStore>::new(&engine);
-    register_wasi_p1(&mut linker).unwrap();
-    let pre = linker.instantiate_pre(&module).unwrap();
-    let mut store = Store::new(
-        &engine,
-        TestStore {
-            wasi: WasiState::new(config).unwrap(),
-        },
-    );
-    store.set_fuel(10_000_000).unwrap();
-
-    let mut fut = Box::pin(async move {
-        let inst = pre.instantiate_async(&mut store).await?;
-        let start = inst.get_typed_func::<(), ()>(&mut store, "_start")?;
-        let run_res = start.call_async(&mut store, ()).await;
-        let mem = inst
-            .get_memory(&mut store, "memory")
-            .map(|m| m.data(&store).to_vec())
-            .unwrap_or_default();
-        Ok::<_, wasmtime::Error>((run_res, store.into_data().wasi, mem))
-    });
-    let mut cx = Context::from_waker(Waker::noop());
-    let (res, wasi, mem) = match fut.as_mut().poll(&mut cx) {
-        Poll::Ready(Ok(tuple)) => tuple,
-        Poll::Ready(Err(e)) => panic!("instantiation failed: {e:#}"),
-        Poll::Pending => panic!("unexpected Pending in synchronous inline testsuite"),
-    };
-    (res, wasi, mem)
-}
-
-fn u32_at(mem: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes(mem[off..off + 4].try_into().unwrap())
-}
-
-fn u64_at(mem: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes(mem[off..off + 8].try_into().unwrap())
-}
 
 /// Assert return codes and observable post-state across every WASI preview1 filesystem, descriptor,
 /// metadata, rights-narrowing, and directory syscall against both `MemFs` and `HostDirFs`.
@@ -116,52 +45,6 @@ fn run_full_fs_conformance(mount_backend: MountBackend) {
     // each return code in consecutive u32 slots starting at offset 0.
     let wat = r#"
     (module
-      (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "args_get" (func $args_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "environ_sizes_get" (func $environ_sizes_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "environ_get" (func $environ_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "clock_res_get" (func $clock_res_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_prestat_get" (func $fd_prestat_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $fd_prestat_dir_name (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_create_directory" (func $path_create_directory (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_tell" (func $fd_tell (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_pread" (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_advise" (func $fd_advise (param i32 i64 i64 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_allocate" (func $fd_allocate (param i32 i64 i64) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_datasync" (func $fd_datasync (param i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_sync" (func $fd_sync (param i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $fd_fdstat_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_fdstat_set_flags" (func $fd_fdstat_set_flags (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_fdstat_set_rights" (func $fd_fdstat_set_rights (param i32 i64 i64) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_filestat_set_size" (func $fd_filestat_set_size (param i32 i64) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_filestat_set_times" (func $fd_filestat_set_times (param i32 i64 i64 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_renumber" (func $fd_renumber (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_filestat_get" (func $path_filestat_get (param i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_filestat_set_times" (func $path_filestat_set_times (param i32 i32 i32 i32 i64 i64 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_link" (func $path_link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_symlink" (func $path_symlink (param i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_readlink" (func $path_readlink (param i32 i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_rename" (func $path_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_unlink_file" (func $path_unlink_file (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_remove_directory" (func $path_remove_directory (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "sched_yield" (func $sched_yield (result i32)))
-      (import "wasi_snapshot_preview1" "proc_raise" (func $proc_raise (param i32) (result i32)))
-      (import "wasi_snapshot_preview1" "sock_accept" (func $sock_accept (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "sock_recv" (func $sock_recv (param i32 i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "sock_send" (func $sock_send (param i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "sock_shutdown" (func $sock_shutdown (param i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
 
       (memory (export "memory") 2)
       ;; String table starting at offset 4096
@@ -289,7 +172,11 @@ fn run_full_fs_conformance(mount_backend: MountBackend) {
     )
     "#;
 
-    let (res, _wasi, mem) = run_wat(wat, cfg);
+    let (res, _wasi, mem) = run_wat_with_host(wat, cfg, |req| match req {
+        WasiHostRequest::Sleep { .. } => WasiHostReply::Slept,
+        WasiHostRequest::OutputFlush { .. } => WasiHostReply::OutputFlushed { broken_pipe: false },
+        _ => panic!("unexpected host request in inline testsuite: {req:?}"),
+    });
     let err = res.expect_err("proc_exit(7) must terminate with ProcExit(7)");
     assert!(
         matches!(err.downcast_ref::<WasiExit>(), Some(WasiExit::ProcExit(7))),
@@ -299,20 +186,20 @@ fn run_full_fs_conformance(mount_backend: MountBackend) {
     // Assert every single one of the 46 syscall return codes explicitly.
     for slot in 0..=24 {
         assert_eq!(
-            u32_at(&mem, slot * 4),
+            read_u32_le(&mem, slot * 4),
             Errno::Success.as_u16() as u32,
             "slot {slot} must return Errno::Success"
         );
     }
     // Slot 27 (offset 108): fd_write after stripping FD_WRITE via fd_fdstat_set_rights
     assert_eq!(
-        u32_at(&mem, 108),
+        read_u32_le(&mem, 108),
         Errno::Badf.as_u16() as u32,
         "fd_write after stripping FD_WRITE right must return EBADF"
     );
     for slot in 28..=44 {
         assert_eq!(
-            u32_at(&mem, slot * 4),
+            read_u32_le(&mem, slot * 4),
             Errno::Success.as_u16() as u32,
             "slot {slot} must return Errno::Success"
         );
@@ -320,15 +207,15 @@ fn run_full_fs_conformance(mount_backend: MountBackend) {
     // Unsupported POSIX/network syscalls must explicitly return ENOTSUP.
     for (idx, off) in [180, 184, 188, 192, 196].into_iter().enumerate() {
         assert_eq!(
-            u32_at(&mem, off),
+            read_u32_le(&mem, off),
             Errno::NotSup.as_u16() as u32,
             "unsupported syscall index {idx} at offset {off} must return ENOTSUP"
         );
     }
 
     // Verify concrete post-call state written into linear memory.
-    assert_eq!(u32_at(&mem, 1024), 2, "argc must be 2");
-    assert_eq!(u32_at(&mem, 1120), 2, "env count must be 2");
+    assert_eq!(read_u32_le(&mem, 1024), 2, "argc must be 2");
+    assert_eq!(read_u32_le(&mem, 1120), 2, "env count must be 2");
     assert_eq!(
         &mem[1296..1301],
         b"/work",
@@ -337,23 +224,23 @@ fn run_full_fs_conformance(mount_backend: MountBackend) {
     assert_eq!(&mem[1400..1411], b"hello!WORLD", "fd_read bytes must match");
     assert_eq!(&mem[1420..1425], b"WORLD", "fd_pread bytes must match");
     assert_eq!(
-        u64_at(&mem, 1472 + 32),
+        read_u64_le(&mem, 1472 + 32),
         11,
         "fd_filestat_get size after truncate must be 11"
     );
-    assert_eq!(u32_at(&mem, 1640), 5, "readlink length must be 5");
+    assert_eq!(read_u32_le(&mem, 1640), 5, "readlink length must be 5");
     assert_eq!(&mem[1600..1605], b"b.txt", "readlink target must be b.txt");
     assert!(
-        u32_at(&mem, 1652) > 0,
+        read_u32_le(&mem, 1652) > 0,
         "fd_readdir must return non-zero dirent bytes"
     );
     assert_eq!(
-        u32_at(&mem, 2176),
+        read_u32_le(&mem, 2176),
         1,
         "poll_oneoff must deliver 1 clock event"
     );
     assert_eq!(
-        u64_at(&mem, 2112),
+        read_u64_le(&mem, 2112),
         77,
         "poll_oneoff event userdata must equal 77"
     );
@@ -391,14 +278,6 @@ fn negative_edge_cases_and_escape_refusals_across_memfs_and_host_dir_fs() {
 
     let wat = r#"
     (module
-      (import "wasi_snapshot_preview1" "path_create_directory" (func $mkdir (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_symlink" (func $symlink (param i32 i32 i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_unlink_file" (func $unlink (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "path_remove_directory" (func $rmdir (param i32 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
-      (import "wasi_snapshot_preview1" "fd_seek" (func $seek (param i32 i64 i32 i32) (result i32)))
-      (import "wasi_snapshot_preview1" "clock_time_get" (func $clock (param i32 i64 i32) (result i32)))
 
       (memory (export "memory") 1)
       (data (i32.const 1024) "../escape")      ;; len 9
@@ -412,34 +291,34 @@ fn negative_edge_cases_and_escape_refusals_across_memfs_and_host_dir_fs() {
       (func (export "_start")
         (local $fd i32)
         ;; 0: parent traversal "../escape" -> refused (non-zero)
-        (i32.store (i32.const 0) (call $open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 9) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 200)))
+        (i32.store (i32.const 0) (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 9) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 200)))
         ;; 1: absolute path "/etc/passwd" inside relative path_open -> refused
-        (i32.store (i32.const 4) (call $open (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 11) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 200)))
+        (i32.store (i32.const 4) (call $path_open (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 11) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 200)))
         ;; 2: NUL byte in path -> EINVAL
-        (i32.store (i32.const 8) (call $open (i32.const 3) (i32.const 0) (i32.const 1056) (i32.const 8) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 200)))
+        (i32.store (i32.const 8) (call $path_open (i32.const 3) (i32.const 0) (i32.const 1056) (i32.const 8) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 200)))
         ;; 3: absolute symlink target "/etc/passwd" -> EPERM
-        (i32.store (i32.const 12) (call $symlink (i32.const 1040) (i32.const 11) (i32.const 3) (i32.const 1104) (i32.const 8)))
+        (i32.store (i32.const 12) (call $path_symlink (i32.const 1040) (i32.const 11) (i32.const 3) (i32.const 1104) (i32.const 8)))
         ;; 4: create dir "nonempty" and file "nonempty/f.txt"
-        (i32.store (i32.const 16) (call $mkdir (i32.const 3) (i32.const 1072) (i32.const 8)))
-        (i32.store (i32.const 20) (call $open (i32.const 3) (i32.const 0) (i32.const 1088) (i32.const 14) (i32.const 1) (i64.const 268435455) (i64.const 0) (i32.const 0) (i32.const 204)))
+        (i32.store (i32.const 16) (call $path_create_directory (i32.const 3) (i32.const 1072) (i32.const 8)))
+        (i32.store (i32.const 20) (call $path_open (i32.const 3) (i32.const 0) (i32.const 1088) (i32.const 14) (i32.const 1) (i64.const 268435455) (i64.const 0) (i32.const 0) (i32.const 204)))
         (local.set $fd (i32.load (i32.const 204)))
         ;; 6: negative fd_seek -> EINVAL
-        (i32.store (i32.const 24) (call $seek (local.get $fd) (i64.const -1) (i32.const 0) (i32.const 208)))
-        (i32.store (i32.const 28) (call $close (local.get $fd)))
+        (i32.store (i32.const 24) (call $fd_seek (local.get $fd) (i64.const -1) (i32.const 0) (i32.const 208)))
+        (i32.store (i32.const 28) (call $fd_close (local.get $fd)))
         ;; 8: O_CREAT | O_EXCL (5) on existing file -> EEXIST
-        (i32.store (i32.const 32) (call $open (i32.const 3) (i32.const 0) (i32.const 1088) (i32.const 14) (i32.const 5) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 204)))
+        (i32.store (i32.const 32) (call $path_open (i32.const 3) (i32.const 0) (i32.const 1088) (i32.const 14) (i32.const 5) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 204)))
         ;; 9: O_DIRECTORY (2) on regular file -> ENOTDIR
-        (i32.store (i32.const 36) (call $open (i32.const 3) (i32.const 0) (i32.const 1088) (i32.const 14) (i32.const 2) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 204)))
+        (i32.store (i32.const 36) (call $path_open (i32.const 3) (i32.const 0) (i32.const 1088) (i32.const 14) (i32.const 2) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 204)))
         ;; 10: rmdir on non-empty dir -> ENOTEMPTY
-        (i32.store (i32.const 40) (call $rmdir (i32.const 3) (i32.const 1072) (i32.const 8)))
+        (i32.store (i32.const 40) (call $path_remove_directory (i32.const 3) (i32.const 1072) (i32.const 8)))
         ;; 11: unlink on directory -> EISDIR
-        (i32.store (i32.const 44) (call $unlink (i32.const 3) (i32.const 1072) (i32.const 8)))
+        (i32.store (i32.const 44) (call $path_unlink_file (i32.const 3) (i32.const 1072) (i32.const 8)))
         ;; 12: rmdir on regular file -> ENOTDIR
-        (i32.store (i32.const 48) (call $rmdir (i32.const 3) (i32.const 1088) (i32.const 14)))
+        (i32.store (i32.const 48) (call $path_remove_directory (i32.const 3) (i32.const 1088) (i32.const 14)))
         ;; 13: close already-closed fd -> EBADF
-        (i32.store (i32.const 52) (call $close (local.get $fd)))
+        (i32.store (i32.const 52) (call $fd_close (local.get $fd)))
         ;; 14: invalid clock_id 99 -> EINVAL
-        (i32.store (i32.const 56) (call $clock (i32.const 99) (i64.const 0) (i32.const 216)))
+        (i32.store (i32.const 56) (call $clock_time_get (i32.const 99) (i64.const 0) (i32.const 216)))
       )
     )
     "#;
@@ -450,68 +329,68 @@ fn negative_edge_cases_and_escape_refusals_across_memfs_and_host_dir_fs() {
             ..WasiConfig::default()
         };
         let (res, _wasi, mem) = run_wat(wat, cfg);
-        res.expect("negative edge case suite must not trap");
+        res.expect("negative edge cases must not trap");
 
         assert_ne!(
-            u32_at(&mem, 0),
+            read_u32_le(&mem, 0),
             Errno::Success.as_u16() as u32,
             "backend {idx}: ../escape must fail"
         );
         assert_ne!(
-            u32_at(&mem, 4),
+            read_u32_le(&mem, 4),
             Errno::Success.as_u16() as u32,
             "backend {idx}: /etc/passwd must fail"
         );
         assert_eq!(
-            u32_at(&mem, 8),
+            read_u32_le(&mem, 8),
             Errno::Inval.as_u16() as u32,
             "backend {idx}: NUL byte must return EINVAL"
         );
         assert_eq!(
-            u32_at(&mem, 12),
+            read_u32_le(&mem, 12),
             Errno::Perm.as_u16() as u32,
             "backend {idx}: absolute symlink target must return EPERM"
         );
-        assert_eq!(u32_at(&mem, 16), Errno::Success.as_u16() as u32);
-        assert_eq!(u32_at(&mem, 20), Errno::Success.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem, 16), Errno::Success.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem, 20), Errno::Success.as_u16() as u32);
         assert_eq!(
-            u32_at(&mem, 24),
+            read_u32_le(&mem, 24),
             Errno::Inval.as_u16() as u32,
             "backend {idx}: negative seek must return EINVAL"
         );
-        assert_eq!(u32_at(&mem, 28), Errno::Success.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem, 28), Errno::Success.as_u16() as u32);
         assert_eq!(
-            u32_at(&mem, 32),
+            read_u32_le(&mem, 32),
             Errno::Exist.as_u16() as u32,
             "backend {idx}: O_CREAT|O_EXCL on existing file must return EEXIST"
         );
         assert_eq!(
-            u32_at(&mem, 36),
+            read_u32_le(&mem, 36),
             Errno::NotDir.as_u16() as u32,
             "backend {idx}: O_DIRECTORY on file must return ENOTDIR"
         );
         assert_eq!(
-            u32_at(&mem, 40),
+            read_u32_le(&mem, 40),
             Errno::NotEmpty.as_u16() as u32,
             "backend {idx}: rmdir non-empty must return ENOTEMPTY"
         );
         assert_eq!(
-            u32_at(&mem, 44),
+            read_u32_le(&mem, 44),
             Errno::IsDir.as_u16() as u32,
             "backend {idx}: unlink dir must return EISDIR"
         );
         assert_eq!(
-            u32_at(&mem, 48),
+            read_u32_le(&mem, 48),
             Errno::NotDir.as_u16() as u32,
             "backend {idx}: rmdir file must return ENOTDIR"
         );
         assert_eq!(
-            u32_at(&mem, 52),
+            read_u32_le(&mem, 52),
             Errno::Badf.as_u16() as u32,
             "backend {idx}: double close must return EBADF"
         );
         assert_eq!(
-            u32_at(&mem, 56),
+            read_u32_le(&mem, 56),
             Errno::Inval.as_u16() as u32,
             "backend {idx}: invalid clock_id must return EINVAL"
         );

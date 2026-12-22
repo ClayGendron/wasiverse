@@ -1,18 +1,15 @@
 #![forbid(unsafe_code)]
-//! Comprehensive single-slot crash containment (all 12 cases), hostile-guest defense, import
-//! allowlist, Host Door bounds, grant-overlap cache refusal, and weak EpochTicker tests.
+//! What a hostile or broken program cannot do to the engine: crashes that must leave the one
+//! pool slot usable, imports outside the two channels, the Host Door's bounds, grants that reach
+//! a cache, fuel and time limits, and cache and snapshot files that are not what they claim.
 
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::time::Duration;
 use tempfile::TempDir;
-use wasiverse_catalog::{
-    ArtifactFile, CatalogManifest, ExecModel, ProgramEntry, current_host_platform, sha256_hex,
-};
+use wasiverse_catalog::{ArtifactFile, ExecModel, ProgramEntry, current_host_platform, sha256_hex};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{
-    Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig, SessionConfig,
-};
+use wasiverse_core::config::{Entrypoint, HostGrant, PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::door::{DOOR_HOST_FAULT, DOOR_NO_HOST, DOOR_OK};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::{CoreError, Termination};
@@ -23,21 +20,133 @@ use wasiverse_core::session::{
     Closing, Expired, SessionEnd, ShutdownOutcome, TurnConfig, TurnStep,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
-use wasiverse_core::step::{HostReply, HostRequest, Step, StepPhase};
+use wasiverse_core::step::{HostReply, HostRequest, RunOutput, Step, StepPhase, StoreState};
 use wasiverse_core::wasi_p1::{
     DirPage, FileStat, FileType, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
 };
+use wasiverse_core::wasmtime::InstancePre;
+
+fn engine_of(pool: PoolConfig, dir: Option<PathBuf>, ticker: EpochTicker) -> SandboxEngine {
+    let cache = CacheConfig {
+        dir,
+        ..CacheConfig::default()
+    };
+    SandboxEngine::with_ticker(pool, cache, ticker).expect("sandbox engine")
+}
 
 fn test_engine(ticker: EpochTicker) -> SandboxEngine {
-    SandboxEngine::with_ticker(
-        PoolConfig::single_slot(),
-        CacheConfig {
-            dir: None,
-            ..CacheConfig::default()
-        },
-        ticker,
+    engine_of(PoolConfig::single_slot(), None, ticker)
+}
+
+fn on_demand(ticker: EpochTicker) -> SandboxEngine {
+    engine_of(PoolConfig::on_demand(), None, ticker)
+}
+
+/// An engine with a cache of its own in `dir`.
+fn cached(pool: PoolConfig, dir: PathBuf) -> SandboxEngine {
+    engine_of(pool, Some(dir), EpochTicker::manual())
+}
+
+/// The host of a run that asks for nothing but sleep.
+fn slept(seq: u64, _: HostRequest) -> HostReply {
+    HostReply::Slept { seq }
+}
+
+fn compiled(sandbox: &SandboxEngine, wasm: &[u8], door: bool) -> InstancePre<StoreState> {
+    let (module, _) = sandbox.load_or_compile_wasm(wasm, None).unwrap();
+    sandbox.prepare_module(&module, door).unwrap()
+}
+
+fn prepare(sandbox: &SandboxEngine, wat: impl AsRef<str>, door: bool) -> InstancePre<StoreState> {
+    compiled(sandbox, &wat::parse_str(wat).unwrap(), door)
+}
+
+fn ran(sandbox: &SandboxEngine, wasm: &[u8], config: RunConfig) -> RunOutput {
+    sandbox.run_wasm(wasm, config, slept).unwrap()
+}
+
+fn run(sandbox: &SandboxEngine, wat: impl AsRef<str>, config: RunConfig) -> RunOutput {
+    ran(sandbox, &wat::parse_str(wat).unwrap(), config)
+}
+
+fn turn(code: &[u8]) -> TurnConfig {
+    TurnConfig {
+        code: code.to_vec(),
+        fuel_slice: 10_000,
+        ..TurnConfig::default()
+    }
+}
+
+fn served_at_data(writable: bool) -> MountSpec {
+    MountSpec::new(
+        "/data".to_string(),
+        writable,
+        MountBackend::Host { mount_id: 7 },
     )
-    .expect("single-slot sandbox engine")
+}
+
+fn python_provenance() -> SnapshotProvenance {
+    SnapshotProvenance {
+        program: "python".to_string(),
+        binary_sha256: "00".repeat(32),
+        library_sha256: "11".repeat(32),
+        home: "/tmp".to_string(),
+        made_at: "2026-12-14T00:00:00Z".to_string(),
+        ..SnapshotProvenance::default()
+    }
+}
+
+/// A catalog's entry for one program: its guest file, and a portable precompiled module of it
+/// for this host.
+fn program_entry(
+    sandbox: &SandboxEngine,
+    wasm: &[u8],
+    cwasm_sha256: String,
+    cwasm_size: u64,
+) -> ProgramEntry {
+    let guest = ArtifactFile {
+        role: "plain".to_string(),
+        local_path: "test.wasm".to_string(),
+        asset_name: "test.wasm".to_string(),
+        sha256: sha256_hex(wasm),
+        size_bytes: wasm.len() as u64,
+        compressed_sha256: None,
+        compressed_size_bytes: None,
+        platform: None,
+        cpu_profile: None,
+        engine_compat_hash: None,
+        guest_role: None,
+    };
+    let precompiled = ArtifactFile {
+        role: "cwasm".to_string(),
+        local_path: "test.cwasm".to_string(),
+        asset_name: "test.cwasm".to_string(),
+        sha256: cwasm_sha256,
+        size_bytes: cwasm_size,
+        platform: Some(current_host_platform().to_string()),
+        cpu_profile: Some("portable".to_string()),
+        engine_compat_hash: Some(sandbox.module_cache().engine_compat_hash().to_string()),
+        guest_role: Some("plain".to_string()),
+        ..guest.clone()
+    };
+    ProgramEntry {
+        name: "test".to_string(),
+        aliases: vec![],
+        tier: 1,
+        version: "0.1.0".to_string(),
+        license: "MIT".to_string(),
+        exec_model: ExecModel::Command,
+        tools: false,
+        sessions: false,
+        snapshots: false,
+        release_tag: None,
+        precompiled_tag: None,
+        description: "test".to_string(),
+        files: vec![guest, precompiled],
+        patches: vec![],
+        manuals: Default::default(),
+        manual_sha256: Default::default(),
+    }
 }
 
 fn verify_slot_reusable(sandbox: &SandboxEngine) {
@@ -49,7 +158,7 @@ fn verify_slot_reusable(sandbox: &SandboxEngine) {
                 entrypoint: Entrypoint::Command,
                 ..RunConfig::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .expect("slot must remain usable after crash");
     assert_eq!(res.termination, Termination::Exited(0));
@@ -61,21 +170,20 @@ fn twelve_single_slot_crash_containment_cases() {
     let sandbox = test_engine(ticker.clone());
 
     // Case 1: unreachable trap
-    let w1 = wat::parse_str(r#"(module (func (export "_start") unreachable))"#).unwrap();
-    let r1 = sandbox
-        .run_wasm(&w1, RunConfig::default(), |seq, _| HostReply::Slept { seq })
-        .unwrap();
+    let r1 = run(
+        &sandbox,
+        r#"(module (func (export "_start") unreachable))"#,
+        RunConfig::default(),
+    );
     assert!(matches!(r1.termination, Termination::Trap(_)));
     verify_slot_reusable(&sandbox);
 
     // Case 2: integer divide by zero
-    let w2 = wat::parse_str(
+    let r2 = run(
+        &sandbox,
         r#"(module (func (export "_start") (drop (i32.div_s (i32.const 1) (i32.const 0)))))"#,
-    )
-    .unwrap();
-    let r2 = sandbox
-        .run_wasm(&w2, RunConfig::default(), |seq, _| HostReply::Slept { seq })
-        .unwrap();
+        RunConfig::default(),
+    );
     assert_eq!(
         r2.termination.trapped_string().as_deref(),
         Some("integer divide by zero")
@@ -83,13 +191,11 @@ fn twelve_single_slot_crash_containment_cases() {
     verify_slot_reusable(&sandbox);
 
     // Case 3: out-of-bounds memory access
-    let w3 = wat::parse_str(
+    let r3 = run(
+        &sandbox,
         r#"(module (memory (export "memory") 1) (func (export "_start") (drop (i32.load (i32.const 70000)))))"#,
-    )
-    .unwrap();
-    let r3 = sandbox
-        .run_wasm(&w3, RunConfig::default(), |seq, _| HostReply::Slept { seq })
-        .unwrap();
+        RunConfig::default(),
+    );
     assert_eq!(
         r3.termination.trapped_string().as_deref(),
         Some("out of bounds memory access")
@@ -97,11 +203,11 @@ fn twelve_single_slot_crash_containment_cases() {
     verify_slot_reusable(&sandbox);
 
     // Case 4: stack overflow via unbounded recursion
-    let w4 = wat::parse_str(r#"(module (func $f (call $f)) (func (export "_start") (call $f)))"#)
-        .unwrap();
-    let r4 = sandbox
-        .run_wasm(&w4, RunConfig::default(), |seq, _| HostReply::Slept { seq })
-        .unwrap();
+    let r4 = run(
+        &sandbox,
+        r#"(module (func $f (call $f)) (func (export "_start") (call $f)))"#,
+        RunConfig::default(),
+    );
     assert_eq!(
         r4.termination.trapped_string().as_deref(),
         Some("stack overflow")
@@ -110,17 +216,15 @@ fn twelve_single_slot_crash_containment_cases() {
 
     // Case 5: OutOfFuel in infinite loop (including fuel_slice yields)
     let w5 = wat::parse_str(r#"(module (func (export "_start") (loop $l (br $l))))"#).unwrap();
-    let r5 = sandbox
-        .run_wasm(
-            &w5,
-            RunConfig {
-                max_fuel: Some(50_000),
-                fuel_slice: 10_000,
-                ..RunConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
-        .unwrap();
+    let r5 = ran(
+        &sandbox,
+        &w5,
+        RunConfig {
+            max_fuel: Some(50_000),
+            fuel_slice: 10_000,
+            ..RunConfig::default()
+        },
+    );
     assert_eq!(r5.termination, Termination::OutOfFuel);
     assert_eq!(
         r5.termination.trapped_string().as_deref(),
@@ -162,8 +266,7 @@ fn twelve_single_slot_crash_containment_cases() {
     verify_slot_reusable(&sandbox);
 
     // Case 7: Epoch interrupt (Deadline) triggered deterministically via EpochTicker::manual()
-    let (m7, _) = sandbox.load_or_compile_wasm(&w5, None).unwrap();
-    let pre7 = sandbox.prepare_module(&m7, false).unwrap();
+    let pre7 = compiled(&sandbox, &w5, false);
     let mut mach7 = sandbox
         .start_step_machine(
             pre7,
@@ -196,7 +299,8 @@ fn twelve_single_slot_crash_containment_cases() {
     verify_slot_reusable(&sandbox);
 
     // Case 8: MemoryLimitExceeded via unbounded memory.grow -> unreachable on failure
-    let w8 = wat::parse_str(
+    let r8 = run(
+        &sandbox,
         r#"
         (module
           (memory (export "memory") 1)
@@ -204,56 +308,41 @@ fn twelve_single_slot_crash_containment_cases() {
             (if (i32.eq (memory.grow (i32.const 100)) (i32.const -1))
               (then unreachable)))
         )"#,
-    )
-    .unwrap();
-    let r8 = sandbox
-        .run_wasm(
-            &w8,
-            RunConfig {
-                max_memory_bytes: Some(2 * 65536),
-                ..RunConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
-        .unwrap();
+        RunConfig {
+            max_memory_bytes: Some(2 * 65536),
+            ..RunConfig::default()
+        },
+    );
     assert_eq!(r8.termination, Termination::MemoryLimitExceeded);
     verify_slot_reusable(&sandbox);
 
     // Verify caught MemoryError does NOT get turned into MemoryLimitExceeded!
-    let w8_caught = wat::parse_str(
+    let r8_caught = run(
+        &sandbox,
         r#"
         (module
           (memory (export "memory") 1)
           (func (export "_start")
             (drop (memory.grow (i32.const 100))))
         )"#,
-    )
-    .unwrap();
-    let r8_caught = sandbox
-        .run_wasm(
-            &w8_caught,
-            RunConfig {
-                max_memory_bytes: Some(2 * 65536),
-                ..RunConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
-        .unwrap();
+        RunConfig {
+            max_memory_bytes: Some(2 * 65536),
+            ..RunConfig::default()
+        },
+    );
     assert_eq!(r8_caught.termination, Termination::Exited(0));
     verify_slot_reusable(&sandbox);
 
     // Case 9: Uncaught Wasm EH exception (`throw` outside `try_table`)
-    let w9 = wat::parse_str(
+    let r9 = run(
+        &sandbox,
         r#"
         (module
           (tag $e)
           (func (export "_start") (throw $e))
         )"#,
-    )
-    .unwrap();
-    let r9 = sandbox
-        .run_wasm(&w9, RunConfig::default(), |seq, _| HostReply::Slept { seq })
-        .unwrap();
+        RunConfig::default(),
+    );
     assert_eq!(r9.termination, Termination::UncaughtException);
     assert_eq!(
         r9.termination.trapped_string().as_deref(),
@@ -297,11 +386,7 @@ fn twelve_single_slot_crash_containment_cases() {
                 (func (export "_start") (call $exit (i32.const {code}))))"#
         ))
         .unwrap();
-        let r11 = sandbox
-            .run_wasm(&w11, RunConfig::default(), |seq, _| HostReply::Slept {
-                seq,
-            })
-            .unwrap();
+        let r11 = ran(&sandbox, &w11, RunConfig::default());
         assert_eq!(r11.termination, Termination::Exited((code & 0xff) as u8));
     }
     verify_slot_reusable(&sandbox);
@@ -318,8 +403,7 @@ fn twelve_single_slot_crash_containment_cases() {
         )"#,
     )
     .unwrap();
-    let (m12, _) = sandbox.load_or_compile_wasm(&w12, None).unwrap();
-    let pre12 = sandbox.prepare_module(&m12, true).unwrap();
+    let pre12 = compiled(&sandbox, &w12, true);
     for _ in 0..100 {
         let mut mach = sandbox
             .start_step_machine(
@@ -346,9 +430,7 @@ fn validate_imports_enforces_two_channel_wall() {
         wat::parse_str(r#"(module (import "evil" "escape" (func)) (func (export "_start")))"#)
             .unwrap();
     let err = sandbox
-        .run_wasm(&third_chan, RunConfig::default(), |seq, _| {
-            HostReply::Slept { seq }
-        })
+        .run_wasm(&third_chan, RunConfig::default(), slept)
         .unwrap_err();
     assert!(matches!(err, CoreError::DisallowedImport { .. }));
 
@@ -358,9 +440,7 @@ fn validate_imports_enforces_two_channel_wall() {
     )
     .unwrap();
     assert!(matches!(
-        sandbox.run_wasm(&mem_imp, RunConfig::default(), |seq, _| HostReply::Slept {
-            seq
-        }),
+        sandbox.run_wasm(&mem_imp, RunConfig::default(), slept),
         Err(CoreError::DisallowedImport { .. })
     ));
 
@@ -370,9 +450,7 @@ fn validate_imports_enforces_two_channel_wall() {
     )
     .unwrap();
     assert!(matches!(
-        sandbox.run_wasm(&door_imp, RunConfig::default(), |seq, _| HostReply::Slept {
-            seq
-        }),
+        sandbox.run_wasm(&door_imp, RunConfig::default(), slept),
         Err(CoreError::DisallowedImport { .. })
     ));
 }
@@ -526,8 +604,7 @@ fn host_door_enforces_precopy_cap_reentrancy_and_oob_bounds() {
 fn step_machine_protocol_violations_and_fuel_zero() {
     let sandbox = test_engine(EpochTicker::manual());
     let wasm = wat::parse_str(r#"(module (func (export "_start")))"#).unwrap();
-    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&module, false).unwrap();
+    let pre = compiled(&sandbox, &wasm, false);
 
     // max_fuel = Some(0) exits immediately with OutOfFuel and fuel_used = Some(0)
     let mut mach = sandbox
@@ -611,15 +688,7 @@ fn no_writable_grant_reaches_the_engines_own_cache() {
     let cache_dir = tmp.path().join("own").join("cache");
     std::fs::create_dir_all(cache_dir.join("inside")).unwrap();
     std::os::unix::fs::symlink(&cache_dir, tmp.path().join("link")).unwrap();
-    let sandbox = SandboxEngine::with_ticker(
-        PoolConfig::single_slot(),
-        CacheConfig {
-            dir: Some(cache_dir.clone()),
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
+    let sandbox = cached(PoolConfig::single_slot(), cache_dir.clone());
     let grant = |host_path: std::path::PathBuf, writable: bool| HostGrant {
         host_path,
         guest_path: "/work".to_string(),
@@ -664,61 +733,9 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
     .unwrap();
 
     // Unverified precompiled bytes with mismatched SHA-256 are rejected before touching cache
-    let bad_manifest = CatalogManifest {
-        schema_version: 1,
-        release_tag: "test-v0".to_string(),
-        wasmtime_version: "51.0".to_string(),
-        base_url: "https://example.invalid".to_string(),
-        programs: vec![ProgramEntry {
-            name: "test".to_string(),
-            aliases: vec![],
-            tier: 1,
-            version: "0.1.0".to_string(),
-            license: "MIT".to_string(),
-            exec_model: ExecModel::Command,
-            tools: false,
-            sessions: false,
-            snapshots: false,
-            release_tag: None,
-            precompiled_tag: None,
-            description: "test".to_string(),
-            files: vec![
-                ArtifactFile {
-                    role: "plain".to_string(),
-                    local_path: "test.wasm".to_string(),
-                    asset_name: "test.wasm".to_string(),
-                    sha256: sha256_hex(b"guest"),
-                    size_bytes: 5,
-                    compressed_sha256: None,
-                    compressed_size_bytes: None,
-                    platform: None,
-                    cpu_profile: None,
-                    engine_compat_hash: None,
-                    guest_role: None,
-                },
-                ArtifactFile {
-                    role: "cwasm".to_string(),
-                    local_path: "bad.cwasm".to_string(),
-                    asset_name: "bad.cwasm".to_string(),
-                    sha256: sha256_hex(b"different"),
-                    size_bytes: 9,
-                    compressed_sha256: None,
-                    compressed_size_bytes: None,
-                    platform: Some(current_host_platform().to_string()),
-                    cpu_profile: Some("portable".to_string()),
-                    engine_compat_hash: Some(
-                        sandbox.module_cache().engine_compat_hash().to_string(),
-                    ),
-                    guest_role: Some("plain".to_string()),
-                },
-            ],
-            patches: vec![],
-            manuals: Default::default(),
-            manual_sha256: Default::default(),
-        }],
-    };
+    let bad_entry = program_entry(&sandbox, b"guest", sha256_hex(b"different"), 9);
     let bad = sandbox.module_cache().install_pinned_precompiled(
-        &pin_of(&bad_manifest.programs[0]),
+        &pin_of(&bad_entry),
         None,
         b"corrupt native bytes".to_vec(),
     );
@@ -748,7 +765,6 @@ fn weak_epoch_ticker_does_not_leak_dropped_engines() {
         let _s1 = test_engine(ticker.clone());
         let _s2 = test_engine(ticker.clone());
         assert_eq!(ticker.registered_count(), 2);
-        let _arc: Arc<_> = Arc::new(());
     }
     assert_eq!(ticker.registered_count(), 0);
 }
@@ -775,73 +791,12 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
     let wasm_sha = sha256_hex(&wasm);
 
     let tmp = TempDir::new().unwrap();
-    let sandbox = SandboxEngine::with_ticker(
-        pool,
-        CacheConfig {
-            dir: Some(tmp.path().join("cache")),
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
-    let manifest = CatalogManifest {
-        schema_version: 1,
-        release_tag: "test-v0".to_string(),
-        wasmtime_version: "51.0".to_string(),
-        base_url: "https://example.invalid".to_string(),
-        programs: vec![ProgramEntry {
-            name: "test".to_string(),
-            aliases: vec![],
-            tier: 1,
-            version: "0.1.0".to_string(),
-            license: "MIT".to_string(),
-            exec_model: ExecModel::Command,
-            tools: false,
-            sessions: false,
-            snapshots: false,
-            release_tag: None,
-            precompiled_tag: None,
-            description: "test".to_string(),
-            files: vec![
-                ArtifactFile {
-                    role: "plain".to_string(),
-                    local_path: "test.wasm".to_string(),
-                    asset_name: "test.wasm".to_string(),
-                    sha256: wasm_sha.clone(),
-                    size_bytes: wasm.len() as u64,
-                    compressed_sha256: None,
-                    compressed_size_bytes: None,
-                    platform: None,
-                    cpu_profile: None,
-                    engine_compat_hash: None,
-                    guest_role: None,
-                },
-                ArtifactFile {
-                    role: "cwasm".to_string(),
-                    local_path: "test.cwasm".to_string(),
-                    asset_name: "test.cwasm".to_string(),
-                    sha256: cwasm_sha,
-                    size_bytes: cwasm_len,
-                    compressed_sha256: None,
-                    compressed_size_bytes: None,
-                    platform: Some(current_host_platform().to_string()),
-                    cpu_profile: Some("portable".to_string()),
-                    engine_compat_hash: Some(
-                        sandbox.module_cache().engine_compat_hash().to_string(),
-                    ),
-                    guest_role: Some("plain".to_string()),
-                },
-            ],
-            patches: vec![],
-            manuals: Default::default(),
-            manual_sha256: Default::default(),
-        }],
-    };
-    let installed = sandbox.module_cache().install_pinned_precompiled(
-        &pin_of(&manifest.programs[0]),
-        None,
-        host_cwasm,
-    );
+    let sandbox = cached(pool, tmp.path().join("cache"));
+    let entry = program_entry(&sandbox, &wasm, cwasm_sha, cwasm_len);
+    let installed =
+        sandbox
+            .module_cache()
+            .install_pinned_precompiled(&pin_of(&entry), None, host_cwasm);
     // Only a build made for tests installs a pin the built-in catalog does not hold.
     if cfg!(not(feature = "test-switches")) {
         assert!(
@@ -891,9 +846,7 @@ fn validate_imports_rejects_global_table_and_tag_imports() {
         let wasm = wat::parse_str(wat_src).unwrap();
         assert!(
             matches!(
-                sandbox.run_wasm(&wasm, RunConfig::default(), |seq, _| HostReply::Slept {
-                    seq
-                }),
+                sandbox.run_wasm(&wasm, RunConfig::default(), slept),
                 Err(CoreError::DisallowedImport { .. })
             ),
             "expected DisallowedImport for {wat_src}"
@@ -912,9 +865,7 @@ fn pool_exhaustion_returns_error_and_recovers_on_drop() {
           (local.set $i (i32.add (local.get $i) (i32.const 1)))
           (br_if $l (i32.lt_u (local.get $i) (i32.const 50000))))))
     "#;
-    let wasm = wat::parse_str(busy_wat).unwrap();
-    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&module, false).unwrap();
+    let pre = prepare(&sandbox, busy_wat, false);
 
     // First run occupies the single pool slot and yields mid-execution with non-zero monotonic fuel.
     let mut m1 = sandbox
@@ -982,9 +933,7 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
         (loop $spin (br $spin))
       )
     )"#;
-    let wasm = wat::parse_str(open_and_loop_wat).unwrap();
-    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&module, false).unwrap();
+    let pre = prepare(&sandbox, open_and_loop_wat, false);
 
     let mut machine = sandbox
         .start_step_machine(
@@ -992,11 +941,7 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
             RunConfig {
                 entrypoint: Entrypoint::Command,
                 fuel_slice: 1_000,
-                mounts: vec![MountSpec::new(
-                    "/data".to_string(),
-                    true,
-                    MountBackend::Host { mount_id: 7 },
-                )],
+                mounts: vec![served_at_data(true)],
                 ..RunConfig::default()
             },
         )
@@ -1089,20 +1034,14 @@ fn preopen_handle_across_an_ending(ending: &str) -> (Termination, Vec<u64>, Vec<
           (i32.const 16)))
         {ending}))"#
     );
-    let wasm = wat::parse_str(&wat).unwrap();
-    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&module, false).unwrap();
+    let pre = prepare(&sandbox, &wat, false);
     let mut machine = sandbox
         .start_step_machine(
             pre,
             RunConfig {
                 entrypoint: Entrypoint::Command,
                 fuel_slice: 1_000,
-                mounts: vec![MountSpec::new(
-                    "/data".to_string(),
-                    false,
-                    MountBackend::Host { mount_id: 7 },
-                )],
+                mounts: vec![served_at_data(false)],
                 ..RunConfig::default()
             },
         )
@@ -1168,14 +1107,7 @@ fn preopen_handle_across_a_sessions_close(
 ) -> (Vec<u64>, Vec<(u64, bool)>) {
     let served = std::cell::RefCell::new(ServedFolder::default());
     let mut sess = served_folder_session(turn_ending, shutdown, shutdown_timeout, &served);
-    let _ = sess.run_turn(
-        TurnConfig {
-            code: b"a".to_vec(),
-            fuel_slice: 10_000,
-            ..TurnConfig::default()
-        },
-        |seq, req| served.borrow_mut().answer(seq, req),
-    );
+    let _ = sess.run_turn(turn(b"a"), |seq, req| served.borrow_mut().answer(seq, req));
     sess.close_with_handler(&mut |seq, req| served.borrow_mut().answer(seq, req));
     drop(sess);
     let served = served.into_inner();
@@ -1205,18 +1137,12 @@ fn served_folder_session(
         (i32.const 0))
       {shutdown})"#
     );
-    let wasm = wat::parse_str(&wat).unwrap();
-    let (m, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&m, false).unwrap();
+    let pre = prepare(&sandbox, &wat, false);
     sandbox
         .open_session(
             pre,
             SessionConfig {
-                mounts: vec![MountSpec::new(
-                    "/data".to_string(),
-                    false,
-                    MountBackend::Host { mount_id: 7 },
-                )],
+                mounts: vec![served_at_data(false)],
                 shutdown_timeout,
                 ..SessionConfig::default()
             },
@@ -1232,15 +1158,8 @@ fn a_session_its_timer_ends_or_that_is_dropped_sends_no_close_to_a_served_mount(
     for ending in ["timer", "drop"] {
         let served = std::cell::RefCell::new(ServedFolder::default());
         let mut sess = served_folder_session("", "", Duration::from_secs(5), &served);
-        sess.run_turn(
-            TurnConfig {
-                code: b"a".to_vec(),
-                fuel_slice: 10_000,
-                ..TurnConfig::default()
-            },
-            |seq, req| served.borrow_mut().answer(seq, req),
-        )
-        .unwrap();
+        sess.run_turn(turn(b"a"), |seq, req| served.borrow_mut().answer(seq, req))
+            .unwrap();
         if ending == "timer" {
             let later = std::time::Instant::now() + Duration::from_secs(1 << 20);
             let Expired::Ended(released) = sess.expire_if_due(later) else {
@@ -1267,13 +1186,7 @@ fn a_close_that_lands_as_a_turn_finishes_closes_a_served_preopens_handle() {
         let served = std::cell::RefCell::new(ServedFolder::default());
         let mut sess =
             served_folder_session(turn_ending, shutdown, Duration::from_secs(5), &served);
-        let mut stepper = sess
-            .start_turn_step(TurnConfig {
-                code: b"a".to_vec(),
-                fuel_slice: 10_000,
-                ..TurnConfig::default()
-            })
-            .unwrap();
+        let mut stepper = sess.start_turn_step(turn(b"a")).unwrap();
         let mut reply = None;
         let finished = loop {
             match stepper.step(reply.take()).unwrap() {
@@ -1408,15 +1321,7 @@ fn grant_judge_refuses_parent_above_active_snapshot_and_default_cache() {
 
 #[test]
 fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
-    let sandbox = SandboxEngine::with_ticker(
-        PoolConfig::on_demand(),
-        CacheConfig {
-            dir: None,
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
+    let sandbox = on_demand(EpochTicker::manual());
 
     // Reactor with `shutdown: () -> ()` (void) that traps on shutdown, `host_alloc` returning 0
     // (must NOT overwrite address 0), and `turn` returning 256 + 7 (quit with exit code 7).
@@ -1434,30 +1339,15 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
       (func (export "shutdown")
         (unreachable))
     )"#;
-    let wasm = wat::parse_str(reactor_wat).unwrap();
-    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&module, false).unwrap();
+    let pre = prepare(&sandbox, reactor_wat, false);
 
     // Must open cleanly without panicking on `shutdown: () -> ()`.
     let mut sess = sandbox
-        .open_session(pre, SessionConfig::default(), |seq, _| HostReply::Slept {
-            seq,
-        })
+        .open_session(pre, SessionConfig::default(), slept)
         .expect("open session with void shutdown");
 
     let out = sess
-        .run_turn(
-            TurnConfig {
-                code: b"print(1)".to_vec(),
-                stdin: Vec::new(),
-                max_fuel: None,
-                fuel_slice: 10_000,
-                deadline: None,
-                output: OutputConfig::default(),
-                ..TurnConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
+        .run_turn(turn(b"print(1)"), slept)
         .expect("run quit turn");
     assert_eq!(out.termination, Termination::Exited(7));
     assert!(out.ended_session);
@@ -1470,15 +1360,7 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
 
 #[test]
 fn limiter_caps_cumulative_multi_memory_and_table_allocations() {
-    let sandbox = SandboxEngine::with_ticker(
-        PoolConfig::on_demand(),
-        CacheConfig {
-            dir: None,
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
+    let sandbox = on_demand(EpochTicker::manual());
 
     // Two 10 MiB memories (160 pages each = 20 MiB total) under a 16 MiB cap MUST fail.
     let multi_mem_wat = r#"
@@ -1487,17 +1369,15 @@ fn limiter_caps_cumulative_multi_memory_and_table_allocations() {
       (memory 160)
       (func (export "_start"))
     )"#;
-    let out = sandbox
-        .run_wasm(
-            &wat::parse_str(multi_mem_wat).unwrap(),
-            RunConfig {
-                entrypoint: Entrypoint::Command,
-                max_memory_bytes: Some(16 * 1024 * 1024),
-                ..RunConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
-        .unwrap();
+    let out = run(
+        &sandbox,
+        multi_mem_wat,
+        RunConfig {
+            entrypoint: Entrypoint::Command,
+            max_memory_bytes: Some(16 * 1024 * 1024),
+            ..RunConfig::default()
+        },
+    );
     assert_eq!(out.termination, Termination::MemoryLimitExceeded);
 
     // A table of 16,384 funcrefs (128 KiB at 8 bytes/element) under a 64 KiB cap MUST fail.
@@ -1506,35 +1386,25 @@ fn limiter_caps_cumulative_multi_memory_and_table_allocations() {
       (table 16384 funcref)
       (func (export "_start"))
     )"#;
-    let out_tbl = sandbox
-        .run_wasm(
-            &wat::parse_str(big_table_wat).unwrap(),
-            RunConfig {
-                entrypoint: Entrypoint::Command,
-                max_memory_bytes: Some(64 * 1024),
-                ..RunConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
-        .unwrap();
+    let out_tbl = run(
+        &sandbox,
+        big_table_wat,
+        RunConfig {
+            entrypoint: Entrypoint::Command,
+            max_memory_bytes: Some(64 * 1024),
+            ..RunConfig::default()
+        },
+    );
     assert_eq!(out_tbl.termination, Termination::MemoryLimitExceeded);
 }
 
 #[test]
 fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
-    let sandbox = SandboxEngine::with_ticker(
-        PoolConfig::on_demand(),
-        CacheConfig {
-            dir: None,
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
+    let sandbox = on_demand(EpochTicker::manual());
 
     // 1. Wasm `start` function burning a finite 25,000-iteration loop MUST hit OutOfFuel under
-    // max_fuel=500 (a finite loop ensures removing the fix exits 0 and fails loudly rather than
-    // hanging on SETUP_FUEL_BUDGET).
+    // max_fuel=500 (a finite loop, so that a start function no limit holds exits 0 and fails the test
+    // rather than hanging on SETUP_FUEL_BUDGET).
     let start_loop_wat = r#"
     (module
       (memory (export "memory") 1)
@@ -1546,18 +1416,16 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
       (start $init)
       (func (export "_start"))
     )"#;
-    let out_start = sandbox
-        .run_wasm(
-            &wat::parse_str(start_loop_wat).unwrap(),
-            RunConfig {
-                entrypoint: Entrypoint::Command,
-                max_fuel: Some(500),
-                fuel_slice: 100,
-                ..RunConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
-        .unwrap();
+    let out_start = run(
+        &sandbox,
+        start_loop_wat,
+        RunConfig {
+            entrypoint: Entrypoint::Command,
+            max_fuel: Some(500),
+            fuel_slice: 100,
+            ..RunConfig::default()
+        },
+    );
     assert_eq!(out_start.termination, Termination::OutOfFuel);
 
     // 2. Session `host_alloc` burning infinite loop MUST hit OutOfFuel and end session.
@@ -1570,26 +1438,19 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
       (func (export "turn") (param i32 i32) (result i32)
         (i32.const 0))
     )"#;
-    let wasm_alloc = wat::parse_str(alloc_loop_wat).unwrap();
-    let (m_alloc, _) = sandbox.load_or_compile_wasm(&wasm_alloc, None).unwrap();
-    let pre_alloc = sandbox.prepare_module(&m_alloc, false).unwrap();
+    let pre_alloc = prepare(&sandbox, alloc_loop_wat, false);
     let mut sess_alloc = sandbox
-        .open_session(pre_alloc, SessionConfig::default(), |seq, _| {
-            HostReply::Slept { seq }
-        })
+        .open_session(pre_alloc, SessionConfig::default(), slept)
         .unwrap();
     let out_alloc = sess_alloc
         .run_turn(
             TurnConfig {
                 code: b"x".to_vec(),
-                stdin: Vec::new(),
                 max_fuel: Some(500),
                 fuel_slice: 100,
-                deadline: None,
-                output: OutputConfig::default(),
                 ..TurnConfig::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .unwrap();
     assert_eq!(out_alloc.termination, Termination::OutOfFuel);
@@ -1605,13 +1466,9 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
       (func (export "turn") (param i32 i32) (result i32)
         (i32.const 0))
     )"#;
-    let wasm_ti = wat::parse_str(turn_input_trap_wat).unwrap();
-    let (m_ti, _) = sandbox.load_or_compile_wasm(&wasm_ti, None).unwrap();
-    let pre_ti = sandbox.prepare_module(&m_ti, false).unwrap();
+    let pre_ti = prepare(&sandbox, turn_input_trap_wat, false);
     let mut sess_ti = sandbox
-        .open_session(pre_ti, SessionConfig::default(), |seq, _| {
-            HostReply::Slept { seq }
-        })
+        .open_session(pre_ti, SessionConfig::default(), slept)
         .unwrap();
     let out_ti = sess_ti
         .run_turn(
@@ -1620,11 +1477,9 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
                 stdin: b"hi".to_vec(),
                 max_fuel: Some(10_000),
                 fuel_slice: 1_000,
-                deadline: None,
-                output: OutputConfig::default(),
                 ..TurnConfig::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .unwrap();
     assert!(matches!(out_ti.termination, Termination::Trap(_)));
@@ -1640,9 +1495,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
       (func (export "prepare") (param i32 i32) (result i32)
         (i32.const 0))
     )"#;
-    let wasm_prep = wat::parse_str(prep_loop_wat).unwrap();
-    let (m_prep, _) = sandbox.load_or_compile_wasm(&wasm_prep, None).unwrap();
-    let pre_prep = sandbox.prepare_module(&m_prep, false).unwrap();
+    let pre_prep = prepare(&sandbox, prep_loop_wat, false);
     let err = sandbox
         .prepare_snapshot(
             pre_prep,
@@ -1652,17 +1505,8 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
                 ..SessionConfig::default()
             },
             "import math",
-            SnapshotProvenance {
-                program: "python".to_string(),
-                binary_sha256: "00".repeat(32),
-                library_sha256: "11".repeat(32),
-                home: "/tmp".to_string(),
-                sandbox_paths: Vec::new(),
-                env_names: Vec::new(),
-                made_at: "2026-12-14T00:00:00Z".to_string(),
-                ..SnapshotProvenance::default()
-            },
-            |seq, _| HostReply::Slept { seq },
+            python_provenance(),
+            slept,
         )
         .unwrap_err();
     assert!(matches!(
@@ -1674,15 +1518,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
 #[test]
 fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_clears_idle_cancel() {
     let ticker = EpochTicker::manual();
-    let sandbox = SandboxEngine::with_ticker(
-        PoolConfig::on_demand(),
-        CacheConfig {
-            dir: None,
-            ..CacheConfig::default()
-        },
-        ticker.clone(),
-    )
-    .unwrap();
+    let sandbox = on_demand(ticker.clone());
 
     // 1. Reactor WITH checkpoint export: run turn, advance ticker past previous turn's deadline,
     // trigger idle cancel, then verify BOTH checkpoint() AND subsequent turn succeed cleanly.
@@ -1702,9 +1538,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
         (global.set $state (local.get $enter))
         (i32.const 0))
     )"#;
-    let wasm = wat::parse_str(ckpt_wat).unwrap();
-    let (m, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&m, false).unwrap();
+    let pre = prepare(&sandbox, ckpt_wat, false);
     let mut sess = sandbox
         .open_session(
             pre,
@@ -1712,7 +1546,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
                 default_deadline: Some(Duration::from_millis(50)),
                 ..SessionConfig::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .unwrap();
 
@@ -1720,14 +1554,11 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
         .run_turn(
             TurnConfig {
                 code: b"a".to_vec(),
-                stdin: Vec::new(),
-                max_fuel: None,
                 fuel_slice: 10_000,
                 deadline: Some(Duration::from_millis(50)),
-                output: OutputConfig::default(),
                 ..TurnConfig::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .unwrap();
     assert_eq!(t1.termination, Termination::Exited(0));
@@ -1737,16 +1568,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
     sess.cancel_handle().cancel();
 
     let snap = sess
-        .checkpoint(SnapshotProvenance {
-            program: "python".to_string(),
-            binary_sha256: "00".repeat(32),
-            library_sha256: "11".repeat(32),
-            home: "/tmp".to_string(),
-            sandbox_paths: Vec::new(),
-            env_names: Vec::new(),
-            parent_memory_sha256: None,
-            made_at: "2026-12-14T00:00:00Z".to_string(),
-        })
+        .checkpoint(python_provenance())
         .expect("checkpoint must succeed after idle epoch advance and stale cancel");
     assert_eq!(snap.origin().made_from, "session");
     assert!(sess.is_open());
@@ -1757,11 +1579,8 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
     let mut tm = sess
         .start_turn_step(TurnConfig {
             code: b"b".to_vec(),
-            stdin: Vec::new(),
-            max_fuel: None,
             fuel_slice: 100,
             deadline: Some(Duration::from_millis(500)),
-            output: OutputConfig::default(),
             ..TurnConfig::default()
         })
         .unwrap();
@@ -1795,42 +1614,14 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
       (func (export "host_alloc") (param i32) (result i32) (i32.const 1024))
       (func (export "turn") (param i32 i32) (result i32) (i32.const 0))
     )"#;
-    let wasm2 = wat::parse_str(no_ckpt_wat).unwrap();
-    let (m2, _) = sandbox.load_or_compile_wasm(&wasm2, None).unwrap();
-    let pre2 = sandbox.prepare_module(&m2, false).unwrap();
+    let pre2 = prepare(&sandbox, no_ckpt_wat, false);
     let mut sess2 = sandbox
-        .open_session(pre2, SessionConfig::default(), |seq, _| HostReply::Slept {
-            seq,
-        })
+        .open_session(pre2, SessionConfig::default(), slept)
         .unwrap();
-    let err = sess2
-        .checkpoint(SnapshotProvenance {
-            program: "python".to_string(),
-            binary_sha256: "00".repeat(32),
-            library_sha256: "11".repeat(32),
-            home: "/tmp".to_string(),
-            sandbox_paths: Vec::new(),
-            env_names: Vec::new(),
-            parent_memory_sha256: None,
-            made_at: "2026-12-14T00:00:00Z".to_string(),
-        })
-        .unwrap_err();
+    let err = sess2.checkpoint(python_provenance()).unwrap_err();
     assert!(matches!(err, CoreError::MissingExport(ref name) if name == "checkpoint"));
     assert!(sess2.is_open());
-    let t_after = sess2
-        .run_turn(
-            TurnConfig {
-                code: b"ok".to_vec(),
-                stdin: Vec::new(),
-                max_fuel: None,
-                fuel_slice: 10_000,
-                deadline: None,
-                output: OutputConfig::default(),
-                ..TurnConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
-        .unwrap();
+    let t_after = sess2.run_turn(turn(b"ok"), slept).unwrap();
     assert_eq!(t_after.termination, Termination::Exited(0));
 }
 
@@ -1843,15 +1634,7 @@ fn dropping_sandbox_engine_keeps_epoch_ticker_alive_for_live_step_machine() {
         (loop $l (br $l)))
     )"#;
     let mut machine = {
-        let sandbox = SandboxEngine::with_ticker(
-            PoolConfig::on_demand(),
-            CacheConfig {
-                dir: None,
-                ..CacheConfig::default()
-            },
-            ticker.clone(),
-        )
-        .unwrap();
+        let sandbox = on_demand(ticker.clone());
         let pre = sandbox
             .prepare_arbitrary_wasm(&wat::parse_str(spin_wat).unwrap(), false, None)
             .unwrap();
@@ -2075,15 +1858,7 @@ fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
 
 #[test]
 fn session_shutdown_is_bounded_by_guest_fuel() {
-    let sandbox = SandboxEngine::with_ticker(
-        PoolConfig::on_demand(),
-        CacheConfig {
-            dir: None,
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
+    let sandbox = on_demand(EpochTicker::manual());
 
     // Finite 50,000-iteration shutdown loop MUST trap OutOfFuel under default_fuel_limit=1000
     // (a finite loop guarantees that running on SETUP_FUEL_BUDGET would finish Clean and fail).
@@ -2099,9 +1874,7 @@ fn session_shutdown_is_bounded_by_guest_fuel() {
           (br_if $l (i32.lt_u (local.get $i) (i32.const 50000))))
         (i32.const 0))
     )"#;
-    let wasm = wat::parse_str(wat).unwrap();
-    let (m, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&m, false).unwrap();
+    let pre = prepare(&sandbox, wat, false);
     let mut sess = sandbox
         .open_session(
             pre,
@@ -2111,7 +1884,7 @@ fn session_shutdown_is_bounded_by_guest_fuel() {
                 shutdown_timeout: Duration::from_secs(5),
                 ..SessionConfig::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .unwrap();
     sess.close();
@@ -2147,15 +1920,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
 
     // 1. Populate guarded disk cache from the real start-function module.
     {
-        let eng1 = SandboxEngine::with_ticker(
-            PoolConfig::on_demand(),
-            CacheConfig {
-                dir: Some(cache_dir.clone()),
-                ..CacheConfig::default()
-            },
-            EpochTicker::manual(),
-        )
-        .unwrap();
+        let eng1 = cached(PoolConfig::on_demand(), cache_dir.clone());
         let (_m1, h1) = eng1
             .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
             .unwrap();
@@ -2166,15 +1931,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
     //    Fresh engine MUST load `has_start_section=true` from the verified cache sidecar rather
     //    than trusting the swapped disk path, so max_fuel=500 still traps OutOfFuel.
     std::fs::write(&wasm_path, &benign_wasm).unwrap();
-    let eng2 = SandboxEngine::with_ticker(
-        PoolConfig::on_demand(),
-        CacheConfig {
-            dir: Some(cache_dir),
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
+    let eng2 = cached(PoolConfig::on_demand(), cache_dir);
     let (m2, h2) = eng2
         .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
         .unwrap();
@@ -2189,7 +1946,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
                 fuel_slice: 100,
                 ..RunConfig::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .unwrap();
     assert_eq!(out.termination, Termination::OutOfFuel);
@@ -2206,15 +1963,7 @@ fn grant_identity_check_refuses_symlink_swap_under_path() {
     std::fs::create_dir_all(&real_target).unwrap();
     symlink(&real_target, &link_path).unwrap();
 
-    let sandbox = SandboxEngine::with_ticker(
-        PoolConfig::on_demand(),
-        CacheConfig {
-            dir: None,
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
+    let sandbox = on_demand(EpochTicker::manual());
     let grant = HostGrant {
         host_path: link_path,
         guest_path: "/data".to_string(),
@@ -2448,9 +2197,7 @@ fn run_wasm_holds_a_file_to_the_default_compile_limits() {
     .unwrap();
     let sandbox = test_engine(EpochTicker::manual());
     let started = std::time::Instant::now();
-    let refused = sandbox.run_wasm(&wasm, RunConfig::default(), |seq, _| HostReply::Slept {
-        seq,
-    });
+    let refused = sandbox.run_wasm(&wasm, RunConfig::default(), slept);
     match refused {
         Err(e) => assert!(
             e.to_string().contains("over max_wasm_function_cost (1000)"),
