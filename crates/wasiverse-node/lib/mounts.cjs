@@ -11,7 +11,7 @@ const {
   viewRange,
   isWhole,
   wholeBuffer,
-  mapJsErrno,
+  namedErrno,
   fsErr,
   describeError,
   errorMessageOf,
@@ -19,7 +19,6 @@ const {
   codeOf,
   FAULT,
   errnoName,
-  isErrno,
   Errno,
   ownOptions,
   own,
@@ -671,24 +670,23 @@ function describedReply(reply) {
 }
 
 function badAnswer(what) {
-  return Object.assign(fsErr(`bad answer: ${what}`, "EIO"), { [FAULT]: true });
+  return providerFault(`bad answer: ${what}`);
 }
 
 // A fault for an exception the library's own reading of a provider's value raised: a getter, a
 // proxy's trap, a `toJSON`, or an iterator that throws. Whatever it is, the program gets EIO.
 function readingFault(err, prefix = "") {
   if (madeHere(err)) return err;
-  return Object.assign(fsErr(`${prefix}${describeError(err)}`, "EIO"), { [FAULT]: true });
+  return providerFault(`${prefix}${describeError(err)}`);
 }
 
 // What a provider threw, as the library's own error: one that names an errno is that answer, and
 // any other, or one whose code cannot be read, is a fault. The copy is read once, here.
 function thrownBy(err, prefix = "") {
   if (madeHere(err)) return err;
-  const raw = codeOf(err);
-  const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
+  const code = codeOf(err);
   if (Object.hasOwn(Errno, code)) return fsErr(errorMessageOf(err), code);
-  return Object.assign(fsErr(`${prefix}${describeError(err)}`, "EIO"), { [FAULT]: true });
+  return providerFault(`${prefix}${describeError(err)}`);
 }
 
 // A reply's `then` when it is a function, or null. A `then` that cannot be read is a fault.
@@ -958,7 +956,7 @@ function checkedStatAt(pathKey) {
   return (st) => {
     const copy = checkedStat(st);
     if (!isDirKind(copy)) {
-      throw Object.assign(fsErr("stat: bad answer: the root is a file", "EIO"), { [FAULT]: true });
+      throw providerFault("stat: bad answer: the root is a file");
     }
     return copy;
   };
@@ -1030,7 +1028,7 @@ function lookalikeErrno(value, nameIsText) {
 // Whether `text` is the name of one of the library's errnos. The `Errno` class also holds
 // `length`, `name`, and `prototype` as its own, and none of them is one.
 function namesErrno(text) {
-  return Object.hasOwn(Errno, text) && isErrno(Errno[text]);
+  return Object.hasOwn(Errno, text) && errnoName(Errno[text]) !== undefined;
 }
 
 // A value as a fault names it: its type, and a short form of a number, a string, or a boolean.
@@ -1200,7 +1198,7 @@ class PathMountAdapter {
     try {
       return yield ["stat", [pathKey], checkedStatAt(pathKey)];
     } catch (err) {
-      if (mapJsErrno(err) === "NoEnt") return null;
+      if (namedErrno(err) === "NoEnt") return null;
       throw err;
     }
   }
@@ -1632,7 +1630,7 @@ class PathMountAdapter {
       try {
         st = yield ["stat", [pathKey], checkedStatAt(pathKey)];
       } catch (err) {
-        if (!(create && (exclusive || truncate)) || mapJsErrno(err) !== "NoEnt") throw err;
+        if (!(create && (exclusive || truncate)) || namedErrno(err) !== "NoEnt") throw err;
       }
       if (st === null) {
         yield* this._parentIsFolder(pathKey);
@@ -1650,7 +1648,7 @@ class PathMountAdapter {
     try {
       buf = yield ["read", [pathKey], toBuffer];
     } catch (err) {
-      const errno = mapJsErrno(err);
+      const errno = namedErrno(err);
       if (errno === "NoEnt" && create) {
         yield* this._parentIsFolder(pathKey);
         return yield* this._openEmpty(pathKey, p.fd_flags);

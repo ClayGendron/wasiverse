@@ -828,10 +828,8 @@ impl NativeSession {
     /// close.
     #[napi(catch_unwind)]
     pub fn step_sync(&self, env: Env, serve: JsFunction) -> Result<Value> {
-        let server: options::Server =
-            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
         session_or_end(&self.session, || {
-            options::serving(self.owner, server, || {
+            options::serving(self.owner, server_of(env, serve), || {
                 planted("step");
                 self.session.step()
             })
@@ -872,12 +870,7 @@ impl NativeSession {
             })
         };
         match serve {
-            Some(serve) => {
-                let server: options::Server = std::rc::Rc::new(move |mount, request| {
-                    serve_by_call(&env, &serve, mount, request)
-                });
-                options::serving(self.owner, server, answered)
-            }
+            Some(serve) => options::serving(self.owner, server_of(env, serve), answered),
             None => answered(),
         }
     }
@@ -902,9 +895,9 @@ impl NativeSession {
     /// each file call it makes to a mount JavaScript serves, as a turn's file event is answered.
     #[napi(catch_unwind)]
     pub fn close(&self, env: Env, serve: JsFunction) {
-        let server: options::Server =
-            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
-        options::serving(self.owner, server, || self.session.request_close());
+        options::serving(self.owner, server_of(env, serve), || {
+            self.session.request_close();
+        });
     }
 
     /// Give up the event the last step handed JavaScript, which it will never answer: the turn
@@ -912,9 +905,7 @@ impl NativeSession {
     /// to a mount JavaScript serves.
     #[napi(catch_unwind)]
     pub fn abandon(&self, env: Env, serve: JsFunction) {
-        let server: options::Server =
-            std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request));
-        options::serving(self.owner, server, || self.session.abandon());
+        options::serving(self.owner, server_of(env, serve), || self.session.abandon());
     }
 }
 
@@ -994,6 +985,11 @@ fn as_javascript_numbers(v: Value) -> Value {
         ),
         other => other,
     }
+}
+
+/// What serves a session's mounts through `serve` while a call of JavaScript's is under way.
+fn server_of(env: Env, serve: JsFunction) -> options::Server {
+    std::rc::Rc::new(move |mount, request| serve_by_call(&env, &serve, mount, request))
 }
 
 /// Answer a file call at a close by calling `serve` with the call as a turn's file event, and

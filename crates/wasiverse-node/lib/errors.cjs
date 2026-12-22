@@ -367,11 +367,6 @@ function withinOneString(build, what) {
   }
 }
 
-// Refuse what JSON text would write as something else, as `jsonText` does.
-function sendable(value, where) {
-  jsonText(value, where);
-}
-
 // An options object: `undefined` or `null` for none, or a plain object, as its own keys alone.
 function ownOptions(value, what = "options") {
   if (value === undefined || value === null) return Object.create(null);
@@ -403,23 +398,6 @@ function ownValue(value, key) {
 // own, so a mark a change to `Object.prototype` lends every object is never read as one.
 function hasTestSwitches(native) {
   return ownValue(native, "TEST_SWITCHES") === true;
-}
-
-function assertNoBigInt(value, fieldPath) {
-  if (typeof value === "bigint") {
-    throw invalid(`${fieldPath} must not be a BigInt`);
-  }
-  if (value === null || value === undefined || typeof value !== "object") return;
-  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) return;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      assertNoBigInt(value[i], `${fieldPath}[${i}]`);
-    }
-    return;
-  }
-  for (const [k, v] of Object.entries(value)) {
-    assertNoBigInt(v, `${fieldPath}.${k}`);
-  }
 }
 
 // The errors a mount's code may give a file call, the same ones Python's `Errno` names: the name a
@@ -496,23 +474,19 @@ function errnoName(value) {
   return typeof name === "string" && Object.hasOwn(ERRNO_NAMES, name) ? name : undefined;
 }
 
-// Whether a value a provider returned is an errno.
-function isErrno(value) {
-  return errnoName(value) !== undefined;
-}
-
 // The library's name for the errno an error names in `code`, or undefined when it names none
 // of them. An error that names one is an answer the program gets, and any other is a fault.
 function namedErrno(err) {
-  const raw = codeOf(err);
-  return ERRNO_NAMES[raw === "EOPNOTSUPP" ? "ENOTSUP" : raw];
+  return ERRNO_NAMES[codeOf(err)];
 }
 
-// The code a thrown value names, upper-cased, or "" when it names none. A value whose code
-// cannot be read, a proxy or a getter that throws, names none, so it is a fault.
+// The code a thrown value names, upper-cased, or "" when it names none, with Node's second name
+// for ENOTSUP read as the first. A value whose code cannot be read, a proxy or a getter that
+// throws, names none, so it is a fault.
 function codeOf(err) {
   try {
-    return err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+    const code = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+    return code === "EOPNOTSUPP" ? "ENOTSUP" : code;
   } catch {
     return "";
   }
@@ -558,12 +532,6 @@ function fsError(err) {
   return { errno: "Io", message: describeError(err), is_fault: true };
 }
 
-function mapJsErrno(err) {
-  const raw = codeOf(err);
-  const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
-  return ERRNO_NAMES[code] || "Io";
-}
-
 // The errors the library makes itself, so an error a provider's value raised is told from them.
 const MADE = new WeakSet();
 
@@ -589,7 +557,6 @@ function errnoCode(name) {
 module.exports = {
   ERROR_CODES,
   Errno,
-  isErrno,
   errnoName,
   invalid,
   normalizeError,
@@ -611,7 +578,6 @@ module.exports = {
   own,
   ownOptions,
   checkPlain,
-  sendable,
   isObjectPrototype,
   jsonText,
   withinOneString,
@@ -621,8 +587,6 @@ module.exports = {
   hasTestSwitches,
   refuseUnknown,
   checkSwitch,
-  assertNoBigInt,
-  mapJsErrno,
   errnoCode,
   fsErr,
   madeHere,
