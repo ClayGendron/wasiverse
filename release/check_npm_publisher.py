@@ -2,13 +2,13 @@
 
     python3 -I release/check_npm_publisher.py
 
-npm from 11.5.1 proves a run to the registry by the run's identity token, so the publish needs
-no stored token. This passes only when `node --version` is the pinned Node, the one the
-workflow's setup step installs; when `npm --version` is 11.5.1 or later; when no settings file is
-named by NPM_CONFIG_USERCONFIG; and when nothing stands at ~/.npmrc, not even a broken link,
-since a settings file there could name a token. It prints the two versions. Any other case exits
-1 with one line naming the fault. The publish job and the job that rehearses it on every run with
-runners both call this script. Standard library only.
+npm from 11.15.0 stages a version for a person to put live, and proves the run to the registry by
+the run's identity token, so no token is stored. This passes only when `node --version` is the
+pinned Node, the one the workflow's setup step installs; when `npm --version` is 11.15.0 or later;
+when no settings file is named by NPM_CONFIG_USERCONFIG; and when nothing stands at ~/.npmrc, not
+even a broken link, since a settings file there could name a token. It prints the two versions. Any
+other case exits 1 with one line naming the fault. The publish job and the job that rehearses it on
+every run with runners both call this script. Standard library only.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ from pathlib import Path
 
 # The Node the workflow's setup step installs, by its exact version.
 NODE_VERSION = "24.24.0"
-# The first npm that proves a run by its identity token.
-FIRST_NPM = (11, 5, 1)
+# The first npm that stages a version.
+FIRST_NPM = (11, 15, 0)
 _NPM_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
@@ -42,9 +42,7 @@ def judge(node: str, npm: str, userconfig: str | None, home: Path) -> str:
     found = _NPM_VERSION.fullmatch(npm)
     if found is None or tuple(int(n) for n in found.groups()) < FIRST_NPM:
         first = ".".join(map(str, FIRST_NPM))
-        raise Refused(
-            f"npm {npm} cannot publish by the run's identity; {first} is the first that can"
-        )
+        raise Refused(f"npm {npm} cannot stage a version; {first} is the first that can")
     if userconfig:
         raise Refused(f"npm is pointed at a settings file, {userconfig}")
     if os.path.lexists(home / ".npmrc"):

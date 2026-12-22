@@ -273,22 +273,42 @@ def test_npm_publishes_the_attested_file_only(tmp_path: Path) -> None:
     assert f"FAIL: {first} has SHA-256" in lines[0]
 
 
-def test_the_real_npm_upload_publishes_the_file_with_provenance(
+def test_the_real_npm_upload_stages_the_file_with_provenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     npm = load("npm_release")
     seen: list[list[str]] = []
 
-    def fake_run(command: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(command: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         seen.append(command)
-        return subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0, stdout="")
 
     monkeypatch.setattr(npm.subprocess, "run", fake_run)
-    npm.npm_publish(npm.REGISTRY)(tmp_path / "wasiverse-0.1.0.tgz")
+    npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.0.tgz")
+    npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.1-rc.1.tgz")
+    # A person puts a staged version live, with a second factor. A rehearsal's version is never
+    # the one a plain install takes.
     assert seen == [
-        ["npm", "publish", str((tmp_path / "wasiverse-0.1.0.tgz").resolve()), "--provenance"]
-        + ["--access", "public"]
+        ["npm", "stage", "publish", str((tmp_path / name).resolve()), "--provenance"]
+        + ["--access", "public", "--tag", tag]
+        for name, tag in (("wasiverse-0.1.0.tgz", "latest"), ("wasiverse-0.1.1-rc.1.tgz", "next"))
     ]
+
+
+def test_a_version_staged_by_an_earlier_attempt_stops_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    npm = load("npm_release")
+    said = "npm error 409 Conflict - cannot publish over the previously staged version 0.1.1\n"
+
+    def fake_run(command: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 1, stdout=said)
+
+    monkeypatch.setattr(npm.subprocess, "run", fake_run)
+    npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.1.tgz")
+    said = "npm error 403 Forbidden\n"
+    with pytest.raises(npm.common.Wrong, match="exited 1"):
+        npm.npm_stage(npm.REGISTRY)(tmp_path / "wasiverse-0.1.1.tgz")
 
 
 def test_the_real_npm_upload_names_the_file_by_its_whole_path(
@@ -299,16 +319,16 @@ def test_the_real_npm_upload_names_the_file_by_its_whole_path(
     npm = load("npm_release")
     seen: list[list[str]] = []
 
-    def fake_run(command: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(command: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         seen.append(command)
-        return subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0, stdout="")
 
     monkeypatch.setattr(npm.subprocess, "run", fake_run)
     monkeypatch.chdir(tmp_path)
-    npm.npm_publish(npm.REGISTRY)(Path("release-assets") / "wasiverse-0.1.0.tgz")
+    npm.npm_stage(npm.REGISTRY)(Path("release-assets") / "wasiverse-0.1.0.tgz")
     (command,) = seen
-    assert Path(command[2]).is_absolute(), command
-    assert Path(command[2]) == (tmp_path / "release-assets" / "wasiverse-0.1.0.tgz").resolve()
+    assert Path(command[3]).is_absolute(), command
+    assert Path(command[3]) == (tmp_path / "release-assets" / "wasiverse-0.1.0.tgz").resolve()
 
 
 def _root_copy(tmp: Path, edit: Any) -> Path:
@@ -355,26 +375,26 @@ def test_the_npm_publisher_guard_passes_the_pinned_node_and_a_new_enough_npm(
     guard = load("check_npm_publisher")
     home = tmp_path / "home"
     home.mkdir()
-    for npm_version in ("11.5.1", "11.5.2", "11.10.0", "12.0.0"):
+    for npm_version in ("11.15.0", "11.15.1", "11.21.3", "12.0.0"):
         said = guard.judge("v24.24.0\n", npm_version + "\n", None, home)
         assert said == f"node v24.24.0, npm {npm_version}", said
     # An empty variable names no settings file, as the shell's `-z` read it.
-    assert guard.judge("v24.24.0", "11.5.1", "", home) == "node v24.24.0, npm 11.5.1"
+    assert guard.judge("v24.24.0", "11.15.0", "", home) == "node v24.24.0, npm 11.15.0"
 
 
 # Each condition the guard refused when it was written in the workflow, twice: the faults and
 # what the refusal names.
 NPM_PUBLISHER_REFUSALS = {
-    "another node": (("v24.23.0", "11.5.1", None), "node is v24.23.0, not the pinned one"),
-    "a newer node": (("v24.24.1", "11.5.1", None), "not the pinned one"),
-    "no node": (("", "11.5.1", None), "not the pinned one"),
-    "a node line with a space": ((" v24.24.0", "11.5.1", None), "not the pinned one"),
-    "npm before 11.5.1": (("v24.24.0", "11.5.0", None), "npm 11.5.0 cannot publish"),
-    "npm 10": (("v24.24.0", "10.99.99", None), "npm 10.99.99 cannot publish"),
-    "npm 11.5": (("v24.24.0", "11.5", None), "npm 11.5 cannot publish"),
-    "no npm": (("v24.24.0", "", None), "cannot publish"),
-    "npm not a version": (("v24.24.0", "eleven", None), "cannot publish"),
-    "a settings file named": (("v24.24.0", "11.5.1", "/x/.npmrc"), "settings file, /x/.npmrc"),
+    "another node": (("v24.23.0", "11.15.0", None), "node is v24.23.0, not the pinned one"),
+    "a newer node": (("v24.24.1", "11.15.0", None), "not the pinned one"),
+    "no node": (("", "11.15.0", None), "not the pinned one"),
+    "a node line with a space": ((" v24.24.0", "11.15.0", None), "not the pinned one"),
+    "npm before 11.15.0": (("v24.24.0", "11.14.9", None), "npm 11.14.9 cannot stage"),
+    "npm 10": (("v24.24.0", "10.99.99", None), "npm 10.99.99 cannot stage"),
+    "npm 11.5": (("v24.24.0", "11.5", None), "npm 11.5 cannot stage"),
+    "no npm": (("v24.24.0", "", None), "cannot stage"),
+    "npm not a version": (("v24.24.0", "eleven", None), "cannot stage"),
+    "a settings file named": (("v24.24.0", "11.15.0", "/x/.npmrc"), "settings file, /x/.npmrc"),
 }
 
 
@@ -403,7 +423,7 @@ def test_the_npm_publisher_guard_refuses_any_npmrc_in_home(kind: str, tmp_path: 
             pytest.skip("a link needs a privilege on Windows")
         npmrc.symlink_to(tmp_path / "nowhere")
     with pytest.raises(guard.Refused, match=r"an ~/\.npmrc stands before the publish"):
-        guard.judge("v24.24.0", "11.5.1", None, home)
+        guard.judge("v24.24.0", "11.15.0", None, home)
 
 
 def test_the_npm_publisher_guard_reads_the_runner_as_it_is(tmp_path: Path) -> None:
@@ -412,7 +432,7 @@ def test_the_npm_publisher_guard_reads_the_runner_as_it_is(tmp_path: Path) -> No
         pytest.skip("the stand-in node and npm are scripts with a #! line")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, line in (("node", "v24.24.0"), ("npm", "11.6.2")):
+    for name, line in (("node", "v24.24.0"), ("npm", "11.21.3")):
         tool = bin_dir / name
         tool.write_text(f"#!/bin/sh\necho {line}\n", encoding="utf-8")
         tool.chmod(0o755)
@@ -428,7 +448,7 @@ def test_the_npm_publisher_guard_reads_the_runner_as_it_is(tmp_path: Path) -> No
         )
 
     done = guard()
-    assert done.returncode == 0 and done.stdout == "node v24.24.0, npm 11.6.2\n", done
+    assert done.returncode == 0 and done.stdout == "node v24.24.0, npm 11.21.3\n", done
     done = guard(NPM_CONFIG_USERCONFIG="/x/.npmrc")
     assert done.returncode == 1 and "settings file, /x/.npmrc" in done.stderr, done
     (home / ".npmrc").write_text("", encoding="utf-8")

@@ -14,11 +14,12 @@ root names that no row builds, a row whose package the root does not name, or a 
 not the root's, stops the script before anything is published. `set` prints each package's
 name and the file `npm pack` gave it, one per line, the root last.
 
-`publish` publishes the very files the release packed with `npm pack` and attested, not a new
-pack of a folder: `npm publish <file>.tgz --provenance --access public`, the platform packages
-first and the root last, so a run that stops part way leaves no root to install. A version the
-registry already holds with the file's own integrity is skipped; one it holds with another
-integrity stops the run, naming both.
+`publish` stages the very files the release packed with `npm pack` and attested, not a new pack of
+a folder: `npm stage publish <file>.tgz --provenance --access public`. A staged version is on npm
+and cannot be installed until a person puts it live with a second factor, so the run alone can
+publish nothing. A version an earlier attempt staged stops nothing. One the registry already holds
+with the file's own integrity is skipped; one it holds with another integrity stops the run,
+naming both.
 
 `repository` reads `package/package.json` in every file of the set and compares its
 `repository.url`, with `git+` and `.git` taken off and case folded, with the repository that
@@ -28,7 +29,7 @@ also fails the run.
 
 `readback` asks the registry, for every package, that the version's `dist.integrity` is the
 SHA-512 of the attested file, and that npm's SLSA provenance names that file and was made by this
-repository's `release.yml` at the tag's ref.
+repository's `release.yml` at the tag's ref. `--minutes` is how long it waits for the person.
 
 `rehearse` runs `publish` and `readback` against a stand-in registry on a loopback address, with
 made-up packages, and then the cases that must fail: the registry serving another integrity, a
@@ -45,6 +46,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -176,18 +178,22 @@ def _held(release: Release, registry: str, fetch: common.Fetch) -> Callable[[str
     return held
 
 
-def npm_publish(registry: str) -> Callable[[Path], None]:
-    """The real upload: npm publishes the attested file and adds its provenance."""
+def npm_stage(registry: str) -> Callable[[Path], None]:
+    """The real upload: npm stages the attested file and adds its provenance."""
 
     def upload(path: Path) -> None:
         # npm reads `folder/file.tgz` as a GitHub repository of that owner and name, and clones
         # it. A whole path is always read as a file.
-        command = ["npm", "publish", str(path.resolve()), "--provenance", "--access", "public"]
+        command = ["npm", "stage", "publish", str(path.resolve()), "--provenance"]
+        # A rehearsal's version has a hyphen after its three numbers, and no plain install takes it.
+        rehearsal = re.search(r"-\d+\.\d+\.\d+-[a-z]+\.\d+\.tgz$", path.name)
+        command += ["--access", "public", "--tag", "next" if rehearsal else "latest"]
         if registry != REGISTRY:
             command += ["--registry", registry + "/"]
-        done = subprocess.run(command)
-        if done.returncode != 0:
-            raise common.Wrong(f"npm publish exited {done.returncode}")
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(done.stdout, end="", flush=True)
+        if done.returncode != 0 and "previously staged version" not in done.stdout:
+            raise common.Wrong(f"npm stage publish exited {done.returncode}")
 
     return upload
 
@@ -207,7 +213,7 @@ def publish(
     except (SetError, common.Wrong) as error:
         out(f"FAIL: {error}")
         return 1
-    send = upload or npm_publish(registry)
+    send = upload or npm_stage(registry)
     return common.publish_each(
         release.order(),
         _held(release, registry, fetch),
@@ -279,6 +285,7 @@ def readback(
     registry: str = REGISTRY,
     fetch: common.Fetch = common.fetch_url,
     out: common.Out = print,
+    tries: int = common.TRIES,
     wait: float = common.WAIT,
     sleep: common.Sleep | None = None,
 ) -> int:
@@ -287,7 +294,7 @@ def readback(
     except (SetError, common.Wrong) as error:
         out(f"FAIL: {error}")
         return 1
-    kwargs: dict[str, Any] = {"wait": wait, "out": out}
+    kwargs: dict[str, Any] = {"tries": tries, "wait": wait, "out": out}
     if sleep is not None:
         kwargs["sleep"] = sleep
     return common.read_back(
@@ -447,6 +454,7 @@ def main(argv: list[str] | None = None) -> int:
         if verb == "readback":
             p.add_argument("--repository", required=True)
             p.add_argument("--ref", required=True)
+            p.add_argument("--minutes", type=int, default=2)
     repo = sub.add_parser("repository")
     repo.add_argument("--dir", type=Path, required=True)
     repo.add_argument("--root", type=Path, required=True)
@@ -484,7 +492,8 @@ def main(argv: list[str] | None = None) -> int:
     registry = ns.registry.rstrip("/")
     if ns.command == "publish":
         return publish(ns.dir, sums, ns.root, registry=registry)
-    return readback(ns.dir, sums, ns.root, ns.repository, ns.ref, registry=registry)
+    tries = ns.minutes * 60 // common.WAIT
+    return readback(ns.dir, sums, ns.root, ns.repository, ns.ref, registry=registry, tries=tries)
 
 
 if __name__ == "__main__":

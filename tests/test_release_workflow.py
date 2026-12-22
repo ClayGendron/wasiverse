@@ -2231,11 +2231,11 @@ def test_npm_takes_the_release_with_no_stored_token(wf: dict[str, Any]) -> None:
     # A registry address given here would write a settings file that names a token.
     assert "registry-url" not in node["with"]
     # One script judges the Node and the npm: the pinned Node is the one the setup step
-    # installs, and npm below 11.5.1 cannot prove the run.
+    # installs, and npm below 11.15.0 cannot prove the run.
     assert guard["run"] == "set -euo pipefail\npython3 -I release/check_npm_publisher.py\n"
     publisher = _release_module("check_npm_publisher")
     assert node["with"]["node-version"] == publisher.NODE_VERSION
-    assert "11.5.1" not in "\n".join(str(s.get("run", "")) for s in steps)
+    assert "11.15.0" not in "\n".join(str(s.get("run", "")) for s in steps)
     publish = [s for s in steps if "npm_release.py publish" in str(s.get("run", ""))]
     assert len(publish) == 1 and steps.index(guard) < steps.index(publish[0])
     run = publish[0]["run"]
