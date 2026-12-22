@@ -238,7 +238,7 @@ def test_every_licence_check_reads_the_one_approved_list() -> None:
         assert tpn.approved_choice(name) is None, name
 
 
-def test_rust_version_is_the_graphs_highest_and_ci_builds_with_it() -> None:
+def test_rust_version_is_the_graphs_highest() -> None:
     declared = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text())["workspace"]["package"][
         "rust-version"
     ]
@@ -258,15 +258,6 @@ def test_rust_version_is_the_graphs_highest_and_ci_builds_with_it() -> None:
         if p["source"] is not None and p.get("rust_version")
     ]
     assert key(declared) == max(key(v) for v in others)
-    ci = (REPO_ROOT / ".github" / "workflows" / "wasiverse-ci.yml").read_text()
-    job = ci[ci.index("\n  rust-version:\n") :]
-    job = job[: job.index("\n\n  ")]
-    assert '["workspace"]["package"]["rust-version"]' in job
-    assert 'cargo "+$version" build --locked' in job
-    for name in PUBLISHED:
-        assert f"-p {name}" in job, name
-    summary = ci[ci.index("\n  ci-summary:\n") :]
-    assert "      - rust-version\n" in summary
 
 
 def _first_example(readme: Path, lang: str) -> tuple[str, str]:

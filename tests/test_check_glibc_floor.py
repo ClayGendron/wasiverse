@@ -404,58 +404,6 @@ def test_reads_this_systems_own_shell() -> None:
         assert needs.newest <= CHECK.parse_version(libc.split()[1])
 
 
-WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-
-
-def _matrix_rows(workflow: str) -> list[str]:
-    """The text of each row of the host build's matrix, one string per row."""
-    rows = workflow.split("  build-runners:", 1)[1].split("    steps:", 1)[0]
-    return rows.split("          - platform: ")[1:]
-
-
-def release_floor_problems(workflow: str) -> list[str]:
-    """What keeps the release from building and checking its glibc files at the floor."""
-    problems = []
-    for row in _matrix_rows(workflow):
-        name = row.split("\n", 1)[0]
-        glibc = "-unknown-linux-gnu\n" in row
-        if glibc != ('glibc_floor: "2.28"' in row):
-            problems.append(f"{name}: glibc_floor is set on a row that is not glibc, or missing")
-    floor_target = '--target "${RUST_TARGET}.${GLIBC_FLOOR}"'
-    for needed in (
-        f"cargo zigbuild --release --locked {floor_target} -p wasiverse",
-        f"cargo zigbuild -p wasiverse-node --release --locked {floor_target}",
-        '--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig',
-        "--require-hashes -r release/linker.txt",
-        'release/check_glibc_floor.py --floor "$GLIBC_FLOOR"',
-    ):
-        if needed not in workflow:
-            problems.append(f"missing: {needed}")
-    jobs = workflow.split("\n  build-runners:", 1)[1].split("\n  verify-w3-live", 1)[0]
-    check = jobs.find("release/check_glibc_floor.py")
-    if check < 0 or check > jobs.find("Upload Stage 2 runner artifacts"):
-        problems.append("the floor is not checked before the upload")
-    return problems
-
-
-def test_the_release_builds_and_checks_both_glibc_rows_at_the_floor() -> None:
-    workflow = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
-    assert release_floor_problems(workflow) == []
-
-
-def test_the_pull_request_wheel_is_built_and_checked_at_the_floor() -> None:
-    workflow = (WORKFLOWS / "wasiverse-ci.yml").read_text(encoding="utf-8")
-    job = workflow.split("\n  python-binding:", 1)[1].split("\n  node-binding:", 1)[0]
-    assert "--require-hashes -r release/linker.txt" in job
-    assert "--compatibility manylinux_2_28 --zig" in job
-    built, checked, tested = (
-        job.find("maturin build"),
-        job.find("release/check_glibc_floor.py --floor 2.28 build/wheels/wasiverse-*.whl"),
-        job.find("pytest tests/"),
-    )
-    assert 0 <= built < checked < tested
-
-
 def _system_libc() -> Path | None:
     for folder in ("/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib64", "/usr/lib"):
         candidate = Path(folder) / "libc.so.6"

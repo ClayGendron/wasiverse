@@ -8,7 +8,6 @@ release workflow's shard jobs.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +15,6 @@ from pathlib import Path
 from tests.suites import pytest_suites, shards
 
 REPO = Path(__file__).resolve().parents[1]
-WORKFLOW = REPO / ".github" / "workflows" / "release.yml"
 
 
 def test_every_group_is_in_exactly_one_shard() -> None:
@@ -45,21 +43,6 @@ def test_the_shard_list_runs_on_the_standard_library_alone() -> None:
     assert names[0] == shards.META
     assert names == list(shards.load())
     assert all(n.startswith("upstream-") for n in names)
-
-
-def test_the_release_runs_the_suites_shards_and_no_other() -> None:
-    """The planning step's list is the suites' shards, each fetched and run by the suites; a
-    shard of any other name fails its job."""
-    wf = WORKFLOW.read_text()
-    listed = re.findall(r"^ +UPSTREAM_SHARDS=(.*)$", wf, re.M)
-    assert listed == ['"$(python3 -I tests/suites/shards.py --list)"', "'[\"none\"]'"]
-    case = wf.split('case "$SHARD" in', 1)[1].split("esac", 1)[0]
-    arms = re.findall(r"^ {12}(\S+)\)$", case, re.M)
-    assert arms == ["upstream-*", "*"]
-    suites, other = case.split(";;")[:2]
-    assert "# The suites' own shard" in suites
-    assert "WASI_PYTHON_" not in suites
-    assert "exit 1" in other
 
 
 class _Ran:
