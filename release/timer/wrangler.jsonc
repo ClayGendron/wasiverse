@@ -1,8 +1,9 @@
 // The Cloudflare timer that starts .github/workflows/wasmtime.yml every 15 minutes.
 //
-// To put it live, make a fine-grained token on GitHub, under Settings, Developer settings. Give it
-// this repository only, with Actions read and write. Then run these here, and paste the token when
-// the second one asks for it. That one also offers to create the Worker the first time.
+// To put it live, make a token on GitHub, under Settings, Developer settings, Personal access tokens,
+// Fine-grained tokens. Give it an expiry of a year, this repository only, and Actions read and write.
+// Then run these in release/timer, with Node 22.12 or later, and paste the token when the second one
+// asks for it. That one also offers to create the Worker the first time.
 //
 //     npx --yes wrangler@4.172.1 login
 //     npx --yes wrangler@4.172.1 secret put GITHUB_TOKEN

@@ -280,6 +280,8 @@ def test_a_timer_that_stopped_makes_the_daily_look_fail(
     if not shutil.which("jq") or not shutil.which("bash"):
         pytest.skip("bash is absent")
     doc = _load(WORKFLOWS / "wasmtime.yml")
+    # The timer can start the job only by hand, as a person does.
+    assert "workflow_dispatch" in doc["on"]
     # GitHub's own schedule only stands in for the timer, once a day.
     (daily,) = doc["on"]["schedule"]
     assert re.fullmatch(r"[1-9]\d? \d+ \* \* \*", daily["cron"])
