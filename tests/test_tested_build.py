@@ -36,6 +36,7 @@ def _run(**changed: Any) -> dict[str, Any]:
         "status": "completed",
         "conclusion": "success",
         "event": "pull_request",
+        "head_commit": {"tree_id": TREE},
     } | changed
 
 
@@ -77,8 +78,18 @@ def test_the_newest_tested_build_of_the_same_source_is_named(tmp_path: Path) -> 
         ({}, {"conclusion": "failure"}),
         ({}, {"status": "in_progress", "conclusion": None}),
         ({}, {"event": "pull_request_target"}),
+        ({}, {"head_commit": {"tree_id": "b" * 40}}),
     ],
-    ids=["a fork", "a deleted fork", "expired", "another workflow", "failed", "running", "event"],
+    ids=[
+        "a fork",
+        "a deleted fork",
+        "expired",
+        "another workflow",
+        "failed",
+        "running",
+        "event",
+        "a build of another source",
+    ],
 )
 def test_a_build_that_cannot_be_trusted_is_passed_over(
     tmp_path: Path, artifact: dict[str, Any], run: dict[str, Any]

@@ -5,9 +5,10 @@
 `build.yml` uploads an artifact named `tested-<tree>` once every check of a run has passed. The
 name is git's own hash of the whole source, so a pull request, its merge, and the release share
 one build when their source is the same. Only a run of `build.yml` in this repository, finished
-without a fault, counts; a fork's run may upload a file of any name. The newest such run's id is
-printed, or an empty line where there is none, which `--required` makes a fault. GitHub is asked
-through `gh`. Standard library only.
+without a fault, counts; a fork's run may upload a file of any name. The run must also have started
+from that same source: a build runs the code of its own source, which could upload a file named for
+another. The newest such run's id is printed, or an empty line where there is none, which
+`--required` makes a fault. GitHub is asked through `gh`. Standard library only.
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ def find(repo: str, tree: str) -> int | None:
             continue
         run = ask(f"repos/{repo}/actions/runs/{made_by['id']}")
         passed = run["status"] == "completed" and run["conclusion"] == "success"
-        if passed and run["path"] == WORKFLOW and run["event"] in EVENTS:
+        ours = run["path"] == WORKFLOW and run["event"] in EVENTS
+        if passed and ours and run["head_commit"]["tree_id"] == tree:
             return int(made_by["id"])
     return None
 

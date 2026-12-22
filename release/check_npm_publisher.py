@@ -7,8 +7,8 @@ the run's identity token, so no token is stored. This passes only when `node --v
 pinned Node, the one the workflow's setup step installs; when `npm --version` is 11.15.0 or later;
 when no settings file is named by NPM_CONFIG_USERCONFIG; and when nothing stands at ~/.npmrc, not
 even a broken link, since a settings file there could name a token. It prints the two versions. Any
-other case exits 1 with one line naming the fault. The publish job and the job that rehearses it on
-every run with runners both call this script. Standard library only.
+other case exits 1 with one line naming the fault. The job that gathers a release's files calls it
+before anything is out, and the publish job calls it again. Standard library only.
 """
 
 from __future__ import annotations

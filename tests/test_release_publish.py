@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import tomllib
 from pathlib import Path
 from types import ModuleType
@@ -164,7 +165,6 @@ class _Redirects:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        import threading
 
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -612,6 +612,40 @@ def test_the_crate_set_refuses_a_part_not_pinned_to_its_exact_version() -> None:
         crates.crate_set(meta)
 
 
+def test_a_crate_packs_the_same_at_another_commit_of_the_same_source(tmp_path: Path) -> None:
+    """The build packs the crates at one commit and the release publishes them at another. cargo
+    writes the commit it finds into each crate, so the two would differ in nothing else."""
+    crates = load("crates_release")
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "lib.rs").write_text("//! Nothing.\n")
+    (repo / "Cargo.toml").write_text(
+        '[package]\nname = "wasiverse-one"\nversion = "1.0.0"\nedition = "2021"\n'
+        'license = "Apache-2.0"\ndescription = "one"\n\n[workspace]\n'
+    )
+    (repo / "Cargo.lock").write_text(
+        'version = 4\n\n[[package]]\nname = "wasiverse-one"\nversion = "1.0.0"\n'
+    )
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    packed = []
+    for message in ("one", "two"):
+        commit = ["git", *who, "commit", "-q", "--allow-empty", "-m", message]
+        subprocess.run(commit, cwd=repo, check=True)
+        # The release's catalog replaces the tree's before the crates are packed.
+        (repo / "src" / "lib.rs").write_text("//! The release's.\n")
+        source = crates.source_copy(repo, tmp_path / message)
+        packed.append(crates.pack(source, ("wasiverse-one",)) / "wasiverse-one-1.0.0.crate")
+    one, two = (path.read_bytes() for path in packed)
+    assert one == two
+    with tarfile.open(packed[0]) as crate:
+        names = crate.getnames()
+        library = crate.extractfile("wasiverse-one-1.0.0/src/lib.rs")
+        assert library is not None and library.read() == b"//! The release's.\n"
+    assert "wasiverse-one-1.0.0/.cargo_vcs_info.json" not in names
+
+
 def test_crates_rehearsal_passes() -> None:
     done = run_script("crates_release", "rehearse")
     assert done.returncode == 0, done.stdout + done.stderr
@@ -742,8 +776,14 @@ class FakeGitHub:
         # How many lists after a draft is made still leave it out, as GitHub's can.
         self.lists_late = lists_late
         self.unlisted: dict[str, int] = {}
+        # Uploads come several at once, and each asset has an id of its own.
+        self.one_at_a_time = threading.Lock()
 
     def __call__(self, args: list[str]) -> tuple[int, str]:
+        with self.one_at_a_time:
+            return self.answer(args)
+
+    def answer(self, args: list[str]) -> tuple[int, str]:
         self.calls.append(args)
         if args[:2] == ["api", "--paginate"]:
             assert "--jq" not in args, "a filter holding the tag's text"
@@ -762,6 +802,7 @@ class FakeGitHub:
             return 0, json.dumps(listed[:1]) + json.dumps(listed[1:]) + "\n"
         if args[:2] == ["release", "create"]:
             assert "--draft" in args and "--latest=false" in args and "--notes-file" in args
+            assert ("--verify-tag" in args) != ("--target" in args)
             self.releases[args[2]] = {"draft": True, "assets": {}}
             self.unlisted[args[2]] = self.lists_late
             return 0, ""
@@ -814,7 +855,7 @@ def _assets(tmp: Path, files: dict[str, bytes]) -> tuple[Path, Path]:
     return folder, notes
 
 
-def gh_release(fake: FakeGitHub, verb: str, folder: Path, notes: Path) -> int:
+def gh_release(fake: Any, verb: str, folder: Path, notes: Path) -> int:
     gr = load("github_release")
     args = [verb, "--repo", "o/r", "--tag", "wasiverse-v1.0.0"]
     if verb != "publish":
@@ -878,6 +919,30 @@ def test_a_rerun_reuses_the_draft_and_replaces_only_what_differs(tmp_path: Path)
     assert sorted(uploaded) == ["SHA256SUMS", "b.whl"]
     assert "stray.txt" not in rel["assets"]
     assert gh_release(fake, "check", folder, notes) == 0
+
+
+def test_a_release_whose_tag_is_not_there_names_the_commit_to_tag(tmp_path: Path) -> None:
+    gr = load("github_release")
+    fake = FakeGitHub()
+    folder, notes = _assets(tmp_path, {"jq.wasm.zst": b"jq"})
+    argv = ["upload", "--repo", "o/r", "--tag", "programs-7", "--dir", str(folder)]
+    argv += ["--sums", str(folder / "SHA256SUMS"), "--notes", str(notes), "--target", "c" * 40]
+    assert gr.main(argv, run=fake) == 0
+    (create,) = (c for c in fake.calls if c[:2] == ["release", "create"])
+    assert create[create.index("--target") + 1] == "c" * 40
+
+
+def test_a_file_that_will_not_upload_stops_the_release(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    folder, notes = _assets(tmp_path, {f"{n}.zst": bytes([n]) for n in range(20)})
+
+    def one_fails(args: list[str]) -> tuple[int, str]:
+        if args[:2] == ["release", "upload"] and args[3].endswith("/7.zst"):
+            return 1, ""
+        return fake(args)
+
+    assert gh_release(one_fails, "upload", folder, notes) == 1
+    assert "7.zst" not in fake.releases["wasiverse-v1.0.0"]["assets"]
 
 
 def test_a_published_release_is_never_changed(tmp_path: Path) -> None:

@@ -1,6 +1,7 @@
 """Publish the release's crates to crates.io and read them back.
 
     python3 -I release/crates_release.py names [--metadata <file>]
+    python3 -I release/crates_release.py pack --dir <folder> [--metadata <file>]
     python3 -I release/crates_release.py publish --dir <assets> --sums <SHA256SUMS>
         [--metadata <file>]
     python3 -I release/crates_release.py readback --dir <assets> --sums <SHA256SUMS>
@@ -15,14 +16,14 @@ a crate that needs one published after it, or a crate that needs another of the 
 requirement but its exact version (`=0.1.0`), stops the script before anything is published. The
 four crates under `wasiverse` are its parts and may change in any release, so no other version of
 a part may be mixed with this one.
-`names` prints each crate's tarball name, `<crate>-<version>.crate`, one per line in that order;
-the release's build copies exactly those files, and every step after reads them by that name, never
-by a pattern: `wasiverse-*.crate` would also match `wasiverse-core-<version>.crate`.
+`names` prints each crate's tarball name, `<crate>-<version>.crate`, one per line in that order.
+Every step reads them by that name, never by a pattern: `wasiverse-*.crate` would also match
+`wasiverse-core-<version>.crate`. `pack` packs them into a folder, with CRATE_SHA256SUMS.
 
-`publish` first packs the workspace again (`cargo package`) and requires each tarball to be the
-attested file, byte for byte, since `cargo publish` uploads what it packs, not a file it is
-given. Then, crate by crate, a version crates.io already holds with the attested file's SHA-256
-is skipped, one it holds with another stops the run naming both, and any other is published with
+`publish` first packs the workspace again and requires each tarball to be the attested file, byte
+for byte, since `cargo publish` uploads what it packs, not a file it is given. Then, crate by
+crate, a version crates.io already holds with the attested file's SHA-256 is skipped, one it holds
+with another stops the run naming both, and any other is published with
 `cargo publish -p <crate> --locked --no-verify`. `readback` asks crates.io, for each crate, that
 the version's checksum is the attested file's SHA-256.
 
@@ -36,10 +37,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import struct
 import subprocess
 import sys
-from collections.abc import Callable
+import tempfile
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +126,31 @@ class Release:
         return common.sha256(self.data[file])
 
 
+def source_copy(repo: Path, into: Path) -> Path:
+    """The repository's tracked files, as they are in its folder now, with no repository around
+    them. cargo writes the commit it finds into every crate it packs, and a release is tagged at
+    another commit than the one its build ran at, though the source is the same."""
+    listed = subprocess.run(["git", "ls-files", "-z"], cwd=repo, capture_output=True, check=True)
+    for name in listed.stdout.decode("utf-8").split("\0"):
+        path = repo / name
+        if name and path.is_file():
+            (into / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, into / name)
+    return into
+
+
+def pack(source: Path, crates: Iterable[str] = ORDER) -> Path:
+    """Pack each crate in a copy of the source, and give the folder that holds them."""
+    done = subprocess.run(
+        ["cargo", "package", "--locked", "--no-verify", "--target-dir", "target"]
+        + [arg for crate in crates for arg in ("-p", crate)],
+        cwd=source,
+    )
+    if done.returncode != 0:
+        raise common.Wrong(f"cargo package exited {done.returncode}")
+    return source / "target" / "package"
+
+
 def _held(release: Release, api: str, fetch: common.Fetch) -> Callable[[str], str | None]:
     def held(file: str) -> str | None:
         crate, version = release.crates[file]
@@ -135,19 +163,13 @@ def _held(release: Release, api: str, fetch: common.Fetch) -> Callable[[str], st
     return held
 
 
-def cargo_publish(release: Release) -> Callable[[str], None]:
-    """The real upload. cargo packs the crate again and uploads that, so the workspace's own
-    tarball is compared with the attested one first, and published only when they are the same
-    bytes."""
-    done = subprocess.run(
-        ["cargo", "package", "--locked", "--allow-dirty", "--no-verify"]
-        + [arg for crate in ORDER for arg in ("-p", crate)],
-        cwd=REPO,
-    )
-    if done.returncode != 0:
-        raise common.Wrong(f"cargo package exited {done.returncode}")
+def cargo_publish(release: Release, source: Path) -> Callable[[str], None]:
+    """The real upload, from a copy of the source. cargo packs the crate again and uploads that,
+    so what it packs is compared with the attested file first, and published only when they are
+    the same bytes."""
+    folder = pack(source)
     for file in release.order():
-        packed = REPO / "target" / "package" / file
+        packed = folder / file
         if not packed.is_file():
             raise common.Wrong(f"cargo package wrote no {packed}")
         got = common.sha256(packed.read_bytes())
@@ -158,8 +180,8 @@ def cargo_publish(release: Release) -> Callable[[str], None]:
 
     def upload(file: str) -> None:
         crate, _ = release.crates[file]
-        command = ["cargo", "publish", "-p", crate, "--locked", "--allow-dirty", "--no-verify"]
-        done = subprocess.run(command, cwd=REPO)
+        command = ["cargo", "publish", "-p", crate, "--locked", "--no-verify"]
+        done = subprocess.run(command, cwd=source)
         if done.returncode != 0:
             raise common.Wrong(f"cargo publish -p {crate} exited {done.returncode}")
 
@@ -176,20 +198,36 @@ def publish(
     fetch: common.Fetch = common.fetch_url,
     out: common.Out = print,
 ) -> int:
-    try:
-        release = Release(folder, sums, metadata)
-        send = upload or cargo_publish(release)
-    except (SetError, common.Wrong) as error:
-        out(f"FAIL: {error}")
-        return 1
-    return common.publish_each(
-        release.order(),
-        _held(release, api, fetch),
-        release.checksum,
-        send,
-        registry=api,
-        out=out,
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            release = Release(folder, sums, metadata)
+            send = upload or cargo_publish(release, source_copy(REPO, Path(tmp) / "source"))
+        except (SetError, common.Wrong) as error:
+            out(f"FAIL: {error}")
+            return 1
+        return common.publish_each(
+            release.order(),
+            _held(release, api, fetch),
+            release.checksum,
+            send,
+            registry=api,
+            out=out,
+        )
+
+
+def pack_into(folder: Path, metadata: dict[str, Any]) -> int:
+    """The build's crates, and their sums, in a new folder."""
+    files = [tarball_name(crate, version) for crate, version in crate_set(metadata)]
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        packed = pack(source_copy(REPO, Path(tmp) / "source"))
+        for file in files:
+            shutil.copyfile(packed / file, folder / file)
+    sums = [f"{common.sha256((folder / file).read_bytes())}  {file}\n" for file in files]
+    (folder / "CRATE_SHA256SUMS").write_text("".join(sums), encoding="utf-8")
+    return 0
 
 
 def judge(release: Release, api: str, fetch: common.Fetch) -> Callable[[str], str]:
@@ -252,8 +290,6 @@ def _put_like_cargo(api: str, release: Release) -> Callable[[str], None]:
 
 
 def rehearse(metadata: dict[str, Any], out: common.Out = print) -> int:
-    import tempfile
-
     reg = common.sibling("loopback_registries")
     ok = True
     with tempfile.TemporaryDirectory() as tmp:
@@ -313,11 +349,12 @@ def rehearse(metadata: dict[str, Any], out: common.Out = print) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for verb in ("names", "publish", "readback", "rehearse"):
+    for verb in ("names", "pack", "publish", "readback", "rehearse"):
         p = sub.add_parser(verb)
         p.add_argument("--metadata", type=Path, help="`cargo metadata` output; else run offline")
-        if verb in ("publish", "readback"):
+        if verb in ("pack", "publish", "readback"):
             p.add_argument("--dir", type=Path, required=True)
+        if verb in ("publish", "readback"):
             p.add_argument("--sums", type=Path, required=True)
             p.add_argument("--api", default=API)
     ns = parser.parse_args(argv)
@@ -330,9 +367,11 @@ def main(argv: list[str] | None = None) -> int:
             for crate, version in crate_set(metadata):
                 print(tarball_name(crate, version))
             return 0
+        if ns.command == "pack":
+            return pack_into(ns.dir, metadata)
         if ns.command == "rehearse":
             return rehearse(metadata)
-    except SetError as error:
+    except (SetError, common.Wrong) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
     sums = ns.sums.read_text(encoding="utf-8")

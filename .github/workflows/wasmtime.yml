@@ -1,13 +1,13 @@
 name: wasmtime
 
-# Looks for a new Wasmtime every hour. When there is one, it moves the workspace to it on a branch
-# of its own, starts a full build there, and opens a pull request into dev. So a fix is already
-# being built and tested when the owner hears of it, and what is left is to merge and to tag.
+# Looks for a new Wasmtime four times an hour. When there is one, it moves the workspace to it on a
+# branch of its own, starts a full build there, and opens a pull request into dev. So a fix is
+# already being built and tested when the owner hears of it, and what is left is to merge and to tag.
 
 on:
   schedule:
     # Not on the hour, when GitHub's queue is longest.
-    - cron: "23 * * * *"
+    - cron: "8,23,38,53 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +25,8 @@ jobs:
       pull-requests: write
       # To start the build. GitHub starts no workflow for a branch that a workflow pushed.
       actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,47 +34,14 @@ jobs:
           persist-credentials: false
       - name: Look for a new Wasmtime
         id: watch
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          new="$(python3 -I release/wasmtime_watch.py)"
-          if [ -z "$new" ]; then
-            echo "dev has the newest Wasmtime"
-          elif [ -n "$(git ls-remote origin "refs/heads/wasmtime-$new")" ]; then
-            echo "the branch wasmtime-$new is there already"
-          else
-            echo "new=$new" >> "$GITHUB_OUTPUT"
-          fi
+          new="$(bash release/wasmtime_pr.sh look)"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup
         if: steps.watch.outputs.new != ''
       - name: Move the workspace, build it, and open the pull request
         if: steps.watch.outputs.new != ''
         env:
-          GH_TOKEN: ${{ github.token }}
           NEW: ${{ steps.watch.outputs.new }}
-        run: |
-          set -euo pipefail
-          python3 -I release/wasmtime_update.py "$NEW"
-          # A version that is out is never released twice, so the next one is made ready here.
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          if gh release view "wasiverse-v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            version="${version%.*}.$((${version##*.} + 1))"
-            python3 -I release/set_version.py "$version"
-          fi
-          branch="wasmtime-$NEW"
-          git switch -c "$branch"
-          git -c user.name="github-actions[bot]" \
-            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit --all --message "Wasmtime $NEW"
-          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$branch"
-          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
-          cat > body.md <<BODY
-          Wasmtime $NEW is out: https://github.com/bytecodealliance/wasmtime/releases/tag/v$NEW
-
-          This moves the workspace to it and makes $version the next version. A full build of this
-          branch has started. When it passes, merge this into dev, merge dev into main, and tag
-          main \`wasiverse-v$version\`. The release takes the files this build made.
-          BODY
-          gh pr create --repo "$GITHUB_REPOSITORY" --base dev --head "$branch" \
-            --title "Wasmtime $NEW" --body-file body.md --assignee "$GITHUB_REPOSITORY_OWNER"
+        run: bash release/wasmtime_pr.sh open "$NEW"

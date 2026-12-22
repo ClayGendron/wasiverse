@@ -186,7 +186,7 @@ jobs:
         with:
           name: compiler
           path: target/release/wasiverse
-          retention-days: 1
+          retention-days: 7
           overwrite: true
 
   compile:
@@ -257,7 +257,7 @@ jobs:
             --release-tag "wasiverse-v${VERSION}" --out dist/artifacts.toml
           cp dist/artifacts.toml manifests/artifacts.toml
           cp dist/artifacts.toml crates/wasiverse-catalog/artifacts.toml
-          bash release/pack_crates.sh
+          python3 -I release/crates_release.py pack --dir dist/crates
       # Both copies, by their paths in the tree, so a job that downloads them has them in place.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -317,6 +317,23 @@ jobs:
       - name: Run them on the oldest glibc
         if: runner.os == 'Linux'
         run: bash release/check_container.sh "$PLATFORM" build/release-files
+      # The release signs the macOS command with a stricter runtime. A fault in what that runtime
+      # allows would first show after the tag, so a signature with no certificate tries it here.
+      - name: Run the macOS command under the hardened runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for kind in control entitled; do
+            mkdir -p "build/hardened/$kind"
+            cp "dist/built/$PLATFORM/wasiverse" "build/hardened/$kind/wasiverse"
+            chmod 755 "build/hardened/$kind/wasiverse"
+          done
+          codesign --force --sign - --options runtime build/hardened/control/wasiverse
+          codesign --force --sign - --options runtime \
+            --entitlements release/signing/wasiverse.entitlements build/hardened/entitled/wasiverse
+          sh release/signing/rehearse_macos.sh build/hardened/control/wasiverse \
+            build/hardened/entitled/wasiverse "$GITHUB_STEP_SUMMARY" build/release-files
       - name: Run install.ps1 under both PowerShells
         if: runner.os == 'Windows'
         shell: bash
@@ -367,7 +384,7 @@ jobs:
         with:
           name: test-libraries
           path: dist/test-libraries/
-          retention-days: 1
+          retention-days: 7
           overwrite: true
 
   python:

@@ -23,13 +23,16 @@ GH = """#!{python}
 import json, os, sys
 known = os.environ["TESTED"]
 runs = {{"artifacts": [], "total_count": 0}}
-if f"name=tested-{{known}}&" in sys.argv[2]:
+if sys.argv[1:3] == ["api", "--paginate"]:
+    out = {{"id": 1, "tag_name": os.environ["GITHUB_REF_NAME"], "draft": False, "assets": []}}
+    runs = [out] if os.environ.get("IS_OUT") else []
+elif f"name=tested-{{known}}&" in sys.argv[2]:
     run = {{"id": 77, "repository_id": 1, "head_repository_id": 1}}
     found = {{"id": 5, "expired": False, "created_at": "2026", "workflow_run": run}}
     runs = {{"artifacts": [found], "total_count": 1}}
 elif sys.argv[2].endswith("/runs/77"):
     runs = {{"path": ".github/workflows/build.yml", "status": "completed", "conclusion": "success",
-            "event": "push", "id": 77}}
+            "event": "push", "id": 77, "head_commit": {{"tree_id": known}}}}
 print(json.dumps(runs))
 """
 
@@ -40,7 +43,7 @@ class Tree:
     def __init__(self, root: Path, version: str) -> None:
         self.root = root
         (root / "release").mkdir(parents=True)
-        for name in ("plan_release.sh", "platforms.py", "tested_build.py"):
+        for name in ("plan_release.sh", "platforms.py", "tested_build.py", "github_release.py"):
             shutil.copy(RELEASE / name, root / "release" / name)
         (root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
         (root / "gh").write_text(GH.format(python=sys.executable))
@@ -125,6 +128,22 @@ def test_a_tag_that_may_not_be_released_stops_at_once(
     done = Tree(tmp_path / "r", version).plan(at, tag, tested, PUBLISH="true")
     assert done.returncode != 0
     assert fault in done.stderr
+
+
+def test_a_source_that_dev_never_held_is_not_released(tmp_path: Path) -> None:
+    """main can move without dev, when its rules are off or passed by. The release still stops."""
+    tree = Tree(tmp_path / "r", "1.2.3")
+    tree.git("update-ref", "refs/remotes/origin/main", tree.commits["neither"])
+    done = tree.plan("neither", "wasiverse-v1.2.3", PUBLISH="true")
+    assert done.returncode != 0
+    assert "dev never held the source of wasiverse-v1.2.3" in done.stderr
+
+
+def test_a_release_that_is_out_is_not_made_again(tmp_path: Path) -> None:
+    tree = Tree(tmp_path / "r", "1.2.3")
+    done = tree.plan("main", "wasiverse-v1.2.3", PUBLISH="true", IS_OUT="1")
+    assert done.returncode != 0
+    assert "re-run the failed jobs of its own run" in done.stderr
 
 
 def test_a_candidate_is_released_from_dev(tmp_path: Path) -> None:

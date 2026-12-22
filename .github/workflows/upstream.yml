@@ -1,14 +1,20 @@
 name: upstream
 
 # Runs the test suites of CPython, NumPy, pandas, and the other packages inside the Python program.
-# They take much longer than a build, and what they test changes only with the program. So a build
-# runs them when it pins a new Python, and otherwise they run on dev each night.
+# They take much longer than a build. What they test changes with the program, so a build that pins
+# a new Python waits for them. It can also change with the engine, so they start beside the build of
+# a new Wasmtime, which does not wait. Otherwise they run on dev each night.
 
 on:
   workflow_call:
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:
+    inputs:
+      parallel:
+        description: How many suites run at once
+        type: string
+        default: "14"
 
 permissions: {}
 
@@ -50,7 +56,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 14
+      max-parallel: ${{ fromJSON(inputs.parallel || '14') }}
       matrix:
         shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
     steps:

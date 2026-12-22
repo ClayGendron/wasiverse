@@ -420,20 +420,32 @@ jobs:
           uv run --no-project python -I release/npm_release.py repository --dir release-assets \
             --root crates/wasiverse-node --repository "$REPOSITORY" --strict
           echo "sums=$(sha256sum release-assets/SHA256SUMS | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      # What publishes to npm is checked before anything is out, since a release cannot be taken back.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - run: python3 -I release/check_npm_publisher.py
       - name: Attest every file
+        id: attest
         if: github.ref_type == 'tag'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release-assets/*
-      - name: Verify every attestation, as a user would
+      # Every file against the attestation as it was made, and one against what GitHub serves, as a
+      # user would ask. Asking GitHub for each file took minutes.
+      - name: Verify the attestation of every file
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail
-          find release-assets -type f -print0 | xargs -0 -P 8 -I '{}' gh attestation verify '{}' \
-            --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" --deny-self-hosted-runners \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          verify=(--repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml")
+          find release-assets -type f -print0 \
+            | xargs -0 -P 8 -I '{}' gh attestation verify '{}' --bundle "$BUNDLE" "${verify[@]}"
+          gh attestation verify release-assets/SHA256SUMS "${verify[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
