@@ -116,6 +116,10 @@ pub struct ProgramEntry {
     pub snapshots: bool,
     #[serde(default)]
     pub release_tag: Option<String>,
+    /// The release that holds the precompiled `.cwasm` files, when it is not `release_tag`. A new
+    /// Wasmtime needs new ones of a program that did not change.
+    #[serde(default)]
+    pub precompiled_tag: Option<String>,
     pub description: String,
     #[serde(default)]
     pub files: Vec<ArtifactFile>,
@@ -229,6 +233,9 @@ impl CatalogManifest {
             if let Some(tag) = &program.release_tag {
                 plain_name("release_tag", tag)?;
             }
+            if let Some(tag) = &program.precompiled_tag {
+                plain_name("precompiled_tag", tag)?;
+            }
             for file in &program.files {
                 validate_hex_sha256(&file.sha256, &file.asset_name)?;
                 plain_name("asset_name", &file.asset_name)?;
@@ -276,7 +283,11 @@ impl CatalogManifest {
         let base = base_override
             .unwrap_or(&self.base_url)
             .trim_end_matches('/');
-        let tag = program.release_tag.as_deref().unwrap_or(&self.release_tag);
+        let precompiled = program.precompiled_tag.as_deref();
+        let tag = precompiled
+            .filter(|_| file.role == "cwasm")
+            .or(program.release_tag.as_deref())
+            .unwrap_or(&self.release_tag);
         format!("{base}/{tag}/{}", file.asset_name)
     }
 
@@ -854,6 +865,69 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                 "crates/wasiverse-catalog/artifacts.toml is out of sync with manifests/artifacts.toml"
             );
         }
+    }
+
+    /// A catalog of one program, with `line` among the program's own lines.
+    fn one_program_with(line: &str) -> String {
+        let zeros = "0".repeat(64);
+        format!(
+            r#"schema_version = 1
+release_tag = "whole"
+wasmtime_version = "1.2.3"
+base_url = "https://example.com/dl/"
+
+[[programs]]
+name = "demo"
+tier = 1
+version = "1"
+license = "MIT"
+exec_model = "command"
+release_tag = "programs-1"
+description = "A demo."
+{line}
+
+[[programs.files]]
+role = "plain"
+local_path = "demo/demo.wasm"
+asset_name = "demo.wasm"
+sha256 = "{zeros}"
+size_bytes = 1
+
+[[programs.files]]
+role = "cwasm"
+local_path = "demo/demo.cwasm"
+asset_name = "demo.cwasm.zst"
+sha256 = "{zeros}"
+size_bytes = 1
+compressed_sha256 = "{zeros}"
+platform = "linux-x86_64"
+cpu_profile = "portable"
+guest_role = "plain"
+"#
+        )
+    }
+
+    #[test]
+    fn precompiled_files_can_come_from_a_later_release_than_their_program() {
+        for (line, compiled_from) in [
+            (r#"precompiled_tag = "engine-2""#, "engine-2"),
+            ("", "programs-1"),
+        ] {
+            let m = CatalogManifest::from_toml_str(&one_program_with(line)).unwrap();
+            let demo = m.resolve_program("demo").unwrap();
+            let compiled = demo.precompiled_for("linux-x86_64", "portable").unwrap();
+            assert_eq!(
+                m.asset_url(demo, demo.primary_guest_file().unwrap(), None),
+                "https://example.com/dl/programs-1/demo.wasm"
+            );
+            assert_eq!(
+                m.asset_url(demo, compiled, None),
+                format!("https://example.com/dl/{compiled_from}/demo.cwasm.zst")
+            );
+        }
+        let climbs = one_program_with(r#"precompiled_tag = "../engine-2""#);
+        let err = CatalogManifest::from_toml_str(&climbs).unwrap_err();
+        assert!(err.to_string().contains("precompiled_tag"), "{err}");
     }
 
     #[test]

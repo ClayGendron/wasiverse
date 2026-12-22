@@ -680,6 +680,7 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
             sessions: false,
             snapshots: false,
             release_tag: None,
+            precompiled_tag: None,
             description: "test".to_string(),
             files: vec![
                 ArtifactFile {
@@ -799,6 +800,7 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
             sessions: false,
             snapshots: false,
             release_tag: None,
+            precompiled_tag: None,
             description: "test".to_string(),
             files: vec![
                 ArtifactFile {
