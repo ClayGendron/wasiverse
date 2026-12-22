@@ -4,6 +4,7 @@
 //! own type, so the engine below may change its own without changing what a caller reads.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::error::Error;
 
@@ -69,16 +70,16 @@ impl SnapshotOrigin {
 }
 
 /// A program's memory, kept to start a session or a run of the same program from, with where it
-/// came from. It is checked when it is made and when it is loaded.
+/// came from. It is checked when it is made and when it is loaded. A clone shares its memory.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     engine: wasiverse_core::snapshot::Snapshot,
-    origin: SnapshotOrigin,
+    origin: Arc<SnapshotOrigin>,
 }
 
 impl Snapshot {
     pub(crate) fn of(engine: wasiverse_core::snapshot::Snapshot) -> Self {
-        let origin = SnapshotOrigin::of(engine.origin());
+        let origin = Arc::new(SnapshotOrigin::of(engine.origin()));
         Self { engine, origin }
     }
 
@@ -95,6 +96,11 @@ impl Snapshot {
     /// The program's linear memory when the snapshot was taken.
     pub fn memory(&self) -> &[u8] {
         self.engine.image()
+    }
+
+    /// The memory itself, for a start to read with no copy of its own.
+    pub(crate) fn shared_memory(&self) -> Arc<Vec<u8>> {
+        self.engine.shared_image()
     }
 
     /// Load a saved snapshot from `path`, checking that the file is private to its owner, that

@@ -227,6 +227,18 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     assert_eq!((out.exit_code, out.stdout), (Some(0), b"one;".to_vec()));
 }
 
+/// A clone of a snapshot is a second name for one memory, so handing one to a start copies none
+/// of its bytes.
+#[test]
+fn a_clone_of_a_snapshot_shares_its_memory() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let image = wv
+        .make_snapshot("toy", "one;", SessionOptions::default())
+        .unwrap();
+    assert_eq!(image.clone().memory().as_ptr(), image.memory().as_ptr());
+}
+
 #[test]
 fn one_programs_image_is_refused_by_name_for_another() {
     let store = TempDir::new().unwrap();

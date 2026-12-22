@@ -12,6 +12,7 @@ use flate2::write::ZlibEncoder;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use wasiverse_catalog::sha256_hex;
 
@@ -120,11 +121,12 @@ struct SnapshotFileHeader {
     origin: SnapshotOrigin,
 }
 
-/// Immutable captured linear memory image paired with its validated origin metadata.
+/// Immutable captured linear memory image paired with its validated origin metadata. A clone
+/// shares both, since the image can be hundreds of megabytes and the origin holds its code.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    image: Vec<u8>,
-    origin: SnapshotOrigin,
+    image: Arc<Vec<u8>>,
+    origin: Arc<SnapshotOrigin>,
 }
 
 impl Snapshot {
@@ -153,7 +155,10 @@ impl Snapshot {
         }
         origin.memory_sha256 = digest;
         origin.memory_bytes = image.len();
-        Ok(Self { image, origin })
+        Ok(Self {
+            image: Arc::new(image),
+            origin: Arc::new(origin),
+        })
     }
 
     /// This snapshot, recorded as made by running `code` once. A program with no start step of
@@ -161,14 +166,20 @@ impl Snapshot {
     /// snapshot is still one made from that code, and says so as any program's does. The fuel
     /// the code used is kept as it was recorded.
     pub fn made_from_code(mut self, code: &str) -> Self {
-        self.origin.made_from = "code".to_string();
-        self.origin.code = code.to_string();
-        self.origin.code_sha256 = sha256_hex(code.as_bytes());
+        let origin = Arc::make_mut(&mut self.origin);
+        origin.made_from = "code".to_string();
+        origin.code = code.to_string();
+        origin.code_sha256 = sha256_hex(code.as_bytes());
         self
     }
 
     pub fn image(&self) -> &[u8] {
         &self.image
+    }
+
+    /// The image itself, for a start to read with no copy of its own.
+    pub fn shared_image(&self) -> Arc<Vec<u8>> {
+        Arc::clone(&self.image)
     }
 
     pub fn origin(&self) -> &SnapshotOrigin {
@@ -229,7 +240,7 @@ impl Snapshot {
         let header = SnapshotFileHeader {
             format: SNAPSHOT_FORMAT_VERSION,
             codec: "zlib".to_string(),
-            origin: self.origin.clone(),
+            origin: SnapshotOrigin::clone(&self.origin),
         };
         let header_json = serde_json::to_vec(&header).map_err(|e| {
             CoreError::SnapshotMismatch(format!("failed serializing snapshot header: {e}"))
@@ -249,7 +260,7 @@ impl Snapshot {
         payload.push(b'\n');
         {
             let mut encoder = ZlibEncoder::new(&mut payload, Compression::fast());
-            encoder.write_all(&self.image)?;
+            encoder.write_all(self.image())?;
             encoder.finish()?;
         }
 
@@ -347,8 +358,8 @@ impl Snapshot {
             )));
         }
         Ok(Self {
-            image,
-            origin: header.origin,
+            image: Arc::new(image),
+            origin: Arc::new(header.origin),
         })
     }
 }

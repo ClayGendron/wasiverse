@@ -150,7 +150,7 @@ pub fn prepare_run_judged(
         select_entrypoint(prepared.entry.exec_model, &guest_role)
     };
     if let Some(image) = start {
-        cfg.snapshot_image = Some(image.memory().to_vec());
+        cfg.snapshot_image = Some(image.shared_memory());
     }
     Ok(prepared)
 }
@@ -198,7 +198,7 @@ pub fn prepare_session_judged(
     let (prepared, _, provenance) =
         prepare_guest(engine, store, name, grants, judge, &mut parts, start, use_)?;
     if let Some(image) = start {
-        cfg.snapshot_image = Some(image.memory().to_vec());
+        cfg.snapshot_image = Some(image.shared_memory());
     }
     Ok(PreparedSession {
         program: prepared,
@@ -720,7 +720,7 @@ mod tests {
             "schema_version = 1\nrelease_tag = \"t\"\nwasmtime_version = \"51.0.2\"\n\
              base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"{name}\"\n\
              tier = 1\nversion = \"3.15.0\"\nlicense = \"x\"\nexec_model = \"command\"\n\
-             description = \"x\"\n"
+             description = \"x\"\nsessions = true\nsnapshots = true\n"
         );
         std::fs::create_dir_all(dir.join("t").join(name)).unwrap();
         for (role, file, bytes) in files {
@@ -784,5 +784,50 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fs.read_at(opened.handle, 0, 1024).unwrap(), checked);
+    }
+
+    #[test]
+    fn a_run_and_a_session_are_handed_the_snapshots_own_memory() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let module: &[u8] = b"\0asm\x01\0\0\0";
+        let store = store_of(dir.path(), "toy", &[("reactor", "toy.wasm", module)]);
+        let memory = vec![7; wasiverse_core::snapshot::SNAPSHOT_PAGE_BYTES];
+        let made_by = SnapshotProvenance {
+            program: "toy".to_string(),
+            binary_sha256: wasiverse_catalog::sha256_hex(module),
+            ..SnapshotProvenance::default()
+        };
+        let origin = made_by.checkpoint_origin(&memory);
+        let image =
+            Snapshot::of(wasiverse_core::snapshot::Snapshot::from_raw(memory, origin).unwrap());
+        let engine = SandboxEngine::new(
+            wasiverse_core::config::PoolConfig::on_demand(),
+            wasiverse_core::cache::CacheConfig {
+                dir: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let judge = GrantJudgeContext::default();
+        let start = Some(&image);
+
+        let mut run = RunConfig::default();
+        prepare_run_judged(&engine, &store, "toy", &[], &judge, &mut run, start, false).unwrap();
+        let mut session = SessionConfig::default();
+        prepare_session_judged(
+            &engine,
+            &store,
+            "toy",
+            &[],
+            &judge,
+            &mut session,
+            start,
+            false,
+        )
+        .unwrap();
+
+        for handed in [run.snapshot_image, session.snapshot_image] {
+            assert_eq!(handed.unwrap().as_ptr(), image.memory().as_ptr());
+        }
     }
 }
