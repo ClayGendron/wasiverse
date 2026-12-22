@@ -179,6 +179,14 @@ def test_what_the_tests_switch_on_is_in_no_build_that_ships() -> None:
     assert "test_libraries" not in json.dumps(_jobs("build.yml")["host"])
 
 
+def test_the_addon_is_tested_on_every_platform() -> None:
+    """A Node addon is its own build on each system, and one system's pass says nothing of
+    another's."""
+    rust = _jobs("build.yml")["rust"]
+    (step,) = (s for s in rust["steps"] if "wasiverse-node/test" in s.get("run", ""))
+    assert "if" not in step and "fromJSON" in rust["strategy"]["matrix"]
+
+
 def test_uv_is_installed_in_one_place() -> None:
     for path in FILES:
         has = "astral-sh/setup-uv" in path.read_text(encoding="utf-8")

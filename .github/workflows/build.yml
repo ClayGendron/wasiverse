@@ -122,7 +122,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.tested == ''
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:
@@ -155,6 +155,20 @@ jobs:
           # A program that embeds wasiverse beside an engine of its own.
           cargo test --locked --manifest-path examples/embedder_check/Cargo.toml
           cargo run --locked --manifest-path examples/embedder_check/Cargo.toml
+      - name: Test the addon under Node
+        shell: bash
+        env:
+          WASIVERSE_REQUIRE_PLANTED_PANIC: "1"
+        run: |
+          set -euo pipefail
+          cargo build --locked -p wasiverse-node --features test-switches,test-panic
+          case "$RUNNER_OS" in
+            Windows) library=wasiverse_node.dll ;;
+            macOS) library=libwasiverse_node.dylib ;;
+            *) library=libwasiverse_node.so ;;
+          esac
+          cp "target/debug/$library" crates/wasiverse-node/wasiverse.node
+          for file in crates/wasiverse-node/test/*.test.mjs; do node --test "$file"; done
       - name: Test on the real programs
         if: matrix.full_tests
         shell: bash
