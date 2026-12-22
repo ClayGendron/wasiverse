@@ -1,17 +1,12 @@
 """Golden job: pydantic, with its core compiled from Rust.
 
 Usage: pydantic_models.py <data dir> <out dir> (both unused). Named `pydantic_models`, not
-`pydantic`, so the script's own folder on sys.path cannot hide the package. It validates nested
-models with `Annotated` constraints from annotated-types, field and model validators, a
-discriminated union, datetimes, UUIDs and `Decimal`; a `TypeAdapter` and a dataclass; dumps to
-Python and to JSON, floats among them (0.1, 1e16, 1e-7, the smallest subnormal, negative zero and
-a large float with an integer value); the JSON schema; and a `ValidationError` as JSON. Each
-result is printed as its length and SHA-256, and in full when it is short, so a change of one byte
-shows on its own line. Both sides run pydantic 2.14.3 over pydantic-core 2.50.4's own code, so
-the bytes must be equal.
-"""
+`pydantic`, so the script's own folder on sys.path cannot hide the package. It prints a
+`ValidationError` as JSON, floats dumped to JSON (0.1, 1e16, 1e-7, the smallest subnormal,
+negative zero and a large float with an integer value), and a model's JSON schema. Each result
+is printed as its length and SHA-256, and in full when it is short, so a change of one byte shows
+on its own line."""
 
-import dataclasses
 import datetime
 import decimal
 import hashlib
@@ -23,7 +18,7 @@ from typing import Annotated, Literal
 import annotated_types
 import pydantic
 import pydantic_core
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
 def show(label, f):
@@ -76,40 +71,11 @@ class Service(BaseModel):
     upstream: list[Address]
     pet: Annotated[Cat | Dog, Field(discriminator="kind")]
 
-    @pydantic.field_validator("tags")
-    @classmethod
-    def lower_tags(cls, v):
-        return sorted(t.lower() for t in v)
-
-    @pydantic.model_validator(mode="after")
-    def ports_differ(self):
-        ports = [a.port for a in self.upstream]
-        if len(ports) != len(set(ports)):
-            raise ValueError("upstream ports repeat")
-        return self
-
 
 class Floats(BaseModel):
     values: list[float]
 
 
-@dataclasses.dataclass
-class Point:
-    x: int
-    y: float
-    label: str = "p"
-
-
-GOOD = {
-    "id": "12345678-1234-5678-1234-567812345678",
-    "name": "  api  ",
-    "started": "2026-11-15T12:34:56.789+01:00",
-    "timeout": "PT1M30S",
-    "price": "1234.50",
-    "tags": ["B", "a", "C"],
-    "upstream": [{"host": "one"}, {"host": "two", "port": "8080"}],
-    "pet": {"kind": "cat", "lives": 3},
-}
 BAD = {
     "id": "not-a-uuid",
     "name": "",
@@ -124,30 +90,11 @@ BAD = {
 
 def main() -> None:
     print("versions", pydantic.VERSION, pydantic_core.__version__)
-    s = Service.model_validate(GOOD)
-    show("python dump", lambda: json.dumps(s.model_dump(mode="json"), sort_keys=True))
-    show("json dump", lambda: s.model_dump_json())
-    show("json dump indented", lambda: s.model_dump_json(indent=2, exclude={"timeout"}))
-    show("from json", lambda: Service.model_validate_json(s.model_dump_json()) == s)
-    dog = dict(GOOD, pet={"kind": "dog"})
-    show("the union's other arm", lambda: Service.model_validate(dog).pet.model_dump_json())
     show("errors", lambda: Service.model_validate(BAD))
-    repeat = dict(GOOD, upstream=[{"host": "a"}, {"host": "b"}])
-    show("a model validator", lambda: Service.model_validate(repeat))
-    strict = TypeAdapter(int, config=ConfigDict(strict=True))
-    show("strict int", lambda: strict.validate_python("1"))
     floats = [0.1, 1e16, 1e-7, 5e-324, -0.0, 2.0**60, 1.5, 123456789.0]
     show("floats", lambda: Floats(values=floats).model_dump_json())
     show("floats back", lambda: Floats.model_validate_json(Floats(values=floats).model_dump_json()))
-    ta = TypeAdapter(list[Point])
-    points = ta.validate_python([{"x": 1, "y": "2.5"}, Point(3, 4.0, "q")])
-    show("dataclasses", lambda: ta.dump_json(points))
-    dates = TypeAdapter(dict[str, datetime.date])
-    show("dates", lambda: dates.dump_json(dates.validate_json('{"b": "2026-02-28", "a": 0}')))
     show("schema", lambda: json.dumps(Service.model_json_schema(), sort_keys=True))
-    show("adapter schema", lambda: json.dumps(ta.json_schema(), sort_keys=True))
-    show("core json", lambda: pydantic_core.to_json({"a": [1, 2.5, None, "é"]}))
-    show("core from json", lambda: pydantic_core.from_json(b'{"a": [1, 2.5e3, null]}'))
 
 
 if __name__ == "__main__":

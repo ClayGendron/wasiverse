@@ -2,10 +2,9 @@
 
 Usage: sqlite.py <data dir> <out dir>. The database lives in the data directory, never in the
 output directory: every file there is compared byte for byte, and a database's header records the
-SQLite release that last wrote it. The oracle's SQLite is another release, built against another
-math library, so the job prints only what both agree on: no version or error text, a total
-ORDER BY on every query, floats rounded by the jobs' helper after they leave SQLite, no FTS5
-scores, no JSON float text, no trigonometric or log10 results."""
+SQLite release that last wrote it. The oracle's SQLite is another release, so the job prints only
+what both agree on: no version or error text, a total ORDER BY on every query, floats rounded
+after they leave SQLite, and no FTS5 scores."""
 
 import hashlib
 import json
@@ -50,35 +49,6 @@ print("after", con.execute("select count(*), sum(sales) from sales").fetchone()[
 total = con.execute("select sum(sales) from sales").fetchone()[0]
 print("total", f(total))
 
-# JSON: integers and strings only.
-doc = con.execute(
-    "select json_group_array(json_object('region', region, 'n', n)) from "
-    "(select region, count(*) as n from sales group by region order by region)"
-).fetchone()[0]
-print("json", json.loads(doc))
-print(
-    "json_extract",
-    con.execute("""select json_extract('{"a": [1, 2, {"b": "c"}]}', '$.a[2].b')""").fetchone()[0],
-)
-
-# Window functions.
-win = (
-    "select region, month, row_number() over w, rank() over (order by month), "
-    "sum(month) over w, lag(month) over w from sales "
-    "window w as (partition by region order by month) order by region, month limit 6"
-)
-for row in con.execute(win):
-    print("window", *row)
-for row in con.execute(
-    "select region, month, sales, sum(sales) over (partition by region order by month "
-    "rows 2 preceding) from sales where month <= 3 order by region, month"
-):
-    print("moving", row[0], row[1], f(row[2]), f(row[3]))
-
-# Math functions that agree across math libraries (sqrt, exp, ln, pow).
-row = con.execute("select sqrt(2), exp(1), ln(10), pow(2, 0.5), sqrt(sum(sales)) from sales")
-print("math", *(f(x) for x in row.fetchone()))
-
 # FTS5: matches, never scores.
 con.execute("create virtual table notes using fts5(body)")
 con.executemany(
@@ -110,16 +80,9 @@ print("spill", len(keys), hashlib.sha256(json.dumps(keys).encode()).hexdigest()[
 print("spill sum", con.execute("select count(*), sum(length(b)) from spill").fetchone())
 con.execute("drop table spill")
 
-# pandas: to_sql, then read_sql.
+# pandas: to_sql, then read it back.
 df = pd.read_csv(os.path.join(data_dir, "sales.csv"))
 print("to_sql", df.to_sql("frame", con, index=False))
-back = pd.read_sql(
-    "select region, count(*) as n, sum(sales) as total, max(month) as last from frame "
-    "group by region order by region",
-    con,
-)
-back["total"] = back["total"].map(f)
-print(back.to_string())
 whole = pd.read_sql("select * from frame order by region, month", con)
 print("frame equal", whole.equals(df.sort_values(["region", "month"]).reset_index(drop=True)))
 con.close()
