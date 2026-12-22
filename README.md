@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wasiverse-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/wasiverse-light.svg">
-    <img alt="WASIVERSE" width="538" src="docs/assets/wasiverse.svg">
+    <img alt="WASIVERSE" width="538" src="docs/assets/wasiverse-light.svg">
   </picture>
 </p>
 

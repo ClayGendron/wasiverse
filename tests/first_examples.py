@@ -2,8 +2,8 @@
 made with no request: the guests this tree built are installed from their folder, and the Python
 set this tree staged is linked in place.
 
-The command's output for each example is recorded once in `expected/first_examples.json`; the
-checks hold the command to it, and the conformance suite holds every library to the command.
+The output of each example is recorded once in `expected/first_examples.json`, and the conformance
+suite holds every library, and the command, to it.
 """
 
 from __future__ import annotations
@@ -193,12 +193,3 @@ def command_argv(command: Path, store: Path, ex: Example) -> list[str]:
 def expected() -> dict[str, dict[str, object]]:
     """The command's recorded output for each program's first example."""
     return dict(json.loads(EXPECTED.read_text(encoding="utf-8")))
-
-
-def as_record(ex: Example, status: int | None, stdout: bytes, stderr: bytes) -> dict[str, object]:
-    return {
-        "argv": list(ex.argv),
-        "exit_code": status,
-        "stdout": stdout.decode("utf-8"),
-        "stderr": stderr.decode("utf-8"),
-    }

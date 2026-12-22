@@ -105,8 +105,7 @@ EXAMPLES = [
 ]
 
 WORDMARK = "WASIVERSE"
-WORDMARK_FILLS = {"wasiverse.svg": "#1f2328", "wasiverse-light.svg": "#1f2328"}
-WORDMARK_FILLS["wasiverse-dark.svg"] = "#f0f6fc"
+WORDMARK_FILLS = {"wasiverse-light.svg": "#1f2328", "wasiverse-dark.svg": "#f0f6fc"}
 WORDMARK_DIR = ROOT / "docs" / "assets"
 # What a drawing that loads and runs nothing never holds, and the only elements it is made of.
 WORDMARK_REFUSED = ("<text", "<script", "<foreignObject", "<image", "@media", "@font-face")

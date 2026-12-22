@@ -17,8 +17,7 @@ from tests._fixtures import REPO_ROOT, absent
 
 LINT = "WASIVERSE_REQUIRE_RELEASE_LINT"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-# Another product's workflows, which are not held to these rules.
-OURS = sorted(p for p in WORKFLOWS.glob("*.yml") if not p.name.startswith("wasi-python-"))
+OURS = sorted(WORKFLOWS.glob("*.yml"))
 ACTIONS = sorted((REPO_ROOT / ".github" / "actions").glob("*/action.yml"))
 FILES = [*OURS, *ACTIONS]
 

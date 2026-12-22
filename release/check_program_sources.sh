@@ -15,4 +15,4 @@ for program in utils js; do
   cargo "+$rust" clippy --locked --manifest-path "guests/$program/Cargo.toml" --target wasm32-wasip1 -- -D warnings
 done
 uv run --no-project python -I guests/check_licenses.py --static-only
-uv run --no-project python -I guests/verify_patches.py --drafts-only
+uv run --no-project python -I guests/verify_patches.py --recorded

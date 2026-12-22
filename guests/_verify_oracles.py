@@ -463,12 +463,6 @@ def verify_perl_full_oneliners(
     """Run all 226 migrated Perl one-liner cases (221 native differential + 5 CPAN)."""
     tests_dir = repo_root / "guests" / "perl" / "tests"
     cases_doc = tomllib.loads((tests_dir / "oneliner_cases.toml").read_text())
-    diffs_doc = tomllib.loads((tests_dir / "known_differences.toml").read_text())
-    known: dict[str, set[str]] = {}
-    for d in diffs_doc.get("difference", []):
-        hosts = d.get("hosts")
-        if not hosts or sys.platform in hosts:
-            known[d["id"]] = set(d.get("fields", []))
     fixtures = cases_doc.get("fixtures", {})
     cases = cases_doc.get("case", [])
     passed = 0
@@ -508,14 +502,10 @@ def verify_perl_full_oneliners(
                 input=stdin_bytes,
                 capture_output=True,
             )
-            allowed = known.get(cid, set())
             n_out = nat.stdout.replace(str(nat_dir).encode(), b"/work")
-            if "exit_code" not in allowed:
-                assert nat.returncode == w.exit_code, (cid, nat.returncode, w.exit_code, w.stderr)
-            if "stdout" not in allowed:
-                assert n_out == w.stdout, (cid, n_out, w.stdout, w.stderr)
-            if "files" not in allowed:
-                assert _snapshot_tree(nat_dir) == _snapshot_tree(wasi_dir), cid
+            assert nat.returncode == w.exit_code, (cid, nat.returncode, w.exit_code, w.stderr)
+            assert n_out == w.stdout, (cid, n_out, w.stdout, w.stderr)
+            assert _snapshot_tree(nat_dir) == _snapshot_tree(wasi_dir), cid
             passed += 1
     assert passed == len(cases) and passed >= 220, (passed, len(cases))
     return (passed, len(cases))

@@ -1,9 +1,9 @@
-"""Verify every carried guest patch has an upstream PR draft and applies cleanly to pinned source.
+"""Verify that every carried guest patch is recorded in the catalog and applies to pinned source.
 
-Checks every `guests/<name>/patches/*.patch` file:
-1. Requires a matching upstream PR draft in the upstream patch drafts folder.
-2. Unpacks the guest's pinned upstream source into a temporary tree, applies the recorded patches
-   in lexicographical order, and confirms zero unrecorded modifications or fuzz failures.
+Unpacks each guest's pinned upstream source into a temporary tree, and applies the patches under
+`guests/<name>/patches/` in the order of their names, with no fuzz. With `--recorded`, only the
+SHA-256 the catalog records for each patch is checked, which needs no source. `--tree <guest> <dir>`
+compares a build's own tree with the pinned source and its patches.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUESTS_DIR = REPO_ROOT / "guests"
 DOWNLOADS_DIR = REPO_ROOT / "downloads"
-DRAFTS_DIR = GUESTS_DIR / "upstream-drafts"
 
 # Map each guest directory to its pinned tarball (or list of pinned raw files) under downloads/.
 GUEST_SOURCES: dict[str, tuple[str, list[str]]] = {
@@ -91,15 +90,11 @@ def _unpack_guest(guest: str, dest: Path, pins: dict[str, str]) -> Path:
     return src_dir
 
 
-def verify_guest(guest: str, pins: dict[str, str], *, drafts_only: bool = False) -> list[str]:
+def verify_guest(guest: str, pins: dict[str, str]) -> list[str]:
     errors: list[str] = []
     patch_dir = GUESTS_DIR / guest / "patches"
     patches = sorted(patch_dir.glob("*.patch")) if patch_dir.is_dir() else []
-    for p in patches:
-        draft = DRAFTS_DIR / f"{guest}-{p.stem}.md"
-        if not draft.is_file():
-            errors.append(f"missing upstream PR draft {draft.relative_to(REPO_ROOT)} for {p.name}")
-    if not patches or drafts_only:
+    if not patches:
         return errors
     with tempfile.TemporaryDirectory(prefix=f"verify-patch-{guest}-") as tmp:
         src_dir = _unpack_guest(guest, Path(tmp), pins)
@@ -180,8 +175,8 @@ def main() -> int:
         print(f"TREE VERIFY PASS: {guest} ({target}) matches pinned source + recorded patches.")
         return 0
 
-    args = [a for a in argv if a != "--drafts-only"]
-    drafts_only = "--drafts-only" in argv
+    args = [a for a in argv if a != "--recorded"]
+    recorded_only = "--recorded" in argv
     selected = args or list(GUEST_SOURCES.keys())
     errors: list[str] = []
     patch_count = 0
@@ -191,7 +186,8 @@ def main() -> int:
         pdir = GUESTS_DIR / guest / "patches"
         if pdir.is_dir():
             patch_count += len(list(pdir.glob("*.patch")))
-        errors.extend(verify_guest(guest, pins, drafts_only=drafts_only))
+        if not recorded_only:
+            errors.extend(verify_guest(guest, pins))
     # Verify every carried patch is recorded with exact SHA-256 in manifests/artifacts.toml.
     import tomllib
 
@@ -211,18 +207,11 @@ def main() -> int:
                 errors.append(f"carried patch {rel} missing from manifests/artifacts.toml")
             elif _sha256_file(p) != want_sha:
                 errors.append(f"SHA-256 mismatch in manifests/artifacts.toml for {rel}")
-    # Also ensure no orphan PR drafts exist without matching guest patch files.
-    if DRAFTS_DIR.is_dir():
-        for draft in sorted(DRAFTS_DIR.glob("*.md")):
-            guest_name, _, stem = draft.stem.partition("-")
-            expected_patch = GUESTS_DIR / guest_name / "patches" / f"{stem}.patch"
-            if not expected_patch.is_file():
-                errors.append(f"orphan upstream PR draft {draft.relative_to(REPO_ROOT)}")
     if errors:
         for e in errors:
             print(f"PATCH VERIFY ERROR: {e}", file=sys.stderr)
         return 1
-    mode = "drafts" if drafts_only else "clean --fuzz=0 apply"
+    mode = "recorded" if recorded_only else "clean --fuzz=0 apply"
     joined = ", ".join(selected)
     print(f"PATCH VERIFY PASS ({mode}): {patch_count} carried patch(es) verified across {joined}.")
     return 0

@@ -297,8 +297,13 @@ def ini_python_files(text: str) -> tuple[str, ...]:
     return tuple(c.get("pytest", "python_files").split())
 
 
+def settings(package: str, directory: Path | None = None) -> str:
+    """The text of a package's pytest `.ini`. One with no file keeps every default of pytest's."""
+    ini = (directory or upstream.HERE) / f"{package}.ini"
+    return ini.read_text() if ini.is_file() else "[pytest]\n"
+
+
 def load(raw: dict, directory: Path | None = None) -> upstream.Config:
-    ini = (directory or upstream.HERE) / f"{raw['package']}.ini"
     inits = raw.get("package_inits", False)
     folders = tuple(raw["stage_folders"])
     generated = ancestors(folders) if inits is True else {}
@@ -348,7 +353,7 @@ def load(raw: dict, directory: Path | None = None) -> upstream.Config:
         doctest_runner=raw.get("doctest_runner", ""),
         doctest_checker=raw.get("doctest_checker", ""),
         docstring_flags=int(raw.get("docstring_flags", 0)),
-        python_files=ini_python_files(ini.read_text()) if ini.is_file() else (),
+        python_files=ini_python_files(settings(raw["package"], directory)),
         deselect_reason=raw.get("deselect_reason", ""),
         opt_in_skips=tuple(raw.get("opt_in_skips", [])),
         items={n: items_of(g) for n, g in raw.get("groups", {}).items() if items_of(g)},
@@ -1014,7 +1019,7 @@ class Session:
         judge_dir = root / "judge"
         judge_dir.mkdir()
         shutil.copyfile(places.IN_SANDBOX / DRIVER, judge_dir / DRIVER)
-        shutil.copyfile(upstream.HERE / f"{package}.ini", judge_dir / f"{package}.ini")
+        (judge_dir / f"{package}.ini").write_text(settings(package))
         left_out = stage(cfg, tree, allowed, root)
         if cfg.keys.test_source:
             errors = stage_extras(cfg, root)
