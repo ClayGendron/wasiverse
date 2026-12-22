@@ -57,8 +57,12 @@ cat > "$body" << BODY
 Wasmtime $new is out: https://github.com/bytecodealliance/wasmtime/releases/tag/v$new
 
 This moves the workspace to it and makes $(version) the next version. A full build of this branch
-has started. When it passes, merge this into dev, merge dev into main, and tag main
-\`wasiverse-v$(version)\`. The release takes the files this build made.
+has started. When it passes, press **Approve workflows to run** below. GitHub holds the checks of a
+pull request that a workflow opened until somebody does. The check then finds the finished build, and
+passes without building again. Pressed sooner, it builds everything a second time.
+
+Then merge this into dev, merge dev into main, and tag main \`wasiverse-v$(version)\`. The release
+takes the files this build made.
 
 The test suites of CPython, its packages, JavaScript, and Perl have started too, on the new
 engine. They take longer than the build, and nothing waits for them. Look at them before the tag

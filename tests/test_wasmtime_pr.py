@@ -28,6 +28,8 @@ if args[:2] == ["pr", "list"]:
 elif args[:2] == ["run", "list"]:
     print(state["runs"])
 elif args[:2] == ["pr", "create"]:
+    body = open(args[args.index("--body-file") + 1]).read()
+    print(json.dumps(body), file=open("{body}", "w"))
     sys.exit(1 if state.get("refuses") else 0)
 """
 
@@ -52,7 +54,9 @@ class Watched:
         self.calls = root / "calls"
         self.state = root / "state.json"
         gh = self.bin / "gh"
-        gh.write_text(GH.format(python=sys.executable, state=self.state, calls=self.calls))
+        self.body = root / "body"
+        given = {"state": self.state, "calls": self.calls, "body": self.body}
+        gh.write_text(GH.format(python=sys.executable, **given))
         gh.chmod(0o755)
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
         self.git("init", "-q", "-b", "dev")
@@ -118,6 +122,17 @@ def test_an_offer_moves_the_workspace_and_starts_its_build(tmp_path: Path) -> No
     (create,) = (call for call in watched.asked() if call[:2] == ["pr", "create"])
     assert create[create.index("--base") + 1] == "dev"
     assert create[create.index("--head") + 1] == "wasmtime-60.0.1"
+
+
+def test_an_offer_says_how_its_own_checks_are_started(tmp_path: Path) -> None:
+    """GitHub counts no build that a workflow started, and holds the checks of a pull request that
+    a workflow opened until somebody starts them."""
+    watched = Watched(tmp_path)
+    assert watched.run("open", "60.0.1").returncode == 0
+    said = " ".join(json.loads(watched.body.read_text()).split())
+    assert "Approve workflows to run" in said
+    # Started sooner, the check finds no finished build, and builds everything a second time.
+    assert said.index("When it passes") < said.index("Approve workflows to run")
 
 
 def test_a_version_that_is_not_out_is_kept(tmp_path: Path) -> None:

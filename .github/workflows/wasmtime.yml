@@ -1,14 +1,17 @@
 name: wasmtime
 
-# Looks for a new Wasmtime four times an hour. When there is one, it moves the workspace to it on a
-# branch of its own, starts a full build there, and opens a pull request into dev. So a fix is
-# already being built and tested when the owner hears of it, and what is left is to merge and to tag.
+# Looks for a new Wasmtime. When there is one, it moves the workspace to it on a branch of its own,
+# starts a full build there, and opens a pull request into dev. So a fix is already being built and
+# tested when the owner hears of it, and what is left is to merge and to tag.
+#
+# A timer on Cloudflare starts it four times an hour, since GitHub starts a schedule hours late.
+# release/timer/wrangler.jsonc says how the timer is put live.
 
 on:
-  schedule:
-    # Not on the hour, when GitHub's queue is longest.
-    - cron: "8,23,38,53 * * * *"
   workflow_dispatch:
+  schedule:
+    # Once a day, in case the timer has stopped, and to say so.
+    - cron: "23 10 * * *"
 
 concurrency:
   group: wasmtime
@@ -45,3 +48,15 @@ jobs:
         env:
           NEW: ${{ steps.watch.outputs.new }}
         run: bash release/wasmtime_pr.sh open "$NEW"
+      # GitHub mails the owner about a run that fails. The timer's own failures are only in its logs.
+      - name: Check that the timer still starts this job
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          started="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow wasmtime.yml \
+            --event workflow_dispatch --limit 20 --json createdAt \
+            --jq 'map(select((.createdAt | fromdateiso8601) > now - 7200)) | length')"
+          if [ "$started" = 0 ]; then
+            echo "::error::The timer has not started this job for two hours. Its GitHub token has probably expired. release/timer/wrangler.jsonc says how to renew it."
+            exit 1
+          fi
