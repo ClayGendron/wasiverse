@@ -187,6 +187,20 @@ def test_the_addon_is_tested_on_every_platform() -> None:
     assert "if" not in step and "fromJSON" in rust["strategy"]["matrix"]
 
 
+def test_each_crate_is_built_from_its_package() -> None:
+    """A version on crates.io is never replaced, and the upload builds nothing. So the build
+    unpacks every crate and builds it, which finds a file its package lacks."""
+    order = re.search(
+        r"^ORDER = \((.*?)\)", (REPO_ROOT / "release/crates_release.py").read_text(), re.M | re.S
+    )
+    assert order
+    crates = set(re.findall(r'"([\w-]+)"', order[1]))
+    (run,) = [s["run"] for s in _jobs("build.yml")["oldest-rust"]["steps"] if "run" in s]
+    (command,) = re.findall(r"^cargo .* package (.*)", run.replace("\\\n", " "), re.M)
+    assert set(re.findall(r"-p ([\w-]+)", command)) == crates
+    assert "--no-verify" not in command
+
+
 def test_uv_is_installed_in_one_place() -> None:
     for path in FILES:
         has = "astral-sh/setup-uv" in path.read_text(encoding="utf-8")

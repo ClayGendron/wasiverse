@@ -110,12 +110,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the published crates with the oldest Rust they claim
+      # crates.io never lets a version be replaced, so a crate whose package lacks a file is found
+      # here. cargo unpacks each package and builds it, and the upload does not build it again.
+      - name: Pack the published crates, and build each package with the oldest Rust they claim
         run: |
           set -euo pipefail
           rust="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
           rustup toolchain install "$rust" --profile minimal
-          cargo "+$rust" build --locked -p wasiverse -p wasiverse-core -p wasiverse-catalog \
+          cargo "+$rust" package --locked -p wasiverse -p wasiverse-core -p wasiverse-catalog \
             -p wasiverse-store -p wasiverse-wasi-p1
 
   rust:
