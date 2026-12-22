@@ -1,9 +1,11 @@
-"""Verify that every carried guest patch is recorded in the catalog and applies to pinned source.
+"""Check the patches the programs carry, and the source a build is about to compile.
 
-Unpacks each guest's pinned upstream source into a temporary tree, and applies the patches under
-`guests/<name>/patches/` in the order of their names, with no fuzz. With `--recorded`, only the
-SHA-256 the catalog records for each patch is checked, which needs no source. `--tree <guest> <dir>`
-compares a build's own tree with the pinned source and its patches.
+    python3 -I guests/verify_patches.py [--recorded]
+    python3 -I guests/verify_patches.py --tree <guest> <dir>
+
+The first holds every patch under `guests/<name>/patches/` to the SHA-256 the catalog records for
+it, which needs no source. `--recorded` says the same. `--tree` holds a build's own tree to the
+pinned source and those patches, byte for byte.
 """
 
 from __future__ import annotations
@@ -18,26 +20,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 GUESTS_DIR = REPO_ROOT / "guests"
 DOWNLOADS_DIR = REPO_ROOT / "downloads"
 
-# Map each guest directory to its pinned tarball (or list of pinned raw files) under downloads/.
-GUEST_SOURCES: dict[str, tuple[str, list[str]]] = {
-    "awk": ("tar", ["onetrueawk-20261106.tar.gz"]),
-    "sed": (
-        "files",
-        [
-            "freebsd-sed-14.2.0-compile.c",
-            "freebsd-sed-14.2.0-defs.h",
-            "freebsd-sed-14.2.0-extern.h",
-            "freebsd-sed-14.2.0-main.c",
-            "freebsd-sed-14.2.0-misc.c",
-            "freebsd-sed-14.2.0-process.c",
-            "freebsd-sed-14.2.0-POSIX",
-        ],
-    ),
-    "sqlite3": ("tar", ["sqlite-autoconf-3540100.tar.gz"]),
-    "rg": ("tar", ["ripgrep-16.0.0.tar.gz"]),
-    "jq": ("tar", ["jaq-v3.2.0.tar.gz"]),
-    "perl": ("tar", ["perl-5.42.3.tar.xz"]),
-    "js": ("tar", ["quickjs-ng-v0.18.0.tar.gz"]),
+# How the names of each guest's pinned sources begin, under downloads/ and in SHA256SUMS.
+SOURCES = {
+    "awk": "onetrueawk-",
+    "sed": "freebsd-sed-14.2.0-",
+    "sqlite3": "sqlite-autoconf-",
+    "rg": "ripgrep-",
+    "jq": "jaq-",
+    "perl": "perl-",
+    "js": "quickjs-ng-",
 }
 
 
@@ -48,76 +39,62 @@ def _sha256_file(path: Path) -> str:
 def _load_pins() -> dict[str, str]:
     pins: dict[str, str] = {}
     for line in (GUESTS_DIR / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
         parts = line.split()
-        pins[parts[1]] = parts[0]
+        if parts and not line.startswith("#"):
+            pins[parts[1]] = parts[0]
     return pins
 
 
-def _unpack_guest(guest: str, dest: Path, pins: dict[str, str]) -> Path:
-    kind, names = GUEST_SOURCES[guest]
+def source_names(guest: str) -> list[str]:
+    """The pinned files a guest is built from: one tarball, or sed's loose files. The pinned
+    tests of a source are not part of it."""
+    prefix = SOURCES[guest]
+    names = [n for n in _load_pins() if n.startswith(prefix) and not n.startswith(f"{prefix}test-")]
+    assert names, f"{guest}: no pinned source named {prefix}* in SHA256SUMS"
+    return names
+
+
+def patched_source(guest: str, dest: Path) -> Path:
+    """Unpack a guest's pinned source under `dest`, each file checked against its pin, and apply
+    its patches in the order of their names, with no fuzz."""
+    pins = _load_pins()
+    names = source_names(guest)
     for name in names:
         src = DOWNLOADS_DIR / name
         if not src.is_file():
             raise FileNotFoundError(f"missing pinned input {src}; run guests/download.sh")
         got = _sha256_file(src)
-        want = pins[name]
-        if got != want:
-            raise AssertionError(f"SHA-256 mismatch for {name}: {got} != {want}")
-    if kind == "tar":
-        src_dir = dest / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
+        if got != pins[name]:
+            raise AssertionError(f"SHA-256 mismatch for {name}: {got} != {pins[name]}")
+    tree = dest / "src"
+    tree.mkdir(parents=True)
+    if ".tar." in names[0]:
         subprocess.run(
-            [
-                "tar",
-                "-C",
-                str(src_dir),
-                "--strip-components=1",
-                "-xf",
-                str(DOWNLOADS_DIR / names[0]),
-            ],
+            ["tar", "-C", str(tree), "--strip-components=1", "-xf", str(DOWNLOADS_DIR / names[0])],
             check=True,
         )
-        return src_dir
-    src_dir = dest / "src"
-    src_dir.mkdir(parents=True, exist_ok=True)
-    prefix = f"freebsd-{guest}-14.2.0-"
-    for name in names:
-        short = name.removeprefix(prefix)
-        (src_dir / short).write_bytes((DOWNLOADS_DIR / name).read_bytes())
-    return src_dir
-
-
-def verify_guest(guest: str, pins: dict[str, str]) -> list[str]:
-    errors: list[str] = []
-    patch_dir = GUESTS_DIR / guest / "patches"
-    patches = sorted(patch_dir.glob("*.patch")) if patch_dir.is_dir() else []
-    if not patches:
-        return errors
-    with tempfile.TemporaryDirectory(prefix=f"verify-patch-{guest}-") as tmp:
-        src_dir = _unpack_guest(guest, Path(tmp), pins)
-        for p in patches:
-            proc = subprocess.run(
-                ["patch", "--batch", "--forward", "-p1", "--fuzz=0", "-i", str(p)],
-                cwd=src_dir,
-                capture_output=True,
-                text=True,
+    else:
+        for name in names:
+            short = name.removeprefix(SOURCES[guest])
+            (tree / short).write_bytes((DOWNLOADS_DIR / name).read_bytes())
+    for patch in sorted((GUESTS_DIR / guest / "patches").glob("*.patch")):
+        proc = subprocess.run(
+            ["patch", "--batch", "--forward", "-p1", "--fuzz=0", "-i", str(patch)],
+            cwd=tree,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(
+                f"patch {patch.name} failed cleanly on {guest}: {proc.stderr or proc.stdout}"
             )
-            if proc.returncode != 0:
-                errors.append(
-                    f"patch {p.name} failed cleanly on {guest}: {proc.stderr or proc.stdout}"
-                )
-    return errors
+    return tree
 
 
-def _tree_digest_map(root: Path, ignore_prefixes: tuple[str, ...] = ()) -> dict[str, str]:
+def _tree_digests(root: Path) -> dict[str, str]:
     digests: dict[str, str] = {}
     for p in sorted(root.rglob("*")):
         rel = p.relative_to(root).as_posix()
-        if any(rel == pref or rel.startswith(pref + "/") for pref in ignore_prefixes):
-            continue
         if p.is_symlink():
             digests[rel] = f"symlink:{p.readlink()}"
         elif p.is_file():
@@ -125,95 +102,66 @@ def _tree_digest_map(root: Path, ignore_prefixes: tuple[str, ...] = ()) -> dict[
     return digests
 
 
-def verify_tree(guest: str, actual_dir: Path, pins: dict[str, str]) -> list[str]:
+def verify_tree(guest: str, actual_dir: Path) -> list[str]:
     """Compare an unpacked build tree byte-for-byte against pinned source + recorded patches."""
-    errors: list[str] = []
-    if guest not in GUEST_SOURCES:
+    if guest not in SOURCES:
         return [f"unknown guest '{guest}' for --tree verification"]
     if not actual_dir.is_dir():
         return [f"tree directory '{actual_dir}' does not exist"]
-    patch_dir = GUESTS_DIR / guest / "patches"
-    patches = sorted(patch_dir.glob("*.patch")) if patch_dir.is_dir() else []
     with tempfile.TemporaryDirectory(prefix=f"verify-tree-{guest}-") as tmp:
-        ref_dir = _unpack_guest(guest, Path(tmp), pins)
-        for p in patches:
-            proc = subprocess.run(
-                ["patch", "--batch", "--forward", "-p1", "--fuzz=0", "-i", str(p)],
-                cwd=ref_dir,
-                capture_output=True,
-                text=True,
-            )
-            if proc.returncode != 0:
-                return [f"patch {p.name} failed cleanly on {guest}: {proc.stderr or proc.stdout}"]
-        ref_map = _tree_digest_map(ref_dir)
-        actual_map = _tree_digest_map(actual_dir)
-        missing = sorted(set(ref_map) - set(actual_map))
-        extra = sorted(set(actual_map) - set(ref_map))
-        changed = sorted(k for k in (set(ref_map) & set(actual_map)) if ref_map[k] != actual_map[k])
-        for rel in missing[:20]:
-            errors.append(f"{guest} tree missing expected file: {rel}")
-        for rel in extra[:20]:
-            errors.append(f"{guest} tree has unrecorded extra file: {rel}")
-        for rel in changed[:20]:
-            errors.append(f"{guest} tree differs from pinned source + patches: {rel}")
-    return errors
+        want = _tree_digests(patched_source(guest, Path(tmp)))
+        got = _tree_digests(actual_dir)
+    changed = sorted(k for k in set(want) & set(got) if want[k] != got[k])
+    return [
+        f"{guest} tree {what}: {rel}"
+        for what, found in (
+            ("missing expected file", sorted(set(want) - set(got))),
+            ("has unrecorded extra file", sorted(set(got) - set(want))),
+            ("differs from pinned source + patches", changed),
+        )
+        for rel in found[:20]
+    ]
+
+
+def verify_recorded() -> tuple[int, list[str]]:
+    """Each carried patch is recorded in manifests/artifacts.toml with its SHA-256."""
+    # Imported here, because a build runs `--tree` under the host's python3, which may lack it.
+    import tomllib
+
+    manifest = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
+    recorded = {
+        rec["path"]: rec["sha256"]
+        for program in manifest.get("programs", [])
+        for rec in program.get("patches", [])
+    }
+    patches = sorted(GUESTS_DIR.glob("*/patches/*.patch"))
+    errors = []
+    for patch in patches:
+        rel = patch.relative_to(REPO_ROOT).as_posix()
+        if rel not in recorded:
+            errors.append(f"carried patch {rel} missing from manifests/artifacts.toml")
+        elif _sha256_file(patch) != recorded[rel]:
+            errors.append(f"SHA-256 mismatch in manifests/artifacts.toml for {rel}")
+    return len(patches), errors
 
 
 def main() -> int:
-    pins = _load_pins()
     argv = sys.argv[1:]
-    if len(argv) >= 1 and argv[0] == "--tree":
-        if len(argv) != 3:
-            print("Usage: verify_patches.py --tree <guest> <dir>", file=sys.stderr)
-            return 2
+    if argv[:1] == ["--tree"] and len(argv) == 3:
         guest, target = argv[1], Path(argv[2])
-        errs = verify_tree(guest, target, pins)
-        if errs:
-            for e in errs:
-                print(f"TREE VERIFY ERROR: {e}", file=sys.stderr)
-            return 1
-        print(f"TREE VERIFY PASS: {guest} ({target}) matches pinned source + recorded patches.")
-        return 0
-
-    args = [a for a in argv if a != "--recorded"]
-    recorded_only = "--recorded" in argv
-    selected = args or list(GUEST_SOURCES.keys())
-    errors: list[str] = []
-    patch_count = 0
-    for guest in selected:
-        if guest not in GUEST_SOURCES:
-            continue
-        pdir = GUESTS_DIR / guest / "patches"
-        if pdir.is_dir():
-            patch_count += len(list(pdir.glob("*.patch")))
-        if not recorded_only:
-            errors.extend(verify_guest(guest, pins))
-    # Verify every carried patch is recorded with exact SHA-256 in manifests/artifacts.toml.
-    import tomllib
-
-    manifest_doc = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
-    recorded_patches: dict[str, str] = {}
-    for prog in manifest_doc.get("programs", []):
-        for rec in prog.get("patches", []):
-            recorded_patches[rec["path"]] = rec["sha256"]
-    for guest in selected:
-        pdir = GUESTS_DIR / guest / "patches"
-        if not pdir.is_dir():
-            continue
-        for p in sorted(pdir.glob("*.patch")):
-            rel = p.relative_to(REPO_ROOT).as_posix()
-            want_sha = recorded_patches.get(rel)
-            if want_sha is None:
-                errors.append(f"carried patch {rel} missing from manifests/artifacts.toml")
-            elif _sha256_file(p) != want_sha:
-                errors.append(f"SHA-256 mismatch in manifests/artifacts.toml for {rel}")
+        errors = verify_tree(guest, target)
+        passed = f"TREE VERIFY PASS: {guest} ({target}) matches pinned source + recorded patches."
+    elif argv in ([], ["--recorded"]):
+        count, errors = verify_recorded()
+        passed = f"PATCH VERIFY PASS: {count} carried patch(es) match the catalog's record."
+    else:
+        print("usage: verify_patches.py [--recorded | --tree <guest> <dir>]", file=sys.stderr)
+        return 2
+    for error in errors:
+        print(f"PATCH VERIFY ERROR: {error}", file=sys.stderr)
     if errors:
-        for e in errors:
-            print(f"PATCH VERIFY ERROR: {e}", file=sys.stderr)
         return 1
-    mode = "recorded" if recorded_only else "clean --fuzz=0 apply"
-    joined = ", ".join(selected)
-    print(f"PATCH VERIFY PASS ({mode}): {patch_count} carried patch(es) verified across {joined}.")
+    print(passed)
     return 0
 
 

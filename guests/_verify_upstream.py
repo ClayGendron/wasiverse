@@ -1,142 +1,190 @@
-"""Real upstream test-suite runners for sed, jaq, quickjs-ng, and perl sandbox isolation.
+"""The test suites of the programs' own sources, run against the built programs.
 
-Executes pinned upstream tests directly against the built WASI guest binaries:
-- FreeBSD 14.2.0 `usr.bin/sed/tests/` (all 26 regress.sh cases vs pinned golden outputs)
-- `jaq` 3.2.0 `jaq/tests/golden.rs` (20 golden CLI/module tests) + `jaq-fmts/tests/{toml,xml}`
-- `quickjs-ng` 0.18.0 `tests/*.js` (language, closure, loop, bigint, base64, microtask, bug tests)
-- `perl` 5.42 sandbox escape & mount isolation matrix (RO grants, traversal, symlink escape, pipes)
+Onetrueawk's `testdir/p.*`, FreeBSD's sed regressions, jaq's golden tests, quickjs-ng's scripts,
+Perl's `t/base`, and the one-liners in `perl/tests/` compared with a native Perl. Each needs a
+pinned download or a native build. One that is absent is skipped with a line that says so, unless
+the caller requires it.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import pathlib
+import re
+import shutil
+import subprocess
 import tarfile
 import tempfile
+import tomllib
+import zipfile
+from typing import Any
 
 import wasiverse
 
-# Pinned FreeBSD 14.2.0 sed regress.sh cases comparing bit-for-bit against upstream regress.*.out.
-_SED_FREEBSD_CASES: tuple[tuple[str, list[str], bytes | None, str], ...] = (
-    ("G", ["G"], None, "regress.G.out"),
-    ("P", ["P"], None, "regress.P.out"),
-    ("psl", ["$!g;P;D"], None, "regress.psl.out"),
-    ("bcb", ["s/X/" + ("x" * 2043) + "\\\\zz/"], None, "regress.bcb.out"),
-    ("y", ["y/o/O/"], b"foo", "regress.y.out"),
-    ("sg", ["s/,*/,/g"], b"foo\n", "regress.sg.out"),
-    ("s3", ["s/,*/,/3"], b"foo\n", "regress.s3.out"),
-    ("s4", ["s/,*/,/4"], b"foo\n", "regress.s4.out"),
-    ("s5", ["s/,*/,/5"], b"foo\n", "regress.s5.out"),
-    ("c0", ["c\\\nfoo\n"], None, "regress.c0.out"),
-    ("c1", ["4,$c\\\nfoo\n"], None, "regress.c1.out"),
-    ("c2", ["3,9c\\\nfoo\n"], None, "regress.c2.out"),
-    ("c3", ["3,/no such string/c\\\nfoo\n"], None, "regress.c3.out"),
-    ("b2a", ["2,3b\n1,2d"], None, "regress.b2a.out"),
-    ("icase1", ["/SED/Id"], None, "regress.icase1.out"),
-    ("icase2", ["s/SED/Foo/I"], None, "regress.icase2.out"),
-    ("icase3", ["s/SED/Foo/"], None, "regress.icase3.out"),
-    ("icase4", ["s/SED/Foo/i"], None, "regress.icase4.out"),
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DOWNLOADS_DIR = REPO_ROOT / "downloads"
+OUT_DIR = REPO_ROOT / "build" / "guests"
+ONELINERS = REPO_ROOT / "guests" / "perl" / "tests" / "oneliner_cases.toml"
+
+
+def _absent(require: bool, suite: str, *needed: pathlib.Path) -> bool:
+    """Whether a suite cannot run here, which fails a caller that requires it."""
+    missing = [str(p) for p in needed if not p.is_file()]
+    if not missing:
+        return False
+    assert not require, f"{suite} needs {', '.join(missing)}"
+    print(f"SKIPPED {suite}: no {', '.join(missing)}")
+    return True
+
+
+def _unpack(tarball: pathlib.Path, folder: str, dest: pathlib.Path) -> None:
+    """Write the files of one folder of a tarball under `dest`."""
+    with tarfile.open(tarball) as tf:
+        for member in tf.getmembers():
+            if member.isfile() and member.name.startswith(folder):
+                raw = tf.extractfile(member)
+                assert raw is not None
+                out = dest / member.name.removeprefix(folder)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(raw.read())
+
+
+# The onetrueawk programs that cannot be compared with the host's awk.
+AWK_EXCLUDED = {
+    "p.18": "pipes to an external sort, which the sandbox refuses",
+    "p.21": "pipes to a command",
+    "p.21a": "pipes to a command",
+    "p.22": "pipes to a command",
+    "p.48": "pipes to a command",
+    "p.48b": "rand() differs between awks",
+    "p.49": "calls system()",
+    "p.50": "pipes to a command",
+    "p.table": "pipes and redirects to a file",
+}
+
+
+def awk(require: bool) -> None:
+    tb = DOWNLOADS_DIR / "onetrueawk-20261106.tar.gz"
+    if _absent(require, "onetrueawk testdir", tb):
+        return
+    if not shutil.which("awk"):
+        assert not require, "onetrueawk testdir needs the host's awk"
+        print("SKIPPED onetrueawk testdir: no awk on this host")
+        return
+    wasm = (OUT_DIR / "awk.wasm").read_bytes()
+    passed = 0
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        with tarfile.open(tb) as tf:
+            for member in tf.getmembers():
+                base = pathlib.Path(member.name).name
+                if member.isfile() and "/testdir/" in member.name:
+                    if base.startswith("p.") or base in ("test.countries", "test.data"):
+                        raw = tf.extractfile(member)
+                        assert raw is not None
+                        (root / base).write_bytes(raw.read())
+        for name in sorted(p.name for p in root.iterdir() if p.name.startswith("p.")):
+            argv = ["awk", "-f", name, "test.countries", "test.countries"]
+            if name in AWK_EXCLUDED:
+                # A refused command must still not trap.
+                if name in ("p.49", "p.50"):
+                    r = wasiverse.run_wasm(wasm, args=argv[:4], root=str(root))
+                    assert not r.stopped, f"awk {name} trapped: {r.stopped}"
+                continue
+            nat = subprocess.run(argv, cwd=root, capture_output=True)
+            r = wasiverse.run_wasm(wasm, args=argv, root=str(root))
+            assert not r.stopped, f"awk {name} trapped"
+            assert nat.returncode == r.exit_code, (name, nat.returncode, r.exit_code, r.stderr)
+            # p.43 walks an array, whose order each awk chooses.
+            order = sorted if name == "p.43" else list
+            assert order(nat.stdout.splitlines()) == order(r.stdout.splitlines()), (
+                name,
+                nat.stdout[:200],
+                r.stdout[:200],
+                r.stderr[:200],
+            )
+            passed += 1
+    assert passed >= 40, f"expected >=40 upstream awk p.* passes, got {passed}"
+
+
+# FreeBSD's usr.bin/sed/tests/regress.sh: the case, its arguments, and its input when it is not
+# regress.in. Each has a golden output, regress.<case>.out.
+SED_CASES: tuple[tuple[str, list[str], bytes | None], ...] = (
+    ("G", ["G"], None),
+    ("P", ["P"], None),
+    ("psl", ["$!g;P;D"], None),
+    ("bcb", ["s/X/" + ("x" * 2043) + "\\\\zz/"], None),
+    ("y", ["y/o/O/"], b"foo"),
+    ("sg", ["s/,*/,/g"], b"foo\n"),
+    ("s3", ["s/,*/,/3"], b"foo\n"),
+    ("s4", ["s/,*/,/4"], b"foo\n"),
+    ("s5", ["s/,*/,/5"], b"foo\n"),
+    ("c0", ["c\\\nfoo\n"], None),
+    ("c1", ["4,$c\\\nfoo\n"], None),
+    ("c2", ["3,9c\\\nfoo\n"], None),
+    ("c3", ["3,/no such string/c\\\nfoo\n"], None),
+    ("b2a", ["2,3b\n1,2d"], None),
+    ("icase1", ["/SED/Id"], None),
+    ("icase2", ["s/SED/Foo/I"], None),
+    ("icase3", ["s/SED/Foo/"], None),
+    ("icase4", ["s/SED/Foo/i"], None),
 )
 
 
-def verify_sed_freebsd_upstream(
-    wasm: bytes,
-    downloads_dir: pathlib.Path,
-    *,
-    require_upstream: bool = False,
-) -> int:
-    """Run all 26 FreeBSD 14.2.0 usr.bin/sed/tests/regress.sh tests against sed.wasm."""
-    regress_in_path = downloads_dir / "freebsd-sed-14.2.0-test-regress.in"
-    if not regress_in_path.is_file():
-        if require_upstream:
-            raise AssertionError(f"missing pinned FreeBSD sed test fixture: {regress_in_path}")
-        return 0
+def sed(require: bool) -> None:
+    pinned = "freebsd-sed-14.2.0-test-"
+    regress_in = DOWNLOADS_DIR / f"{pinned}regress.in"
+    if _absent(require, "FreeBSD sed regressions", regress_in):
+        return
+    wasm = (OUT_DIR / "sed.wasm").read_bytes()
 
-    regress_in = regress_in_path.read_bytes()
-    passed = 0
+    def check(args: list[str], want: bytes, **kw: Any) -> None:
+        r = wasiverse.run_wasm(wasm, args=["sed", *args], **kw)
+        assert r.exit_code == 0 and not r.stopped, (args, r.exit_code, r.stopped, r.stderr)
+        assert r.stdout == want, (args, r.stdout[:200], want[:200])
 
-    for name, args, inp, out_name in _SED_FREEBSD_CASES:
-        golden_path = downloads_dir / f"freebsd-sed-14.2.0-test-{out_name}"
-        assert golden_path.is_file(), f"missing pinned FreeBSD sed golden: {golden_path}"
-        expected = golden_path.read_bytes()
-        r = wasiverse.run_wasm(
-            wasm,
-            args=["sed", *args],
-            stdin=regress_in if inp is None else inp,
-        )
-        assert r.exit_code == 0 and not r.stopped, (name, r.exit_code, r.stopped, r.stderr)
-        assert r.stdout == expected, (name, r.stdout[:200], expected[:200])
-        passed += 1
+    def golden(name: str) -> bytes:
+        return (DOWNLOADS_DIR / f"{pinned}regress.{name}.out").read_bytes()
 
-    # FreeBSD hanoi.sed & math.sed script tests
-    with tempfile.TemporaryDirectory() as td:
-        root = pathlib.Path(td)
-        for script_name, inp, out_name in (
-            ("hanoi.sed", b":abcd: : :\n", "regress.hanoi.out"),
-            ("math.sed", b"4+7*3+2^7/3\n", "regress.math.out"),
-        ):
-            src = downloads_dir / f"freebsd-sed-14.2.0-test-{script_name}"
-            golden = downloads_dir / f"freebsd-sed-14.2.0-test-{out_name}"
-            assert src.is_file() and golden.is_file(), (src, golden)
-            (root / script_name).write_bytes(src.read_bytes())
-            r = wasiverse.run_wasm(
-                wasm,
-                args=["sed", "-f", f"/work/{script_name}"],
-                stdin=inp,
-                grants=[wasiverse.Grant(str(root), "/work", writable=False)],
-            )
-            assert r.exit_code == 0 and not r.stopped, (script_name, r.exit_code, r.stderr)
-            assert r.stdout == golden.read_bytes(), (script_name, r.stdout[:200])
-            passed += 1
+    for name, args, stdin in SED_CASES:
+        check(args, golden(name), stdin=regress_in.read_bytes() if stdin is None else stdin)
 
-    # FreeBSD `not` test: `compile.c` sets `cmd->nonsel = 1` on repeated `!`, so line 1 is
-    # unselected and line 2 is substituted.
-    r_not = wasiverse.run_wasm(wasm, args=["sed", "1!!s/foo/bar/"], stdin=b"foo\nfoo\n")
-    assert r_not.exit_code == 0 and not r_not.stopped and r_not.stdout == b"foo\nbar\n", (
-        r_not.stdout
-    )
-    passed += 1
+    for name, stdin in (("hanoi", b":abcd: : :\n"), ("math", b"4+7*3+2^7/3\n")):
+        with tempfile.TemporaryDirectory() as td:
+            shutil.copy(DOWNLOADS_DIR / f"{pinned}{name}.sed", pathlib.Path(td) / "s.sed")
+            grants = [wasiverse.Grant(td, "/work", writable=False)]
+            check(["-f", "/work/s.sed"], golden(name), stdin=stdin, grants=grants)
 
-    # FreeBSD inplace1..5 tests (both `-i ""` per-file addressing and `-I ""` multi-file addressing)
+    # `not`: a repeated ! leaves line 1 unselected.
+    check(["1!!s/foo/bar/"], b"foo\nbar\n", stdin=b"foo\nfoo\n")
+
+    # `inplace`: -i edits each file by itself, and -I takes them as one stream.
     for expr in ("3,6d", "8,30d", "20,99d", "{;{;8,30d;};}", "3x;6G"):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            ins_guest: list[str] = []
-            _ins_guest: list[str] = []
-            expected_per_file: dict[str, bytes] = {}
-            concat_in = bytearray()
-            for n in range(1, 6):
-                body = "".join(f"l{n}_{k}\n" for k in range(1, 10)).encode("ascii")
-                (root / f"lines.in.{n}").write_bytes(body)
-                (root / f"lines._in.{n}").write_bytes(body)
-                ins_guest.append(f"/work/lines.in.{n}")
-                _ins_guest.append(f"/work/lines._in.{n}")
-                concat_in.extend(body)
-                r_ref = wasiverse.run_wasm(wasm, args=["sed", expr], stdin=body)
-                assert r_ref.exit_code == 0 and not r_ref.stopped
-                expected_per_file[f"lines.in.{n}"] = r_ref.stdout
+            bodies = ["".join(f"l{n}_{k}\n" for k in range(1, 10)).encode() for n in range(1, 6)]
+            each = [f"lines.in.{n}" for n in range(1, 6)]
+            joined = [f"lines._in.{n}" for n in range(1, 6)]
+            for name, body in zip(each + joined, bodies + bodies, strict=True):
+                (root / name).write_bytes(body)
 
-            r_ref_all = wasiverse.run_wasm(wasm, args=["sed", expr], stdin=bytes(concat_in))
-            assert r_ref_all.exit_code == 0 and not r_ref_all.stopped
+            def reference(stdin: bytes, expr: str = expr) -> bytes:
+                r = wasiverse.run_wasm(wasm, args=["sed", expr], stdin=stdin)
+                assert r.exit_code == 0 and not r.stopped, (expr, r.stderr)
+                return r.stdout
+
             g = [wasiverse.Grant(str(root), "/work", writable=True)]
-
-            r_i = wasiverse.run_wasm(wasm, args=["sed", "-i", "", expr, *ins_guest], grants=g)
-            assert r_i.exit_code == 0 and not r_i.stopped, (expr, r_i.exit_code, r_i.stderr)
-            for fname, exp in expected_per_file.items():
-                assert (root / fname).read_bytes() == exp, (expr, fname)
-
-            r_big_i = wasiverse.run_wasm(wasm, args=["sed", "-I", "", expr, *_ins_guest], grants=g)
-            assert r_big_i.exit_code == 0 and not r_big_i.stopped, (expr, r_big_i.stderr)
-            combined = b"".join((root / f"lines._in.{n}").read_bytes() for n in range(1, 6))
-            assert combined == r_ref_all.stdout, (expr, combined[:120], r_ref_all.stdout[:120])
-            passed += 1
-
-    assert passed == 26, f"expected 26 FreeBSD sed regress.sh passes, got {passed}"
-    return passed
+            check(["-i", "", expr, *(f"/work/{n}" for n in each)], b"", grants=g)
+            for name, body in zip(each, bodies, strict=True):
+                assert (root / name).read_bytes() == reference(body), (expr, name)
+            check(["-I", "", expr, *(f"/work/{n}" for n in joined)], b"", grants=g)
+            got = b"".join((root / n).read_bytes() for n in joined)
+            assert got == reference(b"".join(bodies)), (expr, got[:120])
 
 
-# Upstream jaq-3.2.0/jaq/tests/golden.rs test cases.
-_JAQ_GOLDEN_CASES: tuple[tuple[str, list[str], str, str], ...] = (
+# jaq's jaq/tests/golden.rs: name, arguments, input, and output.
+JAQ_CASES: tuple[tuple[str, list[str], str, str], ...] = (
     ("no_args", [], "[0, 1]", "[\n  0,\n  1\n]"),
     ("one", ["1"], "0", "1"),
     ("sparse", ["."], "[2,3]", "[\n  2,\n  3\n]"),
@@ -194,121 +242,54 @@ _JAQ_GOLDEN_CASES: tuple[tuple[str, list[str], str, str], ...] = (
 )
 
 
-def verify_jaq_upstream_suite(
-    wasm: bytes,
-    downloads_dir: pathlib.Path,
-    *,
-    require_upstream: bool = False,
-) -> int:
-    """Run upstream jaq-3.2.0 golden.rs + jaq-fmts/{toml,xml} tests against jq.wasm."""
-    tb = downloads_dir / "jaq-v3.2.0.tar.gz"
-    if not tb.is_file():
-        if require_upstream:
-            raise AssertionError(f"missing pinned jaq tarball: {tb}")
-        return 0
+def _json_stream(text: str) -> list[object]:
+    decoder = json.JSONDecoder()
+    found: list[object] = []
+    text = text.strip()
+    while text:
+        value, end = decoder.raw_decode(text)
+        found.append(value)
+        text = text[end:].lstrip()
+    return found
 
-    env = {"NO_COLOR": "1"}
-    passed = 0
-    for name, args, inp, expected in _JAQ_GOLDEN_CASES:
-        r = wasiverse.run_wasm(wasm, args=["jq", *args], stdin=inp.encode("utf-8"), env=env)
-        assert r.exit_code == 0 and not r.stopped, (name, r.exit_code, r.stderr)
-        actual = r.stdout.decode("utf-8").replace("\r", "").strip()
-        assert actual == expected.strip(), (name, actual, expected)
-        passed += 1
+
+def jq(require: bool) -> None:
+    tb = DOWNLOADS_DIR / "jaq-v3.2.0.tar.gz"
+    if _absent(require, "jaq tests", tb):
+        return
+    wasm = (OUT_DIR / "jq.wasm").read_bytes()
+
+    def run(args: list[str], stdin: bytes, **kw: Any) -> str:
+        r = wasiverse.run_wasm(wasm, args=["jq", *args], stdin=stdin, env={"NO_COLOR": "1"}, **kw)
+        assert r.exit_code == 0 and not r.stopped, (args, r.exit_code, r.stderr)
+        return r.stdout.decode()
+
+    for name, args, inp, expected in JAQ_CASES:
+        got = run(args, inp.encode()).replace("\r", "").strip()
+        assert got == expected.strip(), (name, got, expected)
 
     with tempfile.TemporaryDirectory() as td:
         root = pathlib.Path(td)
-        with tarfile.open(tb, "r:gz") as tf:
-            for member in tf.getmembers():
-                if not member.isfile():
-                    continue
-                if member.name.startswith("jaq-3.2.0/jaq/tests/") or member.name.startswith(
-                    "jaq-3.2.0/jaq-fmts/tests/"
-                ):
-                    rel = member.name.removeprefix("jaq-3.2.0/")
-                    dest = root / rel
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    raw = tf.extractfile(member)
-                    assert raw is not None
-                    dest.write_bytes(raw.read())
-
+        _unpack(tb, "jaq-3.2.0/jaq/tests/", root / "jaq" / "tests")
+        _unpack(tb, "jaq-3.2.0/jaq-fmts/tests/", root / "fmts")
         g = [wasiverse.Grant(str(root), "/work", writable=False)]
 
-        # Upstream golden.rs: rawfile (`tests/256.bin`)
-        r_rf = wasiverse.run_wasm(
-            wasm,
-            args=[
-                "jq",
-                "--rawfile",
-                "a",
-                "/work/jaq/tests/256.bin",
-                "($a | tobytes) == ([range(256)] | tobytes)",
-            ],
-            stdin=b"0",
-            grants=g,
-            env=env,
-        )
-        assert r_rf.exit_code == 0 and r_rf.stdout.decode().strip() == "true", (
-            r_rf.exit_code,
-            r_rf.stdout,
-            r_rf.stderr,
-        )
-        passed += 1
+        # golden.rs: --rawfile, then a module that includes modules and data
+        bytes_match = "($a | tobytes) == ([range(256)] | tobytes)"
+        got = run(["--rawfile", "a", "/work/jaq/tests/256.bin", bytes_match], b"0", grants=g)
+        assert got.strip() == "true", got
+        got = run(["-c", "-L", "/work/jaq/tests", 'include "a"; [a, data, d]'], b"0", grants=g)
+        assert got.strip() == '["bcddd",[1,2],3]', got
 
-        # Upstream golden.rs: module resolution (`-L tests`, a.jq -> b.jq + data.json + mods/)
-        r_mods = wasiverse.run_wasm(
-            wasm,
-            args=["jq", "-c", "-L", "/work/jaq/tests", 'include "a"; [a, data, d]'],
-            stdin=b"0",
-            grants=g,
-            env=env,
-        )
-        assert r_mods.exit_code == 0 and r_mods.stdout.decode().strip() == '["bcddd",[1,2],3]', (
-            r_mods.exit_code,
-            r_mods.stdout,
-            r_mods.stderr,
-        )
-        passed += 1
-
-        def _parse_json_stream(text: str) -> list[object]:
-            dec = json.JSONDecoder()
-            objs: list[object] = []
-            idx = 0
-            n = len(text)
-            while idx < n:
-                while idx < n and text[idx].isspace():
-                    idx += 1
-                if idx >= n:
-                    break
-                obj, idx = dec.raw_decode(text, idx)
-                objs.append(obj)
-            return objs
-
-        # Upstream jaq-fmts/tests/{toml,xml} round-trip vs upstream test.json
-        for fmt, src_rel, exp_rel in (
-            ("toml", "jaq-fmts/tests/toml/test.toml", "jaq-fmts/tests/toml/test.json"),
-            ("xml", "jaq-fmts/tests/xml/test.xhtml", "jaq-fmts/tests/xml/test.json"),
-        ):
-            r_fmt = wasiverse.run_wasm(
-                wasm,
-                args=["jq", "--from", fmt, "-c", "."],
-                stdin=(root / src_rel).read_bytes(),
-                env=env,
-            )
-            assert r_fmt.exit_code == 0 and not r_fmt.stopped, (fmt, r_fmt.exit_code, r_fmt.stderr)
-            expected_stream = _parse_json_stream((root / exp_rel).read_text(encoding="utf-8"))
-            actual_stream = _parse_json_stream(r_fmt.stdout.decode("utf-8"))
-            assert actual_stream == expected_stream, (fmt, actual_stream, expected_stream)
-            passed += 1
-
-    assert passed == 23, f"expected 23 upstream jaq tests, got {passed}"
-    return passed
+        for fmt, source in (("toml", "test.toml"), ("xml", "test.xhtml")):
+            got = run(["--from", fmt, "-c", "."], (root / "fmts" / fmt / source).read_bytes())
+            want = (root / "fmts" / fmt / "test.json").read_text(encoding="utf-8")
+            assert _json_stream(got) == _json_stream(want), (fmt, got)
 
 
-# Upstream quickjs-ng 0.18.0 language, ESM, TypedArray, iterator, WASI stack-limit, and regression
-# tests (excluding qjs:os/qjs:std tests and sloppy-mode `with` statement tests disallowed under
-# js.wasm's strict-mode OXC pipeline).
-_QUICKJS_UPSTREAM_TESTS: tuple[str, ...] = (
+# quickjs-ng's tests of the language and its builtins. Left out are those that need the qjs:os or
+# qjs:std modules, or the `with` statement, which strict mode forbids.
+QUICKJS_TESTS = (
     "array-fromasync-enumerable.js",
     "array-sort-identical-values.js",
     "bug1352.js",
@@ -343,134 +324,159 @@ _QUICKJS_UPSTREAM_TESTS: tuple[str, ...] = (
 )
 
 
-def verify_quickjs_upstream_suite(
-    wasm: bytes,
-    downloads_dir: pathlib.Path,
-    *,
-    require_upstream: bool = False,
-) -> int:
-    """Run upstream quickjs-ng 0.18.0 language/builtin/regression scripts directly on js.wasm."""
-    tb = downloads_dir / "quickjs-ng-v0.18.0.tar.gz"
-    if not tb.is_file():
-        if require_upstream:
-            raise AssertionError(f"missing pinned quickjs-ng tarball: {tb}")
-        return 0
-
-    passed = 0
+def js(require: bool) -> None:
+    tb = DOWNLOADS_DIR / "quickjs-ng-v0.18.0.tar.gz"
+    if _absent(require, "quickjs-ng tests", tb):
+        return
+    wasm = (OUT_DIR / "js.wasm").read_bytes()
     with tempfile.TemporaryDirectory() as td:
-        root = pathlib.Path(td)
-        with tarfile.open(tb, "r:gz") as tf:
-            for member in tf.getmembers():
-                if not member.isfile() or not member.name.startswith("quickjs-0.18.0/tests/"):
-                    continue
-                rel = member.name.removeprefix("quickjs-0.18.0/tests/")
-                if "/" in rel or not rel.endswith(".js"):
-                    continue
-                raw = tf.extractfile(member)
-                assert raw is not None
-                (root / rel).write_bytes(raw.read())
-
-        g = [wasiverse.Grant(str(root), "/work", writable=False)]
-        for test_name in _QUICKJS_UPSTREAM_TESTS:
-            assert (root / test_name).is_file(), f"missing quickjs upstream test {test_name}"
+        _unpack(tb, "quickjs-0.18.0/tests/", pathlib.Path(td))
+        grants = [wasiverse.Grant(td, "/work", writable=False)]
+        for name in QUICKJS_TESTS:
+            assert pathlib.Path(td, name).is_file(), f"missing quickjs upstream test {name}"
             r = wasiverse.run_wasm(
                 wasm,
-                args=["node", f"/work/{test_name}"],
-                grants=g,
+                args=["node", f"/work/{name}"],
+                grants=grants,
                 allow_host_call=True,
                 max_fuel=500_000_000,
             )
             assert r.exit_code == 0 and not r.stopped, (
-                test_name,
+                name,
                 r.exit_code,
                 r.stopped,
                 r.stdout[:200],
                 r.stderr[:200],
             )
-            passed += 1
-
-    assert passed == len(_QUICKJS_UPSTREAM_TESTS)
-    return passed
 
 
-def verify_perl_escapes_and_mounts(
-    cmd_wasm: bytes,
-    lib_grants: list[wasiverse.Grant],
-) -> int:
-    """Verify Perl mount isolation, symlink escape refusal, and trap-free command refusal."""
+def perl_lib_grants(dest: pathlib.Path) -> list[wasiverse.Grant]:
+    """Unpack the built library under `dest`, and grant it where Perl looks for it."""
+    with zipfile.ZipFile(OUT_DIR / "perl-lib.zip") as zf:
+        zf.extractall(dest)
+    return [
+        wasiverse.Grant(str(dest / "lib" / "perl5"), "/usr/local/lib/perl5", writable=False),
+        wasiverse.Grant(str(dest / "dev"), "/dev", writable=False),
+    ]
+
+
+# The files of t/base that cannot pass, each with what its output must say and the fewest tests
+# it must pass before it stops. One that passes is reported, so it leaves this list.
+PERL_T_EXCLUDED = {
+    "base/term.t": ("backticks is not available in the wasi-perl sandbox", 1),
+}
+
+
+def _perl_base_tests(wasm: bytes, lib: list[wasiverse.Grant], require: bool) -> None:
+    tb = DOWNLOADS_DIR / "perl-5.42.3.tar.xz"
+    if _absent(require, "Perl t/base", tb):
+        return
     passed = 0
+    excluded = 0
     with tempfile.TemporaryDirectory() as td:
-        base = pathlib.Path(td)
-        secret_dir = base / "outside"
-        secret_dir.mkdir()
-        secret_file = secret_dir / "secret.txt"
-        secret_file.write_text("TOP_SECRET\n")
-
-        ro_dir = base / "ro"
-        ro_dir.mkdir()
-        (ro_dir / "data.txt").write_text("ok\n")
-        (ro_dir / "escape_abs").symlink_to(secret_file)
-        (ro_dir / "escape_rel").symlink_to("../outside/secret.txt")
-
-        rw_dir = base / "rw"
-        rw_dir.mkdir()
-        (rw_dir / "existing.txt").write_text("orig\n")
-
-        grants = [
-            *lib_grants,
-            wasiverse.Grant(str(ro_dir), "/ro", writable=False),
-            wasiverse.Grant(str(rw_dir), "/rw", writable=True),
-        ]
-
-        checks: tuple[tuple[str, str], ...] = (
-            ("ro_write", 'open(my $f, ">", "/ro/new.txt") ? die("ALLOW") : print("OK");'),
-            ("ro_unlink", 'unlink("/ro/data.txt") ? die("ALLOW") : print("OK");'),
-            ("ro_mkdir", 'mkdir("/ro/sub") ? die("ALLOW") : print("OK");'),
-            ("ro_rename", 'rename("/ro/data.txt", "/ro/x.txt") ? die("ALLOW") : print("OK");'),
-            ("abs_host", 'open(my $f, "<", "/etc/passwd") ? die("ALLOW") : print("OK");'),
-            (
-                "dotdot_escape",
-                'open(my $f, "<", "/ro/../../outside/secret.txt") ? die("ALLOW") : print("OK");',
-            ),
-            (
-                "symlink_abs_escape",
-                'open(my $f, "<", "/ro/escape_abs") ? die("ALLOW") : print("OK");',
-            ),
-            (
-                "symlink_rel_escape",
-                'open(my $f, "<", "/ro/escape_rel") ? die("ALLOW") : print("OK");',
-            ),
-            (
-                "symlink_create_abs",
-                'symlink("/etc/passwd", "/rw/bad_abs") ? die("ALLOW") : print("OK");',
-            ),
-            ("qx_refused", 'eval { qx(echo hi) }; print $@ ? "OK" : "BAD";'),
-            ("exec_refused", 'eval { exec("echo", "hi") }; print $@ ? "OK" : "BAD";'),
-            (
-                "pipe_read_refused",
-                'eval { open(my $fh, "-|", "echo", "hi") }; print $@ ? "OK" : "BAD";',
-            ),
-            (
-                "rw_ok",
-                'my $f; open($f, ">", "/rw/ok.txt") and print($f "hi")'
-                ' and close($f) and print("OK");',
-            ),
-        )
-        for name, code in checks:
+        _unpack(tb, "perl-5.42.3/t/base/", pathlib.Path(td) / "base")
+        for tfile in sorted(pathlib.Path(td, "base").glob("*.t")):
+            rel = f"base/{tfile.name}"
             r = wasiverse.run_wasm(
-                cmd_wasm,
-                args=["perl", "-e", code],
-                grants=grants,
+                wasm, args=["perl", rel], root=td, grants=lib, allow_host_call=True
+            )
+            assert not r.stopped, f"perl t/{rel} trapped: {r.stopped}"
+            out = r.stdout.decode("utf-8", errors="replace")
+            ok = len(re.findall(r"^ok \d+", out, flags=re.M))
+            if rel in PERL_T_EXCLUDED:
+                says, at_least = PERL_T_EXCLUDED[rel]
+                assert r.exit_code != 0, f"stale exclusion: {rel} passed!"
+                assert ok >= at_least, (rel, ok, at_least)
+                assert says in out + r.stderr.decode("utf-8", errors="replace"), (rel, says)
+                excluded += 1
+            else:
+                plan = re.search(r"^1\.\.(\d+)\b", out, flags=re.M)
+                assert (
+                    r.exit_code == 0
+                    and ok > 0
+                    and not re.search(r"^not ok\b", out, flags=re.M)
+                    and (plan is None or ok == int(plan.group(1)))
+                ), (rel, r.exit_code, ok, out, r.stderr)
+                passed += 1
+    assert passed >= 8 and excluded >= 1, (passed, excluded)
+
+
+def _write_files(root: pathlib.Path, entries: dict[str, Any]) -> None:
+    for name, content in entries.items():
+        path = root / name
+        if name.endswith("/"):
+            path.mkdir(parents=True, exist_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            path.write_text(content, encoding="utf-8")
+        else:
+            path.write_bytes(base64.b64decode(content["base64"]))
+
+
+def _tree(root: pathlib.Path) -> dict[str, bytes | None]:
+    return {
+        p.relative_to(root).as_posix(): None if p.is_dir() else p.read_bytes()
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def _perl_oneliners(wasm: bytes, lib: list[wasiverse.Grant], require: bool) -> None:
+    """Each case prints and leaves on disk what the native Perl does. A case that stores its
+    output uses a module the native Perl lacks, and is held to that instead."""
+    native = OUT_DIR / "perl-native" / "install" / "bin" / "perl"
+    compare = not _absent(require, "Perl one-liners against a native Perl", native)
+    doc = tomllib.loads(ONELINERS.read_text(encoding="utf-8"))
+
+    def files(root: pathlib.Path, case: dict[str, Any]) -> pathlib.Path:
+        root.mkdir()
+        for fixture in case.get("fixtures", []):
+            _write_files(root, doc["fixtures"][fixture])
+        _write_files(root, case.get("files", {}))
+        return root
+
+    for case in doc["case"]:
+        stored = case.get("stdout")
+        if stored is None and not compare:
+            continue
+        cid = case["id"]
+        stdin = case.get("stdin", "").encode("utf-8")
+        env = case.get("env")
+        with tempfile.TemporaryDirectory() as td:
+            guest = files(pathlib.Path(td) / "wasi", case)
+            r = wasiverse.run_wasm(
+                wasm,
+                args=["perl", *(a.replace("{work}", "/work") for a in case["argv"])],
+                grants=[*lib, wasiverse.Grant(str(guest), "/work", writable=True)],
+                env=env,
+                cwd="/work",
+                stdin=stdin,
                 allow_host_call=True,
             )
-            assert r.exit_code == 0 and not r.stopped and r.stdout == b"OK", (
-                name,
-                r.exit_code,
-                r.stopped,
-                r.stdout,
-                r.stderr,
+            assert not r.stopped, f"perl case {cid} trapped: {r.stopped}"
+            if stored is not None:
+                assert (r.exit_code, r.stdout) == (0, stored.encode()), (cid, r.stdout, r.stderr)
+                continue
+            host = files(pathlib.Path(td) / "nat", case)
+            nat = subprocess.run(
+                [str(native), *(a.replace("{work}", str(host)) for a in case["argv"])],
+                cwd=host,
+                env=env,
+                input=stdin,
+                capture_output=True,
             )
-            passed += 1
-        assert (rw_dir / "ok.txt").read_text() == "hi"
-        assert (ro_dir / "data.txt").read_text() == "ok\n"
-    return passed
+            said = nat.stdout.replace(str(host).encode(), b"/work")
+            assert nat.returncode == r.exit_code, (cid, nat.returncode, r.exit_code, r.stderr)
+            assert said == r.stdout, (cid, said, r.stdout, r.stderr)
+            assert _tree(host) == _tree(guest), cid
+
+
+def perl(require: bool) -> None:
+    wasm = (OUT_DIR / "perl.wasm").read_bytes()
+    with tempfile.TemporaryDirectory() as td:
+        lib = perl_lib_grants(pathlib.Path(td))
+        _perl_oneliners(wasm, lib, require)
+        _perl_base_tests(wasm, lib, require)
+
+
+SUITES = {"awk": awk, "sed": sed, "jq": jq, "perl": perl, "js": js}

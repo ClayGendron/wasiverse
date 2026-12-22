@@ -390,11 +390,11 @@ def _packed(program: str, crates: dict[str, bytes], listed: str) -> bytes:
 
 
 def test_the_release_holds_each_program_it_built_to_the_rule(tmp_path: Path) -> None:
-    """The release's own check of the programs it built, `guests/_verify_oracles.py`, runs the
+    """The release's own check of the programs it built, `guests/verify_all.py`, runs the
     rule above. A notices zip that has each file its older check asked for, and still lacks a
     crate's notice, stops the release."""
     sys.path.insert(0, str(REPO_ROOT / "guests"))
-    import _verify_oracles as oracles
+    import verify_all
 
     listed = "self_cell 1.3.0: Apache-2.0 (elected from Apache-2.0 OR GPL-2.0-only; zero GPL)\n"
     crates = {}
@@ -405,10 +405,10 @@ def test_the_release_holds_each_program_it_built_to_the_rule(tmp_path: Path) -> 
     zip_path = tmp_path / "jq-notices.zip"
     zip_path.write_bytes(_packed("jq", crates, listed))
     with pytest.raises(AssertionError, match=r"crates/self_cell-1\.3\.0/ holds no notice"):
-        oracles.verify_notices_zip("jq", zip_path)
+        verify_all.verify_notices_zip("jq", zip_path)
     crates["crates/self_cell-1.3.0/LICENSE-APACHE"] = b"terms"
     zip_path.write_bytes(_packed("jq", crates, listed))
-    assert oracles.verify_notices_zip("jq", zip_path) == len(notices.read_notices(zip_path))
+    assert verify_all.verify_notices_zip("jq", zip_path) == len(notices.read_notices(zip_path))
 
 
 # What the build writes for the rules above: scripts/assemble_artifacts.py, read as the build
