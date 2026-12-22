@@ -9,93 +9,46 @@
 //! both in the store, and `quiet` (sessions alone) and `bare` (neither), whose files the store
 //! does not hold. Python is the built-in catalog's, over an empty store.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
-use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{Entrypoint, Error, Grant, Mount, MountSource, Root};
 use wasiverse::{RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
-use wasiverse_catalog::sha256_hex;
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
+use common::empty_wasm;
 
 fn reactor() -> Vec<u8> {
-    let path = repo_root().join("crates/wasiverse-node/test/fixtures/session_program.wat");
-    wat::parse_file(path).unwrap()
-}
-
-fn command() -> Vec<u8> {
-    wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start")))"#).unwrap()
+    common::node_fixture("session_program.wat")
 }
 
 fn entry(name: &str, sessions: bool, snapshots: bool, role: &str, bytes: &[u8]) -> String {
-    format!(
-        r#"
-[[programs]]
-name = "{name}"
-aliases = []
-version = "1.0"
-tier = 3
-exec_model = "command"
-description = "a program written for these checks"
-license = "MIT"
-upstream = "{name} 1.0"
-tools = false
-sessions = {sessions}
-snapshots = {snapshots}
-
-[[programs.files]]
-role = "{role}"
-asset_name = "{name}.wasm"
-local_path = "{name}/{name}.wasm"
-size_bytes = {size}
-sha256 = "{sha}"
-"#,
-        size = bytes.len(),
-        sha = sha256_hex(bytes),
-    )
+    let flags = format!("sessions = {sessions}\nsnapshots = {snapshots}\ntools = false");
+    common::program_toml(name, &flags, role, bytes)
 }
 
 /// A front door over `store` with the stand-in catalog; only `toy` and `plain` are in the store.
 fn door(store: &Path) -> Wasiverse {
-    let (reactor, command) = (reactor(), command());
-    let mut toml = String::from(
-        "schema_version = 1\nrelease_tag = \"v0.1.0\"\nwasmtime_version = \"51.0\"\n\
-         base_url = \"https://example.invalid\"\n",
-    );
-    toml.push_str(&entry("toy", true, true, "reactor", &reactor));
-    toml.push_str(&entry("plain", false, false, "plain", &command));
-    toml.push_str(&entry("quiet", true, false, "reactor", &reactor));
-    toml.push_str(&entry("bare", false, false, "plain", &command));
+    let (reactor, command) = (reactor(), empty_wasm());
     for (name, bytes) in [("toy", &reactor), ("plain", &command)] {
-        let dir = store.join("v0.1.0").join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
+        common::install(store, name, bytes);
     }
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.to_path_buf());
-        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    common::catalog_door(
+        store,
+        &[
+            entry("toy", true, true, "reactor", &reactor),
+            entry("plain", false, false, "plain", &command),
+            entry("quiet", true, false, "reactor", &reactor),
+            entry("bare", false, false, "plain", &command),
+        ],
+    )
 }
 
 /// A front door with the built-in catalog over an empty store: no program is installed.
 fn empty_door(store: &Path) -> Wasiverse {
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.to_path_buf());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    Wasiverse::with_options(common::options(store)).unwrap()
 }
 
 /// An error's code and words.
@@ -502,7 +455,9 @@ fn pythons_library_folder_is_pythons_alone() {
         Some(0)
     );
     assert_eq!(
-        wv.run_wasm(&command(), &["mine"], opts).unwrap().exit_code,
+        wv.run_wasm(&empty_wasm(), &["mine"], opts)
+            .unwrap()
+            .exit_code,
         Some(0)
     );
 }

@@ -5,24 +5,24 @@
 //! sleeps until it is cancelled), never by a duration; each wait has a backstop that fails the
 //! test by name.
 
+mod common;
+
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse::{
-    Answer, Cache, Error, Event, Next, OnHostCall, OnOutput, Session, SessionOptions, TurnOptions,
-    Wasiverse, WasiverseOptions,
+    Answer, Error, Event, Next, OnHostCall, OnOutput, Session, SessionOptions, TurnOptions,
+    Wasiverse,
 };
 use wasiverse::{SessionEnd, ShutdownOutcome};
-use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of a session's life share, in Rust and Node: its turn `d`
 /// sends the rest of its code through the host door, `s` sleeps until the turn is cancelled,
 /// `q` quits, and any other code is written back; its `shutdown` sends `bye` through the door.
 fn life() -> Vec<u8> {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    wat::parse_file(root.join("crates/wasiverse-node/test/fixtures/session_life.wat")).unwrap()
+    common::node_fixture("session_life.wat")
 }
 
 /// How long a test waits for an event before it fails: a bound that fails the test by name,
@@ -36,46 +36,10 @@ const NO_TURN: &str = "no turn is running in this session";
 /// A front door whose one program, `life`, has sessions, snapshots, and the host door.
 fn front_door(store: &Path) -> Wasiverse {
     let wasm = life();
-    let toml = format!(
-        r#"schema_version = 1
-release_tag = "v0.1.0"
-wasmtime_version = "51.0"
-base_url = "https://example.invalid"
-
-[[programs]]
-name = "life"
-aliases = []
-version = "1.0"
-tier = 3
-exec_model = "command"
-description = "a program written for these checks"
-license = "MIT"
-upstream = "life 1.0"
-tools = true
-sessions = true
-snapshots = true
-
-[[programs.files]]
-role = "reactor"
-asset_name = "life.wasm"
-local_path = "life/life.wasm"
-size_bytes = {size}
-sha256 = "{sha}"
-"#,
-        size = wasm.len(),
-        sha = sha256_hex(&wasm),
-    );
-    let dir = store.join("v0.1.0").join("life");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("life.wasm"), &wasm).unwrap();
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.to_path_buf());
-        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    common::install(store, "life", &wasm);
+    let flags = "tools = true\nsessions = true\nsnapshots = true";
+    let program = common::program_toml("life", flags, "reactor", &wasm);
+    common::catalog_door(store, &[program])
 }
 
 /// A host function the test holds: each call is told on `entered` with its bytes, and the

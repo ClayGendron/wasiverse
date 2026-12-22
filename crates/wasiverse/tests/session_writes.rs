@@ -4,6 +4,8 @@
 //! them over, as a run's exit does. Only a stop, at a limit, a trap, or a close while the program
 //! runs, throws them away. The record of a turn that returns names them.
 
+mod common;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
@@ -13,18 +15,14 @@ use wasiverse::{
     Answer, Errno, Event, FsError, FsReply, FsRequest, HandleFileProvider, Mount, MountSource,
     Next, Session, SessionOptions, TurnOptions, Wasiverse,
 };
-use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{CancelHandle, SessionEnd, ShutdownOutcome, StopReason};
-use wasiverse_catalog::sha256_hex;
 
 /// The session program the checks of the Node library share. Its turn opens `/work/out.txt`,
 /// writes "saved", and then ends as the turn's first byte says: `n` returns, `x` calls
 /// `proc_exit(3)`, `q` quits, `s` quits with a shutdown that calls `proc_exit(0)`, `t` traps,
 /// and any other byte spins.
 fn scribe() -> Vec<u8> {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../wasiverse-node/test/fixtures/session_scribe.wat");
-    wat::parse_file(path).unwrap()
+    common::node_fixture("session_scribe.wat")
 }
 
 /// A session program whose turn opens `/work/a.txt` and writes "A" to it, then opens
@@ -128,50 +126,15 @@ fn front_door(store: &Path) -> Wasiverse {
 
 /// A front door whose catalog holds `programs`, each a session program by its name.
 fn front_door_of(store: &Path, programs: &[(&str, Vec<u8>)]) -> Wasiverse {
-    let mut toml = r#"schema_version = 1
-release_tag = "v0.1.0"
-wasmtime_version = "51.0"
-base_url = "https://example.invalid"
-"#
-    .to_string();
-    for (name, wasm) in programs {
-        toml.push_str(&format!(
-            r#"
-[[programs]]
-name = "{name}"
-aliases = []
-version = "1.0"
-tier = 3
-exec_model = "command"
-description = "a program written for these checks"
-license = "MIT"
-upstream = "{name} 1.0"
-tools = false
-sessions = true
-snapshots = false
-
-[[programs.files]]
-role = "reactor"
-asset_name = "{name}.wasm"
-local_path = "{name}/{name}.wasm"
-size_bytes = {size}
-sha256 = "{sha}"
-"#,
-            size = wasm.len(),
-            sha = sha256_hex(wasm),
-        ));
-        let dir = store.join("v0.1.0").join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{name}.wasm")), wasm).unwrap();
-    }
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.to_path_buf());
-        o.catalog = Some(wasiverse::Catalog::from_toml_str(&toml).unwrap());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
+    let flags = "tools = false\nsessions = true\nsnapshots = false";
+    let tables: Vec<String> = programs
+        .iter()
+        .map(|(name, wasm)| {
+            common::install(store, name, wasm);
+            common::program_toml(name, flags, "reactor", wasm)
+        })
+        .collect();
+    common::catalog_door(store, &tables)
 }
 
 /// Run one turn of `code` in a new session over a `Kept` mount, then close the session. Gives

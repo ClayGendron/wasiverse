@@ -5,6 +5,8 @@
 //! run, and Python's own options refused before anything starts. A session's turns, stepped by
 //! hand and cancelled, are checked beside the other session checks.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -16,26 +18,7 @@ use wasiverse::{
 };
 use wasiverse::{Cache, WasiverseOptions};
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
-
-fn fixture(name: &str) -> Vec<u8> {
-    wat::parse_file(repo_root().join("conformance/fixtures").join(name)).unwrap()
-}
-
-fn front_door() -> Wasiverse {
-    let store = tempfile::TempDir::new().unwrap();
-    Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.path().to_path_buf());
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap()
-}
+use common::{fixture, front_door};
 
 fn pong() -> OnHostCall {
     OnHostCall::new(|request| {

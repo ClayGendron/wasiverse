@@ -3,18 +3,14 @@
 //! compile. So a file over a compile limit is refused before it is compiled, and the time a
 //! compile took counts against the call's time limit.
 
+mod common;
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use wasiverse::{Cache, Error, RunOptions, StopReason, Wasiverse, WasiverseOptions};
+use wasiverse::{Error, RunOptions, StopReason, Wasiverse};
 use wasiverse_core::wasm_limits::{DEFAULT_MAX_WASM_FUNCTION_COST, WasmLimits, check_wasm_limits};
 
-fn front_door() -> Wasiverse {
-    let store = tempfile::TempDir::new().unwrap();
-    let mut opts = WasiverseOptions::default();
-    opts.store = Some(store.path().to_path_buf());
-    opts.cache = Cache::Off;
-    Wasiverse::with_options(opts).unwrap()
-}
+use common::{front_door, repo_root};
 
 fn leb(mut n: u64, out: &mut Vec<u8>) {
     loop {
@@ -844,12 +840,6 @@ fn real_shaped_functions_estimate_under_a_third_of_the_default() {
         let wasm = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(check_wasm_limits(&wasm, &room), Ok(()), "{name}");
     }
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
 }
 
 /// Every function of every program in the built-in catalog has an estimate under a third of the

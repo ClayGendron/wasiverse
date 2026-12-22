@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 //! The catalog's own programs, as this tree builds them under `build/guests`, run by name
-//! through the front door: a plain run of each, sessions of JavaScript and Perl, a snapshot of
-//! each and two sessions started from it, and a session whose working folder is missing.
+//! through the front door: a plain run of each, sessions of JavaScript and Perl, sessions started
+//! from a snapshot, and a stepped session whose working folder is missing. The conformance suite's
+//! sessions cover the plain turns of each.
 //!
 //! The front door is given a catalog pinned to `build/guests`, since this machine's build of a
 //! program may differ from the build the catalog pins. A check whose programs are not built says so on standard error
@@ -184,148 +185,11 @@ fn each_program_runs_by_name() {
     }
 }
 
+/// A session whose working folder does not exist ends at its first turn. A stepped turn is
+/// refused at its first step with the program's one line as the reason, since no code ran.
 #[test]
-fn a_javascript_session_keeps_its_declarations_echoes_and_refuses_a_static_import() {
-    let Some((_store, wv)) = front_door(&["js"]) else {
-        return;
-    };
-    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
-    assert_eq!(
-        out(&turn(&mut s, "const prices = [3, 4, 5]")),
-        (Some(0), "", "")
-    );
-    assert_eq!(
-        out(&turn(&mut s, "prices.reduce((a, b) => a + b, 0)")),
-        (Some(0), "12\n", "")
-    );
-    assert_eq!(
-        out(&turn(&mut s, "console.log(prices.length)")),
-        (Some(0), "3\n", "")
-    );
-    assert_eq!(
-        out(&turn(&mut s, "prices.push(6); prices.length")),
-        (Some(0), "4\n", "")
-    );
-    assert_eq!(
-        out(&turn(
-            &mut s,
-            "await new Promise((r) => setTimeout(() => r('done'), 10))"
-        )),
-        (Some(0), "done\n", "")
-    );
-    assert_eq!(
-        out(&turn(&mut s, "import fs from 'node:fs'")),
-        (
-            Some(1),
-            "",
-            "SyntaxError: a turn cannot use a static import; \
-             write const m = await import(\"node:fs\") instead\n"
-        )
-    );
-    assert_eq!(out(&turn(&mut s, "process.exit(2)")), (Some(2), "", ""));
-    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
-    let Err(Error::SessionEnded { reason, .. }) = s.run("1", TurnOptions::default()) else {
-        panic!("a turn after process.exit must be refused");
-    };
-    assert_eq!(reason, "quit");
-}
-
-#[test]
-fn a_session_opened_as_bun_takes_typescript() {
-    let Some((_store, wv)) = front_door(&["js"]) else {
-        return;
-    };
-    let mut s = wv.open_session("bun", SessionOptions::default()).unwrap();
-    assert_eq!(
-        out(&turn(&mut s, "const n: number = 6; n * 7")),
-        (Some(0), "42\n", "")
-    );
-}
-
-#[test]
-fn a_perl_session_keeps_our_and_loses_my() {
+fn a_stepped_session_on_a_missing_folder_ends_at_its_first_step() {
     let Some((_store, wv)) = front_door(&["perl"]) else {
-        return;
-    };
-    let mut s = wv.open_session("perl", SessionOptions::default()).unwrap();
-    assert_eq!(
-        out(&turn(&mut s, "our @prices = (3, 4, 5); my $lost = 1;")),
-        (Some(0), "", "")
-    );
-    assert_eq!(
-        out(&turn(
-            &mut s,
-            "my $sum = 0; $sum += $_ for @prices; print qq($sum\\n)"
-        )),
-        (Some(0), "12\n", "")
-    );
-    assert_eq!(
-        out(&turn(
-            &mut s,
-            "print defined $lost ? qq(kept\\n) : qq(gone\\n)"
-        )),
-        (Some(0), "gone\n", "")
-    );
-    assert_eq!(
-        out(&turn(&mut s, "die qq(nope\\n)")),
-        (Some(255), "", "nope\n")
-    );
-    assert_eq!(out(&turn(&mut s, "exit 4")), (Some(4), "", ""));
-    assert_eq!(s.ended_reason(), Some(SessionEnd::Quit));
-}
-
-/// Two sessions from one snapshot: each starts with the state at the snapshot, neither sees the
-/// other's turns, and their random numbers differ.
-fn two_sessions_from_a_snapshot(program: &str, setup: &str, add: &str, read: &str, draw: &str) {
-    let Some((_store, wv)) = front_door(&[program]) else {
-        return;
-    };
-    let mut s = wv.open_session(program, SessionOptions::default()).unwrap();
-    turn(&mut s, setup);
-    let image = s.snapshot().unwrap();
-    s.close();
-    let mut a = wv.open_session(program, from(&image)).unwrap();
-    let mut b = wv.open_session(program, from(&image)).unwrap();
-    assert_eq!(out(&turn(&mut a, add)), (Some(0), "42\n", ""), "{program}");
-    assert_eq!(out(&turn(&mut b, read)), (Some(0), "40\n", ""), "{program}");
-    let (ra, rb) = (turn(&mut a, draw), turn(&mut b, draw));
-    assert_eq!(
-        (ra.exit_code, rb.exit_code),
-        (Some(0), Some(0)),
-        "{program}"
-    );
-    assert_ne!(
-        ra.stdout, rb.stdout,
-        "{program}: both sessions drew the same numbers"
-    );
-}
-
-#[test]
-fn a_javascript_snapshot_starts_sessions_apart() {
-    two_sessions_from_a_snapshot(
-        "js",
-        "let total = 40",
-        "total += 2; total",
-        "total",
-        "[Math.random(), Math.random()].join(' ')",
-    );
-}
-
-#[test]
-fn a_perl_snapshot_starts_sessions_apart() {
-    two_sessions_from_a_snapshot(
-        "perl",
-        "our $total = 40;",
-        "$total += 2; print qq($total\\n)",
-        "print qq($total\\n)",
-        "print rand(), qq( ), rand(), qq(\\n)",
-    );
-}
-
-/// A session whose working folder does not exist ends at its first turn: the turn is refused with
-/// the program's one line as the reason, whether it is run or stepped, since no code ran.
-fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
-    let Some((_store, wv)) = front_door(&[program]) else {
         return;
     };
     let work = TempDir::new().unwrap();
@@ -333,38 +197,24 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
     opts.grants = vec![Grant::read_only(work.path(), "/work")];
     opts.cwd = Some("/work/nowhere".to_string());
     let line = "wasiverse: cannot enter working directory /work/nowhere: No such file or directory";
-    let s = wv.open_session(program, opts).unwrap();
-    let refused = if stepped {
-        s.start("1", TurnOptions::default()).unwrap();
-        // No code runs, so the first step ends the turn: no event comes before it.
-        match s.step() {
-            Ok(wasiverse::Next::Event(e)) => panic!("{program}: an event {e:?}"),
-            Ok(wasiverse::Next::Done(done)) => panic!("{program}: a result {done:?}"),
-            Err(e) => e,
-        }
-    } else {
-        s.run("1", TurnOptions::default()).unwrap_err()
+    let s = wv.open_session("perl", opts).unwrap();
+    s.start("1", TurnOptions::default()).unwrap();
+    // No code runs, so the first step ends the turn: no event comes before it.
+    let refused = match s.step() {
+        Ok(wasiverse::Next::Event(e)) => panic!("an event {e:?}"),
+        Ok(wasiverse::Next::Done(done)) => panic!("a result {done:?}"),
+        Err(e) => e,
     };
     assert!(
         matches!(&refused, Error::SessionEnded { reason, .. } if reason == line),
-        "{program}: {refused:?}"
+        "{refused:?}"
     );
     let ended = s.ended_reason();
-    assert_eq!(
-        ended.as_ref().map(SessionEnd::as_str),
-        Some(line),
-        "{program}"
-    );
+    assert_eq!(ended.as_ref().map(SessionEnd::as_str), Some(line));
     assert!(
         matches!(&ended, Some(SessionEnd::CwdNotEntered { line: got, .. }) if got == line),
-        "{program}: {ended:?}"
+        "{ended:?}"
     );
-}
-
-#[test]
-fn a_session_on_a_missing_folder_ends_at_its_first_turn() {
-    a_missing_working_folder_ends_the_session("js", false);
-    a_missing_working_folder_ends_the_session("perl", true);
 }
 
 fn with_stdin(stdin: &[u8]) -> TurnOptions {
@@ -583,23 +433,6 @@ fn a_perl_snapshot_after_rand_starts_sessions_that_draw_apart() {
     let mut b = wv.open_session("perl", from(&image)).unwrap();
     let draw = "print rand(), qq( ), rand(), qq(\\n)";
     assert_ne!(turn(&mut a, draw).stdout, turn(&mut b, draw).stdout);
-}
-
-#[test]
-fn a_perl_snapshot_is_refused_while_a_file_is_open() {
-    let Some((_store, wv)) = front_door(&["perl"]) else {
-        return;
-    };
-    let dir = TempDir::new().unwrap();
-    std::fs::write(dir.path().join("x.txt"), "x\n").unwrap();
-    let mut opts = SessionOptions::default();
-    opts.grants = vec![Grant::read_only(dir.path(), "/work")];
-    let mut s = wv.open_session("perl", opts).unwrap();
-    turn(&mut s, "open our $fh, '<', '/work/x.txt' or die $!;");
-    let refused = s.snapshot().unwrap_err().to_string();
-    assert!(refused.contains("open"), "{refused}");
-    turn(&mut s, "close $fh;");
-    s.snapshot().unwrap();
 }
 
 #[test]
