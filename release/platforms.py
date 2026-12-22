@@ -1,6 +1,6 @@
 """The six platforms wasiverse is released for, in one table.
 
-    python3 -I release/platforms.py list
+    python3 -I release/platforms.py (list | matrix)
 
 Each row names one platform four ways. `name` is the platform's name in the release: the folder
 of its npm package under `crates/wasiverse-node/npm/` (published as `@wasiverse/native-<name>`),
@@ -9,16 +9,20 @@ release workflow. `target` is its Rust target, which names its archive and its b
 `runner` is the GitHub runner that builds, packs, and tests it. `uv_sha256` is the SHA-256 of the
 uv the workflow installs on that runner.
 
-The release scripts import this table. A workflow matrix cannot import, so each matrix that has a
-row per platform is held to this table by a test that fails on any difference. `list` prints one
-line per platform, its name and its Rust target separated by a tab, for the workflow's own loops.
+The release scripts import this table. `matrix` prints it as the JSON a workflow's matrix reads,
+so no workflow repeats it. A Linux row there names the oldest glibc its files run on. `list` prints
+one line per platform, its name and its Rust target separated by a tab, for the workflow's own
+loops.
 Standard library only, and Python 3.9 or later, as a runner's own Python runs it.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from typing import NamedTuple
+
+GLIBC_FLOOR = "2.28"
 
 
 class Platform(NamedTuple):
@@ -81,6 +85,18 @@ def by_name(name: str) -> Platform:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["matrix"]:
+        rows = [
+            {
+                "platform": p.name,
+                "runner": p.runner,
+                "target": p.target,
+                "glibc_floor": GLIBC_FLOOR if p.name.startswith("linux-") else "",
+            }
+            for p in PLATFORMS
+        ]
+        print(json.dumps({"include": rows}))
+        return 0
     if args != ["list"]:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2

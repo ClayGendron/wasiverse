@@ -1,7 +1,7 @@
 """Compile every program for one platform, ready to download.
 
     python3 -I release/precompile.py --command <wasiverse> --platform <name>
-        --programs <folder of .wasm files> --out <folder>
+        --programs <folder of .wasm files> [--programs <folder>] --out <folder>
 
 A job runs this for each platform, so the platforms are compiled side by side. For each program it
 writes `<program>-<platform>-portable.cwasm.zst`, and beside it a `.cwasm.json` of what the command
@@ -46,15 +46,18 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--command", type=Path, required=True)
     parser.add_argument("--platform", required=True)
-    parser.add_argument("--programs", type=Path, required=True)
+    parser.add_argument("--programs", type=Path, action="append", required=True)
     parser.add_argument("--out", type=Path, required=True)
     ns = parser.parse_args()
     targets = {p.name: p.target for p in PLATFORMS}
     if ns.platform not in targets:
         sys.exit(f"ERROR: '{ns.platform}' is not a platform of the release")
-    programs = sorted(ns.programs.glob("*.wasm"))
-    if not programs:
-        sys.exit(f"ERROR: no program is in '{ns.programs}'")
+    programs = []
+    for folder in ns.programs:
+        found = sorted(folder.glob("*.wasm"))
+        if not found:
+            sys.exit(f"ERROR: no program is in '{folder}'")
+        programs += found
     ns.out.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=1) as compressor:
         packed = []

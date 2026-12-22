@@ -40,7 +40,10 @@ def _run(tmp_path: Path, programs: dict[str, bytes], platform: str = "linux-aarc
         (folder / name).write_bytes(data)
     argv = [sys.executable, "-I", str(ROOT / "release" / "precompile.py")]
     argv += ["--command", str(command), "--platform", platform]
-    argv += ["--programs", str(folder), "--out", str(tmp_path / "out")]
+    more = tmp_path / "more"
+    more.mkdir(exist_ok=True)
+    (more / "sed.wasm").write_bytes(b"sed")
+    argv += ["--programs", str(folder), "--programs", str(more), "--out", str(tmp_path / "out")]
     return subprocess.run(argv, capture_output=True, text=True), tmp_path / "out"
 
 
@@ -53,11 +56,11 @@ pytestmark = [
 def test_each_program_is_compiled_for_the_platform_and_compressed(tmp_path):
     done, out = _run(tmp_path, {"awk.wasm": b"awk", "jq.wasm": b"jq", "notes.txt": b"no"})
     assert done.returncode == 0, done.stderr
-    names = [f"{p}-linux-aarch64-portable.cwasm" for p in ("awk", "jq")]
+    names = [f"{p}-linux-aarch64-portable.cwasm" for p in ("awk", "jq", "sed")]
     assert sorted(f.name for f in out.iterdir()) == sorted(
         n + end for n in names for end in (".json", ".zst")
     )
-    for name, program in zip(names, (b"awk", b"jq"), strict=True):
+    for name, program in zip(names, (b"awk", b"jq", b"sed"), strict=True):
         unpacked = subprocess.run(
             ["zstd", "-dc", str(out / f"{name}.zst")], capture_output=True, check=True
         ).stdout

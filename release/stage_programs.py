@@ -1,12 +1,14 @@
 """Fetch every program the catalog pins and put it where the tests and the compile step read it.
 
-    uv run --no-project python -I release/stage_programs.py [--catalog <file>] [--tree <folder>]
+    uv run --no-project python -I release/stage_programs.py [--catalog <file>]
+        [--tree <folder> | --assets <folder>]
 
 Python's files go to `build/artifacts` and every other program's to `build/guests`, by the names a
 build gives them. Each file comes from the release its program names and is held to the catalog's
 SHA-256 before it is put in place, packed and unpacked. A file already there with the pinned bytes
-is kept. Compiled files are left out. Standard library only, on Python 3.14 or later, whose
-library reads zstd.
+is kept. With `--assets`, each file is put in that one folder instead, as the release names and
+packs it, for the command's own `download --from`. Compiled files are left out. Standard library
+only, on Python 3.14 or later, whose library reads zstd.
 """
 
 from __future__ import annotations
@@ -78,10 +80,21 @@ def stage(tree: Path, program: str, address: str, file: dict[str, Any]) -> str:
     return f"{asset}: fetched {len(packed)} bytes"
 
 
+def keep(folder: Path, address: str, file: dict[str, Any]) -> str:
+    """Put one pinned file in `folder` as its release holds it, and say what was done."""
+    asset = str(file["asset_name"])
+    data = _fetch(f"{address}/{asset}")
+    _hold(asset, data, str(file.get("compressed_sha256") or file["sha256"]))
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / asset).write_bytes(data)
+    return f"{asset}: fetched {len(data)} bytes"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--catalog", type=Path, default=ROOT / "manifests" / "artifacts.toml")
     parser.add_argument("--tree", type=Path, default=ROOT)
+    parser.add_argument("--assets", type=Path)
     ns = parser.parse_args()
     catalog = tomllib.loads(ns.catalog.read_text(encoding="utf-8"))
     jobs = []
@@ -90,7 +103,11 @@ def main() -> None:
             tag = program.get("release_tag") or catalog["release_tag"]
             address = f"{catalog['base_url'].rstrip('/')}/{tag}"
             for file in program["files"]:
-                if file["role"] != "cwasm":
+                if file["role"] == "cwasm":
+                    continue
+                if ns.assets:
+                    jobs.append(pool.submit(keep, ns.assets, address, file))
+                else:
                     jobs.append(pool.submit(stage, ns.tree, program["name"], address, file))
         try:
             for job in jobs:

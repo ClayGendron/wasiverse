@@ -66,9 +66,9 @@ def release(tmp_path: Path) -> Iterator[tuple[Path, Path]]:
         server.shutdown()
 
 
-def _stage(catalog: Path, tree: Path) -> subprocess.CompletedProcess[str]:
+def _stage(catalog: Path, tree: Path, *more: str) -> subprocess.CompletedProcess[str]:
     argv = [sys.executable, "-I", str(ROOT / "release" / "stage_programs.py")]
-    argv += ["--catalog", str(catalog), "--tree", str(tree)]
+    argv += ["--catalog", str(catalog), "--tree", str(tree), *more]
     return subprocess.run(argv, capture_output=True, text=True)
 
 
@@ -82,6 +82,18 @@ def test_every_program_lands_where_the_tests_read_it(
     # The packed file stands beside its program, as a build leaves it.
     packed = tmp_path / "tree" / "build/guests/awk.wasm.zst"
     assert zstd.decompress(packed.read_bytes()) == b"awk itself"
+
+
+def test_the_files_can_be_kept_as_the_release_names_them(
+    tmp_path: Path, release: tuple[Path, Path]
+) -> None:
+    """The command's own `download --from` reads such a folder."""
+    done = _stage(release[1], tmp_path / "tree", "--assets", str(tmp_path / "assets"))
+    assert done.returncode == 0, done.stderr
+    assert sorted(f.name for f in (tmp_path / "assets").iterdir()) == sorted(FILES)
+    packed = (tmp_path / "assets" / "awk.wasm.zst").read_bytes()
+    assert zstd.decompress(packed) == b"awk itself"
+    assert not (tmp_path / "tree").exists()
 
 
 @pytest.mark.parametrize("asset", list(FILES))
