@@ -1,0 +1,859 @@
+// Mounts the caller serves, by path or by handle: what reaches them and what is staged.
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+
+import {
+  MemorySource, Mount, ERROR_CODES, tool, deterministic, Errno, runWasm, runWasmAsync,
+} from "../index.mjs";
+import {
+  loadWasm, refusingChanges, testCase, sessionPrograms, handleStat, fileHandles, missing, awaited,
+  keepingProvider, BLOB, frames, main,
+} from "./helpers.mjs";
+
+testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_containment", async () => {
+  const fsWasm = loadWasm("fs_roundtrip");
+  const writeWasm = loadWasm("write_and_trap");
+  const roFiles = new Map([["/hello.txt", Buffer.from("from-js-mount")]]);
+  const { stat, list, read } = awaited(keepingProvider(roFiles));
+  const roMount = new Mount({ stat, list, read }, "/");
+  assert.equal(roMount.kind, "paths");
+  assert.equal(roMount.writable, false);
+
+  const okRes = await runWasmAsync(fsWasm, ["fs"], { mounts: [roMount] });
+  assert.equal(okRes.exitCode, 0);
+  assert.equal(okRes.stdout.toString("utf8"), "from-js-mount|ROFS");
+  assert.ok(okRes.files.refused.length >= 1);
+  assert.equal(okRes.files.refusedTotal, okRes.files.refused.length);
+  assert.equal(typeof okRes.files.refused[0].mount, "string");
+  assert.equal(typeof okRes.files.refused[0].method, "string");
+  assert.ok(Array.isArray(okRes.files.refused[0].paths));
+
+  // Writable mount: sequential WriteTarget::At writes must concatenate ("AAABBB").
+  const rwStore = new Map([["/out.txt", Buffer.from("ORIGINAL")]]);
+  const makeRwMount = () => new Mount(awaited(keepingProvider(rwStore)), "/", { writable: true });
+
+  // An open that empties the file reaches the provider at once. A trap before the close throws
+  // the writes after it away, leaves the file empty, and the record names what was lost.
+  const trappedWrite = await runWasmAsync(writeWasm, ["prog", "trap"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
+  assert.equal(trappedWrite.exitCode, null);
+  assert.equal(rwStore.get("/out.txt").toString("utf8"), "");
+  assert.deepEqual(trappedWrite.files.refused, [
+    { mount: "/", method: "close", paths: ["/out.txt"], errno: "ECANCELED", at: "end", cause: "stopped" },
+  ]);
+
+  // Normal close (argc=1) commits sequential "AAA" + "BBB" -> "AAABBB".
+  const cleanWrite = await runWasmAsync(writeWasm, ["prog"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
+  assert.equal(cleanWrite.exitCode, 0);
+  assert.equal(rwStore.get("/out.txt").toString("utf8"), "AAABBB");
+
+  // Seeking beyond maxStagedBytes (argc=3 -> offset 4096 > 1024) returns WASI EFBIG (22).
+  const bigWrite = await runWasmAsync(writeWasm, ["prog", "a", "big"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
+  assert.equal(bigWrite.exitCode, 0);
+  assert.equal(bigWrite.stdout.readInt32LE(0), 22, "expected WASI Errno::Fbig (22)");
+
+  // A named errno, EBADF and ELOOP among them, reaches the program as that error and is no
+  // fault; a code outside the set is EIO and is recorded as a fault.
+  // The program stats a path, which an open does not, so each error reaches it from `stat`.
+  const statWasm = loadWasm("file_calls_loop");
+  const throwing = (code) =>
+    new Mount(
+      {
+        stat: () => {
+          throw Object.assign(new Error(code), { code });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
+      },
+      "/"
+    );
+  for (const code of [Errno.EBADF, Errno.ELOOP, Errno.EACCES, Errno.EIO]) {
+    const res = await runWasmAsync(statWasm, [], { mounts: [throwing(code)] });
+    assert.equal(res.exitCode, 0, code);
+    assert.deepEqual(res.files.faults, [], code);
+  }
+  const unnamed = await runWasmAsync(statWasm, [], { mounts: [throwing("EWHATEVER")] });
+  assert.ok(unnamed.files.faults.length >= 1, "a code outside the set is a fault");
+  assert.equal(unnamed.files.faults[0].error, "stat: Error: EWHATEVER");
+
+  // A stat whose kind is neither "file" nor "dir", that names it the old way, or that names
+  // none, is a fault that says so, not a file, as Python's `Stat` takes no stat without one. So
+  // is a stat with a key a stat does not take, or a null count, as Python's `Stat` refuses them.
+  for (const [stat, said] of [
+    [{ kind: "folder" }, 'not "folder"'],
+    [{ fileType: "dir" }, "not fileType"],
+    [{ size: 3 }, "names its kind"],
+    [{ kind: "dir", size: 2n ** 63n }, "size"],
+    [{ kind: "file", inode: 5 }, "not inode"],
+    [{ kind: "file", nlink: 2 }, "not nlink"],
+    [{ kind: "file", size: null }, "not null"],
+  ]) {
+    const odd = new Mount({ stat: () => stat, list: () => [], read: () => Buffer.alloc(0) }, "/");
+    const res = await runWasmAsync(statWasm, [], { mounts: [odd] });
+    assert.ok(res.files.faults.some((f) => f.error.includes(said)), JSON.stringify(res.files));
+  }
+
+  // Thrown JS error or non-object (`throw null`) records a FileFault without crashing native code.
+  const brokenMount = new Mount(
+    {
+      stat: () => {
+        throw null;
+      },
+      list: () => [],
+      read: () => Buffer.alloc(0),
+    },
+    "/"
+  );
+  const faultRes = await runWasmAsync(statWasm, [], { mounts: [brokenMount] });
+  assert.equal(faultRes.exitCode, 0);
+  assert.ok(faultRes.files.faults.length >= 1, "expected recorded FileFault for throw null");
+  assert.equal(faultRes.files.faults[0].error, "stat: null");
+
+  // A Mount's options are read as its own keys. `writable` is true or false, and any other key
+  // is refused by name, so a misspelt option or a switch given as a string never passes as
+  // another value. Options that inherit a key are no plain object, and are refused.
+  const pathHandlers = { stat: () => ({ kind: "dir" }), list: () => [], read: () => Buffer.alloc(0) };
+  for (const [options, message] of [
+    [{ writable: "false" }, "a Mount's writable must be true or false"],
+    [{ writable: 1 }, "a Mount's writable must be true or false"],
+    [{ writeable: true }, "a Mount's unknown option 'writeable'"],
+    [true, "a Mount's options must be a plain object"],
+    [["writable"], "a Mount's options must be a plain object"],
+    [Object.create({ writable: true }), "a Mount's options must be a plain object"],
+  ]) {
+    assert.throws(
+      () => new Mount(pathHandlers, "/", options),
+      (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID && err.message === message,
+      JSON.stringify(options)
+    );
+  }
+  assert.equal(new Mount({ ...pathHandlers, ...refusingChanges, write() {} }, "/", { writable: true }).writable, true);
+  assert.equal(new Mount(pathHandlers, "/", { writable: null }).writable, false);
+  Object.prototype.writable = true;
+  try {
+    assert.equal(new Mount(pathHandlers, "/").writable, false);
+    assert.equal(new Mount(pathHandlers, "/", {}).writable, false);
+  } finally {
+    delete Object.prototype.writable;
+  }
+
+  // A writable mount served by path needs every handler that changes a file. One left out is
+  // refused before any run, as in Python, rather than met as EPERM by the program.
+  const { rename: _rename, ...noRename } = { ...pathHandlers, write() {}, mkdir() {}, remove() {}, rmdir() {}, rename() {} };
+  assert.throws(
+    () => new Mount(noRename, "/w", { writable: true }),
+    (err) => err instanceof TypeError && err.message === "writable mount '/w' needs the handlers rename"
+  );
+  assert.equal(new Mount(noRename, "/w").writable, false);
+
+  // A source that is none of the three forms, or a mount that is not a Mount, is refused.
+  assert.throws(
+    () => new Mount({ bogus: true }, "/"),
+    (err) =>
+      err instanceof TypeError &&
+      err.code === ERROR_CODES.INVALID &&
+      err.message ===
+        "mount '/' needs a MemorySource, the handlers stat, list and read, or a handle function"
+  );
+  assert.throws(
+    () => runWasm(fsWasm, ["fs"], { mounts: [{ files: {} }] }),
+    (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID && err.message === "each mount must be a Mount"
+  );
+  assert.throws(
+    () => runWasm(fsWasm, ["fs"], { mounts: { "/": roMount } }),
+    (err) => err.code === ERROR_CODES.INVALID && err.message === "mounts must be an array of Mount"
+  );
+
+  // A mount served by open handle gets each file request as the engine writes it, sync and async.
+  let handleOps = 0;
+  const handleMount = new Mount(
+    {
+      handle: (req) => {
+        handleOps += 1;
+        assert.equal(typeof req, "object");
+        throw Object.assign(new Error("not found"), { code: "ENOENT" });
+      },
+    },
+    "/"
+  );
+  assert.equal(handleMount.kind, "handles");
+  const handleRes = await runWasmAsync(fsWasm, ["fs"], { mounts: [handleMount] });
+  assert.equal(handleRes.exitCode, 0);
+  assert.ok(handleOps >= 1);
+  const before = handleOps;
+  const handleSync = runWasm(fsWasm, ["fs"], { mounts: [handleMount] });
+  assert.equal(handleSync.exitCode, 0);
+  assert.ok(handleOps > before);
+
+  // Memory mounts hold their files, and a folder listed in `dirs` exists empty.
+  const memRes = runWasm(fsWasm, ["fs"], {
+    mounts: [new Mount(new MemorySource({ "hello.txt": "from-memory" }, ["empty"]), "/")],
+  });
+  assert.equal(memRes.exitCode, 0);
+  assert.equal(memRes.stdout.toString("utf8"), "from-memory|ROFS");
+
+  // A path provider that happens to have a `files` property is served by path, and a plain
+  // object of files is no source at all: memory is mounted only through a MemorySource.
+  const shaped = {
+    files: { "hello.txt": "not served" },
+    stat: (p) => (p === "/" ? { kind: "dir" } : { kind: "file", size: 9 }),
+    list: () => [{ name: "hello.txt", kind: "file" }],
+    read: () => Buffer.from("by path!!"),
+  };
+  const shapedMount = new Mount(shaped, "/");
+  assert.equal(shapedMount.kind, "paths");
+  const shapedRes = runWasm(fsWasm, ["fs"], { mounts: [shapedMount] });
+  assert.equal(shapedRes.stdout.toString("utf8"), "by path!!|ROFS");
+  assert.throws(
+    () => new Mount({ files: { "hello.txt": "x" } }, "/"),
+    (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID
+  );
+});
+
+// A mount served by handle, which keeps each request it is given and takes every open and write.
+function keepingHandles(requests) {
+  const handle = fileHandles((kind, p, req) => {
+    requests.push(req);
+    if (kind === "ReadAt") return { Bytes: [] };
+  });
+  return new Mount({ handle }, "/", { writable: true });
+}
+
+// A close names the file and whether its writes are kept. A handle mount can do nothing more
+// with a close that the ending of the run made, so it is told nothing more.
+testCase("a_close_says_which_file_and_whether_its_writes_are_kept_and_nothing_more", async () => {
+  const writeWasm = loadWasm("write_and_trap");
+  for (const sync of [true, false]) {
+    const requests = [];
+    const options = { mounts: [keepingHandles(requests)] };
+    const done = sync ? runWasm(writeWasm, ["prog"], options) : await runWasmAsync(writeWasm, ["prog"], options);
+    assert.equal(done.exitCode, 0);
+    const closes = requests.filter((r) => r.Close).map((r) => Object.keys(r.Close).sort());
+    assert.deepEqual(closes, [["commit", "handle", "mount_id"]], JSON.stringify(requests));
+  }
+});
+
+// An open names a folder by one field, `folder_only`, which is set by `O_DIRECTORY` and by a
+// path that ends in `/` alike.
+testCase("an_open_names_a_folder_by_one_field", async () => {
+  const writeWasm = loadWasm("write_and_trap");
+  const requests = [];
+  runWasm(writeWasm, ["prog"], { mounts: [keepingHandles(requests)] });
+  const opens = requests.filter((r) => r.Open).map((r) => r.Open);
+  assert.ok(opens.length > 0, JSON.stringify(requests));
+  for (const open of opens) {
+    const names = [];
+    for (const [key, value] of Object.entries(open)) {
+      names.push(key);
+      if (value && typeof value === "object") names.push(...Object.keys(value).map((k) => `${key}.${k}`));
+    }
+    assert.deepEqual(
+      names.filter((n) => n.includes("folder") || n.includes("director")),
+      ["folder_only"],
+      JSON.stringify(open)
+    );
+  }
+});
+
+// A listing hashes each name once for its inode number, however many pages it takes, so a
+// program that lists a big folder costs the adapter in step with the folder's size. The provider
+// is asked to list the folder once.
+testCase("a_listing_hashes_each_name_once_however_many_pages_it_takes", async () => {
+  const listWasm = loadWasm("list_folder");
+  const n = 3000;
+  const names = Array.from({ length: n }, (_, i) => ({ name: `f${String(i).padStart(4, "0")}`, kind: "file" }));
+  for (const sync of [true, false]) {
+    const asked = [];
+    const mount = new Mount(
+      {
+        stat: (p) => {
+          asked.push(["stat", p]);
+          return { kind: "dir" };
+        },
+        list: (p) => {
+          asked.push(["list", p]);
+          return names;
+        },
+        read: () => Buffer.alloc(0),
+      },
+      "/"
+    );
+    const realCreateHash = crypto.createHash;
+    let hashes = 0;
+    crypto.createHash = (...args) => {
+      hashes += 1;
+      return realCreateHash(...args);
+    };
+    let done;
+    try {
+      done = sync
+        ? runWasm(listWasm, ["prog"], { mounts: [mount] })
+        : await runWasmAsync(listWasm, ["prog"], { mounts: [mount] });
+    } finally {
+      crypto.createHash = realCreateHash;
+    }
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    // Each entry is a 24-byte header and its name, five bytes, so the read holds every name,
+    // with `.` and `..` before them.
+    assert.equal(done.stdout.readUInt32LE(0), 25 + 26 + n * 29);
+    assert.deepEqual(asked.filter(([m]) => m === "list"), [["list", "/"]]);
+    assert.ok(hashes <= n + 8, `${hashes} hashes to list ${n} names`);
+  }
+});
+
+// Every number in a mount's answer is a count from 0 to 2^64 - 1. A whole number up to
+// 2^53 - 1 and a BigInt up to 2^64 - 1 are read exactly. Any other value, a fraction, a whole
+// number past 2^53 - 1, a negative, a string, a BigInt out of range, a function, or a symbol, is
+// the mount's fault: the call it answered fails with EIO, and the run goes on.
+testCase("a_mount_answers_counts_to_2_64_and_any_other_number_is_its_fault", async () => {
+  const statWasm = loadWasm("stat_inode");
+  const stat = (ino, size) => handleStat({ ino, size });
+  const serving = (ino, size) =>
+    new Mount(
+      {
+        handle: (req) => {
+          const kind = Object.keys(req)[0];
+          if (kind === "StatPath" && req[kind].path === "a") return { Stat: stat(ino, size) };
+          if (kind === "StatPath") return { Stat: { ...stat(1, 0), file_type: "Directory" } };
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+      },
+      "/"
+    );
+  const read = [
+    [2 ** 53 - 1, 5, 2n ** 53n - 1n, 5n],
+    [2n ** 64n - 1n, 2n ** 40n, 2n ** 64n - 1n, 2n ** 40n],
+    [7n, 0, 7n, 0n],
+  ];
+  for (const [ino, size, wantIno, wantSize] of read) {
+    for (const done of [
+      runWasm(statWasm, ["stat"], { mounts: [serving(ino, size)] }),
+      await runWasmAsync(statWasm, ["stat"], { mounts: [serving(ino, size)] }),
+    ]) {
+      const label = String(ino);
+      assert.equal(done.exitCode, 0, label);
+      assert.deepEqual([done.stdout.readBigUInt64LE(0), done.stdout.readBigUInt64LE(8)], [wantIno, wantSize], label);
+      assert.deepEqual(done.files.faults, [], label);
+    }
+  }
+  const refused = [2 ** 60, 1.5, -1, NaN, Infinity, "5", 2n ** 64n, -1n, () => 1, Symbol("n"), null];
+  for (const ino of refused) {
+    for (const done of [
+      runWasm(statWasm, ["stat"], { mounts: [serving(ino, 0)] }),
+      await runWasmAsync(statWasm, ["stat"], { mounts: [serving(ino, 0)] }),
+    ]) {
+      const label = String(ino);
+      assert.equal(done.exitCode, 29, label); // EIO
+      assert.equal(done.files.faults.length, 1, label);
+    }
+  }
+});
+
+// A handle is a number in every request a `{ handle }` mount is given, in a turn and at a
+// session's close alike, so the provider finds it in its own table and closes the file. An open
+// that answers a handle past 2^53 - 1, which a number cannot hold, is the mount's fault.
+testCase("a_handle_is_the_same_number_in_every_request_and_one_past_2_53_is_a_fault", async () => {
+  const callsWasm = loadWasm("handle_calls");
+  const { dir, wv } = sessionPrograms({ scribe: "session_scribe" });
+  const provider = (id) => {
+    const open = new Map();
+    const seen = [];
+    const stat = () => handleStat({ size: 2 });
+    return {
+      open,
+      seen,
+      handle(req) {
+        const kind = Object.keys(req)[0];
+        const p = req[kind];
+        if (p.mount_id !== undefined && typeof p.mount_id !== "number") seen.push(`${kind} mount_id ${typeof p.mount_id}`);
+        if (kind === "StatPath") return { Stat: { ...stat(), size: 0, file_type: "Directory" } };
+        if (kind === "Open") {
+          open.set(id, true);
+          return { Opened: { handle: id, stat: stat() } };
+        }
+        seen.push(`${kind} ${typeof p.handle} ${open.has(p.handle)}`);
+        if (kind === "ReadAt") return { Bytes: p.offset === 0 ? [104, 105] : [] };
+        if (kind === "Write") return { Written: p.data.length };
+        if (kind === "StatHandle") return { Stat: stat() };
+        if (kind === "Close") open.delete(p.handle);
+        return "Unit";
+      },
+    };
+  };
+  for (const id of [2 ** 32, 2 ** 53 - 1]) {
+    const label = String(id);
+    // A run: the program's calls, and the close at the run's end, are each made in a turn.
+    const inRun = provider(id);
+    const done = runWasm(callsWasm, ["prog"], { mounts: [new Mount(inRun, "/", { writable: true })] });
+    assert.equal(done.exitCode, 0, label);
+    assert.deepEqual([...Array(5).keys()].map((i) => done.stdout.readUInt32LE(4 * i)), [0, 0, 0, 0, 0], label);
+    assert.deepEqual(done.files.faults, [], label);
+    assert.deepEqual(inRun.seen, [
+      "ReadAt number true",
+      "Write number true",
+      "StatHandle number true",
+      "Sync number true",
+      "Close number true",
+    ], label);
+    assert.equal(inRun.open.size, 0, label);
+    // A session: a turn leaves the file open, and the session's close syncs and closes it.
+    const inSession = provider(id);
+    const sess = wv.openSession("scribe", { mounts: [new Mount(inSession, "/work", { writable: true })] });
+    assert.equal(sess.run("n").exitCode, 0, label);
+    sess.close();
+    assert.deepEqual(inSession.seen.filter((s) => !s.startsWith("Write") && !s.startsWith("StatHandle")), [
+      "Sync number true",
+      "Close number true",
+    ], label);
+    assert.ok(inSession.seen.includes("Write number true"), `${label}: ${inSession.seen}`);
+    assert.equal(inSession.open.size, 0, label);
+  }
+  for (const id of [2n ** 53n, 2n ** 64n - 1n]) {
+    const label = String(id);
+    const past = provider(id);
+    const done = runWasm(callsWasm, ["prog"], { mounts: [new Mount(past, "/", { writable: true })] });
+    assert.equal(done.exitCode, 0, label);
+    assert.equal(done.stdout.readUInt32LE(0), 29, `${label}: the open fails with EIO`);
+    assert.equal(done.files.faults.length, 1, label);
+    assert.deepEqual(past.seen, [], label);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Each field of a request has one type whatever its size: a time is always a BigInt, and a
+// handle, an offset, a size, and a length are always numbers. No provider is asked a request
+// whose offset or size no number holds: the library answers a read there as the file's end, and
+// a write or a cut there with EFBIG, for a mount served by handle or by path alike. An open
+// answered with a BigInt handle, however small, is the mount's fault.
+testCase("a_request_field_has_one_type_whatever_its_size", async () => {
+  const wasm = loadWasm("big_counts");
+  const typeOf = (v) => {
+    if (Buffer.isBuffer(v)) return "Buffer";
+    if (Array.isArray(v)) return v.length ? `${typeOf(v[0])}[]` : "[]";
+    if (v === null || typeof v !== "object") return v === null ? "null" : typeof v;
+    return Object.fromEntries(Object.entries(v).map(([k, item]) => [k, typeOf(item)]));
+  };
+  const stat = (type) => handleStat({ file_type: type });
+  const serving = (handleId = 4) => {
+    const asked = [];
+    const mount = new Mount(
+      {
+        handle(req) {
+          const kind = Object.keys(req)[0];
+          const p = req[kind];
+          if (kind === "StatPath") return { Stat: stat(p.path === "f" ? "RegularFile" : "Directory") };
+          if (kind === "Open") return { Opened: { handle: handleId, stat: stat("RegularFile") } };
+          asked.push({ [kind]: kind === "SetTimes" ? p : typeOf(p) });
+          if (kind === "Write") return { Written: p.data.length };
+          if (kind === "ReadAt") return { Bytes: [] };
+          return "Unit";
+        },
+      },
+      "/",
+      { writable: true }
+    );
+    return { asked, mount };
+  };
+  const counts = (done) => [...Array(11).keys()].map((i) => done.stdout.readUInt32LE(4 * i));
+  const number = { mount_id: "number", handle: "number" };
+  for (const sync of [true, false]) {
+    const { asked, mount } = serving();
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    // EFBIG is 22.
+    assert.deepEqual(counts(done), [0, 0, 0, 0, 22, 22, 0, 0, 0, 22, 0]);
+    assert.deepEqual(done.files.faults, []);
+    const times = (atim, mtim, handle, path, follow) => ({
+      SetTimes: { mount_id: 1, path, handle, follow_symlinks: follow, atim: { TimestampNs: atim }, mtim: { TimestampNs: mtim } },
+    });
+    const at = (i) => JSON.parse(JSON.stringify(asked[i], (k, v) => (typeof v === "bigint" ? `${v}n` : v)));
+    const mountId = asked[0].SetTimes.mount_id;
+    assert.equal(typeof mountId, "number");
+    assert.deepEqual(asked.slice(0, 2), [times(5n, 2n ** 62n, 4, null, true), times(0n, 0n, null, "f", false)].map((t) => {
+      t.SetTimes.mount_id = mountId;
+      return t;
+    }), JSON.stringify([at(0), at(1)]));
+    assert.deepEqual(asked.slice(2), [
+      { Write: { ...number, target: { At: "number" }, data: "Buffer" } },
+      { SetSize: { ...number, size: "number" } },
+      { ReadAt: { ...number, offset: "number", max_bytes: "number" } },
+      { Close: { ...number, commit: "boolean" } },
+    ]);
+  }
+  // The same program over a mount served by path: the same answers, the large write and cut
+  // refused where the staged bytes end.
+  for (const sync of [true, false]) {
+    const provider = keepingProvider(new Map([["/f", Buffer.from("hi")]]));
+    const mount = new Mount(provider, "/", { writable: true });
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.deepEqual(counts(done), [0, 0, 0, 22, 22, 22, 0, 0, 22, 22, 0]);
+    assert.deepEqual(done.files.faults, []);
+  }
+  // An open answered with a BigInt handle, however small, is the mount's fault.
+  for (const id of [5n, 0n]) {
+    const { asked, mount } = serving(id);
+    const done = runWasm(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(counts(done)[0], 29, "the open fails with EIO");
+    assert.equal(done.files.faults.length, 1);
+    assert.match(done.files.faults[0].error, /handle must be a number, not a BigInt/);
+    assert.deepEqual(asked.filter((r) => !r.SetTimes || r.SetTimes.handle !== null), []);
+  }
+});
+
+// A handle provider's write arrives as a Buffer of the bytes the program wrote, as every other
+// byte value the library hands a caller does, from a blocking run and from one that is not.
+testCase("a_handle_providers_write_arrives_as_a_buffer", async () => {
+  const wasm = loadWasm("write_and_trap");
+  const stat = (type) => handleStat({ file_type: type });
+  for (const sync of [true, false]) {
+    const writes = [];
+    const mount = new Mount(
+      {
+        handle(req) {
+          const kind = Object.keys(req)[0];
+          const p = req[kind];
+          if (kind === "StatPath") return { Stat: stat(p.path === "out.txt" ? "RegularFile" : "Directory") };
+          if (kind === "Open") return { Opened: { handle: 4, stat: stat("RegularFile") } };
+          if (kind === "Write") {
+            writes.push([Buffer.isBuffer(p.data), Buffer.from(p.data).toString()]);
+            return { Written: p.data.length };
+          }
+          return "Unit";
+        },
+      },
+      "/",
+      { writable: true }
+    );
+    const done = sync ? runWasm(wasm, ["prog"], { mounts: [mount] }) : await runWasmAsync(wasm, ["prog"], { mounts: [mount] });
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    assert.deepEqual(done.files.faults, []);
+    assert.deepEqual(writes, [[true, "AAA"], [true, "BBB"]], `sync: ${sync}`);
+  }
+});
+
+// A file a program writes in small pieces is held in one buffer that grows by doubling, so the
+// bytes the adapter allocates for it, and its time, grow in step with the file, not with its
+// square. The provider gets the file whole at the close.
+testCase("a_file_written_in_small_pieces_costs_the_adapter_in_step_with_its_size", async () => {
+  const appendWasm = loadWasm("append_chunks");
+  const CHUNK = 64 * 1024;
+  const measure = (writes) => {
+    const kept = new Map();
+    const mount = new Mount(keepingProvider(kept), "/", { writable: true });
+    // Every Buffer the library makes while the program runs is counted by its length.
+    const real = { alloc: Buffer.alloc, allocUnsafe: Buffer.allocUnsafe, from: Buffer.from };
+    let made = 0;
+    Buffer.alloc = (size, ...rest) => {
+      made += size;
+      return real.alloc.call(Buffer, size, ...rest);
+    };
+    Buffer.allocUnsafe = (size) => {
+      made += size;
+      return real.allocUnsafe.call(Buffer, size);
+    };
+    Buffer.from = (value, ...rest) => {
+      const out = real.from.call(Buffer, value, ...rest);
+      made += out.length;
+      return out;
+    };
+    const started = process.hrtime.bigint();
+    let done;
+    try {
+      done = runWasm(appendWasm, ["prog", String(writes)], { mounts: [mount], timeoutMs: 120000 });
+    } finally {
+      Object.assign(Buffer, real);
+    }
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.equal(done.exitCode, 0, done.stderr.toString());
+    assert.deepEqual([done.stdout.readUInt32LE(0), done.stdout.readUInt32LE(4)], [writes, 0]);
+    const file = kept.get("/grow.bin");
+    assert.equal(file.length, writes * CHUNK);
+    assert.ok(file.every((b) => b === 120));
+    return { ms, made, size: writes * CHUNK };
+  };
+  measure(16);
+  const small = measure(64);
+  const big = measure(512);
+  // The library's own bytes are each piece as it arrives, the doubling buffer, and the file's
+  // bytes at the close: a few times the file. Copying the file on every write made 256 times it.
+  for (const m of [small, big]) {
+    assert.ok(m.made <= 6 * m.size, `${m.made} bytes made for a file of ${m.size}`);
+  }
+  // Eight times the file takes about eight times as long. Its square would take sixty-four.
+  assert.ok(big.ms < 24 * small.ms + 2000, `${small.ms} ms for 4 MiB, ${big.ms} ms for 32 MiB`);
+});
+
+// A mount served by path, driven by the requests the engine sends, with no program and no addon,
+// so a test sees what a provider holds after each one.
+function drivenMount(provider, limit = 64 << 20) {
+  const { prepareMounts } = createRequire(import.meta.url)("../lib/mounts.cjs");
+  const { served, budget } = prepareMounts([new Mount(provider, "/m", { writable: true })]);
+  budget.limitBytes = limit;
+  const adapter = served.get("/m");
+  const call = (req) => adapter.dispatchSync(req);
+  return {
+    adapter,
+    budget,
+    call,
+    open(p, flags = {}) {
+      const access = "ReadWrite";
+      const r = call({ Open: { mount_id: 1, path: p, folder_only: false, follow_symlinks: true, open_flags: flags, access, fd_flags: {} } });
+      assert.ok(r.Opened, JSON.stringify(r));
+      return r.Opened.handle;
+    },
+    write: (h, data, at) =>
+      call({ Write: { mount_id: 1, handle: h, target: at === undefined ? "Append" : { At: at }, data: Array.from(Buffer.from(data)) } }),
+    read: (h, offset = 0, n = 1 << 20) =>
+      Buffer.from(call({ ReadAt: { mount_id: 1, handle: h, offset, max_bytes: n } }).Bytes),
+    size: (h, size) => call({ SetSize: { mount_id: 1, handle: h, size } }),
+    sync: (h) => call({ Sync: { mount_id: 1, handle: h, data_only: false } }),
+    close: (h, commit = true) => call({ Close: { mount_id: 1, handle: h, commit } }),
+  };
+}
+
+// Every Buffer the library hands the caller's code holds those bytes alone: its memory is its own
+// and exactly as long, so code that reads `.buffer`, as a hash or `fs.write` without the offset
+// does, reads nothing else. Node makes small Buffers as slices of one pool the whole process
+// shares, so the pool is filled with a marker before each call, and no Buffer may show it.
+testCase("a_buffer_the_library_hands_over_holds_those_bytes_alone", async () => {
+  const MARK = "another tenant's marker";
+  const sprinkle = () => {
+    for (let i = 0; i < 64; i += 1) Buffer.from(MARK);
+  };
+  const seen = new Map();
+  // What each Buffer showed beyond its bytes, kept rather than thrown, since a throw in a
+  // provider would only fail the program's call.
+  const showed = [];
+  const check = (what, b) => {
+    seen.set(what, (seen.get(what) ?? 0) + 1);
+    if (!Buffer.isBuffer(b)) showed.push(`${what}: not a Buffer`);
+    else if (b.byteOffset !== 0 || b.buffer.byteLength !== b.length) {
+      const marked = Buffer.from(b.buffer).includes(MARK) ? ", the marker among them" : "";
+      showed.push(`${what}: ${b.length} bytes in memory of ${b.buffer.byteLength}${marked}`);
+    }
+    sprinkle();
+  };
+  const checking = (files) =>
+    keepingProvider(files, (p, data) => check(`write ${p} ${data.length}`, data));
+
+  // A file read as text, written past its end, synced, and closed at the run's end; a file
+  // created, written, and closed; each in a blocking and an async run.
+  for (const sync of [true, false]) {
+    const go = (wasm, provider, args) => {
+      sprinkle();
+      const options = { mounts: [new Mount(provider, "/", { writable: true })] };
+      return sync ? runWasm(wasm, args, options) : runWasmAsync(wasm, args, options);
+    };
+    const read = checking(new Map([["/f", "abc"]]));
+    read.read = (p) => {
+      sprinkle();
+      return Buffer.from(read.files.get(p));
+    };
+    const handled = await go(loadWasm("handle_calls"), read, ["prog"]);
+    assert.deepEqual([...handled.stdout], [...Buffer.alloc(20)], "every call succeeds");
+    assert.equal(read.files.get("/f").toString(), "abchi");
+    const made = checking(new Map());
+    const written = await go(loadWasm("write_and_trap"), made, ["prog"]);
+    assert.equal(written.exitCode, 0);
+    assert.equal(made.files.get("/out.txt").toString(), "AAABBB");
+  }
+  assert.deepEqual([...seen.keys()].sort(), ["write /f 5", "write /out.txt 0", "write /out.txt 6"]);
+  assert.equal(seen.get("write /f 5"), 2, "a sync in each run");
+
+  // A file whose buffer is the provider's own, from `read`, synced and closed unchanged after a
+  // cut to its own length: the provider's slice of the pool is never handed back.
+  const echo = checking(new Map([["/e", Buffer.from("echoed")]]));
+  const m = drivenMount(echo);
+  const h = m.open("/e");
+  m.size(h, 6);
+  sprinkle();
+  m.sync(h);
+  m.size(h, 6);
+  sprinkle();
+  m.close(h);
+  assert.equal(seen.get("write /e 6"), 2);
+
+  // A host call's request, each piece of output, a result's output, a tool's bytes, and a seed.
+  const out = (done) => {
+    check("stdout", done.stdout);
+    check("stderr", done.stderr);
+  };
+  sprinkle();
+  out(
+    runWasm(loadWasm("host_door"), ["door"], {
+      onHostCall: (frame) => {
+        check("host call", frame);
+        return Buffer.from("pong");
+      },
+      onOutput: (chunk) => check("output", chunk.data),
+    })
+  );
+  const blob = tool({
+    name: "blob",
+    description: "Keep the bytes.",
+    inputSchema: BLOB,
+    fn: ({ data }) => {
+      check("tool bytes", data);
+      return null;
+    },
+  });
+  sprinkle();
+  const stdin = frames({ v: 1, id: 1, op: "call", tool: "blob", args: { data: { $bytes: "AAEC/w==" } } });
+  out(runWasm(loadWasm("tool_frames"), ["calls"], { stdin, tools: [blob] }));
+  out(await runWasmAsync(loadWasm("tool_frames"), ["calls"], { stdin, tools: [blob] }));
+  sprinkle();
+  check("seed", deterministic(Buffer.alloc(32, 7)).seed);
+  // A memory source's files, from text and from bytes, at sizes below, at, and above the size
+  // Node takes a Buffer from its shared pool.
+  for (const size of [1, 4095, 4096, 8192]) {
+    const source = new MemorySource({ text: "t".repeat(size), bytes: Buffer.alloc(size, 9) });
+    sprinkle();
+    for (const [name, bytes] of Object.entries(source.files)) {
+      check(`memory file ${name} ${size}`, bytes);
+      assert.equal(bytes.length, size);
+    }
+  }
+  assert.deepEqual(showed, []);
+  for (const what of ["host call", "output", "tool bytes"]) assert.ok(seen.has(what), what);
+});
+
+// A provider may keep every Buffer the adapter gives it, and the Buffer its `read` returned: the
+// adapter never changes one after, whatever the program does to the file next. A buffer the file
+// fills exactly is given as it is at a sync, so a later write must copy it first.
+testCase("a_buffer_a_provider_was_given_or_gave_never_changes_after", () => {
+  const kept = [];
+  const files = new Map([["/r", Buffer.from("read-only-bytes-of-the-provider")]]);
+  const provider = keepingProvider(files, (p, data) => kept.push([data, Buffer.from(data)]));
+  const m = drivenMount(provider);
+  const unchanged = (when) => {
+    for (const [buffer, was] of kept) assert.deepEqual(buffer, was, when);
+  };
+  kept.push([files.get("/r"), Buffer.from(files.get("/r"))]);
+  const r = m.open("/r");
+  m.write(r, "X", 0);
+  unchanged("a write over a file's first byte");
+  const steps = [
+    ["a write that fills the buffer exactly", (h) => m.write(h, "a".repeat(64), 0)],
+    ["a write over the first byte", (h) => m.write(h, "B", 0)],
+    ["a write over the last byte", (h) => m.write(h, "C", 63)],
+    ["an append past the buffer", (h) => m.write(h, "D".repeat(100))],
+    ["a cut", (h) => m.size(h, 20)],
+    ["a cut to the same length", (h) => m.size(h, 20)],
+    ["a grow by a cut", (h) => m.size(h, 300)],
+    ["a far write", (h) => m.write(h, "E", 5000)],
+    ["a write that fills the buffer exactly again", (h) => m.write(h, "F".repeat(8192 - 5001), 5001)],
+    ["a write over the first byte again", (h) => m.write(h, "G", 0)],
+  ];
+  for (const h of [m.open("/w", { create: true, truncate: true }), r]) {
+    for (const [what, step] of steps) {
+      step(h);
+      unchanged(what);
+      m.sync(h);
+      unchanged(`${what}, synced`);
+    }
+    m.close(h);
+    unchanged("the close");
+  }
+  assert.ok(kept.length >= 2 * steps.length, `${kept.length} buffers kept`);
+});
+
+// A file cut short and grown again, by a far write or a cut that lengthens it, reads zeros
+// between its old end and its new bytes: never bytes it held before the cut, and never another
+// file's. The pool small Buffers share is filled with a marker, as old bytes of another file.
+testCase("a_cut_file_grown_again_reads_zeros_in_the_gap", () => {
+  const MARK = 0x4d;
+  const pool = () => {
+    for (let i = 0; i < 256; i += 1) Buffer.from("M".repeat(31));
+  };
+  const zerosFrom = (b, from, to, what) => {
+    const at = b.subarray(from, to).findIndex((x) => x !== 0);
+    assert.equal(at, -1, `${what}: byte ${from + at} is ${b[from + at]}`);
+  };
+  const m = drivenMount(keepingProvider());
+  for (const [length, cut] of [[100, 10], [100, 40], [120, 63], [3000, 10], [3000, 800], [1 << 20, 10], [1 << 20, 300000]]) {
+    for (const grow of ["far write", "cut that lengthens", "far write in room"]) {
+      const what = `${length} bytes cut to ${cut}, grown by a ${grow}`;
+      pool();
+      const h = m.open(`/f${length}-${cut}`, { create: true, truncate: true });
+      m.write(h, Buffer.alloc(length, MARK), 0);
+      m.size(h, cut);
+      pool();
+      const end = grow === "far write in room" ? length - 1 : 1 << 20;
+      if (grow === "cut that lengthens") m.size(h, end);
+      else m.write(h, "z", end);
+      const bytes = m.read(h, 0, (1 << 20) + 1);
+      assert.equal(bytes.length, grow === "cut that lengthens" ? end : end + 1, what);
+      assert.ok(bytes.subarray(0, cut).every((x) => x === MARK), what);
+      zerosFrom(bytes, cut, end, what);
+      m.close(h, false);
+    }
+  }
+});
+
+// Writes that end one byte under, at, and one byte over each size the buffer doubles to land
+// where they are written, in each of two files that grow in turn, and nowhere else: each file
+// reads as a plain copy of its writes says, and neither changes the other.
+testCase("writes_at_each_doubling_land_in_their_own_file_alone", () => {
+  const m = drivenMount(keepingProvider());
+  const model = { a: Buffer.alloc(0), b: Buffer.alloc(0) };
+  const handle = { a: m.open("/a", { create: true, truncate: true }), b: m.open("/b", { create: true, truncate: true }) };
+  const put = (name, at, data) => {
+    m.write(handle[name], data, at);
+    const next = Buffer.alloc(Math.max(model[name].length, at + data.length));
+    model[name].copy(next);
+    data.copy(next, at);
+    model[name] = next;
+  };
+  const same = (what) => {
+    for (const name of ["a", "b"]) assert.deepEqual(m.read(handle[name], 0, 1 << 18), model[name], `${name}: ${what}`);
+  };
+  let fill = 1;
+  for (let size = 64; size <= 1 << 16; size *= 2) {
+    for (const end of [size - 1, size, size + 1]) {
+      for (const name of ["a", "b"]) {
+        fill = (fill % 250) + 1;
+        const len = Math.min(end, 7 + (fill % 50));
+        put(name, end - len, Buffer.alloc(len, fill));
+        same(`a write ending at ${end}`);
+      }
+    }
+    for (const name of ["a", "b"]) {
+      m.sync(handle[name]);
+      put(name, 0, Buffer.from([fill]));
+    }
+    same(`a write at 0 after a sync at ${size}`);
+  }
+});
+
+// A program that cuts a file and writes past the cut, a thousand times, moves the file a few times
+// in all, not once a pair, wherever it cuts. Each cut is chosen from the buffer's size, as a
+// program can compute it, just under each fraction of the buffer a rule could give room back at.
+testCase("a_file_cut_and_written_again_is_not_moved_at_each_pair", () => {
+  const real = Buffer.alloc;
+  for (const fraction of [2, 3, 4, 8]) {
+    const m = drivenMount(keepingProvider());
+    const h = m.open("/t", { create: true, truncate: true });
+    m.size(h, 1 << 20);
+    m.write(h, "x");
+    const room = () => m.adapter.handles.get(h).buf.length;
+    let made = 0;
+    Buffer.alloc = (size, ...rest) => {
+      made += size;
+      return real.call(Buffer, size, ...rest);
+    };
+    try {
+      for (let i = 0; i < 1000; i += 1) {
+        const cut = Math.max(Math.ceil(room() / fraction) - 1, 0);
+        m.size(h, cut);
+        m.write(h, "ab", cut);
+      }
+    } finally {
+      Buffer.alloc = real;
+    }
+    assert.ok(made <= 4 << 20, `cuts at 1/${fraction}: ${made} bytes made for a file of at most 1 MiB`);
+    m.close(h, false);
+  }
+});
+
+await main();

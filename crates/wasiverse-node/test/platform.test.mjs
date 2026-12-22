@@ -134,6 +134,9 @@ testCase("every_platform_package_states_its_os_cpu_and_contents", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
     assert.equal(pkg.name, `@wasiverse/native-${key}`);
     assert.equal(pkg.version, root.version);
+    assert.equal(pkg.repository?.type, "git");
+    assert.equal(pkg.repository?.url, "https://github.com/ClayGendron/wasiverse.git");
+    assert.equal(pkg.main, "wasiverse.node");
     assert.equal(root.optionalDependencies[pkg.name], root.version);
     assert.deepEqual(pkg.os, [p.platform]);
     assert.deepEqual(pkg.cpu, [p.arch]);

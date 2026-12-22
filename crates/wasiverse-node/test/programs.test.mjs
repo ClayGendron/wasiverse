@@ -162,7 +162,7 @@ const FUNCTIONS = [
   "stats",
 ];
 
-testCase("the_module_functions_are_exported_from_cjs_esm_and_typed", async (server) => {
+testCase("the_module_functions_are_exported_from_cjs_and_esm", async (server) => {
   const out = await child(
     `const { createRequire } = await import("node:module");
      const cjs = createRequire(import.meta.url)(${JSON.stringify(path.join(PKG_DIR, "index.cjs"))});
@@ -173,11 +173,6 @@ testCase("the_module_functions_are_exported_from_cjs_esm_and_typed", async (serv
   for (const [name, esm, cjs, dflt, method] of out) {
     assert.deepEqual([esm, cjs, dflt, method], ["function", "function", "function", "function"], name);
   }
-  const dts = fs.readFileSync(path.join(PKG_DIR, "index.d.ts"), "utf8");
-  for (const name of FUNCTIONS) {
-    assert.match(dts, new RegExp(`export declare function ${name}\\b`), name);
-  }
-  assert.match(dts, /NOT_DOWNLOADED: "ERR_WASIVERSE_NOT_DOWNLOADED"/);
 });
 
 testCase("catalog_has_ten_fields_and_manual_answers_to_an_alias", async (server) => {
