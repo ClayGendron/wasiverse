@@ -227,16 +227,12 @@ def test_the_release_makes_nothing_for_musl(wf: dict[str, Any]) -> None:
 def test_the_precompile_list_is_the_platforms_the_catalog_requires(wf: dict[str, Any]) -> None:
     text = scripts(job(wf, "precompile-cwasm"))
     assert "--features all-arch" in text
-    # The platforms and their targets come from the table, one line each, read on a descriptor
-    # of their own so that no command in the loop reads them.
     assert in_order(
         text,
-        "python3 -I release/platforms.py list > platforms.tsv",
-        "while IFS=$'\\t' read -r platform triple <&3; do",
-        '--target "$triple"',
-        "done 3< platforms.tsv",
+        "for platform in $(python3 -I release/platforms.py list | cut -f1); do",
+        "python3 -I release/precompile.py --command target/release/wasiverse",
+        '--platform "$platform" --programs staged-guests --out dist/cwasm',
     )
-    assert "TARGET_MAP" not in text
     manifest = _release_module("generate_wasiverse_manifest")
     assert manifest.REQUIRED_CWASM_PLATFORMS == _release_module("platforms").NAMES
     # A lane without Stage 1 holds both committed catalogs to the same platforms.

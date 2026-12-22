@@ -115,8 +115,8 @@ def _collect_cwasm_entries(
     program_name: str,
     guest_role: str,
     wasm_stem: str,
+    program_sha256: str,
     cwasm_dir: Path,
-    require_all_platforms: bool,
 ) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     seen_portable: set[str] = set()
@@ -148,6 +148,12 @@ def _collect_cwasm_entries(
             raise ValueError(
                 f"cpu_profile mismatch in '{meta_path.name}': {meta_profile!r} != {profile!r}"
             )
+        compiled_from = str(meta.get("program_sha256", ""))
+        if compiled_from != program_sha256:
+            raise ValueError(
+                f"'{zst_path.name}' was compiled from {compiled_from or 'an unnamed program'}, "
+                f"and the catalog pins {program_sha256}"
+            )
         comp_sha, comp_size = _sha256_file(zst_path)
         entries.append(
             {
@@ -166,13 +172,12 @@ def _collect_cwasm_entries(
         )
         if profile == "portable":
             seen_portable.add(plat)
-    if require_all_platforms:
-        missing = [p for p in REQUIRED_CWASM_PLATFORMS if p not in seen_portable]
-        if missing:
-            raise ValueError(
-                f"program '{program_name}' ({wasm_stem}) missing portable .cwasm for: "
-                + ", ".join(missing)
-            )
+    missing = [p for p in REQUIRED_CWASM_PLATFORMS if p not in seen_portable]
+    if missing:
+        raise ValueError(
+            f"program '{program_name}' ({wasm_stem}) missing portable .cwasm for: "
+            + ", ".join(missing)
+        )
     return entries
 
 
@@ -187,17 +192,26 @@ def _collect_patch_entries(program_name: str, repo_root: Path) -> list[dict[str,
     return out
 
 
-def _build_program_files(
-    program_name: str,
-    guests_dir: Path,
-    cwasm_dir: Path | None,
-    require_all_platforms: bool,
+def _compiled_rows(
+    program_name: str, files: list[dict[str, Any]], cwasm_dir: Path
 ) -> list[dict[str, Any]]:
+    """A row for each compiled file of the programs that `files` pins."""
+    stems = {e[0]: e[2].removesuffix(".wasm") for e in _PROGRAM_LAYOUT[program_name]}
+    return [
+        row
+        for f in files
+        if f["role"] in _CWASM_ROLES
+        for row in _collect_cwasm_entries(
+            program_name, f["role"], stems[f["role"]], f["sha256"], cwasm_dir
+        )
+    ]
+
+
+def _build_program_files(program_name: str, guests_dir: Path) -> list[dict[str, Any]]:
     layout = _PROGRAM_LAYOUT.get(program_name)
     if layout is None:
         raise ValueError(f"unsupported catalog program '{program_name}'")
     files: list[dict[str, Any]] = []
-    guest_stems: list[tuple[str, str]] = []
     for role, local_path, unpacked_name, compressed_name, required in layout:
         unpacked_path = guests_dir / unpacked_name
         if not unpacked_path.is_file():
@@ -225,21 +239,6 @@ def _build_program_files(
             rec["compressed_sha256"] = c_sha
             rec["compressed_size_bytes"] = c_size
         files.append(rec)
-        if role in _CWASM_ROLES:
-            guest_stems.append((role, unpacked_name.removesuffix(".wasm")))
-    if cwasm_dir is not None and cwasm_dir.is_dir():
-        for guest_role, stem in guest_stems:
-            files.extend(
-                _collect_cwasm_entries(
-                    program_name,
-                    guest_role,
-                    stem,
-                    cwasm_dir,
-                    require_all_platforms=require_all_platforms,
-                )
-            )
-    elif require_all_platforms:
-        raise FileNotFoundError(f"cwasm directory '{cwasm_dir}' does not exist")
     return files
 
 
@@ -268,8 +267,9 @@ def render_manifest_toml(doc: dict[str, Any]) -> str:
                 f"snapshots = {_toml_bool(bool(prog.get('snapshots', False)))}",
             ]
         )
-        if prog.get("release_tag"):
-            lines.append(f"release_tag = {_toml_str(str(prog['release_tag']))}")
+        for tag_key in ("release_tag", "precompiled_tag"):
+            if prog.get(tag_key):
+                lines.append(f"{tag_key} = {_toml_str(str(prog[tag_key]))}")
         lines.append(f"description = {_toml_str(str(prog['description']))}")
         for table_key in ("manuals", "manual_sha256"):
             table = prog.get(table_key)
@@ -306,7 +306,7 @@ def render_manifest_toml(doc: dict[str, Any]) -> str:
 def generate_manifest(
     *,
     template_path: Path,
-    guests_dir: Path,
+    guests_dir: Path | None,
     cwasm_dir: Path | None,
     release_tag: str,
     repo_root: Path,
@@ -314,14 +314,24 @@ def generate_manifest(
     require_all_programs: bool = False,
     base_url: str | None = None,
 ) -> str:
-    """Build updated manifest TOML pinning Stage 1 guest and `.cwasm` artifacts."""
+    """The catalog with the programs of `guests_dir` and the compiled files of `cwasm_dir` pinned.
+
+    With no `guests_dir`, every program stays as the template pins it, and the compiled files
+    alone come from `release_tag`.
+    """
+    if guests_dir is None and cwasm_dir is None:
+        raise ValueError("neither programs nor compiled files were given")
     doc = tomllib.loads(template_path.read_text(encoding="utf-8"))
     if doc.get("schema_version") != 1:
         raise ValueError(f"unsupported schema_version {doc.get('schema_version')!r}")
     if base_url is not None:
         doc["base_url"] = base_url
+    if cwasm_dir is not None:
+        cargo = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
+        doc["wasmtime_version"] = cargo["workspace"]["dependencies"]["wasmtime"]["version"]
     if selected_programs is None:
-        doc["release_tag"] = release_tag
+        if guests_dir is not None:
+            doc["release_tag"] = release_tag
         target_set = {str(p["name"]) for p in doc["programs"]}
     else:
         target_set = set(selected_programs)
@@ -337,19 +347,19 @@ def generate_manifest(
             updated_programs.append(prog)
             continue
         new_prog = dict(prog)
-        new_prog["release_tag"] = release_tag
-        new_prog["files"] = _build_program_files(
-            name,
-            guests_dir=guests_dir,
-            cwasm_dir=cwasm_dir,
-            require_all_platforms=cwasm_dir is not None,
-        )
-        patches = _collect_patch_entries(name, repo_root)
-        if patches:
-            new_prog["patches"] = patches
+        if guests_dir is None:
+            files = [f for f in prog["files"] if f["role"] != "cwasm"]
+            new_prog["precompiled_tag"] = release_tag
         else:
-            new_prog.pop("patches", None)
-        updated_programs.append(new_prog)
+            files = _build_program_files(name, guests_dir)
+            new_prog["release_tag"] = release_tag
+            for stale in ("precompiled_tag", "patches"):
+                new_prog.pop(stale, None)
+            if patches := _collect_patch_entries(name, repo_root):
+                new_prog["patches"] = patches
+        if cwasm_dir is not None:
+            files += _compiled_rows(name, files, cwasm_dir)
+        updated_programs.append(new_prog | {"files": files})
     doc["programs"] = updated_programs
 
     if require_all_programs:
@@ -368,7 +378,7 @@ def generate_manifest(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate pinned Stage 1 wasiverse artifacts.toml")
     parser.add_argument("--template", type=Path, default=Path("manifests/artifacts.toml"))
-    parser.add_argument("--guests-dir", type=Path, required=True)
+    parser.add_argument("--guests-dir", type=Path, default=None)
     parser.add_argument("--cwasm-dir", type=Path, default=None)
     parser.add_argument("--release-tag", required=True)
     parser.add_argument("--base-url", default=None)

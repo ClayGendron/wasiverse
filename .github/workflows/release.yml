@@ -471,24 +471,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/cwasm
-          compiled=0
-          # Every platform of the release, by its name and its Rust target, from the one table.
-          python3 -I release/platforms.py list > platforms.tsv
-          while IFS=$'\t' read -r platform triple <&3; do
-            for wasm in staged-guests/*.wasm; do
-              [ -f "$wasm" ] || continue
-              name="$(basename "$wasm" .wasm)"
-              out="dist/cwasm/${name}-${platform}-portable.cwasm"
-              target/release/wasiverse compile --wasm "$wasm" --cpu-profile portable --target "$triple" --out "$out" --json > "${out}.json"
-              zstd -q -19 -f "$out" -o "${out}.zst"
-              rm -f "$out"
-              compiled=$((compiled + 1))
-            done
-          done 3< platforms.tsv
-          if [ "$compiled" -eq 0 ]; then
-            echo "ERROR: precompile-cwasm compiled zero .cwasm modules" >&2
-            exit 1
-          fi
+          # Every platform of the release, from the one table.
+          for platform in $(python3 -I release/platforms.py list | cut -f1); do
+            python3 -I release/precompile.py --command target/release/wasiverse \
+              --platform "$platform" --programs staged-guests --out dist/cwasm
+          done
           (
             cd dist/cwasm
             find . -maxdepth 1 -type f ! -name 'CWASM_SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort \

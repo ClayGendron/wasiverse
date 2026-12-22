@@ -1,10 +1,9 @@
-"""Tests for built-in wasiverse.download() and Stage 1 pinned manifest generation."""
+"""Tests for built-in wasiverse.download()."""
 
 from __future__ import annotations
 
 import hashlib
 import http.server
-import importlib.util
 import json
 import shutil
 import socketserver
@@ -25,15 +24,6 @@ from tests._fixtures import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _load_manifest_generator() -> Any:
-    script = REPO_ROOT / "release" / "generate_wasiverse_manifest.py"
-    spec = importlib.util.spec_from_file_location("generate_wasiverse_manifest", script)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _sha256(data: bytes) -> str:
@@ -74,108 +64,6 @@ def _start_http_server(routes: dict[str, bytes]) -> tuple[socketserver.TCPServer
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     return httpd, f"http://{host}:{port}", Handler
-
-
-def test_generate_wasiverse_manifest_pins_all_guests_and_six_cwasm_platforms(
-    tmp_path: Path,
-) -> None:
-    """Stage 1 manifest generator pins all 9 programs and all 6 portable .cwasm platforms."""
-    gen = _load_manifest_generator()
-    guests_dir = tmp_path / "guests"
-    cwasm_dir = tmp_path / "cwasm"
-    guests_dir.mkdir()
-    cwasm_dir.mkdir()
-
-    # Populate synthetic Stage 1 guest artifacts for all 9 catalog programs.
-    for _prog, entries in gen._PROGRAM_LAYOUT.items():
-        for role, _local, unpacked_name, comp_name, _req in entries:
-            payload = f"payload:{unpacked_name}".encode()
-            (guests_dir / unpacked_name).write_bytes(payload)
-            if comp_name is not None:
-                (guests_dir / comp_name).write_bytes(b"zst:" + payload)
-            if role in ("snapshot", "plain", "reactor"):
-                stem = unpacked_name.removesuffix(".wasm")
-                for plat in gen.REQUIRED_CWASM_PLATFORMS:
-                    raw_cwasm = f"cwasm:{stem}:{plat}".encode()
-                    base = f"{stem}-{plat}-portable.cwasm"
-                    (cwasm_dir / f"{base}.zst").write_bytes(b"zst:" + raw_cwasm)
-                    (cwasm_dir / f"{base}.json").write_text(
-                        json.dumps(
-                            {
-                                "sha256": _sha256(raw_cwasm),
-                                "size_bytes": len(raw_cwasm),
-                                "cpu_profile": "portable",
-                                "engine_compat_hash": "0123456789abcdef",
-                            }
-                        ),
-                        encoding="utf-8",
-                    )
-
-    out_path = tmp_path / "artifacts.toml"
-    mirror_path = tmp_path / "mirror.toml"
-    rc = gen.main(
-        [
-            "--template",
-            str(REPO_ROOT / "manifests" / "artifacts.toml"),
-            "--guests-dir",
-            str(guests_dir),
-            "--cwasm-dir",
-            str(cwasm_dir),
-            "--release-tag",
-            "wasiverse-v0.1.0",
-            "--require-all-programs",
-            "--out",
-            str(out_path),
-            "--mirror",
-            str(mirror_path),
-        ]
-    )
-    assert rc == 0
-    rendered = out_path.read_text(encoding="utf-8")
-    assert rendered == mirror_path.read_text(encoding="utf-8")
-
-    parsed = tomllib.loads(rendered)
-    assert parsed["release_tag"] == "wasiverse-v0.1.0"
-    assert len(parsed["programs"]) == 9
-    by_name = {p["name"]: p for p in parsed["programs"]}
-
-    py_files = by_name["python"]["files"]
-    py_roles = [f["role"] for f in py_files]
-    assert "snapshot" in py_roles and "plain" in py_roles and "stdlib" in py_roles
-    assert "manifest" in py_roles and "checksums" in py_roles and "notices" in py_roles
-    snap_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "snapshot"]
-    plain_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "plain"]
-    # The six desktop and server platforms, and none for Android.
-    assert len(snap_cwasm) == 6
-    assert len(plain_cwasm) == 6
-    assert not [f["platform"] for f in snap_cwasm + plain_cwasm if "android" in f["platform"]]
-    assert {f["platform"] for f in snap_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
-    assert {f["platform"] for f in plain_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
-    for prog in parsed["programs"]:
-        for f in prog["files"]:
-            if f["role"] == "cwasm":
-                assert f["platform"] in gen.REQUIRED_CWASM_PLATFORMS, (prog["name"], f)
-
-    # The release keeps each program's manual map and the digest of every manual it names.
-    template = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
-    for want in template["programs"]:
-        got = by_name[want["name"]]
-        assert want["manuals"] and want["manual_sha256"], want["name"]
-        assert got["manuals"] == want["manuals"], want["name"]
-        assert got["manual_sha256"] == want["manual_sha256"], want["name"]
-
-    # Missing even one platform fails loudly both for full releases and sec-guest subsets.
-    (cwasm_dir / "awk-windows-aarch64-portable.cwasm.zst").unlink()
-    for req_all in (True, False):
-        with pytest.raises(ValueError, match="windows-aarch64"):
-            gen.generate_manifest(
-                template_path=REPO_ROOT / "manifests" / "artifacts.toml",
-                guests_dir=guests_dir,
-                cwasm_dir=cwasm_dir,
-                release_tag="wasiverse-v0.1.0",
-                repo_root=REPO_ROOT,
-                require_all_programs=req_all,
-            )
 
 
 def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(

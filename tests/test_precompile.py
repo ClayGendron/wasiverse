@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -34,7 +35,7 @@ def _run(tmp_path: Path, programs: dict[str, bytes], platform: str = "linux-aarc
     command.write_text(COMMAND.format(python=sys.executable))
     command.chmod(0o755)
     folder = tmp_path / "programs"
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     for name, data in programs.items():
         (folder / name).write_bytes(data)
     argv = [sys.executable, "-I", str(ROOT / "release" / "precompile.py")]
@@ -61,7 +62,9 @@ def test_each_program_is_compiled_for_the_platform_and_compressed(tmp_path):
             ["zstd", "-dc", str(out / f"{name}.zst")], capture_output=True, check=True
         ).stdout
         assert unpacked == program + b"aarch64-unknown-linux-gnu"
-        assert json.loads((out / f"{name}.json").read_text())["cpu_profile"] == "portable"
+        said = json.loads((out / f"{name}.json").read_text())
+        assert said["cpu_profile"] == "portable"
+        assert said["program_sha256"] == hashlib.sha256(program).hexdigest()
 
 
 @pytest.mark.parametrize(
@@ -85,8 +88,9 @@ def test_the_catalog_writer_takes_what_it_writes(tmp_path):
     assert spec and spec.loader
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
-    done, out = _run(tmp_path, {"awk.wasm": b"awk"})
-    assert done.returncode == 0, done.stderr
-    (row,) = generator._collect_cwasm_entries("awk", "plain", "awk", out, False)
-    assert (row["platform"], row["cpu_profile"]) == ("linux-aarch64", "portable")
-    assert row["asset_name"] == "awk-linux-aarch64-portable.cwasm.zst"
+    for platform in generator.REQUIRED_CWASM_PLATFORMS:
+        done, out = _run(tmp_path, {"awk.wasm": b"awk"}, platform)
+        assert done.returncode == 0, done.stderr
+    pinned = hashlib.sha256(b"awk").hexdigest()
+    rows = generator._collect_cwasm_entries("awk", "plain", "awk", pinned, out)
+    assert {r["platform"] for r in rows} == set(generator.REQUIRED_CWASM_PLATFORMS)

@@ -4,15 +4,17 @@
         --programs <folder of .wasm files> --out <folder>
 
 A job runs this for each platform, so the platforms are compiled side by side. For each program it
-writes `<program>-<platform>-portable.cwasm.zst`, and beside it the `.cwasm.json` that the command
-printed, which the catalog's writer reads. One program is compressed while the next is compiled.
-It uses zstd's threads, whose number does not change the bytes. A program that cannot be compiled
-fails the step. Standard library only, with `zstd` on the path.
+writes `<program>-<platform>-portable.cwasm.zst`, and beside it a `.cwasm.json` of what the command
+printed and the program's digest, which the catalog's writer reads. One program is compressed while
+the next is compiled. It uses zstd's threads, whose number does not change the bytes. A program that
+cannot be compiled fails the step. Standard library only, with `zstd` on the path.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import subprocess
 import sys
 import time
@@ -33,7 +35,9 @@ def compile_one(command: Path, program: Path, platform: str, target: str, out: P
     done = subprocess.run(argv, stdout=subprocess.PIPE, check=False)
     if done.returncode != 0:
         sys.exit(f"ERROR: {program.name} did not compile for {platform}")
-    module.with_name(f"{module.name}.json").write_bytes(done.stdout)
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
+    said = json.loads(done.stdout) | {"program_sha256": digest}
+    module.with_name(f"{module.name}.json").write_text(json.dumps(said, indent=2) + "\n")
     print(f"{program.name}: compiled in {time.monotonic() - started:.0f}s", flush=True)
     return module
 
