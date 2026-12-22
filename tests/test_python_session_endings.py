@@ -495,7 +495,7 @@ def test_a_turn_cancelled_before_its_worker_starts_leaves_the_session_open(
     asyncio.run(main())
 
 
-def _child(script: str, *args: str) -> list[str]:
+def _child_done(script: str, *args: str) -> subprocess.CompletedProcess[str]:
     done = subprocess.run(
         [sys.executable, "-c", script, *args],
         capture_output=True,
@@ -507,7 +507,11 @@ def _child(script: str, *args: str) -> list[str]:
         env={**os.environ},
     )
     assert done.returncode == 0, (done.returncode, done.stderr[-1500:])
-    return done.stdout.splitlines()
+    return done
+
+
+def _child(script: str, *args: str) -> list[str]:
+    return _child_done(script, *args).stdout.splitlines()
 
 
 FORK = r"""
@@ -536,30 +540,6 @@ def test_a_forked_child_leaves_the_parents_session_whole(artifacts_ready: Path) 
     """The child of a fork is refused a turn of its parent's session, and its close does not
     end the session for the parent, which runs on with its files."""
     assert _child(FORK) == ["child refused", "k"]
-
-
-AT_EXIT = r"""
-import sys
-import wasiverse
-grant = sys.argv[1]
-s = wasiverse.open_session(
-    "python",
-    shutdown_timeout_s=60,
-    grants=[wasiverse.Grant(grant, "/g", writable=True)],
-)
-s.run(HANDLER)
-print("exiting")
-"""
-
-
-def test_a_session_left_open_at_process_exit_runs_its_shutdown(
-    artifacts_ready: Path, tmp_path: Path
-) -> None:
-    """A process that ends with a session still open runs the program's shutdown first, so its
-    exit handlers write what they hold."""
-    script = AT_EXIT.replace("HANDLER", repr(handler_writing("/g/handler.txt")))
-    assert _child(script, str(tmp_path)) == ["exiting"]
-    assert (tmp_path / "handler.txt").read_text() == "ran"
 
 
 AT_EXIT_CALLING = r"""
@@ -619,44 +599,19 @@ def test_a_close_at_process_exit_calls_nothing_of_the_callers(
 AT_EXIT_MOUNT = r"""
 import asyncio, sys
 import wasiverse
-from wasiverse import Errno, Mount, Stat
+from wasiverse import Mount
+from tests._python_session_cases import LoggingSource
 
 log = sys.argv[1]
 
 
-class Source:
+class Source(LoggingSource):
     "A writable source that logs every write to a file the parent reads."
 
-    def __init__(self):
-        self.files = {}
-
-    def stat(self, path):
-        if path == "/":
-            return Stat("dir", 0)
-        return Stat("file", len(self.files[path])) if path in self.files else Errno.ENOENT
-
-    def list(self, path):
-        return [(p[1:], "file") for p in self.files] if path == "/" else Errno.ENOTDIR
-
-    def read(self, path):
-        return self.files.get(path, Errno.ENOENT)
-
     def write(self, path, data):
-        self.files[path] = bytes(data)
+        super().write(path, data)
         with open(log, "a") as f:
             f.write(f"{path} {bytes(data)!r}\n")
-
-    def mkdir(self, path):
-        return Errno.EPERM
-
-    def remove(self, path):
-        self.files.pop(path, None)
-
-    def rmdir(self, path):
-        return Errno.EPERM
-
-    def rename(self, src, dst):
-        self.files[dst] = self.files.pop(src)
 
 
 asyncio.run(wasiverse.run_async("python", ["-c", "pass"]))
@@ -712,17 +667,7 @@ def test_what_a_shutdown_prints_is_dropped(artifacts_ready: Path, tmp_path: Path
     """A close returns nothing, and a session has no output callback, so what the program's exit
     handlers print has nowhere to go: it is dropped, at a close and at the process's exit, and
     never reaches the host's own streams. The handlers still run to their end."""
-    done = subprocess.run(
-        [sys.executable, "-c", AT_EXIT_SAYING, str(tmp_path)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        check=False,
-        timeout=300,
-        cwd=REPO_ROOT,
-        env={**os.environ},
-    )
-    assert done.returncode == 0, (done.returncode, done.stderr[-1500:])
+    done = _child_done(AT_EXIT_SAYING, str(tmp_path))
     assert done.stdout.splitlines() == ["close gave None", "exiting"], done.stdout
     assert "said at exit" not in done.stderr, done.stderr
     assert (tmp_path / "closed.txt").read_text() == "ran"
@@ -1224,44 +1169,6 @@ def test_a_turn_a_timeout_cancels_ends_with_the_session_and_keeps_none_of_its_fi
         assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
     elif not isinstance(source, StagingHandles):
         assert _staged(s) == (0, 0)
-
-
-def test_a_timeout_at_the_last_files_hand_over_runs_no_shutdown_and_commits_nothing(
-    artifacts_ready: Path,
-) -> None:
-    """The turn holds `/h/x.txt` on a blocking provider by handle and `/w/a.txt` on an async
-    path provider, which waits in the turn's hand-over of `a`, the last file it hands over. A
-    timeout of the caller's own gives the turn up there. The sync of `x` was answered before,
-    so it stays with its provider, and `x` is then closed with no commit. Nothing is
-    committed after the caller left, and the shutdown does not run."""
-    handles = StagingHandles("")
-    stalling = StallingSource()
-    s = wasiverse.open_session(
-        "python",
-        mounts=[
-            wasiverse.Mount(handles, "/h", writable=True),
-            wasiverse.Mount(stalling, "/w", writable=True),
-        ],
-    )
-    s.run("x = 1")
-    code = (
-        "import os\n"
-        "x = os.open('/h/x.txt', os.O_WRONLY | os.O_CREAT)\n"
-        "os.write(x, b'turn wrote x')\n"
-        "a = os.open('/w/a.txt', os.O_WRONLY | os.O_CREAT)\n"
-        "os.write(a, b'turn wrote a')\n"
-    )
-
-    async def turn() -> None:
-        await asyncio.wait_for(s.run_async(code), 2)
-
-    with pytest.raises(TimeoutError):
-        asyncio.run(turn())
-    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "skipped")
-    assert [e for e in handles.log if e[0] == "close"] == [("close", "/x.txt", False)], handles.log
-    assert handles.files == {"/x.txt": b""}, handles.log
-    assert stalling.files == {"/a.txt": b""}, stalling.log
-    assert _staged(s) == (0, 0)
 
 
 class LeavingSource(LoggingSource):

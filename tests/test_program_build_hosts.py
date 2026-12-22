@@ -86,15 +86,6 @@ def run_download(tmp_path: Path, system: str, machine: str) -> subprocess.Comple
 
 
 @pytest.mark.parametrize("key", sorted(HOSTS))
-def test_every_build_host_has_its_own_pinned_toolchain(key: str) -> None:
-    names = pinned_names()
-    sdk = f"{line_conf_sdk(key)}.tar.gz"
-    assert len(names.get(sdk, [])) == 1, f"{key}: {sdk} is not pinned once in guests/SHA256SUMS"
-    url = names[sdk][0]
-    assert url.startswith("https://") and url.endswith(f"/{sdk}"), f"{sdk}: {url}"
-
-
-@pytest.mark.parametrize("key", sorted(HOSTS))
 def test_download_picks_the_host_toolchain(tmp_path: Path, key: str) -> None:
     system, machine = HOSTS[key]
     result = run_download(tmp_path, system, machine)
@@ -107,6 +98,8 @@ def test_download_picks_the_host_toolchain(tmp_path: Path, key: str) -> None:
     names = pinned_names()
     for name in picked:
         assert len(names.get(name, [])) == 1, f"{key}: {name} is not pinned once"
+    url = names[sdk][0]
+    assert url.startswith("https://") and url.endswith(f"/{sdk}"), f"{sdk}: {url}"
     # Each name says which system it runs on, so a Linux tarball never lands on a Mac.
     own = "macos" if system == "Darwin" else "linux"
     for name in picked:

@@ -45,13 +45,12 @@ TARGET = "x86_64-unknown-linux-gnu"
 JQ_FILES = ("jq.wasm.zst", "jq-notices.zip")
 
 
+def _cargo(*args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(["cargo", *args], cwd=REPO_ROOT, capture_output=True, check=True)
+
+
 def _metadata() -> dict[str, object]:
-    done = subprocess.run(
-        ["cargo", "metadata", "--offline", "--locked", "--format-version", "1", "--no-deps"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        check=True,
-    )
+    done = _cargo("metadata", "--offline", "--locked", "--format-version", "1", "--no-deps")
     return dict(json.loads(done.stdout))
 
 
@@ -66,12 +65,8 @@ def _notices() -> ModuleType:
 
 def test_each_published_crate_packs_its_readme_and_licence() -> None:
     for name in PUBLISHED:
-        done = subprocess.run(
-            ["cargo", "package", "--offline", "--locked", "--no-verify", "--allow-dirty", "--list"]
-            + ["-p", name],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            check=True,
+        done = _cargo(
+            "package", "--offline", "--locked", "--no-verify", "--allow-dirty", "--list", "-p", name
         )
         listed = done.stdout.decode().split()
         assert "README.md" in listed and "LICENSE" in listed, name
@@ -99,12 +94,7 @@ def test_every_licence_copy_is_the_roots() -> None:
 
 def _proc_macros() -> set[str]:
     """Every procedural-macro crate in the graph, as `name version`."""
-    done = subprocess.run(
-        ["cargo", "metadata", "--offline", "--locked", "--format-version", "1"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        check=True,
-    )
+    done = _cargo("metadata", "--offline", "--locked", "--format-version", "1")
     return {
         f"{p['name']} {p['version']}"
         for p in json.loads(done.stdout)["packages"]
@@ -242,12 +232,7 @@ def test_rust_version_is_the_graphs_highest() -> None:
     declared = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text())["workspace"]["package"][
         "rust-version"
     ]
-    done = subprocess.run(
-        ["cargo", "metadata", "--offline", "--locked", "--format-version", "1"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        check=True,
-    )
+    done = _cargo("metadata", "--offline", "--locked", "--format-version", "1")
 
     def key(v: str) -> tuple[int, ...]:
         return tuple(int(x) for x in v.split("."))

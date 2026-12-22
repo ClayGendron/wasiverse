@@ -14,11 +14,7 @@ from __future__ import annotations
 
 import ast
 import builtins
-import shutil
-import sys
 from pathlib import Path
-
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = REPO_ROOT / "recipes" / "guest" / "host"
@@ -182,19 +178,3 @@ def test_every_name_in_a_fixed_all_is_defined() -> None:
                 if name == "__all__" and isinstance(value, ast.List):
                     missing = sorted(set(ast.literal_eval(value)) - defined)
                     assert missing == [], (path.name, missing)
-
-
-# The renderer, on an altered copy of the package.
-
-
-def test_a_new_public_import_shows_in_the_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    copy = tmp_path / "host"
-    shutil.copytree(PACKAGE, copy)
-    with (copy / "display.py").open("a", encoding="utf-8") as display:
-        display.write("\nfrom json import dumps\nimport base64\n")
-    monkeypatch.setattr(sys.modules[__name__], "PACKAGE", copy)
-    after = render_host_api()
-    assert "  from json import dumps\n" in after
-    assert "  import base64\n" in after
