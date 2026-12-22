@@ -3,12 +3,15 @@
     uv run --no-project python -I release/wasmtime_update.py <version>
 
 The version is written once, in the root `Cargo.toml`. This changes it there, has cargo resolve the
-lock again, and checks that the lock holds that version and no other. A fault puts both files back
-as they were, so the workspace is moved whole or not at all. Standard library only.
+lock again, and checks that the lock holds that version and no other. When the new version needs a
+newer Rust than the crates claim to build with, the claim is raised, in `Cargo.toml` and on the
+pages that state it. A fault puts every file back as it was, so the workspace is moved whole or not
+at all. Standard library only.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -39,31 +42,63 @@ def _order(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in match.groups())
 
 
-def _cargo(root: Path) -> None:
+def _cargo(root: Path) -> str:
+    """Resolve the lock, and give the newest Rust that any package in it needs."""
     command = ["cargo", "metadata", "--format-version", "1"]
-    subprocess.run(command, cwd=root, check=True, stdout=subprocess.DEVNULL)
+    done = subprocess.run(command, cwd=root, check=True, stdout=subprocess.PIPE)
+    needs = [p["rust_version"] for p in json.loads(done.stdout)["packages"] if p["source"]]
+    return str(max((n for n in needs if n), key=_rust))
 
 
-def update(root: Path, version: str, resolve: Callable[[Path], None] = _cargo) -> None:
+def _rust(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _raise_rust(root: Path, needs: str) -> None:
+    """Claim no older Rust than the packages need. The toolchain here must have it too."""
+    text = (root / "Cargo.toml").read_text(encoding="utf-8")
+    claimed = str(tomllib.loads(text)["workspace"]["package"]["rust-version"])
+    if _rust(needs) <= _rust(claimed):
+        return
+    toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    ours = str(toolchain["toolchain"]["channel"])
+    if _rust(needs) > _rust(ours):
+        sys.exit(f"ERROR: this Wasmtime needs Rust {needs}, and rust-toolchain.toml has {ours}")
+    line = f'rust-version = "{claimed}"'
+    (root / "Cargo.toml").write_text(
+        text.replace(line, f'rust-version = "{needs}"'), encoding="utf-8"
+    )
+    was, now = (".".join(v.split(".")[:2]) for v in (claimed, needs))
+    for page in (root / "docs").glob("*.md"):
+        said = page.read_text(encoding="utf-8")
+        if f"Rust {was} or later" in said:
+            page.write_text(
+                said.replace(f"Rust {was} or later", f"Rust {now} or later"), encoding="utf-8"
+            )
+
+
+def update(root: Path, version: str, resolve: Callable[[Path], str] = _cargo) -> None:
     old = current(root)
     if _order(version) <= _order(old):
         sys.exit(f"ERROR: the workspace is at Wasmtime {old}, and {version} is not newer")
-    before = {name: (root / name).read_bytes() for name in FILES}
+    files = [root / name for name in FILES] + sorted((root / "docs").glob("*.md"))
+    before = {path: path.read_bytes() for path in files}
     try:
-        text = before["Cargo.toml"].decode("utf-8")
+        text = before[root / "Cargo.toml"].decode("utf-8")
         for name in PACKAGES:
             line = f'{name} = {{ version = "{old}"'
             if text.count(line) != 1:
                 sys.exit(f"ERROR: the root Cargo.toml does not name {name} {old} once")
             text = text.replace(line, f'{name} = {{ version = "{version}"')
         (root / "Cargo.toml").write_text(text, encoding="utf-8")
-        resolve(root)
+        needs = resolve(root)
         locked = locked_versions(root)
         if locked != dict.fromkeys(PACKAGES, version):
             sys.exit(f"ERROR: {version} was asked for, and cargo locked {locked}")
+        _raise_rust(root, needs)
     except BaseException:
-        for name, data in before.items():
-            (root / name).write_bytes(data)
+        for path, data in before.items():
+            path.write_bytes(data)
         raise
 
 

@@ -21,9 +21,17 @@ def _tool():
 
 
 def _workspace(tmp_path: Path) -> Path:
-    for name in ("Cargo.toml", "Cargo.lock"):
+    for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
         (tmp_path / name).write_bytes((ROOT / name).read_bytes())
+    (tmp_path / "docs").mkdir()
+    page = f"You need Rust {_oldest_rust(ROOT).rpartition('.')[0]} or later.\n"
+    (tmp_path / "docs" / "rust.md").write_text(page)
     return tmp_path
+
+
+def _oldest_rust(root: Path) -> str:
+    doc = tomllib.loads((root / "Cargo.toml").read_text())
+    return str(doc["workspace"]["package"]["rust-version"])
 
 
 def _next_patch(version: str) -> str:
@@ -31,10 +39,10 @@ def _next_patch(version: str) -> str:
     return f"{major}.{minor}.{int(patch) + 1}"
 
 
-def _resolver(locked: str):
-    """A stand-in for cargo that locks Wasmtime at `locked`."""
+def _resolver(locked: str, rust: str = "1.0"):
+    """A stand-in for cargo that locks Wasmtime at `locked`, which needs `rust`."""
 
-    def resolve(root: Path) -> None:
+    def resolve(root: Path) -> str:
         lock = root / "Cargo.lock"
         now = _tool().locked_versions(root)["wasmtime"]
         text = lock.read_text()
@@ -43,6 +51,7 @@ def _resolver(locked: str):
                 f'name = "{name}"\nversion = "{now}"', f'name = "{name}"\nversion = "{locked}"'
             )
         lock.write_text(text)
+        return rust
 
     return resolve
 
@@ -79,3 +88,30 @@ def test_a_version_that_is_not_a_newer_release_is_refused(tmp_path, version):
     with pytest.raises(SystemExit):
         _tool().update(root, version, resolve=_resolver(version))
     assert (root / "Cargo.toml").read_bytes() == before
+
+
+def test_a_wasmtime_that_needs_a_newer_rust_raises_the_oldest_one_claimed(tmp_path):
+    root = _workspace(tmp_path)
+    new = _next_patch(_tool().current(root))
+    major, minor, _ = (int(part) for part in _oldest_rust(root).split("."))
+    _tool().update(root, new, resolve=_resolver(new, f"{major}.{minor + 1}.0"))
+    assert _oldest_rust(root) == f"{major}.{minor + 1}.0"
+    page = (root / "docs" / "rust.md").read_text()
+    assert page == f"You need Rust {major}.{minor + 1} or later.\n"
+
+
+def test_a_wasmtime_that_needs_an_older_rust_changes_no_claim(tmp_path):
+    root = _workspace(tmp_path)
+    new = _next_patch(_tool().current(root))
+    before = _oldest_rust(root)
+    _tool().update(root, new, resolve=_resolver(new, "1.70"))
+    assert _oldest_rust(root) == before
+
+
+def test_a_wasmtime_that_needs_more_than_our_own_rust_changes_nothing(tmp_path):
+    root = _workspace(tmp_path)
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    new = _next_patch(_tool().current(root))
+    with pytest.raises(SystemExit, match=r"needs Rust 1\.999.*rust-toolchain\.toml"):
+        _tool().update(root, new, resolve=_resolver(new, "1.999.0"))
+    assert before == {path: path.read_bytes() for path in before}
