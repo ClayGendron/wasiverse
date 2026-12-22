@@ -17,8 +17,9 @@ import pytest
 import wasiverse
 from wasiverse import Grant, Mount
 
+from tests._embedding_cases import MemoryProvider
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
-from tests._hostile_programs import MemoryProvider, last_json
+from tests._hostile_programs import last_json
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -171,7 +172,7 @@ def _home_configurations(base: Path, root: Path) -> dict[str, dict[str, Any]]:
     read_only_tmp.mkdir(exist_ok=True)
     return {
         "read-only grant at /tmp": {"root": root, "grants": [Grant(read_only_tmp, "/tmp")]},
-        "mount at /tmp": {"root": root, "mounts": [Mount(MemoryProvider(), "/tmp")]},
+        "mount at /tmp": {"root": root, "mounts": [Mount(MemoryProvider({}), "/tmp")]},
         "HOME in env, inside the root": {"root": root, "env": {"HOME": "/home"}},
         "fresh HOME": {"root": root},
     }
@@ -479,7 +480,7 @@ def test_a_writable_place_never_serves_the_import_path(tmp_path: Path) -> None:
     folder("proj", "lib", mylib=True)
     folder("proj", "out")
     ro = Grant(code, "/code")
-    mem = MemoryProvider()
+    mem = MemoryProvider({})
     calls: list[bytes] = []
 
     def host(frame: bytes) -> bytes:
