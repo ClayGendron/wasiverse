@@ -256,11 +256,12 @@ def publish(run: Run, repo: str, tag: str, out: Callable[[str], object]) -> None
     if not release.draft:
         out(f"the release of {tag} is already published")
         return
-    latest = f"--latest={str(tag.startswith('wasiverse-v')).lower()}"
-    code, _ = run(["release", "edit", tag, "--repo", repo, "--draft=false", latest])
+    latest = tag.startswith("wasiverse-v")
+    flag = f"--latest={str(latest).lower()}"
+    code, _ = run(["release", "edit", tag, "--repo", repo, "--draft=false", flag])
     if code != 0:
         raise ReleaseError(f"the draft of {tag} could not be published")
-    out(f"published the release of {tag}, not marked latest")
+    out(f"published the release of {tag}{'' if latest else ', not marked latest'}")
 
 
 def main(argv: list[str] | None = None, run: Run = run_gh) -> int:
