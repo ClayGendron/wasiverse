@@ -527,7 +527,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "embedder-check"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "tempfile",
  "wasiverse",
@@ -1601,7 +1601,7 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasiverse"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-catalog"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "serde",
  "sha2",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-core"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "flate2",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-fuzz"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "wasiverse-core",
  "wasiverse-wasi-p1",
@@ -1658,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-node"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "napi",
  "napi-build",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-py"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "pyo3",
  "wasiverse",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-store"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "sha2",
  "tempfile",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-tools"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-wasi-p1"
-version = "0.1.1-rc.2"
+version = "0.1.1"
 dependencies = [
  "cap-primitives",
  "cap-std",
