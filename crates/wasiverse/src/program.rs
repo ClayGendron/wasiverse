@@ -53,6 +53,16 @@ pub struct Program {
     pub packages: bool,
 }
 
+/// How a call checks the program's files against their pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileCheck {
+    /// Each file is read whole: for a caller who asks whether the files are right, and for a new
+    /// snapshot, whose file names their digests and outlives the process.
+    Whole,
+    /// A file this process has read whole is read again only once it changes: for a start.
+    Remembered,
+}
+
 /// A catalog program ready to run: its catalog entry, its module bound to the sandbox's
 /// imports, and the guard that keeps its writable grants registered. The guard must live until
 /// the run ends; [`drive`] holds it for as long as the run lasts.
@@ -82,8 +92,9 @@ pub fn resolve(manifest: &CatalogManifest, name: &str) -> Result<ProgramEntry, E
 }
 
 /// Whether every file a run of `entry` reads is in the store: the file it loads and the program's
-/// library. Presence only: a run still checks each file against its pin. Notices and the other
-/// files a download keeps are not read by a run, and precompiled modules live in the cache.
+/// library. Presence only: a run checks each file against its pin, or finds it as this process's
+/// own check left it. Notices and the other files a download keeps are not read by a run, and
+/// precompiled modules live in the cache.
 pub fn installed(store: &ArtifactStore, entry: &ProgramEntry) -> bool {
     let Some(guest) = entry.primary_guest_file() else {
         return false;
@@ -140,6 +151,7 @@ pub fn prepare_run_judged(
         cwd: cfg.cwd.as_deref(),
         max_memory_bytes: cfg.max_memory_bytes,
         writable_home,
+        check: FileCheck::Remembered,
     };
     let use_ = start.map(|_| SnapshotUse::StartRun);
     let (prepared, guest_role, _) =
@@ -170,7 +182,8 @@ pub struct PreparedSession {
 /// The program's catalog entry must say it has sessions, and, for a start from an image, that
 /// it has snapshots; either is refused by name. The session opens Python's snapshot binary, or
 /// another program's reactor file. `cfg.args` holds nothing on the way in: the program's first
-/// argument is set here, as a run of the program sets it.
+/// argument is set here, as a run of the program sets it. `check` says how the program's files
+/// are checked.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_session_judged(
     engine: &SandboxEngine,
@@ -181,6 +194,7 @@ pub fn prepare_session_judged(
     cfg: &mut SessionConfig,
     start: Option<&Snapshot>,
     writable_home: bool,
+    check: FileCheck,
 ) -> Result<PreparedSession, Error> {
     let entry = resolve(store.manifest(), name)?;
     if let Some(refused) = sessions_refusal(store.manifest(), &entry, name) {
@@ -193,6 +207,7 @@ pub fn prepare_session_judged(
         cwd: cfg.cwd.as_deref(),
         max_memory_bytes: cfg.max_memory_bytes,
         writable_home,
+        check,
     };
     let use_ = Some(SnapshotUse::StartSession);
     let (prepared, _, provenance) =
@@ -215,7 +230,7 @@ pub fn check_snapshot(store: &ArtifactStore, image: &Snapshot) -> Result<(), Err
             program: entry.name.clone(),
         });
     }
-    let (guest, library) = verified_guest(store, &entry, true)?;
+    let (guest, library) = verified_guest(store, &entry, true, FileCheck::Whole)?;
     let library_sha256 = library.map(|lib| lib.file.sha256).unwrap_or_default();
     image.check(&entry.name, &guest.sha256, &library_sha256, None)?;
     Ok(())
@@ -261,6 +276,7 @@ struct GuestParts<'a> {
     cwd: Option<&'a str>,
     max_memory_bytes: Option<usize>,
     writable_home: bool,
+    check: FileCheck,
 }
 
 /// Resolve, verify, load and mount a catalog program, for a run (`use_` is `None`) or for a
@@ -297,7 +313,7 @@ fn prepare_guest(
         step,
         reason,
     };
-    let (guest, library) = verified_guest(store, &entry, use_.is_some())?;
+    let (guest, library) = verified_guest(store, &entry, use_.is_some(), parts.check)?;
     let library_sha256 = library
         .as_ref()
         .map(|lib| lib.file.sha256.clone())
@@ -345,8 +361,8 @@ fn prepare_guest(
     Ok((prepared, guest.role, provenance))
 }
 
-/// A program's library, checked against its pin, with the handle the check read. The library is
-/// served through that handle, never opened again by its path.
+/// A program's library, checked against its pin, with the handle opened for the check. The
+/// library is served through that handle, never opened again by its path.
 struct CheckedLibrary {
     file: DownloadedFile,
     handle: std::fs::File,
@@ -368,6 +384,7 @@ fn verified_guest(
     store: &ArtifactStore,
     entry: &ProgramEntry,
     for_session: bool,
+    check: FileCheck,
 ) -> Result<(DownloadedFile, Option<CheckedLibrary>), Error> {
     let failed = |step: PrepareStep, reason: &str| Error::Prepare {
         program: entry.name.clone(),
@@ -383,20 +400,17 @@ fn verified_guest(
         false => failed(PrepareStep::NoFile, "no file to run"),
         true => failed(PrepareStep::NoFile, "no session file"),
     })?;
-    let verify = |file| {
-        store
-            .verify_file_readonly(entry, file)
-            .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
+    let open = |file| {
+        match check {
+            FileCheck::Whole => store.open_verified(entry, file),
+            FileCheck::Remembered => store.open_checked(entry, file),
+        }
+        .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
     };
-    let guest = verify(wanted)?;
+    let (guest, _) = open(wanted)?;
     let library = entry
         .file_by_role("stdlib")
-        .map(|file| {
-            store
-                .open_verified(entry, file)
-                .map(|(file, handle)| CheckedLibrary { file, handle })
-                .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
-        })
+        .map(|file| open(file).map(|(file, handle)| CheckedLibrary { file, handle }))
         .transpose()?;
     Ok((guest, library))
 }
@@ -761,7 +775,7 @@ mod tests {
             ],
         );
         let entry = resolve(store.manifest(), "python").unwrap();
-        let (_, library) = verified_guest(&store, &entry, false).unwrap();
+        let (_, library) = verified_guest(&store, &entry, false, FileCheck::Remembered).unwrap();
 
         // Another file takes the library's name after its check and before it is mounted.
         let at = dir.path().join("t/python/lib.zip");
@@ -776,6 +790,7 @@ mod tests {
             cwd: None,
             max_memory_bytes: None,
             writable_home: false,
+            check: FileCheck::Remembered,
         };
         attach_program_library(&entry, library.as_ref(), &[], &mut parts, "/home").unwrap();
         let lib = mounts
@@ -796,6 +811,37 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fs.read_at(opened.handle, 0, 1024).unwrap(), checked);
+    }
+
+    /// Both files a start reads, the program's and its library's, are read whole once. A check
+    /// that says it reads them does.
+    #[test]
+    #[cfg(unix)]
+    fn a_later_start_reads_neither_file_whole_and_a_whole_check_reads_both() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = store_of(
+            dir.path(),
+            "python",
+            &[
+                ("snapshot", "python.wasm", b"\0asm"),
+                ("stdlib", "lib.zip", b"the library"),
+            ],
+        );
+        let entry = resolve(store.manifest(), "python").unwrap();
+        let reads = |check| {
+            let before = wasiverse_store::whole_reads();
+            verified_guest(&store, &entry, false, check).unwrap();
+            wasiverse_store::whole_reads() - before
+        };
+        // A file is remembered once it has been left alone for 2 seconds.
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        assert_eq!(reads(FileCheck::Remembered), 2);
+        // A start may always read again, as it does when another holds the table, so it has a
+        // few goes at reading neither.
+        assert!((0..5).any(|_| reads(FileCheck::Remembered) == 0));
+        for _ in 0..5 {
+            assert_eq!(reads(FileCheck::Whole), 2);
+        }
     }
 
     #[test]
@@ -835,6 +881,7 @@ mod tests {
             &mut session,
             start,
             false,
+            FileCheck::Remembered,
         )
         .unwrap();
 

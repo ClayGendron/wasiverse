@@ -22,6 +22,10 @@
 //! timer could not start is given once every lock is let go.
 //!
 //! Atomic counters (`Stats`) and the warning sink are read without holding any of the above locks.
+//!
+//! The process has one table more, which this module does not own: the store crate's `CHECKED`, of
+//! the program files this process has read whole and what state each was in. Its lock is only
+//! tried and never waited for, and it is never held with another.
 
 use crate::error::CoreError;
 use crate::expiry::Expiry;

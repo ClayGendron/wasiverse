@@ -281,6 +281,90 @@ fn an_image_is_refused_once_its_programs_file_changes() {
     assert!(wv.open_session("toy", fork_of(&image)).is_err());
 }
 
+/// A file is remembered once it has been left alone for 2 seconds.
+fn let_the_store_settle() {
+    std::thread::sleep(Duration::from_millis(2100));
+}
+
+/// A run and a session that found their file right do not keep a later one from finding it
+/// changed.
+#[test]
+fn a_run_after_its_program_file_changed_is_refused() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let start = |name| match name {
+        "plain" => wv.run(name, &[], RunOptions::default()).map(drop),
+        _ => wv.open_session(name, SessionOptions::default()).map(drop),
+    };
+    let_the_store_settle();
+    for name in ["plain", "toy"] {
+        start(name).unwrap();
+        start(name).unwrap();
+        let path = store.path().join(format!("v0.1.0/{name}/{name}.wasm"));
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let Err(Error::Prepare { program, step, .. }) = start(name) else {
+            panic!("a changed file must be refused");
+        };
+        assert_eq!(
+            (program.as_str(), step),
+            (name, wasiverse::PrepareStep::Verify)
+        );
+    }
+}
+
+/// A start finds the file as an earlier one left it. A check asks whether it is right now, and a
+/// new snapshot writes its digest down, so each reads it whole.
+#[test]
+#[cfg(unix)]
+fn a_later_start_reads_no_file_whole_and_a_check_or_a_new_snapshot_does() {
+    let store = TempDir::new().unwrap();
+    let reactor = reactor();
+    common::install(store.path(), "toy", &reactor);
+    common::install(store.path(), "python", &reactor);
+    let wv = common::catalog_door(
+        store.path(),
+        &[
+            entry("toy", "", true, true, ("reactor", &reactor)),
+            entry("python", "", true, true, ("snapshot", &reactor)),
+        ],
+    );
+    let reads = |call: &dyn Fn()| {
+        let before = wasiverse_store::whole_reads();
+        call();
+        wasiverse_store::whole_reads() - before
+    };
+    // A start may always read again, as it does when another holds the table of what is
+    // remembered, so it has a few goes at reading nothing.
+    let comes_to_read_none = |start: &dyn Fn()| (0..5).any(|_| reads(start) == 0);
+    let_the_store_settle();
+    let open = || drop(wv.open_session("toy", SessionOptions::default()).unwrap());
+    assert_eq!(reads(&open), 1);
+    assert!(comes_to_read_none(&open));
+    // The one file stands in for Python's too, and has no step to make a snapshot with. The file
+    // is read before that is known.
+    for name in ["toy", "python"] {
+        let make = || drop(wv.make_snapshot(name, "one;", SessionOptions::default()));
+        for _ in 0..5 {
+            assert_eq!(reads(&make), 1, "{name}");
+        }
+    }
+    let image = wv
+        .make_snapshot("toy", "one;", SessionOptions::default())
+        .unwrap();
+    let check = || wv.check_snapshot(&image).unwrap();
+    for _ in 0..5 {
+        assert_eq!(reads(&check), 1);
+    }
+    let run = || {
+        let mut from_image = RunOptions::default();
+        from_image.snapshot = Some(image.clone());
+        wv.run("toy", &[], from_image).unwrap();
+    };
+    assert!(comes_to_read_none(&run));
+}
+
 #[test]
 fn the_package_listing_is_pythons_and_refuses_another_name() {
     let store = TempDir::new().unwrap();

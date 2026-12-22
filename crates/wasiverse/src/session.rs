@@ -9,7 +9,7 @@ use crate::front_door::Completed;
 use crate::lower::{self, PythonOptions};
 use crate::options::{SessionOptions, TurnOptions, invalid_state};
 use crate::private_root::Scratch;
-use crate::program;
+use crate::program::{self, FileCheck};
 use crate::snapshot::Snapshot;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
@@ -350,6 +350,7 @@ impl Session {
         wv: &crate::Wasiverse,
         program_name: &str,
         opts: SessionOptions,
+        check: FileCheck,
     ) -> Result<Self, Error> {
         refuse(wv, lower::Target::Session(program_name), &opts)?;
         let engine = wv.engine_for(&opts.determinism)?;
@@ -363,6 +364,7 @@ impl Session {
             &mut opened.cfg,
             opened.start.as_ref(),
             opened.writable_home,
+            check,
         )?;
         let machine = engine
             .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))
@@ -1131,6 +1133,7 @@ pub(crate) fn make_snapshot(
         &mut opened.cfg,
         opened.start.as_ref(),
         opened.writable_home,
+        FileCheck::Whole,
     )?;
     let provenance = SnapshotProvenance {
         made_at: program::utc_now(),
@@ -1159,7 +1162,7 @@ fn snapshot_after_a_turn(
     code: &str,
     opts: SessionOptions,
 ) -> Result<Snapshot, Error> {
-    let session = Session::open(wv, name, opts)?;
+    let session = Session::open(wv, name, opts, FileCheck::Whole)?;
     let done = session.run(code, TurnOptions::default())?;
     let failed = |reason: &str, message: String| Error::SnapshotFailed {
         reason: reason.to_string(),

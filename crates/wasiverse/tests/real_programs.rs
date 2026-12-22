@@ -203,6 +203,35 @@ fn each_program_runs_by_name() {
 
 /// A session whose working folder does not exist ends at its first turn. A stepped turn is
 /// refused at its first step with the program's one line as the reason, since no code ran.
+/// The runs start from files the process has checked before, and each still reads Python's library
+/// from a place of its own in the file.
+#[test]
+fn eight_python_runs_at_once_each_read_the_library() {
+    let Some((_store, wv)) = front_door(&["python"]) else {
+        return;
+    };
+    let code = "import calendar, configparser, difflib, mailbox, tarfile, xml.dom.minidom\n\
+                print(len(difflib.__doc__) > 0, mailbox.__name__)";
+    let run = || {
+        let done = wv.run("python", &["-c", code], RunOptions::default());
+        let done = done.unwrap();
+        let (said, errors) = (text(&done.stdout), text(&done.stderr));
+        assert_eq!((said, errors), ("True mailbox\n", ""));
+    };
+    // A file is remembered once it has been left alone for 2 seconds.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    run();
+    let together = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                together.wait();
+                run();
+            });
+        }
+    });
+}
+
 #[test]
 fn a_stepped_session_on_a_missing_folder_ends_at_its_first_step() {
     let Some((_store, wv)) = front_door(&["perl"]) else {

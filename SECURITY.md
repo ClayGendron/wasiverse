@@ -29,7 +29,7 @@ Only the newest release is supported. A fix goes into the next release, and olde
 - **The sandbox boundary.** A program that reaches a host file outside the folders it was given, the network, a host process, or host memory. The same for any way out through the WASI calls or the host door.
 - **The limits.** A program that runs past its deadline, fuel, memory or output cap, or a call that keeps host resources after it ends.
 - **The libraries and the command.** Anything a program does that makes a call crash the host process or return another call's result. The same for an argument that silently removes a limit or changes what the program sees.
-- **Downloads.** A program file that runs without matching the SHA-256 its release pins, or a download that writes outside the store or the cache.
+- **Downloads.** A program file that runs without matching the SHA-256 its release pins, or a download that writes outside the store or the cache. The exception is a change in the store that a later start in the same process does not find, as the [security model](https://claygendron.github.io/wasiverse/security/#downloads-and-the-cache) says.
 
 ## Out of scope
 
