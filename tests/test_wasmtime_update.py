@@ -63,6 +63,14 @@ def test_the_version_is_written_in_one_place_alone():
     assert set(_tool().locked_versions(ROOT).values()) == {version}
 
 
+def test_modules_are_measured_with_the_parser_wasmtime_reads_them_with():
+    """A parser of our own would stay behind at the next Wasmtime, and read a module otherwise."""
+    for manifest in [ROOT / "Cargo.toml", *ROOT.glob("crates/*/Cargo.toml")]:
+        doc = tomllib.loads(manifest.read_text())
+        tables = [doc.get("dependencies", {}), doc.get("workspace", {}).get("dependencies", {})]
+        assert not any("wasmparser" in table for table in tables), manifest
+
+
 def test_an_update_moves_the_manifest_and_the_lock(tmp_path):
     root = _workspace(tmp_path)
     new = _next_patch(_tool().current(root))
