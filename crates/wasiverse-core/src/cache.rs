@@ -1018,6 +1018,7 @@ pub struct ArbitraryWasmCache {
 
 #[derive(Default)]
 struct LruInner {
+    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     total_bytes: usize,
     order: VecDeque<String>,
     entries: BTreeMap<String, (Module, usize)>,
