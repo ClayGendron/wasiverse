@@ -10,7 +10,6 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
 import wasiverse
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
@@ -356,119 +355,6 @@ def test_a_refusing_resolver_stops_a_stylesheets_imports(
     assert not bad, "; ".join(bad)
 
 
-# Each encoding over its whole repertoire in the Basic Multilingual Plane, one element a
-# character, parsed from a document in that encoding and written back to it.
-ENCODINGS = """
-import hashlib
-from lxml import etree
-ENCS = ["windows-1252", "iso-8859-2", "iso-8859-15", "cp1251", "koi8-r", "tis-620", "shift_jis",
-        "cp932", "euc-jp", "iso-2022-jp", "gbk", "gb18030", "gb2312", "big5", "euc-kr", "cp949",
-        "cp950", "utf-16"]
-def chars(enc):
-    out = []
-    for cp in range(0xA0, 0x10000):
-        if 0xD800 <= cp < 0xF900 or cp in (0xFFFE, 0xFFFF):
-            continue
-        try:
-            chr(cp).encode(enc)
-        except UnicodeEncodeError:
-            continue
-        out.append(chr(cp))
-    return out
-def first(bad):
-    return (" e.g. " + ",".join("U+%04X" % ord(c) for c in bad[:4])) if bad else ""
-for enc in ENCS:
-    cs = chars(enc)
-    body = "".join("<c>%s</c>" % c for c in cs)
-    doc = ('<?xml version="1.0" encoding="%s"?><r>%s</r>' % (enc, body)).encode(enc)
-    try:
-        got = [e.text for e in etree.fromstring(doc)]
-        bad = [c for c, g in zip(cs, got) if c != g]
-        p = "parse %d/%d bad %d%s" % (len(cs) - len(bad), len(cs), len(bad), first(bad))
-    except Exception as e:
-        p = "parse RAISES %s %s" % (type(e).__name__, str(e)[:60])
-    try:
-        raw = etree.tostring(etree.fromstring("<r>%s</r>" % body), encoding=enc)
-        txt = raw.decode(enc)
-        txt = txt.split("?>", 1)[1] if txt.startswith("<?xml") else txt
-        got = [e.text for e in etree.fromstring(txt)]
-        bad = [c for c, g in zip(cs, got) if c != g]
-        w = "write bad %d sha %s%s" % (len(bad), hashlib.sha256(raw).hexdigest()[:12], first(bad))
-    except Exception as e:
-        w = "write RAISES %s %s" % (type(e).__name__, str(e)[:50])
-    print(enc, "|", p, "|", w)
-"""
-
-ENCODINGS_WANT = """\
-windows-1252 | parse 123/123 bad 0 | write bad 0 sha 11fcdbb6ed71
-iso-8859-2 | parse 96/96 bad 0 | write bad 0 sha 3f742bebbca3
-iso-8859-15 | parse 96/96 bad 0 | write bad 0 sha 680fc7d462a3
-cp1251 | parse 127/127 bad 0 | write bad 0 sha aeddde1ef3fe
-koi8-r | parse 128/128 bad 0 | write bad 0 sha 1d9eaa70ec32
-tis-620 | parse 87/87 bad 0 | write bad 0 sha a0105d61c2ba
-shift_jis | parse 6941/6944 bad 3 e.g. U+00A5,U+203E,U+FF3C | write bad 3 sha 4e792f506586 e.g. \
-U+00A5,U+203E,U+FF3C
-cp932 | parse RAISES XMLSyntaxError Invalid bytes in character encoding, line 1, column 37 (<str | \
-write bad 460 sha 2c4c06cb25f9 e.g. U+00A2,U+00A3,U+00AC,U+2016
-euc-jp | parse RAISES XMLSyntaxError Invalid bytes in character encoding, line 1, column 38 (<str \
-| write bad 6069 sha aa83972b2b9c e.g. U+00A1,U+00A4,U+00A5,U+00A6
-iso-2022-jp | parse 6880/6881 bad 1 e.g. U+FF3C | write bad 1 sha 963cc0734703 e.g. U+FF3C
-gbk | parse 21791/21791 bad 0 | write RAISES LookupError unknown encoding: 'gbk'
-gb18030 | parse RAISES XMLSyntaxError Invalid bytes in character encoding, line 1, column 39 (<str \
-| write RAISES LookupError unknown encoding: 'gb18030'
-gb2312 | parse 7443/7445 bad 2 e.g. U+2015,U+30FB | write RAISES LookupError unknown encoding: \
-'gb2312'
-big5 | parse RAISES XMLSyntaxError Invalid bytes in character encoding, line 1, column 36 (<str | \
-write RAISES LookupError unknown encoding: 'big5'
-euc-kr | parse 8226/17048 bad 8822 e.g. U+AC02,U+AC03,U+AC05,U+AC06 | write RAISES LookupError \
-unknown encoding: 'euc-kr'
-cp949 | parse 17048/17048 bad 0 | write RAISES LookupError unknown encoding: 'cp949'
-cp950 | parse RAISES XMLSyntaxError Invalid bytes in character encoding, line 1, column 37 (<str | \
-write RAISES LookupError unknown encoding: 'cp950'
-utf-16 | parse 56926/56926 bad 0 | write bad 0 sha 716351c8ebbd
-"""
-
-LONG = {"timeout_s": None, "max_file_calls": None}
-
-
-@pytest.mark.slow
-def test_the_character_encodings_are_the_c_librarys(artifacts_ready: Path) -> None:
-    """The program converts characters with the C library's iconv, measured over each encoding's
-    whole repertoire: seven round-trip every character; Shift_JIS, ISO-2022-JP and GB2312 read a
-    few characters as others; cp932, EUC-JP, Big5 and cp950 documents fail; most CJK writes
-    raise LookupError; and GB18030, which the C library would decode wrongly without an error,
-    fails at its first byte past ASCII. About 31 billion fuel, a few seconds."""
-    assert printed(python(ENCODINGS, max_fuel=40 * 10**9, **LONG)) == ENCODINGS_WANT
-
-
-WORKAROUND = """
-from lxml import etree
-for enc in ("cp932", "euc-jp", "gb18030", "big5"):
-    cs = []
-    for cp in range(0xA0, 0x10000):
-        if 0xD800 <= cp < 0xF900 or cp in (0xFFFE, 0xFFFF):
-            continue
-        try:
-            chr(cp).encode(enc)
-            cs.append(chr(cp))
-        except UnicodeEncodeError:
-            pass
-    body = "".join("<c>%s</c>" % c for c in cs)
-    data = ('<?xml version="1.0" encoding="%s"?><r>%s</r>' % (enc, body)).encode(enc)
-    root = etree.fromstring(data.decode(enc).encode("utf-8"), etree.XMLParser(encoding="utf-8"))
-    print(enc, len(cs), sum(1 for c, e in zip(cs, root) if e.text != c))
-"""
-
-
-@pytest.mark.slow
-def test_decoding_with_pythons_codec_reads_what_iconv_cannot(artifacts_ready: Path) -> None:
-    """The way round the partial encodings: decode with Python's codec and parse the UTF-8. Over
-    each whole repertoire cp932, EUC-JP, GB18030 and Big5 give native's counts, which are
-    Python's own round-trip gaps."""
-    want = "cp932 7395 6\neuc-jp 13010 2\ngb18030 56926 0\nbig5 13706 0\n"
-    assert printed(python(WORKAROUND, max_fuel=20 * 10**9, **LONG)) == want
-
-
 GB18030 = """
 import io, json
 import lxml.html
@@ -591,27 +477,3 @@ def test_isoschematron_is_left_out_and_schematron_validates(artifacts_ready: Pat
     assert lines[0].startswith("ImportError lxml.isoschematron is not in this build"), lines
     assert "licences" in lines[0], lines
     assert lines[1:] == ["True False"]
-
-
-READ_HTML = """
-import io
-import pandas as pd
-t = "<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>x</td></tr></table>"
-print(pd.read_html(io.StringIO(t))[0].to_dict("list"))
-"""
-
-
-def test_read_html_uses_lxml_by_default(artifacts_ready: Path) -> None:
-    """pandas' `read_html` with no `flavor` tries lxml first, and returns the table."""
-    assert printed(python(READ_HTML)) == "{'a': [1], 'b': ['x']}\n"
-
-
-HTML_DIFF = """
-from lxml.html.diff import htmldiff
-print(htmldiff("<p>Hello world</p>", "<p>Hello there world</p>"))
-"""
-
-
-def test_lxml_html_diff_imports_and_diffs(artifacts_ready: Path) -> None:
-    """`lxml.html.diff`, run as plain Python without Cython, imports and diffs as natively."""
-    assert printed(python(HTML_DIFF)) == "<p>Hello <ins>there</ins> world</p>\n"

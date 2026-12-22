@@ -4,6 +4,7 @@ mistakes and errors leave the session open, and which endings close it."""
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -364,3 +365,22 @@ def test_the_same_turns_cost_the_same_fuel_in_two_sessions(artifacts_ready: Path
             counts.append([s.run(t).fuel_used or 0 for t in SIX])
     spread = max(abs(a - b) for a, b in zip(counts[0][1:], counts[1][1:], strict=True))
     assert spread <= 1000, counts
+
+
+READ = "import time\nprint(time.monotonic_ns())\n"
+
+
+def test_monotonic_time_never_runs_backwards_between_a_sessions_turns(
+    artifacts_ready: Path,
+) -> None:
+    readings: list[int] = []
+    with wasiverse.open_session("python") as session:
+        for _ in range(4):
+            done = session.run(READ)
+            assert (done.exit_code, done.stopped) == (0, None), done
+            readings.append(int(done.stdout))
+            time.sleep(0.05)
+    assert readings == sorted(readings), readings
+    gaps = [b - a for a, b in zip(readings, readings[1:], strict=False)]
+    # The host slept 50 ms between turns; the program's clock saw it pass.
+    assert all(gap >= 50_000_000 for gap in gaps), gaps

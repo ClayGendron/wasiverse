@@ -784,3 +784,39 @@ def test_unlinked_files_are_not_written_back_at_the_ending(
     ], provider.log
     assert provider.tree["/a.txt"] == b"b\n" and "/t" not in provider.tree
     assert done.files is not None and (done.files.refused, done.files.refused_total) == ((), 0)
+
+
+SET_TIMES = r"""
+import _host, errno, json, os, sys
+out = {}
+for where in sys.argv[1:]:
+    before = int(_host.call(b"total"))
+    try:
+        os.utime(where + "/missing.txt", (1, 2))
+        value = None
+    except OSError as e:
+        value = [type(e).__name__, errno.errorcode[e.errno]]
+    out[where] = [value, int(_host.call(b"total")) - before]
+print(json.dumps(out))
+"""
+
+
+def test_set_times_of_a_missing_path_on_a_mount_answers_as_a_grant(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    provider = MemoryProvider()
+    tree = dict(provider.tree)
+    done = wasiverse.run(
+        "python",
+        ["-c", SET_TIMES, "/work", "/granted"],
+        mounts=[Mount(provider, "/work", writable=True)],
+        grants=[Grant(tmp_path, "/granted", writable=True)],
+        on_host_call=lambda frame: str(provider.total()).encode(),
+    )
+    assert (done.exit_code, done.stderr) == (0, b""), done
+    assert json.loads(done.stdout) == {
+        "/work": [["FileNotFoundError", "ENOENT"], 1],
+        "/granted": [["FileNotFoundError", "ENOENT"], 0],
+    }
+    assert provider.tree == tree
+    assert list(tmp_path.iterdir()) == []

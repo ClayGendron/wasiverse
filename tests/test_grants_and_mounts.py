@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 import wasiverse
+import wasmtime
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
 from tests._stored_modules import raises_both, run_wasm_both, run_wasm_through_async
@@ -1296,41 +1297,7 @@ def test_missing_host_root_overlap_and_atomic_validation(
     assert not uncreated_root.exists()
 
     # Non-existent root= beside vs inside a non-existent $WASIVERSE_CACHE (via fast run_wasm).
-    minimal_wasm = bytes(
-        [
-            0x00,
-            0x61,
-            0x73,
-            0x6D,
-            0x01,
-            0x00,
-            0x00,
-            0x00,
-            0x01,
-            0x04,
-            0x01,
-            0x60,
-            0x00,
-            0x00,
-            0x03,
-            0x02,
-            0x01,
-            0x00,
-            0x07,
-            0x0A,
-            0x01,
-            0x06,
-            *b"_start",
-            0x00,
-            0x00,
-            0x0A,
-            0x04,
-            0x01,
-            0x02,
-            0x00,
-            0x0B,
-        ]
-    )
+    minimal_wasm = bytes(wasmtime.wat2wasm('(module (func (export "_start")))'))
     monkeypatch.setenv("WASIVERSE_CACHE", str(missing_cache))
     sibling_root = sib_parent / "sibling_missing_root"
     ok_sib = run_wasm_both(minimal_wasm, root=sibling_root)

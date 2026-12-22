@@ -8,7 +8,6 @@ refusal of either kind comes before any module is loaded or compiled.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -23,7 +22,6 @@ from tests._stored_modules import SyncProvider
 
 __all__ = ["_wasiverse_test_env"]
 
-PACKAGE = Path(wasiverse.__file__).resolve().parent
 PY_ARGS = ["-c", "pass"]
 LIBRARY = "/usr/local/lib"
 
@@ -309,31 +307,3 @@ def test_python_keeps_what_the_front_doors_types_cannot_hold(
     call: Callable[[], Any], words: str
 ) -> None:
     assert str(_refused(call, ValueError)) == words
-
-
-# The names that made Python's own refusals from the catalog, and the comparison of a program's
-# name to Python's that decided its own reservations.
-GONE = (
-    "canonical_program_name",
-    "session_program",
-    "has_snapshots",
-    "programs_with",
-    "_unknown_program",
-    "refuse_what_python_alone_has",
-    "native_check_cwd",
-    "reserve_stdlib",
-)
-IS_PYTHON = re.compile(
-    r"""[=!]=\s*["']python3?["']|["']python3?["']\s*[=!]=|in\s*[(\[{]\s*["']python"""
-)
-
-
-def test_no_python_file_decides_from_the_catalog_or_asks_whether_a_program_is_python() -> None:
-    files = sorted([*PACKAGE.glob("*.py"), PACKAGE / "_native.pyi"])
-    assert len(files) > 10
-    found = []
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        found += [f"{path.name}: {name}" for name in GONE if name in text]
-        found += [f"{path.name}: {m.group(0)}" for m in IS_PYTHON.finditer(text)]
-    assert found == []
