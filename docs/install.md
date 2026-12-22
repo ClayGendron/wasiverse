@@ -49,7 +49,7 @@ Under Bun, run the command with `bunx --bun wasiverse`. Without `--bun`, Bun han
 cargo install wasiverse
 ```
 
-This builds the command from source with Rust 1.97 or later. `cargo binstall wasiverse` downloads the release's prebuilt archive instead. binstall checks no attestation, the signed record GitHub keeps of which build made each release file. To check one by hand, follow the steps under [Release Archives](#release-archives).
+This builds the command from source with Rust 1.98 or later. `cargo binstall wasiverse` downloads the release's prebuilt archive instead. binstall checks no attestation, the signed record GitHub keeps of which build made each release file. To check one by hand, follow the steps under [Release Archives](#release-archives).
 
 As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` and `features = ["cache", "cranelift", "download"]` to leave out the command. [Rust](rust.md) is its reference, and [Your First Run in Rust](first-run-rust.md) is the place to start.
 
