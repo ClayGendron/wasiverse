@@ -9,7 +9,6 @@ wheel = "typing_inspection-0.4.5-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.typing-inspection-smoke]
 paths = ["tests"]

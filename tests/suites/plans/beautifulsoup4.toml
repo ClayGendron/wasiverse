@@ -8,7 +8,6 @@ test_source = true
 wheel = "beautifulsoup4-4.15.0-py3-none-any.whl"
 stage_folders = ["bs4/tests"]
 cwd = "tree"
-markers = []
 package_inits = true
 
 [groups.beautifulsoup4-smoke]

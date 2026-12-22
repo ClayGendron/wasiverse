@@ -75,7 +75,6 @@ cwd_files = [
     "tests/baseline_images/renderer_lines.png",
     "tests/baseline_images/renderer_lines_no_text.png",
 ]
-markers = []
 # Every test (the owner, "Every test of every package we build"): contourpy's own opt-in slow
 # and text cases run too. --runslow stays so its conftest does not skip a slow case before -m
 # sees it; the tier decides where each runs.
@@ -88,7 +87,12 @@ files = ["tests/test_filled.py", "tests/test_lines.py"]
 keyword = "random_big"
 reason = "contourpy's own selection of its big random cases, which its CI leaves out on slow (emulated) hosts; about 2.8 T of guest fuel; the owner moved them to the release tier, 2026-10-20"
 
+[group_defaults]
+tier = "release"
+release_by = "keyword"
+
 [groups.contourpy-1]
+tier = "normal"
 paths = [
     "tests/test_array.py",
     "tests/test_build_config.py",
@@ -101,11 +105,13 @@ paths = [
 fuel = 37_000_000_000
 
 [groups.contourpy-config-1]
+tier = "normal"
 # test_config.py's text cases (show_text True, --runtext)
 paths = ["tests/test_config.py"]
 fuel = 570_000_000_000
 
 [groups.contourpy-config-2]
+tier = "normal"
 paths = ["tests/test_config.py"]
 fuel = 310_000_000_000
 
@@ -115,6 +121,7 @@ groups = ["contourpy-config-1", "contourpy-config-2"]
 keywords = ["True"]
 
 [groups.contourpy-rest]
+tier = "normal"
 paths = [
     "tests/test_bokeh_renderer.py",
     "tests/test_codebase.py",
@@ -131,68 +138,53 @@ fuel = 310_000_000_000
 [groups.contourpy-filled-1]
 paths = ["tests/test_filled.py"]
 fuel = 370_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-filled-2]
 paths = ["tests/test_filled.py"]
 fuel = 400_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-filled-3]
 paths = ["tests/test_filled.py"]
 fuel = 370_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-filled-4]
 paths = ["tests/test_filled.py"]
 fuel = 370_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-filled-5]
 paths = ["tests/test_filled.py"]
 fuel = 400_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-filled-6]
 paths = ["tests/test_filled.py"]
 fuel = 370_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-filled-7]
 paths = ["tests/test_filled.py"]
 fuel = 660_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-filled-8]
+tier = "normal"
 paths = ["tests/test_filled.py"]
 fuel = 370_000_000_000
 
 [groups.contourpy-filled-9]
 paths = ["tests/test_filled.py"]
 fuel = 570_000_000_000
-tier = "release"
 release_by = "marker"
 
 [groups.contourpy-filled-10]
 paths = ["tests/test_filled.py"]
 fuel = 440_000_000_000
-tier = "release"
 release_by = "marker"
 
 [groups.contourpy-filled-11]
 paths = ["tests/test_filled.py"]
 fuel = 440_000_000_000
-tier = "release"
 release_by = "marker"
 
 [groups.contourpy-filled-12]
+tier = "normal"
 paths = ["tests/test_filled.py"]
 fuel = 490_000_000_000
 
@@ -255,53 +247,39 @@ paths = [
     "tests/test_z_interp.py",
 ]
 fuel = 28_000_000_000
-tier = "release"
 release_by = "marker"
 selects_nothing = "a guard for a slow case contourpy adds outside test_filled.py; contourpy 1.4.0 marks none there"
 
 [groups.contourpy-lines-1]
 paths = ["tests/test_lines.py"]
 fuel = 200_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-lines-2]
 paths = ["tests/test_lines.py"]
 fuel = 220_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-lines-3]
 paths = ["tests/test_lines.py"]
 fuel = 210_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-lines-4]
 paths = ["tests/test_lines.py"]
 fuel = 200_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-lines-5]
 paths = ["tests/test_lines.py"]
 fuel = 220_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-lines-6]
 paths = ["tests/test_lines.py"]
 fuel = 210_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-lines-7]
 paths = ["tests/test_lines.py"]
 fuel = 390_000_000_000
-tier = "release"
-release_by = "keyword"
 
 [groups.contourpy-lines-8]
+tier = "normal"
 paths = ["tests/test_lines.py"]
 fuel = 710_000_000_000
 
@@ -328,13 +306,11 @@ keywords = [
 [[expected]]
 id = "no-processes"
 group = "contourpy-rest"
-outcome = "failed"
 match = "does not support processes"
 reason = "no processes: test_cppcheck and test_mypy run their tools through subprocess, which WASI lacks (README)"
 
 [[expected]]
 id = "text-rendering"
 group = "contourpy-config-1"
-outcome = "failed"
 match = "^AssertionError$"
 reason = "contourpy's --runtext baselines differ from the text matplotlib 3.11.2 with FreeType 2.14.3 draws here, past contourpy's thresholds (max 100, mean 0.02): the same images without text match (max at most 52 of 255, mean at most 0.0003), with text max 255 and mean 3.5 to 8.4 (contourpy's own image-difference log, the build); contourpy's own CI runs --runtext on one pinned configuration; native matplotlib at the same pins fails the same way (checked natively)"

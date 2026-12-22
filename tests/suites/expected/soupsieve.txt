@@ -1,0 +1,9 @@
+[soupsieve-r/no-alarm]
+tests/test_extra/test_attribute.py::TestAttribute::test_bad_attribute_unclused
+
+[soupsieve-r/no-threads]
+tests/test_threads.py::TestThreads::test_compile_and_purge
+tests/test_threads.py::TestThreads::test_lazy_pattern
+tests/test_threads.py::TestThreads::test_lazy_pseudo_selectors
+tests/test_threads.py::TestThreads::test_parse
+tests/test_threads.py::TestThreads::test_select

@@ -69,16 +69,6 @@ def said(text: str, output: str) -> bool:
     return "".join(text.split()) in "".join(plain.split())
 
 
-def test_a_wrapped_and_coloured_error_is_still_read() -> None:
-    shown = (
-        "\x1b[31;1mWrite-Error: SHA256SUMS gives aaaa for the zip, and this script gives\x1b[0m\n"
-        "\x1b[36;1m     | \x1b[31;1mbbbb; nothing was installed.\x1b[0m\n"
-    )
-    assert said("and this script gives bbbb; nothing was installed.", shown)
-    assert said("this script gives bb bb", "this script gives\r\nbbbb")
-    assert not said("this script gives cccc", shown)
-
-
 def windows_target() -> str:
     machine = platform.machine().lower()
     return (
@@ -164,12 +154,6 @@ class Release:
 @pytest.fixture
 def release(tmp_path: Path, ps: str, real_zip: tuple[bytes, Path]) -> Release:
     return Release(tmp_path, real_zip)
-
-
-def test_a_message_the_host_wraps_still_matches() -> None:
-    wrapped = "wasiverse: SHA256SUMS is larger than\r\n    1048576 bytes; nothing was\ninstalled"
-    assert said("SHA256SUMS is larger than 1048576 bytes", wrapped)
-    assert not said("SHA256SUMS is smaller", wrapped)
 
 
 def assert_installed(

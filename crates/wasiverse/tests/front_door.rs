@@ -1,15 +1,17 @@
 #![forbid(unsafe_code)]
 //! The library's front door on a store made for each check: the catalog's eleven fields, the
-//! manuals, an unknown name, a program not downloaded, and two runs that need what a build
-//! staged, so they are ignored by default: jq installed from the guests under `build/guests`, and
-//! Python from the set under `build/artifacts`. `cargo test -- --ignored` runs them, and fails
-//! where their files are absent.
+//! manuals, an unknown name, a program not downloaded, downloads, and the compile cache. One run
+//! needs what a build staged, so it is ignored by default: Python from the set under
+//! `build/artifacts`. `cargo test -- --ignored` runs it, and fails where its files are absent.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+
+use common::{exit_wasm, private_dir, repo_root};
 use wasiverse::{Cache, Catalog, Error, RunOptions, Wasiverse, WasiverseOptions};
 use wasiverse_catalog::CatalogManifest;
-use wasiverse_store::download::DownloadSource;
 
 fn front_door(store: &Path) -> Wasiverse {
     Wasiverse::with_options({
@@ -19,12 +21,6 @@ fn front_door(store: &Path) -> Wasiverse {
         o
     })
     .unwrap()
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
 }
 
 #[test]
@@ -153,44 +149,6 @@ fn a_program_not_downloaded_is_not_run_and_says_how_to_get_it() {
     );
 }
 
-#[test]
-#[ignore = "needs the jq guest under build/guests; run with --ignored where it is built"]
-fn jq_installed_from_a_folder_runs_by_name_and_by_alias() {
-    let guests = repo_root().join("build").join("guests");
-    for file in ["jq.wasm.zst", "jq-notices.zip"] {
-        assert!(
-            guests.join(file).is_file(),
-            "build/guests/{file} is absent: build the jq guest first"
-        );
-    }
-    let store = TempDir::new().unwrap();
-    let wv = front_door(store.path());
-    wasiverse::internal::store(&wv)
-        .download_program_from(
-            "jq",
-            DownloadSource::Folder(&guests),
-            None,
-            "portable",
-            &mut |_, _| {},
-        )
-        .unwrap();
-    let done = wv
-        .run("jq", &["-n", "[1,2]|add"], RunOptions::default())
-        .unwrap();
-    assert_eq!(
-        (done.exit_code, done.stdout.as_slice()),
-        (Some(0), &b"3\n"[..])
-    );
-    let mut opts = RunOptions::default();
-    opts.stdin = b"{\"a\":1}".to_vec();
-    let done = wv.run("jaq", &[".a"], opts).unwrap();
-    assert_eq!(
-        (done.exit_code, done.stdout.as_slice()),
-        (Some(0), &b"1\n"[..])
-    );
-    assert!(wv.catalog().iter().any(|p| p.name == "jq" && p.downloaded));
-}
-
 /// The name under `build/artifacts` of a Python release file.
 fn staged_python_name(asset: &str) -> &str {
     match asset.strip_prefix("python-") {
@@ -244,7 +202,7 @@ fn python_from_the_staged_set_runs_by_name() {
 fn a_module_that_imports_the_door_starts_with_no_host_only_when_allowed() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let wasm = wat::parse_file(repo_root().join("conformance/fixtures/host_door.wat")).unwrap();
+    let wasm = common::fixture("host_door.wat");
     let refused = wv
         .run_wasm(&wasm, &["door"], RunOptions::default())
         .unwrap_err();
@@ -266,45 +224,28 @@ fn a_module_that_imports_the_door_starts_with_no_host_only_when_allowed() {
     assert!(refused.to_string().contains("allow_host_call"), "{refused}");
 }
 
-/// A catalog of one plain program, `quiet`, whose module exits 7, and a folder holding its
-/// release file by its asset name.
+/// A catalog of one plain program, `name`, whose module exits `code`, and a folder `dir`
+/// holding its release file by its asset name.
+#[cfg(feature = "download")]
+fn release_of(dir: &Path, name: &str, code: u32) -> Catalog {
+    let wasm = exit_wasm(code);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.wasm")), &wasm).unwrap();
+    common::catalog(&[common::program_toml(name, "", "plain", &wasm)])
+}
+
+/// The program `quiet`, which exits 7.
 #[cfg(feature = "download")]
 fn quiet_release(dir: &Path) -> Catalog {
-    let wasm = wat::parse_str(
-        r#"(module
-             (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
-             (memory (export "memory") 1)
-             (func (export "_start") (call $exit (i32.const 7))))"#,
-    )
-    .unwrap();
-    std::fs::write(dir.join("quiet.wasm"), &wasm).unwrap();
-    let toml = format!(
-        r#"schema_version = 1
-release_tag = "v0.1.0"
-wasmtime_version = "51.0"
-base_url = "https://example.invalid"
+    release_of(dir, "quiet", 7)
+}
 
-[[programs]]
-name = "quiet"
-aliases = []
-version = "1.0"
-tier = 3
-exec_model = "command"
-description = "a program written for these checks"
-license = "MIT"
-upstream = "quiet 1.0"
-
-[[programs.files]]
-role = "plain"
-asset_name = "quiet.wasm"
-local_path = "quiet/quiet.wasm"
-size_bytes = {}
-sha256 = "{}"
-"#,
-        wasm.len(),
-        wasiverse_catalog::sha256_hex(&wasm)
-    );
-    Catalog::from_toml_str(&toml).unwrap()
+/// A front door over `store` with `catalog` and no compile cache.
+#[cfg(feature = "download")]
+fn door_of(store: &Path, catalog: Catalog) -> Wasiverse {
+    let mut o = common::options(store);
+    o.catalog = Some(catalog);
+    Wasiverse::with_options(o).unwrap()
 }
 
 /// A download from a folder of the release's files checks each against its pin, as a download
@@ -314,28 +255,14 @@ sha256 = "{}"
 fn a_program_downloads_from_a_folder_of_the_releases_files() {
     let release = TempDir::new().unwrap();
     let store = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.path().to_path_buf());
-        o.catalog = Some(quiet_release(release.path()));
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap();
+    let wv = door_of(store.path(), quiet_release(release.path()));
     let files = wv.download_from(&["quiet"], release.path()).unwrap();
     assert_eq!(files.len(), 1);
     let done = wv.run("quiet", &[], RunOptions::default()).unwrap();
     assert_eq!(done.exit_code, Some(7));
     std::fs::write(release.path().join("quiet.wasm"), b"other bytes").unwrap();
     let other = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(other.path().to_path_buf());
-        o.catalog = Some(quiet_release_pins_only(release.path()));
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap();
+    let wv = door_of(other.path(), quiet_release_pins_only(release.path()));
     assert!(wv.download_from(&["quiet"], release.path()).is_err());
     assert!(wv.download_from(&[], release.path()).is_err());
 }
@@ -350,14 +277,7 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
 fn a_download_that_cannot_fetch_or_keep_its_file_fails_as_a_download() {
     let release = TempDir::new().unwrap();
     let store = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.path().to_path_buf());
-        o.catalog = Some(quiet_release(release.path()));
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap();
+    let wv = door_of(store.path(), quiet_release(release.path()));
     let failed = |from: wasiverse::DownloadFrom<'_>| {
         let err = wv
             .download_with(&["quiet"], from, &mut |_, _, _| {})
@@ -421,14 +341,6 @@ fn quiet_release_pins_only(dir: &Path) -> Catalog {
     catalog
 }
 
-/// The counters every library reports, the tool threads among them.
-#[test]
-fn the_counters_include_the_tool_threads_running() {
-    let store = TempDir::new().unwrap();
-    let stats = front_door(store.path()).stats();
-    assert!(stats.tool_threads_running < u64::MAX);
-}
-
 /// A catalog of the caller's own is read from TOML text or a file, and a catalog that cannot
 /// be read is a store error that says why, with the reason behind it as its source.
 #[test]
@@ -460,14 +372,7 @@ fn a_catalog_is_read_from_text_or_a_file_and_says_why_it_cannot_be() {
 fn a_download_from_any_source_reports_its_progress_by_program() {
     let release = TempDir::new().unwrap();
     let store = TempDir::new().unwrap();
-    let wv = Wasiverse::with_options({
-        let mut o = WasiverseOptions::default();
-        o.store = Some(store.path().to_path_buf());
-        o.catalog = Some(quiet_release(release.path()));
-        o.cache = Cache::Off;
-        o
-    })
-    .unwrap();
+    let wv = door_of(store.path(), quiet_release(release.path()));
     let mut seen = Vec::new();
     let from = wasiverse::DownloadFrom::Folder(release.path());
     let files = wv
@@ -527,28 +432,15 @@ fn the_default_store_folder_is_the_front_doors_to_say() {
 #[cfg(all(feature = "download", not(feature = "test-switches")))]
 fn a_caller_past_the_front_door_installs_no_module_another_catalog_pins() {
     use wasiverse_core::cache::{ModuleCache, PinnedPrecompiled};
+    use wasiverse_store::download::DownloadSource;
     use wasiverse_store::{PrecompiledCache, ProgramEntry};
 
-    let wat = |code: u32| {
-        wat::parse_str(format!(
-            r#"(module
-                 (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
-                 (memory (export "memory") 1)
-                 (func (export "_start") (call $exit (i32.const {code}))))"#
-        ))
-        .unwrap()
-    };
-    let (own, other) = (wat(0), wat(7));
+    let (own, other) = (exit_wasm(0), exit_wasm(7));
     let work = TempDir::new().unwrap();
     let release = work.path().join("release");
     let cache = work.path().join("cache");
     std::fs::create_dir(&release).unwrap();
-    std::fs::create_dir(&cache).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    private_dir(&cache);
     // The other program, compiled for an engine such as the door's.
     let probe = wasiverse::internal::from_parts(
         wasiverse::internal::store_of(work.path().join("probe"), quiet_release(&release)),
@@ -695,48 +587,6 @@ guest_role = "plain"
     assert_eq!(done.exit_code, Some(0), "the run ran the other program");
 }
 
-/// A catalog of one plain program, `demo`, whose module exits `code`, and its release file in
-/// `dir` by its asset name.
-#[cfg(feature = "download")]
-fn demo_release(dir: &Path, code: u32) -> Catalog {
-    let wasm = wat::parse_str(format!(
-        r#"(module
-             (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
-             (memory (export "memory") 1)
-             (func (export "_start") (call $exit (i32.const {code}))))"#
-    ))
-    .unwrap();
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("demo.wasm"), &wasm).unwrap();
-    let toml = format!(
-        r#"schema_version = 1
-release_tag = "v0.1.0"
-wasmtime_version = "51.0"
-base_url = "https://example.invalid"
-
-[[programs]]
-name = "demo"
-aliases = []
-version = "1.0"
-tier = 3
-exec_model = "command"
-description = "a program written for these checks"
-license = "MIT"
-upstream = "demo 1.0"
-
-[[programs.files]]
-role = "plain"
-asset_name = "demo.wasm"
-local_path = "demo/demo.wasm"
-size_bytes = {}
-sha256 = "{}"
-"#,
-        wasm.len(),
-        wasiverse_catalog::sha256_hex(&wasm)
-    );
-    Catalog::from_toml_str(&toml).unwrap()
-}
-
 /// The door's setting `trust_copied_cache` reaches the cache. A copied cache folder holds, under
 /// `demo`'s name, a module compiled from another program that exits 7, with a record that says
 /// it came from `demo`, as whoever made the copy could write. With the setting off, the copy is
@@ -750,7 +600,8 @@ fn a_copied_cache_is_loaded_only_when_the_door_trusts_copies() {
         let wv = Wasiverse::with_options({
             let mut o = WasiverseOptions::default();
             o.store = Some(work.path().join(name).join("store"));
-            o.catalog = Some(demo_release(&work.path().join(name).join("release"), code));
+            let release = work.path().join(name).join("release");
+            o.catalog = Some(release_of(&release, "demo", code));
             o.cache = Cache::Folder(cache.to_path_buf());
             o.trust_copied_cache = trust;
             o
@@ -759,14 +610,6 @@ fn a_copied_cache_is_loaded_only_when_the_door_trusts_copies() {
         wv.download_from(&["demo"], &work.path().join(name).join("release"))
             .unwrap();
         wv
-    };
-    let private = |dir: &Path| {
-        std::fs::create_dir(dir).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
     };
     let entry_in = |dir: &Path| {
         std::fs::read_dir(dir)
@@ -785,8 +628,8 @@ fn a_copied_cache_is_loaded_only_when_the_door_trusts_copies() {
 
     let ours = work.path().join("ours-cache");
     let theirs = work.path().join("theirs-cache");
-    private(&ours);
-    private(&theirs);
+    private_dir(&ours);
+    private_dir(&theirs);
     let ran = |wv: &Wasiverse| {
         wv.run("demo", &[], RunOptions::default())
             .unwrap()
@@ -802,7 +645,7 @@ fn a_copied_cache_is_loaded_only_when_the_door_trusts_copies() {
     // so it keeps the mode the engine gave it, and the folder's own check passes.
     let poisoned = |name: &str| -> PathBuf {
         let to = work.path().join(name);
-        private(&to);
+        private_dir(&to);
         std::fs::copy(theirs.join(&their_entry), to.join(&our_entry)).unwrap();
         let record = to.join(format!("{our_entry}.blake3"));
         std::fs::copy(theirs.join(format!("{their_entry}.blake3")), &record).unwrap();

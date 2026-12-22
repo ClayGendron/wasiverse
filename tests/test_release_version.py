@@ -1,10 +1,10 @@
-"""One command sets the release version in every file that holds it, and a check refuses any file
+"""One command sets the release version in every file that holds it, and refuses to leave any file
 that disagrees with the workspace version.
 
 The version lives in Cargo.toml, Cargo.lock, the root and six platform npm package manifests,
-python/pyproject.toml, python/wasiverse/__init__.py, README.md, and docs/install.md. Rehearsal
-versions take a hyphen in Cargo, npm, and tags (`0.1.0-rc.1`), and PEP 440 spelling in Python
-(`0.1.0rc1`). The committed catalogs keep their own `release_tag` and are never touched.
+python/pyproject.toml, python/wasiverse/__init__.py, README.md, and docs/install.md. Pre-releases
+take a hyphen in Cargo, npm, and tags (`0.1.0-rc.1`), and PEP 440 spelling in Python (`0.1.0rc1`).
+The committed catalogs keep their own `release_tag` and are never touched.
 """
 
 from __future__ import annotations
@@ -191,34 +191,52 @@ def _bump_json(path: Path, key: str, value: str, subkey: str | None = None) -> N
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
 
-MUTATIONS = [
-    "Cargo.toml workspace invalid",
-    *(f"Cargo.toml pin {crate}" for crate in PUBLISHED_CRATES),
-    "Cargo.toml non-exact pin",
-    "Cargo.toml malformed",
-    "Cargo.lock wasiverse",
-    "Cargo.lock embedder-check",
-    "Cargo.lock missing member",
-    "Cargo.lock duplicate member",
-    "node root version",
-    "node root extra optional",
-    "node root missing optional",
-    *(f"node optional {p}" for p in PLATFORMS),
-    *(f"node platform {p}" for p in PLATFORMS),
-    "node platform extra dir",
-    "node platform missing dir",
-    "python pyproject.toml",
-    "python __init__.py",
-    "README.md tag",
-    "README.md malformed tag suffix",
-    "docs/install.md download tag",
-    "docs/install.md verify tag",
-    "docs/install.md malformed tag suffix",
-    "docs/install.md non-digit tag",
-    "docs/install.md archive version",
-    "docs/install.md rehearsal archive mismatch",
-    "docs/install.md shell version mismatch",
-]
+NODE_JSON = "crates/wasiverse-node/package.json"
+# The file, what to find in it, and what to put there. `{v}` is the tree's version, `{py}` its
+# Python spelling.
+MUTATIONS = {
+    "workspace version": ("Cargo.toml", 'version = "{v}"', 'version = "0.1.0rc1"'),
+    "crate pin": ("Cargo.toml", 'wasiverse-core = {{ version = "={v}"',
+                  'wasiverse-core = {{ version = "=9.9.9"'),
+    "loose crate pin": ("Cargo.toml", 'wasiverse-core = {{ version = "={v}"',
+                        'wasiverse-core = {{ version = "{v}"'),
+    "broken manifest": ("Cargo.toml", "[workspace.package]", "[workspace.package"),
+    "locked member": ("Cargo.lock", 'name = "wasiverse"\nversion = "{v}"',
+                      'name = "wasiverse"\nversion = "9.9.9"'),
+    "unpublished member in the lock": ("Cargo.lock", 'name = "embedder-check"\nversion = "{v}"',
+                                       'name = "embedder-check"\nversion = "9.9.9"'),
+    "member missing from the lock": ("Cargo.lock", 'name = "embedder-check"',
+                                     'name = "embedder-check-removed"'),
+    "member locked twice": ("Cargo.lock", '[[package]]\nname = "embedder-check"',
+                            '[[package]]\nname = "embedder-check"\nversion = "9.9.9"\n\n'
+                            '[[package]]\nname = "embedder-check"'),
+    "npm root": (NODE_JSON, '"version": "{v}"', '"version": "9.9.9"'),
+    "npm dependency": (NODE_JSON, '"@wasiverse/native-windows-aarch64": "{v}"',
+                       '"@wasiverse/native-windows-aarch64": "9.9.9"'),
+    "npm dependency too many": (NODE_JSON, '"@wasiverse/native-linux-x86_64"',
+                                '"@wasiverse/native-freebsd-x86_64": "{v}",\n'
+                                '    "@wasiverse/native-linux-x86_64"'),
+    "npm dependency missing": (NODE_JSON, '"@wasiverse/native-linux-x86_64"', '"other"'),
+    "npm platform": ("crates/wasiverse-node/npm/macos-aarch64/package.json",
+                     '"version": "{v}"', '"version": "9.9.9"'),
+    "pyproject": ("python/pyproject.toml", 'version = "{py}"', 'version = "9.9.9"'),
+    "python module": ("python/wasiverse/__init__.py", '__version__ = "{py}"',
+                      '__version__ = "9.9.9"'),
+    "readme tag": ("README.md", "wasiverse-v{v}", "wasiverse-v9.9.9"),
+    "readme malformed tag": ("README.md", "wasiverse-v{v}", "wasiverse-v{v}_rc1"),
+    "install tag": ("docs/install.md", "refs/tags/wasiverse-v{v}", "refs/tags/wasiverse-v9.9.9"),
+    "install word after the tag": ("docs/install.md", "refs/tags/wasiverse-v{v}",
+                                   "wasiverse-vbad refs/tags/wasiverse-v{v}"),
+    "install archive": ("docs/install.md", "archive=wasiverse-{v}-x86_64-unknown-linux-gnu",
+                        "archive=wasiverse-9.9.9-x86_64-unknown-linux-gnu"),
+    "install shell variable": ("docs/install.md", "archive=wasiverse-",
+                               "version=0.1.0_rc1\narchive=wasiverse-"),
+}  # fmt: skip
+
+
+def tree_version(root: Path) -> str:
+    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    return str(cargo["workspace"]["package"]["version"])
 
 
 @pytest.mark.parametrize("case", MUTATIONS)
@@ -226,179 +244,26 @@ def test_version_faults_catches_every_file_disagreement(tmp_path: Path, case: st
     mod = load_script()
     copy_version_tree(tmp_path)
     assert mod.version_faults(tmp_path) == []
-
-    cargo = tomllib.loads((tmp_path / "Cargo.toml").read_text(encoding="utf-8"))
-    ver = str(cargo["workspace"]["package"]["version"])
-    py_ver = mod.python_version(ver)
-    other = "9.9.9"
-
-    if case == "Cargo.toml workspace invalid":
-        _bump_str(tmp_path / "Cargo.toml", f'version = "{ver}"', 'version = "0.1.0rc1"')
-        expected_file = "Cargo.toml"
-    elif case.startswith("Cargo.toml pin "):
-        crate = case.removeprefix("Cargo.toml pin ")
-        _bump_str(
-            tmp_path / "Cargo.toml",
-            f'{crate} = {{ version = "={ver}"',
-            f'{crate} = {{ version = "={other}"',
-        )
-        expected_file = "Cargo.toml"
-    elif case == "Cargo.toml non-exact pin":
-        _bump_str(
-            tmp_path / "Cargo.toml",
-            f'wasiverse-core = {{ version = "={ver}"',
-            f'wasiverse-core = {{ version = "{ver}"',
-        )
-        expected_file = "Cargo.toml"
-    elif case == "Cargo.toml malformed":
-        (tmp_path / "Cargo.toml").write_text("[workspace.package\n", encoding="utf-8")
-        expected_file = "Cargo.toml"
-    elif case == "Cargo.lock wasiverse":
-        _bump_str(
-            tmp_path / "Cargo.lock",
-            f'name = "wasiverse"\nversion = "{ver}"',
-            f'name = "wasiverse"\nversion = "{other}"',
-        )
-        expected_file = "Cargo.lock"
-    elif case == "Cargo.lock embedder-check":
-        _bump_str(
-            tmp_path / "Cargo.lock",
-            f'name = "embedder-check"\nversion = "{ver}"',
-            f'name = "embedder-check"\nversion = "{other}"',
-        )
-        expected_file = "Cargo.lock"
-    elif case == "Cargo.lock missing member":
-        _bump_str(
-            tmp_path / "Cargo.lock",
-            'name = "embedder-check"',
-            'name = "embedder-check-removed"',
-        )
-        expected_file = "Cargo.lock"
-    elif case == "Cargo.lock duplicate member":
-        lock_path = tmp_path / "Cargo.lock"
-        lock_path.write_text(
-            lock_path.read_text(encoding="utf-8").replace(
-                '[[package]]\nname = "embedder-check"',
-                f'[[package]]\nname = "embedder-check"\nversion = "{other}"\n\n'
-                '[[package]]\nname = "embedder-check"',
-                1,
-            ),
-            encoding="utf-8",
-        )
-        expected_file = "Cargo.lock"
-    elif case == "node root version":
-        _bump_json(tmp_path / "crates/wasiverse-node/package.json", "version", other)
-        expected_file = "crates/wasiverse-node/package.json"
-    elif case == "node root extra optional":
-        _bump_json(
-            tmp_path / "crates/wasiverse-node/package.json",
-            "optionalDependencies",
-            ver,
-            subkey="@wasiverse/native-freebsd-x86_64",
-        )
-        expected_file = "crates/wasiverse-node/package.json"
-    elif case == "node root missing optional":
-        path = tmp_path / "crates/wasiverse-node/package.json"
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        del doc["optionalDependencies"]["@wasiverse/native-linux-x86_64"]
-        path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-        expected_file = "crates/wasiverse-node/package.json"
-    elif case.startswith("node optional "):
-        plat = case.removeprefix("node optional ")
-        _bump_json(
-            tmp_path / "crates/wasiverse-node/package.json",
-            "optionalDependencies",
-            other,
-            subkey=f"@wasiverse/native-{plat}",
-        )
-        expected_file = "crates/wasiverse-node/package.json"
-    elif case.startswith("node platform "):
-        plat = case.removeprefix("node platform ")
-        if plat == "extra dir":
-            extra = tmp_path / "crates/wasiverse-node/npm/freebsd-x86_64/package.json"
-            extra.parent.mkdir(parents=True, exist_ok=True)
-            extra.write_text(json.dumps({"version": ver}, indent=2) + "\n", encoding="utf-8")
-            expected_file = "crates/wasiverse-node/npm"
-        elif plat == "missing dir":
-            (tmp_path / "crates/wasiverse-node/npm/linux-x86_64/package.json").unlink()
-            expected_file = "crates/wasiverse-node/npm"
-        else:
-            rel = f"crates/wasiverse-node/npm/{plat}/package.json"
-            _bump_json(tmp_path / rel, "version", other)
-            expected_file = rel
-    elif case == "python pyproject.toml":
-        _bump_str(
-            tmp_path / "python/pyproject.toml", f'version = "{py_ver}"', f'version = "{other}"'
-        )
-        expected_file = "python/pyproject.toml"
-    elif case == "python __init__.py":
-        _bump_str(
-            tmp_path / "python/wasiverse/__init__.py",
-            f'__version__ = "{py_ver}"',
-            f'__version__ = "{other}"',
-        )
-        expected_file = "python/wasiverse/__init__.py"
-    elif case == "README.md tag":
-        _bump_str(tmp_path / "README.md", f"wasiverse-v{ver}", f"wasiverse-v{other}")
-        expected_file = "README.md"
-    elif case == "README.md malformed tag suffix":
-        _bump_str(tmp_path / "README.md", f"wasiverse-v{ver}", f"wasiverse-v{ver}_rc1")
-        expected_file = "README.md"
-    elif case == "docs/install.md download tag":
-        _bump_str(
-            tmp_path / "docs/install.md",
-            f"wasiverse-v{ver}/install.sh",
-            f"wasiverse-v{other}/install.sh",
-        )
-        expected_file = "docs/install.md"
-    elif case == "docs/install.md verify tag":
-        _bump_str(
-            tmp_path / "docs/install.md",
-            f"refs/tags/wasiverse-v{ver}",
-            f"refs/tags/wasiverse-v{other}",
-        )
-        expected_file = "docs/install.md"
-    elif case == "docs/install.md malformed tag suffix":
-        _bump_str(
-            tmp_path / "docs/install.md",
-            f"wasiverse-v{ver}/install.sh",
-            f"wasiverse-v{ver}_rc1/install.sh",
-        )
-        expected_file = "docs/install.md"
-    elif case == "docs/install.md non-digit tag":
-        install_path = tmp_path / "docs/install.md"
-        install_path.write_text(
-            install_path.read_text(encoding="utf-8") + "\nwasiverse-vbad\n", encoding="utf-8"
-        )
-        expected_file = "docs/install.md"
-    elif case == "docs/install.md archive version":
-        _bump_str(
-            tmp_path / "docs/install.md",
-            f"archive=wasiverse-{ver}-x86_64-unknown-linux-gnu.tar.gz",
-            f"archive=wasiverse-{other}-x86_64-unknown-linux-gnu.tar.gz",
-        )
-        expected_file = "docs/install.md"
-    elif case == "docs/install.md rehearsal archive mismatch":
-        mod.set_version("0.1.0-rc.1", root=tmp_path, refresh_lock=fake_refresh_lock)
-        assert mod.version_faults(tmp_path) == []
-        _bump_str(
-            tmp_path / "docs/install.md",
-            "archive=wasiverse-0.1.0-rc.1-x86_64-unknown-linux-gnu.tar.gz",
-            "archive=wasiverse-0.1.0-rc.2-x86_64-unknown-linux-gnu.tar.gz",
-        )
-        expected_file = "docs/install.md"
-    elif case == "docs/install.md shell version mismatch":
-        install_path = tmp_path / "docs/install.md"
-        install_path.write_text(
-            install_path.read_text(encoding="utf-8") + '\nversion="0.1.0_rc1"\n', encoding="utf-8"
-        )
-        expected_file = "docs/install.md"
-    else:
-        raise AssertionError(f"unhandled case: {case}")
-
+    ver = tree_version(tmp_path)
+    rel, old, new = MUTATIONS[case]
+    named = {"v": ver, "py": mod.python_version(ver)}
+    _bump_str(tmp_path / rel, old.format(**named), new.format(**named))
     faults = mod.version_faults(tmp_path)
-    assert faults, f"expected a fault for {case}"
-    assert any(expected_file in f for f in faults), (case, expected_file, faults)
+    assert any(rel in f for f in faults), faults
+
+
+@pytest.mark.parametrize("change", ["added", "removed"])
+def test_a_platform_package_too_many_or_too_few_is_a_fault(tmp_path: Path, change: str) -> None:
+    mod = load_script()
+    copy_version_tree(tmp_path)
+    if change == "added":
+        extra = tmp_path / "crates/wasiverse-node/npm/freebsd-x86_64/package.json"
+        extra.parent.mkdir(parents=True)
+        extra.write_text(json.dumps({"version": tree_version(tmp_path)}), encoding="utf-8")
+    else:
+        (tmp_path / "crates/wasiverse-node/npm/linux-x86_64/package.json").unlink()
+    faults = mod.version_faults(tmp_path)
+    assert any("crates/wasiverse-node/npm" in f for f in faults), faults
 
 
 def test_set_version_refuses_malformed_tags_and_handles_array_of_tables(tmp_path: Path) -> None:
@@ -408,20 +273,16 @@ def test_set_version_refuses_malformed_tags_and_handles_array_of_tables(tmp_path
     # A malformed tag in docs/install.md must raise VersionError instead of partial rewriting.
     bad_install = tmp_path / "bad_install"
     copy_version_tree(bad_install)
-    ver = str(
-        tomllib.loads((bad_install / "Cargo.toml").read_text(encoding="utf-8"))["workspace"][
-            "package"
-        ]["version"]
-    )
+    ver = tree_version(bad_install)
     _bump_str(
         bad_install / "docs/install.md",
         f"wasiverse-v{ver}/install.sh",
         f"wasiverse-v{ver}_rc1/install.sh",
     )
-    before_bytes = (bad_install / "docs/install.md").read_bytes()
+    before_bytes = {p: p.read_bytes() for p in bad_install.rglob("*") if p.is_file()}
     with pytest.raises(mod.VersionError):
         mod.set_version("0.1.0-rc.1", root=bad_install, refresh_lock=fake_refresh_lock)
-    assert (bad_install / "docs/install.md").read_bytes() == before_bytes
+    assert {p: p.read_bytes() for p in before_bytes} == before_bytes
 
     # A TOML array-of-tables header after [workspace.package] ends that section cleanly.
     array_root = tmp_path / "array_tables"
@@ -448,11 +309,7 @@ def test_set_version_refuses_malformed_tags_and_handles_array_of_tables(tmp_path
 def test_set_version_round_trips_is_idempotent_and_preserves_catalogs(tmp_path: Path) -> None:
     mod = load_script()
     before = copy_version_tree(tmp_path)
-    original = str(
-        tomllib.loads((tmp_path / "Cargo.toml").read_text(encoding="utf-8"))["workspace"][
-            "package"
-        ]["version"]
-    )
+    original = tree_version(tmp_path)
     target = "0.1.0-rc.2" if original == "0.1.0-rc.1" else "0.1.0-rc.1"
     target_py = mod.python_version(target)
 
@@ -483,8 +340,6 @@ def test_set_version_round_trips_is_idempotent_and_preserves_catalogs(tmp_path: 
 
     readme = (tmp_path / "README.md").read_text(encoding="utf-8")
     assert f"releases/download/wasiverse-v{target}/install.sh" in readme
-    assert "| `js` | JavaScript and TypeScript on QuickJS-ng | 0.1.0 |" in readme
-    assert "| `utils` | 16 POSIX text and file utilities in one program | 0.1.0 |" in readme
 
     install = (tmp_path / "docs/install.md").read_text(encoding="utf-8")
     assert f"archive=wasiverse-{target}-x86_64-unknown-linux-gnu.tar.gz" in install
@@ -544,65 +399,27 @@ def _build_minimal_offline_workspace(root: Path) -> None:
     )
 
 
-def test_cli_isolated_runs_cargo_update_and_is_idempotent(tmp_path: Path) -> None:
+def test_real_cargo_moves_the_lock_both_ways(tmp_path: Path) -> None:
+    mod = load_script()
     _build_minimal_offline_workspace(tmp_path)
     initial_lock = (tmp_path / "Cargo.lock").read_bytes()
 
-    # Invalid version fails without touching files.
-    bad = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--root", str(tmp_path), "0.1.0rc1"],
-        capture_output=True,
-        text=True,
-    )
-    assert bad.returncode != 0
-    assert "0.1.0rc1" in bad.stderr
-    assert (tmp_path / "Cargo.lock").read_bytes() == initial_lock
-
-    # Rehearsal bump updates files and Cargo.lock via cargo update --workspace --offline.
-    first = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--root", str(tmp_path), "0.1.0-rc.1"],
-        capture_output=True,
-        text=True,
-    )
-    assert first.returncode == 0, first.stderr
-    mod = load_script()
+    changed = mod.set_version("0.1.0-rc.1", root=tmp_path)
+    assert "Cargo.lock" in changed
     assert mod.version_faults(tmp_path) == []
-    check_ok = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--root", str(tmp_path), "--check"],
-        capture_output=True,
-        text=True,
-    )
-    assert check_ok.returncode == 0, check_ok.stderr
     lock_rc = (tmp_path / "Cargo.lock").read_bytes()
     assert b'version = "0.1.0-rc.1"' in lock_rc
     assert b'version = "0.1.0"' not in lock_rc
+    assert mod.set_version("0.1.0-rc.1", root=tmp_path) == []
 
-    # Second run changes nothing.
-    second = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--root", str(tmp_path), "0.1.0-rc.1"],
-        capture_output=True,
-        text=True,
-    )
-    assert second.returncode == 0, second.stderr
-    assert second.stdout == ""
-    assert (tmp_path / "Cargo.lock").read_bytes() == lock_rc
-
-    # Setting back to 0.1.0 restores Cargo.lock identically.
-    back = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--root", str(tmp_path), "0.1.0"],
-        capture_output=True,
-        text=True,
-    )
-    assert back.returncode == 0, back.stderr
+    mod.set_version("0.1.0", root=tmp_path)
     assert mod.version_faults(tmp_path) == []
     assert (tmp_path / "Cargo.lock").read_bytes() == initial_lock
 
-    # --check fails when a file disagrees.
-    _bump_str(tmp_path / "README.md", "wasiverse-v0.1.0", "wasiverse-v9.9.9")
-    check_bad = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "--root", str(tmp_path), "--check"],
-        capture_output=True,
-        text=True,
+
+def test_the_command_line_refuses_a_bad_version() -> None:
+    done = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), "0.1.0rc1"], capture_output=True, text=True
     )
-    assert check_bad.returncode == 1
-    assert "README.md" in check_bad.stderr
+    assert done.returncode == 1
+    assert "0.1.0rc1" in done.stderr

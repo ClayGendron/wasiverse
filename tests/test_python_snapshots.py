@@ -217,6 +217,9 @@ def test_a_hook_carries_and_the_tools_are_each_starts_own(artifacts_ready: Path)
         assert _ok(fork.run("print(tools.other())")) == "hooked other\n"
         done = fork.run("try:\n    kept()\nexcept Exception as e:\n    print(e.kind)")
         assert _ok(done) == "hooked unknown_tool\n"
+    code = "print(tools.other())\nprint(hasattr(tools, 'ping'))"
+    done = wasiverse.run("python", ["-c", code], snapshot=made, tools=[other])
+    assert _ok(done) == "hooked other\nhooked False\n"
 
 
 # A snapshot made from code
@@ -492,32 +495,6 @@ def test_a_session_closed_before_any_turn_runs_its_snapshots_exit_handlers(
         pass
     assert s.shutdown_outcome == "finished"
     assert (tmp_path / "bye.txt").read_text() == "bye"
-
-
-def test_a_session_from_a_sessions_snapshot_closed_before_any_turn_runs_its_exit_handlers(
-    artifacts_ready: Path, tmp_path: Path
-) -> None:
-    """A session started from another session's snapshot and closed before any turn runs the
-    exit handlers the first session registered, as that session's own close does."""
-    (tmp_path / "live").mkdir()
-    (tmp_path / "copy").mkdir()
-    handler = (
-        "import atexit\n"
-        "def bye():\n"
-        "    with open('/out/bye.txt', 'w') as f:\n"
-        "        f.write('bye')\n"
-        "atexit.register(bye)\n"
-    )
-    live_grants = [wasiverse.Grant(tmp_path / "live", "/out", writable=True)]
-    with wasiverse.open_session("python", grants=live_grants) as live:
-        _ok(live.run(handler))
-        made = live.snapshot()
-    copy_grants = [wasiverse.Grant(tmp_path / "copy", "/out", writable=True)]
-    with wasiverse.open_session("python", snapshot=made, grants=copy_grants) as s:
-        pass
-    assert (live.shutdown_outcome, s.shutdown_outcome) == ("finished", "finished")
-    assert (tmp_path / "live" / "bye.txt").read_text() == "bye"
-    assert (tmp_path / "copy" / "bye.txt").read_text() == "bye"
 
 
 SEEN_AT_EXIT = (

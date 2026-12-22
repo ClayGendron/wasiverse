@@ -93,25 +93,6 @@ def pack(wheel: bytes, binary: bytes, binary_name: str) -> bytes:
     return buf.getvalue()
 
 
-def verify_record(wheel: bytes) -> list[str]:
-    """Each member whose bytes do not match its RECORD line, or that has none."""
-    problems = []
-    with zipfile.ZipFile(io.BytesIO(wheel)) as z:
-        names = z.namelist()
-        record_name = f"{_dist_info(names)}/RECORD"
-        rows = {r[0]: r for r in csv.reader(io.StringIO(z.read(record_name).decode())) if r}
-        for name in names:
-            if name == record_name:
-                continue
-            row = rows.get(name)
-            data = z.read(name)
-            if row is None:
-                problems.append(f"{name}: no RECORD line")
-            elif row[1] != _record_hash(data) or row[2] != str(len(data)):
-                problems.append(f"{name}: RECORD says {row[1]} {row[2]}")
-    return problems
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("wheel", type=Path)

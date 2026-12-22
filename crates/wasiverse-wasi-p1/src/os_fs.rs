@@ -39,6 +39,7 @@ struct HostDirHandle {
     cached_entries: Mutex<Option<Vec<DirEntry>>>,
 }
 
+#[derive(Clone)]
 enum OpenHostHandle {
     File(Arc<HostFileHandle>),
     Dir(Arc<HostDirHandle>),
@@ -94,6 +95,31 @@ impl HostDirFs {
         handle
     }
 
+    /// The open handle numbered `handle`. The table is locked for the look alone.
+    fn handle(&self, handle: FsHandle) -> Result<OpenHostHandle, FsError> {
+        let guard = self.handles.lock().unwrap();
+        let entry = guard.handles.get(&handle).ok_or(Errno::Badf)?;
+        Ok(entry.clone())
+    }
+
+    /// The open file numbered `handle`, for a call that a folder's handle does not take.
+    fn file_handle(&self, handle: FsHandle) -> Result<Arc<HostFileHandle>, FsError> {
+        match self.handle(handle)? {
+            OpenHostHandle::File(f) => Ok(f),
+            OpenHostHandle::Dir(_) => Err(FsError::errno(Errno::IsDir)),
+        }
+    }
+
+    /// Open the folder at `path`, the root itself for an empty path.
+    fn open_dir(&self, path: &str) -> Result<Dir, FsError> {
+        let dir = if path.is_empty() {
+            self.root.try_clone()
+        } else {
+            self.root.open_dir(path)
+        };
+        dir.map_err(io_error_to_fs_error)
+    }
+
     fn open_directory_handle(
         &self,
         path: &str,
@@ -107,11 +133,7 @@ impl HostDirFs {
         if access.allows_write() || open_flags.truncate || fd_flags.append {
             return Err(FsError::errno(Errno::IsDir));
         }
-        let dir = if path.is_empty() {
-            self.root.try_clone().map_err(io_error_to_fs_error)?
-        } else {
-            self.root.open_dir(path).map_err(io_error_to_fs_error)?
-        };
+        let dir = self.open_dir(path)?;
         let meta = dir.dir_metadata().map_err(io_error_to_fs_error)?;
         let stat = cap_metadata_to_stat(&meta);
         let handle = self.insert_handle(OpenHostHandle::Dir(Arc::new(HostDirHandle {
@@ -165,20 +187,10 @@ impl HostDirFs {
         {
             set_windows_dir_times(dir, ".", times)
         }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = (dir, times);
-            Err(FsError::errno(Errno::NotSup))
-        }
     }
 
     fn set_dir_times_by_path(&self, path: &str, times: FileTimes) -> Result<(), FsError> {
-        let dir = if path.is_empty() {
-            self.root.try_clone().map_err(io_error_to_fs_error)?
-        } else {
-            self.root.open_dir(path).map_err(io_error_to_fs_error)?
-        };
-        Self::set_dir_times_on_dir(&dir, times)
+        Self::set_dir_times_on_dir(&self.open_dir(path)?, times)
     }
 }
 
@@ -292,14 +304,7 @@ impl HandleFs for HostDirFs {
     }
 
     fn read_at(&self, handle: FsHandle, offset: u64, max_bytes: usize) -> Result<Vec<u8>, FsError> {
-        let fh = {
-            let guard = self.handles.lock().unwrap();
-            match guard.handles.get(&handle) {
-                Some(OpenHostHandle::File(f)) => Arc::clone(f),
-                Some(OpenHostHandle::Dir(_)) => return Err(FsError::errno(Errno::IsDir)),
-                None => return Err(FsError::errno(Errno::Badf)),
-            }
-        };
+        let fh = self.file_handle(handle)?;
         if max_bytes == 0 {
             return Ok(Vec::new());
         }
@@ -324,31 +329,17 @@ impl HandleFs for HostDirFs {
         if !self.writable {
             return Err(FsError::errno(Errno::Perm));
         }
-        let fh = {
-            let guard = self.handles.lock().unwrap();
-            match guard.handles.get(&handle) {
-                Some(OpenHostHandle::File(f)) => Arc::clone(f),
-                Some(OpenHostHandle::Dir(_)) => return Err(FsError::errno(Errno::IsDir)),
-                None => return Err(FsError::errno(Errno::Badf)),
-            }
-        };
+        let fh = self.file_handle(handle)?;
         if !fh.writable {
             return Err(FsError::errno(Errno::Badf));
         }
         let append = *fh.append.lock().unwrap();
         let mut file = fh.file.lock().unwrap();
-        match target {
-            WriteTarget::Append => {
-                file.seek(SeekFrom::End(0)).map_err(io_error_to_fs_error)?;
-            }
-            WriteTarget::At(_) if append => {
-                file.seek(SeekFrom::End(0)).map_err(io_error_to_fs_error)?;
-            }
-            WriteTarget::At(off) => {
-                file.seek(SeekFrom::Start(off))
-                    .map_err(io_error_to_fs_error)?;
-            }
-        }
+        let from = match target {
+            WriteTarget::At(off) if !append => SeekFrom::Start(off),
+            _ => SeekFrom::End(0),
+        };
+        file.seek(from).map_err(io_error_to_fs_error)?;
         file.write_all(data).map_err(io_error_to_fs_error)?;
         Ok(data.len() as u64)
     }
@@ -357,14 +348,7 @@ impl HandleFs for HostDirFs {
         if !self.writable {
             return Err(FsError::errno(Errno::Perm));
         }
-        let fh = {
-            let guard = self.handles.lock().unwrap();
-            match guard.handles.get(&handle) {
-                Some(OpenHostHandle::File(f)) => Arc::clone(f),
-                Some(OpenHostHandle::Dir(_)) => return Err(FsError::errno(Errno::IsDir)),
-                None => return Err(FsError::errno(Errno::Badf)),
-            }
-        };
+        let fh = self.file_handle(handle)?;
         if !fh.writable {
             return Err(FsError::errno(Errno::Badf));
         }
@@ -374,30 +358,14 @@ impl HandleFs for HostDirFs {
     }
 
     fn set_flags(&self, handle: FsHandle, fd_flags: FdFlags) -> Result<(), FsError> {
-        let fh = {
-            let guard = self.handles.lock().unwrap();
-            match guard.handles.get(&handle) {
-                Some(OpenHostHandle::File(f)) => Some(Arc::clone(f)),
-                Some(OpenHostHandle::Dir(_)) => None,
-                None => return Err(FsError::errno(Errno::Badf)),
-            }
-        };
-        if let Some(f) = fh {
+        if let OpenHostHandle::File(f) = self.handle(handle)? {
             *f.append.lock().unwrap() = fd_flags.append;
         }
         Ok(())
     }
 
     fn stat_handle(&self, handle: FsHandle) -> Result<FileStat, FsError> {
-        let entry = {
-            let guard = self.handles.lock().unwrap();
-            match guard.handles.get(&handle) {
-                Some(OpenHostHandle::File(f)) => OpenHostHandle::File(Arc::clone(f)),
-                Some(OpenHostHandle::Dir(d)) => OpenHostHandle::Dir(Arc::clone(d)),
-                None => return Err(FsError::errno(Errno::Badf)),
-            }
-        };
-        match entry {
+        match self.handle(handle)? {
             OpenHostHandle::File(f) => {
                 let file = f.file.lock().unwrap();
                 let meta = file.metadata().map_err(io_error_to_fs_error)?;
@@ -412,15 +380,7 @@ impl HandleFs for HostDirFs {
     }
 
     fn sync(&self, handle: FsHandle, data_only: bool) -> Result<(), FsError> {
-        let fh = {
-            let guard = self.handles.lock().unwrap();
-            match guard.handles.get(&handle) {
-                Some(OpenHostHandle::File(f)) => Some(Arc::clone(f)),
-                Some(OpenHostHandle::Dir(_)) => None,
-                None => return Err(FsError::errno(Errno::Badf)),
-            }
-        };
-        if let Some(f) = fh {
+        if let OpenHostHandle::File(f) = self.handle(handle)? {
             let file = f.file.lock().unwrap();
             if data_only {
                 file.sync_data().map_err(io_error_to_fs_error)?;
@@ -443,13 +403,9 @@ impl HandleFs for HostDirFs {
         cursor: Option<&str>,
         max_entries: usize,
     ) -> Result<DirPage, FsError> {
-        let dh = {
-            let guard = self.handles.lock().unwrap();
-            match guard.handles.get(&handle) {
-                Some(OpenHostHandle::Dir(d)) => Arc::clone(d),
-                Some(OpenHostHandle::File(_)) => return Err(FsError::errno(Errno::NotDir)),
-                None => return Err(FsError::errno(Errno::Badf)),
-            }
+        let dh = match self.handle(handle)? {
+            OpenHostHandle::Dir(d) => d,
+            OpenHostHandle::File(_) => return Err(FsError::errno(Errno::NotDir)),
         };
 
         let mut cached = dh.cached_entries.lock().unwrap();
@@ -582,36 +538,21 @@ impl HandleFs for HostDirFs {
         if !self.writable {
             return Err(FsError::errno(Errno::Perm));
         }
+        let when = |spec| match spec {
+            TimeSpec::Omit => None,
+            TimeSpec::Now => Some(SystemTime::now()),
+            TimeSpec::TimestampNs(ns) => Some(UNIX_EPOCH + Duration::from_nanos(ns)),
+        };
         let mut times = FileTimes::new();
-        match atim {
-            TimeSpec::Omit => {}
-            TimeSpec::Now => {
-                times = times.set_accessed(SystemTime::now());
-            }
-            TimeSpec::TimestampNs(ns) => {
-                times = times.set_accessed(UNIX_EPOCH + Duration::from_nanos(ns));
-            }
+        if let Some(at) = when(atim) {
+            times = times.set_accessed(at);
         }
-        match mtim {
-            TimeSpec::Omit => {}
-            TimeSpec::Now => {
-                times = times.set_modified(SystemTime::now());
-            }
-            TimeSpec::TimestampNs(ns) => {
-                times = times.set_modified(UNIX_EPOCH + Duration::from_nanos(ns));
-            }
+        if let Some(at) = when(mtim) {
+            times = times.set_modified(at);
         }
 
         if let Some(h) = handle {
-            let entry = {
-                let guard = self.handles.lock().unwrap();
-                match guard.handles.get(&h) {
-                    Some(OpenHostHandle::File(f)) => OpenHostHandle::File(Arc::clone(f)),
-                    Some(OpenHostHandle::Dir(d)) => OpenHostHandle::Dir(Arc::clone(d)),
-                    None => return Err(FsError::errno(Errno::Badf)),
-                }
-            };
-            return match entry {
+            return match self.handle(h)? {
                 OpenHostHandle::File(fh) => {
                     let file = fh.file.lock().unwrap();
                     file.set_times(times).map_err(io_error_to_fs_error)
@@ -630,24 +571,20 @@ impl HandleFs for HostDirFs {
         if p.is_empty() {
             return self.set_dir_times_by_path("", times);
         }
-        let sym_meta = self
+        let mut meta = self
             .root
             .symlink_metadata(p)
             .map_err(io_error_to_fs_error)?;
-        if sym_meta.is_symlink() {
+        if meta.is_symlink() {
             if !follow_symlinks {
                 return Err(FsError::errno(Errno::Loop));
             }
-            let target_meta = self.root.metadata(p).map_err(io_error_to_fs_error)?;
-            if target_meta.is_dir() {
-                return self.set_dir_times_by_path(p, times);
-            }
-            if !target_meta.is_file() {
-                return Err(FsError::errno(Errno::Nxio));
-            }
-        } else if sym_meta.is_dir() {
+            meta = self.root.metadata(p).map_err(io_error_to_fs_error)?;
+        }
+        if meta.is_dir() {
             return self.set_dir_times_by_path(p, times);
-        } else if !sym_meta.is_file() {
+        }
+        if !meta.is_file() {
             return Err(FsError::errno(Errno::Nxio));
         }
 
@@ -831,94 +768,53 @@ fn std_metadata_to_stat(meta: &std::fs::Metadata) -> FileStat {
     let ctim_ns = system_time_to_ns(meta.created().ok()).max(mtim_ns);
 
     #[cfg(unix)]
-    {
+    let (dev, ino, nlink) = {
         use std::os::unix::fs::MetadataExt;
-        FileStat {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            file_type,
-            nlink: meta.nlink(),
-            size: meta.len(),
-            atim_ns,
-            mtim_ns,
-            ctim_ns,
-        }
-    }
+        (meta.dev(), meta.ino(), meta.nlink())
+    };
     #[cfg(not(unix))]
-    {
-        FileStat {
-            dev: 1,
-            ino: 1,
-            file_type,
-            nlink: 1,
-            size: meta.len(),
-            atim_ns,
-            mtim_ns,
-            ctim_ns,
-        }
+    let (dev, ino, nlink) = (1, 1, 1);
+    FileStat {
+        dev,
+        ino,
+        file_type,
+        nlink,
+        size: meta.len(),
+        atim_ns,
+        mtim_ns,
+        ctim_ns,
     }
 }
 
 fn cap_metadata_to_stat(meta: &Metadata) -> FileStat {
     let file_type = cap_file_type_to_wasi(&meta.file_type());
-    let atim_ns = meta
-        .accessed()
-        .ok()
-        .map(|t| system_time_to_ns(Some(t.into_std())))
-        .unwrap_or(0);
-    let mtim_ns = meta
-        .modified()
-        .ok()
-        .map(|t| system_time_to_ns(Some(t.into_std())))
-        .unwrap_or(0);
-    let ctim_ns = meta
-        .created()
-        .ok()
-        .map(|t| system_time_to_ns(Some(t.into_std())))
-        .unwrap_or(mtim_ns);
+    let ns = |t: std::io::Result<cap_std::time::SystemTime>| {
+        t.ok().map(|t| system_time_to_ns(Some(t.into_std())))
+    };
+    let atim_ns = ns(meta.accessed()).unwrap_or(0);
+    let mtim_ns = ns(meta.modified()).unwrap_or(0);
+    let ctim_ns = ns(meta.created()).unwrap_or(mtim_ns);
 
     #[cfg(unix)]
-    {
+    let (dev, ino, nlink) = {
         use cap_std::fs::MetadataExt;
-        FileStat {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            file_type,
-            nlink: meta.nlink(),
-            size: meta.len(),
-            atim_ns,
-            mtim_ns,
-            ctim_ns,
-        }
-    }
+        (meta.dev(), meta.ino(), meta.nlink())
+    };
     #[cfg(windows)]
-    {
-        let dev = u64::from(_WindowsByHandle::volume_serial_number(meta).unwrap_or(1));
-        let ino = _WindowsByHandle::file_index(meta).unwrap_or(1);
-        let nlink = u64::from(_WindowsByHandle::number_of_links(meta).unwrap_or(1));
-        FileStat {
-            dev,
-            ino,
-            file_type,
-            nlink,
-            size: meta.len(),
-            atim_ns,
-            mtim_ns,
-            ctim_ns,
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        FileStat {
-            dev: 1,
-            ino: 1,
-            file_type,
-            nlink: 1,
-            size: meta.len(),
-            atim_ns,
-            mtim_ns,
-            ctim_ns,
-        }
+    let (dev, ino, nlink) = (
+        u64::from(_WindowsByHandle::volume_serial_number(meta).unwrap_or(1)),
+        _WindowsByHandle::file_index(meta).unwrap_or(1),
+        u64::from(_WindowsByHandle::number_of_links(meta).unwrap_or(1)),
+    );
+    FileStat {
+        dev,
+        ino,
+        file_type,
+        nlink,
+        size: meta.len(),
+        atim_ns,
+        mtim_ns,
+        ctim_ns,
     }
 }
 
@@ -932,11 +828,6 @@ fn cap_metadata_ino(meta: &Metadata, fallback_name: &str) -> u64 {
     #[cfg(windows)]
     {
         _WindowsByHandle::file_index(meta).unwrap_or_else(|| fallback_ino(fallback_name))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        fallback_ino(fallback_name)
     }
 }
 

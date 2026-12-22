@@ -1,0 +1,9 @@
+[typing-extensions-smoke/no-processes]
+src/test_typing_extensions.py::AllTests::test_typing_extensions_compiles_with_opt
+src/test_typing_extensions.py::ConcatenateTests::test_isinstance_results_unaffected_by_presence_of_tracing_function
+src/test_typing_extensions.py::ParamSpecTests::test_isinstance_results_unaffected_by_presence_of_tracing_function
+src/test_typing_extensions.py::UnpackTests::test_isinstance_results_unaffected_by_presence_of_tracing_function
+
+[typing-extensions-smoke/python-3-15]
+src/test_typing_extensions.py::LiteralTests::test_args
+src/test_typing_extensions.py::TestSentinels::test_sentinel_picklable_anonymous

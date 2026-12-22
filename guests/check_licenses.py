@@ -1,16 +1,14 @@
-"""Verify permissive SPDX licences across all Rust guests and notice bundles for all 8 guests.
+"""Hold every Rust crate a program links to the approved licences, and every program to a
+notice bundle.
 
-Parses compound SPDX expressions (`OR`, `AND`, parentheses, and `WITH` exceptions) accurately:
-an `OR` expression is accepted if at least one branch is approved; an `AND` expression
-requires every branch to be approved. Fails closed on crates that declare only `license-file`
-without an SPDX `license` expression, and audits unpacked `rg` and `jq` tarballs whenever pinned
-tarballs exist (or when `--require-downloads` is passed).
+`OR` needs one approved choice, and `AND` needs both, as `release/third_party_notices.py` reads an
+expression. A crate that names only a `license-file` fails. The pinned `rg` and `jq` sources are
+checked too, when their tarballs are here or `--require-downloads` is passed.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 import tempfile
@@ -19,79 +17,20 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUESTS_DIR = REPO_ROOT / "guests"
 DOWNLOADS_DIR = REPO_ROOT / "downloads"
-# The one list of approved licences, which the host binaries' notices read too.
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from buildcheck.licences import APPROVED  # noqa: E402
+# The host binaries' notices read a licence expression against the one approved list, and a
+# build's own check of its source unpacks and patches it. Both are used as they are.
+sys.path[:0] = [str(REPO_ROOT / "release"), str(GUESTS_DIR)]
+import verify_patches  # noqa: E402
 
-UPSTREAM_RUST_TARBALLS: dict[str, str] = {
-    "rg": "ripgrep-16.0.0.tar.gz",
-    "jq": "jaq-v3.2.0.tar.gz",
-}
+from third_party_notices import approved_choice  # noqa: E402
 
-_TOKEN_RE = re.compile(r"\(|\)|\bAND\b|\bOR\b|\bWITH\b|[A-Za-z0-9.+_-]+")
-
-
-class _SpdxParser:
-    def __init__(self, tokens: list[str]) -> None:
-        self._tokens = tokens
-        self._pos = 0
-
-    def _peek(self) -> str | None:
-        return self._tokens[self._pos] if self._pos < len(self._tokens) else None
-
-    def _take(self) -> str:
-        tok = self._tokens[self._pos]
-        self._pos += 1
-        return tok
-
-    def parse_or(self) -> bool:
-        val = self.parse_and()
-        while self._peek() == "OR":
-            self._take()
-            rhs = self.parse_and()
-            val = val or rhs
-        return val
-
-    def parse_and(self) -> bool:
-        val = self.parse_atom()
-        while self._peek() == "AND":
-            self._take()
-            rhs = self.parse_atom()
-            val = val and rhs
-        return val
-
-    def parse_atom(self) -> bool:
-        tok = self._peek()
-        if tok is None:
-            return False
-        if tok == "(":
-            self._take()
-            val = self.parse_or()
-            if self._peek() != ")":
-                raise ValueError("unclosed '(' in SPDX expression")
-            self._take()
-            return val
-        ident = self._take()
-        if self._peek() == "WITH":
-            self._take()
-            exc = self._take()
-            ident = f"{ident} WITH {exc}"
-        return ident in APPROVED
+# The programs built from another project's Rust workspace.
+UPSTREAM_RUST = ("rg", "jq")
 
 
 def evaluate_spdx(expr: str) -> bool:
-    """Evaluate a compound SPDX expression against the approved list."""
-    normalized = expr.replace("/", " OR ").strip()
-    if not normalized:
-        return False
-    tokens = _TOKEN_RE.findall(normalized)
-    if not tokens:
-        return False
-    parser = _SpdxParser(tokens)
-    result = parser.parse_or()
-    if parser._peek() is not None:
-        raise ValueError(f"unexpected trailing SPDX token {parser._peek()!r} in {expr!r}")
-    return result
+    """Whether an SPDX expression offers a choice of approved licences."""
+    return approved_choice(expr) is not None
 
 
 def check_rust_manifest(manifest_path: Path) -> list[str]:
@@ -132,38 +71,9 @@ def check_rust_manifest(manifest_path: Path) -> list[str]:
     return violations
 
 
-def check_upstream_rust_tarball(guest: str, *, require_download: bool) -> list[str]:
-    tb_name = UPSTREAM_RUST_TARBALLS[guest]
-    tb_path = DOWNLOADS_DIR / tb_name
-    if not tb_path.is_file():
-        if require_download:
-            return [f"{guest}: missing pinned tarball {tb_path}; run guests/download.sh"]
-        return []
+def check_upstream_rust_source(guest: str) -> list[str]:
     with tempfile.TemporaryDirectory(prefix=f"lic-{guest}-") as td:
-        src = Path(td) / "src"
-        src.mkdir()
-        subprocess.run(
-            ["tar", "-C", str(src), "--strip-components=1", "-xzf", str(tb_path)], check=True
-        )
-        patch_dir = GUESTS_DIR / guest / "patches"
-        if patch_dir.is_dir():
-            for p in sorted(patch_dir.glob("*.patch")):
-                subprocess.run(
-                    [
-                        "patch",
-                        "-d",
-                        str(src),
-                        "--batch",
-                        "--forward",
-                        "-p1",
-                        "--fuzz=0",
-                        "-i",
-                        str(p),
-                    ],
-                    check=True,
-                    capture_output=True,
-                )
-        return check_rust_manifest(src / "Cargo.toml")
+        return check_rust_manifest(verify_patches.patched_source(guest, Path(td)) / "Cargo.toml")
 
 
 def check_notice_bundles(guests: list[str]) -> list[str]:
@@ -205,13 +115,17 @@ def main() -> int:
                 continue
             violations.extend(check_rust_manifest(manifest))
             audited_manifests.append(guest)
-        if not static_only and guest in UPSTREAM_RUST_TARBALLS:
-            tb = DOWNLOADS_DIR / UPSTREAM_RUST_TARBALLS[guest]
-            if tb.is_file() or require_downloads:
-                violations.extend(
-                    check_upstream_rust_tarball(guest, require_download=require_downloads)
-                )
-                audited_manifests.append(guest)
+        if guest not in UPSTREAM_RUST or static_only:
+            continue
+        names = verify_patches.source_names(guest)
+        missing = [n for n in names if not (DOWNLOADS_DIR / n).is_file()]
+        if not missing:
+            violations.extend(check_upstream_rust_source(guest))
+            audited_manifests.append(guest)
+        elif require_downloads:
+            violations.append(
+                f"{guest}: missing pinned tarball {missing[0]}; run guests/download.sh"
+            )
     violations.extend(check_notice_bundles(selected))
     if violations:
         for v in violations:

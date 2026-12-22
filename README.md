@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wasiverse-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/wasiverse-light.svg">
-    <img alt="WASIVERSE" width="538" src="docs/assets/wasiverse.svg">
+    <img alt="WASIVERSE" width="538" src="docs/assets/wasiverse-light.svg">
   </picture>
 </p>
 
@@ -24,7 +24,7 @@ cargo install wasiverse
 Or install the command alone on Linux and macOS.
 
 ```sh
-curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh
+curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.1/install.sh | sh
 ```
 
 ## The First Program

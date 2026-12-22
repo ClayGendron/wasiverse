@@ -431,7 +431,7 @@ An error of `SESSION_ENDED` also has `reason`, why the session ended, such as `c
 | `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB | yes | yes |
 | `onOutput` | Receives each piece of output as it is written, as an `OutputChunk` | none | no | yes |
 | `signal` | An `AbortSignal` that stops the run. One aborted before the run starts stops it before any of its code runs. `run` and `runWasm` hold JavaScript's thread, so while they run only your own code, in a call the library makes to it, can abort it. `runAsync` and `runWasmAsync` see any abort | none | no | yes |
-| `snapshot` | A `Snapshot` to start from | none | yes | no |
+| `snapshot` | A `Snapshot` to start from, and [a run can start from one of `python` alone](run-or-session.md) | none | yes | no |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs, as `Determinism` | none | yes | yes |
 | `results` | Keep Python's last value and its displays in the `Completed` | `false` | yes | yes |
 | `figures` | With `results`, add a display for each figure shown | `false` | yes | yes |
@@ -554,7 +554,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, `imports`, and `toString()`, the package as one line |
 | `DownloadedFile` | One file `download` checked and keeps. `program` and `role` say whose file it is and what for, `path` is where the store keeps it, and `sha256` and `sizeBytes` describe it |
-| `Stats` | What `stats` returns. `compiled`, `loadedFromCache`, and `writtenToCache` count compiled programs, `snapshotsMade` and `snapshotStarts` count snapshots, and `sessionsOpen` counts open sessions. `toolThreadsRunning` counts the tool calls whose threads still run, and `toolCallsLeftRunning` those answered as timed out or cancelled that have not ended |
+| `Stats` | What `stats` returns. `compiled`, `loadedFromCache`, and `writtenToCache` count compiled programs, `snapshotsMade` and `snapshotStarts` count snapshots, and `sessionsOpen` counts open sessions. `toolThreadsRunning` counts the threads running a tool call, and is 0 for your tools, which run on JavaScript's own thread. `toolCallsLeftRunning` counts the calls answered as timed out or cancelled that have not ended |
 | `Determinism` | `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing |
 | `CommonOptions` | The options a run and a session share, those the Session column marks apart from `snapshot` |
 | `StopReason` | The words of `stopped`, a union of strings. It takes any other string as well, a trap's text. [Every value of `stopped`](results.md#every-value-of-stopped) gives each word's meaning |

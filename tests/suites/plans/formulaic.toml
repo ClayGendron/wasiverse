@@ -9,7 +9,6 @@ wheel = "formulaic-1.2.2-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.formulaic-smoke]
 paths = ["tests/test_formula.py", "tests/parser", "tests/test_model_spec.py"]

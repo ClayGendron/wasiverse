@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use wasiverse_wasi_p1::{
     DEFAULT_MAX_FILE_CALLS, DEFAULT_MAX_OPEN_FILES, DEFAULT_OUTPUT_BYTES, Determinism, MountSpec,
@@ -200,7 +201,7 @@ pub struct RunConfig {
     pub yield_oversize_door: bool,
     pub determinism: Determinism,
     /// Optional raw snapshot linear memory image restored before guest execution.
-    pub snapshot_image: Option<Vec<u8>>,
+    pub snapshot_image: Option<Arc<Vec<u8>>>,
     /// The guest's working directory, an absolute guest path that a mount of the call's own
     /// serves (`/` always is). The core checks it and sets `PWD`, which the guest enters at its
     /// start; `None` sets nothing, and `env` may never name `PWD` (see [`crate::cwd`]).
@@ -249,7 +250,7 @@ pub struct SessionConfig {
     pub max_host_call_bytes: Option<usize>,
     pub yield_oversize_door: bool,
     pub determinism: Determinism,
-    pub snapshot_image: Option<Vec<u8>>,
+    pub snapshot_image: Option<Arc<Vec<u8>>>,
     pub idle_timeout: Option<Duration>,
     pub lifetime: Option<Duration>,
     pub shutdown_timeout: Duration,

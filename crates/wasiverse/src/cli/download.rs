@@ -6,15 +6,15 @@
 #[cfg(feature = "test-switches")]
 use crate::args::custom_manifest_allows_cwasm;
 use crate::args::{
-    load_manifest, next_val, resolve_cache_config, resolve_selected_programs, resolve_store_dir,
-    validate_cpu_profile,
+    load_manifest, next_val, open_front_door, resolve_cache_config, resolve_selected_programs,
+    resolve_store_dir, validate_cpu_profile,
 };
 use crate::catalog::print_catalog_table;
 use crate::output::{self, errln, outln};
 use serde_json::json;
 use std::io::IsTerminal;
 use std::path::PathBuf;
-use wasiverse::internal::{self, ArtifactStore, PoolConfig};
+use wasiverse::internal;
 use wasiverse::{DownloadFrom, DownloadedFile, Error, Wasiverse};
 
 const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--store <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--catalog <path>] [--json]
@@ -126,80 +126,50 @@ pub fn cmd_download(args: &[String]) -> u8 {
         let _ = print_catalog_table(&manifest, true);
         return 2;
     }
-    run_download(opts, manifest, is_custom_manifest)
+    run_download(opts, manifest, is_custom_manifest).unwrap_or_else(|(status, e)| {
+        errln!("error: {e}");
+        status
+    })
 }
 
 fn run_download(
     opts: DownloadOpts,
     manifest: wasiverse_catalog::CatalogManifest,
     #[cfg_attr(not(feature = "test-switches"), allow(unused_variables))] is_custom_manifest: bool,
-) -> u8 {
+) -> Result<u8, (u8, String)> {
     let csv = opts.programs.join(",");
     let named = (!opts.programs.is_empty()).then_some(csv.as_str());
-    let selected = match resolve_selected_programs(&manifest, named, opts.all) {
-        Ok(s) => s,
-        Err(e) => {
-            errln!("error: {e}");
-            return 2;
-        }
-    };
+    let selected = resolve_selected_programs(&manifest, named, opts.all).map_err(|e| (2, e))?;
     // A catalog of the caller's own installs no compiled module. In a build made for tests, the
     // switch lets it install into a cache folder of the caller's own.
     #[cfg(feature = "test-switches")]
     let allow_cwasm = if is_custom_manifest {
-        match custom_manifest_allows_cwasm(
+        custom_manifest_allows_cwasm(
             opts.cache_dir.as_deref(),
             opts.system_cache,
             opts.allow_test_catalog_modules,
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                errln!("error: {e}");
-                return 2;
-            }
-        }
+        )
+        .map_err(|e| (2, e))?
     } else {
         true
     };
-    let store_dir = match resolve_store_dir(opts.dir.as_deref()) {
-        Ok(d) => d,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let cache_cfg = match resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache) {
-        Ok(c) => c,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let mut pool_cfg = PoolConfig::on_demand();
-    pool_cfg.cpu_profile = opts.cpu_profile.clone();
-    let store = ArtifactStore::new(store_dir, manifest);
-    let wv = match internal::from_parts(store, pool_cfg, cache_cfg) {
-        Ok(w) => w,
-        Err(e) => {
-            errln!("error: engine init failed: {e}");
-            return 1;
-        }
-    };
+    let failed = |e: String| (1, e);
+    let store_dir = resolve_store_dir(opts.dir.as_deref()).map_err(failed)?;
+    let cache_cfg =
+        resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache).map_err(failed)?;
+    let wv = open_front_door(manifest, store_dir, cache_cfg, &opts.cpu_profile).map_err(failed)?;
     // Wasiverse decides whether a download installs compiled modules; a catalog of the
     // caller's own is let in only for a cache folder of its own, as the options checked above.
     #[cfg(feature = "test-switches")]
     let wv = {
         let mut wv = wv;
-        if is_custom_manifest
-            && allow_cwasm
-            && let Err(e) = wasiverse::internal::allow_test_catalog_modules(&mut wv)
-        {
-            errln!("error: --allow-test-catalog-modules refused: {e}");
-            return 2;
+        if is_custom_manifest && allow_cwasm {
+            wasiverse::internal::allow_test_catalog_modules(&mut wv)
+                .map_err(|e| (2, format!("--allow-test-catalog-modules refused: {e}")))?;
         }
         wv
     };
-    execute_downloads(&opts, &selected, &wv)
+    Ok(execute_downloads(&opts, &selected, &wv))
 }
 
 /// Shows how far a download has got, as a percentage on one line, when standard error is a

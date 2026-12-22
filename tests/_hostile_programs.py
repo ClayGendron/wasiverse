@@ -2,9 +2,9 @@
 
 A program that tries to escape, to leave code behind, to exhaust the host, or to make the host's
 own code misbehave is written as a small Python script or a raw WebAssembly module. These helpers
-give the checks a mount provider that records every call it is asked, a way to build a module from
-its text, and a way to run a script in a child process when the check must change something the
-whole process shares: its descriptor limit, its temporary folder, or its signal handlers.
+give the checks a way to build a module from its text, and a way to run a script in a child process
+when the check must change something the whole process shares: its descriptor limit, its temporary
+folder, or its signal handlers.
 """
 
 from __future__ import annotations
@@ -19,108 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import wasiverse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-class MemoryProvider:
-    """A writable mount provider that keeps its files in memory and records what it is asked.
-
-    `log` holds every change it was asked to make, in order; `paths` every path it was asked
-    about, with the method. `answers` maps `(method, path)` to a function that answers in place of
-    the provider's own code, so a check can make one call misbehave."""
-
-    def __init__(self, files: dict[str, bytes] | None = None) -> None:
-        self.files: dict[str, bytes] = dict(files or {})
-        self.dirs: set[str] = {"/"}
-        for path in self.files:
-            parent = path.rsplit("/", 1)[0]
-            while parent:
-                self.dirs.add(parent)
-                parent = parent.rsplit("/", 1)[0]
-        self.log: list[tuple[Any, ...]] = []
-        self.paths: list[tuple[str, str]] = []
-        self.answers: dict[tuple[str, str], Callable[..., Any]] = {}
-
-    def _asked(self, method: str, path: str, *rest: Any) -> Any:
-        self.paths.append((method, path))
-        answer = self.answers.get((method, path))
-        if answer is not None:
-            return (True, answer(path, *rest))
-        return (False, None)
-
-    def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
-        given, answer = self._asked("stat", path)
-        if given:
-            return answer
-        if path in self.dirs:
-            return wasiverse.Stat("dir")
-        if path in self.files:
-            return wasiverse.Stat("file", len(self.files[path]))
-        return wasiverse.Errno.ENOENT
-
-    def list(self, path: str) -> list[tuple[str, str]] | wasiverse.Errno:
-        given, answer = self._asked("list", path)
-        if given:
-            return answer
-        if path not in self.dirs:
-            return wasiverse.Errno.ENOENT
-        prefix = "/" if path == "/" else path + "/"
-        found = [(p[len(prefix) :], "file") for p in self.files if p.startswith(prefix)]
-        found += [(d[len(prefix) :], "dir") for d in self.dirs if d != "/" and d.startswith(prefix)]
-        return sorted((name, kind) for name, kind in found if name and "/" not in name)
-
-    def read(self, path: str) -> bytes | wasiverse.Errno:
-        given, answer = self._asked("read", path)
-        if given:
-            return answer
-        if path in self.dirs:
-            return wasiverse.Errno.EISDIR
-        return self.files.get(path, wasiverse.Errno.ENOENT)
-
-    def write(self, path: str, data: bytes) -> wasiverse.Errno | None:
-        self.log.append(("write", path, bytes(data)))
-        given, answer = self._asked("write", path, data)
-        if given:
-            return answer
-        self.files[path] = bytes(data)
-        return None
-
-    def mkdir(self, path: str) -> wasiverse.Errno | None:
-        self.log.append(("mkdir", path))
-        given, answer = self._asked("mkdir", path)
-        if given:
-            return answer
-        if path in self.dirs or path in self.files:
-            return wasiverse.Errno.EEXIST
-        self.dirs.add(path)
-        return None
-
-    def remove(self, path: str) -> wasiverse.Errno | None:
-        self.log.append(("remove", path))
-        if path not in self.files:
-            return wasiverse.Errno.ENOENT
-        del self.files[path]
-        return None
-
-    def rmdir(self, path: str) -> wasiverse.Errno | None:
-        self.log.append(("rmdir", path))
-        if path not in self.dirs or path == "/":
-            return wasiverse.Errno.ENOENT
-        self.dirs.discard(path)
-        return None
-
-    def rename(self, src: str, dst: str) -> wasiverse.Errno | None:
-        self.log.append(("rename", src, dst))
-        if src not in self.files:
-            return wasiverse.Errno.ENOENT
-        self.files[dst] = self.files.pop(src)
-        return None
-
-    def writes(self, path: str) -> list[bytes]:
-        """The bytes of each write the provider was asked to make to `path`, in order."""
-        return [entry[2] for entry in self.log if entry[:2] == ("write", path)]
 
 
 def wasm_of(text: str) -> bytes:

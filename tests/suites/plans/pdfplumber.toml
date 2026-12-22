@@ -10,7 +10,6 @@ wheel = "pdfplumber-0.11.10-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.pdfplumber-smoke]
 paths = ["tests/test_utils.py"]
@@ -26,7 +25,6 @@ fuel = 257_000_000_000
 [[expected]]
 id = "no-processes"
 group = "pdfplumber-r"
-outcome = "failed"
 match = "wasi does not support processes"
 reason = "no processes: the command-line tests run pdfplumber's CLI in a subprocess, which the guest cannot start (README)"
 
@@ -40,13 +38,11 @@ reason = "pdfplumber renders page images through pypdfium2, a compiled PDFium bi
 [[expected]]
 id = "no-pypdfium2-in-a-test"
 group = "pdfplumber-r"
-outcome = "failed"
 match = "No module named 'pypdfium2'"
 reason = "the fuzzing regression test renders each file's page images through pypdfium2, which the set does not carry (README)"
 
 [[expected]]
 id = "no-ghostscript"
 group = "pdfplumber-r"
-outcome = "failed"
 match = "Cannot find Ghostscript, which is required for repairs"
 reason = "pdfplumber.repair runs the Ghostscript program in a subprocess; the guest has neither the program nor processes (README)"

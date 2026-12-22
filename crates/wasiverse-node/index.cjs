@@ -25,7 +25,6 @@ const {
   hasTestSwitches,
   refuseUnknown,
   checkSwitch,
-  assertNoBigInt,
   errnoCode,
   fsError,
   describeError,
@@ -70,10 +69,15 @@ let testSendableChars = null;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
 function testCatalog(path) {
   if (path === null || path === undefined) return null;
-  if (!hasTestSwitches(loadNative())) {
-    throw invalid("this build of wasiverse has no test switches, so it takes no test catalog");
-  }
+  needTestSwitches("test catalog");
   return path;
+}
+
+// Refuse `what`, which only a check of this package gives, to an addon without the test switches.
+function needTestSwitches(what) {
+  if (!hasTestSwitches(loadNative())) {
+    throw invalid(`this build of wasiverse has no test switches, so it takes no ${what}`);
+  }
 }
 
 useNative(loadNative);
@@ -178,8 +182,6 @@ function deterministic(seed) {
   };
 }
 
-// What a run or a session's options carry to the native layer, and what stays here to answer
-// its events: the caller's functions and the mounts it serves.
 // The options each call takes; any other is refused by name, as Python refuses a keyword it does
 // not know, so a misspelt limit never runs unbounded.
 const COMMON_KEYS = [
@@ -278,19 +280,24 @@ function checkRoot(root) {
   throw invalid("root must be true, false, or a folder's path");
 }
 
+// Whether `list` is an array of strings with no holes and no other key. A hole would be read
+// from the array's prototype.
+function isStrings(list) {
+  if (!Array.isArray(list)) return false;
+  const keys = Object.keys(list);
+  return keys.length === list.length && keys.every((key, i) => key === String(i) && typeof list[i] === "string");
+}
+
 // A list of strings, or left out.
 function checkTexts(list, name) {
   if (list === undefined || list === null) return undefined;
-  const strings =
-    Array.isArray(list) &&
-    Object.keys(list).length === list.length &&
-    list.every((item) => typeof item === "string");
-  if (!strings) throw invalid(`${name} must be an array of strings`);
+  if (!isStrings(list)) throw invalid(`${name} must be an array of strings`);
   return [...list];
 }
 
-// The options of a run, a session, or a snapshot as the addon reads them, and the caller's
-// handlers. `what` names the call in a refusal of what it would send.
+// The options of a run, a session, or a snapshot as the addon reads them, and what stays here to
+// answer its events: the caller's functions and the mounts it serves. `what` names the call in a
+// refusal of what it would send.
 function prepareOptions(options, kind, what = kind === "session" ? "a session" : "a run") {
   const o = ownOptions(options, OPTIONS_NAMES[kind]);
   checkKeys(o, kind);
@@ -302,7 +309,8 @@ function prepareOptions(options, kind, what = kind === "session" ? "a session" :
   const handlers = Object.assign(Object.create(null), {
     onHostCall: checkFunction(o.onHostCall, "onHostCall"),
     gate: checkFunction(o.gate, "gate"),
-    onOutput: checkOutput(o),
+    // Receives each piece of output as `{ stream, data, truncated }`.
+    onOutput: checkFunction(o.onOutput, "onOutput"),
     tools: tools.byName,
     served: mounts.served,
     outputFailed: false,
@@ -353,7 +361,6 @@ function prepareOptions(options, kind, what = kind === "session" ? "a session" :
       if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
     }
   }
-  assertNoBigInt(native, "options");
   const text = optionsText(native, what, { mounts, stdin });
   mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(text));
   return { native: text, handlers };
@@ -370,21 +377,15 @@ function checkEnv(env) {
   return out;
 }
 
-// Options as the JSON text the addon reads, written by the library's own walk: only each
+// The options as the JSON text the addon reads, written by the library's own walk: only each
 // object's own keys, and no `toJSON` of any prototype, so neither a key the caller's objects
 // inherit nor a function put on `Object.prototype` or `Array.prototype` changes what the addon
-// reads. Every value has been checked and copied by then; the walk refuses anything that was
-// not, and a number JSON cannot hold is never written as `null`.
-function jsonOf(native) {
-  return withinOneString(() => jsonText(native, "options"), "the options");
-}
-
-// The options as the JSON text the addon reads, as `jsonOf` writes them, with the memory files'
-// bytes and stdin, the parts that can come near the longest string, written last. The rest is
-// written first, an option at a time, and what the whole text would take is checked by lengths,
-// so a text past the longest string, whatever made it long, is refused with a code that names
-// the largest option before the large parts are built. The rest has room beside the most the
-// memory files and stdin may take, and may use more where they take less.
+// reads. Every value has been checked and copied by then, and the walk refuses anything that was
+// not. The memory files' bytes and stdin, the parts that can come near the longest string, are
+// written last. The rest is written first, an option at a time, and what the whole text would take
+// is checked by lengths, so a text past the longest string, whatever made it long, is refused with
+// a code that names the largest option before the large parts are built. The rest has room beside
+// the most the memory files and stdin may take, and may use more where they take less.
 function optionsText(native, what, { mounts, stdin }) {
   const most = (testSendableChars ?? sendableChars()) + OTHER_OPTIONS_ROOM;
   const piece = (key, value) =>
@@ -418,15 +419,10 @@ function optionsText(native, what, { mounts, stdin }) {
   return withinOneString(() => joining(() => `{${[...pieces.values()].join(",")}}`), `the options of ${what}`);
 }
 
-// The output callback, which receives each piece of output as `{ stream, data, truncated }`.
-function checkOutput(o) {
-  return checkFunction(o.onOutput, "onOutput");
-}
-
 function prepareTurn(options, session) {
   const o = ownOptions(options, OPTIONS_NAMES.turn);
   checkKeys(o, "turn");
-  const onOutput = checkOutput(o);
+  const onOutput = checkFunction(o.onOutput, "onOutput");
   const stdin = stdinOf(o.stdin);
   const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
   checkSendable({ stdin: stdinChars }, "a turn", testSendableChars ?? undefined);
@@ -437,7 +433,6 @@ function prepareTurn(options, session) {
     outputKeep: checkOutputKeep(o.outputKeep),
     streamOutput: onOutput !== null,
   };
-  assertNoBigInt(native, "options");
   const handlers = Object.assign(Object.create(null), session, { onOutput, outputFailed: false });
   return { native: optionsText(native, "a turn", { stdin }), handlers };
 }
@@ -455,11 +450,7 @@ function takeSnapshot(options, what) {
 
 function checkArgs(args) {
   const list = args === undefined || args === null ? [] : args;
-  // An index the array lacks would be read from its prototype.
-  if (!Array.isArray(list) || !list.every((a, i) => Object.hasOwn(list, i) && typeof a === "string")) {
-    throw invalid("args must be an array of strings");
-  }
-  if (Object.keys(list).length !== list.length) throw invalid("args must be an array of strings");
+  if (!isStrings(list)) throw invalid("args must be an array of strings");
   // A lone surrogate is no text, and would reach the program as U+FFFD without a word.
   const bad = list.findIndex((a) => !a.isWellFormed());
   if (bad !== -1) throw invalid(`args[${bad}] holds a lone surrogate, which is not text`);
@@ -486,7 +477,6 @@ function fileRecord(raw) {
   });
 }
 
-// How a run or a session's turn ended.
 // One display Python sent: its content by MIME type, the types it cut to fit, and how many
 // bytes of each output stream were written before it.
 class Display {
@@ -503,6 +493,7 @@ class Display {
   }
 }
 
+// How a run or a session's turn ended.
 class Completed {
   constructor(raw) {
     this.exitCode = raw.exitCode;
@@ -667,11 +658,16 @@ let testGraceMs = null;
 // The mounts a call of which did not settle within the grace. Nothing reaches one again.
 const unsettled = new WeakSet();
 
+// Whether `ev` is a close that keeps nothing, which is how a stop lets an open file go.
+function keepsNothing(ev) {
+  const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
+  return close !== null && typeof close === "object" && close.commit === false;
+}
+
 // The answer to a call for a mount that is called no more. A close that keeps nothing is a stop
 // letting a file go, and needs no word in the record; any other call is the mount's fault.
 function cutOff(ev) {
-  const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
-  if (close !== null && typeof close === "object" && close.commit === false) {
+  if (keepsNothing(ev)) {
     return { errno: "Canceled", message: "interrupted", is_fault: false };
   }
   return { errno: "Io", message: `the mount at ${ev.mount} is called no more, since a call of its never settled`, is_fault: true };
@@ -784,12 +780,10 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
     case "file": {
       const adapter = handlers.served.get(ev.mount);
       if (unsettled.has(adapter)) return { kind: "file", error: cutOff(ev) };
-      // A close that keeps nothing is how a stop lets each open file go, so it still reaches
-      // the mount once the signal has aborted, and it is awaited for the grace alone.
-      const close = ev.request && Object.hasOwn(ev.request, "Close") ? ev.request.Close : null;
-      const keepsNothing = close !== null && typeof close === "object" && close.commit === false;
       try {
-        if (keepsNothing) {
+        // A stop's close still reaches the mount once the signal has aborted, and it is awaited
+        // for the grace alone.
+        if (keepsNothing(ev)) {
           const pending = Promise.resolve().then(() => adapter.dispatchAsync(ev.request));
           if (!(await settlesInGrace(pending))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
           return { kind: "file", reply: await pending };
@@ -969,8 +963,8 @@ class Snapshot {
   }
 
   // Check that the program that made the snapshot is in the store with the same files, so a
-  // session or a run can start from it: the store of the front door that made it, or the
-  // default front door's for a snapshot loaded from a file.
+  // session can start from it, and a run of any program but `js` and `perl`: the store of the
+  // front door that made it, or the default front door's for a snapshot loaded from a file.
   check() {
     const wv = this._maker ?? front();
     rethrow(() => wv._native.checkSnapshot(this._native));
@@ -1164,28 +1158,23 @@ class Wasiverse {
     const native = loadNative();
     const protectedDirs = [__dirname];
     if (nativeDir && nativeDir !== __dirname) protectedDirs.push(nativeDir);
-    this._native = rethrow(
-      () =>
-        new native.NativeWasiverse(
-          jsonOf({
-            store: checkText(o.store, "store"),
-            cacheDir: checkText(o.cacheDir, "cacheDir"),
-            disableCache: checkSwitch(o.disableCache, "disableCache"),
-            pooling: checkSwitch(o.pooling, "pooling"),
-            trustCopiedCache: checkSwitch(o.trustCopiedCache, "trustCopiedCache"),
-            testCatalogPath: testCatalog(ownTestCatalog(options) ?? testCatalogPath),
-            protected: protectedDirs,
-          })
-        )
-    );
+    this._native = rethrow(() => {
+      const given = {
+        store: checkText(o.store, "store"),
+        cacheDir: checkText(o.cacheDir, "cacheDir"),
+        disableCache: checkSwitch(o.disableCache, "disableCache"),
+        pooling: checkSwitch(o.pooling, "pooling"),
+        trustCopiedCache: checkSwitch(o.trustCopiedCache, "trustCopiedCache"),
+        testCatalogPath: testCatalog(ownTestCatalog(options) ?? testCatalogPath),
+        protected: protectedDirs,
+      };
+      return new native.NativeWasiverse(withinOneString(() => jsonText(given, "options"), "the options"));
+    });
   }
 
   // Fetch each named catalog program once, checking every file against its pin.
   async download(names, options) {
-    if (!Array.isArray(names) || !names.every((n, i) => Object.hasOwn(names, i) && typeof n === "string") ||
-      Object.keys(names).length !== names.length) {
-      throw invalid("download takes an array of program names");
-    }
+    if (!isStrings(names)) throw invalid("download takes an array of program names");
     const o = ownOptions(options, OPTIONS_NAMES.download);
     checkKeys(o, "download");
     const fromDir = o.fromDir ?? null;
@@ -1214,66 +1203,56 @@ class Wasiverse {
     return { stepper, handlers };
   }
 
+  // Start a run with `start`, step it to its end on this thread, and close it.
+  _run(options, what, start) {
+    const { o, signal } = withSignal(options, what);
+    const { stepper, handlers } = start(o);
+    try {
+      return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
+    } catch (err) {
+      leaveRun(stepper, handlers);
+      throw err;
+    } finally {
+      stepper.close();
+    }
+  }
+
+  // As `_run`, each step off this thread and each of the caller's promises awaited.
+  async _runAsync(options, what, start) {
+    const { o, signal } = withSignal(options, what);
+    const { stepper, handlers } = start(o);
+    try {
+      return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
+    } catch (err) {
+      const closes = closesLater(handlers);
+      leaveRun(stepper, handlers, closes.serve);
+      await closes.made();
+      throw err;
+    } finally {
+      stepper.close();
+    }
+  }
+
   // Run a downloaded catalog program by name or alias, and wait for it to end.
   // A signal aborted before the call starts stops the run before it runs anything; one aborted
   // in a call of the caller's code stops it once that call returns, and one aborted otherwise
   // while it runs cannot be seen until it returns.
   run(program, args, options) {
-    const { o, signal } = withSignal(options, OPTIONS_NAMES.run);
-    const { stepper, handlers } = this._start(program, args, o);
-    try {
-      return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
-    } catch (err) {
-      leaveRun(stepper, handlers);
-      throw err;
-    } finally {
-      stepper.close();
-    }
+    return this._run(options, OPTIONS_NAMES.run, (o) => this._start(program, args, o));
   }
 
   async runAsync(program, args, options) {
-    const { o, signal } = withSignal(options, OPTIONS_NAMES.run);
-    const { stepper, handlers } = this._start(program, args, o);
-    try {
-      return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
-    } catch (err) {
-      const closes = closesLater(handlers);
-      leaveRun(stepper, handlers, closes.serve);
-      await closes.made();
-      throw err;
-    } finally {
-      stepper.close();
-    }
+    return this._runAsync(options, OPTIONS_NAMES.run, (o) => this._start(program, args, o));
   }
 
   // Run a WebAssembly module of the caller's own; `args` is the list it sees, its name first.
   // A signal aborted before the call starts stops the run, as for `run`.
   runWasm(wasm, args, options) {
-    const { o, signal } = withSignal(options, OPTIONS_NAMES.wasm);
-    const { stepper, handlers } = this._startWasm(wasm, args, o);
-    try {
-      return driveSync(stepper, handlers, undefined, signal, () => stepper.cancel());
-    } catch (err) {
-      leaveRun(stepper, handlers);
-      throw err;
-    } finally {
-      stepper.close();
-    }
+    return this._run(options, OPTIONS_NAMES.wasm, (o) => this._startWasm(wasm, args, o));
   }
 
   async runWasmAsync(wasm, args, options) {
-    const { o, signal } = withSignal(options, OPTIONS_NAMES.wasm);
-    const { stepper, handlers } = this._startWasm(wasm, args, o);
-    try {
-      return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
-    } catch (err) {
-      const closes = closesLater(handlers);
-      leaveRun(stepper, handlers, closes.serve);
-      await closes.made();
-      throw err;
-    } finally {
-      stepper.close();
-    }
+    return this._runAsync(options, OPTIONS_NAMES.wasm, (o) => this._startWasm(wasm, args, o));
   }
 
   // Open a session of a downloaded catalog program by name or alias.
@@ -1301,10 +1280,7 @@ class Wasiverse {
     }
     if (given.packages !== undefined) {
       const list = given.packages;
-      const strings =
-        list === null ||
-        (Array.isArray(list) && Object.keys(list).length === list.length && list.every((p) => typeof p === "string"));
-      if (!strings) throw invalid("packages must be an array of strings, or null");
+      if (list !== null && !isStrings(list)) throw invalid("packages must be an array of strings, or null");
       what.packages = list === null ? null : [...list];
     }
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
@@ -1377,28 +1353,20 @@ module.exports = {
   stats: () => front().stats(),
 };
 
-// Only an addon built with the test switches takes a limit of a check's own on the characters
-// a run sends as one string.
+// A limit of a check's own on the characters a run sends as one string, and a grace of its own,
+// so a check of a call that never settles waits less than the library's second.
 Object.defineProperty(module.exports, TEST_SENDABLE_CHARS, {
   set(chars) {
-    if (chars !== null && !hasTestSwitches(loadNative())) {
-      throw invalid("this build of wasiverse has no test switches, so it takes no test limit on the text sent");
-    }
+    if (chars !== null) needTestSwitches("test limit on the text sent");
     testSendableChars = chars;
   },
-  enumerable: false,
 });
 
-// Only an addon built with the test switches takes a grace of a check's own, so a check of a
-// call that never settles waits less than the library's second.
 Object.defineProperty(module.exports, TEST_GRACE_MS, {
   set(ms) {
-    if (ms !== null && !hasTestSwitches(loadNative())) {
-      throw invalid("this build of wasiverse has no test switches, so it takes no test grace");
-    }
+    if (ms !== null) needTestSwitches("test grace");
     testGraceMs = ms;
   },
-  enumerable: false,
 });
 
 Object.defineProperty(module.exports, TEST_CATALOG, {
@@ -1406,5 +1374,4 @@ Object.defineProperty(module.exports, TEST_CATALOG, {
     testCatalogPath = testCatalog(path);
     defaultWasiverse = null;
   },
-  enumerable: false,
 });

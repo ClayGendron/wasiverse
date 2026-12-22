@@ -179,6 +179,18 @@ fn body_wait(wire_limit: u64) -> Duration {
     ANSWER_WAIT + Duration::from_secs(wire_limit / SLOWEST_BYTES_PER_SEC)
 }
 
+/// The client that fetches `asset_url`, which may send at most `wire_limit` bytes. A download that
+/// begins on HTTPS stays on it, wherever a redirect leads.
+fn client_for(asset_url: &str, wire_limit: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(asset_url.starts_with("https://"))
+        .timeout_connect(Some(CONNECT_WAIT))
+        .timeout_recv_response(Some(ANSWER_WAIT))
+        .timeout_recv_body(Some(body_wait(wire_limit)))
+        .build()
+        .new_agent()
+}
+
 /// Open one asset at its source, with the most bytes the wire may carry for it.
 fn open_asset(
     source_base: &Source<'_>,
@@ -203,12 +215,8 @@ fn open_asset(
         }
         Source::Url => {
             validate_download_url(asset_url)?;
-            let resp = ureq::get(asset_url)
-                .config()
-                .timeout_connect(Some(CONNECT_WAIT))
-                .timeout_recv_response(Some(ANSWER_WAIT))
-                .timeout_recv_body(Some(body_wait(wire_limit)))
-                .build()
+            let resp = client_for(asset_url, wire_limit)
+                .get(asset_url)
                 .call()
                 .map_err(|e| {
                     // The client's own words for an address with no scheme or host repeat the
@@ -608,6 +616,20 @@ mod tests {
         let waited = began.elapsed();
         server.join().unwrap();
         (result, waited)
+    }
+
+    /// The client looks at the address of every request it makes, the ones a redirect leads to
+    /// among them, so a request to a plain address stands for a redirect to one.
+    #[test]
+    fn a_download_that_began_on_https_makes_no_plain_request() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let plain = format!("http://{}/demo.wasm", listener.local_addr().unwrap());
+        let err = client_for("https://example.com/demo.wasm", 1)
+            .get(&plain)
+            .call()
+            .unwrap_err();
+        assert!(matches!(err, ureq::Error::RequireHttpsOnly(_)), "{err}");
+        assert!(!client_for(&plain, 1).config().https_only());
     }
 
     #[test]

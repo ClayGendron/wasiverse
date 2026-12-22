@@ -7,7 +7,6 @@ driver = "package"
 grant = "/upstream-kiwisolver"
 stage_folders = ["py/tests"]
 cwd = "/tmp/work"
-markers = []
 
 [groups.kiwisolver]
 paths = ["py/tests"]

@@ -18,25 +18,12 @@ import wasiverse
 from wasiverse.tools import ToolCall, tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._tool_threads import SIX_CALLS, tool_threads_running, until_tool_threads_are
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 # A wait no working run comes near: a check that reaches it fails by name.
 BACKSTOP_S = 60.0
-
-
-def _tool_threads_running() -> int:
-    return int(wasiverse.stats()["tool_threads_running"])
-
-
-def _until_tool_threads_are(count: int) -> int:
-    """Wait, a bounded number of short rounds, for the process's tool threads to come to
-    `count`; give the count seen last."""
-    for _ in range(3000):
-        if _tool_threads_running() == count:
-            break
-        threading.Event().wait(0.01)
-    return _tool_threads_running()
 
 
 @pytest.fixture
@@ -113,16 +100,6 @@ def test_a_tool_blocking_past_the_runs_deadline_is_answered(
     assert (last.tool, last.outcome, last.abandoned) == ("block", "timeout", True), last
 
 
-SIX_CALLS = """
-from host import tools
-for i in range(6):
-    try:
-        tools.stall()
-    except TimeoutError as e:
-        print(e)
-"""
-
-
 def test_tools_left_running_are_bounded_per_run(
     artifacts_ready: Path, release: threading.Event
 ) -> None:
@@ -137,7 +114,7 @@ def test_tools_left_running_are_bounded_per_run(
         release.wait(BACKSTOP_S)
         return 1
 
-    before = _until_tool_threads_are(0)
+    before = until_tool_threads_are(0)
     done = wasiverse.run("python", ["-c", SIX_CALLS], tools=[stall])
     assert done.exit_code == 0, done
     assert (
@@ -150,9 +127,9 @@ def test_tools_left_running_are_bounded_per_run(
         ("timeout", True)
     ] * 4 + [("timeout", False)] * 2
     assert len(starts) == 4
-    assert _tool_threads_running() == before + 4
+    assert tool_threads_running() == before + 4
     release.set()
-    assert _until_tool_threads_are(before) == before
+    assert until_tool_threads_are(before) == before
 
 
 STALL_FOUR = """
@@ -368,7 +345,7 @@ def test_a_gate_that_allows_late_runs_no_tool(
         threading.Thread(
             target=lambda: entered.wait(BACKSTOP_S) and cancel.set(), daemon=True
         ).start()
-    before = _until_tool_threads_are(0)
+    before = until_tool_threads_are(0)
     done = wasiverse.run(
         "python", ["-c", LATE_GATE], tools=[transfer], gate=gate, cancel=cancel, timeout_s=None
     )
@@ -381,5 +358,5 @@ def test_a_gate_that_allows_late_runs_no_tool(
         assert (done.stopped, done.stdout) == ("cancelled", b""), done
         assert (last.outcome, last.abandoned) == ("cancelled", True)
     release.set()
-    assert _until_tool_threads_are(before) == before
+    assert until_tool_threads_are(before) == before
     assert (gated, ran) == ([2], [])

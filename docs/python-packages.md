@@ -52,6 +52,7 @@ The Python program is upstream CPython, and most code runs unchanged. A few thin
 - **32-bit integers by default.** WebAssembly here is a 32-bit platform, and NumPy's default integer is 32-bit. Pass `dtype="int64"` where a sum may grow large.
 - **Only the files you grant.** A file outside the grants does not exist for the program.
 - **A writable folder for Matplotlib.** Matplotlib keeps its settings and a cache of its fonts in a folder it can write. Without a writable one, `import matplotlib` raises `OSError`. Pass `root=True`, which gives the program a private writable `/` with an empty `/tmp`. Or grant a writable folder and name it in `MPLCONFIGDIR`, as `env={"MPLCONFIGDIR": "/mpl"}` with a grant at `/mpl`. A snapshot that imports Matplotlib needs a writable folder when it is made, as `make_snapshot("python", packages=True, root=True)`. A run that starts from that snapshot imports Matplotlib without one.
+- **GB18030 pages.** `lxml` stops at the first character past ASCII in a page or a file that names GB18030 as its encoding. `pandas.read_html` can then return a table that is cut short, with no error. Decode the bytes first, as in `pandas.read_html(io.StringIO(data.decode("gb18030")))`, and every character is read.
 
 ## Code of Your Own
 

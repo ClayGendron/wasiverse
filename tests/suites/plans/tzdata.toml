@@ -10,7 +10,6 @@ stage_folders = ["tests"]
 support_files = ["VERSION"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.tzdata-smoke]
 paths = ["tests"]

@@ -575,7 +575,8 @@ const MAX_SNAPSHOT_CODE_BYTES: usize = 16 << 20;
 ///
 /// 1. a name the catalog does not hold;
 /// 2. what the program lacks: sessions, for a session; snapshots, for a snapshot of it or a start
-///    from one;
+///    from one; then a run's start from a snapshot, for `js` and `perl`, and a program a caller's
+///    own catalog gives either name follows the same rule;
 /// 3. the options only Python takes, and Python's own flags among the arguments;
 /// 4. tools and the gate, and results beside a raw host;
 /// 5. limits that cannot hold, then code for a snapshot past 16 MiB;
@@ -612,6 +613,11 @@ pub(crate) fn refuse_program_call(
     let lacks = lacks.or_else(|| {
         call.from_snapshot
             .then(|| crate::program::snapshot_refusal(manifest, name, start))
+            .flatten()
+    });
+    let lacks = lacks.or_else(|| {
+        (call.from_snapshot && matches!(target, Target::Run(_)))
+            .then(|| crate::program::run_from_snapshot_refusal(&entry, name))
             .flatten()
     });
     if let Some(refused) = lacks {
@@ -661,7 +667,7 @@ fn refuse_options(call: &Call<'_>, code: Option<&str>) -> Result<(), Error> {
         .into_iter()
         .chain(call.grants.iter().map(|g| g.sandbox_path.as_str()));
     let served = served.chain(call.mounts.iter().map(|m| m.sandbox_path.as_str()));
-    crate::internal::check_cwd(call.cwd, call.env, served)
+    wasiverse_core::cwd::check_cwd(call.cwd, call.env, served).map_err(Error::from_core)
 }
 
 /// Refuse an env entry the program cannot hold: a key that is empty, holds `=` or a NUL, or begins

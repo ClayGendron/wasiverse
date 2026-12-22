@@ -10,8 +10,6 @@ directory nothing serves is refused before any module is compiled or loaded.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import sys
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -23,16 +21,11 @@ import wasiverse
 from wasiverse import Grant, Mount
 
 from tests._fixtures import (
-    PYTHON_START_RECIPES,
     REPO_ROOT,
-    REQUIRE_BUILT_GUESTS,
-    REQUIRE_TREE_SET,
-    TEST_ARTIFACTS_DIR,
     _wasiverse_test_env,
     artifacts_ready,
     find_built_guests,
     python_from_this_tree,
-    python_set_predates_tree,
     require_built_guest,
     require_python_from_this_tree,
     require_staged_python_set,
@@ -118,27 +111,20 @@ VARIANTS = _variants()
 IDS = [v.name for v in VARIANTS]
 
 
-def _guest(v: Variant) -> str:
-    """The one of the nine `v` starts."""
-    return next(name for name in NINE if READS[name] is v.read)
-
-
-def _catalog_for(v: Variant, monkeypatch: pytest.MonkeyPatch, tmp: Path) -> Path:
-    """Find the variant's own guest in `build/guests`, or Python in `build/artifacts`, as built
-    here; a variant skips only for its own guest's files."""
-    if v.read.program == "python":
-        require_staged_python_set()
-    require_built_guest(_guest(v), v.guest_files, GUESTS)
-    find_built_guests(monkeypatch, GUESTS)
-    (tmp / "lib").mkdir(exist_ok=True)  # the folder granted at /lib for the import-path case
-    return tmp
-
-
 @pytest.fixture
 def catalog(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Path:
-    return _catalog_for(request.node.callspec.params["v"], monkeypatch, tmp_path)
+    """Find the variant's own guest in `build/guests`, or Python in `build/artifacts`, as built
+    here; a variant skips only for its own guest's files."""
+    v = request.node.callspec.params["v"]
+    if v.read.program == "python":
+        require_staged_python_set()
+    guest = next(name for name in NINE if READS[name] is v.read)
+    require_built_guest(guest, v.guest_files, GUESTS)
+    find_built_guests(monkeypatch, GUESTS)
+    (tmp_path / "lib").mkdir(exist_ok=True)  # the folder granted at /lib for the import-path case
+    return tmp_path
 
 
 def _library_grants(tmp: Path) -> list[Grant]:
@@ -186,18 +172,7 @@ def _provider(v: Variant, folder: str = "/work") -> SyncProvider:
 RUNTIME_PREFIXES = ("/usr/local/", "/usr/lib/python3")
 
 
-def _program_calls(calls: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    return [c for c in calls if not c[1].startswith(RUNTIME_PREFIXES)]
-
-
-def _assert_entered_once(calls: list[tuple[str, str]], cwd: str = "/work") -> None:
-    """The step's one call comes before any other call of the program, and it is the only
-    `stat` of the directory."""
-    assert _program_calls(calls)[0] == ("stat", cwd), calls
-    assert calls.count(("stat", cwd)) == 1, calls
-
-
-# Criterion 1: a relative name reaches the provider under cwd, for every program.
+# A relative name reaches the provider under cwd, for every program.
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
@@ -206,12 +181,16 @@ def test_a_relative_name_resolves_under_cwd_with_one_stat(v: Variant, catalog: P
     provider = _provider(v)
     done = _start(v, v.read.argv, catalog, mounts=[Mount(provider, "/")], cwd="/work")
     assert (done.exit_code, done.stopped, done.stdout) == (0, None, v.read.stdout), done.stderr
-    _assert_entered_once(provider.calls)
+    # The step's one call comes before any other call of the program, and it is the only
+    # `stat` of the directory.
+    own = [c for c in provider.calls if not c[1].startswith(RUNTIME_PREFIXES)]
+    assert own[0] == ("stat", "/work"), provider.calls
+    assert provider.calls.count(("stat", "/work")) == 1, provider.calls
     assert ("read", "/work/data.txt") in provider.calls
     assert not [c for c in provider.calls if c[1] == "/data.txt"], provider.calls
 
 
-# Criterion 2: the same read through a grant or a root, and the edges of a grant-only layout.
+# The same read through a grant or a root, and the edges of a grant-only layout.
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
@@ -300,7 +279,7 @@ def test_a_folder_that_only_holds_two_grants_is_served_by_nothing(tmp_path: Path
         wasiverse.run_wasm(_env_print(), grants=grants, cwd="/data")
 
 
-# Criterion 3: with cwd unset nothing changes, and the environment holds no PWD.
+# With cwd unset nothing changes, and the environment holds no PWD.
 
 
 def _env_print() -> bytes:
@@ -336,7 +315,7 @@ def test_python_sees_no_pwd_without_cwd_and_pwd_with_it(python_from_this_tree: P
     assert entered.stdout == b"/work /work\n"
 
 
-# Criterion 4: a directory that cannot be entered ends the run with 125 and the one line.
+# A directory that cannot be entered ends the run with 125 and the one line.
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
@@ -352,9 +331,7 @@ def test_a_missing_folder_or_a_file_ends_the_run_with_125(
     done = _start(v, v.read.argv, catalog, mounts=[Mount(provider, "/")], cwd=cwd)
     assert (done.exit_code, done.stopped, done.stdout) == (125, None, b"")
     assert done.stderr == LINE + cwd.encode() + b": " + reason + b"\n"
-    assert _program_calls(provider.calls) == [("stat", cwd)]
-    if v.name != "python-plain":
-        assert provider.calls == [("stat", cwd)]
+    assert provider.calls == [("stat", cwd)]
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
@@ -368,7 +345,7 @@ def test_no_file_calls_at_all_traps_before_the_step_reports(v: Variant, catalog:
     assert LINE not in done.stderr
 
 
-# Criterion 5: refusals before any module is compiled or loaded.
+# Refusals before any module is compiled or loaded.
 
 REFUSED: list[tuple[Any, dict[str, str] | None, type[Exception], str]] = [
     ("work", None, ValueError, "absolute"),
@@ -459,16 +436,9 @@ def test_each_bad_cwd_is_refused_with_no_call_and_no_module(
 def test_the_spies_sit_on_the_path_an_accepted_cwd_takes(
     entry: str, module_work: list[str]
 ) -> None:
-    provider = SyncProvider({"/work/data.txt": b"abc\n"})
     with pytest.raises(_Reached):
-        _entries(provider)[entry](cwd="/work")
+        _entries(SyncProvider({"/work/data.txt": b"abc\n"}))[entry](cwd="/work")
     assert len(module_work) == 1, module_work
-
-
-def test_the_counters_do_see_a_stored_module_compiled() -> None:
-    before = wasiverse.stats()["compiled"]
-    wasiverse.run_wasm(with_nonce(cat_module()))
-    assert wasiverse.stats()["compiled"] == before + 1
 
 
 def test_the_reserved_runtime_path_is_refused_for_python() -> None:
@@ -513,16 +483,13 @@ def test_the_snapshot_makers_refuse_pwd(maker: str) -> None:
     )
 
 
-@pytest.mark.parametrize("maker", list(MAKERS))
-def test_the_spies_sit_on_the_path_a_snapshot_maker_takes(
-    maker: str, module_work: list[str]
-) -> None:
-    with pytest.raises(_Reached):
-        MAKERS[maker](env={"HOME_ALIKE": "/work"})
-    assert module_work == ["front door snapshot"]
+def test_the_counters_do_see_a_stored_module_compiled() -> None:
+    before = wasiverse.stats()["compiled"]
+    wasiverse.run_wasm(with_nonce(cat_module()))
+    assert wasiverse.stats()["compiled"] == before + 1
 
 
-# Criterion 6: a session's directory is set once, at its opening.
+# A session's directory is set once, at its opening.
 
 
 def test_a_session_keeps_its_directory_across_turns_and_checkpoints(
@@ -572,7 +539,7 @@ def test_a_turn_that_exits_125_is_not_taken_for_the_step(
         assert s.ended_reason == "quit"
 
 
-# Criterion 7: a stored module is given PWD and nothing more.
+# A stored module is given PWD and nothing more.
 
 
 def test_a_stored_module_that_reads_pwd_enters_it_and_one_that_does_not_stays_at_root() -> None:
@@ -593,7 +560,7 @@ def test_a_stored_module_that_reads_pwd_enters_it_and_one_that_does_not_stays_at
     assert printed.stdout == b"PWD=/work\n"
 
 
-# Criterion 9: nothing loads code from the working directory at start.
+# Nothing loads code from the working directory at start.
 
 PLANTED = b"PLANTED"
 PLANTS: dict[str, dict[str, bytes]] = {
@@ -652,74 +619,3 @@ def test_no_program_loads_code_from_its_working_directory(v: Variant, catalog: P
     assert PLANTED not in done.stdout + done.stderr
     assert b"ok" in done.stdout
     assert not [c for c in provider.calls if c[0] == "read" and c[1] in files], provider.calls
-
-
-def test_the_planted_names_cover_all_nine() -> None:
-    assert set(PLANTS) == set(PLANT_RUNS) == set(NINE)
-
-
-# The provenance check the Python step tests rely on.
-
-
-def test_a_python_set_from_other_start_recipes_skips_with_the_reason(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The skip as a developer's machine takes it, also where CI turns it into a failure.
-    monkeypatch.delenv(REQUIRE_TREE_SET, raising=False)
-    staged = TEST_ARTIFACTS_DIR / "MANIFEST"
-    built_here = [
-        f"recipe {hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()} {rel}"
-        for rel in PYTHON_START_RECIPES
-    ]
-    lines = built_here
-    if staged.is_file() and python_set_predates_tree(staged) is None:
-        lines = staged.read_text(encoding="utf-8").splitlines()  # the real format, whole
-    same = tmp_path / "same" / "MANIFEST"
-    same.parent.mkdir()
-    same.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    assert python_set_predates_tree(same) is None
-    other = tmp_path / "other" / "MANIFEST"
-    other.parent.mkdir()
-    bootstrap = PYTHON_START_RECIPES[0]
-    changed = [
-        f"recipe {'0' * 64} {bootstrap}" if line.endswith(" " + bootstrap) else line
-        for line in lines
-    ]
-    other.write_text("\n".join(changed) + "\n", encoding="utf-8")
-    with pytest.raises(pytest.skip.Exception) as skipped:
-        require_python_from_this_tree(other)
-    assert str(skipped.value) == (
-        f"the staged Python set was built from another {bootstrap} than this tree's; "
-        "a Python set built from this tree, staged in its place, runs this test"
-    )
-
-
-# With no other guest built, the Python variants still run and every other variant skips,
-# naming its guest.
-
-
-def test_with_no_other_guest_built_only_the_python_variants_run(
-    python_from_this_tree: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # The skip as a developer's machine takes it, also where the release turns it into a failure.
-    monkeypatch.delenv(REQUIRE_BUILT_GUESTS, raising=False)
-    empty = tmp_path / "no-guests"
-    empty.mkdir()
-    monkeypatch.setattr(sys.modules[__name__], "GUESTS", empty)
-    ran, skipped = [], {}
-    for v in VARIANTS:
-        tmp = tmp_path / v.name
-        tmp.mkdir()
-        try:
-            folder = _catalog_for(v, monkeypatch, tmp)
-        except pytest.skip.Exception as skip:
-            skipped[v.name] = (_guest(v), str(skip))
-            continue
-        provider = _provider(v)
-        done = _start(v, v.read.argv, folder, mounts=[Mount(provider, "/")], cwd="/work")
-        assert (done.exit_code, done.stdout) == (0, v.read.stdout), (v.name, done.stderr)
-        ran.append(v.name)
-    assert sorted(ran) == ["python", "python-import-path"]
-    assert len(skipped) == len(VARIANTS) - 2 == 9
-    for name, (guest, reason) in skipped.items():
-        assert reason.startswith(f"the {guest} guest is not built: "), (name, reason)

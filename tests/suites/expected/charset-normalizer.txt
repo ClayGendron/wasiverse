@@ -1,0 +1,8 @@
+[charset-normalizer-r/cli-writes-beside-input]
+tests/test_cli.py::TestCommandLineInterface::test_multiple_file_normalize
+tests/test_cli.py::TestCommandLineInterface::test_multiple_file_normalize_with_alternatives
+tests/test_cli.py::TestCommandLineInterface::test_single_file_normalize
+
+[charset-normalizer-r/no-threads]
+tests/test_thread_safety.py::TestThreadSafety::test_concurrent_detection
+tests/test_thread_safety.py::TestThreadSafety::test_concurrent_detection_repeated

@@ -180,8 +180,9 @@ def test_a_checkpoint_of_a_fork_holds_both_turns(guest_workdir, metric) -> None:
 
 
 def test_a_hook_carries_and_tools_are_each_starts_own(metric) -> None:
-    """A turn's hook on `builtins.print` runs in every fork, with the fork's own grants and tools;
-    a tool the fork lacks answers `unknown_tool`, judged by the fork's host."""
+    """A turn's hook on `builtins.print` runs in every fork, with the fork's own grants and tools.
+    A tool the fork lacks is gone from the module, and the error names the ones it has. A function
+    the program kept from before still asks, and the fork's host answers `unknown_tool`."""
     wp = _wp()
 
     def ping() -> str:
@@ -195,15 +196,20 @@ def test_a_hook_carries_and_tools_are_each_starts_own(metric) -> None:
     hook = (
         "import builtins\nfrom host import tools\n_print = builtins.print\n"
         "def hooked(*a, **k):\n    _print('hooked', *a, **k)\n"
-        "builtins.print = hooked\nprint(tools.ping())"
+        "builtins.print = hooked\nkept = tools.ping\nprint(tools.ping())"
     )
     with wp.Session(tools=[ping], fuel=FUEL) as live:
         assert _out(live.run(hook)) == "hooked pong\n"
         cp = live.checkpoint()
     with wp.Session(snapshot=cp, tools=[other], fuel=FUEL) as fork:
-        code = "try:\n    tools.ping()\nexcept Exception as e:\n    print(e.kind)"
+        code = (
+            "try:\n    kept()\nexcept Exception as e:\n    print(e.kind)\n"
+            "try:\n    tools.ping()\nexcept AttributeError as e:\n    print(e)\n"
+            "print(tools.other())"
+        )
         done = fork.run(code)
-    assert _out(done) == "hooked unknown_tool\n"
+    gone = "module 'host.tools' has no tool 'ping'; this run offers: other"
+    assert _out(done) == f"hooked unknown_tool\nhooked {gone}\nhooked other\n"
     metric("fuel", done.fuel_used)
 
 

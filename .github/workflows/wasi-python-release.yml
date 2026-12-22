@@ -1,0 +1,259 @@
+name: wasi-python-release
+
+# Releases wasi-python, the package whose code is in wasi-python/. It has its own versions and its
+# own tags, and nothing here touches a release of wasiverse. The owner releases it with a tag on
+# main, such as v0.1.9. Started by hand, it does everything but publish:
+#
+#     gh workflow run wasi-python-release.yml --ref <branch>
+#
+# It builds no Python. The wheel carries the one the catalog pins, which a build here has made from
+# its sources and tested. PyPI knows this file by its name, and takes the wheel from nowhere else.
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+concurrency:
+  group: wasi-python-release-${{ github.ref }}
+
+permissions: {}
+
+env:
+  UV_LOCKED: "1"
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    name: Build the wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.files.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check the version, and that a tag is on main
+        working-directory: wasi-python
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+              echo "ERROR: $GITHUB_REF_NAME is not on main" >&2
+              exit 1
+            }
+            uv run --no-project python release/version.py check --tag "$GITHUB_REF_NAME"
+          else
+            uv run --no-project python release/version.py check
+          fi
+      - name: Fetch the Python the catalog pins
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.14 python -I release/stage_programs.py
+          cd build/artifacts
+          mkdir LICENSES
+          unzip -q python-notices.zip -d LICENSES
+          rm python-notices.zip
+          sha256sum --check --strict --quiet SHA256SUMS
+      - name: Build the wheel, and pack the release's files
+        id: files
+        working-directory: wasi-python
+        env:
+          LIMIT: ${{ vars.PYPI_FILE_LIMIT_GRANTED }}
+        run: |
+          set -euo pipefail
+          cp -R ../build/artifacts src/wasi_python/artifacts
+          uv run --no-project python -I release/licences.py append ../build/artifacts
+          uv build --wheel --build-constraints ../release/build-constraints.txt --require-hashes
+          uv run --no-project python -I release/licences.py check dist/wasi_python-*.whl ../build/artifacts
+          # PyPI refuses a file past its limit only at the upload, when the rest is published.
+          bytes="$(stat --format=%s dist/wasi_python-*.whl)"
+          if [ "$bytes" -gt "${LIMIT:-104857600}" ]; then
+            echo "ERROR: the wheel is $bytes bytes, and PyPI takes ${LIMIT:-104857600}" >&2
+            exit 1
+          fi
+          uv run --no-project python release/version.py assets ../build/artifacts dist/wasi_python-*.whl ../release-assets
+          echo "sums=$(sha256sum ../release-assets/SHA256SUMS | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+          overwrite: true
+
+  test:
+    name: Test on ${{ matrix.runner }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+          digest-mismatch: error
+      - name: Install the wheel as a user does, and run a program
+        run: |
+          set -euo pipefail
+          wheel="$(ls release-assets/wasi_python-*.whl)"
+          installed() { uv run --isolated --no-project --with "wasi-python @ ./$wheel" "$@"; }
+          installed python -c "
+          import tempfile, wasi_python
+          done = wasi_python.run(['-c', 'import pandas; print(pandas.Series([1, 2, 3]).sum())'], root=tempfile.mkdtemp())
+          assert (done.exit_code, done.stdout) == (0, b'6\n'), done
+          "
+          said="$(installed wasi-python run -- -c 'print(1)')"
+          want='{"exit_code": 0, "fuel_used": null, "stderr": "", "stdout": "1\n", "trapped": null, "truncated": []}'
+          [ "$said" = "$want" ] || { echo "ERROR: the command printed $said" >&2; exit 1; }
+      - name: Run the runner's tests
+        run: |
+          set -euo pipefail
+          uv run --no-project python -c "import sys, tarfile; tarfile.open(sys.argv[1]).extractall('set', filter='data')" release-assets/*.tar.xz
+          WASI_PYTHON_ARTIFACTS="$(cd set/wasi-python-* && { pwd -W 2>/dev/null || pwd; })"
+          export WASI_PYTHON_ARTIFACTS
+          cd wasi-python/tests/unit
+          tests=(test_runner_*.py test_async_tools.py test_cli.py test_guest_tools.py test_lifecycles.py)
+          tests+=(test_process.py test_results.py test_snapshot.py test_tools.py test_wasmtime_ffi.py ../test_api.py)
+          uv run pytest -p no:cacheprovider -q -n auto -m "not slow" "${tests[@]}"
+
+  attest:
+    name: Attest the files
+    needs: [build, test]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      SUMS: ${{ needs.build.outputs.sums }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+          digest-mismatch: error
+      - name: Check the files against the sums the build gave
+        run: |
+          set -euo pipefail
+          echo "$SUMS  release-assets/SHA256SUMS" | sha256sum --check --strict
+          (cd release-assets && sha256sum --check --strict --quiet SHA256SUMS)
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-assets/*
+      - name: Verify each file as a user will
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in release-assets/*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/wasi-python-release.yml@$GITHUB_REF" \
+              --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          done
+
+  github:
+    name: Publish the GitHub release
+    needs: [build, attest]
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      SUMS: ${{ needs.build.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+          digest-mismatch: error
+      - name: Write the notes
+        run: |
+          set -euo pipefail
+          echo "$SUMS  release-assets/SHA256SUMS" | sha256sum --check --strict
+          (cd release-assets && sha256sum --check --strict --quiet SHA256SUMS)
+          python3 wasi-python/release/version.py notes "${GITHUB_REF_NAME#v}" \
+            --repository "$GITHUB_REPOSITORY" > notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          # GitHub shows one release as the repository's latest, and that is wasiverse's.
+          kind=(--latest=false)
+          case "$version" in *[!0-9.]*) kind+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" \
+            --title "wasi-python $version" --notes-file notes.md --verify-tag "${kind[@]}"
+
+  pypi:
+    name: PyPI
+    needs: [build, github]
+    environment: pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SUMS: ${{ needs.build.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release-assets
+          digest-mismatch: error
+      - name: Put the wheel alone in a folder
+        run: |
+          set -euo pipefail
+          echo "$SUMS  release-assets/SHA256SUMS" | sha256sum --check --strict
+          (cd release-assets && sha256sum --check --strict --quiet SHA256SUMS)
+          mkdir dist
+          cp release-assets/*.whl dist/
+      - uses: astral-sh/attest-action@39b6ce43875c196a579e31635b11aa2a2036384a # v0.0.7
+        with:
+          paths: dist/*.whl
+      - name: Publish the wheel with its attestation, and read it back
+        run: |
+          set -euo pipefail
+          uv publish --no-config --trusted-publishing always dist/*
+          python3 -I wasi-python/release/pypi_readback.py check --sums release-assets/SHA256SUMS \
+            --repository "$GITHUB_REPOSITORY" --version "${GITHUB_REF_NAME#v}" --url-out wheel-url.txt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: astral-sh/attest-action
+          ref: 39b6ce43875c196a579e31635b11aa2a2036384a
+          path: attest-action
+          persist-credentials: false
+      - name: Verify the provenance PyPI serves
+        run: |
+          set -euo pipefail
+          uv run --locked --no-dev --project attest-action python -I -m pypi_attestations \
+            verify pypi --repository "https://github.com/$GITHUB_REPOSITORY" "$(cat wheel-url.txt)"

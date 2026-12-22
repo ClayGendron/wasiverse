@@ -1,9 +1,9 @@
-"""One return convention for every subroutine in OpenBLAS C_LAPACK builds: all `void`. Moved from
-the evidence folder of the research on OpenBLAS's return convention (a copy is kept there as
-evidence) unchanged but for this header and R4 and R5 run as functions, so that no module-level name
-is bound twice (the repository's rules). scripts/make_openblas_void_patch.sh runs it on a fresh
-unpack of the pinned OpenBLAS 0.3.34 tarball and writes the three carried patches from what it
-changes. usage: openblas_make_void.py <tree> [--no-xerbla-length] [--keep-xerbla-int]
+"""One return convention for every subroutine in OpenBLAS C_LAPACK builds: all `void`.
+
+    openblas_make_void.py <tree>
+
+Step 38 runs it on a fresh unpack of the pinned tarball. A changed file keeps its date, so no make
+rule sees a newer input.
 
 Rules (each counted and printed):
   R1  f2c sources (lapack-netlib/SRC, SRC/DEPRECATED, INSTALL, TESTING/MATGEN): a declaration or definition
@@ -16,22 +16,28 @@ Rules (each counted and printed):
   R4  common_interface.h: the prototypes of xerbla and of the LAPACK routines that OpenBLAS or netlib define
       (`int BLASFUNC(?getrf)` ...) become `void`.
   R5  driver/others/xerbla.c: xerbla_ (and its ELF alias __xerbla) return void.
-  R6  (argument count, not a return type; skipped with --no-xerbla-length) a `xerbla_(char *, integer *)`
+  R6  (argument count, not a return type) a `xerbla_(char *, integer *)`
       prototype that lacks f2c's hidden string length gets `ftnlen`, and its calls `xerbla_("NAME", &x)` get
       `(ftnlen)len("NAME")`, as every other f2c file in the tree already does.
 """
+import os
 import pathlib
 import re
 import sys
 
 tree = pathlib.Path(sys.argv[1])
-do_r6 = "--no-xerbla-length" not in sys.argv[2:]
-keep_xerbla_int = "--keep-xerbla-int" in sys.argv[2:]  # variant C: xerbla_ stays int, as OpenBLAS 0.3.34 defines it
 F2C_DIRS = ["lapack-netlib/SRC", "lapack-netlib/SRC/DEPRECATED", "lapack-netlib/INSTALL", "lapack-netlib/TESTING/MATGEN"]
 f2c_files = sorted(p for d in F2C_DIRS for p in (tree / d).glob("*.c"))
 iface_files = sorted((tree / "interface/lapack").glob("*.c"))
 count = {k: 0 for k in ["R1-decl", "R1-def", "R2", "R3", "R4", "R5", "R6-proto", "R6-call"]}
 files_changed = set()
+
+
+def rewrite(p, text, **how):
+    before = p.stat()
+    p.write_text(text, **how)
+    os.utime(p, ns=(before.st_atime_ns, before.st_mtime_ns))
+
 
 # The subroutine names: everything f2c marked as a subroutine.
 SUB_MARK = re.compile(r"/\*\s*Subroutine\s*\*/\s*(?:int|void)\s+([a-z][a-z0-9_]*_)\s*\(")
@@ -42,10 +48,7 @@ for p in f2c_files:
 IFACE_FAMILIES = ["gesv", "getf2", "getrf", "getrs", "laswp", "lauu2", "lauum", "potf2", "potrf", "potri",
                   "trti2", "trtri", "trtrs", "laed3", "potrs"]
 subs.update(f"{p}{f}_" for p in "sdcz" for f in IFACE_FAMILIES)
-if not keep_xerbla_int:
-    subs.add("xerbla_")
-else:
-    subs.discard("xerbla_")
+subs.add("xerbla_")
 
 # R1: `int` as the return type of a subroutine declarator. `extern`, the f2c comment and a line break may sit
 # between; a grouped declaration (`int a_(...), b_(...)`) shares the one `int`, so it changes once.
@@ -99,18 +102,17 @@ for p in f2c_files:
 
     t = DECL.sub(rep, t)
     count["R1-decl"] -= len(defs)  # DECL also matched the definitions; count them once, as definitions
-    if do_r6:
-        proto = re.compile(r"(xerbla_\(\s*char\s*\*\s*,\s*integer\s*\*\s*)\)")
-        n1 = len(proto.findall(t))
-        t = proto.sub(r"\1, ftnlen)", t)
-        if n1:
-            def call(m):
-                count["R6-call"] += 1
-                return f'xerbla_("{m.group(1)}", {m.group(2)}, (ftnlen){len(m.group(1))})'
-            t = re.sub(r'xerbla_\("([A-Z0-9_]+)",\s*([^,()]+)\)', call, t)
-            count["R6-proto"] += n1
+    proto = re.compile(r"(xerbla_\(\s*char\s*\*\s*,\s*integer\s*\*\s*)\)")
+    n1 = len(proto.findall(t))
+    t = proto.sub(r"\1, ftnlen)", t)
+    if n1:
+        def call(m):
+            count["R6-call"] += 1
+            return f'xerbla_("{m.group(1)}", {m.group(2)}, (ftnlen){len(m.group(1))})'
+        t = re.sub(r'xerbla_\("([A-Z0-9_]+)",\s*([^,()]+)\)', call, t)
+        count["R6-proto"] += n1
     if t != t0:
-        p.write_text(t, errors="surrogateescape")
+        rewrite(p, t, errors="surrogateescape")
         files_changed.add(str(p.relative_to(tree)))
 
 # R2 + R3 for OpenBLAS's own LAPACK routines
@@ -122,7 +124,7 @@ for p in iface_files:
     t = r3_bodies(t0, starts, brace_end)
     t, n = re.subn(r"^int NAME\(", "void NAME(", t, flags=re.M)
     count["R2"] += n
-    p.write_text(t)
+    rewrite(p, t)
     files_changed.add(str(p.relative_to(tree)))
 
 # R4: the prototypes in common_interface.h
@@ -130,11 +132,10 @@ def rule_r4():
     p = tree / "common_interface.h"
     t0 = p.read_text()
     fams = "|".join(IFACE_FAMILIES)
-    xer = "" if keep_xerbla_int else "xerbla|"
-    t, n = re.subn(r"^(\s*)int(\s+BLASFUNC\((?:" + xer + r"[sdqcxz](?:" + fams + r"))\))", r"\1void\2", t0, flags=re.M)
+    t, n = re.subn(r"^(\s*)int(\s+BLASFUNC\((?:xerbla|[sdqcxz](?:" + fams + r"))\))", r"\1void\2", t0, flags=re.M)
     count["R4"] += n
     if t != t0:
-        p.write_text(t)
+        rewrite(p, t)
         files_changed.add(str(p.relative_to(tree)))
 
 
@@ -145,7 +146,7 @@ def rule_r5():
     p = tree / "driver/others/xerbla.c"
     t0 = p.read_text()
     t = t0
-    for old, new in [] if keep_xerbla_int else [
+    for old, new in [
         ("int __xerbla(char *message, blasint *info, blasint length) {\n  return openblas_xerbla_dispatch(",
          "void __xerbla(char *message, blasint *info, blasint length) {\n  openblas_xerbla_dispatch("),
         ("int BLASFUNC(xerbla)(char *, blasint *, blasint)\n", "void BLASFUNC(xerbla)(char *, blasint *, blasint)\n"),
@@ -156,7 +157,7 @@ def rule_r5():
         t = t.replace(old, new)
         count["R5"] += 1
     if t != t0:
-        p.write_text(t)
+        rewrite(p, t)
         files_changed.add(str(p.relative_to(tree)))
 
 
@@ -166,6 +167,9 @@ print(f"subroutine names known: {len(subs)}")
 for k, v in count.items():
     print(f"{k}: {v}")
 print(f"files changed: {len(files_changed)}")
+for rule, n in count.items():
+    if n == 0:
+        raise SystemExit(f"{rule} changed nothing: OpenBLAS's sources have another shape now")
 if unknown:
     print(f"int declarators left alone (not known subroutines): {len(unknown)}")
     for f, n in sorted(unknown)[:40]:

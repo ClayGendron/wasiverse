@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use wasiverse_catalog::{current_host_platform, sha256_hex, verify_bytes_sha256};
 use wasmtime::{Engine, Module};
 
@@ -57,7 +57,10 @@ pub fn engine_compat_hash(engine: &Engine) -> Result<String, CoreError> {
     #[cfg(not(feature = "cranelift"))]
     {
         let _ = engine;
-        Ok(sha256_hex(b"wasiverse-wasmtime-51.0-aot")[..16].to_string())
+        // Wasmtime's own check of a compiled module reads its major version alone, so the full
+        // version stands here: a patch release can fix the compiler that made the module.
+        let tag = format!("wasiverse-wasmtime-{}-aot", wasmtime_environ::VERSION);
+        Ok(sha256_hex(tag.as_bytes())[..16].to_string())
     }
 }
 
@@ -159,9 +162,6 @@ pub struct CacheConfig {
     /// compiled again. A compiled module is native code, and the record that vouches for a copied
     /// entry came with the copy, so whoever made the copy chose what runs.
     pub trust_copied_cache: bool,
-    /// Optional explicit 16-hex engine compatibility hash override (used by AOT-only builds
-    /// compiled without Cranelift to match manifest-pinned precompiled `.cwasm` filenames).
-    pub engine_compat_hash_override: Option<String>,
 }
 
 impl Default for CacheConfig {
@@ -171,7 +171,6 @@ impl Default for CacheConfig {
             allow_system_cache: false,
             verify_blake3_on_load: false,
             trust_copied_cache: false,
-            engine_compat_hash_override: None,
         }
     }
 }
@@ -239,7 +238,6 @@ enum Purpose {
 /// Process-local compiled module cache backed by guarded file-backed `.cwasm` mapping.
 pub struct ModuleCache {
     engine_hash: String,
-    wasmtime_ver: String,
     platform: String,
     cpu_profile: String,
     config: CacheConfig,
@@ -252,13 +250,8 @@ impl ModuleCache {
         cpu_profile: impl Into<String>,
         config: CacheConfig,
     ) -> Result<Self, CoreError> {
-        let engine_hash = match config.engine_compat_hash_override.as_deref() {
-            Some(explicit) if !explicit.is_empty() => explicit.to_string(),
-            _ => engine_compat_hash(engine)?,
-        };
         Ok(Self {
-            engine_hash,
-            wasmtime_ver: "51.0".to_string(),
+            engine_hash: engine_compat_hash(engine)?,
             platform: current_host_platform().to_string(),
             cpu_profile: cpu_profile.into(),
             config,
@@ -274,15 +267,15 @@ impl ModuleCache {
         self.config.dir.as_deref()
     }
 
-    /// Return the exact `.cwasm` filename for this engine's compatibility hash and CPU profile.
-    pub fn candidate_filenames(&self, program_sha256: &str) -> Vec<String> {
-        vec![cwasm_filename(
+    /// The `.cwasm` filename for the program with this engine and CPU profile.
+    fn entry_filename(&self, program_sha256: &str) -> String {
+        cwasm_filename(
             program_sha256,
-            &self.wasmtime_ver,
+            wasmtime_environ::VERSION,
             &self.platform,
             &self.cpu_profile,
             &self.engine_hash,
-        )]
+        )
     }
 
     /// Whether a module for the program is in memory, or on disk where a load would use it. It
@@ -300,12 +293,9 @@ impl ModuleCache {
         else {
             return false;
         };
-        self.candidate_filenames(program_sha256)
-            .iter()
-            .any(|filename| {
-                self.open_entry(&resolved_dir, filename, program_sha256, Purpose::Ask)
-                    .is_ok()
-            })
+        let filename = self.entry_filename(program_sha256);
+        self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Ask)
+            .is_ok()
     }
 
     /// Open the entry `filename` for the program `program_sha256`, only when its record names that
@@ -457,7 +447,7 @@ impl ModuleCache {
         };
         let filename = cwasm_filename(
             verified.program_sha256(),
-            &self.wasmtime_ver,
+            wasmtime_environ::VERSION,
             &self.platform,
             verified.cpu_profile(),
             &self.engine_hash,
@@ -470,7 +460,11 @@ impl ModuleCache {
         // From the entry's write to its record's, a reader would find the new entry with the old
         // record, or another writer's record. The lock keeps both from it, and is let go on return.
         let _lock = hold_cache_lock(&resolved_dir, allow_system, Hold::Exclusive);
-        write_atomic_cache_file(&resolved_dir, &filename, verified.bytes(), allow_system)?;
+        if !write_atomic_cache_file(&resolved_dir, &filename, verified.bytes(), allow_system)? {
+            // The file there may be a copy that a start just refused. A record made for it now
+            // would have the next start trust it.
+            return Ok(resolved_dir.join(filename));
+        }
         process().stats.written.fetch_add(1, Ordering::Relaxed);
         // The record binds the entry to the program it was made from and to the file just
         // written; an entry whose record does not match is never loaded.
@@ -529,47 +523,45 @@ impl ModuleCache {
             }
         };
 
-        for filename in self.candidate_filenames(program_sha256) {
-            match self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Load) {
-                Ok(mut file) => {
-                    let has_start = if self.config.verify_blake3_on_load {
-                        match verify_sidecar_for_file(
-                            &resolved_dir,
-                            &filename,
-                            &mut file,
-                            self.config.allow_system_cache,
-                        ) {
-                            Ok(has_start) => has_start,
-                            Err(reason) => {
-                                process().emit_warning("cache", reason);
-                                continue;
-                            }
-                        }
-                    } else {
-                        true
-                    };
-                    match deserialize_verified_file(engine, file) {
-                        Ok(module) => {
-                            process().stats.loaded.fetch_add(1, Ordering::Relaxed);
-                            self.in_memory
-                                .lock()
-                                .unwrap()
-                                .insert(program_sha256.to_string(), (module.clone(), has_start));
-                            return Ok(Some((module, has_start)));
-                        }
-                        Err(e) => {
-                            process().emit_warning(
-                                "cache",
-                                format!("cached program '{filename}' failed to load: {e}"),
-                            );
+        let filename = self.entry_filename(program_sha256);
+        match self.open_entry(&resolved_dir, &filename, program_sha256, Purpose::Load) {
+            Ok(mut file) => {
+                let has_start = if self.config.verify_blake3_on_load {
+                    match verify_sidecar_for_file(
+                        &resolved_dir,
+                        &filename,
+                        &mut file,
+                        self.config.allow_system_cache,
+                    ) {
+                        Ok(has_start) => has_start,
+                        Err(reason) => {
+                            process().emit_warning("cache", reason);
+                            return Ok(None);
                         }
                     }
+                } else {
+                    true
+                };
+                match deserialize_verified_file(engine, file) {
+                    Ok(module) => {
+                        process().stats.loaded.fetch_add(1, Ordering::Relaxed);
+                        self.in_memory
+                            .lock()
+                            .unwrap()
+                            .insert(program_sha256.to_string(), (module.clone(), has_start));
+                        return Ok(Some((module, has_start)));
+                    }
+                    Err(e) => {
+                        process().emit_warning(
+                            "cache",
+                            format!("cached program '{filename}' failed to load: {e}"),
+                        );
+                    }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    process()
-                        .emit_warning("cache", format!("refusing cache entry '{filename}': {e}"));
-                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                process().emit_warning("cache", format!("refusing cache entry '{filename}': {e}"));
             }
         }
         Ok(None)
@@ -584,17 +576,8 @@ impl ModuleCache {
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
         let (module, hash, _has_start) =
-            self.load_or_compile_wasm_with_start_info(engine, wasm_bytes, expected_sha256)?;
+            self.load_or_compile_bytes(engine, wasm_bytes, expected_sha256, true)?;
         Ok((module, hash))
-    }
-
-    pub(crate) fn load_or_compile_wasm_with_start_info(
-        &self,
-        engine: &Engine,
-        wasm_bytes: &[u8],
-        expected_sha256: Option<&str>,
-    ) -> Result<(Module, String, bool), CoreError> {
-        self.load_or_compile_bytes(engine, wasm_bytes, expected_sha256, true)
     }
 
     /// Load or compile `wasm_bytes`, looking in the cache first only when `look` is set. A caller
@@ -1039,6 +1022,7 @@ pub struct ArbitraryWasmCache {
 
 #[derive(Default)]
 struct LruInner {
+    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     total_bytes: usize,
     order: VecDeque<String>,
     entries: BTreeMap<String, (Module, usize)>,
@@ -1113,22 +1097,6 @@ impl ArbitraryWasmCache {
                     .to_string(),
             ))
         }
-    }
-
-    pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn total_bytes(&self) -> usize {
-        self.inner.lock().unwrap().total_bytes
-    }
-
-    pub fn into_arc(self) -> Arc<Self> {
-        Arc::new(self)
     }
 }
 
@@ -1247,9 +1215,11 @@ mod tests {
     fn said() -> Vec<String> {
         static SINK: std::sync::Once = std::sync::Once::new();
         SINK.call_once(|| {
-            crate::process::set_warning_sink(Some(Arc::new(|w: crate::process::Warning| {
-                SAID.with(|s| s.borrow_mut().push(w.message));
-            })));
+            crate::process::set_warning_sink(Some(std::sync::Arc::new(
+                |w: crate::process::Warning| {
+                    SAID.with(|s| s.borrow_mut().push(w.message));
+                },
+            )));
         });
         SAID.with(|s| s.take())
     }
@@ -1311,6 +1281,29 @@ mod tests {
         assert!(loaded, "the start did not load the new entry: {warned:?}");
         assert_eq!(read, 0, "the start read the entry");
         assert!(warned.is_empty(), "the start said {warned:?}");
+    }
+
+    /// Windows does not replace a file that another process is reading. A copied entry that stays
+    /// for that reason is refused by the next start too, and never recorded as one made here.
+    #[cfg(windows)]
+    #[test]
+    fn a_copied_entry_that_cannot_be_replaced_is_not_recorded_as_our_own() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let filled = Filled::new();
+        let copy = filled.copy("copy");
+        let copied = record(&copy);
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(entry(&copy))
+            .unwrap();
+        cache(&filled.engine, &copy, false)
+            .load_or_compile_wasm(&filled.engine, &filled.wasm, None)
+            .unwrap();
+        assert_eq!(record(&copy), copied, "the copy was recorded as our own");
+        drop(reader);
+        assert!(!filled.loads(&copy, false), "the copy was loaded");
     }
 
     /// A holder that does not let go, such as a stopped process, is waited for only so long.
@@ -1772,5 +1765,44 @@ mod tests {
             assert_eq!(linked.missing_sidecar, 0);
             assert_eq!(linked.corrupted.len(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod engine_version_tests {
+    use super::*;
+
+    /// Wasmtime's version in the workspace's lock, which is the one this build links.
+    fn locked_wasmtime() -> String {
+        let lock = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock");
+        let lock: toml::Value = toml::from_str(&std::fs::read_to_string(lock).unwrap()).unwrap();
+        let packages = lock["package"].as_array().unwrap();
+        let wasmtime = packages
+            .iter()
+            .find(|p| p["name"].as_str() == Some("wasmtime"))
+            .unwrap();
+        wasmtime["version"].as_str().unwrap().to_string()
+    }
+
+    /// A patch release of Wasmtime can fix its compiler, so code an earlier patch compiled is not
+    /// looked for under the new one's names.
+    #[test]
+    fn an_entry_is_named_by_the_full_version_of_wasmtime() {
+        let cache = ModuleCache::new(&Engine::default(), "portable", CacheConfig::default());
+        let name = cache.unwrap().entry_filename(&"a".repeat(64));
+        let version = format!("-wt{}-", locked_wasmtime());
+        assert!(name.contains(&version), "{name}");
+    }
+
+    /// Wasmtime's own check of a compiled module reads the major version alone, so a build with no
+    /// compiler has only this tag to refuse code from an earlier patch.
+    #[cfg(not(feature = "cranelift"))]
+    #[test]
+    fn a_build_with_no_compiler_tags_the_full_version_of_wasmtime() {
+        let expected = format!("wasiverse-wasmtime-{}-aot", locked_wasmtime());
+        assert_eq!(
+            engine_compat_hash(&Engine::default()).unwrap(),
+            sha256_hex(expected.as_bytes())[..16]
+        );
     }
 }

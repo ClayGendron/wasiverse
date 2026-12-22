@@ -8,7 +8,10 @@ test_source = true
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
+
+[group_defaults]
+tier = "release"
+release_by = "path"
 
 [groups.seaborn-smoke]
 paths = ["tests/test_utils.py", "tests/_core/test_data.py"]
@@ -17,8 +20,6 @@ fuel = 56_000_000_000
 
 [groups.seaborn-r-1]
 paths = ["tests/_core/test_groupby.py", "tests/_core/test_moves.py", "tests/_core/test_plot.py"]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.seaborn-r-2]
@@ -32,8 +33,6 @@ paths = [
     "tests/_marks/test_base.py",
     "tests/_marks/test_dot.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 81_000_000_000
 
 [groups.seaborn-r-3]
@@ -48,32 +47,22 @@ paths = [
     "tests/test_algorithms.py",
     "tests/test_axisgrid.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 620_000_000_000
 
 [groups.seaborn-r-5]
 paths = ["tests/test_categorical.py"]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.seaborn-r-5b]
 paths = ["tests/test_categorical.py"]
-tier = "release"
-release_by = "path"
 fuel = 290_000_000_000
 
 [groups.seaborn-r-5c]
 paths = ["tests/test_categorical.py"]
-tier = "release"
-release_by = "path"
 fuel = 460_000_000_000
 
 [groups.seaborn-r-6]
 paths = ["tests/test_distributions.py", "tests/test_docstrings.py"]
-tier = "release"
-release_by = "path"
 fuel = 430_000_000_000
 
 [groups.seaborn-r-7]
@@ -85,14 +74,10 @@ paths = [
     "tests/test_rcmod.py",
     "tests/test_regression.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 260_000_000_000
 
 [groups.seaborn-r-8]
 paths = ["tests/test_relational.py", "tests/test_statistics.py"]
-tier = "release"
-release_by = "path"
 fuel = 700_000_000_000
 
 [[split]]
@@ -110,63 +95,54 @@ reason = "it applies a mark to a fixture function, which pytest 8 deprecated and
 [[expected]]
 id = "newer-dependencies"
 group = "seaborn-smoke"
-outcome = "failed"
 match = "has no attribute 'in1d'|has no attribute 'VisibleDeprecationWarning'|KeyError: 'labelleft'|Series\\.index are different|Regex pattern did not match|^AssertionError:$"
 reason = "seaborn 0.13.2's tests predate the numpy 2.5, pandas 3 and matplotlib 3.11 the product ships: an API they call is gone, or a value they compare changed (README)"
 
 [[expected]]
 id = "no-pyarrow-interchange"
 group = "seaborn-smoke"
-outcome = "failed"
 match = "converting data source to a pandas DataFrame"
 reason = "the dataframe interchange protocol's conversion to pandas needs pyarrow, which the product does not carry (README)"
 
 [[expected]]
 id = "newer-dependencies"
 group = "seaborn-r-1"
-outcome = "failed"
 match = "has no attribute 'in1d'|has no attribute 'VisibleDeprecationWarning'|KeyError: 'labelleft'|Series\\.index are different|Regex pattern did not match|^AssertionError:$"
 reason = "seaborn 0.13.2's tests predate the numpy 2.5, pandas 3 and matplotlib 3.11 the product ships: an API they call is gone, or a value they compare changed (README)"
 
 [[expected]]
 id = "no-pyarrow-interchange"
 group = "seaborn-r-1"
-outcome = "failed"
 match = "converting data source to a pandas DataFrame"
 reason = "the dataframe interchange protocol's conversion to pandas needs pyarrow, which the product does not carry (README)"
 
 [[expected]]
 id = "no-pyarrow-interchange"
 group = "seaborn-r-3"
-outcome = "failed"
 match = "converting data source to a pandas DataFrame"
 reason = "the dataframe interchange protocol's conversion to pandas needs pyarrow, which the product does not carry (README)"
 
 [[expected]]
 id = "newer-dependencies"
 group = "seaborn-r-5"
-outcome = "failed"
 match = "has no attribute 'in1d'|has no attribute 'VisibleDeprecationWarning'|KeyError: 'labelleft'|Series\\.index are different|Regex pattern did not match|^AssertionError:$"
 reason = "seaborn 0.13.2's tests predate the numpy 2.5, pandas 3 and matplotlib 3.11 the product ships: an API they call is gone, or a value they compare changed (README)"
 
 [[expected]]
 id = "newer-dependencies"
 group = "seaborn-r-5c"
-outcome = "failed"
 match = "has no attribute 'in1d'|has no attribute 'VisibleDeprecationWarning'|KeyError: 'labelleft'|Series\\.index are different|Regex pattern did not match|^AssertionError:$"
 reason = "seaborn 0.13.2's tests predate the numpy 2.5, pandas 3 and matplotlib 3.11 the product ships: an API they call is gone, or a value they compare changed (README)"
 
 [[expected]]
 id = "newer-dependencies"
 group = "seaborn-r-6"
-outcome = "failed"
 match = "has no attribute 'in1d'|has no attribute 'VisibleDeprecationWarning'|KeyError: 'labelleft'|Series\\.index are different|Regex pattern did not match|^AssertionError:$"
 reason = "seaborn 0.13.2's tests predate the numpy 2.5, pandas 3 and matplotlib 3.11 the product ships: an API they call is gone, or a value they compare changed (README)"
 
 [[expected]]
 id = "newer-dependencies"
 group = "seaborn-r-8"
-outcome = "failed"
 match = "has no attribute 'in1d'|has no attribute 'VisibleDeprecationWarning'|KeyError: 'labelleft'|Series\\.index are different|Regex pattern did not match|^AssertionError:$"
 reason = "seaborn 0.13.2's tests predate the numpy 2.5, pandas 3 and matplotlib 3.11 the product ships: an API they call is gone, or a value they compare changed (README)"
 

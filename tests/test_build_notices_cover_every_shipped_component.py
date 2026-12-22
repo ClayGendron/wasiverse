@@ -74,66 +74,63 @@ def test_notices_for_every_listed_package_and_linked_library_pass() -> None:
     assert notices.python_notice_errors(_python_notices(), MANIFEST) == []
 
 
-def test_a_package_the_manifest_lists_without_its_notice_is_named() -> None:
+# What is done to notices that pass, and every error it must draw.
+BROKEN = {
+    "a listed package without its notice": (
+        lambda f: f.pop("numpy.txt"),
+        ["numpy.txt is missing"],
+    ),
+    "a package not under the name its notice takes": (
+        lambda f: f.update({"sqlite-autoconf.txt": f.pop("sqlite.txt")}),
+        ["sqlite.txt is missing"],
+    ),
+    # A linked library that no package line names still needs its notice.
+    "no cpython notice": (lambda f: f.pop("cpython.txt"), ["cpython.txt is missing"]),
+    "no wasi-libc notice": (lambda f: f.pop("wasi-libc.txt"), ["wasi-libc.txt is missing"]),
+    "no llvm notice": (
+        lambda f: f.pop("llvm-runtimes.txt"),
+        ["llvm-runtimes.txt is missing"],
+    ),
+    "an empty notice and one without part headers": (
+        lambda f: f.update({"numpy.txt": b"", "sqlite.txt": b"Permission is granted.\n"}),
+        ["numpy.txt is empty", "sqlite.txt has no part header"],
+    ),
+    "a vendored licence left out": (
+        lambda f: f.update({"cpython.txt": f["cpython.txt"].replace(b"HACL* Contributors", b"")}),
+        ["cpython.txt lacks 'HACL* Contributors'"],
+    ),
+    # tqdm's licence asks for its source beside its notice.
+    "no tqdm source": (
+        lambda f: f.pop("tqdm-4.70.1-source.whl"),
+        ["tqdm-4.70.1-source.whl is missing: tqdm's licence asks for its source"],
+    ),
+    "a tqdm source that is no wheel": (
+        lambda f: f.update({"tqdm-4.70.1-source.whl": b"not a wheel"}),
+        ["tqdm-4.70.1-source.whl holds no tqdm/__init__.py"],
+    ),
+    "notices of other versions than the set ships": (
+        lambda f: f.update(
+            {
+                "numpy.txt": f["numpy.txt"].replace(
+                    b"==== numpy 2.5.4 ====", b"==== numpy 2.4.0 ===="
+                ),
+                "sqlite.txt": _part("sqlite LICENSE", "Permission is granted."),
+            }
+        ),
+        [
+            "numpy.txt is not numpy 2.5.4's notice: its first part is 'numpy 2.4.0'",
+            "sqlite.txt is not sqlite 3540100's notice: its first part is 'sqlite LICENSE'",
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("broken", list(BROKEN))
+def test_what_a_python_sets_notices_lack_is_named(broken: str) -> None:
+    change, errors = BROKEN[broken]
     found = _python_notices()
-    del found["numpy.txt"]
-    assert notices.python_notice_errors(found, MANIFEST) == ["numpy.txt is missing"]
-
-
-def test_a_package_is_found_under_the_name_its_notice_takes() -> None:
-    found = _python_notices()
-    found["sqlite-autoconf.txt"] = found.pop("sqlite.txt")
-    assert notices.python_notice_errors(found, MANIFEST) == ["sqlite.txt is missing"]
-
-
-@pytest.mark.parametrize("name", ["cpython", "wasi-libc", "llvm-runtimes"])
-def test_a_linked_library_no_package_line_names_still_needs_its_notice(name: str) -> None:
-    found = _python_notices()
-    del found[f"{name}.txt"]
-    assert notices.python_notice_errors(found, MANIFEST) == [f"{name}.txt is missing"]
-
-
-def test_an_empty_notice_or_one_without_its_part_headers_is_named() -> None:
-    found = _python_notices()
-    found["numpy.txt"] = b""
-    found["sqlite.txt"] = b"Permission is granted.\n"
-    assert notices.python_notice_errors(found, MANIFEST) == [
-        "numpy.txt is empty",
-        "sqlite.txt has no part header",
-    ]
-
-
-def test_a_vendored_licence_left_out_of_its_packages_notice_is_named() -> None:
-    found = _python_notices()
-    found["cpython.txt"] = found["cpython.txt"].replace(b"HACL* Contributors", b"")
-    assert notices.python_notice_errors(found, MANIFEST) == [
-        "cpython.txt lacks 'HACL* Contributors'"
-    ]
-
-
-def test_tqdm_ships_its_source_beside_its_notice() -> None:
-    found = _python_notices()
-    del found["tqdm-4.70.1-source.whl"]
-    assert notices.python_notice_errors(found, MANIFEST) == [
-        "tqdm-4.70.1-source.whl is missing: tqdm's licence asks for its source"
-    ]
-    found["tqdm-4.70.1-source.whl"] = b"not a wheel"
-    assert notices.python_notice_errors(found, MANIFEST) == [
-        "tqdm-4.70.1-source.whl holds no tqdm/__init__.py"
-    ]
-
-
-def test_a_notice_for_another_version_than_the_set_ships_is_named() -> None:
-    found = _python_notices()
-    found["numpy.txt"] = found["numpy.txt"].replace(
-        b"==== numpy 2.5.4 ====", b"==== numpy 2.4.0 ===="
-    )
-    del found["sqlite.txt"]
-    found["sqlite.txt"] = _part("sqlite LICENSE", "Permission is granted.")
-    assert notices.python_notice_errors(found, MANIFEST) == [
-        "numpy.txt is not numpy 2.5.4's notice: its first part is 'numpy 2.4.0'",
-        "sqlite.txt is not sqlite 3540100's notice: its first part is 'sqlite LICENSE'",
-    ]
+    change(found)
+    assert notices.python_notice_errors(found, MANIFEST) == errors
 
 
 @pytest.mark.parametrize(
@@ -325,12 +322,6 @@ def test_the_python_set_carries_a_notice_for_every_component() -> None:
     assert notices.python_notice_errors(found, manifest) == []
 
 
-# Each program other than Python, by its folder under guests/, with its notices file and the
-# lists of what it bundles that it must carry: Rust's crates, or Perl's CPAN distributions. The
-# release holds each program it built to the rule through the same table.
-PROGRAMS = notices.PROGRAMS
-
-
 def _catalog_notices() -> dict[str, str]:
     """Each program's notices file, as the catalog names it."""
     import tomllib
@@ -345,10 +336,11 @@ def _catalog_notices() -> dict[str, str]:
 
 
 def test_the_programs_are_the_catalogs() -> None:
+    """The release holds each program it built to the rule through the same table."""
     shipped = _catalog_notices()
     # Python's is held by the test below.
     shipped.pop("python", None)
-    assert shipped == {name: file for name, (file, _) in PROGRAMS.items()}
+    assert shipped == {name: file for name, (file, _) in notices.PROGRAMS.items()}
 
 
 def test_the_catalog_names_the_python_sets_notices() -> None:
@@ -366,9 +358,9 @@ def test_the_catalog_names_the_python_sets_notices() -> None:
     assert shipped["python"] == "python-notices.zip"
 
 
-@pytest.mark.parametrize("program", list(PROGRAMS))
+@pytest.mark.parametrize("program", list(notices.PROGRAMS))
 def test_each_built_program_carries_a_notice_for_every_component(program: str) -> None:
-    file, _ = PROGRAMS[program]
+    file, _ = notices.PROGRAMS[program]
     require_built_guest(program, (file,))
     errors = notices.built_program_errors(program, GUESTS_DIR / file, REPO_ROOT / "guests")
     assert errors == [], "\n".join(errors)
@@ -390,11 +382,11 @@ def _packed(program: str, crates: dict[str, bytes], listed: str) -> bytes:
 
 
 def test_the_release_holds_each_program_it_built_to_the_rule(tmp_path: Path) -> None:
-    """The release's own check of the programs it built, `guests/_verify_oracles.py`, runs the
+    """The release's own check of the programs it built, `guests/verify_all.py`, runs the
     rule above. A notices zip that has each file its older check asked for, and still lacks a
     crate's notice, stops the release."""
     sys.path.insert(0, str(REPO_ROOT / "guests"))
-    import _verify_oracles as oracles
+    import verify_all
 
     listed = "self_cell 1.3.0: Apache-2.0 (elected from Apache-2.0 OR GPL-2.0-only; zero GPL)\n"
     crates = {}
@@ -405,24 +397,19 @@ def test_the_release_holds_each_program_it_built_to_the_rule(tmp_path: Path) -> 
     zip_path = tmp_path / "jq-notices.zip"
     zip_path.write_bytes(_packed("jq", crates, listed))
     with pytest.raises(AssertionError, match=r"crates/self_cell-1\.3\.0/ holds no notice"):
-        oracles.verify_notices_zip("jq", zip_path)
+        verify_all.verify_notices_zip("jq", zip_path)
     crates["crates/self_cell-1.3.0/LICENSE-APACHE"] = b"terms"
     zip_path.write_bytes(_packed("jq", crates, listed))
-    assert oracles.verify_notices_zip("jq", zip_path) == len(notices.read_notices(zip_path))
+    assert verify_all.verify_notices_zip("jq", zip_path) == len(notices.read_notices(zip_path))
 
 
 # What the build writes for the rules above: scripts/assemble_artifacts.py, read as the build
 # runs it, with scripts/ on the path.
 
 
-def _assembler():  # type: ignore[no-untyped-def]
-    import assemble_artifacts
-
-    return assemble_artifacts
-
-
 def test_the_build_opens_each_package_notice_with_the_version_it_ships() -> None:
-    build = _assembler()
+    import assemble_artifacts as build
+
     parts = [("numpy LICENSE.txt", b"terms")]
     opened = build.version_parts("numpy", parts)
     assert opened[0][0] == f"numpy {build.PACKAGES['numpy']}"
@@ -439,7 +426,8 @@ def test_the_build_opens_each_package_notice_with_the_version_it_ships() -> None
 
 
 def test_the_build_lists_each_crate_it_links_in_the_manifest() -> None:
-    build = _assembler()
+    import assemble_artifacts as build
+
     lines = build.crate_lines()
     tables = {
         "pyo3": build.PYO3_CRATES,

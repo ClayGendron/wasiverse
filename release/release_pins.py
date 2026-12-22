@@ -88,9 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     get = sub.add_parser("fetch")
     get.add_argument("name")
     get.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--pins", type=Path, default=PINS)
     ns = parser.parse_args(argv)
-    text = ns.pins.read_text(encoding="utf-8")
+    text = PINS.read_text(encoding="utf-8")
     try:
         if ns.command == "image":
             print(image(ns.name, text))

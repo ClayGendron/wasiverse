@@ -1,0 +1,5 @@
+[lxml/include-dir-in-zip]
+src/lxml/tests/test_etree.py::ETreeOnlyTestCase::test_include_paths
+
+[lxml/isoschematron-stand-in]
+::docfile:doc/validation.txt

@@ -20,19 +20,19 @@ shape the registry documents is wrong, never a traceback. Standard library only.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archives import read_sums  # noqa: E402
+
 TRIES = 6
 WAIT = 20
 TIMEOUT = 30
@@ -52,20 +52,12 @@ class Missing(Exception):
 
 
 class Wrong(Exception):
-    """The registry holds something other than the release's, or will not answer; never asked
-    again."""
+    """The registry holds something other than the release's; never asked again."""
 
 
-def sibling(name: str) -> ModuleType:
-    """Another script of this folder, loaded by path, as the release runs them with `-I`."""
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+class NoAnswer(Wrong):
+    """The registry could not be asked. A read-back asks again. Anything else stops, since what the
+    registry holds is not known."""
 
 
 class _SameHost(HTTPRedirectHandler):
@@ -97,12 +89,14 @@ def fetch_url(url: str, accept: str = "application/json") -> tuple[int, bytes]:
 
 
 def get_json(fetch: Fetch, url: str, what: str) -> dict[str, Any]:
-    """The JSON object at `url`; a 404 is Missing, any other failure Wrong."""
+    """The JSON object at `url`. A 404 is Missing, a lost connection or a busy or broken server is
+    NoAnswer, and any other failure is Wrong."""
     status, body = fetch(url)
     if status == 404:
         raise Missing(f"{what} answered 404")
     if status != 200:
-        raise Wrong(f"{what} answered {status or 'no connection'}")
+        kind = NoAnswer if status in (0, 429) or status >= 500 else Wrong
+        raise kind(f"{what} answered {status or 'no connection'}")
     try:
         doc = json.loads(body)
     except ValueError as error:
@@ -131,7 +125,10 @@ def sha256(data: bytes) -> str:
 def attested_files(folder: Path, sums_text: str, names: Iterable[str]) -> dict[str, bytes]:
     """Each named file's bytes, read from the release's folder: refused, naming the file, when it
     is absent, has no line in `SHA256SUMS`, or is not the bytes that line gives."""
-    sums = sibling("archives").read_sums(sums_text)
+    try:
+        sums = read_sums(sums_text)
+    except ValueError as error:
+        raise Wrong(f"SHA256SUMS: {error}") from error
     files: dict[str, bytes] = {}
     for name in names:
         if name not in sums:
@@ -191,33 +188,23 @@ def read_back(
     out: Out = print,
 ) -> int:
     """Judge each name until the registry answers: `judge` returns a line saying what holds, or
-    raises Missing (asked again) or Wrong (fails at once). 0 when every name holds, else 1 with one
-    line naming the first that does not."""
+    raises Missing or NoAnswer (asked again) or Wrong (fails at once). 0 when every name holds, else
+    1 with one line naming the first that does not."""
     for name in names:
         for attempt in range(1, tries + 1):
             try:
                 out(judge(name))
                 break
+            except (Missing, NoAnswer) as error:
+                if attempt == tries:
+                    out(f"FAIL: {name}: after {tries} tries, {error}")
+                    return 1
+                out(f"try {attempt} of {tries} for {name}: {error}; again in {wait} seconds")
+                sleep(wait)
             except Wrong as error:
                 out(f"FAIL: {name}: {error}")
                 return 1
             except SHAPE_ERRORS as error:
                 out(f"FAIL: {name}: {_shape(error)}")
                 return 1
-            except Missing as error:
-                if attempt == tries:
-                    out(f"FAIL: {name}: after {tries} tries, {error}")
-                    return 1
-                out(f"try {attempt} of {tries} for {name}: {error}; again in {wait} seconds")
-                sleep(wait)
     return 0
-
-
-def expect(label: str, got: int, want: int, lines: list[str], needle: str, out: Out) -> bool:
-    """One rehearsal case: the exit status it should have, and a text its output must hold."""
-    text = "\n".join(lines)
-    if got == want and needle in text:
-        out(f"rehearsal: {label}: as it should be")
-        return True
-    out(f"rehearsal: {label}: FAIL: exit {got} (want {want}); {needle!r} not in:\n{text}")
-    return False

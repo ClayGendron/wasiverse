@@ -1,6 +1,16 @@
 #![forbid(unsafe_code)]
 //! Registration and shared mount-dispatch helpers for all 46 WASI preview1 functions.
 
+/// The value of an `Ok`, or the call returns the errno of its `Err`.
+macro_rules! or_errno {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(e) => return Ok(e.as_i32()),
+        }
+    };
+}
+
 mod args_env;
 mod clock_rand;
 mod fd;

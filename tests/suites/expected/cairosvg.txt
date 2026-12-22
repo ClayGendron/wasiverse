@@ -1,0 +1,2 @@
+[cairosvg-smoke/no-tmpfile]
+cairosvg/test_api.py::test_formats[PS]

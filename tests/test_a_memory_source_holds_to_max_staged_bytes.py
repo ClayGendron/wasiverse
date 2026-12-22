@@ -19,9 +19,10 @@ import wasiverse
 import wasmtime
 from wasiverse import MemorySource, Mount, _artifacts
 
-from tests._fixtures import REPO_ROOT, _wasiverse_test_env
+from tests._embedding_cases import MemoryProvider
+from tests._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
 
-__all__ = ["_wasiverse_test_env"]
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 PROGRAM = bytes(
     wasmtime.wat2wasm(
@@ -148,3 +149,54 @@ def test_a_session_holds_its_writes_to_the_limit_across_turns(budget_program: An
         wasiverse.open_session(
             "budget", mounts=[_mount({"s": b"x" * (LIMIT + 1)})], max_staged_bytes=LIMIT
         )
+
+
+@pytest.mark.parametrize(
+    ("value", "error", "words"),
+    [
+        (-1, ValueError, "max_staged_bytes must be >= 0; got -1"),
+        ("10", TypeError, "max_staged_bytes must be an int, not str"),
+        (True, TypeError, "max_staged_bytes must be an int, not bool"),
+    ],
+)
+def test_max_staged_bytes_is_refused_as_the_other_limits_are(
+    value: object, error: type[Exception], words: str
+) -> None:
+    with pytest.raises(error) as caught:
+        wasiverse.run("python", ["-c", "pass"], max_staged_bytes=value)  # type: ignore[arg-type]
+    assert str(caught.value) == words
+
+
+def test_a_write_past_max_staged_bytes_is_refused_on_a_provider_mount(
+    artifacts_ready: Path,
+) -> None:
+    source = MemoryProvider()
+    done = wasiverse.run(
+        "python",
+        [
+            "-c",
+            "import errno\n"
+            "try:\n"
+            "    with open('/m/a.bin', 'wb', buffering=0) as f:\n"
+            "        f.write(b'x' * 4096)\n"
+            "    print('kept')\n"
+            "except OSError as e:\n"
+            "    print('refused', errno.errorcode[e.errno])\n",
+        ],
+        mounts=[Mount(source, "/m", writable=True)],
+        max_staged_bytes=1024,
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout == b"refused EFBIG\n"
+    assert "/a.bin" not in source.tree or source.tree["/a.bin"] == b""
+
+
+def test_a_mount_names_what_its_source_serves() -> None:
+    class Handles:
+        """A source that answers by open handle: having `read_at` is what marks it."""
+
+        def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+            return b""
+
+    assert Mount(MemoryProvider(), "/m").kind == "paths"
+    assert Mount(Handles(), "/h").kind == "handles"

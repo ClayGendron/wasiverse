@@ -222,27 +222,22 @@ def options_table(heading: str) -> Table:
 # The checks
 
 
-def test_the_functions_table_lists_every_exported_function() -> None:
-    functions = {n for n, d in declared().items() if d.kind == "function"}
-    listed = [n for t in tables_headed("Function") for n in first_names(t)]
-    assert len(listed) == len(set(listed)), "a function is listed once"
-    assert sorted(set(listed)) == sorted(functions)
-
-
-def test_the_constants_table_lists_every_exported_constant() -> None:
-    constants = {n for n, d in declared().items() if d.kind == "const"}
-    listed = [n for t in tables_headed("Constant") for n in first_names(t)]
-    assert len(listed) == len(set(listed)), "a constant is listed once"
-    assert sorted(set(listed)) == sorted(constants)
-
-
-def test_the_types_tables_list_every_exported_type() -> None:
-    """Every class, interface, and type is a row of a types table, apart from the options an
-    options table lists under its heading."""
-    types = {n for n, d in declared().items() if d.kind in ("class", "interface", "type")}
-    listed = [n for t in tables_headed("Type") for n in first_names(t)]
-    assert len(listed) == len(set(listed)), "a type is listed once"
-    assert sorted(set(listed)) == sorted(types - set(OPTION_TABLES.values()))
+@pytest.mark.parametrize(
+    ("first", "kinds"),
+    [
+        ("Function", ("function",)),
+        ("Constant", ("const",)),
+        ("Type", ("class", "interface", "type")),
+    ],
+    ids=["functions", "constants", "types"],
+)
+def test_the_tables_list_every_export_once(first: str, kinds: tuple[str, ...]) -> None:
+    """Every export is a row of its kind's tables, apart from the options an options table lists
+    under its heading."""
+    exported = {n for n, d in declared().items() if d.kind in kinds}
+    listed = [n for t in tables_headed(first) for n in first_names(t)]
+    assert len(listed) == len(set(listed)), "a name is listed once"
+    assert sorted(set(listed)) == sorted(exported - set(OPTION_TABLES.values()))
 
 
 @pytest.mark.parametrize("heading", list(OPTION_TABLES))

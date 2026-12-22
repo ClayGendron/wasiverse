@@ -17,7 +17,6 @@ support_files = [
     "cairocffi/test_xcb.py",
 ]
 cwd = "tree"
-markers = []
 
 [test_stand_ins]
 pikepdf = "tests/suites/plans/stand-ins/pikepdf.py"
@@ -39,21 +38,18 @@ fuel = 17_000_000_000
 [[expected]]
 id = "no-pikepdf"
 group = "cairocffi-smoke"
-outcome = "failed"
 match = "pikepdf is not in the test kit"
 reason = "these tests read back the PDF files they write with pikepdf, a compiled QPDF binding with no wasm32-wasip1 build; the test-side stand-in raises when one opens a file, and the PDF itself is written (README)"
 
 [[expected]]
 id = "no-ctypes-address"
 group = "cairocffi-smoke"
-outcome = "failed"
 match = "ctypes is unavailable on wasm32-wasi"
 reason = "an ImageSurface over a bytearray takes the buffer's address through ctypes, which the guest's ctypes stand-in cannot give; an array.array works (README)"
 
 [[expected]]
 id = "no-tmpfile"
 group = "cairocffi-smoke"
-outcome = "failed"
 match = "CAIRO_STATUS_TEMP_FILE_ERROR"
 reason = "cairo's PostScript surface writes through a temporary file, which the guest cannot make (wasi-libc has no tmpfile), so a PSSurface raises OSError; PNG, PDF and SVG work (README)"
 
@@ -64,6 +60,5 @@ reason = "cairocffi.pixbuf loads gdk-pixbuf, GLib and GObject at import, which t
 [[expected]]
 id = "no-ctypes-address"
 group = "cairocffi-r"
-outcome = "failed"
 match = "ctypes is unavailable on wasm32-wasi"
 reason = "an ImageSurface over a numpy array takes the array's address through ctypes, which the guest's ctypes stand-in cannot give; an array.array works (README)"

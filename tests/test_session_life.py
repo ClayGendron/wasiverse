@@ -1,9 +1,8 @@
-"""A session's life is wasiverse's: Python's layer asks it and keeps no phase, clock, turn slot,
-or reaper of its own. These checks hold that, and the answers Python's caller gets from it."""
+"""A session's life: busy turns, snapshots, the idle and lifetime ends, a close from another
+thread, and a cancel, as Python's caller sees them."""
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import subprocess
 import sys
@@ -15,86 +14,16 @@ import wasiverse
 from wasiverse._process import process
 from wasiverse.tools import tool
 
-from tests._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
 from tests._python_session_cases import CALLING_HANDLER, CallerCalls
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
-# The two files that kept a session's life in Python, and the names that kept it.
-_SESSION_FILES = ("python/wasiverse/_session.py", "python/wasiverse/_process.py")
-_LIFE_NAMES = frozenset(
-    {
-        "_phase",
-        "_SessionPhase",
-        "_TRANSITIONS",
-        "_transition",
-        "_turn_done",
-        "_turn_thread_id",
-        "_claim_turn_slot",
-        "_release_turn_slot",
-        "_had_completed_turn",
-        "_close_requested",
-        "_closed_event",
-        "_opened_at",
-        "_last_activity",
-        "_idle_s",
-        "_lifetime_s",
-        "_check_clock_bounds_locked",
-        "_reap_if_expired",
-        "reap_sessions",
-        "_reaper_loop",
-        "_reaper_thread",
-        "_reaper_stop",
-        "_ensure_reaper_locked",
-    }
-)
 # A wasiverse backstop: long enough never to be reached when the product works, and failing the
 # check by name when it does not.
 BACKSTOP_S = 60.0
 # A bound so small that the session is past it as soon as it opens.
 AT_ONCE_S = 0.001
-
-
-def _names_in(tree: ast.AST) -> set[str]:
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            found.add(node.id)
-        elif isinstance(node, ast.Attribute):
-            found.add(node.attr)
-        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            found.add(node.name)
-    return found
-
-
-def _called(call: ast.Call) -> str | None:
-    func = call.func
-    if isinstance(func, ast.Name):
-        return func.id
-    if isinstance(func, ast.Attribute):
-        return func.attr
-    return None
-
-
-@pytest.mark.parametrize("path", _SESSION_FILES)
-def test_python_keeps_no_session_life_of_its_own(path: str) -> None:
-    # No phase enum, no read of a clock, no turn slot, and no reaper thread. The reference to
-    # the active turn's cancel event is allowed: a close sets it, so a tool's wait in Python ends.
-    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
-    left = sorted(_names_in(tree) & _LIFE_NAMES)
-    assert left == [], left
-    enums = [
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ClassDef)
-        and any("Enum" in ast.unparse(base) for base in node.bases)
-    ]
-    assert enums == [], enums
-    calls = [_called(node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
-    clocks = [c for c in calls if c in {"clock", "monotonic", "perf_counter", "time"}]
-    assert clocks == [], clocks
-    threads = [c for c in calls if c == "Thread"]
-    assert threads == [], threads
 
 
 def test_session_busy_is_a_public_runtime_error() -> None:

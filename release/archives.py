@@ -18,11 +18,9 @@ bytes depend only on the inputs: a fixed order, one fixed timestamp, no owner na
 header with no name or time. `names` prints one line per row: the target, the archive's name and
 the binary's name, separated by tabs.
 
-Each row also names its npm platform package, by its folder under `crates/wasiverse-node/npm/`,
-and says whether it has a wheel (every row has one). `same` reads one row's packed files, the
-bare binary, the archive, the wheel and the npm package, and passes only when the command inside
-each has the bare binary's SHA-256: one build, one set of bytes, whichever way a user installs it.
-Standard library only.
+`same` reads one row's packed files, the bare binary, the archive, the wheel and the npm
+package, and passes only when the command inside each has the bare binary's SHA-256: one build,
+one set of bytes, whichever way a user installs it. Standard library only.
 """
 
 from __future__ import annotations
@@ -30,7 +28,6 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
-import importlib.util
 import io
 import re
 import sys
@@ -38,25 +35,9 @@ import tarfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 
-
-def _platforms() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "platforms", Path(__file__).resolve().parent / "platforms.py"
-    )
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_TABLE = _platforms().PLATFORMS
-# The platforms the command is published for, by Rust target, as release/platforms.py lists them.
-TARGETS: tuple[str, ...] = tuple(p.target for p in _TABLE)
-
-# Each row's npm platform package, by its folder under crates/wasiverse-node/npm/.
-NPM_FOLDERS: dict[str, str] = {p.target: p.name for p in _TABLE}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from platforms import TARGETS as TARGETS  # noqa: E402
 
 # 1980-01-01 00:00:00 UTC, the earliest time a zip member can carry; tar members carry the same.
 FIXED_EPOCH = 315532800
@@ -93,18 +74,6 @@ def binary_name(version: str, target: str) -> str:
 def member_name(target: str) -> str:
     """The command's name inside its archive."""
     return "wasiverse.exe" if is_windows(target) else "wasiverse"
-
-
-def has_wheel(target: str) -> bool:
-    """Whether the row publishes a wheel: every row does."""
-    _check("0", target)
-    return True
-
-
-def npm_folder(target: str) -> str:
-    """The row's npm platform package, by its folder under crates/wasiverse-node/npm/."""
-    _check("0", target)
-    return NPM_FOLDERS[target]
 
 
 def _sha256(data: bytes) -> str:
@@ -165,24 +134,17 @@ def _command_in_npm(target: str, data: bytes) -> bytes:
         return found.read()
 
 
-def same_binary(
-    target: str, binary: bytes, archive: bytes, npm: bytes, wheel: bytes | None
-) -> list[str]:
+def same_binary(target: str, binary: bytes, archive: bytes, npm: bytes, wheel: bytes) -> list[str]:
     """One line for each packed copy of the command whose SHA-256 is not the bare binary's, or
     that is missing; none when every copy is the same bytes. The wheel's command must also have
-    mode 755 and its RECORD line the bare binary's hash. A row with a wheel must be given it, and
-    a row without one must not."""
+    mode 755 and its RECORD line the bare binary's hash."""
     _check("0", target)
     want = _sha256(binary)
     copies: list[tuple[str, bytes, Callable[[str, bytes], bytes]]] = [
         ("archive", archive, _command_in_archive),
         ("npm package", npm, _command_in_npm),
+        ("wheel", wheel, _command_in_wheel),
     ]
-    if has_wheel(target) != (wheel is not None):
-        what = "has a wheel and none was given" if has_wheel(target) else "has no wheel"
-        return [f"{target} {what}"]
-    if wheel is not None:
-        copies.append(("wheel", wheel, _command_in_wheel))
     problems = []
     for what, data, read in copies:
         try:
@@ -281,16 +243,18 @@ def main(argv: list[str] | None = None) -> int:
         pack.add_argument(f"--{flag}", type=Path, required=True)
     same = sub.add_parser("same", help="check one row's packed copies of the command")
     same.add_argument("--target", required=True)
-    for flag in ("binary", "archive", "npm"):
+    for flag in ("binary", "archive", "npm", "wheel"):
         same.add_argument(f"--{flag}", type=Path, required=True)
-    same.add_argument("--wheel", type=Path)
     ns = parser.parse_args(argv)
     try:
         if ns.cmd == "same":
             binary = ns.binary.read_bytes()
-            wheel = ns.wheel.read_bytes() if ns.wheel else None
             problems = same_binary(
-                ns.target, binary, ns.archive.read_bytes(), ns.npm.read_bytes(), wheel
+                ns.target,
+                binary,
+                ns.archive.read_bytes(),
+                ns.npm.read_bytes(),
+                ns.wheel.read_bytes(),
             )
             for line in problems:
                 print(f"archives: {ns.target}: {line}", file=sys.stderr)

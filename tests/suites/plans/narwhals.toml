@@ -10,7 +10,6 @@ stage_folders = ["tests"]
 support_files = ["pyproject.toml"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 args = ["--runslow", "--constructors=pandas,pandas[nullable]"]
 opt_in_skips = ["need --runslow option to run"]
 
@@ -45,28 +44,24 @@ fuel = 230_000_000_000
 [[expected]]
 id = "no-ctypes"
 group = "narwhals-r"
-outcome = "failed"
 match = "ctypes is unavailable|dlopen|CDLL"
 reason = "the ctypes stand-in loads no library (README)"
 
 [[expected]]
 id = "no-mmap"
 group = "narwhals-r"
-outcome = "failed"
 match = "mmap is unavailable|No module named 'mmap'|^AssertionError: False is not true$"
 reason = "no mmap: the stand-in raises OSError (README); xlrd opens a workbook with mmap, so a test that checks the error a bad workbook raises sees mmap's"
 
 [[expected]]
 id = "no-terminal-size"
 group = "narwhals-r"
-outcome = "failed"
 match = "has no attribute 'get_terminal_size'"
 reason = "WASI has no os.get_terminal_size (README)"
 
 [[expected]]
 id = "wasm32-int32"
 group = "narwhals-r"
-outcome = "failed"
 match = "Mismatch at index \\d+, key a: -?\\d+ != \\d+"
 reason = "numpy's default integer is 32 bits on wasm32, so a cumulative sum narwhals expects in 64 bits wraps (README)"
 

@@ -76,48 +76,22 @@ pub fn serving<R>(owner: u64, server: Server, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Everything a run and a session share, read from `o`.
-struct Shared {
-    env: BTreeMap<String, String>,
-    grants: Vec<Grant>,
-    mounts: Vec<Mount>,
-    max_staged_bytes: Option<usize>,
-    root: Option<Root>,
-    cwd: Option<String>,
-    import_path: Vec<String>,
-    local_imports: bool,
-    host: Option<OnHostCall>,
-    tools: Vec<Tool>,
-    gate: Option<Gate>,
-    determinism: Determinism,
-    results: Results,
-}
-
-fn shared(o: &Value, owner: u64) -> napi::Result<Shared> {
-    let env = match o.get("env") {
-        None | Some(Value::Null) => BTreeMap::new(),
-        Some(v) => serde_json::from_value(v.clone())
-            .map_err(|_| invalid("env must be an object of strings"))?,
-    };
-    let mounts = mounts(o, owner)?;
-    let max_staged_bytes = limit_usize(o, "maxStagedBytes", None)?;
-    let tools = tools(o)?;
-    let gate = o
-        .get("gate")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        .then(|| Gate::new(|_| Ok(true)));
-    let host = o
-        .get("onHostCall")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        .then(|| OnHostCall::new(|_| None));
-    Ok(Shared {
-        env,
-        grants: grants(o)?,
-        mounts,
-        max_staged_bytes,
-        root: match o.get("root") {
+/// Read the options a run and a session share from `$o` into `$opts`, a limit left out being
+/// `$d`'s. The served mounts belong to `$owner`. The two types name these fields alike.
+macro_rules! shared {
+    ($opts:ident, $d:ident, $o:ident, $owner:expr) => {
+        $opts.env = match $o.get("env") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|_| invalid("env must be an object of strings"))?,
+        };
+        $opts.mounts = mounts($o, $owner)?;
+        $opts.max_staged_bytes = limit_usize($o, "maxStagedBytes", None)?;
+        $opts.tools = tools($o)?;
+        $opts.gate = on($o, "gate").then(|| Gate::new(|_| Ok(true)));
+        $opts.on_host_call = on($o, "onHostCall").then(|| OnHostCall::new(|_| None));
+        $opts.grants = grants($o)?;
+        $opts.root = match $o.get("root") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => None,
             Some(Value::Bool(true)) => Some(Root::Private),
             Some(Value::String(path)) => Some(Root::Folder(PathBuf::from(path))),
@@ -126,30 +100,33 @@ fn shared(o: &Value, owner: u64) -> napi::Result<Shared> {
                     "root must be true, false, null, or a folder's path",
                 ));
             }
-        },
-        cwd: text(o, "cwd").map(str::to_string),
-        import_path: strings(o, "importPath")?,
-        local_imports: o
-            .get("localImports")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        host,
-        tools,
-        gate,
-        determinism: determinism(o.get("determinism"))?,
-        results: results(o)?,
-    })
+        };
+        $opts.cwd = text($o, "cwd").map(str::to_string);
+        $opts.import_path = strings($o, "importPath")?;
+        $opts.local_imports = on($o, "localImports");
+        $opts.determinism = determinism($o.get("determinism"))?;
+        $opts.results = results($o)?;
+        $opts.max_memory_bytes = limit_usize($o, "maxMemoryBytes", $d.max_memory_bytes)?;
+        $opts.max_fuel = limit($o, "maxFuel", $d.max_fuel)?;
+        $opts.max_output_bytes = limit_usize($o, "maxOutputBytes", $d.max_output_bytes)?;
+        $opts.max_file_calls = limit($o, "maxFileCalls", $d.max_file_calls)?;
+        $opts.max_open_files = limit_usize($o, "maxOpenFiles", $d.max_open_files)?;
+        $opts.max_host_call_bytes = limit_usize($o, "maxHostCallBytes", $d.max_host_call_bytes)?;
+        $opts.max_tool_requests = limit($o, "maxToolRequests", $d.max_tool_requests)?;
+        $opts.max_tool_request_bytes =
+            limit_usize($o, "maxToolRequestBytes", $d.max_tool_request_bytes)?;
+    };
+}
+
+/// Whether the switch `name` is on.
+fn on(o: &Value, name: &str) -> bool {
+    o.get(name).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// Python's results: `results: true` for its last value and each `display()`, and `figures: true`
 /// with it for each figure shown too.
 fn results(o: &Value) -> napi::Result<Results> {
-    let flag = |name: &str| match o.get(name) {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(invalid(format!("{name} must be true or false"))),
-    };
-    match (flag("results")?, flag("figures")?) {
+    match (on(o, "results"), on(o, "figures")) {
         (false, false) => Ok(Results::Off),
         (true, false) => Ok(Results::Values),
         (true, true) => Ok(Results::Figures),
@@ -182,7 +159,7 @@ fn grants(o: &Value) -> napi::Result<Vec<Grant>> {
                 )));
             };
             let mut grant = Grant::read_only(PathBuf::from(host), sandbox);
-            grant.writable = g.get("writable").and_then(Value::as_bool).unwrap_or(false);
+            grant.writable = on(g, "writable");
             Ok(grant)
         })
         .collect()
@@ -197,7 +174,6 @@ fn mounts(o: &Value, owner: u64) -> napi::Result<Vec<Mount>> {
     let mut out = Vec::with_capacity(list.len());
     for m in list {
         let sandbox_path = text(m, "sandboxPath").unwrap_or_default().to_string();
-        let writable = m.get("writable").and_then(Value::as_bool).unwrap_or(false);
         let source = match text(m, "kind") {
             Some("memory") => {
                 let mut files = BTreeMap::new();
@@ -223,7 +199,7 @@ fn mounts(o: &Value, owner: u64) -> napi::Result<Vec<Mount>> {
             })),
             _ => return Err(invalid(format!("mount '{sandbox_path}' has no kind"))),
         };
-        out.push(if writable {
+        out.push(if on(m, "writable") {
             Mount::writable(source, sandbox_path)
         } else {
             Mount::read_only(source, sandbox_path)
@@ -272,7 +248,7 @@ fn tools(o: &Value) -> napi::Result<Vec<Tool>> {
                     }
                 }
             }
-            let flag = |f: &str| t.get(f).and_then(Value::as_bool).unwrap_or(false);
+            let flag = |f| on(t, f);
             b.validates_input(flag("validatesInput"))
                 .read_only(flag("readOnly"))
                 .destructive(flag("destructive"))
@@ -291,11 +267,7 @@ fn determinism(d: Option<&Value>) -> napi::Result<Determinism> {
     let Some(d) = d.filter(|d| d.is_object()) else {
         return Ok(d0);
     };
-    let flag = |f: &str, default: bool| match d.get(f) {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(invalid(format!("determinism.{f} must be true or false"))),
-    };
+    let flag = |f: &str, default: bool| d.get(f).and_then(Value::as_bool).unwrap_or(default);
     let ns = |f: &str| match d.get(f).filter(|v| !v.is_null()) {
         Some(v) => u64_of(v, &format!("determinism.{f}")).map(Some),
         None => Ok(None),
@@ -305,10 +277,10 @@ fn determinism(d: Option<&Value>) -> napi::Result<Determinism> {
     fixed.realtime_start_ns = ns("realtimeStartNs")?;
     fixed.monotonic_start_ns = ns("monotonicStartNs")?;
     fixed.tick_per_call_ns = ns("tickPerCallNs")?.unwrap_or(d0.tick_per_call_ns);
-    fixed.advance_on_poll_sleep = flag("advanceOnPollSleep", d0.advance_on_poll_sleep)?;
-    fixed.sort_readdir = flag("sortReaddir", d0.sort_readdir)?;
-    fixed.normalize_filestat = flag("normalizeFilestat", d0.normalize_filestat)?;
-    fixed.canonicalize_nans = flag("canonicalizeNans", d0.canonicalize_nans)?;
+    fixed.advance_on_poll_sleep = flag("advanceOnPollSleep", d0.advance_on_poll_sleep);
+    fixed.sort_readdir = flag("sortReaddir", d0.sort_readdir);
+    fixed.normalize_filestat = flag("normalizeFilestat", d0.normalize_filestat);
+    fixed.canonicalize_nans = flag("canonicalizeNans", d0.canonicalize_nans);
     Ok(fixed)
 }
 
@@ -341,11 +313,10 @@ fn seed(hex: &str) -> napi::Result<[u8; 32]> {
     Ok(out)
 }
 
-fn keep(o: &Value) -> napi::Result<OutputKeep> {
-    match text(o, "outputKeep").unwrap_or("head") {
-        "head" => Ok(OutputKeep::Head),
-        "tail" => Ok(OutputKeep::Tail),
-        other => Err(invalid(format!("invalid outputKeep '{other}'"))),
+fn keep(o: &Value) -> OutputKeep {
+    match text(o, "outputKeep") {
+        Some("tail") => OutputKeep::Tail,
+        _ => OutputKeep::Head,
     }
 }
 
@@ -354,10 +325,7 @@ fn stdin(o: &Value) -> napi::Result<Vec<u8>> {
 }
 
 fn streams(o: &Value) -> Option<OnOutput> {
-    o.get("streamOutput")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        .then(|| OnOutput::new(|_| {}))
+    on(o, "streamOutput").then(|| OnOutput::new(|_| {}))
 }
 
 /// The bytes the writable mounts of a run or a session with options `o` may hold together, the
@@ -373,43 +341,21 @@ pub fn staged_bytes_limit(o: &Value) -> napi::Result<usize> {
 /// A run's options.
 pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
     let d = RunOptions::default();
-    let s = shared(o, 0)?;
     let mut opts = RunOptions::default();
+    shared!(opts, d, o, 0);
     opts.entrypoint = match text(o, "entrypoint") {
         None | Some("command") => Entrypoint::Command,
         Some("reactor") => Entrypoint::Reactor,
         Some(name) => Entrypoint::Export(name.to_string()),
     };
-    opts.env = s.env;
     opts.stdin = stdin(o)?;
-    opts.grants = s.grants;
-    opts.mounts = s.mounts;
-    opts.root = s.root;
-    opts.cwd = s.cwd;
-    opts.import_path = s.import_path;
-    opts.local_imports = s.local_imports;
-    opts.max_memory_bytes = limit_usize(o, "maxMemoryBytes", d.max_memory_bytes)?;
     opts.timeout = millis(o, "timeoutMs", d.timeout)?;
-    opts.max_fuel = limit(o, "maxFuel", d.max_fuel)?;
-    opts.max_output_bytes = limit_usize(o, "maxOutputBytes", d.max_output_bytes)?;
-    opts.output_keep = keep(o)?;
-    opts.max_file_calls = limit(o, "maxFileCalls", d.max_file_calls)?;
-    opts.max_open_files = limit_usize(o, "maxOpenFiles", d.max_open_files)?;
-    opts.max_host_call_bytes = limit_usize(o, "maxHostCallBytes", d.max_host_call_bytes)?;
-    opts.max_staged_bytes = s.max_staged_bytes;
-    opts.on_host_call = s.host;
-    opts.tools = s.tools;
-    opts.gate = s.gate;
-    opts.max_tool_requests = limit(o, "maxToolRequests", d.max_tool_requests)?;
-    opts.max_tool_request_bytes = limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?;
+    opts.output_keep = keep(o);
     opts.on_output = streams(o);
-    opts.determinism = s.determinism;
-    opts.results = s.results;
-    opts.allow_host_call = match o.get("allowHostCall") {
-        None | Some(Value::Null) => d.allow_host_call,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(invalid("allowHostCall must be true or false")),
-    };
+    opts.allow_host_call = o
+        .get("allowHostCall")
+        .and_then(Value::as_bool)
+        .unwrap_or(d.allow_host_call);
     opts.max_wasm_bytes = limit_usize(o, "maxWasmBytes", d.max_wasm_bytes)?;
     opts.max_wasm_function_cost = limit(o, "maxWasmFunctionCost", d.max_wasm_function_cost)?;
     Ok(opts)
@@ -419,56 +365,39 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
 /// close serves them.
 pub fn session_options(o: &Value, owner: u64) -> napi::Result<SessionOptions> {
     let d = SessionOptions::default();
-    let s = shared(o, owner)?;
-    let shutdown_timeout = match o.get("shutdownTimeoutMs") {
-        None => d.shutdown_timeout,
-        Some(v) => match v.as_f64() {
-            Some(ms) if ms.is_finite() && ms >= 0.0 => duration_of_ms("shutdownTimeoutMs", ms)?,
-            _ => return Err(invalid("shutdownTimeoutMs must be finite and not negative")),
-        },
-    };
     let mut opts = SessionOptions::default();
-    opts.env = s.env;
-    opts.grants = s.grants;
-    opts.mounts = s.mounts;
-    opts.root = s.root;
-    opts.cwd = s.cwd;
-    opts.import_path = s.import_path;
-    opts.local_imports = s.local_imports;
-    opts.max_memory_bytes = limit_usize(o, "maxMemoryBytes", d.max_memory_bytes)?;
+    shared!(opts, d, o, owner);
     // One option limits each turn and the making of a snapshot alike. Left out, each has its
     // own default.
     if let Some(named) = timeout_named(o)? {
         opts.timeout = named;
         opts.snapshot_timeout = named;
     }
-    opts.max_fuel = limit(o, "maxFuel", d.max_fuel)?;
-    opts.max_output_bytes = limit_usize(o, "maxOutputBytes", d.max_output_bytes)?;
-    opts.max_file_calls = limit(o, "maxFileCalls", d.max_file_calls)?;
-    opts.max_open_files = limit_usize(o, "maxOpenFiles", d.max_open_files)?;
-    opts.max_host_call_bytes = limit_usize(o, "maxHostCallBytes", d.max_host_call_bytes)?;
-    opts.max_staged_bytes = s.max_staged_bytes;
-    opts.on_host_call = s.host;
-    opts.tools = s.tools;
-    opts.gate = s.gate;
-    opts.max_tool_requests = limit(o, "maxToolRequests", d.max_tool_requests)?;
-    opts.max_tool_request_bytes = limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?;
-    opts.determinism = s.determinism;
-    opts.results = s.results;
     opts.idle_timeout = millis(o, "idleTimeoutMs", d.idle_timeout)?;
     opts.lifetime = millis(o, "lifetimeMs", d.lifetime)?;
-    opts.shutdown_timeout = shutdown_timeout;
+    opts.shutdown_timeout = match o.get("shutdownTimeoutMs") {
+        None => d.shutdown_timeout,
+        Some(v) => match v.as_f64() {
+            Some(ms) if ms.is_finite() && ms >= 0.0 => duration_of_ms("shutdownTimeoutMs", ms)?,
+            _ => return Err(invalid("shutdownTimeoutMs must be finite and not negative")),
+        },
+    };
     Ok(opts)
 }
 
-/// A timeout as the caller left it, for a session or a turn: a field left out names none,
-/// `null` lifts it, and a value sets it.
+/// A limit a turn or a session names itself: one left out is `None`, and `read` takes `null`,
+/// which lifts it, or a value, which sets it.
+fn named<T>(
+    o: &Value,
+    field: &str,
+    read: impl FnOnce() -> napi::Result<T>,
+) -> napi::Result<Option<T>> {
+    o.get(field).map(|_| read()).transpose()
+}
+
+/// The time limit a turn or a session names, read as [`named`] reads one.
 fn timeout_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
-    match o.get("timeoutMs") {
-        None => Ok(None),
-        Some(Value::Null) => Ok(Some(None)),
-        Some(_) => Ok(Some(millis(o, "timeoutMs", None)?)),
-    }
+    named(o, "timeoutMs", || millis(o, "timeoutMs", None))
 }
 
 /// The time making a snapshot with these session options may take, in milliseconds; `None`
@@ -480,19 +409,14 @@ pub fn snapshot_deadline_ms(o: &Value) -> napi::Result<Option<f64>> {
 
 /// A turn's options: a limit left out is the session's, and `null` lifts it for this turn.
 pub fn turn_options(o: &Value) -> napi::Result<TurnOptions> {
-    let lifted = |field: &str| o.get(field).map(|v| v.is_null());
     let mut turn = TurnOptions::default();
     turn.stdin = stdin(o)?;
     turn.timeout = timeout_named(o)?;
-    turn.max_fuel = match lifted("maxFuel") {
-        None => None,
-        Some(_) => Some(limit(o, "maxFuel", None)?),
-    };
-    turn.max_output_bytes = match lifted("maxOutputBytes") {
-        None => None,
-        Some(_) => Some(limit_usize(o, "maxOutputBytes", None)?),
-    };
-    turn.output_keep = keep(o)?;
+    turn.max_fuel = named(o, "maxFuel", || limit(o, "maxFuel", None))?;
+    turn.max_output_bytes = named(o, "maxOutputBytes", || {
+        limit_usize(o, "maxOutputBytes", None)
+    })?;
+    turn.output_keep = keep(o);
     turn.on_output = streams(o);
     Ok(turn)
 }

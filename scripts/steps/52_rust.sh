@@ -162,8 +162,8 @@ dropped=$(sed -n 's/^keep: [0-9]* kept, \([0-9]*\) dropped.*/\1/p' "$R/keep.log"
 
 # 8. The direct WASI imports, each routed through __wasi_random_get, which the reactor's link
 # wraps; anything else the link's inputs do not define stops the step.
-SYSROOT="$CSDK/share/wasi-sysroot/lib/wasm32-wasip1"
-set -- "$CSDK"/lib/clang/*/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a
+SYSROOT="$SDK/share/wasi-sysroot/lib/wasm32-wasip1"
+set -- "$SDK"/lib/clang/*/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a
 BUILTINS=$1
 RUNTIME="$SYSROOT/libc.a $SYSROOT/eh/libc++abi.a $SYSROOT/eh/libunwind.a $SYSROOT/libsetjmp.a $SYSROOT/libwasi-emulated-mman.a $BUILTINS"
 for lib in $RUNTIME; do

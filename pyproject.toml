@@ -23,7 +23,7 @@ dev = [
     "wasmtime>=51,<52",
 ]
 # The release workflow's linters, run on its YAML and on the shell of every `run:` step by
-# wasiverse-ci.yml's lint job: actionlint, shellcheck (which actionlint calls on each step when
+# build.yml's lint job: actionlint, shellcheck (which actionlint calls on each step when
 # it is on the path) and pyyaml, which the checks of the workflows read them with. Pinned exactly,
 # since a linter release changes which lines are errors.
 release-lint = [
@@ -48,10 +48,9 @@ target-version = "py311"
 # release/, the guest package (recipes/guest/) and scripts/. The guest package stays compatible
 # with Python 3.11, since checks load it on the host's Python. The rest of recipes/ is other
 # projects' shapes (stand-ins, shims, patches) and is left alone; its files are named one by one,
-# since ruff's `recipes/*.py` would also match inside recipes/guest/. Four scripts are left out
-# for good: two measurements of native speed and the two tools that regenerate the OpenBLAS
-# patch, each run by hand, never by the build. wasi-python/ is the older product, linted by its
-# own project file.
+# since ruff's `recipes/*.py` would also match inside recipes/guest/. One script keeps the lines it
+# was written with, the rewrite of OpenBLAS. wasi-python/ is the older product, linted by its own
+# project file.
 src = ["recipes/guest", "scripts", "release"]
 extend-exclude = [
     "recipes/mmap_stub.py",
@@ -59,10 +58,7 @@ extend-exclude = [
     "recipes/reactor_bootstrap.py",
     "recipes/ctypes_stand_in",
     "recipes/patches",
-    "scripts/bench_native.py",
-    "scripts/bench_native_pandas.py",
     "scripts/openblas_make_void.py",
-    "scripts/audit_openblas_void.py",
     "build",
     "downloads",
     "context",

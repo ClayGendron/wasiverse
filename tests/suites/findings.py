@@ -4,10 +4,20 @@ findings, so a log line tells two different failures apart at a glance."""
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 
 from tests.suites import places
 
 LINE_REF = re.compile(r":\d+(?=[:\s]|$)")
+
+
+@dataclass
+class Check:
+    kind: str
+    name: str
+    ok: bool
+    detail: str = ""
+    found: list[str] = field(default_factory=list)  # what the check found, recorded in full
 
 
 def digest(found: list[str]) -> str:
@@ -17,18 +27,9 @@ def digest(found: list[str]) -> str:
     return places.sha256_bytes(text.encode())[:12]
 
 
-def report(found: list[str], what: str = "findings") -> str:
+def report(found: list[str], what: str) -> str:
+    """One line, or nothing when nothing was found."""
+    if not found:
+        return ""
     shown = "; ".join(found[:5]) + (f"; +{len(found) - 5} more" if len(found) > 5 else "")
     return f"{what}: {len(found)} finding(s), digest {digest(found)}: {shown}"
-
-
-# The prefix of a class check's second line: every member its list gained and lost.
-MOVED = "moved: "
-
-
-def moved(found: list[str]) -> str:
-    """Every `+id` and `-id` of a class's findings, none cut, or "" when there are none. The
-    report's first line shows five findings, and the members come first, so without this line a
-    log would name none of the tests a list needs."""
-    moves = [f for f in found if f.startswith(("+", "-"))]
-    return MOVED + "; ".join(moves) if moves else ""

@@ -9,7 +9,6 @@ wheel = "python_dateutil-2.9.0.post0-py2.py3-none-any.whl"
 stage_folders = ["tests", "docs/exercises/solutions"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 kit_extra = ["freezegun"]
 
 [groups.python-dateutil-smoke]
@@ -26,14 +25,12 @@ fuel = 76_000_000_000
 [[expected]]
 id = "no-tzset"
 group = "python-dateutil-r"
-outcome = "failed"
 match = "has no attribute 'tzset'"
 reason = "WASI has no time.tzset, and the guest no host zoneinfo; zones come from tzdata in the zip (README)"
 
 [[expected]]
 id = "tz-cache"
 group = "python-dateutil-r"
-outcome = "failed"
 match = "tzstr\\('JST-\\d+'\\) is not tzstr|tzfile\\('[\\w/]+'\\) is not tzfile|tzfile\\('[\\w/]+'\\) is None"
 reason = "dateutil's gettz cache tests expect a zone rebuilt, or collected, once its cache is cleared or its last reference dropped; in the guest the same object comes back (README)"
 

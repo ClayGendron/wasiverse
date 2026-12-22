@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use wasiverse::Wasiverse;
-use wasiverse::internal::CacheConfig;
+use wasiverse::internal::{self, ArtifactStore, CacheConfig, PoolConfig};
 use wasiverse_catalog::CatalogManifest;
 
 /// Pop the next argument value for flag `name`, returning an error message if missing.
@@ -65,6 +65,25 @@ pub fn resolve_cache_config(
         allow_system_cache: system_cache,
         ..CacheConfig::default()
     })
+}
+
+/// The engine's settings for a command: nothing pooled, compiled for `cpu_profile`.
+pub fn pool_config(cpu_profile: &str) -> PoolConfig {
+    let mut pool = PoolConfig::on_demand();
+    pool.cpu_profile = cpu_profile.to_string();
+    pool
+}
+
+/// The `Wasiverse` over the store in `store_dir` with the catalog `manifest`.
+pub fn open_front_door(
+    manifest: CatalogManifest,
+    store_dir: PathBuf,
+    cache: CacheConfig,
+    cpu_profile: &str,
+) -> Result<Wasiverse, String> {
+    let store = ArtifactStore::new(store_dir, manifest);
+    internal::from_parts(store, pool_config(cpu_profile), cache)
+        .map_err(|e| format!("engine init failed: {e}"))
 }
 
 /// Whether a catalog of the caller's own may put the compiled modules it pins into the cache, by

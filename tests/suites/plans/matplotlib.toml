@@ -21,7 +21,6 @@ stage_folders = [
 support_files = ["lib/matplotlib/cm.pyi"]
 support_packages = ["lib/matplotlib/testing"]
 cwd = "/tmp/work"
-markers = []
 
 [package_paths]
 "matplotlib" = "lib/matplotlib"
@@ -191,55 +190,41 @@ reason = "every test starts a subprocess (no processes on WASI)"
 [[expected]]
 id = "no-processes"
 group = "matplotlib-mathtext"
-outcome = "failed"
 match = 'does not support processes'
 reason = "no processes: subprocess is unavailable on WASI"
 
 [[expected]]
 id = "no-threads"
 group = "matplotlib-render-2a"
-outcome = "failed"
 match = "can't start new thread"
 reason = "no threads: starting one raises RuntimeError (README)"
 
 [[expected]]
 id = "no-processes"
 group = "matplotlib-rest-a"
-outcome = "failed"
 match = 'does not support processes|^AssertionError: assert False$'
 reason = "no processes: subprocess is unavailable on WASI; test_movie_writer_registry needs an executable on PATH"
 
 [[expected]]
 id = "wasi-errno-values"
 group = "matplotlib-rest-a"
-outcome = "failed"
 match = 'Regex pattern did not match'
 reason = "a WASI errno is WASI's number: a missing path is [Errno 44], where test_movie_writer_invalid_path expects Linux's [Errno 2] off emscripten"
 
 [[expected]]
 id = "stage-layout"
 group = "matplotlib-rest-a"
-outcome = "failed"
 match = '^AssertionError: assert not True$'
 reason = "the judge stages matplotlib's tests outside the product's package folder, so a warning is attributed to the test file under the stage's lib/matplotlib"
 
 [[expected]]
 id = "no-processes"
 group = "matplotlib-rest-b1"
-outcome = "failed"
 match = 'does not support processes'
 reason = "no processes: subprocess is unavailable on WASI"
 
 [[expected]]
-id = "no-fp-exceptions"
-group = "matplotlib-rest-b1"
-outcome = "failed"
-match = "DID NOT RAISE <class 'numpy.linalg.LinAlgError'>"
-reason = "wasm32 has no floating-point exception flags: numpy.linalg raised no LinAlgError for a singular matrix until numpy's own signals were kept in software, which emptied this class"
-
-[[expected]]
 id = "no-processes"
 group = "matplotlib-rest-b2"
-outcome = "failed"
 match = 'does not support processes'
 reason = "no processes: subprocess is unavailable on WASI"

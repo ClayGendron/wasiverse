@@ -87,16 +87,10 @@ def job_argv(job: str, *more: str) -> list[str]:
     return [f"/jobs/{job}.py", "/data", "/out", *more]
 
 
-def run_job(
-    job: str, root: Path, *more: str, writable: bool = True, **options: Any
-) -> wasiverse.Completed:
-    """Run a job placed under `root`: as the program's own writable `/`, or, with `writable`
-    false, each of its folders granted read-only and nothing writable."""
+def run_job(job: str, root: Path, *more: str, **options: Any) -> wasiverse.Completed:
+    """Run a job placed under `root`, which is the program's own writable `/`."""
     require_staged_python_set()
-    if writable:
-        return wasiverse.run("python", job_argv(job, *more), root=root, **options)
-    grants = [wasiverse.Grant(str(p), f"/{p.name}") for p in sorted(root.iterdir()) if p.is_dir()]
-    return wasiverse.run("python", job_argv(job, *more), grants=grants, **options)
+    return wasiverse.run("python", job_argv(job, *more), root=root, **options)
 
 
 def rendered(done: wasiverse.Completed, out: Path) -> bytes:

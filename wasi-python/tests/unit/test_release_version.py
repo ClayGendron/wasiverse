@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import needs, paths
+from harness import paths
 
 _spec = importlib.util.spec_from_file_location(
     "release_version", paths.PROJECT / "release" / "version.py"
@@ -355,7 +355,7 @@ def _attest_command(workflow: str, tag_version: str, repository: str) -> str:
     logical = body.replace("\\\n", " ").splitlines()
     lines = [line for line in logical if line.startswith("gh attestation verify")]
     assert len(lines) == 1, lines
-    line = lines[0].replace('"$asset"', "<asset>")
+    line = lines[0].replace('"$file"', "<asset>")
     line = re.sub(r"\$GITHUB_REPOSITORY\b", repository, line)
     line = re.sub(r"\$GITHUB_REF\b", f"refs/tags/v{tag_version}", line)
     return _one_line(line.replace('"', ""))
@@ -369,14 +369,12 @@ def _note_command(note: str) -> str:
 def test_the_verify_note_is_the_command_the_attest_job_runs() -> None:
     """The release notes tell users to run the command the release's attest job runs before it
     publishes, so an edit to either side, or a rename of the repository, fails here first."""
-    needs.need("release workflow")
     repo = "ClayGendron/wasi-python"
     want = _attest_command(RELEASE_YML.read_text(), "0.2.0", repo)
     assert _note_command(version.verify_note("0.2.0", repo)) == want
 
 
 def test_a_changed_flag_in_the_attest_job_breaks_the_equality() -> None:
-    needs.need("release workflow")
     text = RELEASE_YML.read_text()
     flag = "--deny-self-hosted-runners"
     assert text.count(flag) == 1

@@ -533,23 +533,52 @@ fn type_name<'n>(name: &'n str, s: &Value) -> &'n str {
 /// How `x` compares with `b`, exactly, whatever mix of integers and floats they are.
 fn compare(x: &Value, b: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
+    let as_int = |v: &Value| match v {
+        Value::BigInt(t) => t.parse().map(Value::Int).ok(),
+        _ => None,
+    };
+    if let Some(x) = as_int(x) {
+        return compare(&x, b);
+    }
+    if let Some(b) = as_int(b) {
+        return compare(x, &b);
+    }
     match (x, b) {
         (Value::Int(a), Value::Int(c)) => a.cmp(c),
         (Value::Int(a), Value::Float(f)) => int_vs_float(*a, *f),
         (Value::Float(f), Value::Int(c)) => int_vs_float(*c, *f).reverse(),
-        _ => {
-            let (a, c) = (as_f64(x), as_f64(b));
-            a.partial_cmp(&c).unwrap_or(Ordering::Equal)
-        }
+        (Value::Float(a), Value::Float(c)) => a.partial_cmp(c).unwrap_or(Ordering::Equal),
+        (Value::Float(f), _) if f.is_infinite() => f.total_cmp(&0.0),
+        (_, Value::Float(f)) if f.is_infinite() => 0.0_f64.total_cmp(f),
+        // One side is a `BigInt`, which is past the range of an `Int`. A float that large has no
+        // fraction, so whole digits decide.
+        _ => by_digits(&digits(x), &digits(b)),
     }
 }
 
-fn as_f64(v: &Value) -> f64 {
+/// A finite number's sign and whole digits.
+fn digits(v: &Value) -> String {
     match v {
-        Value::Int(i) => *i as f64,
-        Value::Float(f) => *f,
-        Value::BigInt(t) => t.parse().unwrap_or(0.0),
-        _ => 0.0,
+        Value::Int(i) => i.to_string(),
+        Value::BigInt(t) => t.clone(),
+        Value::Float(f) => format!("{:.0}", f.trunc()),
+        _ => "0".to_owned(),
+    }
+}
+
+fn by_digits(x: &str, b: &str) -> std::cmp::Ordering {
+    fn split(t: &str) -> (bool, &str) {
+        let (negative, digits) = t.strip_prefix('-').map_or((false, t), |d| (true, d));
+        let digits = digits.trim_start_matches('0');
+        (negative && !digits.is_empty(), digits)
+    }
+    let ((x_negative, x), (b_negative, b)) = (split(x), split(b));
+    let size = x.len().cmp(&b.len()).then_with(|| x.cmp(b));
+    match (x_negative, b_negative) {
+        (false, false) => size,
+        (true, true) => size.reverse(),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
     }
 }
 
@@ -952,6 +981,71 @@ mod tests {
             check(r#"{"n":1,"tags":["a","a"]}"#).unwrap(),
             "argument tags: the items must be unique; item 1 repeats one"
         );
+    }
+
+    #[test]
+    fn a_bound_holds_exactly_past_what_a_float_can_tell_apart() {
+        let refused = |keyword: &str, bound: &str, value: &str| {
+            let s = schema(&format!(
+                r#"{{"type":"object","properties":{{"n":{{"type":"number","{keyword}":{bound}}}}}}}"#
+            ));
+            let args = Value::parse(&format!(r#"{{"n":{value}}}"#)).unwrap();
+            Validator::new(&s).check(&args).is_some()
+        };
+        let most = "9223372036854775807";
+        let above = "9223372036854775808";
+        assert!(!refused("maximum", most, most));
+        assert!(refused("maximum", most, above));
+        assert!(refused("minimum", above, most));
+        assert!(refused(
+            "minimum",
+            "-9223372036854775808",
+            "-9223372036854775809"
+        ));
+        assert!(!refused("maximum", above, above));
+        assert!(refused("exclusiveMaximum", above, above));
+        assert!(refused(
+            "maximum",
+            "18446744073709551616",
+            "18446744073709551617"
+        ));
+        assert!(refused(
+            "maximum",
+            "-18446744073709551617",
+            "-18446744073709551616"
+        ));
+        assert!(refused(
+            "maximum",
+            "18446744073709551616",
+            "100000000000000000000"
+        ));
+        let infinite = Value::Float(f64::INFINITY);
+        let long = Value::BigInt("9".repeat(400));
+        assert!(compare(&infinite, &long).is_gt() && compare(&long, &infinite).is_lt());
+        let least = Value::Float(f64::NEG_INFINITY);
+        assert!(compare(&least, &long).is_lt() && compare(&long, &least).is_gt());
+        // The float 1.8446744073709552e19 is 2 to the 64th, exactly.
+        assert!(!refused(
+            "maximum",
+            "1.8446744073709552e19",
+            "18446744073709551616"
+        ));
+        assert!(refused(
+            "maximum",
+            "1.8446744073709552e19",
+            "18446744073709551617"
+        ));
+        assert!(refused(
+            "minimum",
+            "18446744073709551617",
+            "1.8446744073709552e19"
+        ));
+        assert!(!refused("maximum", "1e300", "18446744073709551617"));
+        // A Rust caller can write a small number as a `BigInt`.
+        let five = Value::big_int("5").unwrap();
+        let halfway = Value::Float(5.5);
+        assert!(compare(&five, &halfway).is_lt() && compare(&halfway, &five).is_gt());
+        assert!(compare(&Value::big_int("-5").unwrap(), &Value::Float(-5.5)).is_gt());
     }
 
     #[test]

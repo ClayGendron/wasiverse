@@ -9,7 +9,6 @@ wheel = "webencodings-0.6.1-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.webencodings-smoke]
 paths = ["tests"]

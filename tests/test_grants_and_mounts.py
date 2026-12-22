@@ -10,241 +10,115 @@ from typing import Any
 
 import pytest
 import wasiverse
+import wasmtime
 
+from tests._embedding_cases import METHODS, MemoryProvider
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
 from tests._stored_modules import raises_both, run_wasm_both, run_wasm_through_async
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 
-class _MemProvider:
-    """In-memory `WritableFileProvider` supporting both sync and fault/refusal injection."""
+class _AsyncMemProvider:
+    """A `MemoryProvider` whose every method is an `async def`."""
+
+    def __init__(self) -> None:
+        self.inner = MemoryProvider({"/hello.txt": b"from-async-provider"})
+        for name in METHODS:
+            setattr(self, name, self._later(getattr(self.inner, name)))
+
+    @staticmethod
+    def _later(method: Any) -> Any:
+        async def call(*args: Any) -> Any:
+            await asyncio.sleep(0)
+            return method(*args)
+
+        return call
+
+
+class _RenamingHandles:
+    """A writable provider by handle over files and folders in memory, whose rename moves a file,
+    or a folder and what is under it, and every handle open on them, as a disk does. It keeps
+    the path of each file a close committed."""
 
     def __init__(self, files: dict[str, bytes] | None = None) -> None:
         self.files: dict[str, bytes] = dict(files or {})
-        self.dirs: set[str] = {"/"}
-        self.raise_on_read: set[str] = set()
-        self.refuse_write: set[str] = set()
-
-    def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
-        if path in self.dirs:
-            return wasiverse.Stat("dir", 0, 1234)
-        if path in self.files:
-            return wasiverse.Stat("file", len(self.files[path]), 5678)
-        return wasiverse.Errno.ENOENT
-
-    def list(self, path: str) -> list[tuple[str, str]] | wasiverse.Errno:
-        if path not in self.dirs:
-            return wasiverse.Errno.ENOENT
-        prefix = "/" if path == "/" else path + "/"
-        out: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for p in sorted(self.files):
-            if p.startswith(prefix):
-                rest = p[len(prefix) :]
-                if "/" not in rest and rest and rest not in seen:
-                    seen.add(rest)
-                    out.append((rest, "file"))
-        for d in sorted(self.dirs):
-            if d != "/" and d.startswith(prefix):
-                rest = d[len(prefix) :]
-                if "/" not in rest and rest and rest not in seen:
-                    seen.add(rest)
-                    out.append((rest, "dir"))
-        return out
-
-    def read(self, path: str) -> bytes | wasiverse.Errno:
-        if path in self.raise_on_read:
-            raise RuntimeError("boom-from-provider")
-        if path in self.dirs:
-            return wasiverse.Errno.EISDIR
-        if path not in self.files:
-            raise FileNotFoundError(path)
-        return self.files[path]
-
-    def write(self, path: str, data: bytes) -> None | wasiverse.Errno:
-        if path in self.refuse_write:
-            return wasiverse.Errno.EACCES
-        self.files[path] = data
-        return None
-
-    def mkdir(self, path: str) -> None | wasiverse.Errno:
-        if path in self.dirs or path in self.files:
-            return wasiverse.Errno.EEXIST
-        self.dirs.add(path)
-        return None
-
-    def remove(self, path: str) -> None | wasiverse.Errno:
-        if path in self.dirs:
-            return wasiverse.Errno.EISDIR
-        if path not in self.files:
-            return wasiverse.Errno.ENOENT
-        del self.files[path]
-        return None
-
-    def rmdir(self, path: str) -> None | wasiverse.Errno:
-        if path not in self.dirs or path == "/":
-            return wasiverse.Errno.ENOENT
-        self.dirs.remove(path)
-        return None
-
-    def rename(self, src: str, dst: str) -> None | wasiverse.Errno:
-        if src not in self.files:
-            return wasiverse.Errno.ENOENT
-        self.files[dst] = self.files.pop(src)
-        return None
-
-
-class _AsyncMemProvider:
-    """Async `WritableFileProvider` whose methods are `async def` coroutines."""
-
-    def __init__(self) -> None:
-        self.inner = _MemProvider({"/hello.txt": b"from-async-provider"})
-
-    async def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.stat(path)
-
-    async def list(self, path: str) -> list[tuple[str, str]] | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.list(path)
-
-    async def read(self, path: str) -> bytes | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.read(path)
-
-    async def write(self, path: str, data: bytes) -> None | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.write(path, data)
-
-    async def mkdir(self, path: str) -> None | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.mkdir(path)
-
-    async def remove(self, path: str) -> None | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.remove(path)
-
-    async def rmdir(self, path: str) -> None | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.rmdir(path)
-
-    async def rename(self, src: str, dst: str) -> None | wasiverse.Errno:
-        await asyncio.sleep(0)
-        return self.inner.rename(src, dst)
-
-
-class _SimpleHandleProvider:
-    """Minimal `HandleFileProvider` exercising the direct 18-operation handle protocol."""
-
-    def __init__(self) -> None:
-        self.files: dict[str, bytearray] = {"/data.bin": bytearray(b"handle-hello")}
-        self._handles: dict[int, tuple[str, bool]] = {}
-        self._next = 1
         self.commits: list[str] = []
+        self.dirs = {"/"}
+        self.opened: dict[int, str] = {}
+        self.next = 1
 
-    def open(
-        self,
-        path: str,
-        *,
-        folder_only: bool,
-        follow_symlinks: bool,
-        create: bool,
-        exclusive: bool,
-        truncate: bool,
-        access: str,
-        append: bool,
-    ) -> tuple[int, wasiverse.Stat] | wasiverse.Errno:
-        if path == "/":
-            h = self._next
-            self._next += 1
-            self._handles[h] = ("/", True)
-            return h, wasiverse.Stat("dir", 0, 0)
-        if path not in self.files:
-            if not create:
-                return wasiverse.Errno.ENOENT
-            self.files[path] = bytearray()
-        elif truncate:
-            self.files[path].clear()
-        h = self._next
-        self._next += 1
-        self._handles[h] = (path, False)
-        return h, wasiverse.Stat("file", len(self.files[path]), 0)
-
-    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
-        path, _ = self._handles[handle]
-        buf = self.files[path]
-        return bytes(buf[offset : offset + max_bytes])
-
-    def write(
-        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
-    ) -> int:
-        path, _ = self._handles[handle]
-        buf = self.files[path]
-        pos = len(buf) if append or offset is None else offset
-        if pos > len(buf):
-            buf.extend(b"\x00" * (pos - len(buf)))
-        end = pos + len(data)
-        if end > len(buf):
-            buf.extend(b"\x00" * (end - len(buf)))
-        buf[pos:end] = data
-        return len(data)
-
-    def set_size(self, handle: int, size: int) -> None:
-        path, _ = self._handles[handle]
-        buf = self.files[path]
-        if size < len(buf):
-            del buf[size:]
-        else:
-            buf.extend(b"\x00" * (size - len(buf)))
-
-    def set_flags(self, handle: int, *, append: bool = False, nonblock: bool = False) -> None:
-        return None
-
-    def stat_handle(self, handle: int) -> wasiverse.Stat:
-        path, is_dir = self._handles[handle]
-        return wasiverse.Stat("dir" if is_dir else "file", 0 if is_dir else len(self.files[path]))
-
-    def sync(self, handle: int, *, data_only: bool = False) -> None:
-        return None
-
-    def close(self, handle: int, *, commit: bool = True) -> None:
-        path, is_dir = self._handles.pop(handle, ("", True))
-        if commit and not is_dir:
-            self.commits.append(path)
-
-    def readdir_page(
-        self, handle: int, cursor: str | None = None, max_entries: int = 256
-    ) -> tuple[list[tuple[str, str]], str | None]:
-        names = [(p.lstrip("/"), "file") for p in sorted(self.files)]
-        return names, None
-
-    def stat_path(
-        self, path: str, *, follow_symlinks: bool = True
-    ) -> wasiverse.Stat | wasiverse.Errno:
-        if path == "/":
+    def _stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
+        if path in self.dirs:
             return wasiverse.Stat("dir")
         if path in self.files:
             return wasiverse.Stat("file", len(self.files[path]))
         return wasiverse.Errno.ENOENT
 
-    def mkdir(self, path: str) -> wasiverse.Errno:
-        return wasiverse.Errno.ENOTSUP
+    def open(self, path: str, *, create: bool, truncate: bool, **_: Any) -> Any:
+        if path not in self.dirs and path not in self.files:
+            if not create:
+                return wasiverse.Errno.ENOENT
+            self.files[path] = b""
+        elif truncate and path in self.files:
+            self.files[path] = b""
+        self.opened[self.next] = path
+        self.next += 1
+        return self.next - 1, self._stat(path)
 
-    def remove(self, path: str) -> None | wasiverse.Errno:
-        if path not in self.files:
-            return wasiverse.Errno.ENOENT
-        del self.files[path]
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        return self.files.get(self.opened[handle], b"")[offset : offset + max_bytes]
+
+    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> int:
+        path = self.opened[handle]
+        held = bytearray(self.files.get(path, b""))
+        at = len(held) if append or offset is None else offset
+        held.extend(bytes(max(0, at - len(held))))
+        held[at : at + len(data)] = data
+        self.files[path] = bytes(held)
+        return len(data)
+
+    def stat_handle(self, handle: int) -> wasiverse.Stat | wasiverse.Errno:
+        return self._stat(self.opened[handle])
+
+    def stat_path(self, path: str, **_: Any) -> wasiverse.Stat | wasiverse.Errno:
+        return self._stat(path)
+
+    def readdir_page(self, handle: int, cursor: Any, max_entries: int) -> Any:
+        return [(p[1:], "file") for p in sorted(self.files)], None
+
+    def rename(self, old_path: str, new_path: str) -> None:
+        def moved(path: str) -> str:
+            inside = path == old_path or path.startswith(f"{old_path}/")
+            return new_path + path[len(old_path) :] if inside else path
+
+        self.files = {moved(p): data for p, data in self.files.items()}
+        self.dirs = {moved(d) for d in self.dirs}
+        self.opened = {h: moved(p) for h, p in self.opened.items()}
+
+    def close(self, handle: int, *, commit: bool = True) -> None:
+        path = self.opened.pop(handle, None)
+        if commit and path and path not in self.dirs:
+            self.commits.append(path)
+
+    def set_size(self, handle: int, size: int) -> None:
+        path = self.opened[handle]
+        self.files[path] = self.files[path][:size].ljust(size, b"\0")
+
+    def set_flags(self, handle: int, **_: Any) -> None:
         return None
+
+    def sync(self, handle: int, **_: Any) -> None:
+        return None
+
+    def mkdir(self, path: str) -> None:
+        self.dirs.add(path)
+
+    def remove(self, path: str) -> None:
+        self.files.pop(path, None)
 
     def rmdir(self, path: str) -> wasiverse.Errno:
-        return wasiverse.Errno.ENOTSUP
-
-    def rename(self, old_path: str, new_path: str) -> None | wasiverse.Errno:
-        if old_path not in self.files:
-            return wasiverse.Errno.ENOENT
-        self.files[new_path] = self.files.pop(old_path)
-        return None
+        return wasiverse.Errno.EPERM
 
 
 def test_root_grants_import_path_and_cache_overlap_refusal(
@@ -306,9 +180,9 @@ def test_root_grants_import_path_and_cache_overlap_refusal(
 def test_mount_provider_reads_writes_faults_refusals_and_max_file_calls(
     artifacts_ready: Path,
 ) -> None:
-    prov = _MemProvider({"/a.txt": b"alpha", "/bad.txt": b"x"})
-    prov.raise_on_read.add("/bad.txt")
-    prov.refuse_write.add("/denied.txt")
+    prov = MemoryProvider({"/a.txt": b"alpha", "/bad.txt": b"x"})
+    prov.answers[("read", "/bad.txt")] = RuntimeError("boom-from-provider")
+    prov.answers[("write", "/denied.txt")] = wasiverse.Errno.EACCES
 
     done = wasiverse.run(
         "python",
@@ -334,7 +208,7 @@ def test_mount_provider_reads_writes_faults_refusals_and_max_file_calls(
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.strip() == b"mount-ok"
-    assert prov.files["/c.txt"] == b"beta"
+    assert prov.tree["/c.txt"] == b"beta"
     assert done.files.calls["read_at"] >= 1
     assert any(f.path == "/m/bad.txt" and "RuntimeError" in f.error for f in done.files.faults)
     assert done.files.refused_total >= 1
@@ -370,11 +244,11 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
         )
         assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
         assert done.stdout.strip() == b"from-async-provider"
-        assert aprov.inner.files["/out.txt"] == b"FROM-ASYNC-PROVIDER"
+        assert aprov.inner.tree["/out.txt"] == b"FROM-ASYNC-PROVIDER"
 
     asyncio.run(_run_async_mount())
 
-    hprov: Any = _SimpleHandleProvider()
+    hprov: Any = _RenamingHandles({"/data.bin": b"handle-hello"})
     hdone = wasiverse.run(
         "python",
         [
@@ -388,19 +262,19 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
     )
     assert hdone.exit_code == 0, hdone.stderr.decode("utf-8", "replace")
     assert hdone.stdout.strip() == b"handle-hello"
-    assert bytes(hprov.files["/written.bin"]) == b"handle-hello!"
+    assert hprov.files["/written.bin"] == b"handle-hello!"
     assert "/written.bin" in hprov.commits
 
 
-class _OpensKept(_SimpleHandleProvider):
+class _OpensKept(_RenamingHandles):
     """The same provider, which keeps the names of the keywords each open is given."""
 
     def __init__(self) -> None:
-        super().__init__()
-        self.opened: list[tuple[str, dict[str, Any]]] = []
+        super().__init__({"/data.bin": b"handle-hello"})
+        self.asked: list[tuple[str, dict[str, Any]]] = []
 
     def open(self, path: str, **kw: Any) -> tuple[int, wasiverse.Stat] | wasiverse.Errno:  # type: ignore[override]
-        self.opened.append((path, kw))
+        self.asked.append((path, kw))
         return super().open(path, **kw)
 
 
@@ -416,8 +290,8 @@ def test_a_handle_providers_open_names_a_folder_by_one_keyword(artifacts_ready: 
     )
     done = wasiverse.run("python", ["-c", code], mounts=[wasiverse.Mount(prov, "/hm")])
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
-    assert prov.opened, done
-    for path, kw in prov.opened:
+    assert prov.asked, done
+    for path, kw in prov.asked:
         assert sorted(kw) == [
             "access",
             "append",
@@ -427,9 +301,9 @@ def test_a_handle_providers_open_names_a_folder_by_one_keyword(artifacts_ready: 
             "follow_symlinks",
             "truncate",
         ], (path, kw)
-    folders = [kw["folder_only"] for path, kw in prov.opened if path == "/"]
-    assert len(folders) >= 2 and all(folders), prov.opened
-    assert [kw["folder_only"] for path, kw in prov.opened if path == "/data.bin"] == [False]
+    folders = [kw["folder_only"] for path, kw in prov.asked if path == "/"]
+    assert len(folders) >= 2 and all(folders), prov.asked
+    assert [kw["folder_only"] for path, kw in prov.asked if path == "/data.bin"] == [False]
 
 
 def test_a_memory_source_serves_its_files_and_empty_folders(artifacts_ready: Path) -> None:
@@ -481,26 +355,15 @@ def test_a_memory_source_takes_paths_to_bytes_or_text_alone() -> None:
             MemorySource(files, dirs=dirs)  # type: ignore[arg-type]
 
 
-class _NestedHandles(_SimpleHandleProvider):
+class _NestedHandles(_RenamingHandles):
     """The same provider over two folders that each hold a file named `x`."""
 
     def __init__(self) -> None:
-        super().__init__()
-        self.files = {"/d/x": bytearray(b"dx"), "/e/x": bytearray(b"ex")}
+        super().__init__({"/d/x": b"dx", "/e/x": b"ex"})
         self.dirs = {"/", "/d", "/e"}
 
-    def open(self, path: str, **kw: Any) -> tuple[int, wasiverse.Stat] | wasiverse.Errno:  # type: ignore[override]
-        if path in self.dirs:
-            h = self._next
-            self._next += 1
-            self._handles[h] = (path, True)
-            return h, wasiverse.Stat("dir")
-        return super().open(path, **kw)
-
-    def readdir_page(
-        self, handle: int, cursor: str | None = None, max_entries: int = 256
-    ) -> tuple[list[tuple[str, str]], str | None]:
-        at, _ = self._handles[handle]
+    def readdir_page(self, handle: int, cursor: Any, max_entries: int) -> Any:
+        at = self.opened[handle]
         inside = [p for p in sorted(self.dirs | set(self.files)) if p != at]
         names = [
             (p.rsplit("/", 1)[1], "dir" if p in self.dirs else "file")
@@ -508,13 +371,6 @@ class _NestedHandles(_SimpleHandleProvider):
             if p.rsplit("/", 1)[0] == at.rstrip("/")
         ]
         return names, None
-
-    def stat_path(
-        self, path: str, *, follow_symlinks: bool = True
-    ) -> wasiverse.Stat | wasiverse.Errno:
-        if path in self.dirs:
-            return wasiverse.Stat("dir")
-        return super().stat_path(path, follow_symlinks=follow_symlinks)
 
 
 def test_a_handle_mount_gives_each_file_one_inode_from_its_full_path(artifacts_ready: Path) -> None:
@@ -532,81 +388,6 @@ def test_a_handle_mount_gives_each_file_one_inode_from_its_full_path(artifacts_r
     done = wasiverse.run("python", ["-c", code], mounts=[wasiverse.Mount(_NestedHandles(), "/m")])
     assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
     assert done.stdout == b"True\nTrue\nTrue\nTrue\n"
-
-
-class _RenamingHandles:
-    """A writable provider by handle over files in memory, whose rename moves a file and every
-    handle open on it, as a disk does."""
-
-    def __init__(self) -> None:
-        self.files: dict[str, bytes] = {}
-        self.dirs = {"/"}
-        self.opened: dict[int, str] = {}
-        self.next = 1
-
-    def _stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
-        if path in self.dirs:
-            return wasiverse.Stat("dir")
-        if path in self.files:
-            return wasiverse.Stat("file", len(self.files[path]))
-        return wasiverse.Errno.ENOENT
-
-    def open(self, path: str, *, create: bool, truncate: bool, **_: Any) -> Any:
-        if path not in self.dirs and path not in self.files:
-            if not create:
-                return wasiverse.Errno.ENOENT
-            self.files[path] = b""
-        elif truncate and path in self.files:
-            self.files[path] = b""
-        self.opened[self.next] = path
-        self.next += 1
-        return self.next - 1, self._stat(path)
-
-    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
-        return self.files.get(self.opened[handle], b"")[offset : offset + max_bytes]
-
-    def write(self, handle: int, data: bytes, *, offset: int | None, append: bool) -> int:
-        path = self.opened[handle]
-        held = bytearray(self.files.get(path, b""))
-        at = len(held) if append or offset is None else offset
-        held[at : at + len(data)] = data
-        self.files[path] = bytes(held)
-        return len(data)
-
-    def stat_handle(self, handle: int) -> wasiverse.Stat | wasiverse.Errno:
-        return self._stat(self.opened[handle])
-
-    def stat_path(self, path: str, **_: Any) -> wasiverse.Stat | wasiverse.Errno:
-        return self._stat(path)
-
-    def readdir_page(self, handle: int, cursor: Any, max_entries: int) -> Any:
-        return [(p[1:], "file") for p in sorted(self.files)], None
-
-    def rename(self, old_path: str, new_path: str) -> None:
-        self.files[new_path] = self.files.pop(old_path)
-        self.opened = {h: new_path if p == old_path else p for h, p in self.opened.items()}
-
-    def close(self, handle: int, **_: Any) -> None:
-        self.opened.pop(handle, None)
-
-    def set_size(self, handle: int, size: int) -> None:
-        path = self.opened[handle]
-        self.files[path] = self.files[path][:size].ljust(size, b"\0")
-
-    def set_flags(self, handle: int, **_: Any) -> None:
-        return None
-
-    def sync(self, handle: int, **_: Any) -> None:
-        return None
-
-    def mkdir(self, path: str) -> wasiverse.Errno:
-        return wasiverse.Errno.EPERM
-
-    def remove(self, path: str) -> None:
-        self.files.pop(path, None)
-
-    def rmdir(self, path: str) -> wasiverse.Errno:
-        return wasiverse.Errno.EPERM
 
 
 def test_a_renamed_open_file_on_a_handle_mount_takes_its_new_paths_inode(
@@ -654,9 +435,8 @@ REPLACE_OVER_AN_OPEN_FILE = (
 def test_a_file_open_where_a_rename_lands_keeps_its_own_inode(artifacts_ready: Path) -> None:
     """A file open at the path a rename replaces keeps its own inode number, and the path takes
     the moved file's, on a mount served by handle as on one served by path, as on a disk."""
-    handles = _RenamingHandles()
-    handles.files.update({"/a": b"new", "/b": b"old"})
-    paths = _MemProvider({"/a": b"new", "/b": b"old"})
+    handles = _RenamingHandles({"/a": b"new", "/b": b"old"})
+    paths = MemoryProvider({"/a": b"new", "/b": b"old"})
     for provider in (paths, handles):
         done = wasiverse.run(
             "python",
@@ -665,22 +445,6 @@ def test_a_file_open_where_a_rename_lands_keeps_its_own_inode(artifacts_ready: P
         )
         assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
         assert done.stdout == b"True True True\nTrue\n", (provider, done.stdout)
-
-
-class _FolderHandles(_RenamingHandles):
-    """`_RenamingHandles` with folders, whose rename moves a folder and what is under it."""
-
-    def mkdir(self, path: str) -> None:
-        self.dirs.add(path)
-
-    def rename(self, old_path: str, new_path: str) -> None:
-        def moved(path: str) -> str:
-            inside = path == old_path or path.startswith(f"{old_path}/")
-            return new_path + path[len(old_path) :] if inside else path
-
-        self.files = {moved(p): data for p, data in self.files.items()}
-        self.dirs = {moved(d) for d in self.dirs}
-        self.opened = {h: moved(p) for h, p in self.opened.items()}
 
 
 # A rename of a path onto itself, by its own spelling and by others, of an open file, a file that
@@ -710,9 +474,8 @@ def test_a_rename_onto_itself_keeps_every_number(artifacts_ready: Path) -> None:
     """A rename of a path onto itself changes nothing, as on Linux: an open file and its path
     keep one number, and a file that is not open and a folder and what it holds keep theirs, on
     a mount served by handle as on one served by path."""
-    handles = _FolderHandles()
-    handles.files.update({"/a": b"a", "/b": b"b"})
-    paths = _MemProvider({"/a": b"a", "/b": b"b"})
+    handles = _RenamingHandles({"/a": b"a", "/b": b"b"})
+    paths = MemoryProvider({"/a": b"a", "/b": b"b"})
     for provider in (paths, handles):
         done = wasiverse.run(
             "python",
@@ -1236,7 +999,7 @@ def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path) -> No
 def test_mount_staging_cap_refuses_oversize_ftruncate_and_sparse_write(
     artifacts_ready: Path,
 ) -> None:
-    prov = _MemProvider()
+    prov = MemoryProvider({})
     cap_bytes = 64 * 1024 * 1024
     done = wasiverse.run(
         "python",
@@ -1296,41 +1059,7 @@ def test_missing_host_root_overlap_and_atomic_validation(
     assert not uncreated_root.exists()
 
     # Non-existent root= beside vs inside a non-existent $WASIVERSE_CACHE (via fast run_wasm).
-    minimal_wasm = bytes(
-        [
-            0x00,
-            0x61,
-            0x73,
-            0x6D,
-            0x01,
-            0x00,
-            0x00,
-            0x00,
-            0x01,
-            0x04,
-            0x01,
-            0x60,
-            0x00,
-            0x00,
-            0x03,
-            0x02,
-            0x01,
-            0x00,
-            0x07,
-            0x0A,
-            0x01,
-            0x06,
-            *b"_start",
-            0x00,
-            0x00,
-            0x0A,
-            0x04,
-            0x01,
-            0x02,
-            0x00,
-            0x0B,
-        ]
-    )
+    minimal_wasm = bytes(wasmtime.wat2wasm('(module (func (export "_start")))'))
     monkeypatch.setenv("WASIVERSE_CACHE", str(missing_cache))
     sibling_root = sib_parent / "sibling_missing_root"
     ok_sib = run_wasm_both(minimal_wasm, root=sibling_root)
@@ -1363,7 +1092,7 @@ def test_the_staged_bytes_bound_is_the_front_doors() -> None:
 def test_a_second_large_file_in_a_served_mount_is_refused(artifacts_ready: Path) -> None:
     """With the default limits, served mounts hold at most 64 MiB of writes not yet closed: a
     first file of 40 MiB is kept, and a second one written while the first is open is refused."""
-    prov = _MemProvider()
+    prov = MemoryProvider({})
     done = wasiverse.run(
         "python",
         [
@@ -1385,4 +1114,4 @@ def test_a_second_large_file_in_a_served_mount_is_refused(artifacts_ready: Path)
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.startswith(b"refused"), done.stdout
-    assert len(prov.files["/one.bin"]) == 40 << 20
+    assert len(prov.tree["/one.bin"]) == 40 << 20

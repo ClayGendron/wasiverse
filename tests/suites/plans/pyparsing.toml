@@ -9,7 +9,10 @@ wheel = "pyparsing-3.3.3-py3-none-any.whl"
 stage_folders = ["tests", "examples"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
+
+[group_defaults]
+tier = "release"
+release_by = "path"
 
 [groups.pyparsing-smoke]
 paths = ["tests/test_simple_unit.py", "examples/tiny/tests"]
@@ -18,38 +21,26 @@ fuel = 22_000_000_000
 
 [groups.pyparsing-r-unit-1]
 paths = ["tests/test_unit.py"]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.pyparsing-r-unit-2]
 paths = ["tests/test_unit.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.pyparsing-r-unit-3]
 paths = ["tests/test_unit.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.pyparsing-r-unit-4]
 paths = ["tests/test_unit.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.pyparsing-r-unit-5]
 paths = ["tests/test_unit.py"]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.pyparsing-r-unit-6]
 paths = ["tests/test_unit.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.pyparsing-r]
@@ -62,8 +53,6 @@ paths = [
     "tests/test_util.py",
     "examples/test_bibparse.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [[split]]
@@ -91,14 +80,12 @@ reason = "it imports railroad (railroad-diagrams) at module level, and every tes
 [[expected]]
 id = "no-processes"
 group = "pyparsing-r-unit-6"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
 id = "pyparsing-no-railroad"
 group = "pyparsing-r"
-outcome = "failed"
 match = "pyparsing\\[diagrams\\]"
 reason = "the example draws a railroad diagram, and railroad is not in the product (README)"
 

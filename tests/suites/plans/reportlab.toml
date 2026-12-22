@@ -9,7 +9,6 @@ wheel = "reportlab-5.0.1-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "/tmp/work"
-markers = []
 
 [env.RL_TEST_OUTDIR]
 value = "/tmp/work/rl-out"
@@ -44,14 +43,12 @@ reason = "it reads reportlab's tests folder at import, which testutils finds bes
 [[expected]]
 id = "reportlab-data-folder"
 group = "reportlab-smoke"
-outcome = "failed"
 match = "expected str, bytes or os\\.PathLike object, not NoneType|^OSError:$|chdir: path should be string|is not a directory|Cannot open resource 'test-rgba\\.png'|Could not import 'unimportable'"
 reason = "reportlab's tests find their data folder beside the installed package (testutils sets testsFolder from reportlab.__path__); the product's reportlab is in the zip, so it is None, and a test that walks reportlab's own folder finds a zip (README)"
 
 [[expected]]
 id = "importlib-module-names"
 group = "reportlab-r"
-outcome = "failed"
 match = "'Tests\\.misc\\.l.*gTools_test\\.A' == 'loggingTools_test\\.A'|'tests\\.test_utils\\.X object' == 'test_utils\\.X object'|<FunctionWrapper at \\w+ for function at \\w+> is not None|No module named 'test_platypus_xref'"
 reason = "the driver imports test modules with pytest's importlib mode, so no test folder goes on sys.path and a test module is named by its package path; a test that checks its own module's name, or imports itself by that name, sees the longer one (README)"
 
@@ -65,7 +62,6 @@ reason = "pytest collects testStdEnc, a helper reportlab's runAll.py never runs 
 [[expected]]
 id = "reportlab-data-folder"
 group = "reportlab-r"
-outcome = "failed"
 match = "expected str, bytes or os\\.PathLike object, not NoneType|^OSError:$|chdir: path should be string|is not a directory|Cannot open resource 'test-rgba\\.png'|Could not import 'unimportable'"
 reason = "reportlab's tests find their data folder beside the installed package (testutils sets testsFolder from reportlab.__path__); the product's reportlab is in the zip, so it is None, and a test that walks reportlab's own folder finds a zip (README)"
 
@@ -79,28 +75,24 @@ reason = "the product's zip leaves reportlab's fonts out, and the test opens one
 [[expected]]
 id = "reportlab-fonts-not-shipped"
 group = "reportlab-r"
-outcome = "failed"
 match = "Can't open file \\\"Vera\\.ttf\\\"|KeyError: 'DarkGardenMK'|unknown encoding: EncodingWithoutVowels"
 reason = "the product's zip leaves reportlab's fonts out, and the test opens one of them (Vera, DarkGardenMK, or the encoding its font file defines)"
 
 [[expected]]
 id = "reportlab-no-accel"
 group = "reportlab-r"
-outcome = "failed"
 match = "name '_c_funcs' is not defined"
 reason = "reportlab's C accelerators (_rl_accel) are not in the product; the test compares them with the Python versions (README)"
 
 [[expected]]
 id = "reportlab-reference-attributes"
 group = "reportlab-r"
-outcome = "failed"
 match = "Missing attribute strokeOverprint"
 reason = "reportlab's chart tests compare a drawing's attributes with a reference that lacks strokeOverprint (README)"
 
 [[expected]]
 id = "reportlab-tools-not-shipped"
 group = "reportlab-r"
-outcome = "failed"
 match = "No module named 'tools'"
 reason = "the test imports reportlab's tools folder (pythonpoint), which neither the wheel nor the product carries (README)"
 

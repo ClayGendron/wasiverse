@@ -10,7 +10,6 @@ wheel = "qrcode_artistic-3.0.2-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.qrcode-artistic-smoke]
 paths = ["tests"]
@@ -20,6 +19,5 @@ fuel = 36_000_000_000
 [[expected]]
 id = "sdist-lacks-data"
 group = "qrcode-artistic-smoke"
-outcome = "failed"
 match = "No such file or directory: '/upstream-qrcode-artistic/tree/tests/artistic/"
 reason = "the qrcode-artistic sdist does not carry tests/artistic/, the pictures these tests put a code over; only a git checkout has them (README)"

@@ -16,8 +16,9 @@ import pytest
 import wasiverse
 from wasiverse import Grant, Mount
 
+from tests._embedding_cases import MemoryProvider
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
-from tests._hostile_programs import MemoryProvider, last_json, returns_within, run_child
+from tests._hostile_programs import last_json, returns_within, run_child
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -369,7 +370,7 @@ def test_a_name_with_a_drive_stays_in_its_folder(
     }
     kwargs = places[where]
     if mounted:
-        kwargs["mounts"] = [Mount(MemoryProvider(), "/m")]
+        kwargs["mounts"] = [Mount(MemoryProvider({}), "/m")]
     monkeypatch.chdir(cwd)
     folders = DRIVE_PLACES[where]
     done = wasiverse.run("python", ["-c", DRIVE_NAMES, json.dumps(folders), token], **kwargs)
@@ -421,7 +422,7 @@ def test_a_mount_refuses_a_name_a_host_could_reinterpret() -> None:
     """A program that opens a name holding a backslash or a drive on a mount, to read or to
     write, gets EINVAL, and the provider is asked nothing: a provider that joins the path onto a
     folder of its own never sees a backslash or a drive, on any host."""
-    provider = MemoryProvider()
+    provider = MemoryProvider({})
     done = wasiverse.run(
         "python", ["-c", HOST_SPELLINGS], mounts=[Mount(provider, "/m", writable=True)]
     )
@@ -544,9 +545,8 @@ def test_a_writable_mount_at_root_keeps_the_runtime_and_other_grants(tmp_path: P
     is EBUSY; a rename to the other writable mount is EXDEV, and into its own folder EINVAL. None
     of them reaches a provider. numpy and pandas still import, and a plain write reaches the
     provider."""
-    root = MemoryProvider({"/a.txt": b"a"})
-    root.dirs |= {"/d", "/work"}
-    out_mount = MemoryProvider()
+    root = MemoryProvider({"/a.txt": b"a", "/d": None, "/work": None})
+    out_mount = MemoryProvider({})
     data = tmp_path / "data"
     data.mkdir()
 
@@ -577,7 +577,7 @@ def test_a_writable_mount_at_root_keeps_the_runtime_and_other_grants(tmp_path: P
         "rename into itself": [28, 0],
     }
     assert rows == want, {k: (rows.get(k), v) for k, v in want.items() if rows.get(k) != v}
-    assert root.files["/fine.txt"] == b"fine" and root.files["/a.txt"] == b"a"
+    assert root.tree["/fine.txt"] == b"fine" and root.tree["/a.txt"] == b"a"
     assert out_mount.log == [] and list(data.iterdir()) == []
 
 

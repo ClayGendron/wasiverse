@@ -50,7 +50,8 @@ impl NativeSnapshot {
         })
     }
 
-    /// The program's linear memory when the snapshot was taken.
+    /// The program's linear memory when the snapshot was taken. It is a copy, since JavaScript can
+    /// write into a `Buffer`, and every later start reads the snapshot's own bytes.
     #[napi(getter, catch_unwind)]
     pub fn memory(&self) -> Buffer {
         Buffer::from(self.inner.memory().to_vec())

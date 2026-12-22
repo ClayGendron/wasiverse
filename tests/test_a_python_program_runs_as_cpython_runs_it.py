@@ -5,18 +5,21 @@ the modes it can be started in, and what it reads of entropy and file details.""
 from __future__ import annotations
 
 import ast
+import json
 import os
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import Grant
+from wasiverse import Grant, Mount
 
-from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._fixtures import _wasiverse_test_env, artifacts_ready, python_from_this_tree
+from tests._stored_modules import SyncProvider
 
-__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+__all__ = ["_wasiverse_test_env", "artifacts_ready", "python_from_this_tree"]
 
 
 def _run(args: list[str], **options: Any) -> wasiverse.Completed:
@@ -280,8 +283,6 @@ def test_a_file_the_stdlib_reaches_keeps_its_bytes(
 def test_module_and_folder_errors_read_as_cpythons(artifacts_ready: Path, tmp_path: Path) -> None:
     """`-m` of a missing module and a folder with no `__main__.py` print CPython's own lines, and
     a traceback from `-m` shows runpy's frames and then the program's."""
-    import re
-
     code = tmp_path / "code"
     code.mkdir()
     (code / "boom.py").write_text("def f():\n    return 1 / 0\n\n\nf()\n")
@@ -412,33 +413,6 @@ def test_an_ordinary_sleep_ends_as_asked(artifacts_ready: Path) -> None:
     assert (done.exit_code, done.stdout) == (0, b"after\n"), done
 
 
-REPORTLAB_IN_MEMORY = """
-import io
-from reportlab.pdfgen import canvas
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
-buf = io.BytesIO()
-c = canvas.Canvas(buf, invariant=1)
-c.drawString(72, 720, "nothing writable")
-c.save()
-doc = io.BytesIO()
-SimpleDocTemplate(doc, invariant=1).build(
-    [Paragraph("A report", getSampleStyleSheet()["Title"]), Table([["a", "b"], ["1", "2"]])]
-)
-for data in (buf.getvalue(), doc.getvalue()):
-    print(data[:5].decode(), len(data))
-"""
-
-
-def test_reportlab_writes_a_pdf_with_nothing_writable(artifacts_ready: Path) -> None:
-    """With no root and no grant nothing is writable, and reportlab still builds a canvas PDF and
-    a platypus PDF in memory."""
-    done = _run(["-c", REPORTLAB_IN_MEMORY])
-    assert done.exit_code == 0, done
-    lines = [line.split() for line in done.stdout.decode().splitlines()]
-    assert [(head, int(n) > 500) for head, n in lines] == [("%PDF-", True)] * 2, done
-
-
 EXCEL = """
 import io, json
 import openpyxl, pandas as pd
@@ -472,8 +446,6 @@ def test_excel_output_needs_a_writable_folder_or_xlsxwriter_in_memory(
     grants = [Grant(str(tmp_path), "/tmp", writable=True)] if tmp else []
     done = _run(["-c", EXCEL], grants=grants, timeout_s=None)
     assert (done.exit_code, done.stopped) == (0, None), done
-    import json
-
     got = json.loads(done.stdout)
     assert got.pop("in_memory") is True, got
     if tmp:
@@ -483,3 +455,26 @@ def test_excel_output_needs_a_writable_folder_or_xlsxwriter_in_memory(
     assert kind == "builtins.FileNotFoundError", got
     assert "No usable temporary directory" in message, got
     assert got["to_excel"][0] == "xlsxwriter.exceptions.FileCreateError", got
+
+
+DEPTH = "import traceback; print(len(traceback.extract_stack()))"
+
+
+def test_a_program_sees_the_published_number_of_frames(
+    python_from_this_tree: Path, tmp_path: Path
+) -> None:
+    """A program that reads its stack sees the runtime's start-up frames too. The working
+    directory and the host's flags add none."""
+    lib = [Grant(str(tmp_path), "/lib", writable=False)]
+    mounts = [Mount(SyncProvider({"/work/x": b""}), "/")]
+    for kw, want in (
+        ({}, b"2\n"),
+        ({"cwd": "/work", "mounts": mounts, "local_imports": True}, b"2\n"),
+        ({"grants": lib, "import_path": ["/lib"]}, b"4\n"),
+        ({"grants": lib, "import_path": ["/lib"], "cwd": "/work", "mounts": mounts}, b"4\n"),
+    ):
+        done = wasiverse.run("python", ["-c", DEPTH], **kw)
+        assert (done.exit_code, done.stdout) == (0, want), (kw, done.stderr)
+    for kw in ({}, {"grants": lib, "import_path": ["/lib"], "cwd": "/work", "mounts": mounts}):
+        with wasiverse.open_session("python", **kw) as s:
+            assert s.run(DEPTH).stdout == b"3\n", kw

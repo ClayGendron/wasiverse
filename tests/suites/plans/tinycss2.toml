@@ -10,7 +10,6 @@ wheel = "tinycss2-1.5.1-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.tinycss2-smoke]
 paths = ["tests"]

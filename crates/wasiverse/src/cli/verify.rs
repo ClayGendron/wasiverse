@@ -108,28 +108,19 @@ pub fn cmd_verify(args: &[String]) -> u8 {
 }
 
 fn verify_staged_programs(opts: &VerifyOpts, reports: &mut Vec<serde_json::Value>) -> bool {
-    let (manifest, _) = match load_manifest(opts.manifest.as_deref()) {
-        Ok(m) => m,
+    let selected_in_store = || -> Result<(ArtifactStore, Vec<String>), String> {
+        let (manifest, _) = load_manifest(opts.manifest.as_deref())?;
+        let selected = resolve_selected_programs(&manifest, opts.programs.as_deref(), opts.all)?;
+        let store_dir = resolve_store_dir(opts.dir.as_deref())?;
+        Ok((ArtifactStore::new(store_dir, manifest), selected))
+    };
+    let (store, selected) = match selected_in_store() {
+        Ok(found) => found,
         Err(e) => {
             reports.push(json!({ "ok": false, "error": e }));
             return false;
         }
     };
-    let selected = match resolve_selected_programs(&manifest, opts.programs.as_deref(), opts.all) {
-        Ok(s) => s,
-        Err(e) => {
-            reports.push(json!({ "ok": false, "error": e }));
-            return false;
-        }
-    };
-    let store_dir = match resolve_store_dir(opts.dir.as_deref()) {
-        Ok(d) => d,
-        Err(e) => {
-            reports.push(json!({ "ok": false, "error": e }));
-            return false;
-        }
-    };
-    let store = ArtifactStore::new(store_dir, manifest);
     let mut all_ok = true;
     for name in selected {
         match store.verify_program_readonly(&name) {

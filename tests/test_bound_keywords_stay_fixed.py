@@ -152,10 +152,9 @@ def test_bound_keywords_are_fixed_however_the_partial_is_reached(artifacts_ready
     assert tool(plain).input_schema["properties"]["limit"] == {"type": "integer", "default": 10}
 
 
-def _class_tool(shape: str, made: list[tuple[str, str]]) -> Any:
-    """A class tool that binds `role="viewer"` on its construction path in one of the shapes,
-    its constructor noting the role it ran with. The instance is a dict, so it crosses as
-    JSON."""
+def _class_tools(made: list[tuple[str, str]]) -> dict[str, Any]:
+    """Class tools that each bind `role="viewer"` on their construction path in one shape, the
+    constructor noting the role it ran with. The instance is a dict, so it crosses as JSON."""
 
     def init(self: dict[str, str], q: str, role: str = "user") -> None:
         made.append((q, role))
@@ -203,31 +202,23 @@ def _class_tool(shape: str, made: list[tuple[str, str]]) -> Any:
         "an inherited partialmethod __init__": Inherited,
         "a functools.wraps __init__ over a partial": ByWraps,
         "a partial over the class": functools.partial(ByPartialmethod),
+        # A Python metaclass whose `__call__` delegates to `type.__call__` still runs `__init__`.
         "a delegating metaclass": ByMetaclass,
+        # A generic alias is not itself a class, but calling it constructs its origin class with
+        # the program's keywords, so a keyword bound on that class's construction path is fixed.
         "a typing.Generic class's alias": Generic[int],
         "a builtin generic alias": ByPartialmethod[int],  # type: ignore[misc]
         "an Annotated alias": typing.Annotated[ByPartialmethod, "x"],
         "a partial over a generic alias": functools.partial(Generic[int]),
-    }[shape]
+    }
 
 
+# A partial set on a class binds `self` from Python 3.14 on. Before that the class cannot be
+# constructed at all, so there is no tool to offer.
 CLASS_SHAPES = [
-    "a partialmethod __init__",
-    # A partial set on a class binds `self` from Python 3.14 on. Before that the class cannot
-    # be constructed at all, so there is no tool to offer.
-    *(["a partial __init__"] if sys.version_info >= (3, 14) else []),
-    "a staticmethod over a partial as __new__",
-    "an inherited partialmethod __init__",
-    "a functools.wraps __init__ over a partial",
-    "a partial over the class",
-    # A Python metaclass whose `__call__` delegates to `type.__call__` still runs `__init__`.
-    "a delegating metaclass",
-    # A generic alias is not itself a class, but calling it constructs its origin class with
-    # the program's keywords, so a keyword bound on that class's construction path is fixed.
-    "a typing.Generic class's alias",
-    "a builtin generic alias",
-    "an Annotated alias",
-    "a partial over a generic alias",
+    shape
+    for shape in _class_tools([])
+    if shape != "a partial __init__" or sys.version_info >= (3, 14)
 ]
 
 
@@ -240,7 +231,7 @@ def test_a_class_tools_construction_keywords_are_fixed(artifacts_ready: Path, sh
     value."""
     made: list[tuple[str, str]] = []
     gated: list[dict[str, Any]] = []
-    cls = _class_tool(shape, made)
+    cls = _class_tools(made)[shape]
     naming = {
         "type": "object",
         "properties": {"q": {"type": "string"}, "role": {"type": "string"}},
@@ -266,11 +257,11 @@ def test_a_class_tools_published_schema_is_the_one_given() -> None:
     """A class tool's published input schema is the schema given, which leaves the fixed
     keyword out; a class tool with no schema given is refused for lack of type hints."""
     given = {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}
-    made = tool(_class_tool("a partialmethod __init__", []), name="account", input_schema=given)
+    made = tool(_class_tools([])["a partialmethod __init__"], name="account", input_schema=given)
     assert made.input_schema == given, made.input_schema
     assert "role" not in json.dumps(made.descriptor())
     with pytest.raises(TypeError, match="type hint"):
-        tool(_class_tool("a partialmethod __init__", []), name="account")
+        tool(_class_tools([])["a partialmethod __init__"], name="account")
 
 
 def _search_log() -> tuple[list[tuple[Any, ...]], Any]:

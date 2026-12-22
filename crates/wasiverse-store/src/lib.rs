@@ -8,10 +8,14 @@
 //! This crate is a part of `wasiverse`. It is published only because `wasiverse` depends on it,
 //! and it may change in any release. Depend on `wasiverse` instead.
 
+#[cfg(unix)]
+mod checked;
 #[cfg(feature = "download")]
 pub mod download;
 pub mod store;
 
+#[doc(hidden)]
+pub use store::whole_reads;
 pub use store::{ArtifactStore, DownloadedFile, PrecompiledCache};
 pub use wasiverse_catalog::*;
 

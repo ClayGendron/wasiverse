@@ -76,7 +76,6 @@ stage_folders = [
 ]
 support_files = ["sympy/conftest.py"]
 cwd = "tree"
-markers = []
 sys_flags = ["_running_pytest"]
 doctest_setup = ["sympy.testing.runtests:setup_pprint"]
 doctest_runner = "sympy.testing.runtests:SymPyDocTestRunner"
@@ -171,6 +170,10 @@ docstring_flags = 44
 "sympy.utilities._compilation" = "sympy/utilities/_compilation"
 "sympy.vector" = "sympy/vector"
 
+[group_defaults]
+tier = "release"
+release_by = "path"
+
 [groups.sympy-smoke]
 paths = ["sympy/core/tests/test_basic.py", "sympy/core/tests/test_sympify.py"]
 smoke = "a few files that import the package from the zip and run its core paths"
@@ -178,8 +181,6 @@ fuel = 51_000_000_000
 
 [groups.sympy-r-algebras-1]
 paths = ["sympy/algebras/tests/test_quaternion.py"]
-tier = "release"
-release_by = "path"
 fuel = 350_000_000_000
 
 [groups.sympy-r-assumptions-1]
@@ -188,32 +189,22 @@ paths = [
     "sympy/assumptions/tests/test_context.py",
     "sympy/assumptions/tests/test_matrices.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 51_000_000_000
 
 [groups.sympy-r-assumptions-2-1]
 paths = ["sympy/assumptions/tests/test_query.py"]
-tier = "release"
-release_by = "path"
 fuel = 890_000_000_000
 
 [groups.sympy-r-assumptions-2-2]
 paths = ["sympy/assumptions/tests/test_query.py"]
-tier = "release"
-release_by = "path"
 fuel = 310_000_000_000
 
 [groups.sympy-r-assumptions-2-3]
 paths = ["sympy/assumptions/tests/test_query.py"]
-tier = "release"
-release_by = "path"
 fuel = 280_000_000_000
 
 [groups.sympy-r-assumptions-2-4]
 paths = ["sympy/assumptions/tests/test_query.py"]
-tier = "release"
-release_by = "path"
 fuel = 89_000_000_000
 
 [groups.sympy-r-assumptions-3]
@@ -222,8 +213,6 @@ paths = [
     "sympy/assumptions/tests/test_rel_queries.py",
     "sympy/assumptions/tests/test_satask.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-assumptions-4]
@@ -231,50 +220,34 @@ paths = [
     "sympy/assumptions/tests/test_sathandlers.py",
     "sympy/assumptions/tests/test_wrapper.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-calculus-1]
 paths = ["sympy/calculus/tests/test_accumulationbounds.py"]
-tier = "release"
-release_by = "path"
 fuel = 46_000_000_000
 
 [groups.sympy-r-calculus-2]
 paths = ["sympy/calculus/tests/test_euler.py"]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-calculus-3]
 paths = ["sympy/calculus/tests/test_finite_diff.py"]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-calculus-4]
 paths = ["sympy/calculus/tests/test_singularities.py"]
-tier = "release"
-release_by = "path"
 fuel = 69_000_000_000
 
 [groups.sympy-r-calculus-5-util-1]
 paths = ["sympy/calculus/tests/test_util.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-calculus-5-util-2]
 paths = ["sympy/calculus/tests/test_util.py"]
-tier = "release"
-release_by = "path"
 fuel = 52_000_000_000
 
 [groups.sympy-r-categories-1]
 paths = ["sympy/categories/tests/test_baseclasses.py", "sympy/categories/tests/test_drawing.py"]
-tier = "release"
-release_by = "path"
 fuel = 62_000_000_000
 
 [groups.sympy-r-codegen-1]
@@ -289,8 +262,6 @@ paths = [
     "sympy/codegen/tests/test_cxxnodes.py",
     "sympy/codegen/tests/test_fnodes.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 82_000_000_000
 
 [groups.sympy-r-codegen-2]
@@ -302,32 +273,22 @@ paths = [
     "sympy/codegen/tests/test_rewriting.py",
     "sympy/codegen/tests/test_scipy_nodes.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 69_000_000_000
 
 [groups.sympy-r-combinatorics-1-s1-1]
 paths = ["sympy/combinatorics/tests/test_coset_table.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_100_000_000_000
 
 [groups.sympy-r-combinatorics-1-s1-2]
 paths = ["sympy/combinatorics/tests/test_coset_table.py"]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.sympy-r-combinatorics-1-s2-1]
 paths = ["sympy/combinatorics/tests/test_fp_groups.py"]
-tier = "release"
-release_by = "path"
 fuel = 160_000_000_000
 
 [groups.sympy-r-combinatorics-1-s2-2]
 paths = ["sympy/combinatorics/tests/test_fp_groups.py"]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-combinatorics-1-p1]
@@ -338,8 +299,6 @@ paths = [
     "sympy/combinatorics/tests/test_graycode.py",
     "sympy/combinatorics/tests/test_group_constructs.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 48_000_000_000
 
 [groups.sympy-r-combinatorics-1-p2]
@@ -350,14 +309,10 @@ paths = [
     "sympy/combinatorics/tests/test_partitions.py",
     "sympy/combinatorics/tests/test_pc_groups.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.sympy-r-combinatorics-2]
 paths = ["sympy/combinatorics/tests/test_perm_groups.py"]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.sympy-r-combinatorics-3]
@@ -372,8 +327,6 @@ paths = [
     "sympy/combinatorics/tests/test_testutil.py",
     "sympy/combinatorics/tests/test_util.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-concrete-1]
@@ -383,32 +336,22 @@ paths = [
     "sympy/concrete/tests/test_guess.py",
     "sympy/concrete/tests/test_products.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.sympy-r-concrete-2-1]
 paths = ["sympy/concrete/tests/test_sums_products.py"]
-tier = "release"
-release_by = "path"
 fuel = 580_000_000_000
 
 [groups.sympy-r-concrete-2-2]
 paths = ["sympy/concrete/tests/test_sums_products.py"]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.sympy-r-concrete-2-3]
 paths = ["sympy/concrete/tests/test_sums_products.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.sympy-r-core-1]
 paths = ["sympy/core/tests/test_args.py"]
-tier = "release"
-release_by = "path"
 fuel = 81_000_000_000
 
 [groups.sympy-r-core-2-p1]
@@ -420,8 +363,6 @@ paths = [
     "sympy/core/tests/test_complex.py",
     "sympy/core/tests/test_constructor_postprocessor.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.sympy-r-core-2-p2]
@@ -434,8 +375,6 @@ paths = [
     "sympy/core/tests/test_evalf.py",
     "sympy/core/tests/test_expand.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 230_000_000_000
 
 [groups.sympy-r-core-2-p3]
@@ -446,8 +385,6 @@ paths = [
     "sympy/core/tests/test_function.py",
     "sympy/core/tests/test_kind.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 390_000_000_000
 
 [groups.sympy-r-core-2-p4]
@@ -459,8 +396,6 @@ paths = [
     "sympy/core/tests/test_numbers.py",
     "sympy/core/tests/test_operations.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.sympy-r-core-2-p5]
@@ -470,8 +405,6 @@ paths = [
     "sympy/core/tests/test_priority.py",
     "sympy/core/tests/test_random.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 73_000_000_000
 
 [groups.sympy-r-core-3]
@@ -486,14 +419,10 @@ paths = [
     "sympy/core/tests/test_truediv.py",
     "sympy/core/tests/test_var.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.sympy-r-crypto-1]
 paths = ["sympy/crypto/tests/test_crypto.py"]
-tier = "release"
-release_by = "path"
 fuel = 65_000_000_000
 
 [groups.sympy-r-diffgeom-1]
@@ -503,8 +432,6 @@ paths = [
     "sympy/diffgeom/tests/test_function_diffgeom_book.py",
     "sympy/diffgeom/tests/test_hyperbolic_space.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 77_000_000_000
 
 [groups.sympy-r-discrete-1]
@@ -513,8 +440,6 @@ paths = [
     "sympy/discrete/tests/test_recurrences.py",
     "sympy/discrete/tests/test_transforms.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 68_000_000_000
 
 [groups.sympy-r-external-1]
@@ -528,8 +453,6 @@ paths = [
     "sympy/external/tests/test_pythonmpq.py",
     "sympy/external/tests/test_scipy.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 75_000_000_000
 
 [groups.sympy-r-functions-1]
@@ -537,26 +460,18 @@ paths = [
     "sympy/functions/combinatorial/tests/test_comb_factorials.py",
     "sympy/functions/combinatorial/tests/test_comb_numbers.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 550_000_000_000
 
 [groups.sympy-r-functions-2]
 paths = ["sympy/functions/elementary/tests/test_complexes.py"]
-tier = "release"
-release_by = "path"
 fuel = 67_000_000_000
 
 [groups.sympy-r-functions-3]
 paths = ["sympy/functions/elementary/tests/test_exponential.py"]
-tier = "release"
-release_by = "path"
 fuel = 97_000_000_000
 
 [groups.sympy-r-functions-4]
 paths = ["sympy/functions/elementary/tests/test_hyperbolic.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.sympy-r-functions-5]
@@ -565,38 +480,26 @@ paths = [
     "sympy/functions/elementary/tests/test_interface.py",
     "sympy/functions/elementary/tests/test_miscellaneous.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-functions-6]
 paths = ["sympy/functions/elementary/tests/test_piecewise.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.sympy-r-functions-7-1]
 paths = ["sympy/functions/elementary/tests/test_trigonometric.py"]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.sympy-r-functions-7-2]
 paths = ["sympy/functions/elementary/tests/test_trigonometric.py"]
-tier = "release"
-release_by = "path"
 fuel = 660_000_000_000
 
 [groups.sympy-r-functions-7-3]
 paths = ["sympy/functions/elementary/tests/test_trigonometric.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-functions-7-4]
 paths = ["sympy/functions/elementary/tests/test_trigonometric.py"]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [groups.sympy-r-functions-8]
@@ -608,8 +511,6 @@ paths = [
     "sympy/functions/special/tests/test_elliptic_integrals.py",
     "sympy/functions/special/tests/test_error_functions.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 500_000_000_000
 
 [groups.sympy-r-functions-9]
@@ -623,8 +524,6 @@ paths = [
     "sympy/functions/special/tests/test_tensor_functions.py",
     "sympy/functions/special/tests/test_zeta_functions.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 720_000_000_000
 
 [groups.sympy-r-geometry-1]
@@ -637,8 +536,6 @@ paths = [
     "sympy/geometry/tests/test_parabola.py",
     "sympy/geometry/tests/test_plane.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 600_000_000_000
 
 [groups.sympy-r-geometry-2]
@@ -647,122 +544,82 @@ paths = [
     "sympy/geometry/tests/test_polygon.py",
     "sympy/geometry/tests/test_util.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 570_000_000_000
 
 [groups.sympy-r-holonomic-1]
 paths = ["sympy/holonomic/tests/test_holonomic.py", "sympy/holonomic/tests/test_recurrence.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.sympy-r-integrals-1]
 paths = ["sympy/integrals/tests/test_deltafunctions.py"]
-tier = "release"
-release_by = "path"
 fuel = 43_000_000_000
 
 [groups.sympy-r-integrals-2-1a]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 430_000_000_000
 
 [groups.sympy-r-integrals-2-1b]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 310_000_000_000
 
 [groups.sympy-r-integrals-2-2]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-integrals-2-3a]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.sympy-r-integrals-2-3b]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 78_000_000_000
 
 [groups.sympy-r-integrals-2-4]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-integrals-2-5]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 870_000_000_000
 
 [groups.sympy-r-integrals-2-6]
 paths = ["sympy/integrals/tests/test_failing_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-integrals-3]
 paths = ["sympy/integrals/tests/test_heurisch.py"]
-tier = "release"
-release_by = "path"
 fuel = 600_000_000_000
 
 [groups.sympy-r-integrals-4-1]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 310_000_000_000
 
 [groups.sympy-r-integrals-4-2]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.sympy-r-integrals-4-3]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 92_000_000_000
 
 [groups.sympy-r-integrals-4-4]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-integrals-4-5]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 270_000_000_000
 
 [groups.sympy-r-integrals-4-6]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 280_000_000_000
 
 [groups.sympy-r-integrals-4-7]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 860_000_000_000
 
 [groups.sympy-r-integrals-4-8]
 paths = ["sympy/integrals/tests/test_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 440_000_000_000
 
 [groups.sympy-r-integrals-5]
@@ -771,110 +628,74 @@ paths = [
     "sympy/integrals/tests/test_laplace.py",
     "sympy/integrals/tests/test_lineintegrals.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.sympy-r-integrals-6-1]
 paths = ["sympy/integrals/tests/test_manual.py"]
-tier = "release"
-release_by = "path"
 fuel = 280_000_000_000
 
 [groups.sympy-r-integrals-6-2]
 paths = ["sympy/integrals/tests/test_manual.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.sympy-r-integrals-6-3]
 paths = ["sympy/integrals/tests/test_manual.py"]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.sympy-r-integrals-6-4]
 paths = ["sympy/integrals/tests/test_manual.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.sympy-r-integrals-6-5]
 paths = ["sympy/integrals/tests/test_manual.py"]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.sympy-r-integrals-7-1]
 paths = ["sympy/integrals/tests/test_meijerint.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-integrals-7-2]
 paths = ["sympy/integrals/tests/test_meijerint.py"]
-tier = "release"
-release_by = "path"
 fuel = 310_000_000_000
 
 [groups.sympy-r-integrals-7-3]
 paths = ["sympy/integrals/tests/test_meijerint.py"]
-tier = "release"
-release_by = "path"
 fuel = 890_000_000_000
 
 [groups.sympy-r-integrals-8]
 paths = ["sympy/integrals/tests/test_prde.py"]
-tier = "release"
-release_by = "path"
 fuel = 53_000_000_000
 
 [groups.sympy-r-integrals-9]
 paths = ["sympy/integrals/tests/test_quadrature.py"]
-tier = "release"
-release_by = "path"
 fuel = 48_000_000_000
 
 [groups.sympy-r-integrals-10]
 paths = ["sympy/integrals/tests/test_rationaltools.py", "sympy/integrals/tests/test_rde.py"]
-tier = "release"
-release_by = "path"
 fuel = 73_000_000_000
 
 [groups.sympy-r-integrals-11]
 paths = ["sympy/integrals/tests/test_risch.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-integrals-12-s2-1]
 paths = ["sympy/integrals/tests/test_transforms.py"]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [groups.sympy-r-integrals-12-s2-2a]
 paths = ["sympy/integrals/tests/test_transforms.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.sympy-r-integrals-12-s2-3a]
 paths = ["sympy/integrals/tests/test_transforms.py"]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-integrals-12-s2-3b]
 paths = ["sympy/integrals/tests/test_transforms.py"]
-tier = "release"
-release_by = "path"
 fuel = 72_000_000_000
 
 [groups.sympy-r-integrals-12-s2-3c]
 paths = ["sympy/integrals/tests/test_transforms.py"]
-tier = "release"
-release_by = "path"
 fuel = 170_000_000_000
 
 [groups.sympy-r-integrals-12-p1]
@@ -882,8 +703,6 @@ paths = [
     "sympy/integrals/tests/test_singularityfunctions.py",
     "sympy/integrals/tests/test_trigonometry.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 44_000_000_000
 
 [groups.sympy-r-interactive-1]
@@ -891,8 +710,6 @@ paths = [
     "sympy/interactive/tests/test_interactive.py",
     "sympy/interactive/tests/test_ipython.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 40_000_000_000
 
 [groups.sympy-r-liealgebras-1]
@@ -910,14 +727,10 @@ paths = [
     "sympy/liealgebras/tests/test_type_G.py",
     "sympy/liealgebras/tests/test_weyl_group.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-logic-1]
 paths = ["sympy/logic/tests/test_boolalg.py"]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.sympy-r-logic-2]
@@ -926,8 +739,6 @@ paths = [
     "sympy/logic/tests/test_inference.py",
     "sympy/logic/tests/test_lra_theory.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 52_000_000_000
 
 [groups.sympy-r-matrices-1]
@@ -949,8 +760,6 @@ paths = [
     "sympy/matrices/expressions/tests/test_kronecker.py",
     "sympy/matrices/expressions/tests/test_matadd.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-matrices-2]
@@ -965,38 +774,26 @@ paths = [
     "sympy/matrices/expressions/tests/test_trace.py",
     "sympy/matrices/expressions/tests/test_transpose.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.sympy-r-matrices-3-s2-1]
 paths = ["sympy/matrices/tests/test_decompositions.py"]
-tier = "release"
-release_by = "path"
 fuel = 420_000_000_000
 
 [groups.sympy-r-matrices-3-s2-2]
 paths = ["sympy/matrices/tests/test_decompositions.py"]
-tier = "release"
-release_by = "path"
 fuel = 54_000_000_000
 
 [groups.sympy-r-matrices-3-s5-1]
 paths = ["sympy/matrices/tests/test_eigen.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.sympy-r-matrices-3-s5-2]
 paths = ["sympy/matrices/tests/test_eigen.py"]
-tier = "release"
-release_by = "path"
 fuel = 80_000_000_000
 
 [groups.sympy-r-matrices-3-p1]
 paths = ["sympy/matrices/tests/test_commonmatrix.py"]
-tier = "release"
-release_by = "path"
 fuel = 55_000_000_000
 
 [groups.sympy-r-matrices-3-p2]
@@ -1006,38 +803,26 @@ paths = [
     "sympy/matrices/tests/test_graph.py",
     "sympy/matrices/tests/test_immutable.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 90_000_000_000
 
 [groups.sympy-r-matrices-4]
 paths = ["sympy/matrices/tests/test_interactions.py"]
-tier = "release"
-release_by = "path"
 fuel = 40_000_000_000
 
 [groups.sympy-r-matrices-5]
 paths = ["sympy/matrices/tests/test_matrices.py"]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.sympy-r-matrices-6-1]
 paths = ["sympy/matrices/tests/test_matrixbase.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_100_000_000_000
 
 [groups.sympy-r-matrices-6-2]
 paths = ["sympy/matrices/tests/test_matrixbase.py"]
-tier = "release"
-release_by = "path"
 fuel = 160_000_000_000
 
 [groups.sympy-r-matrices-6-3]
 paths = ["sympy/matrices/tests/test_matrixbase.py"]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.sympy-r-matrices-7]
@@ -1050,8 +835,6 @@ paths = [
     "sympy/matrices/tests/test_sparsetools.py",
     "sympy/matrices/tests/test_subspaces.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 89_000_000_000
 
 [groups.sympy-r-multipledispatch-1]
@@ -1060,8 +843,6 @@ paths = [
     "sympy/multipledispatch/tests/test_core.py",
     "sympy/multipledispatch/tests/test_dispatcher.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-ntheory-1]
@@ -1079,44 +860,30 @@ paths = [
     "sympy/ntheory/tests/test_multinomial.py",
     "sympy/ntheory/tests/test_partitions.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 600_000_000_000
 
 [groups.sympy-r-ntheory-2-s1-1]
 paths = ["sympy/ntheory/tests/test_primetest.py"]
-tier = "release"
-release_by = "path"
 fuel = 67_000_000_000
 
 [groups.sympy-r-ntheory-2-s1-2]
 paths = ["sympy/ntheory/tests/test_primetest.py"]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.sympy-r-ntheory-2-s2-1]
 paths = ["sympy/ntheory/tests/test_qs.py"]
-tier = "release"
-release_by = "path"
 fuel = 94_000_000_000
 
 [groups.sympy-r-ntheory-2-s2-2]
 paths = ["sympy/ntheory/tests/test_qs.py"]
-tier = "release"
-release_by = "path"
 fuel = 97_000_000_000
 
 [groups.sympy-r-ntheory-2-p1-residue-2]
 paths = ["sympy/ntheory/tests/test_residue.py"]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.sympy-r-ntheory-2-p1-residue-1]
 paths = ["sympy/ntheory/tests/test_residue.py"]
-tier = "release"
-release_by = "path"
 fuel = 450_000_000_000
 
 [groups.sympy-r-parsing-1]
@@ -1135,20 +902,14 @@ paths = [
     "sympy/parsing/tests/test_sym_expr.py",
     "sympy/parsing/tests/test_sympy_parser.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 72_000_000_000
 
 [groups.sympy-r-physics-1]
 paths = ["sympy/physics/biomechanics/tests/test_activation.py"]
-tier = "release"
-release_by = "path"
 fuel = 46_000_000_000
 
 [groups.sympy-r-physics-2]
 paths = ["sympy/physics/biomechanics/tests/test_curve.py"]
-tier = "release"
-release_by = "path"
 fuel = 52_000_000_000
 
 [groups.sympy-r-physics-3-p1]
@@ -1157,8 +918,6 @@ paths = [
     "sympy/physics/biomechanics/tests/test_musculotendon.py",
     "sympy/physics/continuum_mechanics/tests/test_arch.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 49_000_000_000
 
 [groups.sympy-r-physics-3-p2]
@@ -1167,20 +926,14 @@ paths = [
     "sympy/physics/continuum_mechanics/tests/test_cable.py",
     "sympy/physics/continuum_mechanics/tests/test_truss.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.sympy-r-physics-3-p3]
 paths = ["sympy/physics/control/tests/test_control_plots.py"]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-physics-3-p4]
 paths = ["sympy/physics/control/tests/test_lti.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.sympy-r-physics-4]
@@ -1193,20 +946,14 @@ paths = [
     "sympy/physics/mechanics/tests/test_joint.py",
     "sympy/physics/mechanics/tests/test_jointsmethod.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 350_000_000_000
 
 [groups.sympy-r-physics-5-s9-1]
 paths = ["sympy/physics/mechanics/tests/test_linearize.py"]
-tier = "release"
-release_by = "path"
 fuel = 160_000_000_000
 
 [groups.sympy-r-physics-5-s9-2]
 paths = ["sympy/physics/mechanics/tests/test_linearize.py"]
-tier = "release"
-release_by = "path"
 fuel = 90_000_000_000
 
 [groups.sympy-r-physics-5-p1]
@@ -1219,14 +966,10 @@ paths = [
     "sympy/physics/mechanics/tests/test_lagrange2.py",
     "sympy/physics/mechanics/tests/test_linearity_of_velocity_constraints.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.sympy-r-physics-5-bicycle]
 paths = ["sympy/physics/mechanics/tests/test_kane3.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_900_000_000_000
 
 [groups.sympy-r-physics-5-p2]
@@ -1239,8 +982,6 @@ paths = [
     "sympy/physics/mechanics/tests/test_rigidbody.py",
     "sympy/physics/mechanics/tests/test_system.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 82_000_000_000
 
 [groups.sympy-r-physics-6]
@@ -1264,8 +1005,6 @@ paths = [
     "sympy/physics/quantum/tests/test_density.py",
     "sympy/physics/quantum/tests/test_fermion.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 480_000_000_000
 
 [groups.sympy-r-physics-7]
@@ -1285,8 +1024,6 @@ paths = [
     "sympy/physics/quantum/tests/test_printing.py",
     "sympy/physics/quantum/tests/test_qapply.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 93_000_000_000
 
 [groups.sympy-r-physics-8]
@@ -1305,8 +1042,6 @@ paths = [
     "sympy/physics/quantum/tests/test_transforms.py",
     "sympy/physics/tests/test_clebsch_gordan.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 650_000_000_000
 
 [groups.sympy-r-physics-9]
@@ -1324,8 +1059,6 @@ paths = [
     "sympy/physics/units/tests/test_quantities.py",
     "sympy/physics/units/tests/test_unit_system_cgs_gauss.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 440_000_000_000
 
 [groups.sympy-r-physics-10]
@@ -1341,26 +1074,18 @@ paths = [
     "sympy/physics/vector/tests/test_printing.py",
     "sympy/physics/vector/tests/test_vector.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-plotting-1-p2-plot-implicit-1]
 paths = ["sympy/plotting/tests/test_plot_implicit.py"]
-tier = "release"
-release_by = "path"
 fuel = 53_000_000_000
 
 [groups.sympy-r-plotting-1-p2-plot-implicit-2]
 paths = ["sympy/plotting/tests/test_plot_implicit.py"]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.sympy-r-plotting-1-p2-plot-implicit-3]
 paths = ["sympy/plotting/tests/test_plot_implicit.py"]
-tier = "release"
-release_by = "path"
 fuel = 39_000_000_000
 
 [groups.sympy-r-plotting-1-p1]
@@ -1371,14 +1096,10 @@ paths = [
     "sympy/plotting/pygletplot/tests/test_plotting.py",
     "sympy/plotting/tests/test_experimental_lambdify.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 45_000_000_000
 
 [groups.sympy-r-plotting-1-p2]
 paths = ["sympy/plotting/tests/test_plot.py"]
-tier = "release"
-release_by = "path"
 fuel = 360_000_000_000
 
 [groups.sympy-r-plotting-1-p3]
@@ -1387,8 +1108,6 @@ paths = [
     "sympy/plotting/tests/test_textplot.py",
     "sympy/plotting/tests/test_utils.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 92_000_000_000
 
 [groups.sympy-r-polys-1]
@@ -1414,44 +1133,30 @@ paths = [
     "sympy/polys/matrices/tests/test_rref.py",
     "sympy/polys/matrices/tests/test_sdm.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-polys-2-s4-1]
 paths = ["sympy/polys/numberfields/tests/test_minpoly.py"]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-polys-2-s4-2a]
 paths = ["sympy/polys/numberfields/tests/test_minpoly.py"]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.sympy-r-polys-2-s4-2b]
 paths = ["sympy/polys/numberfields/tests/test_minpoly.py"]
-tier = "release"
-release_by = "path"
 fuel = 500_000_000_000
 
 [groups.sympy-r-polys-2-s4-2c]
 paths = ["sympy/polys/numberfields/tests/test_minpoly.py"]
-tier = "release"
-release_by = "path"
 fuel = 62_000_000_000
 
 [groups.sympy-r-polys-2-s11-1]
 paths = ["sympy/polys/tests/test_constructor.py"]
-tier = "release"
-release_by = "path"
 fuel = 3_900_000_000_000
 
 [groups.sympy-r-polys-2-s11-2]
 paths = ["sympy/polys/tests/test_constructor.py"]
-tier = "release"
-release_by = "path"
 fuel = 42_000_000_000
 
 [groups.sympy-r-polys-2-p1]
@@ -1462,8 +1167,6 @@ paths = [
     "sympy/polys/numberfields/tests/test_modules.py",
     "sympy/polys/numberfields/tests/test_numbers.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.sympy-r-polys-2-p2]
@@ -1474,8 +1177,6 @@ paths = [
     "sympy/polys/tests/test_appellseqs.py",
     "sympy/polys/tests/test_densearith.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-polys-2-p3]
@@ -1484,44 +1185,30 @@ paths = [
     "sympy/polys/tests/test_densetools.py",
     "sympy/polys/tests/test_dispersion.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 55_000_000_000
 
 [groups.sympy-r-polys-3-s6-1]
 paths = ["sympy/polys/tests/test_groebnertools.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-polys-3-s6-2]
 paths = ["sympy/polys/tests/test_groebnertools.py"]
-tier = "release"
-release_by = "path"
 fuel = 61_000_000_000
 
 [groups.sympy-r-polys-3-s20-1]
 paths = ["sympy/polys/tests/test_polyroots.py"]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.sympy-r-polys-3-s20-2a]
 paths = ["sympy/polys/tests/test_polyroots.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-polys-3-s20-2b]
 paths = ["sympy/polys/tests/test_polyroots.py"]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-polys-3-s20-2c]
 paths = ["sympy/polys/tests/test_polyroots.py"]
-tier = "release"
-release_by = "path"
 fuel = 44_000_000_000
 
 [groups.sympy-r-polys-3-p1]
@@ -1532,8 +1219,6 @@ paths = [
     "sympy/polys/tests/test_fields.py",
     "sympy/polys/tests/test_galoistools.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 87_000_000_000
 
 [groups.sympy-r-polys-3-p2]
@@ -1547,8 +1232,6 @@ paths = [
     "sympy/polys/tests/test_orderings.py",
     "sympy/polys/tests/test_orthopolys.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 160_000_000_000
 
 [groups.sympy-r-polys-3-p3]
@@ -1559,32 +1242,22 @@ paths = [
     "sympy/polys/tests/test_polymatrix.py",
     "sympy/polys/tests/test_polyoptions.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 68_000_000_000
 
 [groups.sympy-r-polys-4-s1-1]
 paths = ["sympy/polys/tests/test_polytools.py"]
-tier = "release"
-release_by = "path"
 fuel = 3_900_000_000_000
 
 [groups.sympy-r-polys-4-s1-2]
 paths = ["sympy/polys/tests/test_polytools.py"]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.sympy-r-polys-4-s6-1]
 paths = ["sympy/polys/tests/test_ring_series.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-polys-4-s6-2]
 paths = ["sympy/polys/tests/test_ring_series.py"]
-tier = "release"
-release_by = "path"
 fuel = 76_000_000_000
 
 [groups.sympy-r-polys-4-p1]
@@ -1596,32 +1269,22 @@ paths = [
     "sympy/polys/tests/test_rings.py",
     "sympy/polys/tests/test_rootisolation.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 86_000_000_000
 
 [groups.sympy-r-polys-5-s1-1]
 paths = ["sympy/polys/tests/test_rootoftools.py"]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.sympy-r-polys-5-s1-2a]
 paths = ["sympy/polys/tests/test_rootoftools.py"]
-tier = "release"
-release_by = "path"
 fuel = 69_000_000_000
 
 [groups.sympy-r-polys-5-s1-2b]
 paths = ["sympy/polys/tests/test_rootoftools.py"]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-polys-5-s1-2c]
 paths = ["sympy/polys/tests/test_rootoftools.py"]
-tier = "release"
-release_by = "path"
 fuel = 70_000_000_000
 
 [groups.sympy-r-polys-5-p1]
@@ -1631,8 +1294,6 @@ paths = [
     "sympy/polys/tests/test_sqfreetools.py",
     "sympy/polys/tests/test_subresultants_qq_zz.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-printing-1]
@@ -1674,14 +1335,10 @@ paths = [
     "sympy/printing/tests/test_torch.py",
     "sympy/printing/tests/test_tree.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 280_000_000_000
 
 [groups.sympy-r-sandbox-1]
 paths = ["sympy/sandbox/tests/test_indexed_integrals.py"]
-tier = "release"
-release_by = "path"
 fuel = 40_000_000_000
 
 [groups.sympy-r-series-1]
@@ -1694,20 +1351,14 @@ paths = [
     "sympy/series/tests/test_gruntz.py",
     "sympy/series/tests/test_kauers.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 680_000_000_000
 
 [groups.sympy-r-series-2-1]
 paths = ["sympy/series/tests/test_limits.py"]
-tier = "release"
-release_by = "path"
 fuel = 620_000_000_000
 
 [groups.sympy-r-series-2-2]
 paths = ["sympy/series/tests/test_limits.py"]
-tier = "release"
-release_by = "path"
 fuel = 690_000_000_000
 
 [groups.sympy-r-series-3]
@@ -1716,8 +1367,6 @@ paths = [
     "sympy/series/tests/test_lseries.py",
     "sympy/series/tests/test_nseries.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 230_000_000_000
 
 [groups.sympy-r-series-4]
@@ -1726,14 +1375,10 @@ paths = [
     "sympy/series/tests/test_residues.py",
     "sympy/series/tests/test_sequences.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.sympy-r-series-5]
 paths = ["sympy/series/tests/test_series.py"]
-tier = "release"
-release_by = "path"
 fuel = 160_000_000_000
 
 [groups.sympy-r-sets-1]
@@ -1745,26 +1390,18 @@ paths = [
     "sympy/sets/tests/test_powerset.py",
     "sympy/sets/tests/test_setexpr.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.sympy-r-sets-2]
 paths = ["sympy/sets/tests/test_sets.py"]
-tier = "release"
-release_by = "path"
 fuel = 99_000_000_000
 
 [groups.sympy-r-simplify-1]
 paths = ["sympy/simplify/tests/test_combsimp.py"]
-tier = "release"
-release_by = "path"
 fuel = 43_000_000_000
 
 [groups.sympy-r-simplify-2]
 paths = ["sympy/simplify/tests/test_cse.py"]
-tier = "release"
-release_by = "path"
 fuel = 48_000_000_000
 
 [groups.sympy-r-simplify-3]
@@ -1775,50 +1412,34 @@ paths = [
     "sympy/simplify/tests/test_function.py",
     "sympy/simplify/tests/test_gammasimp.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 84_000_000_000
 
 [groups.sympy-r-simplify-4-1]
 paths = ["sympy/simplify/tests/test_hyperexpand.py"]
-tier = "release"
-release_by = "path"
 fuel = 510_000_000_000
 
 [groups.sympy-r-simplify-4-2]
 paths = ["sympy/simplify/tests/test_hyperexpand.py"]
-tier = "release"
-release_by = "path"
 fuel = 470_000_000_000
 
 [groups.sympy-r-simplify-4-3a]
 paths = ["sympy/simplify/tests/test_hyperexpand.py"]
-tier = "release"
-release_by = "path"
 fuel = 3_500_000_000_000
 
 [groups.sympy-r-simplify-4-3b]
 paths = ["sympy/simplify/tests/test_hyperexpand.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.sympy-r-simplify-4-4]
 paths = ["sympy/simplify/tests/test_hyperexpand.py"]
-tier = "release"
-release_by = "path"
 fuel = 570_000_000_000
 
 [groups.sympy-r-simplify-4-5]
 paths = ["sympy/simplify/tests/test_hyperexpand.py"]
-tier = "release"
-release_by = "path"
 fuel = 280_000_000_000
 
 [groups.sympy-r-simplify-4-6]
 paths = ["sympy/simplify/tests/test_hyperexpand.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.sympy-r-simplify-5]
@@ -1828,506 +1449,338 @@ paths = [
     "sympy/simplify/tests/test_ratsimp.py",
     "sympy/simplify/tests/test_rewrite.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-simplify-6]
 paths = ["sympy/simplify/tests/test_simplify.py"]
-tier = "release"
-release_by = "path"
 fuel = 280_000_000_000
 
 [groups.sympy-r-simplify-7]
 paths = ["sympy/simplify/tests/test_sqrtdenest.py", "sympy/simplify/tests/test_trigsimp.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-solvers-1]
 paths = ["sympy/solvers/diophantine/tests/test_diophantine.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.sympy-r-solvers-2]
 paths = ["sympy/solvers/ode/tests/test_lie_group.py"]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.sympy-r-solvers-3]
 paths = ["sympy/solvers/ode/tests/test_ode.py"]
-tier = "release"
-release_by = "path"
 fuel = 710_000_000_000
 
 [groups.sympy-r-solvers-4-1]
 paths = ["sympy/solvers/ode/tests/test_riccati.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_500_000_000_000
 
 [groups.sympy-r-solvers-4-2]
 paths = ["sympy/solvers/ode/tests/test_riccati.py"]
-tier = "release"
-release_by = "path"
 fuel = 48_000_000_000
 
 [groups.sympy-r-solvers-4-3]
 paths = ["sympy/solvers/ode/tests/test_riccati.py"]
-tier = "release"
-release_by = "path"
 fuel = 43_000_000_000
 
 [groups.sympy-r-solvers-4-4]
 paths = ["sympy/solvers/ode/tests/test_riccati.py"]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-solvers-5-1a]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.sympy-r-solvers-5-1b]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 660_000_000_000
 
 [groups.sympy-r-solvers-5-1c]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.sympy-r-solvers-5-2a]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.sympy-r-solvers-5-2b]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 830_000_000_000
 
 [groups.sympy-r-solvers-5-2c]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.sympy-r-solvers-5-3a]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_700_000_000_000
 
 [groups.sympy-r-solvers-5-3b]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 570_000_000_000
 
 [groups.sympy-r-solvers-5-3c]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 700_000_000_000
 
 [groups.sympy-r-solvers-5-4]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_100_000_000_000
 
 [groups.sympy-r-solvers-5-5]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_100_000_000_000
 
 [groups.sympy-r-solvers-5-6]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 890_000_000_000
 
 [groups.sympy-r-solvers-5-7a]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.sympy-r-solvers-5-7b]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 830_000_000_000
 
 [groups.sympy-r-solvers-5-7c]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 500_000_000_000
 
 [groups.sympy-r-solvers-5-8a]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_000_000_000_000
 
 [groups.sympy-r-solvers-5-8b]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 630_000_000_000
 
 [groups.sympy-r-solvers-5-9a]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 270_000_000_000
 
 [groups.sympy-r-solvers-5-10]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.sympy-r-solvers-5-11]
 paths = ["sympy/solvers/ode/tests/test_single.py"]
-tier = "release"
-release_by = "path"
 fuel = 480_000_000_000
 
 [groups.sympy-r-solvers-6-1]
 paths = ["sympy/solvers/ode/tests/test_subscheck.py"]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.sympy-r-solvers-6-2]
 paths = ["sympy/solvers/ode/tests/test_subscheck.py"]
-tier = "release"
-release_by = "path"
 fuel = 90_000_000_000
 
 [groups.sympy-r-solvers-7-1a]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.sympy-r-solvers-7-1b]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_300_000_000_000
 
 [groups.sympy-r-solvers-7-1c]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 72_000_000_000
 
 [groups.sympy-r-solvers-7-2a]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-solvers-7-2b]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.sympy-r-solvers-7-2c]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.sympy-r-solvers-7-3b]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 880_000_000_000
 
 [groups.sympy-r-solvers-7-3c]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-solvers-7-4a]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-solvers-7-4b]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 280_000_000_000
 
 [groups.sympy-r-solvers-7-4c]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.sympy-r-solvers-7-5a]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.sympy-r-solvers-7-5b]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 410_000_000_000
 
 [groups.sympy-r-solvers-7-5c]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 260_000_000_000
 
 [groups.sympy-r-solvers-7-6c]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 260_000_000_000
 
 [groups.sympy-r-solvers-7-7]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.sympy-r-solvers-7-8]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 470_000_000_000
 
 [groups.sympy-r-solvers-7-9]
 paths = ["sympy/solvers/ode/tests/test_systems.py"]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.sympy-r-solvers-8]
 paths = ["sympy/solvers/tests/test_constantsimp.py"]
-tier = "release"
-release_by = "path"
 fuel = 47_000_000_000
 
 [groups.sympy-r-solvers-9]
 paths = ["sympy/solvers/tests/test_decompogen.py"]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-solvers-10]
 paths = ["sympy/solvers/tests/test_inequalities.py"]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-solvers-11]
 paths = ["sympy/solvers/tests/test_numeric.py"]
-tier = "release"
-release_by = "path"
 fuel = 42_000_000_000
 
 [groups.sympy-r-solvers-12]
 paths = ["sympy/solvers/tests/test_pde.py"]
-tier = "release"
-release_by = "path"
 fuel = 170_000_000_000
 
 [groups.sympy-r-solvers-13]
 paths = ["sympy/solvers/tests/test_polysys.py"]
-tier = "release"
-release_by = "path"
 fuel = 57_000_000_000
 
 [groups.sympy-r-solvers-14]
 paths = ["sympy/solvers/tests/test_recurr.py"]
-tier = "release"
-release_by = "path"
 fuel = 650_000_000_000
 
 [groups.sympy-r-solvers-15]
 paths = ["sympy/solvers/tests/test_simplex.py"]
-tier = "release"
-release_by = "path"
 fuel = 56_000_000_000
 
 [groups.sympy-r-solvers-16-1a]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 360_000_000_000
 
 [groups.sympy-r-solvers-16-1b]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_100_000_000_000
 
 [groups.sympy-r-solvers-16-2a]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_000_000_000_000
 
 [groups.sympy-r-solvers-16-2b]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.sympy-r-solvers-16-2c]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 2_200_000_000_000
 
 [groups.sympy-r-solvers-16-3]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 400_000_000_000
 
 [groups.sympy-r-solvers-16-4]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 240_000_000_000
 
 [groups.sympy-r-solvers-16-5]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-solvers-16-6]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 230_000_000_000
 
 [groups.sympy-r-solvers-16-7]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-solvers-16-8]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-solvers-16-9]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.sympy-r-solvers-16-10]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.sympy-r-solvers-16-11]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 76_000_000_000
 
 [groups.sympy-r-solvers-16-12]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 99_000_000_000
 
 [groups.sympy-r-solvers-16-13]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-solvers-16-14]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-solvers-16-15]
 paths = ["sympy/solvers/tests/test_solvers.py"]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-solvers-17-solveset-1]
 paths = ["sympy/solvers/tests/test_solveset.py"]
-tier = "release"
-release_by = "path"
 fuel = 170_000_000_000
 
 [groups.sympy-r-solvers-17-solveset-2]
 paths = ["sympy/solvers/tests/test_solveset.py"]
-tier = "release"
-release_by = "path"
 fuel = 3_000_000_000_000
 
 [groups.sympy-r-solvers-17-solveset-3]
 paths = ["sympy/solvers/tests/test_solveset.py"]
-tier = "release"
-release_by = "path"
 fuel = 96_000_000_000
 
 [groups.sympy-r-solvers-17-solveset-4]
 paths = ["sympy/solvers/tests/test_solveset.py"]
-tier = "release"
-release_by = "path"
 fuel = 640_000_000_000
 
 [groups.sympy-r-solvers-17-solveset-6]
 paths = ["sympy/solvers/tests/test_solveset.py"]
-tier = "release"
-release_by = "path"
 fuel = 370_000_000_000
 
 [groups.sympy-r-solvers-17-solveset-7]
 paths = ["sympy/solvers/tests/test_solveset.py"]
-tier = "release"
-release_by = "path"
 fuel = 540_000_000_000
 
 [groups.sympy-r-solvers-17-solveset-5]
 paths = ["sympy/solvers/tests/test_solveset.py"]
-tier = "release"
-release_by = "path"
 fuel = 460_000_000_000
 
 [groups.sympy-r-stats-1]
 paths = ["sympy/stats/sampling/tests/test_sample_continuous_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 61_000_000_000
 
 [groups.sympy-r-stats-2]
@@ -2335,80 +1788,54 @@ paths = [
     "sympy/stats/sampling/tests/test_sample_discrete_rv.py",
     "sympy/stats/sampling/tests/test_sample_finite_rv.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 50_000_000_000
 
 [groups.sympy-r-stats-3]
 paths = ["sympy/stats/tests/test_compound_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 200_000_000_000
 
 [groups.sympy-r-stats-4-continuous-rv-1]
 paths = ["sympy/stats/tests/test_continuous_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 600_000_000_000
 
 [groups.sympy-r-stats-4-continuous-rv-3]
 paths = ["sympy/stats/tests/test_continuous_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 300_000_000_000
 
 [groups.sympy-r-stats-5]
 paths = ["sympy/stats/tests/test_discrete_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 420_000_000_000
 
 [groups.sympy-r-stats-6]
 paths = ["sympy/stats/tests/test_error_prop.py"]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-stats-7]
 paths = ["sympy/stats/tests/test_finite_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 440_000_000_000
 
 [groups.sympy-r-stats-8]
 paths = ["sympy/stats/tests/test_joint_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.sympy-r-stats-9]
 paths = ["sympy/stats/tests/test_matrix_distributions.py"]
-tier = "release"
-release_by = "path"
 fuel = 51_000_000_000
 
 [groups.sympy-r-stats-10]
 paths = ["sympy/stats/tests/test_mix.py"]
-tier = "release"
-release_by = "path"
 fuel = 57_000_000_000
 
 [groups.sympy-r-stats-11]
 paths = ["sympy/stats/tests/test_random_matrix.py"]
-tier = "release"
-release_by = "path"
 fuel = 45_000_000_000
 
 [groups.sympy-r-stats-12]
 paths = ["sympy/stats/tests/test_rv.py"]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.sympy-r-stats-13]
 paths = ["sympy/stats/tests/test_stochastic_process.py"]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [groups.sympy-r-stats-14]
@@ -2416,8 +1843,6 @@ paths = [
     "sympy/stats/tests/test_symbolic_multivariate.py",
     "sympy/stats/tests/test_symbolic_probability.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-strategies-1]
@@ -2431,8 +1856,6 @@ paths = [
     "sympy/strategies/tests/test_traverse.py",
     "sympy/strategies/tests/test_tree.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 41_000_000_000
 
 [groups.sympy-r-tensor-1]
@@ -2454,8 +1877,6 @@ paths = [
     "sympy/tensor/array/tests/test_ndim_array_conversions.py",
     "sympy/tensor/tests/test_functions.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-tensor-2]
@@ -2466,14 +1887,10 @@ paths = [
     "sympy/tensor/tests/test_tensor.py",
     "sympy/tensor/tests/test_tensor_element.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.sympy-r-tensor-3]
 paths = ["sympy/tensor/tests/test_tensor_operators.py"]
-tier = "release"
-release_by = "path"
 fuel = 50_000_000_000
 
 [groups.sympy-r-testing-1]
@@ -2484,8 +1901,6 @@ paths = [
     "sympy/testing/tests/test_pytest.py",
     "sympy/testing/tests/test_runtests_pytest.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 220_000_000_000
 
 [groups.sympy-r-unify-1]
@@ -2494,8 +1909,6 @@ paths = [
     "sympy/unify/tests/test_sympy.py",
     "sympy/unify/tests/test_unify.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 42_000_000_000
 
 [groups.sympy-r-utilities-1]
@@ -2505,8 +1918,6 @@ paths = [
     "sympy/utilities/tests/test_codegen.py",
     "sympy/utilities/tests/test_codegen_julia.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 48_000_000_000
 
 [groups.sympy-r-utilities-2]
@@ -2519,14 +1930,10 @@ paths = [
     "sympy/utilities/tests/test_exceptions.py",
     "sympy/utilities/tests/test_iterables.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 60_000_000_000
 
 [groups.sympy-r-utilities-3]
 paths = ["sympy/utilities/tests/test_lambdify.py"]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-utilities-4]
@@ -2539,62 +1946,42 @@ paths = [
     "sympy/utilities/tests/test_timeutils.py",
     "sympy/utilities/tests/test_xxe.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 220_638_664_050
 
 [groups.sympy-r-utilities-5-wester-1]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.sympy-r-utilities-5-wester-2]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 450_000_000_000
 
 [groups.sympy-r-utilities-5-wester-3]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 440_000_000_000
 
 [groups.sympy-r-utilities-5-wester-4]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 290_000_000_000
 
 [groups.sympy-r-utilities-5-wester-5]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 140_000_000_000
 
 [groups.sympy-r-utilities-5-wester-6]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 760_000_000_000
 
 [groups.sympy-r-utilities-5-wester-7]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 59_000_000_000
 
 [groups.sympy-r-utilities-5-wester-8]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 1_300_000_000_000
 
 [groups.sympy-r-utilities-5-wester-9]
 paths = ["sympy/utilities/tests/test_wester.py"]
-tier = "release"
-release_by = "path"
 fuel = 440_000_000_000
 
 [groups.sympy-r-vector-1]
@@ -2610,14 +1997,10 @@ paths = [
     "sympy/vector/tests/test_printing.py",
     "sympy/vector/tests/test_vector.py",
 ]
-tier = "release"
-release_by = "path"
 fuel = 340_000_000_000
 
 [groups.sympy-slow-17141]
 paths = ["sympy/simplify/tests/test_simplify.py::test_issue_17141_slow"]
-tier = "release"
-release_by = "path"
 fuel = 3_300_000_000_000
 
 [groups.sympy-r-doc-1]
@@ -2629,45 +2012,31 @@ docstring_packages = [
     "sympy.categories",
     "sympy.codegen",
 ]
-tier = "release"
-release_by = "path"
 fuel = 120_000_000_000
 
 [groups.sympy-r-doc-2]
 docstring_packages = ["sympy.combinatorics"]
-tier = "release"
-release_by = "path"
 fuel = 320_000_000_000
 
 [groups.sympy-r-doc-2b]
 docstring_packages = ["sympy.concrete"]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.sympy-r-doc-3]
 docstring_packages = ["sympy.core", "sympy.crypto", "sympy.diffgeom", "sympy.discrete", "sympy.external"]
 docstring_not_selected = ["sympy.core.compatibility", "sympy.core.trace"]
-tier = "release"
-release_by = "path"
 fuel = 170_000_000_000
 
 [groups.sympy-r-doc-4]
 docstring_packages = ["sympy.functions", "sympy.geometry", "sympy.holonomic"]
-tier = "release"
-release_by = "path"
 fuel = 250_000_000_000
 
 [groups.sympy-r-doc-5]
 docstring_packages = ["sympy.integrals", "sympy.interactive", "sympy.liealgebras", "sympy.logic"]
-tier = "release"
-release_by = "path"
 fuel = 150_000_000_000
 
 [groups.sympy-r-doc-6]
 docstring_packages = ["sympy.matrices", "sympy.multipledispatch"]
-tier = "release"
-release_by = "path"
 fuel = 470_000_000_000
 
 [groups.sympy-r-doc-7]
@@ -2678,71 +2047,49 @@ docstring_not_selected = [
     "sympy.parsing.latex._parse_latex_antlr",
     "sympy.parsing.sym_expr",
 ]
-tier = "release"
-release_by = "path"
 fuel = 82_000_000_000
 
 [groups.sympy-r-doc-8]
 docstring_packages = ["sympy.physics"]
-tier = "release"
-release_by = "path"
 fuel = 830_000_000_000
 
 [groups.sympy-r-doc-9]
 docstring_packages = ["sympy.plotting"]
 docstring_not_selected = ["sympy.plotting.pygletplot"]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-doc-10]
 docstring_packages = ["sympy.polys"]
-tier = "release"
-release_by = "path"
 fuel = 290_000_000_000
 
 [groups.sympy-r-doc-11]
 docstring_packages = ["sympy.printing", "sympy.sandbox", "sympy.series"]
 docstring_not_selected = ["sympy.printing.aesaracode"]
-tier = "release"
-release_by = "path"
 fuel = 130_000_000_000
 
 [groups.sympy-r-doc-12]
 docstring_packages = ["sympy.sets"]
-tier = "release"
-release_by = "path"
 fuel = 44_000_000_000
 
 [groups.sympy-r-doc-12b]
 docstring_packages = ["sympy.simplify"]
-tier = "release"
-release_by = "path"
 fuel = 94_000_000_000
 
 [groups.sympy-r-doc-12c]
 docstring_packages = ["sympy.solvers"]
-tier = "release"
-release_by = "path"
 fuel = 870_000_000_000
 
 [groups.sympy-r-doc-13]
 docstring_packages = ["sympy.stats"]
-tier = "release"
-release_by = "path"
 fuel = 610_000_000_000
 
 [groups.sympy-r-doc-13b]
 docstring_packages = ["sympy.strategies"]
-tier = "release"
-release_by = "path"
 fuel = 39_000_000_000
 
 [groups.sympy-r-doc-14]
 docstring_packages = ["sympy.tensor", "sympy.testing", "sympy.unify"]
 docstring_not_selected = ["sympy.testing.randtest"]
-tier = "release"
-release_by = "path"
 fuel = 52_000_000_000
 
 [groups.sympy-r-doc-15]
@@ -2754,81 +2101,55 @@ docstring_not_selected = [
     "sympy.utilities.runtests",
     "sympy.utilities.randtest",
 ]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [groups.sympy-r-doc-top]
 docstring_modules = ["sympy", "sympy.abc", "sympy.release"]
 docstring_not_selected = ["sympy.galgebra", "sympy.this"]
-tier = "release"
-release_by = "path"
 fuel = 39_000_000_000
 
 [groups.sympy-r-docfiles-1]
 doctest_files = [["doc/src/contributing/dependencies.md", 44], ["doc/src/contributing/docstring.rst", 44], ["doc/src/contributing/new-contributors-guide/workflow-process.md", 44], ["doc/src/contributing/new-contributors-guide/writing-tests.md", 44], ["doc/src/explanation/active-deprecations.md", 44], ["doc/src/explanation/best-practices.md", 44], ["doc/src/explanation/gotchas.rst", 44], ["doc/src/explanation/modules/physics/biomechanics/biomechanics.rst", 44], ["doc/src/explanation/modules/physics/mechanics/advanced.rst", 44], ["doc/src/explanation/modules/physics/mechanics/autolev_parser.rst", 44], ["doc/src/explanation/modules/physics/mechanics/joints.rst", 44], ["doc/src/explanation/modules/physics/mechanics/kane.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 84_000_000_000
 
 [groups.sympy-r-docfiles-2]
 doctest_files = [["doc/src/explanation/modules/physics/mechanics/lagrange.rst", 44], ["doc/src/explanation/modules/physics/mechanics/linearize.rst", 44], ["doc/src/explanation/modules/physics/mechanics/masses.rst", 44], ["doc/src/explanation/modules/physics/mechanics/symsystem.rst", 44], ["doc/src/explanation/modules/physics/vector/advanced.rst", 44], ["doc/src/explanation/modules/physics/vector/fields.rst", 44], ["doc/src/explanation/modules/physics/vector/kinematics/kinematics.rst", 44], ["doc/src/explanation/modules/physics/vector/vectors/vectors.rst", 44], ["doc/src/explanation/solve_output.rst", 44], ["doc/src/explanation/special_topics/classification.rst", 44], ["doc/src/explanation/special_topics/finite_diff_derivatives.rst", 44], ["doc/src/guides/assumptions.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 65_000_000_000
 
 [groups.sympy-r-docfiles-3]
 doctest_files = [["doc/src/guides/booleans.rst", 44], ["doc/src/guides/custom-functions.md", 44], ["doc/src/guides/solving/find-roots-polynomial.md", 44], ["doc/src/guides/solving/reduce-inequalities-algebraically.md", 44], ["doc/src/guides/solving/solve-diophantine-equation.md", 44], ["doc/src/guides/solving/solve-equation-algebraically.md", 44], ["doc/src/guides/solving/solve-matrix-equation.md", 44], ["doc/src/guides/solving/solve-numerically.md", 44], ["doc/src/guides/solving/solve-ode.md", 44], ["doc/src/guides/solving/solve-system-of-equations-algebraically.md", 44], ["doc/src/guides/solving/solving-guidance.md", 44], ["doc/src/install.md", 44]]
-tier = "release"
-release_by = "path"
 fuel = 180_000_000_000
 
 [groups.sympy-r-docfiles-4]
 doctest_files = [["doc/src/modules/assumptions/index.rst", 44], ["doc/src/modules/codegen.rst", 44], ["doc/src/modules/combinatorics/fp_groups.rst", 44], ["doc/src/modules/combinatorics/pc_groups.rst", 44], ["doc/src/modules/concrete.rst", 44], ["doc/src/modules/core.rst", 44], ["doc/src/modules/evalf.rst", 44], ["doc/src/modules/functions/combinatorial.rst", 44], ["doc/src/modules/geometry/index.rst", 44], ["doc/src/modules/holonomic/operations.rst", 44], ["doc/src/modules/holonomic/represent.rst", 44], ["doc/src/modules/holonomic/uses.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 190_000_000_000
 
 [groups.sympy-r-docfiles-5]
 doctest_files = [["doc/src/modules/integrals/integrals.rst", 44], ["doc/src/modules/logic.rst", 44], ["doc/src/modules/matrices/expressions.rst", 44], ["doc/src/modules/matrices/immutablematrices.rst", 44], ["doc/src/modules/matrices/matrices.rst", 44], ["doc/src/modules/ntheory.rst", 44], ["doc/src/modules/physics/units/examples.rst", 44], ["doc/src/modules/physics/units/index.rst", 44], ["doc/src/modules/polys/agca.rst", 44], ["doc/src/modules/polys/basics.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 740_000_000_000
 
 [groups.sympy-r-docfiles-6]
 doctest_files = [["doc/src/modules/polys/domainmatrix.rst", 44], ["doc/src/modules/polys/domainsintro.rst", 44], ["doc/src/modules/polys/domainsref.rst", 44], ["doc/src/modules/polys/ringseries.rst", 44], ["doc/src/modules/polys/wester.rst", 44], ["doc/src/modules/printing.rst", 44], ["doc/src/modules/rewriting.rst", 44], ["doc/src/modules/series/series.rst", 44], ["doc/src/modules/simplify/fu.rst", 44], ["doc/src/modules/simplify/hyperexpand.rst", 44], ["doc/src/modules/solvers/diophantine.rst", 44], ["doc/src/modules/solvers/solvers.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 330_000_000_000
 
 [groups.sympy-r-docfiles-7]
 doctest_files = [["doc/src/modules/solvers/solveset.rst", 44], ["doc/src/modules/utilities/autowrap.rst", 44], ["doc/src/modules/utilities/codegen.rst", 44], ["doc/src/modules/utilities/iterables.rst", 44], ["doc/src/modules/vector/basics.rst", 44], ["doc/src/modules/vector/coordsys.rst", 44], ["doc/src/modules/vector/examples.rst", 44], ["doc/src/modules/vector/fields.rst", 44], ["doc/src/modules/vector/vector_integration.rst", 44], ["doc/src/tutorials/intro-tutorial/basic_operations.rst", 44], ["doc/src/tutorials/intro-tutorial/calculus.rst", 44], ["doc/src/tutorials/intro-tutorial/gotchas.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 110_000_000_000
 
 [groups.sympy-r-docfiles-8]
 doctest_files = [["doc/src/tutorials/intro-tutorial/intro.rst", 44], ["doc/src/tutorials/intro-tutorial/manipulation.rst", 44], ["doc/src/tutorials/intro-tutorial/matrices.rst", 44], ["doc/src/tutorials/intro-tutorial/printing.rst", 44], ["doc/src/tutorials/intro-tutorial/simplification.rst", 44], ["doc/src/tutorials/intro-tutorial/solvers.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 89_000_000_000
 
 [groups.sympy-r-docfiles-8b]
 doctest_files = [["doc/src/tutorials/physics/biomechanics/biomechanical-model-example.rst", 44], ["doc/src/tutorials/physics/continuum_mechanics/beam_problems.rst", 44], ["doc/src/tutorials/physics/control/control_problems.rst", 44], ["doc/src/tutorials/physics/control/electrical_problems.rst", 44], ["doc/src/tutorials/physics/control/mechanics_problems.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 210_000_000_000
 
 [groups.sympy-r-docfiles-8c]
 doctest_files = [["doc/src/tutorials/physics/mechanics/bicycle_example.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 1_900_000_000_000
 
 [groups.sympy-r-docfiles-9]
 doctest_files = [["doc/src/tutorials/physics/mechanics/duffing-example.rst", 44], ["doc/src/tutorials/physics/mechanics/four_bar_linkage_example.rst", 44], ["doc/src/tutorials/physics/mechanics/lin_pend_nonmin_example.rst", 44], ["doc/src/tutorials/physics/mechanics/multi_degree_freedom_holonomic_system.rst", 44], ["doc/src/tutorials/physics/mechanics/rollingdisc_example_kane.rst", 44], ["doc/src/tutorials/physics/mechanics/rollingdisc_example_kane_constraints.rst", 44], ["doc/src/tutorials/physics/mechanics/rollingdisc_example_lagrange.rst", 44]]
-tier = "release"
-release_by = "path"
 fuel = 710_000_000_000
 
 [[split]]
@@ -3366,182 +2687,156 @@ ends = "out of fuel"
 [[expected]]
 id = "matplotlib-testing-not-shipped"
 group = "sympy-r-plotting-1-p2-plot-implicit-3"
-outcome = "failed"
 match = "No module named 'matplotlib\\.testing'"
 reason = "the product's matplotlib leaves out matplotlib.testing, which this test imports to compare images"
 
 [[expected]]
 id = "sympy-tooslow-fails"
 group = "sympy-r-polys-2-s11-1"
-outcome = "failed"
 match = "CoercionFailed: CRootOf"
 reason = "a test upstream marks @tooslow, which its own runners never run (its runner skips it as too slow; its pytest settings deselect it), raises CoercionFailed in the guest after about 2.5 T of fuel; the cause is not read (README)"
 
 [[expected]]
 id = "sympy-tooslow-fails"
 group = "sympy-r-polys-4-s1-1"
-outcome = "failed"
 match = "CoercionFailed: CRootOf"
 reason = "a test upstream marks @tooslow, which its own runners never run (its runner skips it as too slow; its pytest settings deselect it), raises CoercionFailed in the guest after about 2.5 T of fuel; the cause is not read (README)"
 
 [[expected]]
 id = "sympy-solution-form"
 group = "sympy-r-solvers-7-5a"
-outcome = "failed"
 match = "^AssertionError: assert \\[Eq\\(x\\(t\\), \\(-C"
 reason = "dsolve returns an equal solution in another form, its arbitrary constants signed otherwise; sympy's choices follow set and dict order, which the guest's 32-bit hash() changes (INFERRED; README)"
 
 [[expected]]
 id = "sympy-solution-form"
 group = "sympy-r-solvers-7-5b"
-outcome = "failed"
 match = "^AssertionError: assert \\[Eq\\(x\\(t\\), \\(-C"
 reason = "dsolve returns an equal solution in another form, its arbitrary constants signed otherwise; sympy's choices follow set and dict order, which the guest's 32-bit hash() changes (INFERRED; README)"
 
 [[expected]]
 id = "sympy-source-tree"
 group = "sympy-r-testing-1"
-outcome = "failed"
 match = "^AssertionError: assert (\\[\\] == \\['/usr/local/|0 == \\d+$)"
 reason = "sympy's own test-runner helpers look for its test files beside the installed package; the product's sympy is bytecode in a zip with no source tree (README)"
 
 [[expected]]
 id = "no-path-variable"
 group = "sympy-r-utilities-4"
-outcome = "failed"
 match = "KeyError: 'PATH'"
 reason = "the guest's environment has no PATH, which sympy's deprecated find_executable reads (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-1"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-2"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-3"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-6"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-7"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-8"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-10"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-11"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-doc-15"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-1"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-2"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-3"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-4"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-5"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-6"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-7"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-8"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-8b"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 
 [[expected]]
 id = "sympy-doctest"
 group = "sympy-r-docfiles-9"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring or doc-file example whose output differs in the guest under sympy's own doctest runner and checker with upstream's flags, or one sympy's runner skips when a dependency it names is absent (its doctest_depends_on mark: flint, matchpy, f2py and others the product lacks), a mark the stdlib's doctest finder does not read (README)"
 

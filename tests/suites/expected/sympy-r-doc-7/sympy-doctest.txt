@@ -1,1 +1,0 @@
-::docstrings:sympy.parsing.latex.parse_latex

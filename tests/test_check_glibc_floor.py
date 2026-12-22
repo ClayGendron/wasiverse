@@ -138,54 +138,69 @@ def test_reads_every_glibc_version_and_every_needed_library() -> None:
     assert needs.libraries == ("libc.so.6", "libpthread.so.0")
 
 
-DT_RELR = {"libc.so.6": ["GLIBC_2.2.5", "GLIBC_ABI_DT_RELR"]}
-
-
-def test_glibc_abi_dt_relr_counts_as_glibc_2_36_and_is_named(tmp_path: Path) -> None:
-    path = tmp_path / "packed"
-    path.write_bytes(elf(DT_RELR))
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert proc.stdout == (
-        f"FAIL {path}: needs GLIBC_ABI_DT_RELR (glibc 2.36), above the floor 2.28\n"
-    )
-    proc = _run("--floor", "2.36", path)
-    assert proc.returncode == 0, proc.stdout
-    assert proc.stdout == f"OK {path}: newest GLIBC_ABI_DT_RELR (glibc 2.36)\n"
-
-
-@pytest.mark.parametrize("name", ["GLIBC_PRIVATE", "GLIBC_ABI_SOMETHING_NEW"])
-def test_a_glibc_version_name_that_is_not_a_number_is_refused(tmp_path: Path, name: str) -> None:
-    path = tmp_path / "private"
-    path.write_bytes(elf({"libc.so.6": ["GLIBC_2.17", name]}))
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert proc.stdout == f"FAIL {path}: needs {name}, a glibc version this script cannot place\n"
-
-
-@pytest.mark.parametrize("library", ["libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"])
-def test_a_file_linking_a_library_outside_glibc_is_refused(tmp_path: Path, library: str) -> None:
-    path = tmp_path / "leaning"
-    path.write_bytes(elf(AT_FLOOR, libraries=["libc.so.6", library]))
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert proc.stdout == f"FAIL {path}: links {library}, which is not glibc's own\n"
-
-
-def test_a_dynamically_linked_musl_file_is_refused(tmp_path: Path) -> None:
-    path = tmp_path / "musl-dynamic"
-    path.write_bytes(elf(None, libraries=["libc.so"]))
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert proc.stdout == f"FAIL {path}: links libc.so, which is not glibc's own\n"
-
-
 def test_a_file_linking_glibc_without_naming_a_version_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "unversioned"
     path.write_bytes(elf(None, libraries=["libc.so.6"]))
     proc = _run(path)
     assert proc.returncode == 1
     assert "names no glibc version" in proc.stdout
+
+
+DT_RELR = elf({"libc.so.6": ["GLIBC_2.2.5", "GLIBC_ABI_DT_RELR"]})
+OUTSIDE = "which is not glibc's own"
+# id: (the file, the floor asked for or none, the exit status, the line after the file's name)
+FILES = {
+    "at the floor": (elf(AT_FLOOR), None, 0, "newest GLIBC_2.28"),
+    "the runner's glibc": (elf(ABOVE), None, 1, "needs GLIBC_2.39, above the floor 2.28"),
+    "every reason at once": (
+        elf(ABOVE, libraries=["libgcc_s.so.1", "libc.so.6"]),
+        None,
+        1,
+        f"links libgcc_s.so.1, {OUTSIDE}; needs GLIBC_2.39, above the floor 2.28",
+    ),
+    "static": (elf(None), None, 0, "needs no glibc"),
+    "musl, dynamic": (elf(None, libraries=["libc.so"]), None, 1, f"links libc.so, {OUTSIDE}"),
+    "packed relocations": (
+        DT_RELR,
+        None,
+        1,
+        "needs GLIBC_ABI_DT_RELR (glibc 2.36), above the floor 2.28",
+    ),
+    "packed relocations, floor 2.36": (
+        DT_RELR,
+        "2.36",
+        0,
+        "newest GLIBC_ABI_DT_RELR (glibc 2.36)",
+    ),
+    **{
+        f"version {name}": (
+            elf({"libc.so.6": ["GLIBC_2.17", name]}),
+            None,
+            1,
+            f"needs {name}, a glibc version this script cannot place",
+        )
+        for name in ("GLIBC_PRIVATE", "GLIBC_ABI_SOMETHING_NEW")
+    },
+    **{
+        library: (
+            elf(AT_FLOOR, libraries=["libc.so.6", library]),
+            None,
+            1,
+            f"links {library}, {OUTSIDE}",
+        )
+        for library in ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1")
+    },
+}
+
+
+@pytest.mark.parametrize("case", list(FILES))
+def test_a_file_is_judged_in_one_line(tmp_path: Path, case: str) -> None:
+    data, floor, status, line = FILES[case]
+    path = tmp_path / "wasiverse-linux-x86_64"
+    path.write_bytes(data)
+    proc = _run(*(["--floor", floor] if floor else []), path)
+    verdict = "OK" if status == 0 else "FAIL"
+    assert (proc.returncode, proc.stdout) == (status, f"{verdict} {path}: {line}\n")
 
 
 @pytest.mark.parametrize(
@@ -199,17 +214,6 @@ def test_every_glibc_library_and_loader_is_allowed(tmp_path: Path, loader: str) 
     assert _run(path).returncode == 0
 
 
-def test_an_ordinary_build_fails_for_every_reason_it_has(tmp_path: Path) -> None:
-    path = tmp_path / "ordinary"
-    path.write_bytes(elf(ABOVE, libraries=["libgcc_s.so.1", "libc.so.6"]))
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert proc.stdout == (
-        f"FAIL {path}: links libgcc_s.so.1, which is not glibc's own; "
-        "needs GLIBC_2.39, above the floor 2.28\n"
-    )
-
-
 @pytest.mark.parametrize(("wide", "order"), [(True, "<"), (False, ">"), (False, "<")])
 def test_reads_32_bit_and_big_endian_files(wide: bool, order: str) -> None:
     needs = CHECK.read_needs(elf(AT_FLOOR, machine=AARCH64, wide=wide, order=order))
@@ -218,37 +222,11 @@ def test_reads_32_bit_and_big_endian_files(wide: bool, order: str) -> None:
     assert needs.libraries == ("libc.so.6", "libm.so.6")
 
 
-def test_a_file_at_the_floor_passes(tmp_path: Path) -> None:
-    path = tmp_path / "wasiverse-linux-x86_64"
-    path.write_bytes(elf(AT_FLOOR))
-    proc = _run(path)
-    assert proc.returncode == 0, proc.stdout
-    assert proc.stdout == f"OK {path}: newest GLIBC_2.28\n"
-
-
-def test_a_file_linked_against_the_runners_glibc_fails_naming_file_and_version(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "wasiverse-linux-x86_64.node"
-    path.write_bytes(elf(ABOVE))
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert proc.stdout == f"FAIL {path}: needs GLIBC_2.39, above the floor 2.28\n"
-
-
 def test_the_floor_is_a_parameter(tmp_path: Path) -> None:
     path = tmp_path / "addon.node"
     path.write_bytes(elf(AT_FLOOR))
     assert _run("--floor", "2.27", path).returncode == 1
     assert _run("--floor", "2.28", path).returncode == 0
-
-
-def test_a_static_file_needs_no_glibc_and_passes(tmp_path: Path) -> None:
-    path = tmp_path / "wasiverse-linux-x86_64-musl"
-    path.write_bytes(elf(None))
-    proc = _run(path)
-    assert proc.returncode == 0
-    assert proc.stdout == f"OK {path}: needs no glibc\n"
 
 
 @pytest.mark.parametrize(
@@ -315,36 +293,42 @@ def test_a_wheel_whose_tag_claims_less_than_its_library_needs_fails(tmp_path: Pa
     assert proc.stdout == f"FAIL {path}: {LIBRARY} needs GLIBC_2.28 but the tag claims 2.17\n"
 
 
-def test_a_wheel_tagged_at_the_floor_with_a_library_above_it_fails(tmp_path: Path) -> None:
-    path = _wheel(tmp_path, WHEEL.format("manylinux_2_28_x86_64"), {LIBRARY: elf(ABOVE)})
-    proc = _run(path)
+# id: (the platform tag, the library the wheel holds, what the refusal says)
+WHEELS = {
+    "a library above its tag": (
+        "manylinux_2_28_x86_64",
+        elf(ABOVE),
+        "needs GLIBC_2.39 but the tag claims 2.28",
+    ),
+    "an honest tag above the floor": (
+        "manylinux_2_39_x86_64",
+        elf(ABOVE),
+        "its tag claims glibc 2.39, above the floor 2.28",
+    ),
+    "a library for another machine": (
+        "manylinux_2_28_x86_64",
+        elf(AT_FLOOR, machine=AARCH64),
+        "is ELF machine 183, not the tag's x86_64",
+    ),
+    **{
+        tag: (tag, elf(AT_FLOOR), f"the platform tag {tag} names no glibc")
+        for tag in ("linux_x86_64", "musllinux_1_2_x86_64", "macosx_11_0_arm64", "win_amd64")
+    },
+    "a library linked outside glibc": (
+        "manylinux_2_28_x86_64",
+        elf(AT_FLOOR, libraries=["libc.so.6", "libstdc++.so.6"]),
+        f"{LIBRARY} links libstdc++.so.6, which is not glibc's own",
+    ),
+    "a library that is not ELF": ("manylinux_2_28_x86_64", b"MZ", "not an ELF file"),
+}
+
+
+@pytest.mark.parametrize("case", list(WHEELS))
+def test_a_wheel_that_would_fail_on_old_linux_is_refused(tmp_path: Path, case: str) -> None:
+    tag, library, words = WHEELS[case]
+    proc = _run(_wheel(tmp_path, WHEEL.format(tag), {LIBRARY: library}))
     assert proc.returncode == 1
-    assert "needs GLIBC_2.39 but the tag claims 2.28" in proc.stdout
-
-
-def test_a_wheel_tagged_above_the_floor_fails_even_when_its_tag_is_honest(tmp_path: Path) -> None:
-    path = _wheel(tmp_path, WHEEL.format("manylinux_2_39_x86_64"), {LIBRARY: elf(ABOVE)})
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert "its tag claims glibc 2.39, above the floor 2.28" in proc.stdout
-
-
-def test_a_wheel_whose_library_is_for_another_machine_fails(tmp_path: Path) -> None:
-    library = elf(AT_FLOOR, machine=AARCH64)
-    path = _wheel(tmp_path, WHEEL.format("manylinux_2_28_x86_64"), {LIBRARY: library})
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert "is ELF machine 183, not the tag's x86_64" in proc.stdout
-
-
-@pytest.mark.parametrize(
-    "tag", ["linux_x86_64", "musllinux_1_2_x86_64", "macosx_11_0_arm64", "win_amd64"]
-)
-def test_a_wheel_whose_tag_names_no_glibc_is_refused(tmp_path: Path, tag: str) -> None:
-    path = _wheel(tmp_path, WHEEL.format(tag), {LIBRARY: elf(AT_FLOOR)})
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert f"the platform tag {tag} names no glibc" in proc.stdout
+    assert words in proc.stdout
 
 
 def test_a_missing_wheel_or_a_folder_is_one_fail_line_and_later_files_are_checked(
@@ -367,14 +351,6 @@ def test_a_missing_wheel_or_a_folder_is_one_fail_line_and_later_files_are_checke
     assert all("cannot be read" in line for line in lines[:2])
 
 
-def test_a_wheel_whose_library_links_outside_glibc_fails(tmp_path: Path) -> None:
-    library = elf(AT_FLOOR, libraries=["libc.so.6", "libstdc++.so.6"])
-    path = _wheel(tmp_path, WHEEL.format("manylinux_2_28_x86_64"), {LIBRARY: library})
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert f"{LIBRARY} links libstdc++.so.6, which is not glibc's own" in proc.stdout
-
-
 def test_a_wheel_without_a_library_or_not_a_zip_is_refused(tmp_path: Path) -> None:
     empty = _wheel(tmp_path, WHEEL.format("manylinux_2_28_x86_64"), {"wasiverse/__init__.py": b""})
     assert "holds no library" in _run(empty).stdout
@@ -383,13 +359,6 @@ def test_a_wheel_without_a_library_or_not_a_zip_is_refused(tmp_path: Path) -> No
     proc = _run(broken)
     assert proc.returncode == 1
     assert "not a zip file" in proc.stdout
-
-
-def test_a_wheel_holding_a_library_that_is_not_elf_is_refused(tmp_path: Path) -> None:
-    path = _wheel(tmp_path, WHEEL.format("manylinux_2_28_x86_64"), {LIBRARY: b"MZ"})
-    proc = _run(path)
-    assert proc.returncode == 1
-    assert "not an ELF file" in proc.stdout
 
 
 @pytest.mark.skipif(
@@ -402,58 +371,6 @@ def test_reads_this_systems_own_shell() -> None:
     if libc.startswith("glibc "):
         assert needs.newest is not None
         assert needs.newest <= CHECK.parse_version(libc.split()[1])
-
-
-WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-
-
-def _matrix_rows(workflow: str) -> list[str]:
-    """The text of each row of the host build's matrix, one string per row."""
-    rows = workflow.split("  build-runners:", 1)[1].split("    steps:", 1)[0]
-    return rows.split("          - platform: ")[1:]
-
-
-def release_floor_problems(workflow: str) -> list[str]:
-    """What keeps the release from building and checking its glibc files at the floor."""
-    problems = []
-    for row in _matrix_rows(workflow):
-        name = row.split("\n", 1)[0]
-        glibc = "-unknown-linux-gnu\n" in row
-        if glibc != ('glibc_floor: "2.28"' in row):
-            problems.append(f"{name}: glibc_floor is set on a row that is not glibc, or missing")
-    floor_target = '--target "${RUST_TARGET}.${GLIBC_FLOOR}"'
-    for needed in (
-        f"cargo zigbuild --release --locked {floor_target} -p wasiverse",
-        f"cargo zigbuild -p wasiverse-node --release --locked {floor_target}",
-        '--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig',
-        "--require-hashes -r release/linker.txt",
-        'release/check_glibc_floor.py --floor "$GLIBC_FLOOR"',
-    ):
-        if needed not in workflow:
-            problems.append(f"missing: {needed}")
-    jobs = workflow.split("\n  build-runners:", 1)[1].split("\n  verify-w3-live", 1)[0]
-    check = jobs.find("release/check_glibc_floor.py")
-    if check < 0 or check > jobs.find("Upload Stage 2 runner artifacts"):
-        problems.append("the floor is not checked before the upload")
-    return problems
-
-
-def test_the_release_builds_and_checks_both_glibc_rows_at_the_floor() -> None:
-    workflow = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
-    assert release_floor_problems(workflow) == []
-
-
-def test_the_pull_request_wheel_is_built_and_checked_at_the_floor() -> None:
-    workflow = (WORKFLOWS / "wasiverse-ci.yml").read_text(encoding="utf-8")
-    job = workflow.split("\n  python-binding:", 1)[1].split("\n  node-binding:", 1)[0]
-    assert "--require-hashes -r release/linker.txt" in job
-    assert "--compatibility manylinux_2_28 --zig" in job
-    built, checked, tested = (
-        job.find("maturin build"),
-        job.find("release/check_glibc_floor.py --floor 2.28 build/wheels/wasiverse-*.whl"),
-        job.find("pytest tests/"),
-    )
-    assert 0 <= built < checked < tested
 
 
 def _system_libc() -> Path | None:

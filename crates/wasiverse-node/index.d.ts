@@ -434,7 +434,7 @@ export interface RunOptions extends CommonOptions {
   onOutput?: (chunk: OutputChunk) => void | Promise<void>;
   /** Stops an async run. */
   signal?: AbortSignal;
-  /** A snapshot to start a catalog program from. */
+  /** A snapshot to start a catalog program from. For `js` and `perl`, open a session from it. */
   snapshot?: Snapshot;
 }
 
@@ -687,7 +687,7 @@ export interface Stats {
   snapshotsMade: number;
   snapshotStarts: number;
   sessionsOpen: number;
-  /** The tool calls whose threads still run, answered or not. */
+  /** The threads running a tool call. Your tools run on JavaScript's own thread and are not counted. */
   toolThreadsRunning: number;
   /** The tool calls answered as timed out or cancelled that have not ended, across the process. */
   toolCallsLeftRunning: number;

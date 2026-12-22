@@ -21,9 +21,11 @@ use wasiverse_core::step::StoreState;
 use wasiverse_core::wasmtime::InstancePre;
 use wasiverse_store::{ArtifactStore, DownloadedFile};
 use wasiverse_wasi_p1::{
-    DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
+    DEFAULT_MAX_STAGED_BYTES, Errno, FsError, MemFs, MountBackend, MountSpec, StagedByteBudget,
+    ZipFs,
 };
 
+use crate::late_archive::LateArchive;
 use crate::lower::PYTHON_ARGV0;
 
 /// Python's home when no starting image names one: an empty, read-only folder.
@@ -53,15 +55,23 @@ pub struct Program {
     pub packages: bool,
 }
 
+/// How a call checks the program's files against their pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileCheck {
+    /// Each file is read whole: for a caller who asks whether the files are right, and for a
+    /// snapshot made from code, whose file names their digests and outlives the process. One of an
+    /// open session names them as the session's own start found them.
+    Whole,
+    /// A file this process has read whole is read again only once it changes: for a start.
+    Remembered,
+}
+
 /// A catalog program ready to run: its catalog entry, its module bound to the sandbox's
 /// imports, and the guard that keeps its writable grants registered. The guard must live until
 /// the run ends; [`drive`] holds it for as long as the run lasts.
 pub struct PreparedProgram {
-    /// Serves the crate's own command and bindings; it may change in any release.
     pub entry: ProgramEntry,
-    /// Serves the crate's own command and bindings; it may change in any release.
     pub pre: InstancePre<StoreState>,
-    /// Serves the crate's own command and bindings; it may change in any release.
     pub grant_guard: ActiveGrantGuard,
 }
 
@@ -85,8 +95,9 @@ pub fn resolve(manifest: &CatalogManifest, name: &str) -> Result<ProgramEntry, E
 }
 
 /// Whether every file a run of `entry` reads is in the store: the file it loads and the program's
-/// library. Presence only: a run still checks each file against its pin. Notices and the other
-/// files a download keeps are not read by a run, and precompiled modules live in the cache.
+/// library. Presence only: a run checks each file against its pin, or finds it as this process's
+/// own check left it. Notices and the other files a download keeps are not read by a run, and
+/// precompiled modules live in the cache.
 pub fn installed(store: &ArtifactStore, entry: &ProgramEntry) -> bool {
     let Some(guest) = entry.primary_guest_file() else {
         return false;
@@ -143,6 +154,7 @@ pub fn prepare_run_judged(
         cwd: cfg.cwd.as_deref(),
         max_memory_bytes: cfg.max_memory_bytes,
         writable_home,
+        check: FileCheck::Remembered,
     };
     let use_ = start.map(|_| SnapshotUse::StartRun);
     let (prepared, guest_role, _) =
@@ -153,7 +165,7 @@ pub fn prepare_run_judged(
         select_entrypoint(prepared.entry.exec_model, &guest_role)
     };
     if let Some(image) = start {
-        cfg.snapshot_image = Some(image.memory().to_vec());
+        cfg.snapshot_image = Some(image.shared_memory());
     }
     Ok(prepared)
 }
@@ -173,7 +185,8 @@ pub struct PreparedSession {
 /// The program's catalog entry must say it has sessions, and, for a start from an image, that
 /// it has snapshots; either is refused by name. The session opens Python's snapshot binary, or
 /// another program's reactor file. `cfg.args` holds nothing on the way in: the program's first
-/// argument is set here, as a run of the program sets it.
+/// argument is set here, as a run of the program sets it. `check` says how the program's files
+/// are checked.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_session_judged(
     engine: &SandboxEngine,
@@ -184,6 +197,7 @@ pub fn prepare_session_judged(
     cfg: &mut SessionConfig,
     start: Option<&Snapshot>,
     writable_home: bool,
+    check: FileCheck,
 ) -> Result<PreparedSession, Error> {
     let entry = resolve(store.manifest(), name)?;
     if let Some(refused) = sessions_refusal(store.manifest(), &entry, name) {
@@ -196,12 +210,13 @@ pub fn prepare_session_judged(
         cwd: cfg.cwd.as_deref(),
         max_memory_bytes: cfg.max_memory_bytes,
         writable_home,
+        check,
     };
     let use_ = Some(SnapshotUse::StartSession);
     let (prepared, _, provenance) =
         prepare_guest(engine, store, name, grants, judge, &mut parts, start, use_)?;
     if let Some(image) = start {
-        cfg.snapshot_image = Some(image.memory().to_vec());
+        cfg.snapshot_image = Some(image.shared_memory());
     }
     Ok(PreparedSession {
         program: prepared,
@@ -210,26 +225,17 @@ pub fn prepare_session_judged(
 }
 
 /// Check that the program a starting image names is in the store with the files that made it,
-/// without writing, and that the image fits `max_memory_bytes`.
-pub fn check_snapshot(
-    store: &ArtifactStore,
-    image: &Snapshot,
-    max_memory_bytes: Option<usize>,
-) -> Result<(), Error> {
+/// without writing.
+pub fn check_snapshot(store: &ArtifactStore, image: &Snapshot) -> Result<(), Error> {
     let entry = resolve(store.manifest(), &image.origin().program)?;
     if !installed(store, &entry) {
         return Err(Error::NotDownloaded {
             program: entry.name.clone(),
         });
     }
-    let (guest, library) = verified_guest(store, &entry, true)?;
+    let (guest, library) = verified_guest(store, &entry, true, FileCheck::Whole)?;
     let library_sha256 = library.map(|lib| lib.file.sha256).unwrap_or_default();
-    image.check(
-        &entry.name,
-        &guest.sha256,
-        &library_sha256,
-        max_memory_bytes,
-    )?;
+    image.check(&entry.name, &guest.sha256, &library_sha256, None)?;
     Ok(())
 }
 
@@ -273,6 +279,7 @@ struct GuestParts<'a> {
     cwd: Option<&'a str>,
     max_memory_bytes: Option<usize>,
     writable_home: bool,
+    check: FileCheck,
 }
 
 /// Resolve, verify, load and mount a catalog program, for a run (`use_` is `None`) or for a
@@ -309,7 +316,7 @@ fn prepare_guest(
         step,
         reason,
     };
-    let (guest, library) = verified_guest(store, &entry, use_.is_some())?;
+    let (guest, library) = verified_guest(store, &entry, use_.is_some(), parts.check)?;
     let library_sha256 = library
         .as_ref()
         .map(|lib| lib.file.sha256.clone())
@@ -357,8 +364,8 @@ fn prepare_guest(
     Ok((prepared, guest.role, provenance))
 }
 
-/// A program's library, checked against its pin, with the handle the check read. The library is
-/// served through that handle, never opened again by its path.
+/// A program's library, checked against its pin, with the handle opened for the check. The
+/// library is served through that handle, never opened again by its path.
 struct CheckedLibrary {
     file: DownloadedFile,
     handle: std::fs::File,
@@ -380,6 +387,7 @@ fn verified_guest(
     store: &ArtifactStore,
     entry: &ProgramEntry,
     for_session: bool,
+    check: FileCheck,
 ) -> Result<(DownloadedFile, Option<CheckedLibrary>), Error> {
     let failed = |step: PrepareStep, reason: &str| Error::Prepare {
         program: entry.name.clone(),
@@ -395,20 +403,17 @@ fn verified_guest(
         false => failed(PrepareStep::NoFile, "no file to run"),
         true => failed(PrepareStep::NoFile, "no session file"),
     })?;
-    let verify = |file| {
-        store
-            .verify_file_readonly(entry, file)
-            .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
+    let open = |file| {
+        match check {
+            FileCheck::Whole => store.open_verified(entry, file),
+            FileCheck::Remembered => store.open_checked(entry, file),
+        }
+        .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
     };
-    let guest = verify(wanted)?;
+    let (guest, _) = open(wanted)?;
     let library = entry
         .file_by_role("stdlib")
-        .map(|file| {
-            store
-                .open_verified(entry, file)
-                .map(|(file, handle)| CheckedLibrary { file, handle })
-                .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
-        })
+        .map(|file| open(file).map(|(file, handle)| CheckedLibrary { file, handle }))
         .transpose()?;
     Ok((guest, library))
 }
@@ -421,6 +426,18 @@ fn session_guest_file(entry: &ProgramEntry) -> Option<&wasiverse_catalog::Artifa
     } else {
         entry.file_by_role("reactor")
     }
+}
+
+/// The refusal of a run from a snapshot of a program that can only open a session from one;
+/// `None` for any other. The JavaScript program has no `run` export, and Perl's stops itself once
+/// a turn came first, as one has before every snapshot. A program of a caller's own catalog can
+/// run from its snapshot, so the two are named.
+pub(crate) fn run_from_snapshot_refusal(entry: &ProgramEntry, name: &str) -> Option<Error> {
+    matches!(entry.name.as_str(), "js" | "perl").then(|| {
+        crate::options::invalid(format!(
+            "a run of '{name}' cannot start from a snapshot; open a session from it instead"
+        ))
+    })
 }
 
 fn provenance_of(
@@ -582,15 +599,14 @@ fn attach_python_library(
         MountBackend::Inline(lib_fs.into_arc()),
     ));
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
-    let mpl_fs = stdlib.reopen().ok().and_then(|outer| {
-        ZipFs::from_inner_member_of(outer, "matplotlib/mpl-data.zip", shared_budget).ok()
+    let outer = stdlib.reopen().map_err(|e| e.to_string())?;
+    let mpl_fs = LateArchive::mount(move || {
+        ZipFs::from_inner_member_of(outer, "matplotlib/mpl-data.zip", shared_budget)
     });
-    if let Some(mpl_fs) = mpl_fs {
-        parts.mounts.push(MountSpec::builtin(
-            format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
-            MountBackend::Inline(mpl_fs.into_arc()),
-        ));
-    }
+    parts.mounts.push(MountSpec::builtin(
+        format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
+        MountBackend::Inline(mpl_fs),
+    ));
     parts
         .env
         .entry("HOME".to_string())
@@ -610,17 +626,16 @@ fn attach_perl_library(
 ) -> Result<(), String> {
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
     if !grant_overlaps_mount(grants, "/usr/local") {
-        let mut zip_bytes = Vec::new();
-        std::io::Read::read_to_end(
-            &mut stdlib.reopen().map_err(|e| e.to_string())?,
-            &mut zip_bytes,
-        )
-        .map_err(|e| e.to_string())?;
-        let perl_fs =
-            ZipFs::from_bytes_with_budget(zip_bytes, shared_budget).map_err(|e| e.message)?;
+        let mut library = stdlib.reopen().map_err(|e| e.to_string())?;
+        let perl_fs = LateArchive::mount(move || {
+            let mut zip_bytes = Vec::new();
+            std::io::Read::read_to_end(&mut library, &mut zip_bytes)
+                .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
+            ZipFs::from_bytes_with_budget(zip_bytes, shared_budget)
+        });
         mounts.push(MountSpec::builtin(
             "/usr/local".to_string(),
-            MountBackend::Inline(perl_fs.into_arc()),
+            MountBackend::Inline(perl_fs),
         ));
     }
     if !grant_overlaps_mount(grants, "/dev") {
@@ -732,7 +747,7 @@ mod tests {
             "schema_version = 1\nrelease_tag = \"t\"\nwasmtime_version = \"51.0.2\"\n\
              base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"{name}\"\n\
              tier = 1\nversion = \"3.15.0\"\nlicense = \"x\"\nexec_model = \"command\"\n\
-             description = \"x\"\n"
+             description = \"x\"\nsessions = true\nsnapshots = true\n"
         );
         std::fs::create_dir_all(dir.join("t").join(name)).unwrap();
         for (role, file, bytes) in files {
@@ -761,7 +776,7 @@ mod tests {
             ],
         );
         let entry = resolve(store.manifest(), "python").unwrap();
-        let (_, library) = verified_guest(&store, &entry, false).unwrap();
+        let (_, library) = verified_guest(&store, &entry, false, FileCheck::Remembered).unwrap();
 
         // Another file takes the library's name after its check and before it is mounted.
         let at = dir.path().join("t/python/lib.zip");
@@ -776,6 +791,7 @@ mod tests {
             cwd: None,
             max_memory_bytes: None,
             writable_home: false,
+            check: FileCheck::Remembered,
         };
         attach_program_library(&entry, library.as_ref(), &[], &mut parts, "/home").unwrap();
         let lib = mounts
@@ -796,5 +812,143 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fs.read_at(opened.handle, 0, 1024).unwrap(), checked);
+    }
+
+    /// Both files a start reads, the program's and its library's, are read whole once. A check
+    /// that says it reads them does.
+    #[test]
+    #[cfg(unix)]
+    fn a_later_start_reads_neither_file_whole_and_a_whole_check_reads_both() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = store_of(
+            dir.path(),
+            "python",
+            &[
+                ("snapshot", "python.wasm", b"\0asm"),
+                ("stdlib", "lib.zip", b"the library"),
+            ],
+        );
+        let entry = resolve(store.manifest(), "python").unwrap();
+        let reads = |check| {
+            let before = wasiverse_store::whole_reads();
+            verified_guest(&store, &entry, false, check).unwrap();
+            wasiverse_store::whole_reads() - before
+        };
+        // A file is remembered once it has been left alone for 2 seconds.
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        assert_eq!(reads(FileCheck::Remembered), 2);
+        // A start may always read again, as it does when another holds the table, so it has a
+        // few goes at reading neither.
+        assert!((0..5).any(|_| reads(FileCheck::Remembered) == 0));
+        for _ in 0..5 {
+            assert_eq!(reads(FileCheck::Whole), 2);
+        }
+    }
+
+    /// An archive of the one file `name` with the bytes `body`.
+    fn archive_of(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file::<_, ()>(name, Default::default()).unwrap();
+        std::io::Write::write_all(&mut zip, body).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// A start reads nothing of the library's archives, and a file in one is there once asked
+    /// for. The handle a mount reads by shares its place in the file with the one checked, so
+    /// that place shows whether anything was read.
+    #[test]
+    fn a_librarys_archive_is_read_when_the_program_first_asks_for_a_file_in_it() {
+        let data = archive_of("fonts/a.ttf", b"a font");
+        for (program, library, at, file) in [
+            (
+                "python",
+                archive_of("matplotlib/mpl-data.zip", &data),
+                "/usr/local/lib/python315.zip/matplotlib/mpl-data",
+                "fonts/a.ttf",
+            ),
+            (
+                "perl",
+                archive_of("lib/strict.pm", b"a module"),
+                "/usr/local",
+                "lib/strict.pm",
+            ),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let store = store_of(
+                dir.path(),
+                program,
+                &[("plain", "p.wasm", b"\0asm"), ("stdlib", "l.zip", &library)],
+            );
+            let entry = resolve(store.manifest(), program).unwrap();
+            let (_, library) =
+                verified_guest(&store, &entry, false, FileCheck::Remembered).unwrap();
+            let library = library.unwrap();
+            let (mut args, mut env, mut mounts) = (Vec::new(), BTreeMap::new(), Vec::new());
+            let mut parts = GuestParts {
+                args: &mut args,
+                env: &mut env,
+                mounts: &mut mounts,
+                cwd: None,
+                max_memory_bytes: None,
+                writable_home: false,
+                check: FileCheck::Remembered,
+            };
+            attach_program_library(&entry, Some(&library), &[], &mut parts, "/home").unwrap();
+            let place = || std::io::Seek::stream_position(&mut &library.handle).unwrap();
+            assert_eq!(place(), 0, "{program}'s library was read at its start");
+
+            let mount = mounts.iter().find(|m| m.guest_path == at).unwrap();
+            let MountBackend::Inline(fs) = &mount.backend else {
+                panic!("the library is served inline");
+            };
+            assert!(fs.stat_path(file, true).unwrap().size > 0);
+            assert_ne!(place(), 0);
+        }
+    }
+
+    #[test]
+    fn a_run_and_a_session_are_handed_the_snapshots_own_memory() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let module: &[u8] = b"\0asm\x01\0\0\0";
+        let store = store_of(dir.path(), "toy", &[("reactor", "toy.wasm", module)]);
+        let memory = vec![7; wasiverse_core::snapshot::SNAPSHOT_PAGE_BYTES];
+        let made_by = SnapshotProvenance {
+            program: "toy".to_string(),
+            binary_sha256: wasiverse_catalog::sha256_hex(module),
+            ..SnapshotProvenance::default()
+        };
+        let origin = made_by.checkpoint_origin(&memory);
+        let image =
+            Snapshot::of(wasiverse_core::snapshot::Snapshot::from_raw(memory, origin).unwrap());
+        let engine = SandboxEngine::new(
+            wasiverse_core::config::PoolConfig::on_demand(),
+            wasiverse_core::cache::CacheConfig {
+                dir: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let judge = GrantJudgeContext::default();
+        let start = Some(&image);
+
+        let mut run = RunConfig::default();
+        prepare_run_judged(&engine, &store, "toy", &[], &judge, &mut run, start, false).unwrap();
+        let mut session = SessionConfig::default();
+        prepare_session_judged(
+            &engine,
+            &store,
+            "toy",
+            &[],
+            &judge,
+            &mut session,
+            start,
+            false,
+            FileCheck::Remembered,
+        )
+        .unwrap();
+
+        for handed in [run.snapshot_image, session.snapshot_image] {
+            assert_eq!(handed.unwrap().as_ptr(), image.memory().as_ptr());
+        }
     }
 }

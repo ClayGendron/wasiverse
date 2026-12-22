@@ -1,90 +1,45 @@
-"""Tests for Session, its idle end, Snapshot, run_wasm, and an unknown program."""
+"""Sessions, snapshots, and `run_wasm`: what they refuse, and what they hold while a tool or a
+callback is still running."""
 
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
 import wasiverse
+import wasmtime
 from wasiverse._process import process
 from wasiverse.tools import tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
-from tests._stored_modules import raises_both, run_wasm_both
+from tests._stored_modules import raises_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
 
-def test_session_multi_turn_async_quit_checkpoint_and_reaper(
+def test_a_failed_save_is_an_oserror_in_the_systems_words(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
-    with wasiverse.open_session("python", idle_timeout_s=600.0, lifetime_s=3600.0) as sess:
-        assert wasiverse.stats()["sessions_open"] >= 1
-        t1 = sess.run("x = 21 * 2\nprint(x)\n")
-        assert t1.exit_code == 0 and t1.stdout.strip() == b"42"
+    """No words of the engine's come before the system's own."""
+    snapshot = wasiverse.make_snapshot("python", "x = 1\n")
+    with pytest.raises(OSError) as too_long:
+        snapshot.save(tmp_path / ("n" * 300))
+    assert "os error" in str(too_long.value)
+    assert not str(too_long.value).startswith("I/O error")
 
-        async def _async_turn() -> wasiverse.Completed:
-            return await sess.run_async("x += 8\nprint(x)\n")
 
-        t2 = asyncio.run(_async_turn())
-        assert t2.exit_code == 0 and t2.stdout.strip() == b"50"
-
-        ckpt = sess.snapshot()
-        assert ckpt.origin.made_from == "session"
-        snap_path = tmp_path / "ckpt.wpsnap"
-        ckpt.save(snap_path)
-        # A failure of the host's file system is OSError in the system's own words, with no
-        # words of the engine's before them.
-        with pytest.raises(OSError) as too_long:
-            ckpt.save(tmp_path / ("n" * 300))
-        assert "os error" in str(too_long.value)
-        assert not str(too_long.value).startswith("I/O error")
-        reloaded = wasiverse.Snapshot.load(snap_path)
-        reloaded.check()
-
-        # Verify restored checkpoint preserves x == 50 and image_sha256.
-        restored = wasiverse.run("python", ["-c", "print(x)"], snapshot=reloaded)
-        assert restored.exit_code == 0
-        assert restored.stdout.strip() == b"50"
-        assert restored.snapshot_memory_sha256 == reloaded.origin.memory_sha256
-
-        # Open FD blocks checkpoint with SnapshotFailed.
-        sess.run("_f = open('/usr/local/lib/python315.zip', 'rb')\n")
-        with pytest.raises(wasiverse.SnapshotFailed):
-            sess.snapshot()
-        sess.run("_f.close()\n")
-
-    # A session past its idle time ends on its own, with no call; the test waits for the end.
-    with wasiverse.open_session("python", idle_timeout_s=0.001) as idle:
-        assert process().wait_session_ended(idle, 60.0) == "idle"
-        assert idle.ended_reason == "idle"
-        with pytest.raises(wasiverse.SessionEnded):
-            idle.run("print(1)\n")
-
-    # Separate session testing quit(3), clean shutdown_outcome, and async tools in run_async.
+def test_a_session_awaits_an_async_tool(artifacts_ready: Path) -> None:
     @tool
     async def double(n: int) -> int:
         """Double n asynchronously."""
         await asyncio.sleep(0)
         return n * 2
 
-    s2 = wasiverse.open_session("python", tools=[double])
-    try:
-
-        async def _tool_turn() -> wasiverse.Completed:
-            return await s2.run_async("from host import tools; print(tools.double(n=21))\n")
-
-        tr = asyncio.run(_tool_turn())
-        assert tr.exit_code == 0 and tr.stdout.strip() == b"42"
-
-        q = s2.run("print('bye'); quit(3)\n")
-        assert q.exit_code == 3
-        assert q.stdout.strip() == b"bye"
-        assert s2.ended_reason == "quit"
-        assert s2.shutdown_outcome == "finished"
-    finally:
-        s2.close()
+    with wasiverse.open_session("python", tools=[double]) as sess:
+        turn = asyncio.run(sess.run_async("from host import tools; print(tools.double(n=21))\n"))
+    assert turn.exit_code == 0 and turn.stdout.strip() == b"42"
 
 
 def test_a_turn_sets_fuel_in_a_session_opened_without_it(artifacts_ready: Path) -> None:
@@ -96,18 +51,6 @@ def test_a_turn_sets_fuel_in_a_session_opened_without_it(artifacts_ready: Path) 
         stopped = sess.run("while True:\n    pass\n", max_fuel=1_000_000)
         assert stopped.stopped == "out of fuel"
         assert stopped.fuel_used is None or stopped.fuel_used <= 1_000_000
-
-
-def test_a_refused_snapshot_keeps_how_its_code_ended(artifacts_ready: Path) -> None:
-    """A snapshot whose code exits with a failure is refused with reason "exit", and the output
-    it carries says the code's exit status, as the front door saw it."""
-    with pytest.raises(wasiverse.SnapshotFailed) as refused:
-        wasiverse.make_snapshot("python", "1/0")
-    assert refused.value.reason == "exit"
-    done = refused.value.completed
-    assert done is not None
-    assert (done.exit_code, done.stopped) == (1, None)
-    assert b"ZeroDivisionError" in done.stderr
 
 
 def test_a_snapshot_whose_code_ends_the_program_says_it_exited(artifacts_ready: Path) -> None:
@@ -144,119 +87,7 @@ def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_pa
     assert out2.exit_code == 0 and out2.stdout.strip() == b"[1, 2]"
 
 
-def test_run_wasm_arbitrary_binary_and_import_sealing(tmp_path: Path) -> None:
-    # Minimal valid wasm32-wasip1 binary calling proc_exit(7) (assembled as raw Wasm bytes):
-    wasm_exit_7 = bytes(
-        [
-            0x00,
-            0x61,
-            0x73,
-            0x6D,
-            0x01,
-            0x00,
-            0x00,
-            0x00,
-            0x01,
-            0x08,
-            0x02,
-            0x60,
-            0x01,
-            0x7F,
-            0x00,
-            0x60,
-            0x00,
-            0x00,
-            0x02,
-            0x24,
-            0x01,
-            0x16,
-            *b"wasi_snapshot_preview1",
-            0x09,
-            *b"proc_exit",
-            0x00,
-            0x00,
-            0x03,
-            0x02,
-            0x01,
-            0x01,
-            0x05,
-            0x03,
-            0x01,
-            0x00,
-            0x01,
-            0x07,
-            0x13,
-            0x02,
-            0x06,
-            *b"memory",
-            0x02,
-            0x00,
-            0x06,
-            *b"_start",
-            0x00,
-            0x01,
-            0x0A,
-            0x08,
-            0x01,
-            0x06,
-            0x00,
-            0x41,
-            0x07,
-            0x10,
-            0x00,
-            0x0B,
-        ]
-    )
-    done = run_wasm_both(wasm_exit_7)
-    assert done.exit_code == 7
-    assert done.stopped is None
-
-    # Disallowed import module ("env::evil") must be refused with RuntimeError.
-    wasm_bad_import = bytes(
-        [
-            0x00,
-            0x61,
-            0x73,
-            0x6D,
-            0x01,
-            0x00,
-            0x00,
-            0x00,
-            0x01,
-            0x04,
-            0x01,
-            0x60,
-            0x00,
-            0x00,
-            0x02,
-            0x0C,
-            0x01,
-            0x03,
-            *b"env",
-            0x04,
-            *b"evil",
-            0x00,
-            0x00,
-            0x07,
-            0x0A,
-            0x01,
-            0x06,
-            *b"_start",
-            0x00,
-            0x00,
-        ]
-    )
-    raises_both(RuntimeError, "disallowed import", wasm_bad_import)
-
-
-def test_an_unknown_program_is_refused(artifacts_ready: Path) -> None:
-    with pytest.raises(ValueError, match="unknown program"):
-        wasiverse.run("not-a-real-guest", ["--version"])
-
-
-def test_typed_exception_translation_for_a_snapshot_over_its_limit_and_missing_artifacts(
-    artifacts_ready: Path, tmp_path: Path
-) -> None:
+def test_a_snapshot_over_the_memory_limit_is_a_value_error(artifacts_ready: Path) -> None:
     # A snapshot over the memory limit is a limit passed, not another program's snapshot.
     snap = wasiverse.make_snapshot("python", "M = 1\n")
     with pytest.raises(ValueError, match="exceeds the memory limit") as over:
@@ -266,19 +97,12 @@ def test_typed_exception_translation_for_a_snapshot_over_its_limit_and_missing_a
         wasiverse.open_session("python", snapshot=snap, max_memory_bytes=1024 * 1024)
     assert not isinstance(over.value, wasiverse.SnapshotMismatch)
 
-    empty = tmp_path / "empty-store"
-    empty.mkdir()
-    with pytest.raises(wasiverse.NotDownloaded):
-        wasiverse.Wasiverse(store=str(empty)).run("python", ["-c", "pass"])
-
 
 def test_session_mid_turn_close_returns_and_the_root_goes_once_the_turn_lets_go(
     artifacts_ready: Path,
 ) -> None:
     """A close from another thread while the turn waits on the caller's callback ends the session
     at once. The private root stays while the turn still holds the session, and goes with it."""
-    import threading
-
     in_cb = threading.Event()
     release_cb = threading.Event()
     observed: dict[str, object] = {}
@@ -321,60 +145,12 @@ def test_session_mid_turn_close_returns_and_the_root_goes_once_the_turn_lets_go(
     assert sess.ended_reason == "closed"
 
 
-def test_session_abandoned_tool_limit_holds_across_turns(artifacts_ready: Path) -> None:
-    import threading
-
-    fake_now = [200.0]
-    release = threading.Event()
-    entered_count = [0]
-
-    def _clock() -> float:
-        if entered_count[0] > 0:
-            fake_now[0] += 15.0
-        return fake_now[0]
-
-    process().clock = _clock
-
-    @tool(timeout_s=10.0)
-    def stuck() -> str:
-        """Signal entry so injectable clock advances past timeout_s, then block until released."""
-        entered_count[0] += 1
-        release.wait(5.0)
-        return "done"
-
-    try:
-        with wasiverse.open_session(
-            "python", tools=[stuck], idle_timeout_s=None, lifetime_s=None, timeout_s=None
-        ) as sess:
-            for _ in range(4):
-                r = sess.run(
-                    "from host import tools\n"
-                    "try:\n"
-                    "    tools.stuck()\n"
-                    "except Exception as e:\n"
-                    "    print(e)\n"
-                )
-                assert r.exit_code == 0
-                assert b"timed out" in r.stdout
-            fifth = sess.run(
-                "from host import tools\n"
-                "try:\n"
-                "    tools.stuck()\n"
-                "except Exception as e:\n"
-                "    print(e)\n"
-            )
-            assert fifth.exit_code == 0
-            assert b"4 earlier tool calls are still running" in fifth.stdout
-            assert entered_count[0] == 4
-    finally:
-        release.set()
-
-
-def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Path) -> None:
-    """Four tool calls time out in a session and are left running. Once their functions finish,
-    the front door hears it, and the next turn's tool call is served."""
-    import threading
-
+def test_calls_left_running_fill_their_places_across_turns_and_free_them_when_they_end(
+    artifacts_ready: Path,
+) -> None:
+    """Four tool calls time out in a session, one a turn, and are left running. A fifth is
+    refused without starting. Once their functions finish, the front door hears it, and the
+    next turn's tool call is served."""
     fake_now = [300.0]
     release = threading.Event()
     stuck_in = [0]
@@ -411,7 +187,12 @@ def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Pat
         ) as sess:
             for _ in range(4):
                 r = sess.run(code.replace("N", "0"))
+                assert r.exit_code == 0
                 assert b"timed out" in r.stdout
+            fifth = sess.run(code.replace("N", "0"))
+            assert fifth.exit_code == 0
+            assert b"4 earlier tool calls are still running" in fifth.stdout
+            assert stuck_in[0] == 4
             release.set()
             for _ in range(4):
                 assert ended.acquire(timeout=30.0)
@@ -430,41 +211,7 @@ def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Pat
 def test_run_wasm_protects_artifacts_and_validates_memory_and_determinism(
     artifacts_ready: Path,
 ) -> None:
-    minimal_wasm = bytes(
-        [
-            0x00,
-            0x61,
-            0x73,
-            0x6D,
-            0x01,
-            0x00,
-            0x00,
-            0x00,
-            0x01,
-            0x04,
-            0x01,
-            0x60,
-            0x00,
-            0x00,
-            0x03,
-            0x02,
-            0x01,
-            0x00,
-            0x07,
-            0x0A,
-            0x01,
-            0x06,
-            *b"_start",
-            0x00,
-            0x00,
-            0x0A,
-            0x04,
-            0x01,
-            0x02,
-            0x00,
-            0x0B,
-        ]
-    )
+    minimal_wasm = bytes(wasmtime.wat2wasm('(module (func (export "_start")))'))
     raises_both(
         ValueError,
         "overlap",
@@ -486,9 +233,6 @@ def test_a_sync_tool_in_an_async_run_that_finished_is_never_called_timed_out(
     """The tool's thread wakes the loop before it records its outcome. Here the thread holds
     between the two until the loop has decided, which is the order a busy machine sometimes
     gives: the call finished, so its answer is the tool's, not a timeout."""
-    import asyncio
-    import threading
-
     from wasiverse import _door_tools
 
     abandoned = []

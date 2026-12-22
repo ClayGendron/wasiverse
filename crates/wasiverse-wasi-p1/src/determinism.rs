@@ -4,7 +4,7 @@
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
 use serde::{Deserialize, Serialize};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Randomness source exposed through `random_get`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,40 +201,20 @@ impl DeterminismState {
 
     /// Read realtime clock in nanoseconds if not `YieldToHost`.
     pub fn try_realtime_ns(&mut self) -> Option<u64> {
-        match self.config.clocks {
-            ClockMode::YieldToHost => None,
-            ClockMode::Virtual { .. } => {
-                let now = self.virtual_realtime_ns;
-                self.virtual_realtime_ns = self
-                    .virtual_realtime_ns
-                    .saturating_add(self.tick_per_call_ns);
-                Some(now)
-            }
-            ClockMode::Host => {
-                let dur = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default();
-                Some(dur.as_nanos().min(u128::from(u64::MAX)) as u64)
-            }
+        let now = self.peek_realtime_ns()?;
+        if matches!(self.config.clocks, ClockMode::Virtual { .. }) {
+            self.virtual_realtime_ns = now.saturating_add(self.tick_per_call_ns);
         }
+        Some(now)
     }
 
     /// Read monotonic clock in nanoseconds if not `YieldToHost`.
     pub fn try_monotonic_ns(&mut self) -> Option<u64> {
-        match self.config.clocks {
-            ClockMode::YieldToHost => None,
-            ClockMode::Virtual { .. } => {
-                let now = self.virtual_monotonic_ns;
-                self.virtual_monotonic_ns = self
-                    .virtual_monotonic_ns
-                    .saturating_add(self.tick_per_call_ns);
-                Some(now)
-            }
-            ClockMode::Host => {
-                let elapsed = self.monotonic_origin.elapsed();
-                Some(elapsed.as_nanos().min(u128::from(u64::MAX)) as u64)
-            }
+        let now = self.peek_monotonic_ns()?;
+        if matches!(self.config.clocks, ClockMode::Virtual { .. }) {
+            self.virtual_monotonic_ns = now.saturating_add(self.tick_per_call_ns);
         }
+        Some(now)
     }
 
     /// Peek virtual monotonic clock without ticking.
@@ -242,10 +222,7 @@ impl DeterminismState {
         match self.config.clocks {
             ClockMode::YieldToHost => None,
             ClockMode::Virtual { .. } => Some(self.virtual_monotonic_ns),
-            ClockMode::Host => {
-                let elapsed = self.monotonic_origin.elapsed();
-                Some(elapsed.as_nanos().min(u128::from(u64::MAX)) as u64)
-            }
+            ClockMode::Host => Some(nanos(self.monotonic_origin.elapsed())),
         }
     }
 
@@ -254,12 +231,11 @@ impl DeterminismState {
         match self.config.clocks {
             ClockMode::YieldToHost => None,
             ClockMode::Virtual { .. } => Some(self.virtual_realtime_ns),
-            ClockMode::Host => {
-                let dur = SystemTime::now()
+            ClockMode::Host => Some(nanos(
+                SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default();
-                Some(dur.as_nanos().min(u128::from(u64::MAX)) as u64)
-            }
+                    .unwrap_or_default(),
+            )),
         }
     }
 
@@ -276,6 +252,10 @@ impl DeterminismState {
             false
         }
     }
+}
+
+fn nanos(duration: Duration) -> u64 {
+    duration.as_nanos().min(u128::from(u64::MAX)) as u64
 }
 
 #[cfg(test)]

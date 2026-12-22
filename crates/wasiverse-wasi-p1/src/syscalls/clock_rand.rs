@@ -56,9 +56,7 @@ fn handle_clock_res_get<T: WasiHostAccess>(
         | clockid::THREAD_CPUTIME_ID => 1_000u64,
         _ => return Ok(Errno::Inval.as_i32()),
     };
-    if let Err(e) = write_u64(caller, mem, res_ptr, res_ns, "resolution")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_u64(caller, mem, res_ptr, res_ns, "resolution")?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -102,9 +100,7 @@ async fn handle_clock_time_get<T: WasiHostAccess>(
             }
         }
     };
-    if let Err(e) = write_u64(caller, mem, time_ptr, now, "timestamp")? {
-        return Ok(e.as_i32());
-    }
+    or_errno!(write_u64(caller, mem, time_ptr, now, "timestamp")?);
     Ok(Errno::Success.as_i32())
 }
 
@@ -114,10 +110,7 @@ async fn handle_random_get<T: WasiHostAccess>(
     len: usize,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let range = match check_bounds(mem.data(&*caller).len(), ptr, len) {
-        Ok(r) => r,
-        Err(e) => return Ok(e.as_i32()),
-    };
+    let range = or_errno!(check_bounds(mem.data(&*caller).len(), ptr, len));
     if len == 0 {
         return Ok(Errno::Success.as_i32());
     }

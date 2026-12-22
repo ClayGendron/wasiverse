@@ -8,7 +8,6 @@ test_source = true
 stage_folders = ["tests/legacy_tests"]
 extra_sys_path = ["tests/legacy_tests"]
 cwd = "tree"
-markers = []
 
 [groups.pyyaml-smoke]
 paths = ["tests/legacy_tests"]

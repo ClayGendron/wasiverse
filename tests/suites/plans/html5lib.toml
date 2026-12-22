@@ -9,7 +9,6 @@ wheel = "html5lib-1.1-py2.py3-none-any.whl"
 stage_folders = ["html5lib/tests"]
 support_files = [".pytest.expect"]
 cwd = "tree"
-markers = []
 args = ["-p", "pytest_expect.expect", "-W", "ignore::pytest.PytestRemovedIn9Warning"]
 kit_extra = ["setuptools", "pytest-expect", "u-msgpack-python", "mock"]
 package_inits = true

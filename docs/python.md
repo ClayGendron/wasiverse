@@ -317,7 +317,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `on_host_call` | Your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
 | `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
-| `snapshot` | A `Snapshot` to start from | none |
+| `snapshot` | A `Snapshot` to start from, and [a run can start from one of `python` alone](run-or-session.md) | none |
 | `import_path` | Folders the Python program imports from | none |
 | `local_imports` | Let a Python script import the files beside it | `False` |
 | `results` | Return the last expression's value and the displays | `False` |

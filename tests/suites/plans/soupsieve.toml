@@ -9,7 +9,6 @@ wheel = "soupsieve-4.1.1-py3-none-any.whl"
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
-markers = []
 
 [groups.soupsieve-smoke]
 paths = ["tests/test_level1"]
@@ -25,13 +24,11 @@ fuel = 280_000_000_000
 [[expected]]
 id = "no-alarm"
 group = "soupsieve-r"
-outcome = "failed"
 match = "has no attribute 'alarm'"
 reason = "WASI has no signal.alarm (README)"
 
 [[expected]]
 id = "no-threads"
 group = "soupsieve-r"
-outcome = "failed"
 match = "can't start new thread"
 reason = "the guest cannot start a thread (README)"

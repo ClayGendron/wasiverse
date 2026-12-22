@@ -96,8 +96,8 @@ def catalog() -> tuple[Program, ...]:
     """Every catalog program, by tier and then name, as the command line lists them.
 
     `downloaded` is true when the store holds the files a run of the program reads. Finding them
-    takes no network, opens and hashes no file, and compiles nothing; a run still checks them
-    against their pins.
+    takes no network, opens and hashes no file, and compiles nothing; the first run in a process
+    still checks them against their pins.
     """
     return _catalog_of(None)
 

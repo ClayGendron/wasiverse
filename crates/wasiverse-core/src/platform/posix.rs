@@ -662,12 +662,13 @@ pub(crate) fn cache_file_mode(allow_system_cache: bool) -> u32 {
     }
 }
 
+/// Write a cache file whole, and say whether the file there is now this one.
 pub fn write_atomic_cache_file(
     cache_dir: &Path,
     file_name: &str,
     bytes: &[u8],
     allow_system_cache: bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     if file_name.is_empty() || file_name.contains('/') || file_name.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -697,7 +698,7 @@ pub fn write_atomic_cache_file(
     if write_res.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
     }
-    write_res
+    write_res.map(|()| true)
 }
 
 pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {

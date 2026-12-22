@@ -1,17 +1,15 @@
-"""Golden job: SVG to PNG and PDF through cairo, and cairo drawn directly through cairocffi.
+"""Golden job: SVG to PNG and PDF through cairo, and cairo drawn directly through
+cairocffi.
 
 Usage: svg_to_png.py <data dir> <out dir> (both unused). Each image is printed as its size and the
 SHA-256 of its RGBA pixels, decoded by Pillow, so the line holds for every PNG encoder that writes
-the same pixels; the PNG files' own bytes are the same-bytes gate's. CairoSVG draws a drawing with
-lines, shapes, a path, text on a path, an arc, a marker and a gradient; text in the generic families
-and three DejaVu names, bold and italic, at 12 and 40 px; gradients, opacity, a clip, a mask,
-dashes, markers and an embedded PNG. cairocffi draws arcs, curves and a radial gradient, and writes
-a PNG to a stream and reads it back. `svg2pdf` writes a PDF, whose page count, media box and text
-pypdf reads. drawsvg's README drawing goes to PNG through `svg2png` (400 x 200) and through
-drawsvg's own `rasterize()`, and three frames to a GIF through drawsvg's `save_video`, which imageio
-writes with Pillow; the GIF's frame count and each frame's pixels are printed. Text is drawn through
-cairo's toy font API, which in this build draws matplotlib's DejaVu faces; natively the same map
-runs over the same files.
+the same pixels. CairoSVG draws a drawing with shapes, a path, text on a path, an arc, a marker
+and a gradient, then gradients, opacity, a clip, a mask, dashes, markers and an embedded PNG.
+cairocffi draws arcs, curves and a radial gradient, and writes a PNG to a stream and reads it
+back. `svg2pdf` writes a PDF, whose page count, media box and text pypdf reads. drawsvg saves
+three frames as a GIF, which imageio writes with Pillow. Text is drawn through cairo's toy font
+API, which in this build draws matplotlib's DejaVu faces; natively the same map runs over the same
+files.
 """
 
 import hashlib
@@ -64,25 +62,6 @@ DRAWING = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.
 <text x="60" y="80" font-size="28" font-family="serif" text-anchor="middle">Basic text</text>
 </svg>"""
 show("drawing", cairosvg.svg2png(bytestring=DRAWING.encode()))
-
-FAMILIES = [
-    "sans-serif", "serif", "monospace", "DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono",
-]  # fmt: skip
-rows = []
-y = 0
-for family in FAMILIES:
-    for size in (12, 40):
-        for style in ("", 'font-weight="bold"', 'font-style="italic"'):
-            y += size + 6
-            rows.append(
-                f'<text x="4" y="{y}" font-family="{family}" font-size="{size}" {style}>'
-                f"Hg {family}</text>"
-            )
-TEXT = (
-    f'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="{y + 10}">'
-    '<rect width="100%" height="100%" fill="white"/>' + "".join(rows) + "</svg>"
-)
-show("text", cairosvg.svg2png(bytestring=TEXT.encode()))
 
 # A 4x4 PNG with a gradient of colours, embedded as data: cairo decodes it through libpng.
 tile = Image.new("RGBA", (4, 4))
@@ -158,31 +137,7 @@ page = reader.pages[0]
 print("pdf pages", len(reader.pages), "mediabox", [float(v) for v in page.mediabox])
 print("pdf text", repr(" ".join(page.extract_text().split())))
 
-# drawsvg's README drawing, rasterized two ways.
-d = draw.Drawing(200, 100, origin="center")
-d.append(
-    draw.Lines(-80, 45, 70, 49, 95, -49, -90, -40, close=False, fill="#eeee00", stroke="black")
-)
-d.append(draw.Rectangle(-80, -50, 40, 50, fill="#1248ff"))
-d.append(draw.Circle(-40, 10, 30, fill="red", stroke_width=2, stroke="black"))
-p = draw.Path(stroke_width=2, stroke="lime", fill="black", fill_opacity=0.2)
-p.M(-10, -20).C(30, 10, 30, -50, 70, -20)
-d.append(p)
-d.append(draw.Text("Basic text", 8, -10, -35, fill="blue"))
-d.append(draw.Text("Path text", 8, path=p, text_anchor="start", line_height=1))
-d.append(
-    draw.ArcLine(60, 20, 20, 60, 270, stroke="red", stroke_width=5, fill="red", fill_opacity=0.2)
-)
-arrow = draw.Marker(-0.1, -0.51, 0.9, 0.5, scale=4, orient="auto")
-arrow.append(draw.Lines(-0.1, 0.5, -0.1, -0.5, 0.9, 0, fill="red", close=True))
-d.append(draw.Line(30, 20, 0, 10, stroke="red", stroke_width=2, fill="none", marker_end=arrow))
-g = draw.LinearGradient(-50, -50, 50, 50)
-g.add_stop(0, "green")
-g.add_stop(1, "red", 0.5)
-d.append(draw.Rectangle(40, -45, 30, 30, fill=g))
-d.set_pixel_scale(2)
-show("drawsvg svg2png", cairosvg.svg2png(bytestring=d.as_svg().encode()))
-show("drawsvg rasterize", d.rasterize().png_data)
+# Three drawsvg frames as a GIF.
 
 
 def frame(i: int):

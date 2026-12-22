@@ -527,7 +527,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "embedder-check"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tempfile",
  "wasiverse",
@@ -548,7 +548,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1236,7 +1236,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1443,7 +1443,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1601,7 +1601,7 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasiverse"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-catalog"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "sha2",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "flate2",
@@ -1640,8 +1640,8 @@ dependencies = [
  "toml",
  "wasiverse-catalog",
  "wasiverse-wasi-p1",
- "wasmparser 0.263.0",
  "wasmtime",
+ "wasmtime-environ",
  "wat",
  "windows-sys 0.59.0",
  "zip",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-fuzz"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "wasiverse-core",
  "wasiverse-wasi-p1",
@@ -1658,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-node"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "napi",
  "napi-build",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pyo3",
  "wasiverse",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sha2",
  "tempfile",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-tools"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "wasiverse-wasi-p1"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -2043,7 +2043,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

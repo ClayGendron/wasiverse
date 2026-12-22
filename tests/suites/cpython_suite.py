@@ -120,11 +120,10 @@ def groups_from(raw: dict, directory: Path) -> tuple[dict, list[ReleaseEntry]]:
     groups: dict = {}
     entries: list[ReleaseEntry] = []
     release = []
-    for name, g in raw.get("groups", {}).items():
+    for name, g in upstream.group_tables(raw).items():
         tier = g.get("tier", upstream.TIER)
-        measured = None if g.get("measured") is None else int(g["measured"])
         if tier == "release":
-            release.append((name, g, measured))
+            release.append((name, g))
             continue
         groups[name] = upstream.Group(
             name,
@@ -133,16 +132,12 @@ def groups_from(raw: dict, directory: Path) -> tuple[dict, list[ReleaseEntry]]:
             read_plan(directory, g["list"]),
             g["list"],
             tier,
-            "",
-            measured,
         )
-    for name, g, measured in release:
+    for name, g in release:
         mine = read_release_plan(directory, g["list"], name)
         entries += mine
         modules = tuple(sorted({m for e in mine if (m := entry_module(groups, e)) is not None}))
-        groups[name] = upstream.Group(
-            name, (), int(g["fuel"]), modules, g["list"], "release", "", measured
-        )
+        groups[name] = upstream.Group(name, (), int(g["fuel"]), modules, g["list"], "release")
     return groups, entries
 
 
@@ -392,11 +387,8 @@ class GroupOutcome:
     passes: int
     passed_digest: str
     counts: dict[str, int]
-    states: dict[str, int]
-    env_altered: list[str]
     host_seen: dict[str, dict]  # host entry id -> what this system did
     finished: bool
-    moves: None = None  # CPython's verdict names no collector moves (the rules refuse the key)
 
 
 def passed_digest(nodes: list[str]) -> str:
@@ -476,10 +468,7 @@ def judge_group(stream: Stream, run: GuestRun, cfg, group: str, here: str) -> Gr
     # each module's end: its state, and its environment
     environment: dict[str, list[str]] = {e.id: [] for e in cfg.environment if e.group == group}
     entry_of = {m: e for e in cfg.environment if e.group == group for m in e.modules}
-    states: Counter = Counter()
-    altered: list[str] = []
     for name, state, env, warns in stream.ended:
-        states[state] += 1
         h = host_modules.get(name)
         if h is not None:
             host_seen[h.id]["result"] = state
@@ -488,7 +477,6 @@ def judge_group(stream: Stream, run: GuestRun, cfg, group: str, here: str) -> Gr
         ):
             findings.append(f"module {name} ended {state}")
         if env == "altered":
-            altered.append(name)
             e = entry_of.get(name)
             if not warns:
                 findings.append(f"module {name} altered the environment and printed no warning")
@@ -553,8 +541,6 @@ def judge_group(stream: Stream, run: GuestRun, cfg, group: str, here: str) -> Gr
         passes=len(passed),
         passed_digest=passed_digest(passed),
         counts=dict(sorted(Counter(o for o, _, _ in stream.outcomes).items())),
-        states=dict(sorted(states.items())),
-        env_altered=sorted(altered),
         host_seen=host_seen,
         finished=not bad,
     )
@@ -599,15 +585,6 @@ def partition_findings(stream: Stream, cfg, group: str) -> list[str]:
         if e.group == group and e.kind == "inline" and e.id not in ended
     ]
     return findings
-
-
-def environment_findings(actual: list[str], listed: tuple[str, ...]) -> list[str]:
-    """As a class: one finding per module that altered the environment, `+module` for one the
-    entry does not name, `-module` for a named one that kept it; none when nothing altered."""
-    if not actual:
-        return []
-    now, was = sorted(set(actual)), set(listed)
-    return now + [f"+{m}" for m in now if m not in was] + [f"-{m}" for m in sorted(was - set(now))]
 
 
 @dataclass

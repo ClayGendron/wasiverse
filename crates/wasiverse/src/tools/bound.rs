@@ -12,6 +12,7 @@
 
 use super::json::general;
 use crate::error::Error;
+use crate::internal::adjust_tool_threads;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -135,6 +136,22 @@ impl Drop for Finished {
     }
 }
 
+/// One thread running a tool call, in the process's count until it is dropped.
+struct CallThread;
+
+impl CallThread {
+    fn counted() -> CallThread {
+        adjust_tool_threads(1);
+        CallThread
+    }
+}
+
+impl Drop for CallThread {
+    fn drop(&mut self) {
+        adjust_tool_threads(-1);
+    }
+}
+
 /// `work`'s result, or an internal error when it panics. The panic's text stays on the host.
 /// The payload is dropped here; a payload whose own drop panics would unwind from this call,
 /// which on a call's own thread ends that thread and on the run's thread is the run's panic.
@@ -204,6 +221,7 @@ impl Bound {
         work: impl FnOnce() -> Result<T, Error> + Send + 'static,
     ) -> Ran<T> {
         if limit.is_none() && self.deadline_at.is_none() && self.cancel.is_none() {
+            let _counted = CallThread::counted();
             return Ran::Done(guarded(work));
         }
         let ceiling = if self.deadline_at.is_none() {
@@ -228,9 +246,11 @@ impl Bound {
             slot: Arc::clone(&slot),
             running: self.running.clone(),
         };
+        let counted = CallThread::counted();
         let started = std::thread::Builder::new()
             .name(format!("wasiverse-tool-{name}"))
             .spawn(move || {
+                let _counted = counted;
                 let _finished = finished;
                 let _ = send.send(guarded(work));
             });

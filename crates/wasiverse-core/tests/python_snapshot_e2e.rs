@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use wasiverse_catalog::sha256_reader;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig, SessionConfig};
+use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::{CoreError, Termination};
 use wasiverse_core::session::{SessionEnd, TurnConfig};
@@ -67,9 +67,50 @@ fn base_python_env() -> BTreeMap<String, String> {
     env
 }
 
+const PYTHON: &str = "/usr/local/bin/python.wasm";
+
+/// A one-shot run of `python -c code`.
+fn python_run(code: &str, stdlib_zip: &Path) -> RunConfig {
+    RunConfig {
+        entrypoint: Entrypoint::ReactorRun,
+        args: vec![PYTHON.to_string(), "-c".to_string(), code.to_string()],
+        env: base_python_env(),
+        mounts: python_mounts(stdlib_zip),
+        max_memory_bytes: Some(512 * 1024 * 1024),
+        ..RunConfig::default()
+    }
+}
+
+fn python_session(stdlib_zip: &Path) -> SessionConfig {
+    SessionConfig {
+        args: vec![PYTHON.to_string()],
+        env: base_python_env(),
+        mounts: python_mounts(stdlib_zip),
+        max_memory_bytes: Some(512 * 1024 * 1024),
+        ..SessionConfig::default()
+    }
+}
+
+fn turn(code: &[u8]) -> TurnConfig {
+    TurnConfig {
+        code: code.to_vec(),
+        fuel_slice: 10_000_000,
+        ..TurnConfig::default()
+    }
+}
+
+fn slept(seq: u64, _: HostRequest) -> HostReply {
+    HostReply::Slept { seq }
+}
+
 #[test]
 fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     let Some((snap_wasm, stdlib_zip)) = artifact_paths() else {
+        let required = std::env::var("WASIVERSE_REQUIRE_TREE_PYTHON_SET").is_ok_and(|v| v == "1");
+        assert!(
+            !required,
+            "build/artifacts has no Python set, and this run is to have one"
+        );
         eprintln!("skipping python_snapshot e2e: build/artifacts/python-snapshot.wasm not present");
         return;
     };
@@ -118,19 +159,13 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         .run_sync(
             pre.clone(),
             RunConfig {
-                entrypoint: Entrypoint::ReactorRun,
-                args: vec![
-                    "/usr/local/bin/python.wasm".to_string(),
-                    "-c".to_string(),
-                    "import json, math; print(json.dumps({'v': int(math.sqrt(144))}))".to_string(),
-                ],
-                env: base_python_env(),
-                mounts: python_mounts(&stdlib_zip),
-                max_memory_bytes: Some(512 * 1024 * 1024),
                 determinism: Determinism::deterministic([7u8; 32]),
-                ..RunConfig::default()
+                ..python_run(
+                    "import json, math; print(json.dumps({'v': int(math.sqrt(144))}))",
+                    &stdlib_zip,
+                )
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .expect("run python-snapshot");
     assert_eq!(
@@ -148,17 +183,11 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         .run_sync(
             pre.clone(),
             RunConfig {
-                entrypoint: Entrypoint::ReactorRun,
-                args: vec![
-                    "/usr/local/bin/python.wasm".to_string(),
-                    "-c".to_string(),
-                    "import _host; r = _host.call(b'ping'); print(r.decode())".to_string(),
-                ],
-                env: base_python_env(),
-                mounts: python_mounts(&stdlib_zip),
-                max_memory_bytes: Some(512 * 1024 * 1024),
                 host_door_enabled: true,
-                ..RunConfig::default()
+                ..python_run(
+                    "import _host; r = _host.call(b'ping'); print(r.decode())",
+                    &stdlib_zip,
+                )
             },
             |seq, req| match req {
                 HostRequest::ToolCall { frame } => {
@@ -184,57 +213,25 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         "pong-from-rust"
     );
 
-    // 3. Persistent SessionMachine across multiple turns + checkpoint + save/load + restore!
+    // 3. Persistent SessionMachine across multiple turns + checkpoint + save/load + restore.
     let mut session = sandbox
-        .open_session(
-            pre.clone(),
-            SessionConfig {
-                args: vec!["/usr/local/bin/python.wasm".to_string()],
-                env: base_python_env(),
-                mounts: python_mounts(&stdlib_zip),
-                max_memory_bytes: Some(512 * 1024 * 1024),
-                ..SessionConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
+        .open_session(pre.clone(), python_session(&stdlib_zip), slept)
         .expect("open session");
 
     let t1 = session
-        .run_turn(
-            TurnConfig {
-                code: b"x = 21 * 2\nprint(x)\n".to_vec(),
-                stdin: Vec::new(),
-                max_fuel: None,
-                fuel_slice: 10_000_000,
-                deadline: None,
-                output: OutputConfig::default(),
-                ..TurnConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
+        .run_turn(turn(b"x = 21 * 2\nprint(x)\n"), slept)
         .expect("turn 1");
     assert_eq!(t1.termination, Termination::Exited(0));
     assert_eq!(String::from_utf8_lossy(&t1.stdout).trim(), "42");
     assert!(!t1.ended_session);
 
     let t2 = session
-        .run_turn(
-            TurnConfig {
-                code: b"print(x + 8)\n".to_vec(),
-                stdin: Vec::new(),
-                max_fuel: None,
-                fuel_slice: 10_000_000,
-                deadline: None,
-                output: OutputConfig::default(),
-                ..TurnConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
+        .run_turn(turn(b"print(x + 8)\n"), slept)
         .expect("turn 2");
     assert_eq!(t2.termination, Termination::Exited(0));
     assert_eq!(String::from_utf8_lossy(&t2.stdout).trim(), "50");
 
-    // Checkpoint the live session, save to guarded .wpsnap, reload, and restore into a fresh call!
+    // Checkpoint the live session, save it, reload it, and restore it into a fresh session.
     let stdlib_sha = sha256_reader(
         std::fs::File::open(&stdlib_zip).unwrap(),
         "python-stdlib.zip",
@@ -275,16 +272,8 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     // Verify open-FD refusal during checkpoint
     let open_res = session
         .run_turn(
-            TurnConfig {
-                code: b"_f = open('/usr/local/lib/python315.zip', 'rb')\n".to_vec(),
-                stdin: Vec::new(),
-                max_fuel: None,
-                fuel_slice: 10_000_000,
-                deadline: None,
-                output: OutputConfig::default(),
-                ..TurnConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
+            turn(b"_f = open('/usr/local/lib/python315.zip', 'rb')\n"),
+            slept,
         )
         .expect("open file in session");
     assert_eq!(open_res.termination, Termination::Exited(0));
@@ -306,34 +295,19 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     session.close();
     assert_eq!(session.ended(), Some(&SessionEnd::Closed));
 
-    // Restore reloaded checkpoint into a fresh session and verify `x == 42` survived!
+    // Restore the reloaded checkpoint into a fresh session: `x == 42` is still there.
     let mut restored_session = sandbox
         .open_session(
             pre,
             SessionConfig {
-                args: vec!["/usr/local/bin/python.wasm".to_string()],
-                env: base_python_env(),
-                mounts: python_mounts(&stdlib_zip),
-                max_memory_bytes: Some(512 * 1024 * 1024),
-                snapshot_image: Some(reloaded.image().to_vec()),
-                ..SessionConfig::default()
+                snapshot_image: Some(reloaded.shared_image()),
+                ..python_session(&stdlib_zip)
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .expect("open restored session");
     let t_restored = restored_session
-        .run_turn(
-            TurnConfig {
-                code: b"print('restored', x)\n".to_vec(),
-                stdin: Vec::new(),
-                max_fuel: None,
-                fuel_slice: 10_000_000,
-                deadline: None,
-                output: OutputConfig::default(),
-                ..TurnConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
+        .run_turn(turn(b"print('restored', x)\n"), slept)
         .expect("turn on restored checkpoint");
     assert_eq!(t_restored.termination, Termination::Exited(0));
     assert_eq!(
@@ -343,15 +317,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
 
     // 4. Exercise suspendable TurnStepMachine + quit (256..=511) ending the session cleanly.
     let mut step_turn = restored_session
-        .start_turn_step(TurnConfig {
-            code: b"print('bye'); quit(3)\n".to_vec(),
-            stdin: Vec::new(),
-            max_fuel: None,
-            fuel_slice: 10_000_000,
-            deadline: None,
-            output: OutputConfig::default(),
-            ..TurnConfig::default()
-        })
+        .start_turn_step(turn(b"print('bye'); quit(3)\n"))
         .expect("start_turn_step");
     let mut reply = None;
     let finished = loop {
@@ -370,20 +336,14 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     assert_eq!(restored_session.ended(), Some(&SessionEnd::Quit));
 
     // 5. Exercise prepare_snapshot (prelude snapshot) + loading from a normal 0755 directory +
-    //    matplotlib/mpl-data inner-member ZipFs reads!
+    //    matplotlib/mpl-data inner-member ZipFs reads.
     let pre_again = sandbox
         .prepare_module(&module, true)
         .expect("re-prepare module");
     let prelude_snap = sandbox
         .prepare_snapshot(
             pre_again.clone(),
-            SessionConfig {
-                args: vec!["/usr/local/bin/python.wasm".to_string()],
-                env: base_python_env(),
-                mounts: python_mounts(&stdlib_zip),
-                max_memory_bytes: Some(512 * 1024 * 1024),
-                ..SessionConfig::default()
-            },
+            python_session(&stdlib_zip),
             "PRELUDE_VAL = 99\n",
             SnapshotProvenance {
                 program: "python".to_string(),
@@ -395,7 +355,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 made_at: "2026-12-14T00:00:00Z".to_string(),
                 ..SnapshotProvenance::default()
             },
-            |seq, _| HostReply::Slept { seq },
+            slept,
         )
         .expect("prepare_snapshot");
     let normal_dir = snap_tmp.path().join("normal_0755");
@@ -415,19 +375,10 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         .run_sync(
             pre_again,
             RunConfig {
-                entrypoint: Entrypoint::ReactorRun,
-                args: vec![
-                    "/usr/local/bin/python.wasm".to_string(),
-                    "-c".to_string(),
-                    "import os; p = '/usr/local/lib/python315.zip/matplotlib/mpl-data/matplotlibrc'; print(PRELUDE_VAL, os.path.isfile(p) if os.path.isdir('/usr/local/lib/python315.zip/matplotlib/mpl-data') else 'no-mpl')".to_string(),
-                ],
-                env: base_python_env(),
-                mounts: python_mounts(&stdlib_zip),
-                max_memory_bytes: Some(512 * 1024 * 1024),
-                snapshot_image: Some(loaded_prelude.image().to_vec()),
-                ..RunConfig::default()
-            },
-            |seq, _| HostReply::Slept { seq },
+snapshot_image: Some(loaded_prelude.shared_image()),
+                ..python_run("import os; p = '/usr/local/lib/python315.zip/matplotlib/mpl-data/matplotlibrc'; print(PRELUDE_VAL, os.path.isfile(p) if os.path.isdir('/usr/local/lib/python315.zip/matplotlib/mpl-data') else 'no-mpl')", &stdlib_zip)
+},
+            slept,
         )
         .expect("run from prelude snapshot");
     assert_eq!(
@@ -442,87 +393,4 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         "99 True",
         "expected PRELUDE_VAL=99 and matplotlibrc present via ZipFs, got {out_str:?}"
     );
-}
-
-#[test]
-#[ignore = "manual measurement sweep for fuel_slice tuning"]
-fn fuel_slice_sweep_measurement() {
-    let Some((snap_wasm, stdlib_zip)) = artifact_paths() else {
-        panic!("build/artifacts/python-snapshot.wasm not present");
-    };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let cache_dir = root.join("build").join("wasiverse-test-cache");
-    std::fs::create_dir_all(&cache_dir).unwrap();
-    let pool = PoolConfig {
-        total_core_instances: 2,
-        max_memory_size: 512 * 1024 * 1024,
-        memory_guaranteed_dense_image_size: 64 * 1024 * 1024,
-        linear_memory_keep_resident: 4 * 1024 * 1024,
-        ..PoolConfig::default()
-    };
-    let sandbox = SandboxEngine::with_ticker(
-        pool,
-        CacheConfig {
-            dir: Some(cache_dir),
-            ..CacheConfig::default()
-        },
-        EpochTicker::manual(),
-    )
-    .unwrap();
-    let (module, _) = sandbox.load_or_compile_wasm_file(&snap_wasm, None).unwrap();
-    let pre = sandbox.prepare_module(&module, true).unwrap();
-
-    for &slice in &[100_000u64, 1_000_000, 10_000_000, 100_000_000] {
-        let mut times_ms = Vec::new();
-        let mut last_fuel = 0u64;
-        let mut last_yields = 0u64;
-        for _ in 0..3 {
-            let mut m = sandbox
-                .start_step_machine(
-                    pre.clone(),
-                    RunConfig {
-                        entrypoint: Entrypoint::ReactorRun,
-                        args: vec![
-                            "/usr/local/bin/python.wasm".to_string(),
-                            "-c".to_string(),
-                            "import numpy as np; print(int(np.arange(100000, dtype=np.int64).sum()))"
-                                .to_string(),
-                        ],
-                        env: base_python_env(),
-                        mounts: python_mounts(&stdlib_zip),
-                        max_memory_bytes: Some(512 * 1024 * 1024),
-                        fuel_slice: slice,
-                        ..RunConfig::default()
-                    },
-                )
-                .unwrap();
-            let t0 = std::time::Instant::now();
-            let mut yields = 0u64;
-            let mut pending: Option<HostReply> = None;
-            let out = loop {
-                match m.step(pending.take()).unwrap() {
-                    wasiverse_core::step::Step::Yielded { .. } => yields += 1,
-                    wasiverse_core::step::Step::NeedsHost { seq, .. } => {
-                        pending = Some(HostReply::Slept { seq });
-                    }
-                    wasiverse_core::step::Step::Done(out) => break out,
-                }
-            };
-            let dt = t0.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(out.termination, Termination::Exited(0));
-            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "4999950000");
-            times_ms.push(dt);
-            last_fuel = out.fuel_used.unwrap();
-            last_yields = yields;
-        }
-        times_ms.sort_by(|a, b| a.total_cmp(b));
-        println!(
-            "fuel_slice={slice} median_ms={:.2} yields={last_yields} fuel_used={last_fuel}",
-            times_ms[1]
-        );
-    }
 }

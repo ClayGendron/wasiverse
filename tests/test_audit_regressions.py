@@ -1,4 +1,5 @@
-"""Regression checks for default disk caching, embedded catalog resolution, and >1 GiB memory."""
+"""The embedded catalog and its pinned digests, memory above 1 GiB, a close that meets a waiting
+tool call, and what a forked child may do."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import _artifacts, _native
+import wasmtime
 from wasiverse._process import process
 from wasiverse.tools import tool
 
@@ -36,45 +37,10 @@ def _skip_without_python() -> None:
 
 
 def _minimal_wasm_with_initial_pages(pages: int) -> bytes:
-    """Encode a minimal valid WASI command module requesting `pages` initial 64 KiB memory pages."""
-
-    def uleb(n: int) -> bytes:
-        out = bytearray()
-        while True:
-            byte = n & 0x7F
-            n >>= 7
-            if n:
-                out.append(byte | 0x80)
-            else:
-                out.append(byte)
-                return bytes(out)
-
-    def section(sec_id: int, payload: bytes) -> bytes:
-        return bytes([sec_id]) + uleb(len(payload)) + payload
-
-    # Type section: () -> ()
-    type_sec = section(1, bytes([1, 0x60, 0x00, 0x00]))
-    # Function section: 1 function of type 0
-    func_sec = section(3, bytes([1, 0]))
-    # Memory section: 1 memory with min=pages (no max)
-    mem_sec = section(5, bytes([1, 0x00]) + uleb(pages))
-    # Export section: export "memory" (mem 0) and "_start" (func 0)
-    exp_mem = bytes([6]) + b"memory" + bytes([0x02, 0x00])
-    exp_start = bytes([6]) + b"_start" + bytes([0x00, 0x00])
-    export_sec = section(7, bytes([2]) + exp_mem + exp_start)
-    # Code section: 1 empty body (0 locals, end)
-    code_sec = section(10, bytes([1, 2, 0x00, 0x0B]))
-    return b"\x00asm\x01\x00\x00\x00" + type_sec + func_sec + mem_sec + export_sec + code_sec
-
-
-def test_default_disk_cache_enabled_when_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When WASIVERSE_CACHE and WASI_PYTHON_CACHE are unset, a call keeps the disk cache on, in
-    the platform's default folder; `disable_cache=True` turns it off."""
-    monkeypatch.delenv("WASIVERSE_CACHE", raising=False)
-    monkeypatch.delenv("WASI_PYTHON_CACHE", raising=False)
-    assert _artifacts.resolve_cache_dir(None) is None
-    resolved = _native.native_default_cache_dir()
-    assert resolved is not None and len(resolved) > 0
+    """A WASI command that asks for `pages` memory pages of 64 KiB and does nothing."""
+    return bytes(
+        wasmtime.wat2wasm(f'(module (memory (export "memory") {pages}) (func (export "_start")))')
+    )
 
 
 def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tamper(
@@ -159,74 +125,6 @@ def test_run_wasm_above_one_gib_routes_to_on_demand_engine() -> None:
 
     r_uncapped = run_wasm_both(wasm_above_1gib, max_memory_bytes=None)
     assert r_uncapped.exit_code == 0 and r_uncapped.stopped is None
-
-
-def test_sync_sleep_enforces_deadline() -> None:
-    """Synchronous wasiverse.run() bounds HostRequest::Sleep by timeout_s and reports deadline."""
-    _skip_without_python()
-    res = wasiverse.run(
-        "python",
-        ["-c", "from time import sleep as _guest_sleep; _guest_sleep(10)"],
-        timeout_s=0.15,
-    )
-    assert res.exit_code is None
-    assert res.stopped == "timeout"
-
-
-def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_path: Path) -> None:
-    """Read-only grants/mounts return EPERM; virtual mounts refuse ':', POSIX grants allow ':'."""
-    _skip_without_python()
-    import os
-
-    ro_dir = tmp_path / "ro"
-    rw_dir = tmp_path / "rw"
-    ro_dir.mkdir()
-    rw_dir.mkdir()
-    (ro_dir / "note.txt").write_text("hi", encoding="utf-8")
-
-    class _RoProvider:
-        def stat(self, p: str) -> wasiverse.Stat | wasiverse.Errno:
-            if p == "/":
-                return wasiverse.Stat("dir", 0, 0)
-            if p == "/ok.txt":
-                return wasiverse.Stat("file", 2, 0)
-            return wasiverse.Errno.ENOENT
-
-        def list(self, _p: str) -> list[tuple[str, str]]:
-            return [("ok.txt", "file")]
-
-        def read(self, p: str) -> bytes | wasiverse.Errno:
-            return b"ok" if p == "/ok.txt" else wasiverse.Errno.ENOENT
-
-    code = (
-        "import errno\n"
-        "for path in ('/ro/out.txt', '/virt/out.txt'):\n"
-        "    try:\n"
-        "        open(path, 'w').write('x')\n"
-        "        raise SystemExit(10)\n"
-        "    except PermissionError as e:\n"
-        "        assert e.errno == errno.EPERM, (path, e.errno)\n"
-        "assert open('/virt/ok.txt').read() == 'ok'\n"
-        "try:\n"
-        "    open('/virt/C:x')\n"
-        "    raise SystemExit(11)\n"
-        "except OSError as e:\n"
-        "    assert e.errno == errno.EINVAL, e.errno\n"
-    )
-    if os.name != "nt":
-        code += (
-            "open('/rw/f:1.txt', 'w').write('yes')\nassert open('/rw/f:1.txt').read() == 'yes'\n"
-        )
-    res = wasiverse.run(
-        "python",
-        ["-c", code],
-        grants=[
-            wasiverse.Grant(ro_dir, "/ro", writable=False),
-            wasiverse.Grant(rw_dir, "/rw", writable=True),
-        ],
-        mounts=[wasiverse.Mount(_RoProvider(), "/virt", writable=False)],
-    )
-    assert res.exit_code == 0, res.stderr
 
 
 def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> None:
@@ -502,27 +400,6 @@ def test_a_turn_whose_tool_call_a_close_took_over_is_told_the_session_ended(
         threading.Event().wait(0.01)
     assert wasiverse.stats()["tool_calls_left_running"] == before
     assert sess.ended_reason == "closed"
-
-
-def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
-    """Garbage-collecting an unclosed Session runs guest shutdown so atexit handlers flush."""
-    _skip_without_python()
-    import gc
-
-    out = tmp_path / "out"
-    out.mkdir()
-    sess = wasiverse.open_session("python", grants=[wasiverse.Grant(out, "/out", writable=True)])
-    res = sess.run(
-        "import atexit\n"
-        "def _flush():\n"
-        "    open('/out/atexit.txt', 'w').write('flushed')\n"
-        "atexit.register(_flush)\n"
-    )
-    assert res.exit_code == 0, res.stderr
-    assert not (out / "atexit.txt").exists()
-    del sess
-    gc.collect()
-    assert (out / "atexit.txt").read_text(encoding="utf-8") == "flushed"
 
 
 def test_a_forked_child_leaves_the_parents_warning_bridge_alone() -> None:

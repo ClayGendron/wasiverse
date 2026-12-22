@@ -1,1 +1,0 @@
-tests/_core/test_data.py::TestPlotData::test_index_as_variable

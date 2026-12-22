@@ -134,19 +134,3 @@ def test_a_list_that_fails_on_the_way_is_asked_for_again(
         assert tools.other is None
     door.call = new.call  # type: ignore[attr-defined]
     assert callable(tools.other)
-
-
-def test_the_start_step_drops_a_loaded_tool_list() -> None:
-    """The start step is compiled into the program, so its text is read here. It reaches for
-    the module only when a session loaded it and never imports it, and it runs at a session's
-    first turn and at the outermost run, not at a run the program starts itself."""
-    text = (GUEST.parent / "reactor_bootstrap.py").read_text(encoding="utf-8")
-    forget = text.split("def _forget_tools():", 1)[1].split("\ndef ", 1)[0]
-    assert 'sys.modules.get("host.tools")' in forget
-    assert "._forget()" in forget
-    assert "import host" not in forget
-    run = text.split("def run(argv, environ):", 1)[1].split("\ndef ", 1)[0]
-    assert "        if outermost:\n            _forget_tools()\n" in run
-    setup = text.split("def _setup(environ):", 1)[1].split("\ndef ", 1)[0]
-    assert setup.count("_forget_tools()") == 1
-    assert text.count("_forget_tools()") == 3

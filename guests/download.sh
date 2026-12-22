@@ -81,6 +81,8 @@ while read -r want name url; do
   # The release's test images and tools are pinned here too; release/release_pins.py reads them.
   case "$url" in docker://*) continue ;; esac
   case "$name" in node-v*|bun-v*|cpython-*|android-sysimg-*) continue ;; esac
+  # No build reads test262. The suites under tests/ fetch it for themselves.
+  case "$name" in test262-*) continue ;; esac
   if [ -n "$filter" ]; then
     # The host's SDK comes with the runtime that replaces its own.
     case "$filter:$name" in

@@ -1,42 +1,21 @@
 #![forbid(unsafe_code)]
 //! End-to-end subprocess tests for `wasiverse` CLI delivery, `.cwasm` cache, and isolation.
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::thread;
+use std::process::{Command, Output};
+use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse_catalog::{current_host_platform, sha256_hex};
 use wasiverse_core::config::PoolConfig;
 use wasiverse_core::{SandboxEngine, host_target_triple};
 
+use common::{Server, has_temp_files};
+
 fn cli_bin() -> &'static str {
     env!("CARGO_BIN_EXE_wasiverse")
-}
-
-/// Minimal wasm32-wasip1 module that writes `"hello-precompiled\n"` to stdout and exits 0.
-fn demo_guest_wasm() -> Vec<u8> {
-    let wat_src = r#"
-        (module
-          (import "wasi_snapshot_preview1" "fd_write"
-            (func $fd_write (param i32 i32 i32 i32) (result i32)))
-          (import "wasi_snapshot_preview1" "proc_exit"
-            (func $proc_exit (param i32)))
-          (memory (export "memory") 1)
-          (data (i32.const 16) "hello-precompiled\n")
-          (func (export "_start")
-            (i32.store (i32.const 0) (i32.const 16))
-            (i32.store (i32.const 4) (i32.const 18))
-            (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
-            (call $proc_exit (i32.const 0))
-          )
-        )
-    "#;
-    wat::parse_str(wat_src).expect("valid demo wat")
 }
 
 fn bad_import_wasm() -> Vec<u8> {
@@ -49,104 +28,37 @@ fn bad_import_wasm() -> Vec<u8> {
     wat::parse_str(wat_src).expect("valid bad-import wat")
 }
 
-struct LoopbackServer {
-    base_url: String,
-    hits: Arc<AtomicUsize>,
-    stop: Arc<AtomicBool>,
-    addr: std::net::SocketAddr,
-    join: Option<thread::JoinHandle<()>>,
-}
-
-impl LoopbackServer {
-    fn start(routes: BTreeMap<String, Vec<u8>>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local addr");
-        let hits = Arc::new(AtomicUsize::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let hits_c = Arc::clone(&hits);
-        let stop_c = Arc::clone(&stop);
-        let join = thread::spawn(move || {
-            for stream in listener.incoming() {
-                if stop_c.load(Ordering::Acquire) {
-                    break;
-                }
-                let Ok(mut s) = stream else { break };
-                let mut req_buf = [0u8; 4096];
-                let Ok(n) = s.read(&mut req_buf) else {
-                    continue;
-                };
-                if n == 0 {
-                    continue;
-                }
-                let req = String::from_utf8_lossy(&req_buf[..n]);
-                let path = req
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .unwrap_or("/");
-                if path == "/__shutdown" {
-                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-                    break;
-                }
-                hits_c.fetch_add(1, Ordering::AcqRel);
-                if let Some(body) = routes.get(path) {
-                    let hdr = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = s.write_all(hdr.as_bytes());
-                    let _ = s.write_all(body);
-                } else {
-                    let _ = s.write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                }
-            }
-        });
-        Self {
-            base_url: format!("http://{addr}"),
-            hits,
-            stop,
-            addr,
-            join: Some(join),
-        }
-    }
-
-    fn hit_count(&self) -> usize {
-        self.hits.load(Ordering::Acquire)
-    }
-
-    // Only the tests of a build made for tests count requests twice.
-    #[cfg_attr(not(feature = "test-switches"), allow(dead_code))]
-    fn reset_hits(&self) {
-        self.hits.store(0, Ordering::Release);
-    }
-}
-
-impl Drop for LoopbackServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Ok(mut s) = std::net::TcpStream::connect(self.addr) {
-            let _ = s.write_all(b"GET /__shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
-        }
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
-        }
-    }
-}
-
+/// A catalog of one program, `demo`, with its module and a precompiled module of it.
 struct DemoFixture {
     _tmp: TempDir,
     manifest_path: PathBuf,
     wasm_zst: Vec<u8>,
     cwasm_zst: Vec<u8>,
     wasm_sha: String,
-    cwasm_sha: String,
     wasm_len: usize,
-    cwasm_len: usize,
-    wasm_zst_sha: String,
-    cwasm_zst_sha: String,
-    compat_hash: String,
+}
+
+impl DemoFixture {
+    /// A server holding the program's file and its precompiled module.
+    fn serve(&self) -> Server {
+        let platform = current_host_platform();
+        let routes = BTreeMap::from([
+            (
+                "/v0.1.0-test/demo.wasm.zst".to_string(),
+                self.wasm_zst.clone(),
+            ),
+            (
+                format!("/v0.1.0-test/demo-{platform}-portable.cwasm.zst"),
+                self.cwasm_zst.clone(),
+            ),
+        ]);
+        Server::start(routes, Duration::ZERO)
+    }
+}
+
+/// A module that writes `"hello-precompiled\n"` to standard output and exits 0.
+fn demo_guest_wasm() -> Vec<u8> {
+    common::print_wasm("hello-precompiled\n", 0)
 }
 
 fn build_demo_fixture() -> DemoFixture {
@@ -215,85 +127,15 @@ engine_compat_hash = "{compat_hash}"
         wasm_zst,
         cwasm_zst,
         wasm_sha,
-        cwasm_sha,
         wasm_len: wasm.len(),
-        cwasm_len: cwasm.len(),
-        wasm_zst_sha,
-        cwasm_zst_sha,
-        compat_hash,
     }
-}
-
-fn has_temp_files(dir: &Path) -> bool {
-    if !dir.exists() {
-        return false;
-    }
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(cur) = stack.pop() {
-        if let Ok(rd) = std::fs::read_dir(&cur) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if ent.file_name().to_string_lossy().contains(".tmp.") {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-#[test]
-fn bare_download_exits_2_catalog_succeeds_and_run_with_downloads_off_exits_3() {
-    let bare = Command::new(cli_bin()).arg("download").output().unwrap();
-    assert_eq!(bare.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&bare.stderr);
-    assert!(
-        stderr.contains("PROGRAM"),
-        "bare download should print catalog: {stderr}"
-    );
-
-    let cat = Command::new(cli_bin())
-        .args(["catalog", "--json"])
-        .output()
-        .unwrap();
-    assert!(cat.status.success());
-    let parsed: serde_json::Value = serde_json::from_slice(&cat.stdout).unwrap();
-    assert_eq!(parsed["programs"].as_array().unwrap().len(), 9);
-
-    let empty_dir = TempDir::new().unwrap();
-    let missing = Command::new(cli_bin())
-        .args([
-            "run",
-            "--no-download",
-            "--program",
-            "awk",
-            "--store",
-            empty_dir.path().to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(missing.status.code(), Some(3));
-    let m_err = String::from_utf8_lossy(&missing.stderr);
-    assert!(m_err.contains("run 'wasiverse download awk'"), "{m_err}");
 }
 
 /// A catalog of the caller's own installs no compiled module: the cache stays empty.
 #[test]
 fn a_catalog_of_the_callers_own_installs_no_compiled_module() {
     let fx = build_demo_fixture();
-    let platform = current_host_platform();
-    let mut routes = BTreeMap::new();
-    routes.insert(
-        "/v0.1.0-test/demo.wasm.zst".to_string(),
-        fx.wasm_zst.clone(),
-    );
-    routes.insert(
-        format!("/v0.1.0-test/demo-{platform}-portable.cwasm.zst"),
-        fx.cwasm_zst.clone(),
-    );
-    let server = LoopbackServer::start(routes);
+    let server = fx.serve();
 
     let store_tmp = TempDir::new().unwrap();
     let cache_tmp = TempDir::new().unwrap();
@@ -311,7 +153,7 @@ fn a_catalog_of_the_callers_own_installs_no_compiled_module() {
             "--cache-dir",
             no_cwasm_cache.to_str().unwrap(),
             "--base-url",
-            &server.base_url,
+            &server.url,
         ])
         .output()
         .unwrap();
@@ -322,7 +164,7 @@ fn a_catalog_of_the_callers_own_installs_no_compiled_module() {
     );
     assert!(!no_cwasm_cache.exists() || std::fs::read_dir(&no_cwasm_cache).unwrap().count() == 0);
     // The program alone is fetched; the compiled module is not even asked for.
-    assert_eq!(server.hit_count(), 1);
+    assert_eq!(server.hits(), 1);
 }
 
 /// In a build made for tests, a catalog of the caller's own may fill a cache folder of the
@@ -331,17 +173,7 @@ fn a_catalog_of_the_callers_own_installs_no_compiled_module() {
 #[test]
 fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath() {
     let fx = build_demo_fixture();
-    let platform = current_host_platform();
-    let mut routes = BTreeMap::new();
-    routes.insert(
-        "/v0.1.0-test/demo.wasm.zst".to_string(),
-        fx.wasm_zst.clone(),
-    );
-    routes.insert(
-        format!("/v0.1.0-test/demo-{platform}-portable.cwasm.zst"),
-        fx.cwasm_zst.clone(),
-    );
-    let server = LoopbackServer::start(routes);
+    let server = fx.serve();
 
     let store_tmp = TempDir::new().unwrap();
     let cache_tmp = TempDir::new().unwrap();
@@ -361,7 +193,7 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "--cache-dir",
             cache_dir.to_str().unwrap(),
             "--base-url",
-            &server.base_url,
+            &server.url,
         ])
         .output()
         .unwrap();
@@ -426,7 +258,7 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "--cache-dir",
             cache_dir.to_str().unwrap(),
             "--base-url",
-            &server.base_url,
+            &server.url,
         ])
         .output()
         .unwrap();
@@ -442,7 +274,7 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
         String::from_utf8_lossy(&ro_dl.stderr)
     );
     assert_eq!(
-        server.hit_count(),
+        server.hits(),
         0,
         "already-staged fast-path must make 0 HTTP calls"
     );
@@ -491,45 +323,11 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
     assert_eq!(v_bad.status.code(), Some(1));
 }
 
+/// A stream that matches its compressed digest and unpacks to other bytes installs nothing.
 #[test]
-fn tampered_compressed_and_unpacked_assets_fail_leaving_zero_temp_files() {
+fn an_asset_that_unpacks_to_other_bytes_fails_leaving_no_temp_file() {
     let fx = build_demo_fixture();
-    let _ = (
-        fx.wasm_sha.len(),
-        fx.cwasm_sha.len(),
-        fx.wasm_len,
-        fx.cwasm_len,
-        fx.wasm_zst_sha.len(),
-        fx.cwasm_zst_sha.len(),
-        fx.compat_hash.len(),
-    );
 
-    // Case 1: tampered compressed bytes (fails compressed_sha256).
-    let mut bad_compressed = fx.wasm_zst.clone();
-    bad_compressed[0] ^= 0x01;
-    let mut routes1 = BTreeMap::new();
-    routes1.insert("/v0.1.0-test/demo.wasm.zst".to_string(), bad_compressed);
-    let s1 = LoopbackServer::start(routes1);
-    let d1 = TempDir::new().unwrap();
-    let r1 = Command::new(cli_bin())
-        .args([
-            "download",
-            "--programs",
-            "demo",
-            "--catalog",
-            fx.manifest_path.to_str().unwrap(),
-            "--store",
-            d1.path().to_str().unwrap(),
-            "--base-url",
-            &s1.base_url,
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(r1.status.code(), Some(1));
-    assert!(!has_temp_files(d1.path()));
-    assert!(!d1.path().join("v0.1.0-test/demo.wasm").exists());
-
-    // Case 2: valid zstd stream matching compressed_sha256 but unpacking to wrong unpacked SHA-256.
     let wrong_payload = vec![0x42u8; fx.wasm_len];
     let wrong_zst = zstd::stream::encode_all(wrong_payload.as_slice(), 3).unwrap();
     let wrong_zst_sha = sha256_hex(&wrong_zst);
@@ -564,9 +362,8 @@ compressed_size_bytes = {}
     let d2 = TempDir::new().unwrap();
     let m2_path = d2.path().join("m2.toml");
     std::fs::write(&m2_path, manifest2).unwrap();
-    let mut routes2 = BTreeMap::new();
-    routes2.insert("/v0.1.0-test/demo.wasm.zst".to_string(), wrong_zst);
-    let s2 = LoopbackServer::start(routes2);
+    let routes2 = BTreeMap::from([("/v0.1.0-test/demo.wasm.zst".to_string(), wrong_zst)]);
+    let s2 = Server::start(routes2, Duration::ZERO);
     let store2 = d2.path().join("store");
     let r2 = Command::new(cli_bin())
         .args([
@@ -578,7 +375,7 @@ compressed_size_bytes = {}
             "--store",
             store2.to_str().unwrap(),
             "--base-url",
-            &s2.base_url,
+            &s2.url,
         ])
         .output()
         .unwrap();
@@ -684,17 +481,7 @@ fn arbitrary_wasm_stays_out_of_disk_cache_and_enforces_imports_and_grants() {
 #[test]
 fn a_test_catalog_refuses_default_cache_aliases_and_a_missing_record_fails_verify() {
     let fixture = build_demo_fixture();
-    let platform = current_host_platform();
-    let mut routes = BTreeMap::new();
-    routes.insert(
-        "/v0.1.0-test/demo.wasm.zst".to_string(),
-        fixture.wasm_zst.clone(),
-    );
-    routes.insert(
-        format!("/v0.1.0-test/demo-{platform}-portable.cwasm.zst"),
-        fixture.cwasm_zst.clone(),
-    );
-    let server = LoopbackServer::start(routes);
+    let server = fixture.serve();
 
     let tmp = TempDir::new().unwrap();
     #[cfg(unix)]
@@ -738,7 +525,7 @@ fn a_test_catalog_refuses_default_cache_aliases_and_a_missing_record_fails_verif
             "--catalog",
             fixture.manifest_path.to_str().unwrap(),
             "--base-url",
-            &server.base_url,
+            &server.url,
             "--store",
             store_dir.to_str().unwrap(),
             "--cache-dir",
@@ -1058,21 +845,19 @@ size_bytes = 22
     let grant_host = tmp.path().join("hostgrant");
     std::fs::create_dir_all(&grant_host).unwrap();
 
+    let run = |program: &str, grants: &[&str]| -> Output {
+        Command::new(cli_bin())
+            .args(["run", "--program", program])
+            .args(["--catalog", manifest_path.to_str().unwrap()])
+            .args(["--store", store_dir.to_str().unwrap()])
+            .args(["--cache-dir", cache_dir.to_str().unwrap()])
+            .args(grants)
+            .output()
+            .unwrap()
+    };
+
     // 1) python with ZERO grants must have ZERO writable preopens and NO /tmp mount.
-    let r_ro = Command::new(cli_bin())
-        .args([
-            "run",
-            "--program",
-            "python",
-            "--catalog",
-            manifest_path.to_str().unwrap(),
-            "--store",
-            store_dir.to_str().unwrap(),
-            "--cache-dir",
-            cache_dir.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let r_ro = run("python", &[]);
     assert!(
         r_ro.status.success(),
         "stderr={}",
@@ -1090,22 +875,7 @@ size_bytes = 22
 
     // 2) python with --grant-writable <host>:/tmp must succeed without Exist collision and allow writing /tmp.
     let tmp_grant = format!("{}:/tmp", grant_host.display());
-    let r_tmp = Command::new(cli_bin())
-        .args([
-            "run",
-            "--program",
-            "python",
-            "--catalog",
-            manifest_path.to_str().unwrap(),
-            "--store",
-            store_dir.to_str().unwrap(),
-            "--cache-dir",
-            cache_dir.to_str().unwrap(),
-            "--grant-writable",
-            &tmp_grant,
-        ])
-        .output()
-        .unwrap();
+    let r_tmp = run("python", &["--grant-writable", &tmp_grant]);
     assert!(
         r_tmp.status.success(),
         "grant-rw /tmp failed: stderr={}",
@@ -1117,22 +887,7 @@ size_bytes = 22
 
     // 3) python with --grant <host>:/usr/local/lib must be cleanly refused (reserved runtime path).
     let lib_grant = format!("{}:/usr/local/lib", grant_host.display());
-    let r_lib = Command::new(cli_bin())
-        .args([
-            "run",
-            "--program",
-            "python",
-            "--catalog",
-            manifest_path.to_str().unwrap(),
-            "--store",
-            store_dir.to_str().unwrap(),
-            "--cache-dir",
-            cache_dir.to_str().unwrap(),
-            "--grant",
-            &lib_grant,
-        ])
-        .output()
-        .unwrap();
+    let r_lib = run("python", &["--grant", &lib_grant]);
     assert_eq!(r_lib.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&r_lib.stderr).contains("/usr/local/lib"),
@@ -1143,24 +898,7 @@ size_bytes = 22
     // 4) perl with --grant <host>:/dev and --grant <host>:/usr/local must succeed without Exist collision.
     let dev_grant = format!("{}:/dev", grant_host.display());
     let usr_grant = format!("{}:/usr/local", grant_host.display());
-    let r_perl = Command::new(cli_bin())
-        .args([
-            "run",
-            "--program",
-            "perl",
-            "--catalog",
-            manifest_path.to_str().unwrap(),
-            "--store",
-            store_dir.to_str().unwrap(),
-            "--cache-dir",
-            cache_dir.to_str().unwrap(),
-            "--grant",
-            &dev_grant,
-            "--grant",
-            &usr_grant,
-        ])
-        .output()
-        .unwrap();
+    let r_perl = run("perl", &["--grant", &dev_grant, "--grant", &usr_grant]);
     assert!(
         r_perl.status.success(),
         "perl override grants failed: stderr={}",

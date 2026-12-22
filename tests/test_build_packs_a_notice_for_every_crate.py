@@ -161,6 +161,8 @@ def test_a_crate_without_authors_is_credited_to_its_authors_by_name(
         ("MPL-2.0", ["MPL-2.0"]),
         ("Apache-2.0 OR BSL-1.0", ["Apache-2.0", "BSL-1.0"]),
         ("Unlicense OR MIT", ["Unlicense", "MIT"]),
+        # A GPL choice beside a permissive one is not taken.
+        ("Apache-2.0 OR GPL-2.0-only", ["Apache-2.0"]),
     ],
 )
 def test_a_written_notice_carries_the_text_of_each_licence_its_expression_names(
@@ -172,15 +174,6 @@ def test_a_written_notice_carries_the_text_of_each_licence_its_expression_names(
         assert f"==== {name} ====" in notice
         assert _body(name) in notice
     assert notice.count("==== ") == len(texts)
-
-
-def test_a_gpl_choice_beside_a_permissive_one_is_not_taken(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    crate = _crate(tmp_path / "reg", "demo", license="Apache-2.0 OR GPL-2.0-only")
-    notice = _crate_files(_pack(monkeypatch, tmp_path, [crate]), "demo")["LICENSE.txt"]
-    assert "==== Apache-2.0 ====" in notice
-    assert "GPL-2.0-only ====" not in notice
 
 
 def test_a_crate_with_its_own_licence_file_ships_that_file_alone(
@@ -289,33 +282,8 @@ def test_a_crate_of_this_project_needs_no_written_notice(
 
 
 # Every licence the crates of the four programs built from Rust (js, jq, rg, and utils) name, and
-# the common ones the packer must know besides.
-KNOWN = (
-    "0BSD",
-    "Apache-2.0",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "BSL-1.0",
-    "ISC",
-    "LLVM-exception",
-    "MIT",
-    "MPL-2.0",
-    "Unicode-3.0",
-    "Unlicense",
-    "Zlib",
-)
-
-
-def test_the_packer_keeps_a_text_for_every_licence_the_programs_crates_name() -> None:
-    assert sorted(p.stem for p in TEXTS.glob("*.txt")) == sorted(KNOWN)
-
-
-def test_a_text_that_takes_a_copyright_line_has_exactly_one() -> None:
-    for name in KNOWN:
-        assert _text(name).count("<copyright holders>") <= 1, name
-
-
-# The SHA-256 of each text, so none can change unnoticed. Where a copy of the same file is in a
+# the common ones the packer must know besides, each with the SHA-256 of its text, so none can be
+# added, lost, or changed unnoticed. Where a copy of the same file is in a
 # crate or a toolchain, the comment names it: "the same bytes", or "the same words" where only the
 # title, the copyright line, or the line breaks differ. 0BSD's was compared with no copy.
 TEXT_SHA256 = {
@@ -346,10 +314,16 @@ TEXT_SHA256 = {
 }
 
 
+def test_a_text_that_takes_a_copyright_line_has_exactly_one() -> None:
+    for name in TEXT_SHA256:
+        assert _text(name).count("<copyright holders>") <= 1, name
+
+
 def test_each_licence_text_is_the_one_recorded() -> None:
-    assert sorted(TEXT_SHA256) == sorted(KNOWN)
+    assert sorted(p.stem for p in TEXTS.glob("*.txt")) == sorted(TEXT_SHA256)
     changed = {
-        name: hashlib.sha256((TEXTS / f"{name}.txt").read_bytes()).hexdigest() for name in KNOWN
+        name: hashlib.sha256((TEXTS / f"{name}.txt").read_bytes()).hexdigest()
+        for name in TEXT_SHA256
     }
     assert {n: d for n, d in changed.items() if d != TEXT_SHA256[n]} == {}
 

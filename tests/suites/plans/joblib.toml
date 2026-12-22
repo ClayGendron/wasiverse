@@ -8,7 +8,6 @@ test_source = true
 wheel = "joblib-1.6.0-py3-none-any.whl"
 stage_folders = ["joblib/test", "doc"]
 cwd = "/tmp/work"
-markers = []
 kit_extra = ["pytest-asyncio"]
 docstring_flags = 12
 package_inits = true
@@ -39,42 +38,30 @@ reason = "it imports joblib's memmapping reducer, which needs _multiprocessing a
 [[expected]]
 id = "disk-usage-zero"
 group = "joblib-smoke"
-outcome = "failed"
 match = "assert 0 >= 1024"
 reason = "WASI's stat reports no allocated blocks, so joblib's disk_used sums to 0 (README)"
 
 [[expected]]
-id = "joblib-cache-clock"
-group = "joblib-smoke"
-outcome = "failed"
-match = "assert 12 == 2$|^assert not True$|^assert False$|^assert 0\\.3 < 0\\.3$"
-reason = "joblib's cache and hashing tests compare ages and times, and under the sandbox's counted clock (a microsecond a read) they are not the wall clock's (README); the smoke group's one such test, test_hash_numpy_performance, passes on wasiverse's clock in repeated runs, so this list is empty and the class stays to catch it if it fails again"
-
-[[expected]]
 id = "no-mmap"
 group = "joblib-smoke"
-outcome = "failed"
 match = "mmap is unavailable|No module named 'mmap'|^AssertionError: False is not true$"
 reason = "no mmap: the stand-in raises OSError (README); xlrd opens a workbook with mmap, so a test that checks the error a bad workbook raises sees mmap's"
 
 [[expected]]
 id = "no-processes"
 group = "joblib-smoke"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
 id = "wasi-mkdir"
 group = "joblib-smoke"
-outcome = "failed"
 match = "DID NOT RAISE <class 'OSError'>"
 reason = "joblib's mkdirp test expects OSError where WASI's file system answers otherwise (README)"
 
 [[expected]]
 id = "joblib-cache-clock"
 group = "joblib-r"
-outcome = "failed"
 match = "assert 12 == 2$|^assert not True$|^assert False$|^assert 0\\.3 < 0\\.3$"
 reason = "joblib's cache and hashing tests compare ages and times; under the judge's counted clock (a microsecond a read) they are not the wall clock's (README)"
 
@@ -88,7 +75,6 @@ reason = "an operation WASI does not support answers ENOTSUP: asyncio's event lo
 [[expected]]
 id = "no-asyncio-loop"
 group = "joblib-r"
-outcome = "failed"
 match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator"
 reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at teardown (README)"
 
@@ -100,21 +86,17 @@ reason = "an operation WASI does not support answers ENOTSUP: asyncio's event lo
 # differs between machines), so either message is this class's.
 id = "no-mmap"
 group = "joblib-r"
-outcome = "failed"
 match = "mmap is unavailable|No module named 'mmap'|^AssertionError: False is not true$|^AssertionError: assert False$"
 reason = "no mmap: the stand-in raises OSError (README); xlrd opens a workbook with mmap, so a test that checks the error a bad workbook raises sees mmap's"
 
 [[expected]]
 id = "no-processes"
 group = "joblib-r"
-outcome = "failed"
 match = "wasi does not support processes|has no attribute 'pipe'|_multiprocessing|multiprocessing\\.synchronize|_posixsubprocess|has no attribute 'fork'|ProcessPoolExecutor|BrokenProcessPool|has no attribute 'getppid'"
 reason = "no processes: the guest cannot start one (README)"
 
 [[expected]]
 id = "doctest-output"
 group = "joblib-r-doc"
-outcome = "failed"
 match = "doctest failed"
 reason = "a docstring example whose printed output differs in the guest under the stdlib's doctest runner with upstream's flags (README)"
-

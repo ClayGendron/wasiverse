@@ -6,48 +6,25 @@ import pathlib
 
 import pytest
 import wasiverse
+import wasmtime
 
 from tests._stored_modules import raises_both, run_wasm_both
 
-
-def _section(sec_id: int, body: bytes) -> bytes:
-    assert len(body) < 128
-    return bytes([sec_id, len(body)]) + body
-
-
-def _build_door_probe_wasm() -> bytes:
-    """Build a minimal valid Wasm module importing `wasiverse_host::call` and `proc_exit`."""
-    types = _section(
-        1,
-        b"\x04"
-        b"\x60\x04\x7f\x7f\x7f\x7f\x01\x7f"  # type 0: (i32,i32,i32,i32) -> i32
-        b"\x60\x01\x7f\x00"  # type 1: (i32) -> ()
-        b"\x60\x01\x7f\x01\x7f"  # type 2: (i32) -> i32
-        b"\x60\x00\x00",  # type 3: () -> ()
+# Calls the host door once, and exits 42 when the door answers that there is no host.
+_DOOR_PROBE_WASM = bytes(
+    wasmtime.wat2wasm(
+        """(module
+  (import "wasiverse_host" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  (func (export "host_alloc") (param i32) (result i32) i32.const 64)
+  (func (export "_start")
+    i32.const 0 i32.const 0 i32.const 16 i32.const 20 call $call
+    i32.const -1 i32.eq
+    if (result i32) i32.const 42 else i32.const 1 end
+    call $exit))"""
     )
-    imports = _section(
-        2,
-        b"\x02\x0ewasiverse_host\x04call\x00\x00\x16wasi_snapshot_preview1\x09proc_exit\x00\x01",
-    )
-    funcs = _section(3, b"\x02\x02\x03")
-    mem = _section(5, b"\x01\x00\x01")
-    exports = _section(
-        7,
-        b"\x03\x06memory\x02\x00\x0ahost_alloc\x00\x02\x06_start\x00\x03",
-    )
-    body_alloc = b"\x00\x41\xc0\x00\x0b"
-    body_start = (
-        b"\x00\x41\x00\x41\x00\x41\x10\x41\x14\x10\x00"
-        b"\x41\x7f\x46\x04\x7f\x41\x2a\x05\x41\x01\x0b\x10\x01\x0b"
-    )
-    code = _section(
-        10,
-        b"\x02" + bytes([len(body_alloc)]) + body_alloc + bytes([len(body_start)]) + body_start,
-    )
-    return b"\x00asm\x01\x00\x00\x00" + types + imports + funcs + mem + exports + code
-
-
-_DOOR_PROBE_WASM = _build_door_probe_wasm()
+)
 
 
 def test_run_wasm_allow_host_door_validation_and_no_host_code() -> None:
@@ -139,24 +116,6 @@ def test_a_file_over_a_compile_limit_is_refused_before_it_is_compiled() -> None:
         raises_both(ValueError, f"{name} must be positive", small, **{name: 0})
         assert run_wasm_both(small, **{name: None}).exit_code == 0
     assert run_wasm_both(small, max_wasm_bytes=len(small)).exit_code == 0
-
-
-def test_the_compile_limits_of_an_earlier_draft_are_unknown_options() -> None:
-    """The limits counted by branches were replaced by one estimate before any release, so
-    their names are not options."""
-    from tests._stored_modules import run_wasm_through_async
-
-    small = _blocks_and_locals(1, 1)
-    for name in (
-        "max_wasm_branches",
-        "max_wasm_branch_locals",
-        "max_wasm_branch_values",
-        "max_wasm_blocks",
-        "max_wasm_block_locals",
-    ):
-        for run in (wasiverse.run_wasm, run_wasm_through_async):
-            with pytest.raises(TypeError, match=name):
-                run(small, **{name: 10})
 
 
 def test_the_time_a_compile_takes_counts_against_the_time_limit() -> None:

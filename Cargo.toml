@@ -17,7 +17,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Clay Gendron"]
@@ -30,12 +30,15 @@ rust-version = "1.97.0"
 # The crates the workspace publishes. The four under `wasiverse` are its parts and may change in any
 # release, so each crate names another at exactly the workspace's version, never a range. The file
 # types `wasiverse` re-exports from its WASI layer are its own API and change only as it does.
-wasiverse = { version = "=0.1.0", path = "crates/wasiverse", default-features = false }
-wasiverse-catalog = { version = "=0.1.0", path = "crates/wasiverse-catalog" }
-wasiverse-store = { version = "=0.1.0", path = "crates/wasiverse-store", default-features = false }
-wasiverse-wasi-p1 = { version = "=0.1.0", path = "crates/wasiverse-wasi-p1" }
-wasiverse-core = { version = "=0.1.0", path = "crates/wasiverse-core", default-features = false }
-wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc", "async"] }
+wasiverse = { version = "=0.1.1", path = "crates/wasiverse", default-features = false }
+wasiverse-catalog = { version = "=0.1.1", path = "crates/wasiverse-catalog" }
+wasiverse-store = { version = "=0.1.1", path = "crates/wasiverse-store", default-features = false }
+wasiverse-wasi-p1 = { version = "=0.1.1", path = "crates/wasiverse-wasi-p1" }
+wasiverse-core = { version = "=0.1.1", path = "crates/wasiverse-core", default-features = false }
+# The one place Wasmtime's version is written. Each crate adds the features it needs. The second
+# line is a part of Wasmtime, always at its version, and is read for that version alone.
+wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "async"] }
+wasmtime-environ = { version = "51.0.2", default-features = false }
 pyo3 = { version = "0.24", features = ["abi3-py311"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -54,8 +57,6 @@ zstd = "0.13"
 libc = "0.2"
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization"] }
 wat = "1"
-# The parser Wasmtime reads modules with, for the read that measures a module before it is compiled.
-wasmparser = { version = "0.263", default-features = false, features = ["std"] }
 tempfile = "3"
 
 [profile.release]

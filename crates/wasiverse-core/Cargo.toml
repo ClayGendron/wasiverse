@@ -28,14 +28,15 @@ test-switches = []
 [dependencies]
 wasiverse-catalog = { workspace = true }
 wasiverse-wasi-p1 = { workspace = true }
-wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "gc", "gc-drc", "async"] }
+# Its own parser measures a module before it is compiled, so the two read it alike.
+wasmtime = { workspace = true, features = ["gc", "gc-drc", "reexport-wasmparser"] }
+wasmtime-environ = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 sha2 = { workspace = true }
 blake3 = { workspace = true }
-wasmparser = { workspace = true }
 flate2 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

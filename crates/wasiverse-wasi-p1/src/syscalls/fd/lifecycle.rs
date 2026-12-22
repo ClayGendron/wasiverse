@@ -80,46 +80,9 @@ async fn handle_fd_allocate<T: WasiHostAccess>(
     let Some(end) = offset.checked_add(len) else {
         return Ok(Errno::Fbig.as_i32());
     };
-    let (mount_idx, mount_id, handle, rel_path, writable, has_write) = {
-        let state = caller.data().wasi();
-        match state.fds.get(&fd) {
-            Some(FdEntry::File {
-                mount_idx,
-                handle,
-                rel_path,
-                is_dir,
-                rights_base,
-                ..
-            }) => {
-                if *is_dir {
-                    return Ok(Errno::IsDir.as_i32());
-                }
-                let m = &state.mounts[*mount_idx];
-                (
-                    *mount_idx,
-                    m.mount_id,
-                    *handle,
-                    rel_path.clone(),
-                    m.writable,
-                    (*rights_base & rights::FD_ALLOCATE) != 0,
-                )
-            }
-            Some(FdEntry::Preopen { .. }) => return Ok(Errno::IsDir.as_i32()),
-            Some(_) | None => return Ok(Errno::Badf.as_i32()),
-        }
-    };
-    if !writable {
-        let e = record_mount_rofs(
-            caller.data_mut().wasi_mut(),
-            mount_idx,
-            "set_size",
-            vec![rel_path],
-        );
-        return Ok(e.as_i32());
-    }
-    if !has_write {
-        return Ok(Errno::Badf.as_i32());
-    }
+    let right = rights::FD_ALLOCATE;
+    let (mount_idx, mount_id, handle, rel_path) =
+        or_errno!(super::stat::resizable_file(caller, fd, right));
     let stat_req = FsRequest::StatHandle { mount_id, handle };
     let stat = match dispatch_fs(caller, mount_idx, stat_req, vec![rel_path.clone()], false).await?
     {
@@ -133,9 +96,7 @@ async fn handle_fd_allocate<T: WasiHostAccess>(
             handle,
             size: end,
         };
-        if let Err(e) = dispatch_fs(caller, mount_idx, req, vec![rel_path], true).await? {
-            return Ok(e.as_i32());
-        }
+        or_errno!(dispatch_fs(caller, mount_idx, req, vec![rel_path], true).await?);
         if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd) {
             *dirty = true;
         }

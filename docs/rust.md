@@ -582,7 +582,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `max_staged_bytes` | Limit on the bytes the memory mounts hold together, their starting files and the program's writes, with a zip mount's compressed files while they are open | the smaller of `max_memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run. One cancelled before the run starts stops it before any of its code runs, with `stopped` set to `Cancelled` | none |
-| `snapshot` | A `Snapshot` to start from | none |
+| `snapshot` | A `Snapshot` to start from, and [a run can start from one of `python` alone](run-or-session.md) | none |
 | `import_path` | Folders the Python program imports from | none |
 | `local_imports` | Let a Python script import the files beside it | `false` |
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
@@ -606,7 +606,7 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `max_file_calls` | File-call limit of a turn | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
 | `on_host_call`, `max_host_call_bytes` | As in `RunOptions` | none, 1 MiB |
-| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `max_memory_bytes` and 64 MiB |
+| `max_staged_bytes` | Limit on the bytes the memory mounts hold together, as in `RunOptions` | the smaller of `max_memory_bytes` and 64 MiB |
 | `tools`, `gate` | Tools the program may call in every turn, and the gate that sees each call | none |
 | `max_tool_requests` | Limit on a turn's tool requests | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of a turn's tool requests | 16 MiB |
