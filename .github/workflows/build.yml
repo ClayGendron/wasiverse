@@ -1,0 +1,495 @@
+name: build
+
+# Builds, tests, and packs everything a release publishes, on the way into dev. Nothing here signs
+# or publishes. A build that passes leaves its files in the run, under the name of the exact source
+# it tested, and the release of that source takes them from there and builds nothing again.
+#
+# The programs are not built here. They come from the releases the catalog pins them in, and each
+# is held to its SHA-256. What a new Wasmtime changes is built here, on six machines at once: every
+# program compiled for every platform, and the command and the libraries around them.
+#
+# Source that has already passed is not tested twice. A pull request, its merge into dev, and the
+# merge into main are often the same files, and then the later runs find the first one's result.
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  SOURCE_DATE_EPOCH: "1767225600"
+  LC_ALL: "C"
+  UV_LOCKED: "1"
+  CARGO_TERM_COLOR: "never"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tree: ${{ steps.plan.outputs.tree }}
+      version: ${{ steps.plan.outputs.version }}
+      platforms: ${{ steps.plan.outputs.platforms }}
+      tested: ${{ steps.plan.outputs.tested }}
+      new-python: ${{ steps.plan.outputs.new_python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit and its parents, to see what this source changes.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Name the source, and look for a build that tested it
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          tested="$(python3 -I release/tested_build.py --repo "$GITHUB_REPOSITORY" --tree "$tree")"
+          {
+            echo "tree=$tree"
+            echo "version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+            echo "platforms=$(python3 -I release/platforms.py matrix)"
+            echo "tested=$tested"
+            echo "new_python=$(bash release/new_python.sh)"
+          } >> "$GITHUB_OUTPUT"
+          [ -z "$tested" ] || echo "Run $tested tested this source." >> "$GITHUB_STEP_SUMMARY"
+
+  lint:
+    name: Lint
+    needs: plan
+    if: needs.plan.outputs.tested == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Formatting, types, and the workflows
+        env:
+          # A check that would skip for want of a linter fails here.
+          WASIVERSE_REQUIRE_RELEASE_LINT: "1"
+        run: |
+          set -euo pipefail
+          uv sync --group dev --group release-lint
+          uv run --no-sync ruff check release python tests guests conformance
+          uv run --no-sync ruff format --check release python tests guests conformance
+          uv run --no-sync mypy --strict python/wasiverse
+          uv run --no-sync pytest -q tests/test_workflows.py tests/test_front_pages.py
+          cargo fmt --all -- --check
+      - name: What the crates are built from and what they package
+        run: bash release/check_crates.sh
+      - name: The programs' own source
+        run: bash release/check_program_sources.sh
+
+  oldest-rust:
+    name: Oldest Rust
+    needs: plan
+    if: needs.plan.outputs.tested == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the published crates with the oldest Rust they claim
+        run: |
+          set -euo pipefail
+          rust="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          rustup toolchain install "$rust" --profile minimal
+          cargo "+$rust" build --locked -p wasiverse -p wasiverse-core -p wasiverse-catalog \
+            -p wasiverse-store -p wasiverse-wasi-p1
+
+  rust:
+    name: Rust (${{ matrix.platform }})
+    needs: plan
+    if: needs.plan.outputs.tested == ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Clippy
+        if: matrix.full_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p wasiverse-core --no-default-features --all-targets -- -D warnings
+          # The switches the tests have, which no build that ships does.
+          cargo clippy --locked -p wasiverse -p wasiverse-py --all-targets --features test-switches -- -D warnings
+          cargo clippy --locked -p wasiverse-node --all-targets --features test-switches,test-panic -- -D warnings
+      - name: Test
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --workspace
+          # A plain `cargo test` leaves out the addon's own tests, since Node loads that library.
+          cargo test --locked -p wasiverse-node --lib
+          cargo test --locked -p wasiverse --features test-switches --lib --test delivery_e2e
+          cargo test --locked -p wasiverse-core --features test-switches --test crash_and_security
+          # A program that embeds wasiverse beside an engine of its own.
+          cargo test --locked --manifest-path examples/embedder_check/Cargo.toml
+          cargo run --locked --manifest-path examples/embedder_check/Cargo.toml
+      - name: Test on the real programs
+        if: matrix.full_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.14 python -I release/stage_programs.py
+          export WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_REQUIRE_BUILT_GUESTS=1
+          # These compile whole programs, which only an optimized compiler does in good time.
+          cargo test --release --locked -p wasiverse-core --test python_snapshot_e2e
+          cargo test --release --locked -p wasiverse --test real_programs
+          cargo test --release --locked -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
+
+  compiler:
+    name: Compiler
+    needs: plan
+    if: needs.plan.outputs.tested == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Build the command that compiles for every platform
+        run: cargo build --release --locked -p wasiverse --features all-arch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiler
+          path: target/release/wasiverse
+          retention-days: 1
+          overwrite: true
+
+  compile:
+    name: Compile the programs (${{ matrix.platform }})
+    needs: [plan, compiler]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiler
+          path: build/compiler
+          digest-mismatch: error
+      - name: Compile every program for this platform
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          chmod 755 build/compiler/wasiverse
+          uv run --no-project --python 3.14 python -I release/stage_programs.py
+          python3 -I release/precompile.py --command build/compiler/wasiverse --platform "$PLATFORM" \
+            --programs build/artifacts --programs build/guests --out dist/compiled
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiled-${{ matrix.platform }}
+          path: dist/compiled/
+          compression-level: 0
+          overwrite: true
+
+  catalog:
+    name: Catalog and crates
+    needs: [plan, compile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check that each pinned program is one this repository published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash release/check_program_pins.sh "$GITHUB_REPOSITORY"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: compiled-*
+          path: dist/compiled
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Pin the compiled files in the catalog, and pack the crates around it
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I release/generate_wasiverse_manifest.py --cwasm-dir dist/compiled \
+            --release-tag "wasiverse-v${VERSION}" --out dist/artifacts.toml
+          cp dist/artifacts.toml manifests/artifacts.toml
+          cp dist/artifacts.toml crates/wasiverse-catalog/artifacts.toml
+          bash release/pack_crates.sh
+      # Both copies, by their paths in the tree, so a job that downloads them has them in place.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog
+          path: |
+            manifests/artifacts.toml
+            crates/wasiverse-catalog/artifacts.toml
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crates
+          path: dist/crates/
+          overwrite: true
+
+  host:
+    name: Build and pack (${{ matrix.platform }})
+    needs: [plan, catalog]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catalog
+          path: .
+          digest-mismatch: error
+      - name: Build
+        shell: bash
+        run: bash release/build_host.sh "$PLATFORM"
+      - name: Pack
+        shell: bash
+        run: bash release/pack_host.sh "$PLATFORM"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-${{ matrix.platform }}
+          path: build/release-files
+          digest-mismatch: error
+      - name: Install the packed files and run them
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.14 python -I release/stage_programs.py --assets build/release-files
+          bash release/check_packed.sh "$PLATFORM" build/release-files
+      - name: Run them on the oldest glibc
+        if: runner.os == 'Linux'
+        run: bash release/check_container.sh "$PLATFORM" build/release-files
+      - name: Run install.ps1 under both PowerShells
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          # The check changes the user's Path and puts it back.
+          WASIVERSE_TEST_USER_PATH: "1"
+          WASIVERSE_REQUIRE_POWERSHELL: "1"
+        run: |
+          set -euo pipefail
+          uv sync --group dev
+          uv pip install --no-deps --no-index "dist/packed/$PLATFORM"/*.whl
+          uv run --no-sync pytest -q tests/test_install_ps1.py \
+            tests/test_release_signing.py::test_verify_windows_judges_status_signer_and_timestamp
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.platform }}
+          path: dist/built/${{ matrix.platform }}/
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ matrix.platform }}
+          path: dist/packed/${{ matrix.platform }}/
+          overwrite: true
+      - if: matrix.platform == 'linux-x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-root
+          path: dist/npm-root/
+          overwrite: true
+
+  # The libraries as the tests need them, with switches that no build that ships has.
+  test-libraries:
+    name: Libraries for the tests
+    needs: plan
+    if: needs.plan.outputs.tested == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Build the wheel, its command, and the Node addon
+        run: bash release/build_test_libraries.sh linux-x86_64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-libraries
+          path: dist/test-libraries/
+          retention-days: 1
+          overwrite: true
+
+  python:
+    name: Python tests (${{ matrix.part }} of 3)
+    needs: test-libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-libraries
+          path: dist/test-libraries
+          digest-mismatch: error
+      - name: Put the programs, the libraries, Bun, and TypeScript in place
+        run: bash release/use_test_libraries.sh linux-x86_64
+      - name: Test
+        env:
+          PART: ${{ matrix.part }}
+          # Everything a test can ask for is here, so any skip but one for another system fails.
+          WASIVERSE_STRICT_SKIPS: "1"
+          WASIVERSE_REQUIRE_POWERSHELL: "0"
+        run: |
+          set -euo pipefail
+          WASIVERSE_WHEEL="$(ls "$PWD"/dist/test-libraries/*.whl)"
+          export WASIVERSE_WHEEL WASIVERSE_BUN="$PWD/build/bun/bun"
+          export WASIVERSE_TSC="$PWD/build/typescript/node_modules/typescript/bin/tsc"
+          mapfile -t files < <(git ls-files 'tests/test_*.py' | awk -v part="$PART" 'NR % 3 == part - 1')
+          uv run --no-sync pytest -q -n 4 "${files[@]}"
+
+  node:
+    name: Node, Bun, and every library alike
+    needs: test-libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-libraries
+          path: dist/test-libraries
+          digest-mismatch: error
+      - name: Put the programs, the libraries, Bun, and TypeScript in place
+        run: bash release/use_test_libraries.sh linux-x86_64
+      - name: Test the addon under Node and Bun
+        env:
+          WASIVERSE_REQUIRE_PLANTED_PANIC: "1"
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET: "1"
+        run: |
+          set -euo pipefail
+          for file in crates/wasiverse-node/test/*.test.mjs; do
+            node --test "$file"
+            build/bun/bun run "$file"
+          done
+      - name: Run one set of cases through the command, Python, Node, Bun, and Rust
+        env:
+          WASIVERSE_REQUIRE_BUILT_GUESTS: "1"
+          WASIVERSE_REQUIRE_PROGRAM_CASES: "1"
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/build/bun:$PATH" WASIVERSE_BUN="$PWD/build/bun/bun"
+          uv run --no-sync python conformance/run_conformance.py
+          uv run --no-sync python conformance/sessions.py
+
+  # The suites of CPython and its packages, when this source pins another Python than dev does.
+  upstream:
+    name: Upstream suites
+    needs: plan
+    if: needs.plan.outputs.tested == '' && needs.plan.outputs.new-python == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upstream.yml
+
+  # dev takes a change only when this job passes. It runs whatever the others did, because GitHub
+  # counts a job that was skipped as one that passed.
+  build:
+    name: build
+    needs: [plan, lint, oldest-rust, rust, compiler, compile, catalog, host, test-libraries, python, node, upstream]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job, or an earlier build of the same source
+        env:
+          TESTED: ${{ needs.plan.outputs.tested }}
+          TREE: ${{ needs.plan.outputs.tree }}
+          PLAN: ${{ needs.plan.result }}
+          RESULTS: ${{ toJSON(needs) }}
+          NEW_PYTHON: ${{ needs.plan.outputs.new-python }}
+        run: |
+          set -euo pipefail
+          [ "$PLAN" = success ] || { echo "ERROR: the plan ended '$PLAN'" >&2; exit 1; }
+          if [ -n "$TESTED" ]; then
+            echo "run $TESTED tested this source"
+            exit 0
+          fi
+          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$RESULTS" | while read -r job result; do
+            # Only the upstream suites may be left out, and only for a Python that dev has already.
+            [ "$job $result $NEW_PYTHON" != "upstream skipped false" ] || continue
+            [ "$result" = success ] || { echo "ERROR: $job ended '$result'" >&2; exit 1; }
+          done
+          echo "$TREE" > tested
+      - name: Leave the result under the name of the source
+        if: needs.plan.outputs.tested == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-${{ needs.plan.outputs.tree }}
+          path: tested
+          if-no-files-found: error
+          overwrite: true

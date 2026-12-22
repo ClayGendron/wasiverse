@@ -23,7 +23,7 @@ dev = [
     "wasmtime>=51,<52",
 ]
 # The release workflow's linters, run on its YAML and on the shell of every `run:` step by
-# wasiverse-ci.yml's lint job: actionlint, shellcheck (which actionlint calls on each step when
+# build.yml's lint job: actionlint, shellcheck (which actionlint calls on each step when
 # it is on the path) and pyyaml, which the checks of the workflows read them with. Pinned exactly,
 # since a linter release changes which lines are errors.
 release-lint = [

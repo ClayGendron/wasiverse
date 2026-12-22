@@ -65,6 +65,9 @@ f43555a51782012c1437ada8ae7ce6febd66ac7e3bc90efd1c32acb398e6dad0  bun-v1.2.14-li
 3f6e5e7643c56b814cf98f8f75799bedabf642460f971da42f6b3ec9cce2c7d4  bun-v1.2.14-darwin-x64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-darwin-x64.zip
 274c37bad6dd5041f74f65330b0c3980317b1142a1bdece7bebeb3aab44b88da  bun-v1.2.14-darwin-aarch64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-darwin-aarch64.zip
 fc919adc2171292a5d0f0ff24596a9147517fe117f1dae2a44eea517acf561e5  bun-v1.2.14-windows-x64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-windows-x64.zip
+0ae5c188a2f5db22df72fe5e74dcbc122afb52031a86dbac33e78a86db39c65e  typescript-6.0.2.tgz  https://registry.npmjs.org/typescript/-/typescript-6.0.2.tgz
+aa11a3486ab89d7caaf599fe36aead7879a1e5f409296b6ac0f86dc735fc033a  types-node-26.1.2.tgz  https://registry.npmjs.org/@types/node/-/node-26.1.2.tgz
+07a721cb2cd0dd798c24757de34d14e8b640ff8fddef85d662e00b392562a1f2  undici-types-8.3.0.tgz  https://registry.npmjs.org/undici-types/-/undici-types-8.3.0.tgz
 5df2686713fcc114290a3b37db3f7253eb837721820ddba4575fdc131e70ec59  cpython-3.13.14+20260718-x86_64-unknown-linux-gnu-install_only.tar.gz  https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-x86_64-unknown-linux-gnu-install_only.tar.gz
 535b5091bf50a1832c04a69ead92c53a5bd27024c11426657ea5cc7b4122e24f  cpython-3.13.14+20260718-aarch64-unknown-linux-gnu-install_only.tar.gz  https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-aarch64-unknown-linux-gnu-install_only.tar.gz
 6ab3cfb5c1fa55d2956cb53fd5757d6c7ae9ae8fc82ddeeb8f66d931f616b3a3  cpython-3.13.14+20260718-x86_64-unknown-linux-musl-install_only.tar.gz  https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-x86_64-unknown-linux-musl-install_only.tar.gz

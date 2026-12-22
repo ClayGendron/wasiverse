@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,10 +46,9 @@ def _run(tmp_path: Path, programs: dict[str, bytes], platform: str = "linux-aarc
     return subprocess.run(argv, capture_output=True, text=True), tmp_path / "out"
 
 
-pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32", reason="the stand-in command is a POSIX script"),
-    pytest.mark.skipif(shutil.which("zstd") is None, reason="zstd is not installed"),
-]
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the stand-in command is a script with a #! line"
+)
 
 
 def test_each_program_is_compiled_for_the_platform_and_compressed(tmp_path):

@@ -1,0 +1,208 @@
+"""The rules the workflows may not break: what may publish, what main and dev ask for, and what a
+job may reach."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests._fixtures import REPO_ROOT, absent
+
+LINT = "WASIVERSE_REQUIRE_RELEASE_LINT"
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+# Another product's workflows, which are not held to these rules.
+OURS = sorted(p for p in WORKFLOWS.glob("*.yml") if not p.name.startswith("wasi-python-"))
+ACTIONS = sorted((REPO_ROOT / ".github" / "actions").glob("*/action.yml"))
+FILES = [*OURS, *ACTIONS]
+
+
+def _load(path: Path) -> dict[str, Any]:
+    try:
+        import yaml
+    except ImportError:
+        absent("PyYAML is not installed", LINT)
+    doc: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # YAML reads the key `on` as true.
+    if True in doc:
+        doc["on"] = doc.pop(True)  # type: ignore[call-overload]
+    return doc
+
+
+def _jobs(name: str) -> dict[str, dict[str, Any]]:
+    jobs: dict[str, dict[str, Any]] = _load(WORKFLOWS / name)["jobs"]
+    return jobs
+
+
+def _steps(path: Path) -> list[dict[str, Any]]:
+    doc = _load(path)
+    if "runs" in doc:
+        return list(doc["runs"]["steps"])
+    return [step for job in doc["jobs"].values() for step in job.get("steps", [])]
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_nothing_from_outside_can_change_what_a_job_runs(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    for used in re.findall(r"uses: (.+)", text):
+        assert used.startswith("./.github/") or re.fullmatch(
+            r"[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+", used
+        ), used
+    for step in _steps(path):
+        # A value GitHub fills into a script is code there. Through `env` it is only a value.
+        assert "${{" not in step.get("run", ""), step
+        action = step.get("uses", "")
+        given = step.get("with", {})
+        if action.startswith("actions/checkout@"):
+            assert given["persist-credentials"] is False, step
+        if action.startswith("actions/download-artifact@"):
+            assert given["digest-mismatch"] == "error", step
+
+
+@pytest.mark.parametrize("path", OURS, ids=lambda p: p.name)
+def test_each_job_asks_for_its_own_permissions_and_ends(path: Path) -> None:
+    doc = _load(path)
+    assert doc["permissions"] == {}
+    for name, job in doc["jobs"].items():
+        assert "permissions" in job or name == "on-dev", name
+        assert "timeout-minutes" in job or "uses" in job, name
+
+
+def test_only_a_commit_on_dev_gets_mains_mark() -> None:
+    doc = _load(WORKFLOWS / "on-dev.yml")
+    assert doc["on"] == {"push": {"branches": ["dev"]}}
+    # A job that is skipped counts as passed, so this one has no condition.
+    assert list(doc["jobs"]) == ["on-dev"] and "if" not in doc["jobs"]["on-dev"]
+    assert doc["jobs"]["on-dev"]["name"] == "on-dev"
+    for path in OURS:
+        if path.name != "on-dev.yml":
+            names = {job.get("name", key) for key, job in _load(path)["jobs"].items()}
+            assert "on-dev" not in names, path
+
+
+def test_devs_check_waits_for_every_other_job() -> None:
+    doc = _load(WORKFLOWS / "build.yml")
+    assert doc["on"]["pull_request"] == doc["on"]["push"] == {"branches": ["dev"]}
+    jobs = doc["jobs"]
+    last = jobs["build"]
+    assert last["name"] == "build" and last["if"] == "always()"
+    assert set(last["needs"]) == set(jobs) - {"build"}
+    # Only that job may say a source passed.
+    for name, job in jobs.items():
+        given = [s.get("with", {}).get("name", "") for s in job.get("steps", [])]
+        assert any("tested-" in g for g in given) == (name == "build"), name
+
+
+@pytest.mark.parametrize(
+    ("change", "passes"),
+    [
+        ({}, True),
+        ({"host": "failure"}, False),
+        ({"host": "cancelled"}, False),
+        ({"host": "skipped"}, False),
+        ({"upstream": "skipped"}, False),
+        ({"upstream": "skipped", "new-python": "false"}, True),
+        ({"upstream": "failure", "new-python": "false"}, False),
+        ({"plan": "failure"}, False),
+        ({"host": "skipped", "tested": "123"}, True),
+    ],
+)
+def test_devs_check_passes_only_what_was_tested(
+    tmp_path: Path, change: dict[str, str], passes: bool
+) -> None:
+    if not shutil.which("jq") or not shutil.which("bash"):
+        pytest.skip("bash is absent")
+    last = _jobs("build.yml")["build"]
+    results = {name: change.get(name, "success") for name in last["needs"]}
+    env = {
+        "PATH": os.environ["PATH"],
+        "TESTED": change.get("tested", ""),
+        "TREE": "abc",
+        "PLAN": results["plan"],
+        "RESULTS": json.dumps({name: {"result": r} for name, r in results.items()}),
+        "NEW_PYTHON": change.get("new-python", "true"),
+    }
+    assert set(last["steps"][0]["env"]) == set(env) - {"PATH"}
+    done = subprocess.run(["bash", "-c", last["steps"][0]["run"]], env=env, cwd=tmp_path)
+    assert (done.returncode == 0) == passes
+    # The mark is written only for a source that this run tested.
+    assert (tmp_path / "tested").exists() == (passes and not change.get("tested"))
+
+
+def test_a_release_publishes_only_from_a_tag_and_builds_nothing() -> None:
+    doc = _load(WORKFLOWS / "release.yml")
+    assert doc["on"] == {"push": {"tags": ["wasiverse-v*"]}, "workflow_dispatch": None}
+    jobs = doc["jobs"]
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    for word in ("actions/cache", "cargo build", "build_host.sh", "maturin"):
+        assert word not in text, word
+
+    # Everything that publishes comes after the GitHub release, and that asks the plan.
+    publishing = {n for n, j in jobs.items() if j.get("environment") not in (None, "signing")}
+    assert publishing == {"github", "pypi", "crates", "npm-stage"}
+    assert "needs.plan.outputs.publish == 'true'" in jobs["github"]["if"]
+    assert "needs.gather.result == 'success'" in jobs["github"]["if"]
+    for name in publishing - {"github"}:
+        assert "needs.github.result == 'success'" in jobs[name]["if"], name
+    writes = {n for n, j in jobs.items() if j["permissions"].get("contents") == "write"}
+    assert writes == {"github"}
+    signs = {n for n, j in jobs.items() if j["permissions"].get("id-token") == "write"}
+    assert signs == {"sign-windows", "gather", "pypi", "crates", "npm-stage"}
+    # A person puts npm's packages live.
+    assert "npm publish" not in text
+
+
+def test_no_registry_is_given_a_stored_token() -> None:
+    for path in OURS:
+        text = path.read_text(encoding="utf-8")
+        for word in (
+            "registry-url",
+            "NODE_AUTH_TOKEN",
+            "secrets.CARGO",
+            "secrets.PYPI",
+            "secrets.NPM",
+        ):
+            assert word not in text, (path.name, word)
+
+
+def test_what_the_tests_switch_on_is_in_no_build_that_ships() -> None:
+    """The one build with the tests' switches is named for it, and no release takes its files."""
+    for path in sorted((REPO_ROOT / "release").glob("*.sh")):
+        has = "test-switches" in path.read_text(encoding="utf-8")
+        assert has == (path.name == "build_test_libraries.sh"), path.name
+    assert "test-libraries" not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    assert "test_libraries" not in json.dumps(_jobs("build.yml")["host"])
+
+
+def test_uv_is_installed_in_one_place() -> None:
+    for path in FILES:
+        has = "astral-sh/setup-uv" in path.read_text(encoding="utf-8")
+        assert has == (path.parent.name == "setup"), path
+
+
+def test_signing_secrets_reach_only_the_signing_jobs() -> None:
+    for path in OURS:
+        for name, job in _load(path)["jobs"].items():
+            has = "secrets." in json.dumps(job)
+            assert has == (job.get("environment") == "signing"), (path.name, name)
+            if has:
+                assert job["if"].startswith("github.ref_type == 'tag'"), name
+                (checkout,) = (s for s in job["steps"] if "checkout@" in s.get("uses", ""))
+                assert checkout["with"]["sparse-checkout"] == "/release/signing/", name
+
+
+def test_the_linters_pass() -> None:
+    for tool in ("actionlint", "shellcheck"):
+        if not shutil.which(tool):
+            absent(f"{tool} is not installed", LINT)
+    done = subprocess.run(["actionlint", *map(str, OURS)], cwd=REPO_ROOT, capture_output=True)
+    assert done.returncode == 0, done.stdout.decode()
+    scripts = sorted(str(p) for p in (REPO_ROOT / "release").glob("*.sh"))
+    done = subprocess.run(["shellcheck", "-x", *scripts], cwd=REPO_ROOT, capture_output=True)
+    assert done.returncode == 0, done.stdout.decode()

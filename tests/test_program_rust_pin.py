@@ -1,8 +1,8 @@
-"""The four programs with Rust in them (js, jq, rg and utils) build with one Rust version, the one
-the release workflow installs. `guests/rust-toolchain.toml` names it, with the components and the
-target the builds use. Each of the four build scripts sources `guests/common/rust.sh`, which reads
-that file, makes rustup use that version, and stops in one line, naming the rustup command, when
-the version or a part of it is missing. It installs nothing itself.
+"""The four programs with Rust in them (js, jq, rg and utils) build with one Rust version.
+`guests/rust-toolchain.toml` names it, with the components and the target the builds use. Each of
+the four build scripts sources `guests/common/rust.sh`, which reads that file, makes rustup use
+that version, and stops in one line, naming the rustup command, when the version or a part of it
+is missing. It installs nothing itself.
 
 The behaviour runs against stand-ins for rustup and rustc on a made-up PATH, so no toolchain on
 the machine is read or changed."""
@@ -24,17 +24,10 @@ from tests._fixtures import REPO_ROOT
 GUESTS = REPO_ROOT / "guests"
 TOOLCHAIN = GUESTS / "rust-toolchain.toml"
 RUST_SH = GUESTS / "common" / "rust.sh"
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 RUST_PROGRAMS = ("js", "jq", "rg", "utils")
 OTHER_PROGRAMS = ("awk", "perl", "sed", "sqlite3")
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the program builds run in bash")
-
-
-def workflow_rust() -> str:
-    m = re.search(r'^  RUST_TOOLCHAIN: "([^"]+)"$', WORKFLOW.read_text(encoding="utf-8"), re.M)
-    assert m, "the release workflow names no RUST_TOOLCHAIN"
-    return m[1]
 
 
 def pinned() -> dict[str, Any]:
@@ -42,20 +35,11 @@ def pinned() -> dict[str, Any]:
     return tomllib.loads(TOOLCHAIN.read_text(encoding="utf-8"))["toolchain"]
 
 
-def test_the_programs_name_the_release_workflows_rust() -> None:
+def test_the_file_names_a_whole_version_and_the_parts_the_builds_use() -> None:
     toolchain = pinned()
-    assert toolchain["channel"] == workflow_rust(), (
-        f"guests/rust-toolchain.toml says {toolchain['channel']}, "
-        f"the release workflow installs {workflow_rust()}"
-    )
+    assert re.fullmatch(r"\d+\.\d+\.\d+", toolchain["channel"])
     assert {"rustfmt", "clippy"} <= set(toolchain["components"])
     assert "wasm32-wasip1" in toolchain["targets"]
-    # The release's program build installs exactly what the file asks for.
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert (
-        'rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal '
-        "--component rustfmt,clippy --target wasm32-wasip1"
-    ) in text
 
 
 @pytest.mark.parametrize("program", RUST_PROGRAMS)

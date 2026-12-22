@@ -1,0 +1,21 @@
+name: on-dev
+
+# Marks each commit that is on dev. main accepts only a commit with this mark, so a change cannot
+# reach main without going through dev first.
+#
+# This job stays in a file of its own that runs for nothing but a push to dev. Inside another
+# workflow it would be skipped for other branches, and GitHub counts a skipped check as passed.
+
+on:
+  push:
+    branches: [dev]
+
+permissions: {}
+
+jobs:
+  on-dev:
+    name: on-dev
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "$GITHUB_SHA is on dev"

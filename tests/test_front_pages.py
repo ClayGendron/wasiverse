@@ -48,7 +48,6 @@ WASI_PYTHON_FOLDERS = (f"{_OLD}/", "/".join(("context", "")))
 WASI_PYTHON_FILES = frozenset(
     {
         "scripts/00_download.sh",
-        "tests/test_ci_python_set.py",
         "tests/test_front_pages.py",
     }
 )
@@ -63,20 +62,8 @@ APART_EXCUSED: dict[str, str] = {}
 # nothing.
 APART_EXCUSED_LINES: dict[str, tuple[str, ...]] = {
     "pyproject.toml": (f'    "{_OLD}",',),
-    "release/ci_classifier.py": (
-        f'DOCS_TOP_DIRS: frozenset[str] = frozenset({{"context", "{_OLD}"}})',
-    ),
     "scripts/make_openblas_void_patch.sh": (
         f"g -c user.name={_OLD} -c user.email=build@{_OLD}.invalid commit -q -m pristine",
-    ),
-    "tests/test_ci_classifier.py": (
-        f'            ["{_OLD}/README.md", "{_OLD}/SECURITY.md", "{_OLD}/mkdocs.yml"],',
-        f'    assert "{_OLD}/SECURITY.md" in policy',
-        f'    assert "{_OLD}/README.md" in readme',
-    ),
-    "tests/test_ci_python_set.py": (f'@pytest.mark.parametrize("name", ["{_OLD}", "wasiverse"])',),
-    "tests/test_release_workflow.py": (
-        f'NOT_WASIVERSE = {{".git", "target", "node_modules", "build", "{_OLD}", ".venv"}}',
     ),
 }
 WASI_PYTHON_IMPORT = re.compile(
@@ -647,7 +634,7 @@ READ_SHAPES = [
     (".github/workflows/t.yaml", f"        working-directory: {_OLD}/data", READS),
     ("scripts/t.sh", f"cp -R build/artifacts {_OLD}-set", None),
     (".github/workflows/t.yml", f"# {_OLD}'s site, under {_OLD}/,", None),
-    ("tests/test_ci_classifier.py", f'X = "{_OLD}"', READS),
+    ("tests/test_a.py", f'X = "{_OLD}"', READS),
     ("tests/test_front_pages.py", f'X = "{_OLD}/tests/checks"', READS),
 ]
 

@@ -1,0 +1,78 @@
+name: upstream
+
+# Runs the test suites of CPython, NumPy, pandas, and the other packages inside the Python program.
+# They take much longer than a build, and what they test changes only with the program. So a build
+# runs them when it pins a new Python, and otherwise they run on dev each night.
+
+on:
+  workflow_call:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  UV_LOCKED: "1"
+  CARGO_TERM_COLOR: "never"
+
+jobs:
+  prepare:
+    name: Wheel and shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Build the wheel
+        run: bash release/build_test_libraries.sh linux-x86_64
+      - id: shards
+        run: echo "shards=$(python3 -I tests/suites/shards.py --list)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-wheel
+          path: dist/test-libraries/*.whl
+          retention-days: 1
+          overwrite: true
+
+  suites:
+    name: ${{ matrix.shard }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 14
+      matrix:
+        shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-wheel
+          path: dist/test-libraries
+          digest-mismatch: error
+      - name: Run this shard on wasiverse
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          uv sync --group dev
+          uv pip install --force-reinstall --no-deps dist/test-libraries/*.whl
+          WASIVERSE_STORE="$(mktemp -d)"
+          WASIVERSE_CACHE="$(mktemp -d)"
+          export WASIVERSE_STORE WASIVERSE_CACHE
+          uv run --no-sync python -c 'import wasiverse; wasiverse.download("python")'
+          uv run --no-sync python -m tests.suites.fetch --shard "$SHARD"
+          uv run --no-sync python -m tests.suites --shard "$SHARD"
