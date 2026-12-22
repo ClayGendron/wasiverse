@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -266,6 +267,47 @@ def test_each_files_attestation_is_checked_with_trust_roots_fetched_once(
     for call in with_bundle:
         assert f"--custom-trusted-root {tmp_path / 'trusted-root.jsonl'}" in call
         assert "--deny-self-hosted-runners" in call and "--source-ref refs/tags/t" in call
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the job runs on Linux")
+@pytest.mark.parametrize(
+    ("minutes_ago", "passes"),
+    [([5, 20, 35], True), ([119], True), ([121, 136], False), ([], False)],
+)
+def test_a_timer_that_stopped_makes_the_daily_look_fail(
+    tmp_path: Path, minutes_ago: list[int], passes: bool
+) -> None:
+    if not shutil.which("jq") or not shutil.which("bash"):
+        pytest.skip("bash is absent")
+    doc = _load(WORKFLOWS / "wasmtime.yml")
+    # The timer can start the job only by hand, as a person does.
+    assert "workflow_dispatch" in doc["on"]
+    # GitHub's own schedule only stands in for the timer, once a day.
+    (daily,) = doc["on"]["schedule"]
+    assert re.fullmatch(r"[1-9]\d? \d+ \* \* \*", daily["cron"])
+    last = doc["jobs"]["update"]["steps"][-1]
+    assert last["if"] == "github.event_name == 'schedule'"
+    now = datetime.now(UTC)
+    made = [(now - timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ") for m in minutes_ago]
+    (tmp_path / "runs.json").write_text(json.dumps([{"createdAt": at} for at in made]))
+    gh = tmp_path / "gh"
+    # Answers as `gh` does, by running the filter it is given over the runs.
+    gh.write_text(
+        '#!/bin/bash\necho "$*" > asked\nwhile [ "$1" != --jq ]; do shift; done\n'
+        'exec jq -r "$2" runs.json\n'
+    )
+    gh.chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r"}
+    done = subprocess.run(
+        ["bash", "-c", last["run"]], env=env, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert (done.returncode == 0) == passes, done.stderr
+    asked = (tmp_path / "asked").read_text()
+    assert "--workflow wasmtime.yml" in asked and "--event workflow_dispatch" in asked
+    assert "--repo o/r" in asked
+    # GitHub shows the message on the run it mails about.
+    assert done.stdout.startswith("::error::") != passes
+    assert ("release/timer/wrangler.jsonc" in done.stdout) != passes
 
 
 def test_no_registry_is_given_a_stored_token() -> None:

@@ -32,7 +32,6 @@ command="$live/unpacked/wasiverse$exe"
 # Python's zipfile keeps no modes.
 chmod 755 "$command"
 "$command" --version
-mkdir -m 700 "$live/cache"
 "$command" download awk --store "$live/store" --cache-dir "$live/cache"
 "$command" run --store "$live/store" --cache-dir "$live/cache" --json awk 'BEGIN { print 6 * 7 }' > "$live/run.json"
 py release/signing/judge_run.py --compiled 0 --loaded 1 --prints 42 "$live/run.json"

@@ -23,6 +23,7 @@ __pycache__/
 *.pyd
 target/
 node_modules/
+.wrangler/
 # The wasiverse command and the third-party notices a wheel or an npm platform package carries are
 # staged into the package's folder at build time, never committed.
 python/THIRD-PARTY-NOTICES.md
