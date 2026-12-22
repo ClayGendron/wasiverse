@@ -212,6 +212,30 @@ fn help_asked_for_goes_to_standard_output_and_a_usage_error_to_standard_error() 
 }
 
 #[test]
+fn the_version_line_names_the_target_and_the_catalog() {
+    let out = cmd().arg("--version").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let about = text(&Command::new(rustc).arg("-vV").output().unwrap().stdout);
+    let target = about.lines().find_map(|l| l.strip_prefix("host: "));
+    let manifest = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../manifests/artifacts.toml"
+    );
+    let catalog = std::fs::read_to_string(manifest).unwrap();
+    let release = catalog
+        .lines()
+        .find_map(|l| l.strip_prefix("release_tag = \"")?.strip_suffix('"'))
+        .unwrap();
+    let want = format!(
+        "wasiverse {} ({}; catalog {release})\n",
+        env!("CARGO_PKG_VERSION"),
+        target.unwrap()
+    );
+    assert_eq!(text(&out.stdout), want);
+}
+
+#[test]
 fn words_after_a_module_go_to_the_guest_and_a_failed_write_is_reported() {
     let tmp = TempDir::new().unwrap();
     let wasm = tmp.path().join("seven.wasm");
@@ -1622,6 +1646,10 @@ fn catalog_sizes_count_this_platforms_files_alone() {
         .output()
         .unwrap();
     assert_eq!(bare.status.code(), Some(2));
+    let table = text(&bare.stderr);
+    let row = table.lines().find(|l| l.starts_with("demo ")).unwrap();
+    let cells: Vec<&str> = row.split_whitespace().collect();
+    assert_eq!(&cells[3..7], ["4.0", "MiB", "7.5", "MiB"], "{table}");
 
     let json_out = cmd()
         .args([

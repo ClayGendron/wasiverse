@@ -460,7 +460,11 @@ impl ModuleCache {
         // From the entry's write to its record's, a reader would find the new entry with the old
         // record, or another writer's record. The lock keeps both from it, and is let go on return.
         let _lock = hold_cache_lock(&resolved_dir, allow_system, Hold::Exclusive);
-        write_atomic_cache_file(&resolved_dir, &filename, verified.bytes(), allow_system)?;
+        if !write_atomic_cache_file(&resolved_dir, &filename, verified.bytes(), allow_system)? {
+            // The file there may be a copy that a start just refused. A record made for it now
+            // would have the next start trust it.
+            return Ok(resolved_dir.join(filename));
+        }
         process().stats.written.fetch_add(1, Ordering::Relaxed);
         // The record binds the entry to the program it was made from and to the file just
         // written; an entry whose record does not match is never loaded.
@@ -1277,6 +1281,29 @@ mod tests {
         assert!(loaded, "the start did not load the new entry: {warned:?}");
         assert_eq!(read, 0, "the start read the entry");
         assert!(warned.is_empty(), "the start said {warned:?}");
+    }
+
+    /// Windows does not replace a file that another process is reading. A copied entry that stays
+    /// for that reason is refused by the next start too, and never recorded as one made here.
+    #[cfg(windows)]
+    #[test]
+    fn a_copied_entry_that_cannot_be_replaced_is_not_recorded_as_our_own() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let filled = Filled::new();
+        let copy = filled.copy("copy");
+        let copied = record(&copy);
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(entry(&copy))
+            .unwrap();
+        cache(&filled.engine, &copy, false)
+            .load_or_compile_wasm(&filled.engine, &filled.wasm, None)
+            .unwrap();
+        assert_eq!(record(&copy), copied, "the copy was recorded as our own");
+        drop(reader);
+        assert!(!filled.loads(&copy, false), "the copy was loaded");
     }
 
     /// A holder that does not let go, such as a stopped process, is waited for only so long.

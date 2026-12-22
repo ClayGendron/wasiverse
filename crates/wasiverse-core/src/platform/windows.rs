@@ -609,17 +609,18 @@ pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
     open_verified_file_path(path, false, false)
 }
 
+/// Write a cache file whole, and say whether the file there is now this one. It is not when another
+/// process has the file open or has just written it. That is no error, since a program whose entry
+/// and record do not match is compiled again.
 pub fn write_atomic_cache_file(
     cache_dir: &Path,
     file_name: &str,
     bytes: &[u8],
     allow_system_cache: bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     match write_atomic(cache_dir, file_name, bytes, allow_system_cache) {
-        // Another process has this file open or has just written it. Nothing is lost: a module
-        // is named for what it holds, and one whose record does not match is compiled again.
-        Err(e) if matches!(e.raw_os_error(), Some(32) | Some(183)) => Ok(()),
-        done => done,
+        Err(e) if matches!(e.raw_os_error(), Some(32) | Some(183)) => Ok(false),
+        done => done.map(|()| true),
     }
 }
 
