@@ -723,3 +723,60 @@ def test_a_heap_full_of_lists_loses_no_open_file(tmp_path: Path, caught: bool) -
     assert done.exit_code == (0 if caught else 1), done.stderr[-500:]
     assert done.stderr.count(b"MemoryError") == (0 if caught else 1), done.stderr[-500:]
     assert (tmp_path / "a.txt").read_bytes() == b"hello"
+
+
+# A paused generator that holds many objects, and then files of each depth. The files are made of
+# parts, and the inner part is the oldest.
+BUSY = """
+import bz2, zipfile
+rows = [[i, str(i)] for i in range(30_000)]
+def odd(rows):
+    for row in rows:
+        if row[0] % 2: yield row
+left = odd(rows)
+out = open("a.txt", "w"); out.write(str(next(left)))
+b = bz2.open("a.bz2", "wt"); b.write("kept")
+z = zipfile.ZipFile("a.zip", "w"); z.writestr("m", "kept")
+"""
+
+
+@pytest.mark.parametrize("room", [256 * KIB, 1 * MIB, 4 * MIB])
+def test_a_heap_with_no_room_for_the_order_loses_no_file(tmp_path: Path, room: int) -> None:
+    """A program ends with too little memory left to put all its objects in order. Its files are
+    put in order first, so each is whole, or the run says that one is not."""
+    done = wasiverse.run(
+        "python", ["-c", _filled(room, BUSY)], root=tmp_path, max_memory_bytes=LIMIT
+    )
+    assert (done.exit_code, done.stopped) == (0, None), done.stderr[-500:]
+    assert done.stderr == b""
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "[1, '1']"
+    assert bz2.decompress((tmp_path / "a.bz2").read_bytes()) == b"kept"
+    assert zipfile.ZipFile(tmp_path / "a.zip").read("m") == b"kept"
+
+
+# Objects that write to a file by its name, one that another object holds, and to each other's.
+SHARED = """
+import types
+class Says:
+    def __init__(self, name): self.name = name; self.log = None
+    def __del__(self): log.write(self.name)
+a = Says("a"); b = Says("b"); log = open("log.txt", "w"); a.log = log
+class Writes:
+    def __init__(self, to): self.mine = open(f"{to}.txt", "w"); self.to = to
+    def __del__(self): peers[1 - self.to].mine.write(f"to {1 - self.to}")
+peers = [Writes(0), Writes(1)]
+class Part(types.ModuleType):
+    def __del__(self): self.out.write("kept")
+part = Part("part"); part.out = open("part.txt", "w")
+"""
+
+
+@pytest.mark.parametrize("way", [_in_a_run, _in_a_session, _from_a_snapshot])
+def test_a_file_is_open_until_every_other_object_is_finalized(tmp_path: Path, way: Any) -> None:
+    """An object can write to a file that only another object holds. Files are finalized after all
+    objects they do not reach, so each finds its file open. A module with a finalizer of its own is
+    an object like the others."""
+    way(SHARED, tmp_path)
+    assert sorted((tmp_path / "log.txt").read_text(encoding="utf-8")) == ["a", "b"]
+    for name, text in {"0": "to 0", "1": "to 1", "part": "kept"}.items():
+        assert (tmp_path / f"{name}.txt").read_text(encoding="utf-8") == text
