@@ -57,6 +57,10 @@ const PER_UNIT_HANDLERS_SQUARED: u128 = 1_000_000;
 /// them each entry counts, so what is accepted stays near that size.
 const FREE_VALUE_SPAN: u64 = 400_000_000;
 
+/// The blocks the compiler makes of one loop. The engine checks the fuel and the time limit where
+/// a loop starts, and each check is blocks of its own beside the loop's two.
+const BLOCKS_OF_A_LOOP: u64 = 7;
+
 /// The tables of a block of several values count this many times over. No real function was found
 /// to need the room above for them, so the room they get is about a sixth of it.
 const SEVERAL_VALUES: u64 = 6;
@@ -92,6 +96,7 @@ impl Default for WasmLimits {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) branches: u64,
+    pub(crate) loops: u64,
     /// For each branch, how many branches come before it on every path from the function's
     /// start: the depth of its block in the tree of blocks that must run before others.
     pub(crate) depth: u64,
@@ -104,7 +109,8 @@ pub(crate) struct Shape {
     /// Those of them that take or give one value alone, as a choice between two values does.
     pub(crate) one_value_blocks: u64,
     /// For each block that takes or gives values: those values times the branches read before the
-    /// block ended, counted [`SEVERAL_VALUES`] times over for a block of more than one.
+    /// block ended, each loop among them counted as [`BLOCKS_OF_A_LOOP`], and all of it counted
+    /// [`SEVERAL_VALUES`] times over for a block of more than one value.
     pub(crate) value_span: u64,
     /// For each `if` with an `else`: the values it takes and gives times the ifs nested inside it,
     /// one inside the other. The compiler gathers such values into one list, and copies the list
@@ -509,6 +515,7 @@ fn measure(
                 m.values = m.values.saturating_add(values);
                 m.value_blocks += u64::from(values > 0);
                 m.one_value_blocks += u64::from(values == 1);
+                m.loops += u64::from(matches!(kind, Kind::Loop));
                 frames.push(Frame::open(kind, arity, values, writes, at.depth));
                 // A loop's start and an `if`'s arm are blocks of their own below the code
                 // before them.
@@ -697,9 +704,10 @@ fn end(m: &mut Shape, at: &mut Place, frame: &Frame, writes: u32) {
     } else {
         values
     };
-    m.value_span = m
-        .value_span
-        .saturating_add(tables.saturating_mul(m.branches));
+    let blocks = m
+        .branches
+        .saturating_add(m.loops.saturating_mul(BLOCKS_OF_A_LOOP - 1));
+    m.value_span = m.value_span.saturating_add(tables.saturating_mul(blocks));
     // An `if` joins its arms, or its one arm and the path that skips it, where it ends.
     if frame.targeted || is_if {
         m.joins = m.joins.saturating_add(written);
@@ -1056,6 +1064,21 @@ mod tests {
                 (drop)))"#,
         );
         assert_eq!(m.value_span, 6 + SEVERAL_VALUES * 2 * 7 + 7);
+    }
+
+    /// The engine's checks at a loop's start are blocks as well, and each value set after the loop
+    /// has an entry for them too.
+    #[test]
+    fn a_blocks_values_count_every_block_of_each_loop_before_its_end() {
+        let m = measured(
+            r#"(module (func (param i32)
+                (block) (loop) (loop)
+                (if (result i32) (local.get 0) (then (i32.const 1)) (else (i32.const 2)))
+                (drop)))"#,
+        );
+        // The block, the two loops, and the `if` and its `else`.
+        assert_eq!(m.branches, 5);
+        assert_eq!(m.value_span, 1 + 2 * 7 + 2);
     }
 
     /// The room is what tells a real lexer's thousands of small choices from a function built to

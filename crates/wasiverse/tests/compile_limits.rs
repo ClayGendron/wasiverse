@@ -759,6 +759,16 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
             "blocks that carry",
         ),
         (
+            "18,000 loops of one value side by side",
+            module(&[], None, false, &[], &rep(&loop_of_one_value(), 18_000)),
+            "blocks that carry",
+        ),
+        (
+            "a br_table of 130 cases, each with 170 loops of one value",
+            loops_in_cases(130, 170),
+            "blocks that carry",
+        ),
+        (
             "100,000 empty try_table blocks side by side",
             module(&[], None, false, &[], &rep(b"\x1f\x40\x00\x0b", 100_000)),
             "try_table blocks",
@@ -858,6 +868,32 @@ fn the_refusal_names_a_function_as_the_file_numbers_it() {
         refused.starts_with("function 3 of the WebAssembly file "),
         "{refused}"
     );
+}
+
+/// A loop that gives one value, loaded inside it, which is then dropped.
+fn loop_of_one_value() -> Vec<u8> {
+    [&b"\x03\x7f"[..], UNKNOWN, b"\x0b\x1a"].concat()
+}
+
+/// A `br_table` of `cases` cases, each of `loops` loops of one value side by side. No case runs
+/// after another, so the run of branches is short and only the loops' values cost.
+fn loops_in_cases(cases: usize, loops: usize) -> Vec<u8> {
+    let mut code = b"\x02\x40".to_vec();
+    code.extend(rep(b"\x02\x40", cases));
+    code.extend_from_slice(UNKNOWN);
+    code.push(0x0e);
+    leb(cases as u64 - 1, &mut code);
+    for case in 0..cases as u64 {
+        leb(case, &mut code);
+    }
+    for case in 0..cases {
+        code.push(0x0b);
+        code.extend(rep(&loop_of_one_value(), loops));
+        code.push(0x0c);
+        leb((cases - 1 - case) as u64, &mut code);
+    }
+    code.push(0x0b);
+    module(&[], None, false, &[], &code)
 }
 
 /// `count` choices of one value, each an `if` with an `else`, side by side or one inside the

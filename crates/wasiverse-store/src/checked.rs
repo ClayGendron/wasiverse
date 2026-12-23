@@ -1,6 +1,7 @@
 //! The files this process has read whole and found to match their pins, each with what told it
 //! from any other state of the file at that moment.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
@@ -65,8 +66,17 @@ pub(crate) struct Known {
     refused: u64,
 }
 
-/// Each file by its path.
+/// Each file by its whole path.
 type Checked = BTreeMap<PathBuf, Known>;
+
+/// The name the table has a file under. A store may be named from the working folder, and its
+/// files are asked for by their whole paths later.
+fn whole(path: &Path) -> Cow<'_, Path> {
+    if path.is_absolute() {
+        return Cow::Borrowed(path);
+    }
+    std::path::absolute(path).map_or(Cow::Borrowed(path), Cow::Owned)
+}
 
 /// Lookups share the lock, so starts that arrive together do not make each other read a file again.
 static CHECKED: RwLock<Checked> = RwLock::new(Checked::new());
@@ -97,6 +107,7 @@ fn table<G>(lock: impl Fn() -> TryLockResult<G>) -> Option<G> {
 /// Whether the file at `path` was read whole, matched `pin`, is still in the state `stamp`, and
 /// has been refused by no check since.
 pub(crate) fn remembers(path: &Path, pin: &str, stamp: &Stamp) -> bool {
+    let path = &*whole(path);
     table(|| CHECKED.try_read()).is_some_and(|checked| {
         checked
             .get(path)
@@ -110,6 +121,7 @@ pub(crate) fn remembers(path: &Path, pin: &str, stamp: &Stamp) -> bool {
 /// How many times the file at `path` has been refused, asked before it is read. `None` while
 /// another thread keeps the table.
 pub(crate) fn refusals(path: &Path) -> Option<Refusals> {
+    let path = &*whole(path);
     table(|| CHECKED.try_read()).map(|checked| Refusals {
         of_the_file: checked.get(path).map_or(0, |known| known.refused),
         missed: MISSED.load(Ordering::SeqCst),
@@ -120,7 +132,7 @@ pub(crate) fn refusals(path: &Path) -> Option<Refusals> {
 /// it since `seen`, which was asked before the file was read.
 pub(crate) fn remember(path: &Path, pin: &str, stamp: Stamp, seen: Refusals) {
     if let Some(mut checked) = table(|| CHECKED.try_write()) {
-        let known = checked.entry(path.to_path_buf()).or_default();
+        let known = checked.entry(whole(path).into_owned()).or_default();
         if known.refused == seen.of_the_file {
             known.matched = Some((pin.to_string(), stamp, seen.missed));
         }
@@ -134,7 +146,7 @@ pub(crate) fn refuse(path: &Path, pin: &str) {
         MISSED.fetch_add(1, Ordering::SeqCst);
         return;
     };
-    let known = checked.entry(path.to_path_buf()).or_default();
+    let known = checked.entry(whole(path).into_owned()).or_default();
     known.refused += 1;
     known.matched.take_if(|(matched, ..)| matched == pin);
 }

@@ -557,6 +557,26 @@ mod tests {
         assert_eq!(toy.check_at(OLD), Ok(false));
     }
 
+    /// A store may be named from the working folder, and a library is read later by its whole path,
+    /// since the caller may have moved by then. One file is remembered under both names.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_checked_by_a_relative_path_is_not_read_again_by_its_whole_one() {
+        let mut toy = Fixture::holding(PINNED);
+        let here = std::env::current_dir().unwrap();
+        let up = "../".repeat(here.components().count() - 1);
+        let root = Path::new(&up).join(toy.store.root().strip_prefix("/").unwrap());
+        assert!(root.is_relative());
+        toy.store = ArtifactStore::new(root, toy.store.manifest().clone());
+        assert_eq!(toy.check_at(OLD), Ok(true));
+        let (program, file) = toy.file();
+        let mut library = checked(program, file, toy.store.local_path_for(program, file));
+        library.path = std::path::absolute(&library.path).unwrap();
+        let before = whole_reads();
+        assert_eq!(read_again(&library).unwrap(), PINNED);
+        assert_eq!(whole_reads(), before);
+    }
+
     /// The time of the last write can be set back, and the time of the last change cannot.
     #[test]
     #[cfg(unix)]

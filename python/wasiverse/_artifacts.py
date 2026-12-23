@@ -23,12 +23,13 @@ _WASIVERSE_CACHE_ENV = "WASIVERSE_CACHE"
 
 def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None) -> str | None:
     """The cache folder `cache_dir=` names, else `$WASIVERSE_CACHE`, made absolute; None for the
-    platform's default folder."""
+    platform's default folder. A link in it is not followed here, since wasiverse judges each
+    link where it is."""
     if cache_dir is not None:
-        return str(Path(os.fspath(cache_dir)).resolve())
+        return str(Path(os.fspath(cache_dir)).absolute())
     env = os.environ.get(_WASIVERSE_CACHE_ENV)
     if env:
-        return str(Path(env).resolve())
+        return str(Path(env).absolute())
     return None
 
 

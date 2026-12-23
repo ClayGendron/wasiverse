@@ -1112,6 +1112,8 @@ fn check_entry_stamp(record: &str, file: &File) -> std::io::Result<(Named, Strin
 thread_local! {
     /// The bytes this thread hashed to check a cache entry against its record.
     static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// What another process does once this thread has read an entry to check it.
+    static ONCE_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// The BLAKE3 digest of `file`, read from its start, which is where the file is left.
@@ -1128,6 +1130,10 @@ fn blake3_of_file(file: &mut File) -> std::io::Result<String> {
         #[cfg(test)]
         HASHED.with(|h| h.set(h.get() + n as u64));
         hasher.update(&buf[..n]);
+    }
+    #[cfg(test)]
+    if let Some(then) = ONCE_READ.take() {
+        then();
     }
     file.seek(SeekFrom::Start(0))?;
     Ok(hasher.finalize().to_hex().to_string())
@@ -1900,6 +1906,47 @@ mod tests {
             &text.replace(source, &format!("source={}", "0".repeat(64))),
         );
         assert!(!filled.loads(&other, true));
+    }
+
+    /// An entry written to since its record was is not the one the record names, though it is the
+    /// same file and holds the same bytes. It is refused unread, and a caller that trusts copies
+    /// has it read.
+    #[test]
+    fn an_entry_written_to_since_its_record_was_is_used_only_by_a_caller_that_trusts_copies() {
+        let filled = Filled::new();
+        let dir = filled.first();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(entry(&dir))
+            .unwrap();
+        let written = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(written + std::time::Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+        let read = hashed();
+        assert!(!filled.loads(&dir, false));
+        assert_eq!(hashed(), read, "the entry was read");
+        assert!(filled.loads(&dir, true));
+        assert!(hashed() > read);
+    }
+
+    /// While a trusted copy is read, another process fills the entry anew. Its record names its
+    /// own file, and the reader's does not take its place.
+    #[test]
+    fn a_record_written_while_the_entry_was_read_is_left_as_it_is() {
+        let filled = Filled::new();
+        let copied = filled.copy("copied");
+        let (theirs, dir) = (filled.copy("theirs"), copied.clone());
+        ONCE_READ.set(Some(Box::new(move || {
+            std::fs::rename(entry(&theirs), entry(&dir)).unwrap();
+            let now = file_stamp(&File::open(entry(&dir)).unwrap()).unwrap();
+            let before = record(&dir);
+            write_record(&dir, &before.replace(stamp_of(&before), &now));
+        })));
+        assert!(filled.loads(&copied, true));
+        let read = hashed();
+        assert!(filled.loads(&copied, false), "{}", record(&copied));
+        assert_eq!(hashed(), read, "the record no longer names the entry");
     }
 
     /// A trusted copy in a folder that cannot be written, such as an image's layer, is used at

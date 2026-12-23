@@ -67,7 +67,7 @@ A copy is used only when it keeps what the check asks. The folder must have mode
 
 The first start that uses a copied file reads it whole to check it. For Python's 334 MB file that took about 0.2 seconds of processor time. The record is then written again, and later starts read nothing. From then on the copy is used as a file wasiverse wrote, by every caller of that folder, with or without the setting. In a folder the service cannot write, the record stays as it was, so every start reads the file again, and a caller without the setting does not use it.
 
-Changing the owner or the mode of a cache file wasiverse wrote has the next start read the file whole once, in the same time, and then write its record again. It needs no setting.
+Changing the owner or the mode of a cache file wasiverse wrote has the next start read the file whole once, in the same time, and then write its record again. It needs no setting. A start that may not write the folder leaves the record as it was, so every such start reads the file. After a `chown` or a `chmod` of a cache others only read, run each program once as a user who may write it.
 
 No grant may reach either folder with write access. A writable grant over the store or the cache raises `ValueError` before the program starts. Keep the folders you grant apart from both.
 
