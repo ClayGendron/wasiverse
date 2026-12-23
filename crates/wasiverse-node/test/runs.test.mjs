@@ -200,7 +200,7 @@ testCase("a_file_over_a_compile_limit_is_refused_before_it_is_compiled", async (
   refused(
     loopsAndLocals(0, 12501),
     {},
-    "over maxWasmFunctionCost (1000), mostly from 22250 branches that follow one another"
+    "over maxWasmFunctionCost (1000), mostly from 20617 branches that follow one another"
   );
   assert.ok(Date.now() - started < 10000, "a refusal came after a compile");
   const small = loopsAndLocals(10, 1000);

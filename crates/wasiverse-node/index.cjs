@@ -18,7 +18,6 @@ const {
   isBytes,
   lostMemory,
   wholeBuffer,
-  fromBase64,
   normalizeU64Opt,
   checkMillis,
   millisOpt,
@@ -40,12 +39,7 @@ const {
   MemorySource,
   Mount,
   prepareMounts,
-  checkSendable,
-  sendableChars,
-  OTHER_OPTIONS_ROOM,
-  base64Chars,
-  viewedRange,
-  rangeBytes,
+  viewedBytes,
   useNative,
 } = require("./lib/mounts.cjs");
 const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
@@ -55,10 +49,6 @@ const { nativePackageDir } = require("./lib/platform.cjs");
 
 // The key a check of this package gives a catalog file under; not part of the package's API.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
-// The key a check gives the most characters the memory files and stdin may take of the text a
-// call sends under, so that the refusal of more is checked without hundreds of MiB; not part of
-// the package's API.
-const TEST_SENDABLE_CHARS = Symbol.for("wasiverse.testSendableChars");
 // The key a check gives the grace a stopped call is awaited for under, so that a check of a
 // call that never settles is quick; not part of the package's API.
 const TEST_GRACE_MS = Symbol.for("wasiverse.testGraceMs");
@@ -70,9 +60,6 @@ let nativeDir = null;
 // A catalog file a check of this package names for every front door made after it, the
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
-// The most characters a check lets the memory files and stdin take, or null for the runtime's
-// own.
-let testSendableChars = null;
 
 // A catalog file a check names, or null. Only an addon built with the test switches takes one;
 // the package refuses one to any other, so a check cannot run on the built-in catalog unawares.
@@ -262,20 +249,14 @@ function checkText(value, name) {
   return value;
 }
 
-// The input, or `undefined` when left out: its `length` in bytes, and `bytes()`, which gives them.
-// Text is UTF-8, and text that holds a lone surrogate is no text, and is refused, never sent as
-// U+FFFD. A Uint8Array is read as a memory file's is: its length is counted now, and the bytes
-// sent are that range of its memory alone, copied only once their length has been checked
-// against what one string may hold, so a large input is refused before any copy is made.
+// The input's bytes, or `undefined` when left out. Text is UTF-8, and text that holds a lone
+// surrogate is no text, and is refused, never sent as U+FFFD. A Uint8Array is read as a memory
+// file's is: the bytes sent are those it views when it is read, and no others.
 function stdinOf(stdin) {
   if (stdin === undefined) return undefined;
-  if (typeof stdin !== "string") {
-    const range = viewedRange(stdin, "stdin");
-    return { length: range.length, bytes: () => rangeBytes(range, "stdin") };
-  }
+  if (typeof stdin !== "string") return viewedBytes(stdin, "stdin");
   if (!stdin.isWellFormed()) throw invalid("stdin holds a lone surrogate, which is not text");
-  const bytes = Buffer.from(stdin, "utf8");
-  return { length: bytes.length, bytes: () => bytes };
+  return Buffer.from(stdin, "utf8");
 }
 
 function checkOutputKeep(value) {
@@ -328,9 +309,8 @@ function checkTexts(list, name) {
 function prepareOptions(options, kind, what = kind === "session" ? "a session" : "a run") {
   const o = ownOptions(options, OPTIONS_NAMES[kind]);
   checkKeys(o, kind);
-  // The input is read first, so that it is checked with the memory mounts it is sent beside.
   const stdin = kind === "session" ? undefined : stdinOf(o.stdin);
-  const mounts = prepareMounts(o.mounts, { stdin, what, limit: testSendableChars ?? undefined });
+  const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
   // The run's own record, with no prototype, so `outputFailed` and the rest are read as its own.
   const handlers = Object.assign(Object.create(null), {
@@ -388,12 +368,15 @@ function prepareOptions(options, kind, what = kind === "session" ? "a session" :
       if (o[key] !== undefined) native[key] = normalizeU64Opt(o[key], key);
     }
   }
-  const text = optionsText(native, what, { mounts, stdin });
-  // The two options the bound comes from go alone, so the files are never read twice.
+  // The memory files' bytes and stdin go beside the text, which names each by its place there.
+  const { bytes } = mounts;
+  if (stdin !== undefined) native.stdinAt = bytes.push(stdin) - 1;
+  const text = optionsText(native, what);
+  // The two options the bound comes from go alone, so the rest is never read twice.
   const { maxStagedBytes, maxMemoryBytes } = native;
   const bounds = jsonText({ maxStagedBytes, maxMemoryBytes }, "options");
   mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(bounds));
-  return { native: text, handlers };
+  return { native: text, bytes, handlers };
 }
 
 // The environment: a plain object of strings, as its own keys alone. A `Map` is refused, never
@@ -411,49 +394,19 @@ function checkEnv(env) {
 // object's own keys, and no `toJSON` of any prototype, so neither a key the caller's objects
 // inherit nor a function put on `Object.prototype` or `Array.prototype` changes what the addon
 // reads. Every value has been checked and copied by then, and the walk refuses anything that was
-// not. The memory files' bytes and stdin, the parts that can come near the longest string, are
-// written last. The rest is written first, an option at a time, and what the whole text would take
-// is checked by lengths, so a text past the longest string, whatever made it long, is refused with
-// a code that names each part before the large parts are built. The rest has room beside the most
-// the memory files and stdin may take, and may use more where they take less.
-function optionsText(native, what, { mounts, stdin }) {
-  const most = (testSendableChars ?? sendableChars()) + OTHER_OPTIONS_ROOM;
-  const piece = (key, value) =>
-    withinOneString(() => {
-      const text = jsonText(value, `options.${key}`);
-      return joining(() => `${JSON.stringify(key)}:${text}`);
-    }, `options.${key} of ${what}`);
-  const pieces = new Map();
+// not. An option too long for one string is refused by its name.
+function optionsText(native, what) {
+  const pieces = [];
   for (const key of Object.keys(native)) {
-    if (native[key] !== undefined) pieces.set(key, piece(key, native[key]));
-  }
-  // The braces, a comma between each two options, and stdin's key and quotes.
-  let rest = 2 + Math.max(0, pieces.size - 1) + (stdin === undefined ? 0 : ',"stdinB64":""'.length);
-  for (const text of pieces.values()) rest += text.length;
-  const files = mounts?.fileChars ?? 0;
-  const input = stdin === undefined ? 0 : base64Chars(stdin.length);
-  const total = rest + files + input;
-  if (total > most) {
-    const [key, text] = [...pieces].reduce((a, b) => (b[1].length > a[1].length ? b : a));
-    // Each remedy is told where its part is a quarter of the whole or more, which one of them is.
-    const large = (part) => part * 4 >= total;
-    const remedies = [];
-    if (large(rest)) remedies.push(`pass less in ${key}`);
-    if (large(files + input)) remedies.push("serve a large input or file from a provider of your own");
-    const remedy = remedies.join(", or ");
-    throw invalid(
-      `${what} would send the engine ${total} characters of text, more than the ${most} that one ` +
-        `JavaScript string may hold: the memory files take ${files}, stdin ${input}, and the other ` +
-        `options ${rest}, of which ${key} takes ${text.length}. ${remedy[0].toUpperCase()}${remedy.slice(1)}.`,
-      RangeError
+    if (native[key] === undefined) continue;
+    pieces.push(
+      withinOneString(() => {
+        const text = jsonText(native[key], `options.${key}`);
+        return joining(() => `${JSON.stringify(key)}:${text}`);
+      }, `options.${key} of ${what}`)
     );
   }
-  if (mounts) {
-    mounts.writeFiles();
-    pieces.set("mounts", piece("mounts", native.mounts));
-  }
-  if (stdin !== undefined) pieces.set("stdinB64", piece("stdinB64", stdin.bytes().toString("base64")));
-  return withinOneString(() => joining(() => `{${[...pieces.values()].join(",")}}`), `the options of ${what}`);
+  return withinOneString(() => joining(() => `{${pieces.join(",")}}`), `the options of ${what}`);
 }
 
 function prepareTurn(options, session) {
@@ -461,9 +414,8 @@ function prepareTurn(options, session) {
   checkKeys(o, "turn");
   const onOutput = checkFunction(o.onOutput, "onOutput");
   const stdin = stdinOf(o.stdin);
-  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
-  checkSendable({ stdin: stdinChars }, "a turn", testSendableChars ?? undefined);
   const native = {
+    stdinAt: stdin === undefined ? undefined : 0,
     timeoutMs: millisOpt(o.timeoutMs, "timeoutMs"),
     maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
     maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
@@ -471,7 +423,7 @@ function prepareTurn(options, session) {
     streamOutput: onOutput !== null,
   };
   const handlers = Object.assign(Object.create(null), session, { onOutput, outputFailed: false });
-  return { native: optionsText(native, "a turn", { stdin }), handlers };
+  return { native: optionsText(native, "a turn"), bytes: stdin === undefined ? [] : [stdin], handlers };
 }
 
 function takeSnapshot(options, what) {
@@ -515,10 +467,10 @@ function fileRecord(raw) {
 // One display Python sent: its content by MIME type, the types it cut to fit, and how many
 // bytes of each output stream were written before it.
 class Display {
-  constructor(raw) {
+  constructor(raw, buffers) {
     this.data = Object.freeze(
       Object.fromEntries(
-        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "b64") ? fromBase64(c.b64) : c.text])
+        raw.data.map(([mime, c]) => [mime, Object.hasOwn(c, "bytes") ? wholeBuffer(buffers[c.bytes]) : c.text])
       )
     );
     this.truncated = Object.freeze(raw.truncated);
@@ -528,20 +480,20 @@ class Display {
   }
 }
 
-// How a run or a session's turn ended.
+// How a run or a session's turn ended. `buffers` holds the bytes `raw` names by their place.
 class Completed {
-  constructor(raw) {
+  constructor(raw, buffers) {
     this.exitCode = raw.exitCode;
     this.stopped = raw.stopped;
-    this.stdout = fromBase64(raw.stdoutB64);
-    this.stderr = fromBase64(raw.stderrB64);
+    this.stdout = wholeBuffer(buffers[raw.stdout]);
+    this.stderr = wholeBuffer(buffers[raw.stderr]);
     this.fuelUsed = raw.fuelUsed;
     this.truncated = raw.truncated;
     this.snapshotMemorySha256 = raw.snapshotMemorySha256;
     this.files = fileRecord(raw.files);
     this.tools = raw.tools;
-    this.value = raw.value ? new Display(raw.value) : null;
-    this.displays = Object.freeze((raw.displays ?? []).map((d) => new Display(d)));
+    this.value = raw.value ? new Display(raw.value, buffers) : null;
+    this.displays = Object.freeze((raw.displays ?? []).map((d) => new Display(d, buffers)));
     this.displaysTruncated = Boolean(raw.displaysTruncated);
     this.peakMemoryBytes = raw.peakMemoryBytes;
     Object.freeze(this);
@@ -574,9 +526,10 @@ function callOf(ev, handlers) {
   };
 }
 
+// A host call's answer: its bytes, or none, which the program sees as no answer.
 function rawAnswer(out) {
-  if (out === null || out === undefined) return { kind: "raw", responseB64: null };
-  return { kind: "raw", responseB64: toBuffer(out).toString("base64") };
+  if (out === null || out === undefined) return { kind: "raw" };
+  return { kind: "raw", bytes: toBuffer(out) };
 }
 
 // A tool's value as its answer. Any exception reading it raises, a getter, a proxy's trap, or a
@@ -597,7 +550,7 @@ function outputCallback(ev, handlers) {
   if (!cb) return null;
   const chunk = Object.freeze({
     stream: ev.stream,
-    data: fromBase64(ev.bytesB64),
+    data: wholeBuffer(ev.buffers[ev.bytes]),
     truncated: Boolean(ev.truncated),
   });
   return () => cb(chunk);
@@ -610,7 +563,7 @@ function faultOf(kind, message) {
     case "file":
       return { kind, error: { errno: "Io", message, is_fault: true } };
     case "raw":
-      return { kind, responseB64: null };
+      return { kind };
     default:
       return { kind, error: { kind: "fault", message } };
   }
@@ -620,9 +573,9 @@ function faultOf(kind, message) {
 // answer holds as its own, and no `toJSON` of any prototype, so a change to `Object.prototype`
 // can neither add to an answer nor turn a denial into an allowing. Each lone surrogate is made
 // U+FFFD, as a string reaches the addon in any other way, and a value the walk cannot write
-// fails the call it answers. A read's bytes go beside the text, as the Buffer an adapter gave.
+// fails the call it answers. A read's bytes, and a host call's, go beside the text, as Buffers.
 function wire(answer) {
-  const bytes = ownValue(ownValue(answer, "reply"), "Bytes");
+  const bytes = ownValue(answer, "bytes") ?? ownValue(ownValue(answer, "reply"), "Bytes");
   if (Buffer.isBuffer(bytes)) return { text: "", bytes };
   try {
     return { text: jsonText(answer, "the answer", true), bytes: undefined };
@@ -648,7 +601,7 @@ function serveSync(ev, handlers) {
     }
     case "raw":
       try {
-        const out = handlers.onHostCall(fromBase64(ev.requestB64));
+        const out = handlers.onHostCall(wholeBuffer(ev.buffers[ev.request]));
         return dropped(out) ? rawAnswer(null) : rawAnswer(out);
       } catch {
         return rawAnswer(null);
@@ -819,7 +772,7 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
     }
     case "raw":
       try {
-        const out = await race(() => handlers.onHostCall(fromBase64(ev.requestB64)), signal, limitMs);
+        const out = await race(() => handlers.onHostCall(wholeBuffer(ev.buffers[ev.request])), signal, limitMs);
         // A program told there is no host would go on for what is left of its time.
         if (out.stopped === "timeout") return { kind: "timeout" };
         return rawAnswer(out.stopped ? null : out.value);
@@ -886,7 +839,7 @@ function driveSync(stepper, handlers, step = () => stepper.stepSync(), signal = 
   for (;;) {
     if (signal?.aborted) cancel();
     const ev = rethrow(step);
-    if (ev.kind === "done") return new Completed(ev.result);
+    if (ev.kind === "done") return new Completed(ev.result, ev.buffers);
     const answer = serveSync(ev, handlers);
     if (answer !== null) rethrow(() => answerWith(stepper, handlers, ev.kind, wire(answer)));
   }
@@ -917,7 +870,7 @@ async function driveAsync(stepper, handlers, signal, cancel, fileSignal = signal
         if (!started) sayCacheWarning();
         started = true;
       }
-      if (ev.kind === "done") return new Completed(withLateFaults(ev.result, handlers));
+      if (ev.kind === "done") return new Completed(withLateFaults(ev.result, handlers), ev.buffers);
       const answer = await serveAsync(ev, handlers, signal, stepper.waitMs, fileSignal);
       if (answer === null) continue;
       // An answer this package built; `pending` is read as its own, never from a prototype.
@@ -1134,8 +1087,8 @@ class Session {
   _start(code, options) {
     if (typeof code !== "string") throw invalid("run takes the code, a string");
     if (!code.isWellFormed()) throw invalid("the code holds a lone surrogate, which is not text");
-    const { native, handlers } = prepareTurn(options, this._handlers);
-    rethrow(() => this._native.startTurn(code, native));
+    const { native, bytes, handlers } = prepareTurn(options, this._handlers);
+    rethrow(() => this._native.startTurn(code, native, bytes));
     this._inTurn = true;
     handlers.serveClosing = (ev) => wire(serveSync(ev, handlers));
     return handlers;
@@ -1322,19 +1275,19 @@ class Wasiverse {
   _start(program, args, options, later = false) {
     checkName(program, "run");
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.run);
-    const { native, handlers } = prepareOptions(rest, "run");
+    const { native, bytes, handlers } = prepareOptions(rest, "run");
     const list = checkArgs(args);
     const start = later ? "startLater" : "start";
-    return { stepper: rethrow(() => this._native[start](program, list, native, image)), handlers };
+    return { stepper: rethrow(() => this._native[start](program, list, native, bytes, image)), handlers };
   }
 
   _startWasm(wasm, args, options, later = false) {
     const given = moduleOf(wasm);
     const module = typeof given === "string" && !later ? readWasm(given) : given;
-    const { native, handlers } = prepareOptions(options, "wasm");
+    const { native, bytes, handlers } = prepareOptions(options, "wasm");
     const list = checkArgs(args);
     const start = later ? "startWasmLater" : "startWasm";
-    return { stepper: rethrow(() => this._native[start](module, list, native)), handlers };
+    return { stepper: rethrow(() => this._native[start](module, list, native, bytes)), handlers };
   }
 
   // Start a run with `start`, step it to its end on this thread, and close it.
@@ -1401,8 +1354,8 @@ class Wasiverse {
   openSession(program, options) {
     checkName(program, "openSession");
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
-    const { native, handlers } = prepareOptions(rest, "session");
-    const session = rethrow(() => this._native.openSession(program, native, image));
+    const { native, bytes, handlers } = prepareOptions(rest, "session");
+    const session = rethrow(() => this._native.openSession(program, native, bytes, image));
     return new Session(session, handlers, this);
   }
 
@@ -1426,10 +1379,10 @@ class Wasiverse {
       what.packages = list === null ? null : checkStrings(list, "packages", wrong);
     }
     const { image, rest } = takeSnapshot(options, OPTIONS_NAMES.session);
-    const { native } = prepareOptions(rest, "session", "a snapshot");
+    const { native, bytes } = prepareOptions(rest, "session", "a snapshot");
     const whatText = withinOneString(() => jsonText(what, "makeSnapshot's source"), "makeSnapshot's source");
     return new Snapshot(
-      rethrow(() => this._native.makeSnapshot(program, whatText, native, image)),
+      rethrow(() => this._native.makeSnapshot(program, whatText, native, bytes, image)),
       this
     );
   }
@@ -1495,15 +1448,8 @@ module.exports = {
   stats: () => front().stats(),
 };
 
-// A limit of a check's own on the characters a run sends as one string, and a grace of its own,
-// so a check of a call that never settles waits less than the library's second.
-Object.defineProperty(module.exports, TEST_SENDABLE_CHARS, {
-  set(chars) {
-    if (chars !== null) needTestSwitches("test limit on the text sent");
-    testSendableChars = chars;
-  },
-});
-
+// A grace of a check's own, so a check of a call that never settles waits less than the library's
+// second.
 Object.defineProperty(module.exports, TEST_GRACE_MS, {
   set(ms) {
     if (ms !== null) needTestSwitches("test grace");

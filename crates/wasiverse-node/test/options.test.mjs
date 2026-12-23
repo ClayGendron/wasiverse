@@ -475,57 +475,12 @@ testCase("a_lone_surrogate_is_refused_by_the_option_that_holds_it", () => {
   fs.rmSync(store.dir, { recursive: true, force: true });
 });
 
-// What a run or a turn sends crosses to the engine as one JSON string, which can be no longer
-// than the runtime's longest. The library leaves 1 MiB of it to the other options, and refuses,
-// by lengths alone and with a code, any stdin and memory files that would take more as text.
-// The bytes are never read, so a stdin one byte past the limit is refused at once in Node. Bun's
-// longest string is longer than Node's, so Bun's check is of the numbers alone.
-testCase("an_input_too_large_to_send_is_refused_naming_stdin", () => {
-  const sends = createRequire(import.meta.url)(path.resolve(__dirname, "../lib/mounts.cjs"));
-  const limit = bufferConstants.MAX_STRING_LENGTH - 2 ** 20;
-  assert.equal(sends.sendableChars(), limit);
-  const most = Math.floor(limit / 4) * 3;
-  const b64 = (n) => Math.ceil(n / 3) * 4;
-  assert.equal(sends.base64Chars(most), b64(most));
-  assert.equal(sends.base64Chars(most + 1), b64(most + 1));
-  sends.checkSendable({ stdin: sends.base64Chars(most) }, "a run");
-  sends.checkSendable({ files: limit - 100, names: 100 }, "a run");
-  const words = (what, n) =>
-    `${what} would send the engine ${b64(n)} characters of text, more than the ${limit} that one ` +
-    `JavaScript string may hold beside the other options: stdin takes ${b64(n)} as base64. Serve a ` +
-    "large input or file from a provider of your own.";
-  throwsWith(() => sends.checkSendable({ stdin: b64(most + 1) }, "a run"), ERROR_CODES.INVALID, words("a run", most + 1));
-  assert.throws(() => sends.checkSendable({ files: limit - 100, names: 101 }, "a run"), { code: ERROR_CODES.INVALID });
-  if (process.versions.bun) return;
-  // A stdin one byte past, and one whose base64 alone is exactly the runtime's longest string.
-  const store = sessionStore();
-  try {
-    const wv = storeFront(store);
-    const session = wv.openSession("toy");
-    try {
-      for (const n of [most + 1, (bufferConstants.MAX_STRING_LENGTH / 4) * 3 - 2]) {
-        const big = Buffer.alloc(n);
-        const started = Date.now();
-        throwsWith(() => wv.runWasm(loadWasm("exit_code"), ["m"], { stdin: big }), ERROR_CODES.INVALID, words("a run", n));
-        throwsWith(() => session.run("1", { stdin: big }), ERROR_CODES.INVALID, words("a turn", n));
-        assert.ok(Date.now() - started < 2000, "the refusal came from the lengths, before any text was built");
-      }
-      // Each stdin within 50 bytes of the one whose base64 fits one string but whose options do
-      // not is refused with a code, from its length alone.
-      const edge = 402_653_163;
-      const big = Buffer.alloc(edge + 50);
-      const started = Date.now();
-      for (let n = edge - 50; n <= edge + 50; n += 1) {
-        throwsWith(() => wv.runWasm(loadWasm("exit_code"), ["m"], { stdin: big.subarray(0, n) }), ERROR_CODES.INVALID, words("a run", n));
-        throwsWith(() => session.run("1", { stdin: big.subarray(0, n) }), ERROR_CODES.INVALID, words("a turn", n));
-      }
-      assert.ok(Date.now() - started < 5000, "each refusal came from the lengths");
-    } finally {
-      session.close();
-    }
-  } finally {
-    fs.rmSync(store.dir, { recursive: true, force: true });
-  }
+// Stdin crosses to the engine as bytes, so one whose base64 is longer than the longest string Node
+// makes is sent like any other. The program here reads none of it.
+testCase("an_input_past_the_longest_string_s_base64_is_sent", () => {
+  const big = Buffer.alloc(420_000_000);
+  if (!process.versions.bun) assert.ok((big.length / 3) * 4 > bufferConstants.MAX_STRING_LENGTH);
+  assert.equal(runWasm(loadWasm("exit_code"), ["m"], { stdin: big }).stopped, null);
 });
 
 // An option a call does not take is refused by name, in every options object, and a value of

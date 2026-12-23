@@ -16,6 +16,7 @@ mod worker;
 
 use crate::convert::{MAX_JS_SAFE_INTEGER, coded_error, invalid, lib_err, options_of, text};
 use crate::events::{Message, answer_of, file_event, message_of};
+use crate::options::SentBytes;
 use crate::panics::{barrier, panic_text};
 use crate::planted::planted;
 use crate::process::{acquire_worker_pool, begin_env_task};
@@ -137,11 +138,11 @@ fn start_program(
     door: &Wasiverse,
     program: &str,
     args: &[String],
-    options: &str,
+    (options, mut sent): (&str, SentBytes),
     snapshot: Option<Snapshot>,
     cancel: &CancelHandle,
 ) -> Result<Run> {
-    let mut opts = options::run_options(&options_of(options)?)?;
+    let mut opts = options::run_options(&options_of(options)?, &mut sent)?;
     opts.snapshot = snapshot;
     opts.cancel = Some(cancel.clone());
     door.start(program, &arg_refs(args), opts).map_err(lib_err)
@@ -153,11 +154,11 @@ fn start_module<'w>(
     door: &Wasiverse,
     wasm: impl FnOnce() -> Result<std::borrow::Cow<'w, [u8]>>,
     args: &[String],
-    options: &str,
+    (options, mut sent): (&str, SentBytes),
     cancel: &CancelHandle,
 ) -> Result<Run> {
     planted("start");
-    let mut opts = options::run_options(&options_of(options)?)?;
+    let mut opts = options::run_options(&options_of(options)?, &mut sent)?;
     opts.cancel = Some(cancel.clone());
     door.start_wasm(&wasm()?, &arg_refs(args), opts)
         .map_err(lib_err)
@@ -199,17 +200,21 @@ impl NativeWasiverse {
         })
     }
 
+    /// Start a run of a catalog program. `bytes` are the stdin and the memory files the options
+    /// name by their place in it, here and in every call that takes options.
     #[napi(catch_unwind)]
     pub fn start(
         &self,
         program: String,
         args: Vec<String>,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeRun> {
         let snapshot = snapshot.map(|s| (*s.inner).clone());
         let cancel = CancelHandle::new();
-        let run = start_program(&self.inner, &program, &args, &options, snapshot, &cancel)?;
+        let given = (options.as_str(), SentBytes::copied(&bytes));
+        let run = start_program(&self.inner, &program, &args, given, snapshot, &cancel)?;
         Ok(NativeRun::new(Begun::Started(Box::new(run)), cancel))
     }
 
@@ -221,12 +226,14 @@ impl NativeWasiverse {
         program: String,
         args: Vec<String>,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
         snapshot: Option<&NativeSnapshot>,
     ) -> NativeRun {
         let snapshot = snapshot.map(|s| (*s.inner).clone());
+        let sent = SentBytes::copied(&bytes);
         let door = Arc::clone(&self.inner);
         NativeRun::later(move |cancel| {
-            start_program(&door, &program, &args, &options, snapshot, cancel)
+            start_program(&door, &program, &args, (&options, sent), snapshot, cancel)
         })
     }
 
@@ -236,10 +243,12 @@ impl NativeWasiverse {
         wasm: BufferSlice<'_>,
         args: Vec<String>,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
     ) -> Result<NativeRun> {
         let cancel = CancelHandle::new();
         let wasm = || Ok((&*wasm).into());
-        let run = start_module(&self.inner, wasm, &args, &options, &cancel)?;
+        let given = (options.as_str(), SentBytes::copied(&bytes));
+        let run = start_module(&self.inner, wasm, &args, given, &cancel)?;
         Ok(NativeRun::new(Begun::Started(Box::new(run)), cancel))
     }
 
@@ -252,7 +261,9 @@ impl NativeWasiverse {
         wasm: Either<String, BufferSlice<'_>>,
         args: Vec<String>,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
     ) -> NativeRun {
+        let sent = SentBytes::copied(&bytes);
         let wasm = match wasm {
             Either::A(path) => Either::A(path),
             Either::B(bytes) => Either::B(bytes.to_vec()),
@@ -263,7 +274,7 @@ impl NativeWasiverse {
                 Either::A(path) => read_module(&path).map(Into::into),
                 Either::B(bytes) => Ok(bytes.into()),
             };
-            start_module(&door, module, &args, &options, cancel)
+            start_module(&door, module, &args, (&options, sent), cancel)
         })
     }
 
@@ -272,10 +283,12 @@ impl NativeWasiverse {
         &self,
         program: String,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSession> {
         let owner = options::new_owner();
-        let mut opts = options::session_options(&options_of(&options)?, owner)?;
+        let mut sent = SentBytes::copied(&bytes);
+        let mut opts = options::session_options(&options_of(&options)?, &mut sent, owner)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         let bounds = [opts.idle_timeout, opts.lifetime];
         let session = self.inner.open_session(&program, opts).map_err(lib_err)?;
@@ -290,6 +303,7 @@ impl NativeWasiverse {
         program: String,
         from: String,
         options: String,
+        bytes: Vec<BufferSlice<'_>>,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSnapshot> {
         let from = options_of(&from)?;
@@ -306,7 +320,8 @@ impl NativeWasiverse {
                 ));
             }
         };
-        let mut opts = options::session_options(&options_of(&options)?, 0)?;
+        let mut sent = SentBytes::copied(&bytes);
+        let mut opts = options::session_options(&options_of(&options)?, &mut sent, 0)?;
         opts.snapshot = snapshot.map(|s| (*s.inner).clone());
         self.inner
             .make_snapshot(&program, from, opts)
@@ -754,8 +769,8 @@ impl NativeRun {
             .step_async(&mut env, &pool, self.cancel.clone(), true)
     }
 
-    /// Answer the event the last step handed JavaScript. `bytes` are a file read's, and are the
-    /// whole answer then.
+    /// Answer the event the last step handed JavaScript. `bytes` are a file read's or a host
+    /// call's, and are the whole answer then.
     #[napi(catch_unwind)]
     pub fn answer(
         &self,
@@ -915,8 +930,14 @@ impl NativeSession {
     }
 
     #[napi(catch_unwind)]
-    pub fn start_turn(&self, code: String, options: String) -> Result<()> {
-        let mut opts = options::turn_options(&options_of(&options)?)?;
+    pub fn start_turn(
+        &self,
+        code: String,
+        options: String,
+        bytes: Vec<BufferSlice<'_>>,
+    ) -> Result<()> {
+        let mut sent = SentBytes::copied(&bytes);
+        let mut opts = options::turn_options(&options_of(&options)?, &mut sent)?;
         let cancel = CancelHandle::new();
         opts.cancel = Some(cancel.clone());
         session_or_end(&self.session, || {
@@ -970,10 +991,10 @@ impl NativeSession {
         step_on_worker(&mut env, &pool, self.cancel_handle(), step)
     }
 
-    /// Answer the event the last step handed JavaScript. `bytes` are a file read's, and are the
-    /// whole answer then. `serve` answers each file call a panic
-    /// here makes as it gives the event up, so the turn's end closes the files on the mounts
-    /// JavaScript serves, as an abandon from JavaScript does.
+    /// Answer the event the last step handed JavaScript. `bytes` are a file read's or a host
+    /// call's, and are the whole answer then. `serve` answers each file call a panic here makes as
+    /// it gives the event up, so the turn's end closes the files on the mounts JavaScript serves,
+    /// as an abandon from JavaScript does.
     #[napi(catch_unwind)]
     pub fn answer(
         &self,
@@ -1036,8 +1057,10 @@ impl NativeSession {
 /// call gets no answer. Only an event of no kind this package answers is an error. A file read's
 /// answer is its `bytes`, copied here once.
 fn read_answer(kind: &str, text: &str, bytes: Option<&[u8]>) -> Result<Answer> {
-    if let (Some(bytes), "file") = (bytes, kind) {
-        return Ok(Answer::File(Ok(FsReply::Bytes(bytes.to_vec()))));
+    match (kind, bytes) {
+        ("file", Some(bytes)) => return Ok(Answer::File(Ok(FsReply::Bytes(bytes.to_vec())))),
+        ("raw", Some(bytes)) => return Ok(Answer::HostCall(Some(bytes.to_vec()))),
+        _ => {}
     }
     let why = match answer_json(text).and_then(|v| answer_of(&v)) {
         Ok(answer) if answers(kind, &answer) => return Ok(answer),
@@ -1209,14 +1232,18 @@ mod tests {
 
     /// Bytes beside an answer are a file read's alone.
     #[test]
-    fn bytes_beside_an_answer_are_a_file_read_s() {
+    fn bytes_beside_an_answer_are_a_file_read_s_or_a_host_call_s() {
         let read = read_answer("file", "", Some(&[0, 255]));
         assert!(matches!(read, Ok(Answer::File(Ok(FsReply::Bytes(b)))) if b == [0, 255]));
         let empty = read_answer("file", "", Some(&[]));
         assert!(matches!(empty, Ok(Answer::File(Ok(FsReply::Bytes(b)))) if b.is_empty()));
         assert!(matches!(
             read_answer("raw", "", Some(&[1])),
-            Ok(Answer::HostCall(None))
+            Ok(Answer::HostCall(Some(b))) if b == [1]
+        ));
+        assert!(matches!(
+            read_answer("gate", "", Some(&[1])),
+            Ok(Answer::Gate(Err(_)))
         ));
     }
 

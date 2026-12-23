@@ -243,25 +243,23 @@ testCase("stdin_is_read_by_what_it_is", () => {
     },
   };
   assert.equal(echoed(new Uint8Array(memory), { env }), "hi!");
-  // Memory that shrinks below the view, or is moved away, after the view was read would leave
-  // fewer bytes than were counted, and is refused, never sent as fewer.
+  // Memory that changes, shrinks below the view, or is moved away after the view was read changes
+  // nothing: the bytes sent are those it held then, never fewer.
   const changes = [
-    [(m) => m.resize(1), "shrank below it"],
-    [(m) => structuredClone(m, { transfer: [m] }), "was detached"],
+    (m) => new Uint8Array(m).fill(0),
+    (m) => m.resize(1),
+    (m) => structuredClone(m, { transfer: [m] }),
   ];
-  for (const [change, why] of changes) {
+  for (const change of changes) {
     const changed = new ArrayBuffer(3, { maxByteLength: 3000 });
+    new Uint8Array(changed).set([104, 105, 33]);
     const after = {
       get CHANGE() {
         change(changed);
         return "x";
       },
     };
-    throwsWith(
-      () => echoed(new Uint8Array(changed, 0, 3), { env: after }),
-      ERROR_CODES.INVALID,
-      `stdin is a Uint8Array whose memory ${why} after it was read, which leaves no bytes to send`
-    );
+    assert.equal(echoed(new Uint8Array(changed, 0, 3), { env: after }), "hi!");
   }
 });
 
@@ -309,175 +307,39 @@ testCase("odd_names_and_texts_are_taken_or_refused_by_name", () => {
   }
 });
 
-// The files of the memory mounts cross to the engine as text, in one JavaScript string. A source
-// too large for it is refused, by its size and the most that can be sent, before any of the text
-// is built. A check sets a small ceiling; only an addon with the test switches takes one.
-testCase("what_is_sent_as_one_string_is_checked_against_one_limit_before_any_text_is_built", () => {
-  const LIMIT = Symbol.for("wasiverse.testSendableChars");
+// Stdin and the memory files cross to the engine as bytes beside the options, never in their
+// text, so neither is held to the longest string a runtime makes. Each comes back whole, in every
+// kind of call that takes them, and beside another file and an empty one.
+testCase("stdin_and_memory_files_reach_the_program_byte_for_byte", async () => {
+  const every = Buffer.from(Array.from({ length: 256 * 5 + 1 }, (_, i) => (i * 7) & 255));
   const wasm = loadWasm("read_named");
-  const api = createRequire(import.meta.url)(CJS_PATH);
-  // A memory mount's text beside its bytes: the mount's own keys, and each name in quotes.
-  const around = (files, at = "/m") =>
-    JSON.stringify({ kind: "memory", sandboxPath: at, writable: false, dirs: [], files }).length;
-  const b64 = (n) => Math.ceil(n / 3) * 4;
-  const serve = "Serve a large input or file from a provider of your own.";
-  const over = (what, total, limit, parts) =>
-    `${what} would send the engine ${total} characters of text, more than the ${limit} that one ` +
-    `JavaScript string may hold beside the other options: ${parts}. ${serve}`;
-  const mount = (n, at = "/m") => new Mount(new MemorySource({ s: "x".repeat(n) }), at);
-  const names = around([["s", ""]]);
-  api[LIMIT] = b64(999) + names;
-  try {
-    // At the limit a run is sent, and one byte more is refused.
-    assert.equal(runWasm(wasm, ["read", "s"], { mounts: [mount(999)] }).stdout.length, 999);
-    throwsWith(
-      () => runWasm(wasm, ["read", "s"], { mounts: [mount(1000)] }),
-      ERROR_CODES.INVALID,
-      over("a run", b64(1000) + names, b64(999) + names,
-        `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
-    );
-    // Each part is under the limit, and together they are over it.
-    throwsWith(
-      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600)], stdin: Buffer.alloc(600) }),
-      ERROR_CODES.INVALID,
-      over("a run", 2 * b64(600) + names, b64(999) + names,
-        `the memory files' bytes take ${b64(600)} as base64, their names and folders ${names}, ` +
-          `and stdin ${b64(600)} as base64`)
-    );
-    throwsWith(
-      () => runWasm(wasm, ["read", "s"], { mounts: [mount(600), mount(400, "/n")] }),
-      ERROR_CODES.INVALID,
-      over("a run", b64(600) + b64(400) + 2 * names, b64(999) + names,
-        `the memory files' bytes take ${b64(600) + b64(400)} as base64, and their names and ` +
-          `folders ${2 * names}`)
-    );
-    // Names alone, with no bytes, are counted too.
-    const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`n${String(i).padStart(4, "0")}`, ""]));
-    const manyNames = around(Object.keys(many).map((k) => [k, ""]));
-    throwsWith(
-      () => runWasm(wasm, ["read", "s"], { mounts: [new Mount(new MemorySource(many), "/m")] }),
-      ERROR_CODES.INVALID,
-      over("a run", manyNames, b64(999) + names, `the memory files' bytes take 0 as base64, and their names and folders ${manyNames}`)
-    );
-    // Folders are counted as names are.
-    const folders = Array.from({ length: 300 }, (_, i) => `d${i}`);
-    const withFolders = around([]) + folders.reduce((n, d) => n + JSON.stringify(d).length, 0) + folders.length - 1;
-    throwsWith(
-      () => runWasm(wasm, ["read", "s"], { mounts: [new Mount(new MemorySource({}, folders), "/m")] }),
-      ERROR_CODES.INVALID,
-      over("a run", withFolders, b64(999) + names, `the memory files' bytes take 0 as base64, and their names and folders ${withFolders}`)
-    );
-    // Stdin alone, in a run and in a session's turn, and a session's memory mounts. A stdin of
-    // 1,100 bytes takes 1,468 characters, past the limit with no mount beside it.
-    assert.ok(b64(1100) > b64(999) + names);
-    throwsWith(
-      () => runWasm(wasm, ["read", "s"], { stdin: Buffer.alloc(1100) }),
-      ERROR_CODES.INVALID,
-      over("a run", b64(1100), b64(999) + names, `stdin takes ${b64(1100)} as base64`)
-    );
-    const store = sessionStore();
-    try {
-      const wv = storeFront(store);
-      throwsWith(
-        () => wv.openSession("toy", { mounts: [mount(1000)] }),
-        ERROR_CODES.INVALID,
-        over("a session", b64(1000) + names, b64(999) + names,
-          `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
-      );
-      throwsWith(
-        () => wv.makeSnapshot("toy", { code: "1" }, { mounts: [mount(1000)] }),
-        ERROR_CODES.INVALID,
-        over("a snapshot", b64(1000) + names, b64(999) + names,
-          `the memory files' bytes take ${b64(1000)} as base64, and their names and folders ${names}`)
-      );
-      const session = wv.openSession("toy", { mounts: [mount(999)] });
-      try {
-        throwsWith(
-          () => session.run("1", { stdin: Buffer.alloc(1100) }),
-          ERROR_CODES.INVALID,
-          over("a turn", b64(1100), b64(999) + names, `stdin takes ${b64(1100)} as base64`)
-        );
-        assert.equal(session.run("1", { stdin: Buffer.alloc(999) }).exitCode, 0);
-      } finally {
-        session.close();
-      }
-    } finally {
-      fs.rmSync(store.dir, { recursive: true, force: true });
+  const files = { first: "one", every, empty: "", last: "two" };
+  const mounts = [new Mount(new MemorySource(files), "/m"), new Mount(new MemorySource({ other: "3" }), "/n")];
+  for (const [name, bytes] of Object.entries(files)) {
+    const options = { mounts, stdin: Buffer.from("beside") };
+    for (const done of [runWasm(wasm, ["read", name], options), await runWasmAsync(wasm, ["read", name], options)]) {
+      assert.equal(done.exitCode, 0, name);
+      assert.ok(done.stdout.equals(Buffer.from(bytes)), name);
     }
-  } finally {
-    api[LIMIT] = null;
+  }
+  // The program writes a header, then the first 256 bytes of its input.
+  const echo = loadWasm("echo_stdin_args");
+  const values = every.subarray(0, 256);
+  assert.equal(new Set(values).size, 256);
+  for (const stdin of [values, new Uint8Array(values), every.subarray(3, 200), "", "h\u00e9 \u{1f600}", Buffer.alloc(0)]) {
+    for (const done of [runWasm(echo, ["m"], { stdin, mounts }), await runWasmAsync(echo, ["m"], { stdin, mounts })]) {
+      assert.ok(done.stdout.equals(Buffer.concat([Buffer.from("a=1,e=0:"), Buffer.from(stdin)])));
+    }
   }
 });
 
-// The other options share the one string with the memory files and stdin. What they take is
-// counted with those before the files and stdin are written, so a text past the longest string,
-// whatever made it long, is refused with a code that names the largest option, and nothing
-// past it is built. The refusal offers a provider of the caller's own only where the files or
-// stdin are a large part of the text, and less in the option only where the rest is one.
-testCase("the_other_options_count_toward_the_one_string_sent", () => {
-  const LIMIT = Symbol.for("wasiverse.testSendableChars");
-  const api = createRequire(import.meta.url)(CJS_PATH);
-  const wasm = loadWasm("exit_code");
-  // The limit a check sets on the memory files and stdin, and the room the rest keep beside it.
-  const most = 4000 + 2 ** 20;
-  const refusal = (what, key, remedy = `Pass less in ${key}`, most = 4000 + 2 ** 20) => (err) => {
-    assert.equal(err.code, ERROR_CODES.INVALID, err.stack);
-    assert.match(
-      err.message,
-      new RegExp(
-        `^${what} would send the engine \\d+ characters of text, more than the ${most} that one ` +
-          "JavaScript string may hold: the memory files take \\d+, stdin \\d+, and the other " +
-          `options \\d+, of which ${key} takes \\d+\\. ${remedy}\\.$`
-      )
-    );
-    return true;
-  };
-  const totalOf = (fn) => {
-    try {
-      fn();
-    } catch (err) {
-      return Number(/send the engine (\d+)/.exec(err.message)[1]);
-    }
-    return assert.fail("not refused");
-  };
-  const stdin = Buffer.alloc(3000);
-  const big = "x".repeat(2 * 2 ** 20);
-  api[LIMIT] = 4000;
-  try {
-    assert.throws(() => runWasm(wasm, ["m"], { stdin, env: { BIG: big } }), refusal("a run", "env"));
-    const described = tool({ name: "t", description: big, inputSchema: { type: "object" }, fn: () => 1 });
-    assert.throws(() => runWasm(wasm, ["m"], { stdin, tools: [described] }), refusal("a run", "tools"));
-    // At the edge a run is sent, and one character more is refused.
-    const run = (n) => () => runWasm(wasm, ["m"], { stdin, env: { BIG: "x".repeat(n) } });
-    const fits = most - (totalOf(run(2 ** 21)) - 2 ** 21);
-    assert.ok(run(fits)() instanceof Completed);
-    assert.throws(run(fits + 1), refusal("a run", "env"));
-    assert.equal(totalOf(run(fits + 1)), most + 1);
-    const store = sessionStore();
-    try {
-      const mounts = [new Mount(new MemorySource({ s: Buffer.alloc(2000) }), "/m")];
-      assert.throws(
-        () => storeFront(store).openSession("toy", { mounts, env: { BIG: big } }),
-        refusal("a session", "env")
-      );
-    } finally {
-      fs.rmSync(store.dir, { recursive: true, force: true });
-    }
-    const serve = "erve a large input or file from a provider of your own";
-    const file = (size) => [new Mount(new MemorySource({ s: Buffer.alloc(size) }), "/m")];
-    for (const [limit, rest, size, remedy] of [
-      [2 ** 20, 2 ** 20 + 300_000, 600_000, `Pass less in env, or s${serve}`],
-      [2 ** 23, 2 ** 20 + 150_000, 6_250_000, `S${serve}`],
-    ]) {
-      api[LIMIT] = limit;
-      const env = { BIG: "x".repeat(rest) };
-      for (const large of [{ stdin: Buffer.alloc(size) }, { mounts: file(size) }]) {
-        assert.throws(() => runWasm(wasm, ["m"], { env, ...large }), refusal("a run", "env", remedy, limit + 2 ** 20));
-      }
-    }
-  } finally {
-    api[LIMIT] = null;
-  }
+// The bytes a call sends are those at the call. A change to them while an async run is under way
+// reaches neither the program nor a later run.
+testCase("an_async_run_sends_the_bytes_as_they_were_at_the_call", async () => {
+  const stdin = Buffer.from("before");
+  const pending = runWasmAsync(loadWasm("echo_stdin_args"), ["m"], { stdin });
+  stdin.write("after!");
+  assert.equal((await pending).stdout.toString("utf8"), "a=1,e=0:before");
 });
 
 // The runtime refuses a string past the longest with a `RangeError` of no code. Met while the

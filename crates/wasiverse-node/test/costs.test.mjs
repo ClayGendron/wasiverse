@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { Mount, ERROR_CODES } from "../index.mjs";
+import { MemorySource, Mount, ERROR_CODES } from "../index.mjs";
 import {
   tmpWasmDir, loadWasm, freshFront, testCase, catalogEntry, catalogStore, storeFront, handleStat,
   fileHandles, keepingProvider, drivenMount, countingBuffers, main,
@@ -92,6 +92,50 @@ testCase("a_mount_s_bytes_cross_to_and_from_the_engine_as_buffers", async () => 
 });
 
 const MIB = 1 << 20;
+
+// Stdin, the memory files, the output, and a host call's request and answer cross as Buffers too.
+// As text each would take a third more, and be written and read on JavaScript's thread. The text
+// of the options and of each event stays small whatever the bytes are.
+testCase("what_a_run_is_given_and_what_it_writes_cross_as_buffers", async () => {
+  const wv = freshFront();
+  const native = wv._native;
+  // One line for the host, and empty ones, which the program passes over.
+  const stdin = Buffer.alloc(100_000, "\n");
+  stdin.write("ask");
+  const file = Buffer.alloc(MIB, 2);
+  for (const [run, start] of [["runWasm", "startWasm"], ["runWasmAsync", "startWasmLater"]]) {
+    const sent = [];
+    const events = [];
+    const original = Object.getPrototypeOf(native)[start];
+    native[start] = (...args) => {
+      sent.push(args);
+      const stepper = original.apply(native, args);
+      const step = run === "runWasm" ? "stepSync" : "stepAsync";
+      const { [step]: take } = stepper;
+      const seen = (ev) => (events.push(ev), ev);
+      stepper[step] = run === "runWasm" ? () => seen(take.call(stepper)) : async () => seen(await take.call(stepper));
+      return stepper;
+    };
+    try {
+      const mounts = [new Mount(new MemorySource({ file }), "/m")];
+      const asked = [];
+      const onHostCall = (request) => (asked.push(request), Buffer.from([0, 255]));
+      const done = await wv[run](loadWasm("tool_frames"), ["m"], { stdin, mounts, onHostCall });
+      assert.deepEqual(asked, [Buffer.from("ask")], run);
+      assert.deepEqual(done.stdout, Buffer.from([0, 255, 10]), run);
+    } finally {
+      delete native[start];
+    }
+    const [[, , text, bytes]] = sent;
+    assert.ok(text.length < 1000, `${run}: ${text.length} characters`);
+    assert.deepEqual(bytes, [file, stdin], run);
+    assert.deepEqual(events.map((ev) => ev.kind), ["raw", "done"], run);
+    for (const ev of events) {
+      assert.ok(ev.buffers.every((b) => Buffer.isBuffer(b)), run);
+      assert.doesNotMatch(JSON.stringify({ ...ev, buffers: undefined }), /B64/, run);
+    }
+  }
+});
 
 // A sync hands the provider the whole file, which its `write` takes. A file the program changed
 // since is copied once for it, a slice at a time, and an async run lets other work in between

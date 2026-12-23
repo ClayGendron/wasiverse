@@ -738,7 +738,6 @@ module.exports = {
   toBuffer,
   isBytes,
   lostMemory,
-  wasDetached,
   copyOfView,
   copyOfRange,
   viewRange,

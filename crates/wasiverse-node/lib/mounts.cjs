@@ -1,6 +1,5 @@
 "use strict";
 
-const { constants: bufferConstants } = require("node:buffer");
 const crypto = require("node:crypto");
 const { isPromise } = require("node:util").types;
 const {
@@ -17,7 +16,6 @@ const {
   toBuffer,
   isBytes,
   lostMemory,
-  wasDetached,
   copyOfRange,
   viewRange,
   wholeBuffer,
@@ -152,22 +150,10 @@ function viewedRange(data, what) {
   return viewRange(data);
 }
 
-// The bytes of a range `viewedRange` read, copied exactly as long as it was counted. Memory that
-// was detached, or that shrank below the range, since it was read is refused, never read as fewer
-// bytes.
-function rangeBytes(range, what) {
-  try {
-    return copyOfRange(range);
-  } catch (err) {
-    if (!(err instanceof TypeError || err instanceof RangeError)) throw err;
-    const why = wasDetached(range.buffer) ? "was detached" : "shrank below it";
-    throw invalid(`${what} is a Uint8Array whose memory ${why} after it was read, which leaves no bytes to send`);
-  }
-}
-
-// The bytes of `data`, read as `viewedRange` reads them, copied now.
+// The bytes of `data`, read as `viewedRange` reads them, copied now, before any code of the
+// caller's can run, so what its memory becomes later changes nothing.
 function viewedBytes(data, what) {
-  return rangeBytes(viewedRange(data, what), what);
+  return copyOfRange(viewedRange(data, what));
 }
 
 // A file's bytes, copied: text as UTF-8, or a Uint8Array of any realm, a Buffer among them, read
@@ -283,20 +269,7 @@ class MemorySource {
         throw invalid(`a MemorySource's file ${quoted(key)} is also a folder, by ${quoted(by)}`);
       }
     }
-    // What the files and folders take of a run's text, counted once here, so that a run checks
-    // what it would send by lengths alone: each file as ["name","base64"] and each folder as
-    // "name", in a list with commas between. `fileNames` is the files' part of `names`.
-    const listed = (count) => Math.max(0, count - 1);
-    let fileNames = listed(kept.size);
-    let bytes = 0;
-    for (const [name, data] of kept) {
-      fileNames += JSON.stringify(name).length + '[,""]'.length;
-      bytes += base64Chars(data.length);
-    }
-    let names = fileNames + listed(folders.size);
-    for (const name of folders.keys()) names += JSON.stringify(name).length;
-    const sent = Object.freeze({ files: bytes, names, fileNames });
-    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]), sent });
+    heldBy.set(this, { files: kept, dirs: Object.freeze([...folders.keys()]) });
     Object.freeze(this);
   }
 
@@ -1876,92 +1849,31 @@ class PathMountAdapter {
   }
 }
 
-// The room the rest of the options keep in their text, in characters.
-const OTHER_OPTIONS_ROOM = 1 << 20;
-
-// The most characters the memory mounts and stdin may take together in the options' text. It is
-// one JSON string, which can be no longer than the runtime's longest string, less the room.
-function sendableChars() {
-  return bufferConstants.MAX_STRING_LENGTH - OTHER_OPTIONS_ROOM;
-}
-
-// The characters `bytes` bytes take as base64: four for each three, and four for a last one or
-// two.
-function base64Chars(bytes) {
-  return Math.ceil(bytes / 3) * 4;
-}
-
-// A memory mount's own text beside its files and folders: its keys, and the marks around them.
-const MOUNT_TEXT = '{"kind":"memory","sandboxPath":,"writable":,"dirs":[],"files":[]}'.length;
-
-// What the memory mounts take of the options' text, in characters, from lengths alone: their
-// files' bytes as base64, and the rest of each, its path, its folders, and its files' names.
-function sentByMounts(mounts) {
-  let files = 0;
-  let names = 0;
-  for (const m of mounts) {
-    if (m.kind !== "memory") continue;
-    const { sent } = heldOf(m.source);
-    files += sent.files;
-    names += sent.names + MOUNT_TEXT + JSON.stringify(m.sandboxPath).length + String(m.writable).length;
-  }
-  return { files, names };
-}
-
-// Refuse what `what` would send, as one string, past `limit` characters, before any of its text
-// is built, with words that give each part's size. `sent` gives the memory files' bytes as
-// base64, their names and folders, and stdin as base64, each in characters, and leaves out a
-// part that is not sent.
-function checkSendable(sent, what, limit = sendableChars()) {
-  const { files = 0, names = 0, stdin } = sent;
-  const total = files + names + (stdin ?? 0);
-  if (total <= limit) return;
-  const parts = [];
-  if (names > 0) parts.push(`the memory files' bytes take ${files} as base64`, `their names and folders ${names}`);
-  if (stdin !== undefined) parts.push(parts.length > 0 ? `stdin ${stdin} as base64` : `stdin takes ${stdin} as base64`);
-  const listed =
-    parts.length < 3 ? parts.join(", and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
-  throw invalid(
-    `${what} would send the engine ${total} characters of text, more than the ${limit} that one ` +
-      `JavaScript string may hold beside the other options: ${listed}. Serve a large input or file ` +
-      "from a provider of your own.",
-    RangeError
-  );
-}
-
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
 // share the run's bound on its writable mounts, which the library resolves and the caller sets
-// on the budget before the run starts. What the memory mounts send, with `stdin`, the input sent
-// beside them, is checked against `limit` characters before any text is built,
-// and refused as what `what` would send. The memory files are left out of `native` until
-// `writeFiles` is called, so the rest of the options can be measured first; `fileChars` is what
-// they will add to the text.
-function prepareMounts(mounts, options) {
-  return reading("mounts", () => preparedMounts(mounts, options));
+// on the budget before the run starts. `bytes` holds the memory files' bytes, which go beside the
+// options' text, and each file names its own by their place there.
+function prepareMounts(mounts) {
+  return reading("mounts", () => preparedMounts(mounts));
 }
 
-function preparedMounts(mounts, { stdin, what = "a run", limit } = {}) {
+function preparedMounts(mounts) {
   const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
-  const memory = [];
-  let fileChars = 0;
+  const bytes = [];
   const given =
     mounts === undefined || mounts === null ? [] : itemsOf(mounts, "mounts", "mounts must be an array of Mount");
   for (const m of given) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
   }
-  const stdinChars = stdin === undefined ? undefined : base64Chars(stdin.length);
-  checkSendable({ ...sentByMounts(given), stdin: stdinChars }, what, limit);
   for (const m of given) {
     if (m.kind === "memory") {
       const held = heldOf(m.source);
       const { sandboxPath, writable } = m;
-      const entry = { kind: "memory", sandboxPath, writable, dirs: [...held.dirs], files: [] };
-      native.push(entry);
-      memory.push([entry, held.files]);
-      fileChars += held.sent.fileNames + held.sent.files;
+      const files = [...held.files].map(([name, data]) => [name, bytes.push(data) - 1]);
+      native.push({ kind: "memory", sandboxPath, writable, dirs: [...held.dirs], files });
       continue;
     }
     const adapter =
@@ -1971,23 +1883,13 @@ function preparedMounts(mounts, { stdin, what = "a run", limit } = {}) {
     served.set(m.sandboxPath, adapter);
     native.push({ kind: "served", byPath: m.kind === "paths", sandboxPath: m.sandboxPath, writable: m.writable });
   }
-  const writeFiles = () => {
-    for (const [entry, files] of memory) {
-      entry.files = [...files].map(([name, bytes]) => [name, bytes.toString("base64")]);
-    }
-  };
-  return { native, served, budget, fileChars, writeFiles };
+  return { native, served, budget, bytes };
 }
 
 module.exports = {
   MemorySource,
   Mount,
   prepareMounts,
-  checkSendable,
-  sendableChars,
-  OTHER_OPTIONS_ROOM,
-  base64Chars,
-  viewedRange,
-  rangeBytes,
+  viewedBytes,
   useNative,
 };

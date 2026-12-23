@@ -177,12 +177,7 @@ export interface PathListEntry {
  * own string keys are each a file, or a `Map` whose keys are strings. `dirs` is any iterable
  * of paths but a string. A path may begin with one `/`, and a folder may end with one. A name
  * the mount would lose, and any other kind of argument, is refused with `ERR_WASIVERSE_INVALID`.
- * The bytes are copied once, when the source is made. A run's options cross to the engine as
- * text in one JavaScript string. Its memory files, their names and folders, and its stdin, the
- * bytes as base64, may take the runtime's longest string less 1 MiB, 535,822,312 characters in
- * Node, about 383 MiB of bytes. The other options share what is left, at least that 1 MiB. A run,
- * a session, a snapshot, or a turn with more is refused with `ERR_WASIVERSE_INVALID` before its
- * memory files and stdin are written as text, in words that give each part's size.
+ * The bytes are copied when the source is made, and again by each start that mounts it.
  */
 export declare class MemorySource {
   constructor(

@@ -2,8 +2,8 @@
 //! A step's event as JavaScript reads it, JavaScript's answer as the library takes it, and how
 //! a run ended.
 
-use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, invalid, js_count, text};
-use napi::bindgen_prelude::Buffer;
+use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, invalid, js_count, text};
+use napi::bindgen_prelude::{Buffer, FromNapiValue};
 use napi::{Env, JsObject};
 use serde_json::{Value, json};
 use wasiverse::results::{Display, DisplayData};
@@ -111,36 +111,52 @@ fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
     })
 }
 
-/// What a step came to, on its way to JavaScript: its fields, and the bytes of a file write
-/// beside them, which JSON would hold as an array of numbers.
+/// What a step came to, on its way to JavaScript: its fields, and its bytes beside them, each a
+/// Buffer there. A file write's go into its request. Any other field that holds bytes names them
+/// by their place in the event's `buffers`.
 pub struct Message {
     pub fields: Value,
     pub write: Option<Vec<u8>>,
+    pub buffers: Vec<Vec<u8>>,
+}
+
+/// Keep `bytes` beside the fields, and give their place.
+fn beside(buffers: &mut Vec<Vec<u8>>, bytes: Vec<u8>) -> usize {
+    buffers.push(bytes);
+    buffers.len() - 1
+}
+
+/// A Buffer with memory of its own that holds `bytes`. One over this memory would be freed by a
+/// callback of Node's event loop, which a blocking run never lets turn.
+fn own_buffer(env: &Env, bytes: Vec<u8>) -> napi::Result<Buffer> {
+    if bytes.is_empty() {
+        return Ok(Buffer::from(bytes));
+    }
+    Buffer::from_unknown(env.create_buffer_copy(bytes)?.into_unknown())
 }
 
 impl Message {
-    fn of(fields: Value) -> Self {
+    fn of(fields: Value, buffers: Vec<Vec<u8>>) -> Self {
         Self {
             fields,
             write: None,
+            buffers,
         }
     }
 
-    /// The object JavaScript is handed, a write's bytes a Buffer in its request. The Buffer has
-    /// memory of its own. One over this memory would be freed by a callback of Node's event loop,
-    /// which a blocking run never lets turn.
+    /// The object JavaScript is handed.
     pub fn into_object(self, env: &Env) -> napi::Result<JsObject> {
         let mut holder = env.create_object()?;
         holder.set("event", self.fields)?;
-        let event: JsObject = holder.get_named_property("event")?;
+        let mut event: JsObject = holder.get_named_property("event")?;
+        if !self.buffers.is_empty() {
+            let buffers = self.buffers.into_iter().map(|b| own_buffer(env, b));
+            event.set("buffers", buffers.collect::<napi::Result<Vec<_>>>()?)?;
+        }
         if let Some(data) = self.write {
             let request: JsObject = event.get_named_property("request")?;
             let mut write: JsObject = request.get_named_property("Write")?;
-            if data.is_empty() {
-                write.set("data", Buffer::from(data))?;
-            } else {
-                write.set("data", env.create_buffer_copy(data)?.into_raw())?;
-            }
+            write.set("data", own_buffer(env, data)?)?;
         }
         Ok(event)
     }
@@ -158,7 +174,11 @@ pub fn file_event(mount: &str, mut request: FsRequest) -> Message {
         "mount": mount,
         "request": one_type_a_field(request, false),
     });
-    Message { fields, write }
+    Message {
+        fields,
+        write,
+        buffers: Vec::new(),
+    }
 }
 
 /// A count as `{"$bigint": "<digits>"}`, which JavaScript reads as a BigInt.
@@ -199,23 +219,27 @@ fn one_type_a_field(v: Value, time: bool) -> Value {
 
 /// What a step came to, for JavaScript.
 pub fn message_of(next: Next) -> Message {
-    match next {
-        Next::Done(done) => Message::of(json!({ "kind": "done", "result": completed_json(done) })),
-        Next::Event(Event::File { mount, request, .. }) => file_event(&mount, request),
-        Next::Event(event) => Message::of(event_json(event)),
-    }
+    let mut buffers = Vec::new();
+    let fields = match next {
+        Next::Done(done) => {
+            json!({ "kind": "done", "result": completed_json(done, &mut buffers) })
+        }
+        Next::Event(Event::File { mount, request, .. }) => return file_event(&mount, request),
+        Next::Event(event) => event_json(event, &mut buffers),
+    };
+    Message::of(fields, buffers)
 }
 
-fn event_json(event: Event) -> Value {
+fn event_json(event: Event, buffers: &mut Vec<Vec<u8>>) -> Value {
     match event {
         Event::Output(chunk) => json!({
             "kind": "output",
             "stream": stream_name(chunk.stream),
-            "bytesB64": b64_encode(&chunk.data),
+            "bytes": beside(buffers, chunk.data),
             "truncated": chunk.truncated,
         }),
         Event::HostCall { request, .. } => {
-            json!({ "kind": "raw", "requestB64": b64_encode(&request) })
+            json!({ "kind": "raw", "request": beside(buffers, request) })
         }
         Event::Gate { call, .. } => json!({ "kind": "gate", "call": call_json(&call) }),
         Event::Tool { call, .. } => json!({ "kind": "tool", "call": call_json(&call) }),
@@ -288,10 +312,8 @@ fn handle_a_number_holds(reply: FsReply) -> Result<FsReply, FsError> {
 /// JavaScript's answer to the event that waits.
 pub fn answer_of(a: &Value) -> napi::Result<Answer> {
     match text(a, "kind") {
-        Some("raw") => Ok(Answer::HostCall(match text(a, "responseB64") {
-            Some(b64) => Some(b64_decode(b64)?),
-            None => None,
-        })),
+        // An answer with bytes comes as them alone, so one in text says there are none.
+        Some("raw") => Ok(Answer::HostCall(None)),
         Some("file") => {
             if let Some(err) = a.get("error").filter(|v| !v.is_null()) {
                 // A mount's answer that cannot be read is the mount's fault. It ends the call it
@@ -362,16 +384,15 @@ fn record_json(r: &ToolRecord) -> Value {
     })
 }
 
-/// How a run or a turn ended, for JavaScript.
-/// A display as JavaScript builds its `Display` from: `image/png` as base64.
-fn display_json(d: &Display) -> Value {
+/// A display as JavaScript builds its `Display` from, `image/png` as bytes.
+fn display_json(d: Display, buffers: &mut Vec<Vec<u8>>) -> Value {
     let data: Vec<Value> = d
         .data
-        .iter()
+        .into_iter()
         // A kind of content this binding does not know yet is left out.
         .filter_map(|(mime, content)| match content {
             DisplayData::Text(t) => Some(json!([mime, { "text": t }])),
-            DisplayData::Bytes(b) => Some(json!([mime, { "b64": b64_encode(b) }])),
+            DisplayData::Bytes(b) => Some(json!([mime, { "bytes": beside(buffers, b) }])),
             _ => None,
         })
         .collect();
@@ -383,20 +404,26 @@ fn display_json(d: &Display) -> Value {
     })
 }
 
-pub fn completed_json(c: Completed) -> Value {
+/// How a run or a turn ended, for JavaScript.
+pub fn completed_json(c: Completed, buffers: &mut Vec<Vec<u8>>) -> Value {
+    let displays: Vec<Value> = c
+        .displays
+        .into_iter()
+        .map(|d| display_json(d, buffers))
+        .collect();
     let truncated: Vec<&str> = c.truncated.iter().map(|s| stream_name(*s)).collect();
     json!({
         "exitCode": c.exit_code,
         "stopped": c.stopped.as_ref().map(wasiverse::StopReason::as_str),
-        "stdoutB64": b64_encode(&c.stdout),
-        "stderrB64": b64_encode(&c.stderr),
+        "stdout": beside(buffers, c.stdout),
+        "stderr": beside(buffers, c.stderr),
         "fuelUsed": c.fuel_used.map(js_count),
         "truncated": truncated,
         "snapshotMemorySha256": c.snapshot_memory_sha256,
         "files": serde_json::to_value(&c.files).unwrap_or(Value::Null),
         "tools": c.tools.as_ref().map(record_json),
-        "value": c.value.as_ref().map(display_json),
-        "displays": c.displays.iter().map(display_json).collect::<Vec<_>>(),
+        "value": c.value.map(|d| display_json(d, buffers)),
+        "displays": displays,
         "displaysTruncated": c.displays_truncated,
         "peakMemoryBytes": js_count(c.peak_memory_bytes as u64),
     })
