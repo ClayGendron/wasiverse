@@ -1,4 +1,4 @@
-/* Minimal SQLite 3.54.1 C bridge powering bun:sqlite inside guests/js. */
+/* Minimal SQLite 3.55.0 C bridge powering bun:sqlite inside guests/js. */
 #include "quickjs.h"
 #include "sqlite3.h"
 #include <math.h>

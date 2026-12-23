@@ -29,7 +29,7 @@ judge's `patch_errors` names any of these, reading each patch as git reads it (`
 --numstat` and `--summary`), so a section git would apply cannot hide from it.
 
 A `released <version>` status writes the version as the pinned file name does: `2.5.4` for
-`numpy-2.5.4`, `3540100` for `sqlite-autoconf-3540100`.
+`numpy-2.5.4`, `3550000` for `sqlite-autoconf-3550000`.
 
 ## Licence
 

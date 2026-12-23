@@ -62,6 +62,33 @@ def test_sqlite_holds_a_lock_while_it_writes(artifacts_ready: Path) -> None:
     assert printed(python(SQLITE_LOCK, root=True)) == want
 
 
+# A full-text index keeps its count of rows and of bytes in a table a database file can say anything
+# in. WebAssembly traps on the lowest 64-bit integer over -1, which ends the run.
+SQLITE_CRAFTED_INDEX = """
+import sqlite3
+c = sqlite3.connect(":memory:")
+c.execute("create virtual table f using fts4(a)")
+c.executemany("insert into f values (?)", [(f"common w{i}",) for i in range(2000)])
+c.execute("insert into f(f) values ('optimize')")
+query = "select count(*) from f where f match 'w5 common'"
+print(c.execute(query).fetchone()[0])
+minus_one, lowest = b"\\xff" * 9 + b"\\x01", b"\\x80" * 9 + b"\\x01"
+c.execute("update f_stat set value = ? where id = 0", (minus_one + lowest,))
+try:
+    print(c.execute(query).fetchone()[0])
+except sqlite3.DatabaseError as e:
+    print(e)
+print(c.execute("select 6 * 7").fetchone()[0])
+"""
+
+
+def test_a_crafted_sqlite_index_does_not_end_the_run(artifacts_ready: Path) -> None:
+    """SQLite calls a full-text index with an impossible count of rows malformed, and the program
+    goes on to use the same connection."""
+    want = "1\ndatabase disk image is malformed\n42\n"
+    assert printed(python(SQLITE_CRAFTED_INDEX)) == want
+
+
 def test_a_long_double_parses(artifacts_ready: Path) -> None:
     code = (
         "import numpy as np\n"

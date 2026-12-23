@@ -32,7 +32,7 @@ PACKAGES = {
     "zlib": "1.3.2",
     "bzip2": "1.0.8",
     "xz": "5.8.4",
-    "sqlite-autoconf": "3540100",  # SQLite 3.54.1, named as its pin names it
+    "sqlite-autoconf": "3550000",  # SQLite 3.55.0, named as its pin names it
     "zstd": "1.5.7",  # libzstd, linked into _zstd
     "python-dateutil": "2.9.0.post0",
     "tzdata": "2026.6",
@@ -967,7 +967,7 @@ def hacl_notice(cp: Path) -> bytes:
 
 def sqlite_notice(b: Path) -> bytes:
     """SQLite has no licence file: it is public domain, and its blessing heads each source file."""
-    text = (b / "sqlite-autoconf-3540100" / "sqlite3.h").read_text()
+    text = (b / "sqlite-autoconf-3550000" / "sqlite3.h").read_text()
     end = text.index("*/")
     if "disclaims copyright" not in text[:end] or "May you do good" not in text[:end]:
         raise SystemExit("sqlite3.h no longer opens with SQLite's blessing")
