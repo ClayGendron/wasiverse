@@ -112,6 +112,39 @@ def _start_cancel_bridge(cancel: threading.Event | None, run: Any) -> Callable[[
     return end
 
 
+class Watcher:
+    """A thread that waits for the byte Python's C handler writes for each signal, and stops the
+    call it serves at Ctrl-C's. To make one takes longer than a short run, so the process keeps
+    one between calls."""
+
+    def __init__(self) -> None:
+        self.stop: Callable[[], None] | None = None  # the call it serves
+        self._reader, self._writer = socket.socketpair()
+        self._writer.setblocking(False)
+        self.fd = self._writer.fileno()
+        self._thread = threading.Thread(target=self._watch, name="wasiverse-interrupt", daemon=True)
+        self._thread.start()
+
+    def _watch(self) -> None:
+        while True:
+            try:
+                got = self._reader.recv(64)
+            except OSError:
+                return
+            if not got:
+                return
+            stop = self.stop
+            if signal.SIGINT in got and stop is not None:
+                stop()
+
+    def close(self, *, forked: bool = False) -> None:
+        """End the thread. In a forked child there is none, and the sockets are the parent's too."""
+        self._writer.close()
+        self._reader.close()
+        if not forked:
+            self._thread.join(timeout=1.0)
+
+
 class _Interrupt:
     """Ctrl-C during a synchronous run on the main thread. Python runs its signal handler only
     between bytecodes, and a step holds the thread in the engine, so the signal's byte, written
@@ -125,17 +158,14 @@ class _Interrupt:
         self._cancel = run.cancel_leaving if leaves else run.cancel
         self._prev: Any = signal.getsignal(signal.SIGINT)
         self._prev_fd: int | None = None
-        self._reader, self._writer = socket.socketpair()
-        self._writer.setblocking(False)
-        self._watcher = threading.Thread(
-            target=self._watch, name="wasiverse-interrupt", daemon=True
-        )
+        self._watcher: Watcher | None = None
 
     def watch(self) -> None:
         """Take the process's Ctrl-C, which `close` gives back."""
-        self._prev_fd = signal.set_wakeup_fd(self._writer.fileno(), warn_on_full_buffer=False)
+        self._watcher = watcher = process().take_watcher() or Watcher()
+        watcher.stop = self._stop
+        self._prev_fd = signal.set_wakeup_fd(watcher.fd, warn_on_full_buffer=False)
         signal.signal(signal.SIGINT, self._on_sigint)
-        self._watcher.start()
 
     def _stop(self) -> None:
         self._cancel()
@@ -145,26 +175,19 @@ class _Interrupt:
         self.raised = True
         self._stop()
 
-    def _watch(self) -> None:
-        while True:
-            try:
-                got = self._reader.recv(64)
-            except OSError:
-                return
-            if not got:
-                return
-            if signal.SIGINT in got:
-                self._stop()
-
     def close(self) -> None:
         """Give the process's Ctrl-C back. Called again, it does what is left of that."""
         if self._prev_fd is not None:
             signal.set_wakeup_fd(self._prev_fd)
             signal.signal(signal.SIGINT, self._prev)
-        self._writer.close()
-        self._reader.close()
-        if self._watcher.ident is not None:
-            self._watcher.join(timeout=1.0)
+        watcher, self._watcher = self._watcher, None
+        if watcher is None:
+            return
+        watcher.stop = None
+        # Python has run the handler of every Ctrl-C by now. The watcher may still be about to
+        # tell of one, and would then stop the next call it served.
+        if self.raised or not process().keep_watcher(watcher):
+            watcher.close()
 
 
 class _Stop:

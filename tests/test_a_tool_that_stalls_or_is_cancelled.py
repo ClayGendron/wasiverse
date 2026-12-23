@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import subprocess
 import sys
 import threading
@@ -75,6 +76,58 @@ def test_a_tool_timeout_ends_the_call_not_the_run(
         ("b", "ok", False),
     ]
     assert len(threads) == 1 and not threads[0].is_alive()
+
+
+SEEN = contextvars.ContextVar("SEEN", default=False)
+
+IN_TURN = """
+from host import tools
+for name in ("first", "second", "slow", "third"):
+    try:
+        getattr(tools, name)()
+    except TimeoutError:
+        pass
+"""
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_runs_calls_share_a_thread_until_one_is_left_running(
+    artifacts_ready: Path, release: threading.Event, asynchronous: bool
+) -> None:
+    """A run's calls follow one another on one thread, each in its own copy of the caller's
+    context. A call the run stops waiting for keeps the thread, the next call gets another, and
+    each thread ends with its last call or with the run."""
+    threads: list[threading.Thread] = []
+    seen: list[bool] = []
+
+    def look() -> None:
+        threads.append(threading.current_thread())
+        seen.append(SEEN.get())
+        SEEN.set(True)
+
+    def slow() -> None:
+        look()
+        release.wait(BACKSTOP_S)
+
+    tools = [
+        tool(look, name="first", description="Look."),
+        tool(look, name="second", description="Look."),
+        tool(slow, name="slow", description="Stall.", timeout_s=0.05),
+        tool(look, name="third", description="Look."),
+    ]
+    if asynchronous:
+        done = asyncio.run(wasiverse.run_async("python", ["-c", IN_TURN], tools=tools))
+    else:
+        done = wasiverse.run("python", ["-c", IN_TURN], tools=tools)
+    assert done.exit_code == 0, done
+    first, second, stalled, third = threads
+    assert first is second is stalled is not third
+    assert seen == [False] * 4
+    third.join(BACKSTOP_S)
+    assert not third.is_alive() and stalled.is_alive()
+    release.set()
+    stalled.join(BACKSTOP_S)
+    assert not stalled.is_alive()
 
 
 def test_a_tool_blocking_past_the_runs_deadline_is_answered(

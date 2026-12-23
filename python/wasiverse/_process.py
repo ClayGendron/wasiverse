@@ -38,6 +38,7 @@ from wasiverse._types import (
 )
 
 if TYPE_CHECKING:
+    from wasiverse._drive import Watcher
     from wasiverse._session import Session
 
 # How long the exit waits for the calls on daemon threads to end. A stopped program ends
@@ -90,6 +91,23 @@ class _Process:
         self._unwaited_async_calls: list[Callable[[], bool]] = []
         self._unwaited_calls = 0
         self._call_ended = threading.Condition(self.lock)
+        # The watcher for Ctrl-C that no call uses now. Only the main thread takes it or puts it
+        # back, a signal's handler there among it, so each is one step of the list's own.
+        self._watchers: list[Watcher] = []
+
+    def take_watcher(self) -> Watcher | None:
+        """The watcher for Ctrl-C that is kept, now the caller's, or None."""
+        try:
+            return self._watchers.pop()
+        except IndexError:
+            return None
+
+    def keep_watcher(self, watcher: Watcher) -> bool:
+        """Keep `watcher` for the next call: whether there was room."""
+        if self._watchers or self._exiting:
+            return False
+        self._watchers.append(watcher)
+        return True
 
     def load_native(self) -> Any:
         """Lazily import `wasiverse._native` and install the lock-free warning bridge once."""
@@ -326,6 +344,8 @@ class _Process:
             # A close waits for a turn's step, and the step may be in the caller's code. So that
             # code goes on until the sessions are closed.
             self._end_callers_code(max(until, time.monotonic() + _LAST_CODE_WAIT_S))
+        while (watcher := self.take_watcher()) is not None:
+            watcher.close()
         for ex in executors:
             try:
                 ex.shutdown(wait=False, cancel_futures=True)
@@ -426,6 +446,8 @@ def _reset_after_fork() -> None:
     global _STATE
     parent = _STATE
     _STATE = _Process()
+    while (watcher := parent.take_watcher()) is not None:
+        watcher.close(forked=True)
     _STATE._native_mod = parent._native_mod
     if _STATE._native_mod is not None:
         _STATE._native_mod.native_forget_callers_code()

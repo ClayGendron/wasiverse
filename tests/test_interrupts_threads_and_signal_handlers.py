@@ -108,6 +108,54 @@ def test_ctrl_c_stops_a_program_that_never_calls_back(row: str) -> None:
     assert out.stdout.strip().splitlines()[-2:] == ["interrupted", "next 1"], (row, out.stdout)
 
 
+# A child that makes many short calls on its main thread, and says how many watchers for Ctrl-C
+# they started. Then a Ctrl-C stops a call, over and over, and the call after it runs to its end.
+# A forked child of it, which can make no call, ends with no socket left open.
+ONE_WATCHER = r"""
+import os, signal, sys, threading, warnings
+import wasiverse
+warnings.simplefilter("ignore", DeprecationWarning)  # a fork beside another thread
+warnings.simplefilter("error", ResourceWarning)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+started, start = [], threading.Thread.start
+def counted(self):
+    started.append(self.name)
+    start(self)
+threading.Thread.start = counted
+def short():
+    return wasiverse.run("jq", ["-n", "1"]).stdout == b"1\n"
+def held(request):
+    signal.raise_signal(signal.SIGINT)
+    return b""
+def stopped():
+    try:
+        wasiverse.run("python", ["-c", "import _host; _host.call(b'')"], on_host_call=held)
+    except KeyboardInterrupt:
+        return True
+def rows():
+    fds = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else 0
+    del started[:]
+    ok = all([short() for _ in range(20)])
+    calls = started.count("wasiverse-interrupt")
+    ok = ok and all([stopped() and short() for _ in range(20)])
+    left = len(os.listdir("/proc/self/fd")) - fds if fds else 0
+    print(ok, calls <= 1, left <= 2, flush=True)
+short()
+rows()
+if hasattr(os, "fork") and (pid := os.fork()) != 0:
+    os.waitpid(pid, 0)
+"""
+
+
+def test_calls_on_the_main_thread_share_one_watcher_for_ctrl_c() -> None:
+    """A call on the main thread starts no thread of its own to watch for Ctrl-C, which would
+    take longer than a short run. One that is stopped by Ctrl-C leaves nothing that could stop
+    the call after it."""
+    out = run_child(ONE_WATCHER, timeout=120)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout == "True True True\n"
+
+
 # A child whose threads have 256 KiB of stack: the program frees a 20,000-deep list, or recurses
 # through __repr__, from a run on such a thread, a session on one, or run_async on an executor
 # of them.

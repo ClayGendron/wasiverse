@@ -8,6 +8,7 @@ one stands in, to wasiverse.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import tomllib
@@ -25,12 +26,16 @@ def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None) -> str | None:
     """The cache folder `cache_dir=` names, else `$WASIVERSE_CACHE`, made absolute; None for the
     platform's default folder. A link in it is not followed here, since wasiverse judges each
     link where it is."""
-    if cache_dir is not None:
-        return str(Path(os.fspath(cache_dir)).absolute())
-    env = os.environ.get(_WASIVERSE_CACHE_ENV)
-    if env:
-        return str(Path(env).absolute())
-    return None
+    named = os.environ.get(_WASIVERSE_CACHE_ENV) if cache_dir is None else os.fspath(cache_dir)
+    if named is None or (cache_dir is None and not named):
+        return None
+    return _absolute(named, None if os.path.isabs(named) else os.getcwd())
+
+
+@functools.lru_cache(maxsize=64)
+def _absolute(path: str, working_folder: str | None) -> str:
+    """`path` made absolute. Every call names its cache folder, and most name the same one."""
+    return str(Path(path) if working_folder is None else Path(working_folder, path))
 
 
 class _Catalog(NamedTuple):
