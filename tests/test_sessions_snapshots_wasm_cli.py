@@ -243,13 +243,13 @@ def test_a_sync_tool_in_an_async_run_that_finished_is_never_called_timed_out(
             super().__init__(running)
             self.decided = threading.Event()
 
-        def start(self, work):  # type: ignore[no-untyped-def]
+        def start(self, work, thread):  # type: ignore[no-untyped-def]
             def held():  # type: ignore[no-untyped-def]
                 out = work()
                 self.decided.wait(2.0)
                 return out
 
-            super().start(held)
+            super().start(held, thread)
 
         def abandon(self, run, answer):  # type: ignore[no-untyped-def]
             abandoned.append(answer)

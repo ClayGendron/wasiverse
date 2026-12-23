@@ -6,9 +6,10 @@
  * references goes up and down each time an object is used, and a new object goes into whichever
  * small hole an old one left.
  *
- * So the image's own objects are made immortal: CPython leaves the count of such an object alone.
- * They live as long as the instance anyway, since the host throws it away whole. And the holes are
- * filled before the image is taken, so what a run makes lies together, on pages of its own.
+ * So most of the image's own objects are made immortal: CPython leaves the count of such an object
+ * alone. They live as long as the instance anyway, since the host throws it away whole. And the
+ * holes are filled before the image is taken, so what a run makes lies together, on pages of its
+ * own.
  *
  * This is for the image the build makes. A caller's snapshot holds a program's own objects, whose
  * finalizers wait for their last reference.
@@ -27,6 +28,41 @@
 #include "image_memory.h"
 
 static int keep(PyObject *op, void *unused);
+
+/* Whether an object may live for good. A program can put its own objects into a list, a dict, or an
+ * instance of a class, and can then let go of it, as it does when it puts a new list where an old
+ * one was. Such an object keeps its count, or what the program put into it would never go either.
+ * So only these are made immortal: what holds no object, what cannot be changed, and what modules
+ * and classes are made of. */
+static int
+may_live_for_good(PyObject *op)
+{
+    PyTypeObject *type = Py_TYPE(op);
+    return !PyType_IS_GC(type) || type == &PyTuple_Type || type == &PyFrozenSet_Type ||
+           PyModule_Check(op) || PyType_Check(op) || type == &PyFunction_Type ||
+           type == &PyCFunction_Type || type == &PyMethodDescr_Type ||
+           type == &PyClassMethodDescr_Type || type == &PyWrapperDescr_Type ||
+           type == &PyGetSetDescr_Type || type == &PyMemberDescr_Type ||
+           type == &PyProperty_Type || type == &PyStaticMethod_Type ||
+           type == &PyClassMethod_Type || type == &PyDictProxy_Type;
+}
+
+static void
+set_immortal(PyObject *op)
+{
+    if (!_Py_IsImmortal(op) && may_live_for_good(op)) {
+        _Py_SetImmortalUntracked(op);
+    }
+}
+
+/* The names of a module or of a class go when it goes, and those of the image never do. */
+static void
+keep_names(PyObject *names)
+{
+    if (names != NULL) {
+        _Py_SetImmortalUntracked(names);
+    }
+}
 
 static void
 keep_what_it_holds(PyObject *op)
@@ -65,7 +101,7 @@ static int
 keep(PyObject *op, void *unused)
 {
     if (!_Py_IsImmortal(op)) {
-        _Py_SetImmortalUntracked(op);
+        set_immortal(op);
         if (PyCode_Check(op) || (PyObject_IS_GC(op) && !_PyObject_GC_IS_TRACKED(op))) {
             keep_what_it_holds(op);
         }
@@ -76,8 +112,11 @@ keep(PyObject *op, void *unused)
 static int
 keep_tracked(PyObject *op, void *unused)
 {
-    if (!_Py_IsImmortal(op)) {
-        _Py_SetImmortalUntracked(op);
+    set_immortal(op);
+    if (PyModule_Check(op)) {
+        keep_names(PyModule_GetDict(op));
+    } else if (PyType_Check(op)) {
+        keep_names(((PyTypeObject *)op)->tp_dict);
     }
     keep_what_it_holds(op);
     return 1;

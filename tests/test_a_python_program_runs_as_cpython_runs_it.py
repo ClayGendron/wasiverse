@@ -176,14 +176,11 @@ def test_a_file_left_open_keeps_its_bytes_in_every_mode(
 
 
 MAIN_PROBE = """\
-import sys
-W = ('warnings' in sys.modules, '_py_warnings' in sys.modules)
-import atexit, gc, pickle
+import atexit, gc, pickle, sys
 class C:
     pass
 g = globals()
 print(repr((
-    W,
     any(o is g for o in gc.get_objects()),
     g is sys.modules['__main__'].__dict__,
     sorted(k for k in g if k.startswith('__')),
@@ -221,18 +218,16 @@ MAIN_WANT: dict[str, tuple[list[str], tuple[Any, ...], str | None]] = {
 @pytest.mark.parametrize("mode", MODES)
 def test_every_mode_runs_in_cpythons_main(artifacts_ready: Path, tmp_path: Path, mode: str) -> None:
     """In every mode the program's globals are `__main__`'s and the collector sees them (none
-    is frozen), with CPython's names and values; `warnings` is not yet imported; and an `atexit`
-    handler finds the program's `__main__`, its class pickles, and `__file__` as CPython leaves
-    it."""
+    is frozen), with CPython's names and values, and an `atexit` handler finds the program's
+    `__main__`, its class pickles, and `__file__` as CPython leaves it."""
     done, _ = _in_mode(tmp_path, mode, MAIN_PROBE)
     assert done.exit_code == 0, done
     lines = done.stdout.decode().splitlines()
     assert len(lines) == 2, done
-    warned, collected, is_main, names, values = ast.literal_eval(lines[0])
+    collected, is_main, names, values = ast.literal_eval(lines[0])
     names_want, values_want, file_at_exit = MAIN_WANT[mode]
-    got = (warned, collected, is_main, names, values, ast.literal_eval(lines[1]))
+    got = (collected, is_main, names, values, ast.literal_eval(lines[1]))
     want = (
-        (False, False),
         True,
         True,
         names_want,

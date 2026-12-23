@@ -2,8 +2,8 @@
 #ifndef WASIVERSE_IMAGE_MEMORY_H
 #define WASIVERSE_IMAGE_MEMORY_H
 
-/* Make every object the interpreter holds immortal, and take them all out of the collector's way.
- * -1 with no memory for it. */
+/* Make what the interpreter holds immortal, but for what a program can put its own objects into, and
+ * take it all out of the collector's way. -1 with no memory for it. */
 int keep_image_objects(void);
 
 /* Fill the small free blocks between the image's objects, so a run's own go side by side after

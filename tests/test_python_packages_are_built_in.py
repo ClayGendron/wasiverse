@@ -326,13 +326,14 @@ PREIMPORT = tuple(
 
 
 def test_a_run_starts_with_no_package_imported(artifacts_ready: Path) -> None:
-    """A run starts with the standard library's start-up modules and no package: what a program
-    did not import costs it nothing, and no package's state is shared from the start."""
+    """A run starts with modules of the standard library, the program's own half of the tools, and
+    no package: what a program did not import costs it nothing, and no package's state is shared
+    from the start."""
     got = python_json(START_PROBE)
     stdlib = set(got["stdlib"])
     packages = _archive_package_names(stdlib)
     assert {"numpy", "pandas"} <= packages, "the archive's package names were not found"
-    tops = {m.split(".", 1)[0] for m in got["modules"]}
+    tops = {m.split(".", 1)[0] for m in got["modules"]} - {"host"}
     foreign = sorted(t for t in tops if not _is_stdlib_or_programs(t, stdlib))
     assert foreign == [], f"modules at the start that are not the standard library's: {foreign}"
     assert [n for n in PREIMPORT if n not in got["modules"]] == []

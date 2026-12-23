@@ -807,7 +807,8 @@ def nested() -> int:
     return 1
 
 
-code = "from host import tools; tools.nested()"
+# The tool is answered as timed out just before the time limit, and the program then goes on to it.
+code = "from host import tools\ntry: tools.nested()\nexcept TimeoutError:\n while True: pass"
 print(wasiverse.run("python", ["-c", code], tools=[nested], timeout_s=2).stopped, flush=True)
 """
 

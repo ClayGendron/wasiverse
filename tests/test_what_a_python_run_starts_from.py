@@ -13,7 +13,7 @@ import wasiverse
 from wasiverse.tools import tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
-from tests._python_program_cases import python_json
+from tests._python_program_cases import python, python_json
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -46,6 +46,28 @@ def test_a_run_finds_no_trace_of_the_programs_the_build_ran(artifacts_ready: Pat
         "environment": ["HOME", "PYTHONTZPATH", "TMPDIR"],
         "arguments": ["-c"],
     }
+
+
+LET_GO = """
+import logging, weakref
+
+class Handler(logging.Handler):
+    pass
+
+handler = Handler()
+gone = weakref.ref(handler)
+root = logging.getLogger()
+root.addHandler(handler)
+root.removeHandler(handler)
+del handler
+print(gone() is None)
+"""
+
+
+def test_what_a_program_puts_into_the_start_and_takes_out_is_freed(artifacts_ready: Path) -> None:
+    """The start's own objects stay for the whole run. A list of them that the program changes and
+    then drops, as `logging` drops a logger's list of handlers, does not keep the program's."""
+    assert python(LET_GO).stdout == b"True\n"
 
 
 def _own_kib() -> int:
