@@ -214,7 +214,7 @@ impl NativeWasiverse {
         let opts = front_session::session_options(options, serve)?;
         let wv = Arc::clone(&self.inner);
         let session = py
-            .detach(move || wv.open_session(&program, opts))
+            .detach(move || front_session::unless_left(|| wv.open_session(&program, opts)))?
             .map_err(error_to_py)?;
         Ok(NativeDoorSession::new(session))
     }
@@ -244,7 +244,7 @@ impl NativeWasiverse {
         let mut opts = front_session::session_options(options, serve)?;
         if let Some(host) = on_host_call {
             opts.on_host_call = Some(OnHostCall::new(move |frame| {
-                Python::attach(|py| {
+                crate::callers_code::call(|py| {
                     let reply = host.call1(py, (PyBytes::new(py, frame),)).ok()?;
                     reply.extract::<Option<Vec<u8>>>(py).ok().flatten()
                 })
@@ -252,7 +252,7 @@ impl NativeWasiverse {
         }
         let wv = Arc::clone(&self.inner);
         let snap = py
-            .detach(move || wv.make_snapshot(&program, from, opts))
+            .detach(move || front_session::unless_left(|| wv.make_snapshot(&program, from, opts)))?
             .map_err(error_to_py)?;
         Ok(NativeSnapshot::from_core(snap))
     }

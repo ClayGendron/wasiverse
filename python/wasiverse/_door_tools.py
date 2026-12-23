@@ -11,6 +11,7 @@ finish, and reported to wasiverse's `running_calls()` when it does.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import json
 import threading
@@ -18,7 +19,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from wasiverse import _tool_schema
-from wasiverse._process import context_for_a_tool, process
+from wasiverse._process import process
 
 if TYPE_CHECKING:
     from wasiverse.tools import Tool, ToolCall, ToolRecord
@@ -109,6 +110,20 @@ class _Outcome:
         getattr(run, self.method)(*self.args)
 
 
+class _Left(_Outcome):
+    """A gate or a tool raised an exception that ends a program, `KeyboardInterrupt` or
+    `SystemExit`. It is no answer: the caller's own call raises it, and the run ends there."""
+
+    __slots__ = ("raised",)
+
+    def __init__(self, raised: BaseException) -> None:
+        super().__init__("")
+        self.raised = raised
+
+    def answer(self, run: Any) -> None:
+        raise self.raised
+
+
 def _gate_outcome(verdict: Any) -> _Outcome:
     if verdict is None or verdict is True:
         return _Outcome("answer_gate", True)
@@ -121,6 +136,8 @@ def _gate_outcome(verdict: Any) -> _Outcome:
 def _gate_raised(e: BaseException) -> _Outcome:
     from wasiverse.tools import ToolError
 
+    if isinstance(e, (KeyboardInterrupt, SystemExit)):
+        return _Left(e)
     if isinstance(e, ToolError):
         try:
             return _Outcome("answer_gate", False, _text(e))
@@ -132,6 +149,8 @@ def _gate_raised(e: BaseException) -> _Outcome:
 def _tool_raised(e: BaseException) -> _Outcome:
     from wasiverse.tools import ToolDenied, ToolError
 
+    if isinstance(e, (KeyboardInterrupt, SystemExit)):
+        return _Left(e)
     if isinstance(e, ToolError):
         denied = isinstance(e, ToolDenied)
         try:
@@ -247,7 +266,7 @@ class _Call:
         self.loop: Any = None
 
     def start(self, work: Callable[[], _Outcome]) -> None:
-        context = context_for_a_tool()
+        context = contextvars.copy_context()
 
         def target() -> None:
             try:

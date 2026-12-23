@@ -39,6 +39,9 @@ def tree(tmp_path: Path) -> Path:
         '[[package]]\nname = "ruff"\nversion = "0.14.1"\nsource = { registry = "pypi" }\n'
     )
     files["release/maturin.txt"] = "maturin==1.9.4 \\\n    --hash=sha256:00\n"
+    files["release/linker.txt"] = (
+        "ziglang==0.15.2 ; python_version > '3' \\\n    --hash=sha256:00\n"
+    )
     files[advisories.SUMS] = (
         "00  serde_core-1.0.229.crate\n00  wasi-0.14.2+wasi-0.2.4.crate\n"
         "00  markdown_it_py-4.3.0-py3-none-any.whl\n00  pillow-13.0.0.tar.gz\n"
@@ -63,10 +66,13 @@ def test_every_package_a_file_names_is_asked_about_and_none_of_our_own(tree: Pat
     assert asked["rust"] == ["serde_core@1.0.229", "wasi@0.14.2+wasi-0.2.4", "zip@2.6.1"]
     assert asked["pip"] == [
         "markdown-it-py@4.3.0",
+        "markdown.it.py@4.3.0",
+        "markdown_it_py@4.3.0",
         "maturin@1.9.4",
         "pillow@13.0.0",
         "python@3.15.2",
         "ruff@0.14.1",
+        "ziglang@0.15.2",
     ]
 
 
@@ -103,6 +109,11 @@ def test_an_accepted_fault_passes_until_it_no_longer_applies(tree: Path) -> None
         advisories.main(tree, lambda ecosystem, wanted: [])
 
 
+def test_a_withdrawn_advisory_is_no_fault(tree: Path) -> None:
+    withdrawn = {**FAULT, "withdrawn_at": "2026-01-01T00:00:00Z"}
+    advisories.main(tree, lambda ecosystem, wanted: [withdrawn])
+
+
 def test_an_accepted_fault_needs_a_reason(tree: Path) -> None:
     (tree / advisories.ACCEPTED).write_text("GHSA-aaaa-bbbb-cccc\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="an advisory and a reason"):
@@ -113,4 +124,5 @@ def test_the_tree_names_what_its_programs_hold() -> None:
     """The real files are read, so a lock that moves or changes its form is noticed."""
     names = {(ecosystem, name) for ecosystem, name, _ in advisories.packages(advisories.ROOT)}
     assert {("rust", "wasmtime"), ("rust", "pyo3"), ("pip", "pillow"), ("pip", "lxml")} <= names
+    assert {("pip", "maturin"), ("pip", "ziglang"), ("pip", "hatchling")} <= names
     assert ("rust", "wasiverse-core") not in names and ("pip", "wasiverse") not in names

@@ -75,7 +75,8 @@ fn two_files(second: &str, writes_in: &str) -> Vec<u8> {
   (data (i32.const 72) "b.txt")
   (data (i32.const 80) "A")
   (data (i32.const 88) "B")
-  (func (export "_initialize"))
+  (func (export "_initialize")
+    INITIALIZE)
   (func (export "host_alloc") (param $len i32) (result i32)
     (local $ptr i32)
     (local.set $ptr (global.get $heap))
@@ -121,6 +122,7 @@ fn two_files(second: &str, writes_in: &str) -> Vec<u8> {
     (if (i32.eq (local.get $ch) (i32.const 120)) (then (call $proc_exit (i32.const 3))))
     (if (i32.eq (local.get $ch) (i32.const 113)) (then (return (i32.const 263))))
     (i32.const 0)))"#
+    .replace("INITIALIZE", at("_initialize"))
     .replace("START", at("_start"))
     .replace("TURN", at("turn"))
     .replace("SHUTDOWN", at("shutdown"));
@@ -1340,6 +1342,74 @@ fn a_time_limit_during_a_turns_hand_over_stops_the_turn_timeout() {
 }
 
 #[test]
+fn a_caller_that_answers_a_file_event_out_of_time_stops_the_turn_timeout() {
+    // A caller that serves its mount from a loop of its own waits for `wait_limit`, which ends
+    // before the turn's time does. Its answer stops the turn at once, with an hour of its time
+    // left here, and the program reads nothing of it: no call follows but a close of each open
+    // file, with no commit. It is the same in the program's own write and in the hand-over, at
+    // its last file too.
+    let rows: [(&str, &str, &[&str]); 5] = [
+        ("n", "write a", &["close a keeps=false"]),
+        (
+            "n",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        (
+            "n",
+            "sync b",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        ("x", "close a", &["close b keeps=false"]),
+        ("x", "close b", &[]),
+    ];
+    for (code, at, after) in rows {
+        let ledger = Arc::new(Ledger::default());
+        let store = TempDir::new().unwrap();
+        let wv = front_door(store.path());
+        let session = wv
+            .open_session("duet", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(
+                    MountSource::Provider(ledger.clone()),
+                    "/work",
+                )];
+                opts
+            })
+            .unwrap();
+        let mut opts = TurnOptions::default();
+        opts.timeout = Some(Some(Duration::from_secs(3600)));
+        session.start(code, opts).unwrap();
+        let mut late = None;
+        let done = loop {
+            match session.step().unwrap() {
+                Next::Done(done) => break done,
+                Next::Event(Event::File { request, .. }) => {
+                    if late.is_none() && Ledger::call(&request) == at {
+                        let left = session.wait_limit().expect("the turn has a time limit");
+                        assert!(left > Duration::from_secs(3500), "{left:?}");
+                        late = Some(ledger.entries().len());
+                        session.answer(Answer::Timeout).unwrap();
+                    } else {
+                        session.answer(Answer::File(ledger.serve(request))).unwrap();
+                    }
+                }
+                Next::Event(other) => panic!("no other event is expected: {other:?}"),
+            }
+        };
+        let entries = ledger.entries();
+        let row = format!("{code} at {at}: {entries:?}");
+        assert_eq!(entries[late.unwrap()..], *after, "{row}");
+        assert_eq!(done.stopped, Some(StopReason::Timeout), "{row}");
+        assert_eq!(
+            session.ended_reason(),
+            Some(SessionEnd::Stopped(StopReason::Timeout)),
+            "{row}"
+        );
+    }
+}
+
+#[test]
 fn a_time_limit_that_passes_once_every_file_was_handed_over_stops_nothing() {
     // The last call of the hand-over answers late, and no file is left. Nothing was cut short,
     // so the turn ends as its program ended it.
@@ -1553,6 +1623,52 @@ fn a_mount_that_panics_at_a_close_leaves_no_file_of_another_mount_open() {
     );
     assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
     assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Stopped));
+}
+
+/// A mount that takes each open and fails each write, with words of its own.
+struct Failing;
+
+impl HandleFileProvider for Failing {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        match request {
+            FsRequest::Write { .. } => Err(FsError::fault(Errno::Io, "the store is gone")),
+            other => Kept::default().serve(other),
+        }
+    }
+}
+
+#[test]
+fn a_mount_that_fails_as_a_session_opens_is_in_the_first_turns_record() {
+    // The program writes two files as it starts, before any turn. No result comes of an opening,
+    // so its failures are the first turn's to tell, and no later turn's.
+    let store = TempDir::new().unwrap();
+    let early = two_files("/work", "_initialize");
+    let wv = front_door_of(store.path(), &[("early", early)]);
+    let session = wv
+        .open_session("early", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(Arc::new(Failing)),
+                "/work",
+            )];
+            opts
+        })
+        .unwrap();
+    let first = session.run("n", TurnOptions::default()).unwrap().files;
+    let said: Vec<_> = first
+        .faults
+        .iter()
+        .map(|f| (f.path.as_str(), f.error.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("/work/a.txt", "the store is gone"),
+            ("/work/b.txt", "the store is gone")
+        ]
+    );
+    let second = session.run("n", TurnOptions::default()).unwrap().files;
+    assert!(second.faults.is_empty(), "{second:?}");
 }
 
 /// Options that mount `work` at `/work` and `burk` at `/burk`.

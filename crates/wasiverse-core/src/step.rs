@@ -49,6 +49,8 @@ pub struct CancelHandle {
     /// The caller gave up the event it held and will answer no more. It is never cleared: the
     /// run, or the session, ends with it.
     given_up: Arc<AtomicBool>,
+    /// The time ran out on the caller's own code, as it answered an event.
+    timed_out: Arc<AtomicBool>,
     engine: Arc<Engine>,
 }
 
@@ -59,6 +61,7 @@ impl CancelHandle {
             closing: Arc::new(AtomicBool::new(false)),
             leaving: Arc::new(AtomicBool::new(false)),
             given_up: Arc::new(AtomicBool::new(false)),
+            timed_out: Arc::new(AtomicBool::new(false)),
             engine,
         }
     }
@@ -88,6 +91,14 @@ impl CancelHandle {
         self.cancel();
     }
 
+    /// Stop the program as its time limit does. A caller that waits for its own code stops the
+    /// wait a little before the limit, so that its answer is in time, and the program must not
+    /// go on for what is left.
+    pub fn time_out(&self) {
+        self.timed_out.store(true, Ordering::Release);
+        self.engine.increment_epoch();
+    }
+
     /// Stop the program for a close of its session.
     pub(crate) fn stop_for_close(&self) {
         self.closing.store(true, Ordering::Release);
@@ -111,6 +122,7 @@ impl CancelHandle {
         self.cancelled.store(false, Ordering::Release);
         self.closing.store(false, Ordering::Release);
         self.leaving.store(false, Ordering::Release);
+        self.timed_out.store(false, Ordering::Release);
     }
 }
 
@@ -296,6 +308,8 @@ pub struct StoreState {
     closing: Arc<AtomicBool>,
     /// The cancel is for a caller that leaves, as [`CancelHandle`] keeps it.
     leaving: Arc<AtomicBool>,
+    /// The time ran out on the caller's code, as [`CancelHandle`] keeps it.
+    timed_out: Arc<AtomicBool>,
     pub(crate) ticker: EpochTicker,
     pub(crate) deadline_tick: Option<u64>,
     pub(crate) deadline_instant: Option<Instant>,
@@ -324,6 +338,7 @@ impl StoreState {
             cancelled: Arc::clone(&cancel.cancelled),
             closing: Arc::clone(&cancel.closing),
             leaving: Arc::clone(&cancel.leaving),
+            timed_out: Arc::clone(&cancel.timed_out),
             ticker,
             deadline_tick: None,
             deadline_instant: None,
@@ -361,8 +376,10 @@ impl StoreState {
 
     /// Whether the time the program was given, for its run, its turn, or its shutdown, is out.
     pub(crate) fn out_of_time(&self) -> bool {
-        self.deadline_tick
-            .is_some_and(|target| self.ticker.current_tick() >= target)
+        self.timed_out.load(Ordering::Acquire)
+            || self
+                .deadline_tick
+                .is_some_and(|target| self.ticker.current_tick() >= target)
             || self.deadline_instant.is_some_and(|at| Instant::now() >= at)
     }
 

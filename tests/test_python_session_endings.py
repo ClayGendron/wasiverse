@@ -1086,10 +1086,7 @@ def test_a_turn_its_caller_leaves_by_an_interrupt_keeps_only_what_was_handed_ove
         s.run("1")
     assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
     after = source.log[[e[0] for e in source.log].index("interrupted") + 1 :]
-    if isinstance(source, AsyncStagingHandles):
-        # Its close cannot be awaited on the thread that leaves, so it is told nothing.
-        assert after == [], source.log
-    elif isinstance(source, StagingHandles):
+    if isinstance(source, StagingHandles):
         assert after == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
         assert source.staged == {}, source.log
     else:
@@ -1145,9 +1142,8 @@ def test_a_turn_a_timeout_cancels_ends_with_the_session_and_keeps_none_of_its_fi
 ) -> None:
     """`asyncio.wait_for` gives up on a turn with two mount files open, while its program spins
     or while an async provider waits in the turn's hand-over. The session ends `closed` as the
-    timeout is raised, and neither file keeps the turn's bytes: a provider by handle that can be
-    called on the leaving thread is told to close each with no commit, and a path provider's
-    staged bytes are let go of."""
+    timeout is raised, and neither file keeps the turn's bytes: a provider by handle is told to
+    close each with no commit, and a path provider's staged bytes are let go of."""
     make, code = TIMEOUTS[case]
     source: Any = make()
     opened = wasiverse.stats()["sessions_open"]
@@ -1164,10 +1160,10 @@ def test_a_turn_a_timeout_cancels_ends_with_the_session_and_keeps_none_of_its_fi
     with pytest.raises(wasiverse.SessionEnded):
         s.run("1")
     assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
-    if type(source) is StagingHandles:
+    if isinstance(source, StagingHandles):
         closes = [e for e in source.log if e[0] == "close"]
         assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
-    elif not isinstance(source, StagingHandles):
+    else:
         assert _staged(s) == (0, 0)
 
 
@@ -1321,9 +1317,7 @@ def test_a_caller_that_leaves_at_the_last_files_hand_over_commits_nothing(
     if isinstance(source, LeavingHandles):
         assert [e for e in after if e[0] != "close"] == [("sync", "/b.txt", None)] * (not inside)
         closes = [e for e in after if e[0] == "close"]
-        if mix == "none":
-            assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
-        assert all(commit is False for _, _, commit in closes), source.log
+        assert closes == [("close", "/a.txt", False), ("close", "/b.txt", False)], source.log
         assert source.files == {"/a.txt": b"", "/b.txt": b""}, source.log
     else:
         assert after == [("write", "/b.txt", b"turn wrote b")] * (not inside), source.log
@@ -1436,10 +1430,9 @@ def test_a_run_its_caller_leaves_commits_nothing_after_and_closes_its_open_files
         path: b"turn wrote " + path[1:2].encode() if path in kept else b""
         for path in ("/x.txt", "/a.txt", "/b.txt")
     }, source.log
-    if not asynchronous:
-        closed = [path for _, path, _ in after]
-        assert sorted(closed) == sorted({"/x.txt", "/a.txt", "/b.txt"} - kept), source.log
-        assert source.staged == {}, source.log
+    closed = [path for _, path, _ in after]
+    assert sorted(closed) == sorted({"/x.txt", "/a.txt", "/b.txt"} - kept), source.log
+    assert source.staged == {}, source.log
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["blocking", "async def"])
