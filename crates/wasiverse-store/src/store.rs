@@ -201,7 +201,7 @@ impl ArtifactStore {
     ) -> Result<Vec<u8>, Error> {
         use std::io::Read;
         let path = self.local_path_for(program, file);
-        let f = File::open(&path)
+        let f = open_named(&path)
             .map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))?;
         let mut bytes = Vec::new();
         f.take(file.size_bytes.saturating_add(1))
@@ -336,7 +336,7 @@ impl ArtifactStore {
             }
             let dest = self.local_path_for(program, file);
             // A file another download put in place, or one left from before, is checked and used.
-            if let Ok(existing) = File::open(&dest)
+            if let Ok(existing) = open_named(&dest)
                 && let Ok(actual) = sha256_reader(existing, &file.asset_name)
                 && actual == file.sha256
             {
@@ -366,8 +366,17 @@ impl ArtifactStore {
     }
 }
 
+/// Open a path a caller named, or one below a folder a caller named. On Unix a terminal there does
+/// not become this process's own.
+pub(crate) fn open_named(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOCTTY);
+    options.read(true).open(path)
+}
+
 fn open(path: &Path) -> Result<File, Error> {
-    File::open(path).map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))
+    open_named(path).map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))
 }
 
 /// Read the file `handle` is open on whole, check it against its pin, and give the handle back at

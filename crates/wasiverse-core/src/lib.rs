@@ -340,11 +340,10 @@ impl SandboxEngine {
         if effective_ctx.explicit_cache_dir.is_none() {
             effective_ctx.explicit_cache_dir = self.module_cache.cache_dir().map(Path::to_path_buf);
         }
-        let (guard, judged_ids) =
-            grants::judge_host_grants_with_identities(grants, &effective_ctx)?;
+        let (guard, judged) = grants::judge_host_grants_with_identities(grants, &effective_ctx)?;
         let mut mounts = Vec::with_capacity(grants.len());
-        for (g, judged_id) in grants.iter().zip(judged_ids.iter()) {
-            let dir_fs =
+        for (g, judged_grant) in grants.iter().zip(judged.iter()) {
+            let mut dir_fs =
                 wasi_p1::HostDirFs::open_ambient(&g.host_path, g.writable).map_err(|e| {
                     CoreError::InvalidGrant(format!(
                         "failed opening host grant '{}': {e}",
@@ -357,11 +356,14 @@ impl SandboxEngine {
                     g.host_path.display()
                 ))
             })?;
-            if opened_dev != judged_id.device || opened_ino != judged_id.inode {
+            if opened_dev != judged_grant.id.device || opened_ino != judged_grant.id.inode {
                 return Err(CoreError::InvalidGrant(format!(
                     "host grant '{}' changed between validation and open",
                     g.host_path.display()
                 )));
+            }
+            if let Some(prefix) = &judged_grant.hides {
+                dir_fs = dir_fs.hiding(prefix);
             }
             if g.guest_path == "/" && g.writable {
                 use wasi_p1::HandleFs;

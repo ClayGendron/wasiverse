@@ -50,9 +50,10 @@ pub struct GrantJudgeContext {
 
 /// The folder private roots are made in, and how a root there is named.
 ///
-/// No grant, read-only or writable, may be that folder or a folder above it, because the program
-/// would see every run's private root there. Nor may a grant be, or be inside, a folder there
-/// whose name marks it as a root, save the run's own. Any other folder inside may be granted.
+/// No grant may be that folder, and no writable grant a folder above it, because the program would
+/// reach every run's private root there. A read-only grant of a folder above it hides each name
+/// that marks a root. Nor may a grant be, or be inside, a folder there whose name marks it as a
+/// root, save the run's own. Any other folder inside may be granted.
 #[derive(Debug, Clone)]
 pub struct PrivateRoots {
     pub folder: PathBuf,
@@ -133,8 +134,7 @@ fn walk_private_roots(
 /// - writable, a folder above the folder private roots are made in, through which the program
 ///   could change or remove them.
 ///
-/// A read-only grant of a folder above is the caller's choice to show the program every file it
-/// holds, other runs' private roots among them.
+/// A read-only grant of a folder above is allowed, and hides the private roots there.
 fn check_reaches_no_private_root(
     grant: &HostGrant,
     walked: &WalkedPath,
@@ -304,13 +304,20 @@ pub fn judge_host_grants(
     Ok(guard)
 }
 
+/// A grant that was judged: the folder it is, and what it must hide.
+pub struct JudgedGrant {
+    pub id: FileIdentity,
+    /// The start of every private root's name, where the grant holds the folder they are made in.
+    pub hides: Option<String>,
+}
+
 /// Validate host grants, register active writable grant identities, and return the exact verified
 /// OS `FileIdentity` for each grant (in input order) so callers can verify the opened directory
 /// handle matches the judged identity without a check-to-open race.
 pub fn judge_host_grants_with_identities(
     grants: &[HostGrant],
     ctx: &GrantJudgeContext,
-) -> Result<(ActiveGrantGuard, Vec<FileIdentity>), CoreError> {
+) -> Result<(ActiveGrantGuard, Vec<JudgedGrant>), CoreError> {
     let protected = collect_protected_dirs(ctx)?;
     // A call with no grant has nothing to judge, so a folder that cannot be walked stops no such
     // call.
@@ -405,7 +412,29 @@ pub fn judge_host_grants_with_identities(
         }
     }
 
-    register_judged(&final_entries)
+    let hidden = final_entries
+        .iter()
+        .map(|(_, walked)| names_to_hide(walked, private_roots.as_ref()));
+    let hidden: Vec<Option<String>> = hidden.collect();
+    let (guard, ids) = register_judged(&final_entries)?;
+    Ok((
+        guard,
+        ids.into_iter()
+            .zip(hidden)
+            .map(|(id, hides)| JudgedGrant { id, hides })
+            .collect(),
+    ))
+}
+
+/// The start of every private root's name, when the grant is of a folder that holds the folder
+/// they are made in.
+fn names_to_hide(grant: &WalkedPath, place: Option<&WalkedPrivateRoots<'_>>) -> Option<String> {
+    let place = place?;
+    place
+        .walked
+        .iter()
+        .any(|folder| at_or_above(grant, folder))
+        .then(|| place.roots.name_prefix.clone())
 }
 
 /// Register the writable folders of the grants that were judged, and return every folder's identity.

@@ -13,7 +13,6 @@ import os
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from wasiverse import _door_tools, _drive, _run
@@ -115,7 +114,10 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
 def _load_wasm_bytes(wasm: bytes | str) -> bytes:
     if isinstance(wasm, bytes):
         return wasm
-    return Path(wasm).read_bytes()
+    # A terminal the path names must not become this process's own.
+    no_terminal = getattr(os, "O_NOCTTY", 0)
+    with open(wasm, "rb", opener=lambda path, flags: os.open(path, flags | no_terminal)) as f:
+        return f.read()
 
 
 def _start_wasm(door: Any, call: _WasmCall, opts: dict[str, Any]) -> Any:

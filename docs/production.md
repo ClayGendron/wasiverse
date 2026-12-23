@@ -308,7 +308,7 @@ wasiverse holds a program to the grants and limits you give it. Choosing them is
 - **Grant the smallest folders you can, read-only.** Make a grant writable only when the program must write, and point it at a folder made for that run.
 - **Check what a granted folder holds.** A hard link in a granted folder serves its file wherever that file lives, and a writable grant can change it.
 - **Treat what a program leaves behind as untrusted.** A file or a symbolic link it wrote in a writable folder is the model's work. Read it as you read the model's code. Open its files with a call that does not follow symbolic links.
-- **Limit the disk a writable grant can fill.** wasiverse counts file calls, not bytes written. Put a writable grant on a volume with a quota, or check its size after each run.
+- **Limit the disk a writable grant can fill.** wasiverse counts file calls, not bytes written. Put a writable grant on a volume with a quota, or check its size after each run. A private root is in the temporary folder, so point `TMPDIR` at such a volume too.
 - **Keep each tool's rights small.** A tool runs in your application with your application's rights. Give it only what its job needs, check what each argument means, and put your policy in a gate.
 - **Give each tool a timeout, and write it so that it can stop on its own.** wasiverse cannot stop it for you.
 - **Read what comes out before it acts on anything.** A program's output, its files, and a tool's answer are text a model or a person will read. A tool's answer can carry text from outside, and a model may follow instructions in it.

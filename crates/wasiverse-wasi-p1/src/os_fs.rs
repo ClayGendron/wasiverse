@@ -54,7 +54,34 @@ struct HostHandleTable {
 pub struct HostDirFs {
     root: Dir,
     writable: bool,
+    hidden: Option<HiddenNames>,
     handles: Mutex<HostHandleTable>,
+}
+
+/// The start, in lower case, of the names a mount hides.
+struct HiddenNames(String);
+
+impl HiddenNames {
+    fn hides(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        name.starts_with(&self.0) || (cfg!(windows) && self.is_short_name(&name))
+    }
+
+    /// Whether `name`, in lower case, could be the second, short name Windows keeps for a hidden
+    /// one: its first six letters, or its first two and four digits of a hash, then `~` and a
+    /// number.
+    fn is_short_name(&self, name: &str) -> bool {
+        let Some((stem, number)) = name.split_once('~') else {
+            return false;
+        };
+        let start = |n: usize| self.0.chars().take(n).collect::<String>();
+        !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+            && (stem == start(6)
+                || (stem.len() == 6
+                    && stem.starts_with(&start(2))
+                    && stem[2..].chars().all(|c| c.is_ascii_hexdigit())))
+    }
 }
 
 impl HostDirFs {
@@ -63,6 +90,7 @@ impl HostDirFs {
         Self {
             root: dir,
             writable,
+            hidden: None,
             handles: Mutex::new(HostHandleTable {
                 next_handle: 1,
                 handles: BTreeMap::new(),
@@ -85,6 +113,42 @@ impl HostDirFs {
 
     pub fn into_arc(self) -> Arc<dyn HandleFs> {
         Arc::new(self)
+    }
+
+    /// Hide every file and folder whose name starts with `prefix`, in any case, wherever it is
+    /// below the root. A path to one, or to anything inside one, finds nothing, and no listing
+    /// names one. A hidden name reached through a link is hidden too.
+    pub fn hiding(mut self, prefix: &str) -> Self {
+        self.hidden = Some(HiddenNames(prefix.to_lowercase()));
+        self
+    }
+
+    /// Refuse `path` as missing where it reaches a hidden name. `follow` says whether a link at
+    /// its last name is followed.
+    fn check_not_hidden(&self, path: &str, follow: bool) -> Result<(), FsError> {
+        let Some(hidden) = &self.hidden else {
+            return Ok(());
+        };
+        let reaches = |path: &Path| {
+            path.components()
+                .any(|part| hidden.hides(&part.as_os_str().to_string_lossy()))
+        };
+        // Where the links on the way lead is looked at too. A path that leads nowhere is left to
+        // the call itself, which gives its own error.
+        let followed = match path.rsplit_once('/') {
+            _ if follow => path,
+            Some((folder, _)) => folder,
+            None => "",
+        };
+        let leads_to_one = !followed.is_empty()
+            && self
+                .root
+                .canonicalize(followed)
+                .is_ok_and(|real| reaches(&real));
+        if leads_to_one || reaches(Path::new(path)) {
+            return Err(FsError::errno(Errno::NoEnt));
+        }
+        Ok(())
     }
 
     fn insert_handle(&self, entry: OpenHostHandle) -> FsHandle {
@@ -205,6 +269,7 @@ impl HandleFs for HostDirFs {
         fd_flags: FdFlags,
     ) -> Result<OpenedHandle, FsError> {
         check_host_path(path)?;
+        self.check_not_hidden(path, follow_symlinks)?;
         let needs_write =
             access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append;
         if needs_write && !self.writable {
@@ -294,6 +359,11 @@ impl HandleFs for HostDirFs {
             return Err(FsError::errno(Errno::Nxio));
         }
 
+        // The open itself cannot ask to append, since one that also empties the file may not.
+        if fd_flags.append {
+            set_appends(&std_file, true)?;
+        }
+
         let stat = std_file_to_stat(&std_file, &meta)?;
         let handle = self.insert_handle(OpenHostHandle::File(Arc::new(HostFileHandle {
             file: Mutex::new(std_file),
@@ -335,12 +405,15 @@ impl HandleFs for HostDirFs {
         }
         let append = *fh.append.lock().unwrap();
         let mut file = fh.file.lock().unwrap();
-        let from = match target {
-            WriteTarget::At(off) if !append => SeekFrom::Start(off),
-            _ => SeekFrom::End(0),
-        };
-        file.seek(from).map_err(io_error_to_fs_error)?;
-        file.write_all(data).map_err(io_error_to_fs_error)?;
+        match target {
+            WriteTarget::At(off) if !append => {
+                file.seek(SeekFrom::Start(off))
+                    .map_err(io_error_to_fs_error)?;
+                file.write_all(data)
+            }
+            _ => append_all(&mut file, data),
+        }
+        .map_err(io_error_to_fs_error)?;
         Ok(data.len() as u64)
     }
 
@@ -359,7 +432,9 @@ impl HandleFs for HostDirFs {
 
     fn set_flags(&self, handle: FsHandle, fd_flags: FdFlags) -> Result<(), FsError> {
         if let OpenHostHandle::File(f) = self.handle(handle)? {
-            *f.append.lock().unwrap() = fd_flags.append;
+            let mut append = f.append.lock().unwrap();
+            set_appends(&f.file.lock().unwrap(), fd_flags.append)?;
+            *append = fd_flags.append;
         }
         Ok(())
     }
@@ -419,6 +494,13 @@ impl HandleFs for HostDirFs {
                 let Some(name) = name_os.to_str() else {
                     continue;
                 };
+                if self
+                    .hidden
+                    .as_ref()
+                    .is_some_and(|hidden| hidden.hides(name))
+                {
+                    continue;
+                }
                 let file_type = match entry.file_type() {
                     Ok(ft) => cap_file_type_to_wasi(&ft),
                     Err(_) => FileType::Unknown,
@@ -458,6 +540,7 @@ impl HandleFs for HostDirFs {
 
     fn stat_path(&self, path: &str, follow_symlinks: bool) -> Result<FileStat, FsError> {
         check_host_path(path)?;
+        self.check_not_hidden(path, follow_symlinks)?;
         let meta = if path.is_empty() {
             self.root.dir_metadata().map_err(io_error_to_fs_error)?
         } else if follow_symlinks {
@@ -610,6 +693,7 @@ impl HandleFs for HostDirFs {
 
     fn readlink(&self, path: &str) -> Result<String, FsError> {
         check_host_path(path)?;
+        self.check_not_hidden(path, false)?;
         if path.is_empty() {
             return Err(FsError::errno(Errno::Inval));
         }
@@ -750,6 +834,47 @@ fn io_error_to_fs_error(err: std::io::Error) -> FsError {
     FsError::errno(Errno::from_io_error(&err))
 }
 
+/// Set whether each write to `file` goes to its end, wherever that is as the write is made. On
+/// Windows no such setting is kept, and [`append_all`] asks for it at each write.
+fn set_appends(file: &StdFile, append: bool) -> Result<(), FsError> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        let set = |e: rustix::io::Errno| io_error_to_fs_error(e.into());
+        let mut flags = fcntl_getfl(file).map_err(set)?;
+        flags.set(OFlags::APPEND, append);
+        fcntl_setfl(file, flags).map_err(set)?;
+    }
+    #[cfg(not(unix))]
+    let _ = (file, append);
+    Ok(())
+}
+
+/// Write `data` at the end of `file`, as one step with finding the end, so what another process
+/// or another run appends at the same time is kept.
+fn append_all(file: &mut StdFile, mut data: &[u8]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        // Windows reads this offset as the end of the file at the moment of the write.
+        const AT_THE_END: u64 = u64::MAX;
+        while !data.is_empty() {
+            match file.seek_write(data, AT_THE_END) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(n) => data = &data[n..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(std::mem::take(&mut data))
+    }
+}
+
 fn std_file_to_stat(file: &StdFile, meta: &std::fs::Metadata) -> Result<FileStat, FsError> {
     #[cfg(windows)]
     {
@@ -765,15 +890,14 @@ fn std_metadata_to_stat(meta: &std::fs::Metadata) -> FileStat {
     let file_type = std_file_type_to_wasi(&meta.file_type());
     let atim_ns = system_time_to_ns(meta.accessed().ok());
     let mtim_ns = system_time_to_ns(meta.modified().ok());
-    let ctim_ns = system_time_to_ns(meta.created().ok()).max(mtim_ns);
-
     #[cfg(unix)]
-    let (dev, ino, nlink) = {
+    let (dev, ino, nlink, ctim_ns) = {
         use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino(), meta.nlink())
+        let ctim_ns = unix_time_to_ns(meta.ctime(), meta.ctime_nsec());
+        (meta.dev(), meta.ino(), meta.nlink(), ctim_ns)
     };
     #[cfg(not(unix))]
-    let (dev, ino, nlink) = (1, 1, 1);
+    let (dev, ino, nlink, ctim_ns) = (1, 1, 1, mtim_ns);
     FileStat {
         dev,
         ino,
@@ -793,18 +917,20 @@ fn cap_metadata_to_stat(meta: &Metadata) -> FileStat {
     };
     let atim_ns = ns(meta.accessed()).unwrap_or(0);
     let mtim_ns = ns(meta.modified()).unwrap_or(0);
-    let ctim_ns = ns(meta.created()).unwrap_or(mtim_ns);
-
     #[cfg(unix)]
-    let (dev, ino, nlink) = {
+    let (dev, ino, nlink, ctim_ns) = {
         use cap_std::fs::MetadataExt;
-        (meta.dev(), meta.ino(), meta.nlink())
+        let ctim_ns = unix_time_to_ns(meta.ctime(), meta.ctime_nsec());
+        (meta.dev(), meta.ino(), meta.nlink(), ctim_ns)
     };
+    // The time a file last changed in any way is not to be had here, so the time its bytes did
+    // stands for it.
     #[cfg(windows)]
-    let (dev, ino, nlink) = (
+    let (dev, ino, nlink, ctim_ns) = (
         u64::from(_WindowsByHandle::volume_serial_number(meta).unwrap_or(1)),
         _WindowsByHandle::file_index(meta).unwrap_or(1),
         u64::from(_WindowsByHandle::number_of_links(meta).unwrap_or(1)),
+        mtim_ns,
     );
     FileStat {
         dev,
@@ -868,6 +994,12 @@ fn cap_file_type_to_wasi(ft: &cap_std::fs::FileType) -> FileType {
     }
 }
 
+#[cfg(unix)]
+fn unix_time_to_ns(seconds: i64, nanos: i64) -> u64 {
+    let nanos = i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
+    u64::try_from(nanos.max(0)).unwrap_or(u64::MAX)
+}
+
 fn system_time_to_ns(t: Option<SystemTime>) -> u64 {
     t.and_then(|st| st.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
@@ -881,4 +1013,24 @@ fn fallback_ino(name: &str) -> u64 {
         h = h.wrapping_mul(0x100000001b3);
     }
     if h == 0 { 1 } else { h }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HiddenNames;
+
+    #[test]
+    fn a_short_name_windows_could_give_a_hidden_folder_is_known() {
+        let hidden = HiddenNames("wasiverse-root-".to_string());
+        for name in ["wasive~1", "wasive~12", "wa3f0b~1", "wa00ff~2"] {
+            assert!(hidden.is_short_name(name), "{name}");
+        }
+        for name in [
+            "wasive", "wasive~", "wasive~x", "wasiv~1", "wa3g0b~1", "wé3f0~1", "docume~1", "~1",
+        ] {
+            assert!(!hidden.is_short_name(name), "{name}");
+        }
+        assert!(hidden.hides("Wasiverse-Root-1-2-0"));
+        assert!(!hidden.hides("wasiverse-rooms"));
+    }
 }

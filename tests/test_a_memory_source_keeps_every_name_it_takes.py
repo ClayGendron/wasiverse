@@ -76,6 +76,38 @@ def test_content_is_bytes_or_text_and_anything_else_is_refused_by_name() -> None
         assert str(info.value) == f'a MemorySource\'s file "a/b" must be bytes or text, not {kind}'
 
 
+# Python alone has text that spells a character as two surrogates, or a byte as one, as
+# `os.fsdecode` does for a name on disk that is not UTF-8.
+@pytest.mark.parametrize(
+    ("text", "holds"),
+    [
+        ("\ud83d\ude00", "a surrogate pair, where text holds the one character it stands for"),
+        ("a\ud83d\udc80b", "a surrogate pair, where text holds the one character it stands for"),
+        ("caf\udce9", "the byte 0xe9, which is not UTF-8"),
+        ("x\udc80\ud800", "the byte 0x80, which is not UTF-8"),
+    ],
+)
+def test_text_python_alone_can_hold_is_refused_for_what_it_is(text: str, holds: str) -> None:
+    spelt = "".join(c if c.isascii() else f"\\u{ord(c):04x}" for c in text)
+    with pytest.raises(ValueError) as info:
+        MemorySource({text: b"1"})
+    assert str(info.value) == f'a MemorySource\'s file "{spelt}" holds {holds}'
+    with pytest.raises(ValueError) as info:
+        MemorySource({}, dirs=[text])
+    assert str(info.value) == f'a MemorySource\'s folder "{spelt}" holds {holds}'
+    with pytest.raises(ValueError) as info:
+        MemorySource({"t": text})
+    assert str(info.value) == f'a MemorySource\'s file "t" is text with {holds}'
+
+
+def test_a_memoryview_let_go_of_is_refused_by_the_files_name() -> None:
+    view = memoryview(b"bytes")
+    view.release()
+    with pytest.raises(ValueError) as info:
+        MemorySource({"ok": b"1", "gone": view})
+    assert str(info.value) == 'a MemorySource\'s file "gone" is a memoryview that was released'
+
+
 def test_a_change_to_what_the_caller_gave_never_reaches_the_source() -> None:
     data = bytearray(b"before")
     files: dict[str, Any] = {"f": data}

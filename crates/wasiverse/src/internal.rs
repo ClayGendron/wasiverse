@@ -25,6 +25,7 @@ pub use crate::store::{default_store, system_cache_folder};
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
+pub use wasiverse_core::platform::read_file_text;
 pub use wasiverse_store::ArtifactStore;
 /// The longest part of a name, in bytes, that a program can open: a binding's memory source
 /// refuses a longer one when it is made.

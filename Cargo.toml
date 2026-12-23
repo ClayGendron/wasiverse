@@ -51,6 +51,7 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 cap-std = "3"
 cap-primitives = "3"
+rustix = { version = "1", features = ["fs"] }
 getrandom = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 zstd = "0.13"

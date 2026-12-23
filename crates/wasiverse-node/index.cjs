@@ -1136,7 +1136,9 @@ function readWasm(wasm) {
     // A file that cannot be read is refused as a catalog file that cannot be read is, with the
     // library's code, and the system's error kept as its cause.
     try {
-      return fs.readFileSync(wasm);
+      // A terminal the path names must not become this process's own.
+      const { O_RDONLY, O_NOCTTY = 0 } = fs.constants;
+      return fs.readFileSync(wasm, { flag: O_RDONLY | O_NOCTTY });
     } catch (err) {
       throw Object.assign(invalid(`cannot read the WebAssembly file ${wasm}: ${errorMessageOf(err)}`, Error), { cause: err });
     }

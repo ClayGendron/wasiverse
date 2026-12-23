@@ -31,7 +31,7 @@ pub fn load_manifest(path: Option<&Path>) -> Result<(CatalogManifest, bool), Str
             .map(|m| (m, false))
             .map_err(|e| format!("failed to parse the built-in catalog: {e}")),
         Some(p) => {
-            let text = std::fs::read_to_string(p)
+            let text = wasiverse_core::platform::read_file_text(p)
                 .map_err(|e| format!("cannot read the catalog '{}': {e}", p.display()))?;
             CatalogManifest::from_toml_str(&text)
                 .map(|m| (m, true))

@@ -440,7 +440,7 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
 }
 
 fn run_arbitrary_wasm(wv: &Wasiverse, opts: &RunOpts, wasm_path: &Path) -> u8 {
-    let wasm_bytes = match std::fs::read(wasm_path) {
+    let wasm_bytes = match wasiverse_core::platform::read_file_bytes(wasm_path) {
         Ok(b) => b,
         Err(e) => {
             errln!("error: cannot read '{}': {e}", wasm_path.display());

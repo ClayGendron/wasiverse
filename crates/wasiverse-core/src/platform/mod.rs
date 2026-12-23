@@ -336,6 +336,14 @@ pub fn open_readonly_file(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Read a caller-supplied file of text via [`open_readonly_file`].
+pub fn read_file_text(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    open_readonly_file(path)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// Read all bytes of a caller-supplied file via [`open_readonly_file`].
 pub fn read_file_bytes(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;

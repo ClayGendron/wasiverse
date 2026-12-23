@@ -172,7 +172,7 @@ wasiverse.download("jq")
 done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 ```
 
-- `wasiverse download jq python` fetches programs ahead of time. `wasiverse catalog` lists the catalog, the list of programs built into each package.
+- `wasiverse download jq python` fetches programs ahead of time. `wasiverse catalog` lists the catalog, the list of programs built into each package. [The Store](store.md#the-store) says how long a download waits before it gives up.
 - `--no-download` turns first-run fetching off. A missing program then exits with status 3 and says how to get it.
 
 [Environment Variables](store.md#environment-variables) lists the variables that turn fetching off, name a mirror, and name another store.

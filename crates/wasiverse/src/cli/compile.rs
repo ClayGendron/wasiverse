@@ -231,7 +231,7 @@ fn compile_to_out(
         }
     };
     let failed = |e: String| (1, e);
-    let wasm_bytes = std::fs::read(wasm_path)
+    let wasm_bytes = wasiverse_core::platform::read_file_bytes(wasm_path)
         .map_err(|e| failed(format!("cannot read '{}': {e}", wasm_path.display())))?;
     // Compiling a file of the caller's own costs as much here as before a run, so it is held to
     // the same limits.

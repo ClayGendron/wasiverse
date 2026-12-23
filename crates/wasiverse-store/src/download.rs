@@ -159,7 +159,10 @@ fn mismatch(asset: &str, expected: &str, actual: &str) -> Error {
 }
 
 /// How long a download waits to connect.
+#[cfg(not(test))]
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const CONNECT_WAIT: Duration = Duration::from_millis(500);
 
 /// How long a download waits for the server to answer, once connected.
 #[cfg(not(test))]
@@ -180,10 +183,12 @@ fn body_wait(wire_limit: u64) -> Duration {
 }
 
 /// The client that fetches `asset_url`, which may send at most `wire_limit` bytes. A download that
-/// begins on HTTPS stays on it, wherever a redirect leads.
+/// begins on HTTPS stays on it, wherever a redirect leads. The waits hold for each server a
+/// redirect leads to, and one time holds for the whole of it.
 fn client_for(asset_url: &str, wire_limit: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(asset_url.starts_with("https://"))
+        .timeout_global(Some(CONNECT_WAIT + ANSWER_WAIT + body_wait(wire_limit)))
         .timeout_connect(Some(CONNECT_WAIT))
         .timeout_recv_response(Some(ANSWER_WAIT))
         .timeout_recv_body(Some(body_wait(wire_limit)))
@@ -204,7 +209,7 @@ fn open_asset(
     match source_base {
         Source::Folder(dir) => {
             let path = dir.join(&file.asset_name);
-            let f = File::open(&path).map_err(|e| {
+            let f = crate::store::open_named(&path).map_err(|e| {
                 Error::Download(format!(
                     "cannot read '{}' from '{}': {e}",
                     file.asset_name,
@@ -517,6 +522,7 @@ fn is_temp_suffix(rest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn the_host_of_a_base_url_keeps_its_port() {
@@ -648,6 +654,54 @@ mod tests {
                 "waited {waited:?}"
             );
         }
+    }
+
+    /// A server that answers each request in time, and each time with a redirect to itself, would
+    /// hold a download for as many waits as the client follows redirects.
+    #[test]
+    fn a_files_download_has_one_time_for_all_its_redirects() {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/demo.wasm", listener.local_addr().unwrap());
+        let (to, stop) = (url.clone(), std::sync::Arc::new(AtomicBool::new(false)));
+        let stopped = std::sync::Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut lines = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while lines.read_line(&mut line).unwrap_or(0) > 2 {
+                    line.clear();
+                }
+                std::thread::sleep(ANSWER_WAIT * 4 / 5);
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        let content = b"the program's bytes";
+        let file = ArtifactFile {
+            asset_name: "demo.wasm".into(),
+            compressed_sha256: None,
+            compressed_size_bytes: None,
+            ..zst_file(content, content)
+        };
+        let mut report = |_: u64, _: u64| {};
+        let mut progress = Progress::new(content.len() as u64, &mut report);
+        let began = std::time::Instant::now();
+        let err = fetch_to_vec(&Source::Url, &url, &file, &mut progress).unwrap_err();
+        let waited = began.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        drop(std::net::TcpStream::connect(
+            url.trim_start_matches("http://")
+                .trim_end_matches("/demo.wasm"),
+        ));
+        server.join().unwrap();
+        assert!(err.to_string().contains("timeout"), "{err}");
+        assert!(waited < Duration::from_secs(3), "waited {waited:?}");
     }
 
     #[test]

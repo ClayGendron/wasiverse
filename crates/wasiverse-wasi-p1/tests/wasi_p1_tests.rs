@@ -4364,6 +4364,163 @@ fn a_long_walk_on_a_served_mount_stops_at_an_interrupt() {
     assert!(asked.len() < 10, "asked {} lookups", asked.len());
 }
 
+#[test]
+fn one_path_makes_no_more_than_1024_lookups_whatever_its_links_lead_to() {
+    // The longest path a program can spell climbs out of fewer than a thousand names, so only a
+    // chain of links reaches the most. Each link here leads through 400 climbs to the next one.
+    let through = |last: &str| format!("{}{last}", "d/../".repeat(400));
+    let links = [
+        ("l1", through("l2")),
+        ("l2", through("l3")),
+        ("l3", through("d")),
+    ];
+    let longest = format!("{}d", "d/../".repeat(816));
+    let paths: [&'static [&'static str]; 1] = [&["l1/.."]];
+    let rows: Vec<DotRow> = vec![("stat", paths[0], Errno::Loop)];
+    let mut asked = Vec::new();
+    let (res, _, mem) =
+        run_wat_with_host(&rows_wat(&calls_of(&rows)), served_mount_config(), |req| {
+            serve_links(&links, &mut asked, req)
+        });
+    res.unwrap();
+    assert_rows(&rows, vec![read_u32_le(&mem, 0)]);
+    assert_eq!(asked.len(), 1024);
+
+    let longest: &'static [&'static str] = Box::leak(Box::new([&*longest.leak()]));
+    let rows: Vec<DotRow> = vec![("stat", longest, Errno::Success)];
+    asked.clear();
+    let (res, _, mem) =
+        run_wat_with_host(&rows_wat(&calls_of(&rows)), served_mount_config(), |req| {
+            serve_links(&links, &mut asked, req)
+        });
+    res.unwrap();
+    assert_rows(&rows, vec![read_u32_le(&mem, 0)]);
+    assert_eq!(asked.len(), 817);
+}
+
+#[cfg(all(feature = "os-fs", unix))]
+#[test]
+fn a_host_files_ctime_is_when_it_last_changed_and_not_when_it_was_made() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f");
+    std::fs::write(&path, b"x").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    let changed = (meta.ctime() * 1_000_000_000 + meta.ctime_nsec()) as u64;
+    let modified = (meta.mtime() * 1_000_000_000 + meta.mtime_nsec()) as u64;
+    assert!(
+        changed > modified,
+        "the mode's change must be the later one"
+    );
+
+    let fs = HostDirFs::open_ambient(dir.path(), false).unwrap();
+    let opened = fs
+        .open(
+            "f",
+            false,
+            true,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap();
+    let stats = [
+        fs.stat_path("f", true).unwrap(),
+        fs.stat_path("f", false).unwrap(),
+        fs.stat_handle(opened.handle).unwrap(),
+        opened.stat,
+    ];
+    for stat in stats {
+        assert_eq!((stat.ctim_ns, stat.mtim_ns), (changed, modified));
+    }
+}
+
+#[cfg(feature = "os-fs")]
+fn appending(append: bool) -> FdFlags {
+    let mut flags = FdFlags::default();
+    flags.append = append;
+    flags
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn two_runs_that_append_to_one_host_file_keep_every_line() {
+    const LINES: usize = 20_000;
+    let begin = Arc::new(std::sync::Barrier::new(2));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("log"), b"").unwrap();
+    // One appends from its open on, and one is told to later, as a program does with `fcntl`.
+    let writers = [("a", true), ("b", false)].map(|(who, from_open)| {
+        let (path, begin) = (dir.path().to_path_buf(), Arc::clone(&begin));
+        std::thread::spawn(move || {
+            let fs = HostDirFs::open_ambient(&path, true).unwrap();
+            let log = fs
+                .open(
+                    "log",
+                    false,
+                    true,
+                    OpenFlags::default(),
+                    AccessMode::WriteOnly,
+                    appending(from_open),
+                )
+                .unwrap()
+                .handle;
+            fs.set_flags(log, appending(true)).unwrap();
+            begin.wait();
+            for i in 0..LINES {
+                let line = format!("{who} {i:05}\n");
+                let n = fs.write(log, WriteTarget::Append, line.as_bytes()).unwrap();
+                assert_eq!(n, line.len() as u64);
+            }
+            // Told to stop, it writes where it is asked to again.
+            fs.set_flags(log, appending(false)).unwrap();
+            assert_eq!(fs.write(log, WriteTarget::At(0), b"").unwrap(), 0);
+        })
+    });
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let text = std::fs::read_to_string(dir.path().join("log")).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    let whole: Vec<String> = ["a", "b"]
+        .iter()
+        .flat_map(|who| (0..LINES).map(move |i| format!("{who} {i:05}")))
+        .collect();
+    assert_eq!(lines.len(), whole.len(), "lines were lost");
+    assert_eq!(lines, whole);
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn a_host_file_told_to_stop_appending_writes_where_it_is_asked_to() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f"), b"abcdef").unwrap();
+    let fs = HostDirFs::open_ambient(dir.path(), true).unwrap();
+    let mut emptied = OpenFlags::default();
+    emptied.truncate = true;
+    // An open that appends may empty the file too, and its size may still be set.
+    let f = fs
+        .open(
+            "f",
+            false,
+            true,
+            emptied,
+            AccessMode::WriteOnly,
+            appending(true),
+        )
+        .unwrap()
+        .handle;
+    fs.write(f, WriteTarget::Append, b"one two").unwrap();
+    fs.write(f, WriteTarget::At(0), b"!").unwrap();
+    fs.set_size(f, 5).unwrap();
+    fs.set_flags(f, FdFlags::default()).unwrap();
+    fs.write(f, WriteTarget::At(0), b"O").unwrap();
+    assert_eq!(std::fs::read(dir.path().join("f")).unwrap(), b"One t");
+}
+
 /// A writable mount the caller serves at `/remote`.
 fn served_mount_config() -> WasiConfig {
     WasiConfig {

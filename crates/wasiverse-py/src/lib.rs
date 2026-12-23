@@ -232,7 +232,7 @@ fn download_programs(
     let chosen = match manifest_path.as_deref() {
         None if catalog.is_some() => front::parse_catalog(catalog.as_deref().unwrap_or(""))?,
         Some(path) => {
-            let text = std::fs::read_to_string(path).map_err(|e| {
+            let text = wasiverse::internal::read_file_text(path.as_ref()).map_err(|e| {
                 PyRuntimeError::new_err(format!("cannot read the catalog '{path}': {e}"))
             })?;
             wasiverse::internal::catalog_from_toml(&text)

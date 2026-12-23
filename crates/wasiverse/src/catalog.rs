@@ -35,7 +35,7 @@ impl Catalog {
 
     /// The catalog in the file at `path`.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Error> {
-        Self::from_toml_str(&std::fs::read_to_string(path)?)
+        Self::from_toml_str(&wasiverse_core::platform::read_file_text(path.as_ref())?)
     }
 
     pub(crate) fn from_manifest(manifest: CatalogManifest) -> Self {

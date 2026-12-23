@@ -398,6 +398,10 @@ async fn stat_of<T: WasiHostAccess>(
 /// Most links a walk follows before it gives up, as many as a Linux host follows.
 const MAX_LINKS_WALKED: usize = 40;
 
+/// Most looks a walk takes at names and links before it gives up. A path with no link has room
+/// to climb out of fewer names than this, so only links that lead through climbs reach it.
+const MAX_WALK_LOOKUPS: usize = 1024;
+
 /// The path walked a part at a time, where a `..` climbs out of a name. A `..` names the parent
 /// of a folder only, so after a file it is ENOTDIR and after a missing name ENOENT. It climbs
 /// out of a link from where the link leads, as on a Linux host, so each name it climbs out of
@@ -405,7 +409,8 @@ const MAX_LINKS_WALKED: usize = 40;
 /// the path's own never climbs above the descriptor's folder, and one in a link's target never
 /// above the mount's root, so a link that leads out is refused. No name it passes through
 /// crosses into a mount inside this one, and no path it passes through is longer than a path
-/// may be. A path with no such climb is returned as it is.
+/// may be. It gives up with ELOOP past [`MAX_LINKS_WALKED`] links or [`MAX_WALK_LOOKUPS`] looks. A
+/// path with no such climb is returned as it is.
 async fn walk_climbs<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     ctx: &DirContext,
@@ -426,7 +431,7 @@ async fn walk_climbs<T: WasiHostAccess>(
         .into_iter()
         .map(|part| (part, false))
         .collect();
-    let mut links = 0usize;
+    let (mut links, mut lookups) = (0usize, 0usize);
     while let Some((part, from_link)) = queue.pop_front() {
         if part != ".." {
             if !walked.push(&part) {
@@ -442,11 +447,16 @@ async fn walk_climbs<T: WasiHostAccess>(
         }
         let rel = walked.rel().to_string();
         let guest_abs = walked.abs.clone();
+        lookups += 1;
+        if lookups > MAX_WALK_LOOKUPS {
+            return Ok(Err(Errno::Loop));
+        }
         match stat_type(caller, ctx, &rel, &guest_abs, false).await? {
             Ok(FileType::Directory) => walked.pop(),
             Ok(FileType::SymbolicLink) => {
                 links += 1;
-                if links > MAX_LINKS_WALKED {
+                lookups += 1;
+                if links > MAX_LINKS_WALKED || lookups > MAX_WALK_LOOKUPS {
                     return Ok(Err(Errno::Loop));
                 }
                 let target = match link_target(caller, ctx, rel, guest_abs).await? {
