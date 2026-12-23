@@ -1136,7 +1136,7 @@ import wasiverse
 from wasiverse.tools import tool
 
 kind, thread = sys.argv[1:]
-inside = threading.Event()
+inside, said = threading.Event(), threading.Event()
 
 
 def say(line):
@@ -1171,12 +1171,18 @@ async def main():
             "python", ["-c", CODE], tools=[holds], gate=gate, timeout_s=None
         )
     say(r.stopped)
+    said.set()
 
 
 threading.Thread(target=asyncio.run, args=(main(),), daemon=thread == "daemon").start()
 inside.wait(60)
 began = time.monotonic()
-atexit.register(lambda: say("quick" if time.monotonic() - began < 3 else "slow"))
+
+
+@atexit.register
+def ended():
+    said.wait(30)
+    say("quick" if time.monotonic() - began < 3 else "slow")
 """
 
 
