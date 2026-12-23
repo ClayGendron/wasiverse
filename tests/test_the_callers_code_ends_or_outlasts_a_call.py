@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -22,6 +24,8 @@ import pytest
 import wasiverse
 from wasiverse import _drive
 from wasiverse._inodes import _Inodes
+from wasiverse._mounts import _MountDispatcher
+from wasiverse._session import _CancelPass
 from wasiverse.tools import tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
@@ -423,6 +427,210 @@ def test_more_exceptions_as_a_caller_leaves_end_none_of_the_closes(
         wasiverse.run("python", ["-c", TWO_FILES_LEFT_OPEN], mounts=_mount(source))
     assert left == [0]
     assert _closes(source) == CLOSED_ONCE, source.log
+
+
+def _raises_once(
+    whole: Callable[..., Any], raised: BaseException, *, once: Callable[[], object] = lambda: True
+) -> Callable[..., Any]:
+    """`whole`, but its first call after `once` is true raises, as a signal's handler can at a
+    function's entry."""
+    left = [raised]
+
+    def first(*args: Any, **kwargs: Any) -> Any:
+        if left and once():
+            raise left.pop()
+        return whole(*args, **kwargs)
+
+    return first
+
+
+@pytest.mark.parametrize("how", ["blocking", "async"])
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_a_timeout_of_the_callers_own_that_lands_in_a_close_reaches_it_and_loses_no_file(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch, kind: str, how: str
+) -> None:
+    """A handler for `signal.alarm` raises `TimeoutError` before the mount was asked to close the
+    file. That is no error of the mount's, so it comes out of the call as it was raised, and the
+    file is closed, once."""
+    alarm = TimeoutError("the alarm")
+    source = StagingHandles("")
+    # The file was written, so what comes is its close.
+    closed = _raises_once(_Inodes.closed, alarm, once=lambda: source.log)
+    monkeypatch.setattr(_Inodes, "closed", closed)
+    code = "with open('/w/a.txt', 'w') as f: f.write('x')"
+    if kind == "run":
+        call, args = wasiverse.run, ("python", ["-c", code])
+        options: dict[str, Any] = {"mounts": _mount(source)}
+    else:
+        call, args = wasiverse.open_session("python", mounts=_mount(source)).run, (code,)  # type: ignore[assignment]
+        options = {}
+    with pytest.raises(TimeoutError) as raised:
+        _ends_by(how, call, *args, **options)
+    assert raised.value is alarm
+    assert _closes(source) == CLOSED_ONCE[:1], source.log
+
+
+def test_a_timeout_of_the_callers_own_as_a_session_closes_loses_no_file(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The handler raises as the session's shutdown hands a file over, before the mount was asked.
+    The mount is asked again, so the file is kept."""
+    source = StagingHandles("")
+    session = wasiverse.open_session("python", mounts=_mount(source))
+    session.run("f = open('/w/a.txt', 'w'); f.write('kept')")
+    monkeypatch.setattr(_Inodes, "closed", _raises_once(_Inodes.closed, TimeoutError("the alarm")))
+    session.close()
+    assert _closes(source) == [("close", "/a.txt", True)], source.log
+    assert source.files["/a.txt"] == b"kept"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGALRM")
+def test_a_timeout_of_the_callers_own_inside_a_mounts_method_is_taken_for_the_mounts(
+    artifacts_ready: Path,
+) -> None:
+    """Nothing tells the handler's exception from one the mount's code raised. The program gets
+    an error for that one call and goes on, and each file is still closed once."""
+
+    class Alarmed(StagingHandles):
+        def write(self, handle: int, data: bytes, **how: Any) -> int:
+            if not self.log:
+                self.log.append(("alarm", "/a.txt", None))
+                signal.raise_signal(signal.SIGALRM)
+            return super().write(handle, data, **how)
+
+    def on_alarm(*_: object) -> None:
+        raise TimeoutError("the alarm")
+
+    source = Alarmed("")
+    code = (
+        "import os\nf = os.open('/w/a.txt', os.O_WRONLY | os.O_CREAT)\n"
+        "try: os.write(f, b'x')\nexcept TimeoutError: print('told')\nos.write(f, b'y')"
+    )
+    before = signal.signal(signal.SIGALRM, on_alarm)
+    try:
+        done = wasiverse.run("python", ["-c", code], mounts=_mount(source))
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    assert (done.exit_code, done.stdout) == (0, b"told\n"), done
+    assert _closes(source) == [("close", "/a.txt", True)], source.log
+
+
+@pytest.mark.parametrize(
+    "where", ["the turn's end", "the leave", "the untold close", "the answer again"]
+)
+def test_a_second_signal_just_after_the_first_loses_no_file(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A signal's handler can raise while the first one's exception is still being dealt with."""
+    source = StagingHandles("" if where == "the untold close" else "write")
+    closes = CLOSED_ONCE
+    if where == "the turn's end":
+        ended = _raises_once(wasiverse.Session._turn_ended, OfItsOwn())
+        monkeypatch.setattr(wasiverse.Session, "_turn_ended", ended)
+        session = wasiverse.open_session("python", mounts=_mount(source))
+        with pytest.raises(OfItsOwn):
+            session.run(TWO_FILES_LEFT_OPEN)
+    elif where == "the leave":
+        left = _raises_once(wasiverse.Session._door_abort, OfItsOwn())
+        monkeypatch.setattr(wasiverse.Session, "_door_abort", left)
+        session = wasiverse.open_session("python", mounts=_mount(source))
+        with pytest.raises(OfItsOwn):
+            session.run(TWO_FILES_LEFT_OPEN)
+    elif where == "the untold close":
+        opens, closes = source.open, CLOSED_ONCE[:1]
+
+        def bad_stat(path: str, **flags: Any) -> Any:
+            handle, stat = opens(path, **flags)
+            return handle, stat if path == "/" else None
+
+        source.open = bad_stat  # type: ignore[method-assign]
+        closed = _raises_once(_Inodes.closed, OfItsOwn(), once=lambda: source.staged)
+        monkeypatch.setattr(_Inodes, "closed", closed)
+        with pytest.raises(OfItsOwn):
+            wasiverse.run("python", ["-c", "open('/w/a.txt', 'w')"], mounts=_mount(source))
+    else:
+        asked: list[int] = []
+        keeps, close = _drive._keeps_nothing, source.close
+
+        def close_raises(handle: int, *, commit: bool = True) -> None:
+            asked.append(handle)
+            close(handle, commit=commit)
+            if len(asked) == 1:
+                raise OfItsOwn
+
+        again = _raises_once(keeps, OfItsOwn(), once=lambda: asked)
+        monkeypatch.setattr(_drive, "_keeps_nothing", again)
+        source.close = close_raises  # type: ignore[method-assign]
+        with pytest.raises(KeyboardInterrupt):
+            wasiverse.run("python", ["-c", TWO_FILES_LEFT_OPEN], mounts=_mount(source))
+        assert len(asked) == len(set(asked)), asked
+    assert sorted(_closes(source)) == closes, source.log
+
+
+@pytest.mark.parametrize("raised", [OfItsOwn, TimeoutError])
+def test_a_signal_as_a_session_first_asks_for_a_close_loses_no_file(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch, raised: type[BaseException]
+) -> None:
+    """The caller left its turn, and the session closes the turn's files itself. The exception
+    comes at the entry of what it asks, before the mount is reached, so it asks again."""
+    source = StagingHandles("write")
+    serves = _MountDispatcher.serve_beside_a_turn
+    monkeypatch.setattr(
+        _MountDispatcher, "serve_beside_a_turn", _raises_once(serves, raised("the signal"))
+    )
+    session = wasiverse.open_session("python", mounts=_mount(source))
+    with pytest.raises(KeyboardInterrupt):
+        session.run(TWO_FILES_LEFT_OPEN)
+    assert sorted(_closes(source)) == CLOSED_ONCE, source.log
+
+
+def test_a_signal_just_after_a_shutdowns_open_loses_no_file(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mount has opened a file for the session's exit handler, and the exception comes before
+    the program is told, so the file is closed for it."""
+    source = StagingHandles("")
+    session = wasiverse.open_session("python", mounts=_mount(source))
+    session.run(AT_EXIT)
+    whole = _CancelPass.after_call
+
+    def raises_after_the_open(self: Any) -> None:
+        if source.staged and not source.log:
+            source.log.append(("signal", "/a.txt", None))
+            raise OfItsOwn
+        whole(self)
+
+    monkeypatch.setattr(_CancelPass, "after_call", raises_after_the_open)
+    with pytest.raises(OfItsOwn):
+        session.close()
+    assert _closes(source) == CLOSED_ONCE[:1], source.log
+
+
+def test_a_signal_as_a_call_ends_gives_ctrl_c_back(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blocking call on the main thread takes the process's Ctrl-C while it runs. It gives it
+    back however it ends, so a later Ctrl-C stops the caller's own code."""
+    begins = _drive._start_cancel_bridge
+
+    def ends_by_raising(cancel: Any, run: Any) -> Callable[[], None]:
+        return _raises_once(begins(cancel, run), OfItsOwn())
+
+    monkeypatch.setattr(_drive, "_start_cancel_bridge", ends_by_raising)
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    handler, fd = signal.getsignal(signal.SIGINT), writer.fileno()
+    before = signal.set_wakeup_fd(fd)
+    try:
+        with pytest.raises(OfItsOwn):
+            wasiverse.run("python", ["-c", "print(1)"])
+        assert signal.getsignal(signal.SIGINT) is handler
+        assert signal.set_wakeup_fd(before) == fd
+    finally:
+        signal.set_wakeup_fd(before)
+        signal.signal(signal.SIGINT, handler)
+        reader.close()
+        writer.close()
 
 
 SIGNALLED = """

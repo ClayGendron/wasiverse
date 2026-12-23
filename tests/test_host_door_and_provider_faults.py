@@ -28,6 +28,7 @@ from wasiverse import Errno, Mount, RefusedWrite, Stat
 from tests._embedding_cases import MemoryProvider
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
 from tests._hostile_programs import run_child, wasm_of
+from tests.test_python_session_endings import StagingHandles
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -422,6 +423,95 @@ def test_each_wrong_answer_from_a_provider_is_an_error_and_a_fault() -> None:
         expected.append((file_call[method], path, f"{method}: {error}"))
     assert faults == expected
     assert [str(w.message) for w in caught] == []
+
+
+# What a method of a provider by handle returns that no program can be given, and the fault.
+WRONG_BY_HANDLE: dict[str, tuple[str, Any, str]] = {
+    "name off the disk": (
+        "readdir_page",
+        ([("caf\udce9", "file")], None),
+        "returned the name 'caf\\udce9', which is not valid Unicode",
+    ),
+    "name of bytes": (
+        "readdir_page",
+        ([(b"x", "file")], None),
+        "returned an entry of (bytes, str), where it returns (entries, cursor)",
+    ),
+    "kind of an int": (
+        "readdir_page",
+        ([("x", 4)], None),
+        "returned an entry of (str, int), where it returns (entries, cursor)",
+    ),
+    "cursor of an int": (
+        "readdir_page",
+        ([("x", "file")], 7),
+        "returned int as the cursor, where it returns (entries, cursor)",
+    ),
+    "cursor off the disk": (
+        "readdir_page",
+        ([("x", "file")], "\udce9"),
+        "returned text that is not valid Unicode as the cursor",
+    ),
+    "target off the disk": (
+        "readlink",
+        "\udce9",
+        "returned the target '\\udce9', which is not valid Unicode",
+    ),
+    "handle below 0": (
+        "open",
+        (-5, Stat("file")),
+        "returned the handle -5, where a handle is from 0 to 2**64 - 1",
+    ),
+    "handle past 64 bits": (
+        "open",
+        (2**64, Stat("file")),
+        "returned the handle 18446744073709551616, where a handle is from 0 to 2**64 - 1",
+    ),
+}
+
+
+@pytest.mark.usefixtures("artifacts_ready")
+@pytest.mark.parametrize("how", ["run", "run_async", "session"])
+@pytest.mark.parametrize("name", WRONG_BY_HANDLE)
+def test_an_answer_by_handle_that_no_program_can_be_given_is_an_error_and_a_fault(
+    name: str, how: str
+) -> None:
+    """The program sees EIO and goes on, and the caller is told what came. An open's file is
+    closed by the handle the provider gave, whatever it was, and is told to keep nothing."""
+    method, answer, error = WRONG_BY_HANDLE[name]
+    source = StagingHandles("")
+    closed: list[tuple[int, bool]] = []
+    opens, close = source.open, source.close
+
+    def answers(*args: Any, **how: Any) -> Any:
+        return opens(*args, **how) if method == "open" and args[0] == "/" else answer
+
+    def logged(handle: int, *, commit: bool = True) -> None:
+        closed.append((handle, commit))
+        close(handle, commit=commit)
+
+    setattr(source, method, answers)
+    source.close = logged  # type: ignore[method-assign]
+    ask, asks_open = (
+        {"readdir_page": "os.listdir('/w')", "readlink": "os.readlink('/w/x')"},
+        "open('/w/x')",
+    )
+    code = (
+        f"import os\ntry: {ask.get(method) or asks_open}\n"
+        "except OSError as e: print(e.errno)\nprint('on')"
+    )
+    mounts = [Mount(source, "/w")]
+    if how == "run":
+        done = wasiverse.run("python", ["-c", code], mounts=mounts)
+    elif how == "run_async":
+        done = asyncio.run(wasiverse.run_async("python", ["-c", code], mounts=mounts))
+    else:
+        done = wasiverse.open_session("python", mounts=mounts).run(code)
+    assert done.stdout == b"%d\non\n" % EIO, done
+    [fault] = done.files.faults
+    assert fault.method == method and fault.error.startswith(f"{method}: {error}"), fault
+    if method == "open":
+        assert [c for c in closed if c[0] == answer[0]] == [(answer[0], False)]
 
 
 class _ErrnoProperty(OSError):

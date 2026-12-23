@@ -32,12 +32,28 @@ impl HandleFileProvider for PythonMount {
         let Some(serve) = &self.serve else {
             return Err(FsError::errno(Errno::NoSys));
         };
+        let closes = matches!(request, FsRequest::Close { .. });
         let served = callers_code::call(|py| -> PyResult<Result<FsReply, FsError>> {
             let req = host_request_to_py(py, request)?;
-            let reply = serve
-                .call1(py, (req,))
-                .inspect_err(|e| leave_by_an_interrupt(py, e))?;
-            parse_fs_reply(reply.bind(py).cast::<PyDict>()?)
+            let req = req.bind(py).cast::<PyDict>()?;
+            let mut reply = serve.call1(py, (req,));
+            let mut first = None;
+            // An exception that came before the mount was asked to close the file is a signal's
+            // handler's, so the mount is asked again. The tries are bounded, for one that raises
+            // each time.
+            for _ in 0..2 {
+                match reply {
+                    Err(e) if closes && !req.contains("asked")? => {
+                        first = first.or(Some(e));
+                        reply = serve.call1(py, (req,));
+                    }
+                    _ => break,
+                }
+            }
+            for e in first.iter().chain(reply.as_ref().err()) {
+                leave_by_an_interrupt(py, e);
+            }
+            parse_fs_reply(reply?.bind(py).cast::<PyDict>()?)
         });
         served.unwrap_or_else(|_| Err(FsError::errno(Errno::Io)))
     }

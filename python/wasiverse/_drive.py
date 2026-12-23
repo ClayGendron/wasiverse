@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import contextlib
 import signal
 import socket
 import threading
@@ -125,14 +124,17 @@ class _Interrupt:
         # A session's caller leaves its turn at Ctrl-C, and the session ends as a leave ends it.
         self._cancel = run.cancel_leaving if leaves else run.cancel
         self._prev: Any = signal.getsignal(signal.SIGINT)
-        self._reader, writer = socket.socketpair()
-        writer.setblocking(False)
-        self._writer = writer
-        self._prev_fd = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
-        signal.signal(signal.SIGINT, self._on_sigint)
+        self._prev_fd: int | None = None
+        self._reader, self._writer = socket.socketpair()
+        self._writer.setblocking(False)
         self._watcher = threading.Thread(
             target=self._watch, name="wasiverse-interrupt", daemon=True
         )
+
+    def watch(self) -> None:
+        """Take the process's Ctrl-C, which `close` gives back."""
+        self._prev_fd = signal.set_wakeup_fd(self._writer.fileno(), warn_on_full_buffer=False)
+        signal.signal(signal.SIGINT, self._on_sigint)
         self._watcher.start()
 
     def _stop(self) -> None:
@@ -155,11 +157,14 @@ class _Interrupt:
                 self._stop()
 
     def close(self) -> None:
-        signal.set_wakeup_fd(self._prev_fd)
-        signal.signal(signal.SIGINT, self._prev)
+        """Give the process's Ctrl-C back. Called again, it does what is left of that."""
+        if self._prev_fd is not None:
+            signal.set_wakeup_fd(self._prev_fd)
+            signal.signal(signal.SIGINT, self._prev)
         self._writer.close()
         self._reader.close()
-        self._watcher.join(timeout=1.0)
+        if self._watcher.ident is not None:
+            self._watcher.join(timeout=1.0)
 
 
 class _Stop:
@@ -198,6 +203,8 @@ def _drive_sync(
         else None
     )
     try:
+        if interrupt is not None:
+            interrupt.watch()
         while True:
             # The caller's code that answered the last event may have set `cancel`. The watcher
             # thread would tell the run only once it is scheduled, while the run goes on and asks
@@ -235,9 +242,24 @@ def _drive_sync(
                 continue
         raise
     finally:
-        end_watch()
-        if interrupt is not None:
-            interrupt.close()
+        # A signal's handler may raise here too, and Ctrl-C is the caller's again all the same.
+        # The tries are bounded, for a handler that raises each time.
+        raised: BaseException | None = None
+        tries = 8
+        while tries:
+            tries -= 1
+            try:
+                end_watch()
+                if interrupt is not None:
+                    interrupt.close()
+                tries = 0
+            except BaseException as exc:
+                raised = exc if raised is None else raised
+        try:
+            if raised is not None:
+                raise raised
+        finally:
+            raised = None  # its traceback holds this frame
 
 
 def _keeps_nothing(request: dict[str, Any]) -> bool:
@@ -253,10 +275,12 @@ def _answer_file(run: Any, answers: Answers, request: dict[str, Any]) -> None:
     try:
         run.answer_file(answers.dispatcher.handle_sync(0, request))
     except BaseException:
-        if "asked" in request and _keeps_nothing(request):
-            # The run may have had its answer just before the exception came.
-            with contextlib.suppress(Exception):
+        # No call stands before the answer, where another signal's handler could raise.
+        if "asked" in request and request["op"] == "close" and not request["commit"]:
+            try:
                 run.answer_file(_mounts.DISCARDED)
+            except Exception:
+                pass  # the run had its answer just before the exception came
         raise
 
 
@@ -265,7 +289,7 @@ def _give_up(run: Any, answers: Answers) -> None:
     file still open is closed with no commit. The run says what the caller held and never
     answered, since the exception of a signal's handler can take the place of the event a step
     gave. Another exception ends none of this."""
-    refused = 0
+    refused = unasked = 0
     while refused < 3:
         try:
             try:
@@ -279,7 +303,20 @@ def _give_up(run: Any, answers: Answers) -> None:
             if event["kind"] == "done":
                 return
             if event["kind"] == "fs" and _keeps_nothing(event["request"]):
-                _answer_file(run, answers, event["request"])
+                # A close whose mount was never asked is given again by the next step, unless
+                # each try fails so.
+                request = event["request"]
+                if unasked == 8:
+                    unasked = 0
+                    run.answer_file(_mounts.DISCARDED)
+                    continue
+                unasked += 1
+                try:
+                    _answer_file(run, answers, request)
+                    unasked = 0
+                finally:
+                    if "asked" in request:
+                        unasked = 0
         except BaseException:
             continue
 
@@ -361,10 +398,13 @@ async def _answer_file_async(run: Any, answers: Answers, request: dict[str, Any]
         reply, raises = await _discard(answers, request)
         run.answer_file(reply)
     else:
+        limit = asyncio.timeout(run.wait_limit())
         try:
-            async with asyncio.timeout(run.wait_limit()):
+            async with limit:
                 reply = await answers.dispatcher.handle_async(0, request)
         except TimeoutError:
+            if not limit.expired():
+                raise  # a signal's handler raised it, and no limit of the run's
             if request["op"] == "close":
                 _, raises = await _discard(answers, request)
             run.answer_timeout()

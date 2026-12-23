@@ -46,7 +46,7 @@ Any request may be answered with an errno instead, as [Mounts](sandbox.md#mounts
 | `LinkTarget` | A `str` | `{ LinkTarget: text }` | `FsReply::LinkTarget(text)` |
 | `Unit` | `None` | Nothing, or `"Unit"` | `FsReply::Unit` |
 
-A handle is a number of your own choice, which each later request names the open file by. An empty `Bytes` is the end of the file. A `next_cursor` of `None` or `null` ends the listing. A count is from 0 to the bytes the write was given.
+A handle is a number of your own choice, from 0 to 2^64 - 1, which each later request names the open file by. An empty `Bytes` is the end of the file. A `next_cursor` of `None` or `null` ends the listing. A count is from 0 to the bytes the write was given.
 
 ## The Values in Them
 

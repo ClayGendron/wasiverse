@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import inspect
 from typing import TYPE_CHECKING, Any, cast
@@ -99,8 +100,25 @@ def _listed_page(res: Any) -> tuple[list[tuple[Any, Any]], Any] | str:
     for entry in entries:
         if not _is_pair(entry):
             return f"returned an entry of {_items(entry)}, {_LIST_TAKES}"
-        listed.append((entry[0], entry[1]))
+        name, what = entry
+        if not isinstance(name, str) or not isinstance(what, str):
+            return f"returned an entry of ({_kind(name)}, {_kind(what)}), {_LIST_TAKES}"
+        if not _is_unicode(name):
+            return f"returned the name {_shortened(ascii(name))}, which is not valid Unicode"
+        listed.append((name, what))
+    if cursor is not None and not (isinstance(cursor, str) and _is_unicode(cursor)):
+        given = "text that is not valid Unicode" if isinstance(cursor, str) else _kind(cursor)
+        return f"returned {given} as the cursor, {_LIST_TAKES}"
     return listed, cursor
+
+
+def _is_unicode(text: str) -> bool:
+    """Whether `text` can be written in UTF-8, as a name from a disk with odd bytes cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
@@ -115,15 +133,20 @@ def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
             return f"returned {_items(res)}, {_OPEN_TAKES}"
         if not isinstance(res[0], int) or isinstance(res[0], bool):
             return f"returned a pair whose handle is {_kind(res[0])}, {_OPEN_TAKES}"
+        if not 0 <= res[0] < 2**64:
+            handle = _shortened(f"{int(res[0])}")
+            return f"returned the handle {handle}, where a handle is from 0 to 2**64 - 1"
         return None
     if op == "read_at":
         if isinstance(res, (bytes, bytearray, memoryview)):
             return None
         return f"returned {kind}, where it returns bytes or an Errno"
     if op == "readlink":
-        return (
-            None if isinstance(res, str) else f"returned {kind}, where it returns a str or an Errno"
-        )
+        if not isinstance(res, str):
+            return f"returned {kind}, where it returns a str or an Errno"
+        if not _is_unicode(res):
+            return f"returned the target {_shortened(ascii(res))}, which is not valid Unicode"
+        return None
     if op == "write":
         given = len(req["data"])
         if isinstance(res, bool):
@@ -217,11 +240,12 @@ class _HandleMountAdapter:
         if op == "sync":
             return op, "", p.sync(int(req["handle"]), data_only=bool(req["data_only"]))
         if op == "close":
-            handle, commit, close = int(req["handle"]), bool(req["commit"]), p.close
+            handle, commit = int(req["handle"]), bool(req["commit"])
             self._inodes.closed(handle)
-            # Said just before the call, so whoever was cut short here knows whether to ask again.
+            # Said just before the provider is reached, so whoever was cut short here knows
+            # whether to ask again.
             req["asked"] = True
-            return op, "", close(handle, commit=commit)
+            return op, "", p.close(handle, commit=commit)
         if op == "readdir_page":
             handle = int(req["handle"])
             return op, "", p.readdir_page(handle, req["cursor"], int(req["max_entries"]))
@@ -299,8 +323,10 @@ class _HandleMountAdapter:
         if past is not None:
             return past
         op, res = req["op"], None
+        left: BaseException | None = None
         # A signal's handler may raise at any call made here, and not between the provider's
-        # return and the store of what it gave, nor between a good answer and its return.
+        # return and the store of what it gave, nor between a good answer and its return. An
+        # `Exception` of it cannot be told from the provider's own, so it is taken for that.
         try:
             try:
                 op, path, res = self._invoke_op(req)
@@ -313,18 +339,31 @@ class _HandleMountAdapter:
                     )
                 reply = self._encode_result(seq, op, path, res, req)
             except Exception as e:
+                if op == "close" and "asked" not in req:
+                    raise
                 reply = _failed(seq, e)
-        except BaseException:
-            handle = _opened_handle(op, res)
-            if handle is not None:
-                with contextlib.suppress(BaseException):
-                    self._close_untold(handle)
-            raise
-        if op == "open" and "errno" in reply:
-            handle = _opened_handle(op, res)
-            if handle is not None:
-                with contextlib.suppress(Exception):
-                    self._close_untold(handle)
+            if op != "open" or "errno" not in reply:
+                return reply
+        except BaseException as exc:
+            left = exc
+        # The program is never told of a file this opened, so it is closed, and its provider is
+        # asked once. What comes before that is a signal's handler's, so the close is tried again.
+        # No call stands before the `try`, where a handler could raise.
+        told: dict[str, bool] = {}
+        tries = 8
+        while tries and not told:
+            tries -= 1
+            try:
+                self._let_go_of_opened(op, res, told)
+                tries = 0
+            except BaseException as exc:
+                if left is None and not (told and isinstance(exc, Exception)):
+                    left = exc
+        try:
+            if left is not None:
+                raise left
+        finally:
+            left = None  # its traceback holds this frame
         return reply
 
     async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
@@ -338,17 +377,34 @@ class _HandleMountAdapter:
                 res = await res
             reply = self._encode_result(seq, op, path, res, req)
         except Exception as e:
+            if op == "close" and "asked" not in req:
+                raise
             reply = _failed(seq, e)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                closing = self._let_go_of_opened(op, res, {})
+                if inspect.isawaitable(closing):
+                    asyncio.ensure_future(closing)
+            raise
         if op == "open" and "errno" in reply:
-            handle = _opened_handle(op, res)
-            if handle is not None:
-                with contextlib.suppress(Exception):
-                    closing: Any = self._close_untold(handle)
-                    if inspect.isawaitable(closing):
-                        await closing
+            with contextlib.suppress(Exception):
+                closing = self._let_go_of_opened(op, res, {})
+                if inspect.isawaitable(closing):
+                    await closing
         return reply
 
-    def _close_untold(self, handle: int) -> object:
-        """Close a file the provider opened and the program is never told of, keeping nothing."""
+    def let_go_of(self, reply: dict[str, Any]) -> None:
+        """Close the file that `reply`, an answer the program never gets, says was opened."""
+        if reply.get("reply") == "opened":
+            self._let_go_of_opened("open", (reply["handle"], None), {})
+
+    def _let_go_of_opened(self, op: str, res: Any, told: dict[str, bool]) -> Any:
+        """Close the file in `res`, what the provider's method `op` returned, keeping nothing,
+        when that was an open whose file the program is never told of. `told` is marked just
+        before the provider is asked, and what its close returned is given back."""
+        handle = _opened_handle(op, res)
+        if handle is None:
+            return None
         self._inodes.closed(handle)
+        told["asked"] = True
         return self.provider.close(handle, commit=False)

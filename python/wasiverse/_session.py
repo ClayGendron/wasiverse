@@ -251,7 +251,11 @@ class Session:
 
         def serve(req: dict[str, Any]) -> dict[str, Any]:
             reply = dispatcher.serve_beside_a_turn(req)
-            passing.after_call()
+            try:
+                passing.after_call()
+            except BaseException:
+                dispatcher.let_go_of(req, reply)
+                raise
             return reply
 
         self._cancel_pass = passing
@@ -487,21 +491,21 @@ class Session:
         try:
             out = drive()
         except BaseException as exc:
-            self._door_abort(turn, exc)
+            try:
+                self._door_abort(turn, exc)
+            finally:
+                # A signal's handler can raise at the entry of a function of Python's, so the
+                # turn is left here too, through none. A session left already stays as it is.
+                try:
+                    turn[0].leave()
+                except Exception:
+                    pass
             raise
         self._turn_ended(turn)
         return _run.completed(out)
 
-    def _leave(self, native: Any) -> None:
-        """End the session for a caller that left its turn; one left already stays as it is."""
-        try:
-            native.leave()
-            self._let_go_of(native)
-        except Exception:
-            self._close_tool_loop()
-
     async def _leave_async(self, native: Any, executor: concurrent.futures.Executor | None) -> None:
-        """Leave the turn as `_leave` does, with each close of a provider that serves by handle
+        """Leave the turn as `_door_abort` does, with each close of a provider that serves by handle
         made on this loop, so one that is `async def` is awaited."""
         if not self._dispatcher.serves_handles:
             return
@@ -509,7 +513,7 @@ class Session:
             pool = executor if executor is not None else process().get_executor()
             await self._dispatcher.leave_async(native.leave, pool)
         except RuntimeError:
-            # Python is exiting and starts no more threads either: `_leave` does it all.
+            # Python is exiting and starts no more threads either: `_door_abort` does it all.
             pass
 
     def _door_abort(
@@ -523,8 +527,15 @@ class Session:
         that raised answers it no more, so this thread gives it up. A turn that ended in the
         step the cancel or the interrupt waited for gave no result to the caller, so the session
         ends with no shutdown, which would write after the caller left."""
-        self._turn_ended(turn)
-        self._leave(turn[0])
+        native = turn[0]
+        try:
+            self._turn_ended(turn)
+        finally:
+            try:
+                native.leave()
+                self._let_go_of(native)
+            except Exception:
+                self._close_tool_loop()
         # No local holds the error raised here, so its traceback makes no cycle that would keep
         # the session, and its private root, after the caller lets the error go.
         if translate_native_error(exc) is not exc:
@@ -609,8 +620,14 @@ class Session:
             try:
                 out = await _drive.drive_async(*turn[:2], executor=executor, abandons=True)
             except BaseException as exc:
-                await self._leave_async(turn[0], executor)
-                self._door_abort(turn, exc)
+                try:
+                    await self._leave_async(turn[0], executor)
+                    self._door_abort(turn, exc)
+                finally:
+                    try:
+                        turn[0].leave()
+                    except Exception:
+                        pass
                 raise
             return self._door_finish(turn, lambda: out)
 

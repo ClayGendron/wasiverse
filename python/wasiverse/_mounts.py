@@ -1050,6 +1050,12 @@ class _MountDispatcher:
             return _err_reply(seq, Errno.ECANCELED)
         return await adapter.handle_async(seq, req)
 
+    def let_go_of(self, req: dict[str, Any], reply: dict[str, Any]) -> None:
+        """Close the file that `reply` to `req` says was opened, when the program never gets it."""
+        adapter = self._adapters.get(int(req["mount_id"]))
+        if isinstance(adapter, _HandleMountAdapter):
+            adapter.let_go_of(reply)
+
     @property
     def holds_files(self) -> bool:
         """Whether any mount holds the bytes of the program's open files here."""
@@ -1069,12 +1075,18 @@ class _MountDispatcher:
         The mount was asked all the same, so the other files are closed after it."""
 
         async def close() -> tuple[dict[str, Any], BaseException | None]:
-            try:
-                return await self.handle_async(0, {**req, "commit": False}), None
-            except asyncio.CancelledError:
-                raise
-            except BaseException as exc:
-                return DISCARDED, exc
+            asked, first = {**req, "commit": False}, None
+            for _ in range(3):
+                try:
+                    return await self.handle_async(0, asked), first
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:
+                    first = exc if first is None else first
+                    if "asked" in asked:
+                        break
+                    # A signal's handler raised before the mount was asked, so it is asked again.
+            return DISCARDED, first
 
         closing = asyncio.ensure_future(close())
         try:

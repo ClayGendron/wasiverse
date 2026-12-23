@@ -68,9 +68,14 @@ pub struct HostDirFs {
 struct HiddenNames(String);
 
 /// `name` with every letter that a disk which ignores case could take for another made that one.
-/// Some letters are alike in lower case only and some in upper case only.
+/// Some letters are alike in lower case only and some in upper case only. Such a disk may also
+/// ignore a letter that prints nothing, and which ones is its own affair. The names a mount hides
+/// are plain ASCII, so every other letter is dropped. That can hide a file of the user's own from
+/// a mount that is only read, and never shows a hidden one.
 fn folded(name: &str) -> String {
-    name.to_lowercase().to_uppercase()
+    let mut name = name.to_lowercase().to_uppercase();
+    name.retain(|letter| letter.is_ascii());
+    name
 }
 
 impl HiddenNames {
@@ -1342,6 +1347,28 @@ mod tests {
             assert!(hidden.hides(name), "{name}");
         }
         assert!(!hidden.hides("wasiverse-rooted"));
+    }
+
+    /// Some disks that ignore case ignore letters that print nothing as well, each disk a set of
+    /// its own.
+    #[test]
+    fn a_hidden_name_is_hidden_with_letters_a_disk_may_ignore_in_it() {
+        let hidden = HiddenNames::starting("wasiverse-root-");
+        for ignored in [
+            '\u{ad}',
+            '\u{34f}',
+            '\u{200d}',
+            '\u{feff}',
+            '\u{fe0f}',
+            '\u{e0001}',
+        ] {
+            for at in [0, 4, 14] {
+                let mut name = "wasiverse-root-1".to_string();
+                name.insert(at, ignored);
+                assert!(hidden.hides(&name), "{}", name.escape_unicode());
+            }
+        }
+        assert!(!hidden.hides("wasiverse-roo\u{ad}ted"));
     }
 
     /// The place a program is told its append ended at is where its own bytes ended, whatever
