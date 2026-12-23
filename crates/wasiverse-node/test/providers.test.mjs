@@ -913,6 +913,56 @@ testCase("a_buffer_a_provider_detaches_is_named_in_the_fault", () => {
   assert.deepEqual([m.adapter.handles.size, m.budget.usedBytes], [0, 0]);
 });
 
+// Each Buffer a provider is given is its own to transfer, one with no bytes too. A file cut to
+// nothing shares no memory with another file, on another mount or in a later run.
+testCase("an_empty_file_shares_its_buffer_with_no_other", () => {
+  const transfers = () => {
+    const files = new Map([["/f", Buffer.from("old text")]]);
+    const provider = keepingProvider(files);
+    const { write } = provider;
+    provider.write = (path, data) => {
+      const { buffer } = data;
+      const answer = write.call(provider, path, Buffer.from(data));
+      structuredClone(buffer, { transfer: [buffer] });
+      return answer;
+    };
+    return [files, provider];
+  };
+  const [files, first] = transfers();
+  const [others, second] = transfers();
+  for (const [held, m] of [[files, drivenMount(first)], [others, drivenMount(second)]]) {
+    const h = m.open("/f");
+    // Cut to nothing, handed over, written again, and cut and handed over again.
+    for (let i = 0; i < 2; i += 1) {
+      m.size(h, 0);
+      assert.equal(m.read(h, 0, 10).length, 0);
+      m.sync(h);
+      assert.equal(held.get("/f").length, 0);
+      m.write(h, "new", 0);
+      m.write(h, "er", 3);
+      assert.equal(m.read(h, 0, 10).toString(), "newer");
+    }
+    m.close(h);
+    assert.equal(held.get("/f").toString(), "newer");
+  }
+});
+
+// A provider may keep the empty Buffer its own `read` gave, and transfer it while the file is open.
+testCase("an_empty_buffer_a_provider_read_and_transferred_holds_nothing_up", () => {
+  const files = new Map([["/f", Buffer.alloc(0)]]);
+  const m = drivenMount(keepingProvider(files));
+  const h = m.open("/f");
+  const { buffer } = files.get("/f");
+  structuredClone(buffer, { transfer: [buffer] });
+  assert.equal(m.read(h, 0, 10).length, 0);
+  m.size(h, 4);
+  m.size(h, 0);
+  m.sync(h);
+  assert.equal(files.get("/f").length, 0);
+  assert.notEqual(files.get("/f").buffer, buffer);
+  m.close(h);
+});
+
 // A Buffer whose memory was moved to another thread, or cut, reads as empty. Taken so from a
 // provider's `read`, a program that adds to a file would lose what was there.
 testCase("a_buffer_with_no_memory_left_is_a_fault_and_never_an_empty_file", async () => {

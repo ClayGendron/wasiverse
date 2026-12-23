@@ -642,7 +642,16 @@ fn step_on_worker(
         // the promise already, and touching it would end the process.
         if guard.is_env_alive() {
             match outcome {
-                Ok(message) => deferred.resolve(move |env| message.into_object(&env)),
+                Ok(message) => deferred.resolve(move |env| {
+                    // An environment that ended after the look above gives none here.
+                    if env.raw().is_null() {
+                        return Err(coded_error(
+                            "ERR_WASIVERSE_RUNTIME",
+                            "Node environment is shutting down",
+                        ));
+                    }
+                    message.into_object(&env)
+                }),
                 Err(e) => deferred.reject(e),
             }
         }

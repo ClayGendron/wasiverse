@@ -821,6 +821,35 @@ testCase("a_step_that_outlasts_its_worker_by_far_never_aborts_the_process", () =
   assert.deepEqual(runChild(script, 60_000), [5, 42]);
 });
 
+// A worker may end by its own `process.exit` just as its run is answered. The answer is then given
+// to an environment that is closing, and the process lives.
+testCase("a_worker_that_exits_as_its_run_is_answered_never_aborts_the_process", () => {
+  if (process.versions.bun) return;
+  const script = `
+    import { createRequire } from "node:module";
+    import { Worker } from "node:worker_threads";
+    const require = createRequire(${JSON.stringify(CJS_PATH)});
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const { runWasmAsync } = require(${JSON.stringify(CJS_PATH)});
+    await runWasmAsync(wasm, ["0"]);
+    const codes = new Set();
+    const one = async (after) => {
+      const worker = new Worker(
+        \`const [cjs, wasm, after] = require("node:worker_threads").workerData;
+        const { runWasmAsync } = require(cjs);
+        (async () => { for (;;) await Promise.all([1, 2, 3].map(() => runWasmAsync(wasm, ["0"]))); })();
+        setTimeout(() => process.exit(5), after);\`,
+        { eval: true, execArgv: [], workerData: [${JSON.stringify(CJS_PATH)}, wasm, after] }
+      );
+      codes.add(await new Promise((resolve) => worker.once("exit", resolve)));
+    };
+    for (let i = 0; i < 40; i += 1) await Promise.all([one(5 + i), one(20 + i), one(35 + i)]);
+    const last = await runWasmAsync(wasm, ["0"]);
+    console.log(JSON.stringify([[...codes], last.exitCode]));
+  `;
+  assert.deepEqual(runChild(script, 120_000), [[5], 42]);
+});
+
 // A module's path that cannot be read is refused with the library's code, as a catalog file that
 // cannot be read is, and the system's error is kept as its cause.
 testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () => {

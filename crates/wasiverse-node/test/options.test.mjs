@@ -169,7 +169,7 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
       () => wv.runWasm(loadWasm("exit_code"), ["0"], { stdin: detached() }),
       coded("stdin is a Uint8Array whose memory was detached, which has no bytes to read")
     );
-    assert.throws(() => deterministic(detached()), coded(gone));
+    assert.throws(() => deterministic(detached()), coded("determinism.seed is a Uint8Array whose memory was detached, which has no bytes to read"));
     // An object that only claims to be a Buffer holds no bytes, and the addon never sees it.
     for (const claims of [Object.create(Buffer.prototype), new Proxy(Buffer.from("x"), {})]) {
       assert.throws(() => wv.runWasm(claims, ["0"]), coded("wasm must be a Buffer, a Uint8Array, or a file's path"));
@@ -384,6 +384,21 @@ testCase("a_plain_object_or_an_array_of_another_realm_is_taken", async () => {
     ["an array's subclass", there("new (class List extends Array {})()")],
   ]) {
     assert.throws(() => runWasm(wasm, ["e"], what === "an array's subclass" ? { env: {}, grants: value } : value), (err) => err.code === ERROR_CODES.INVALID, what);
+  }
+});
+
+// A seed's bytes are told by what holds them, as a module's are, so one of another realm is taken.
+// One whose memory was moved to another thread reads as empty, and the refusal says what happened.
+testCase("a_seed_of_another_realm_is_taken_and_a_detached_one_is_named", () => {
+  const seed = vm.runInNewContext("new Uint8Array(32).fill(7)");
+  assert.ok(!(seed instanceof Uint8Array));
+  const wasm = loadWasm("fuel_loop");
+  assert.equal(runWasm(wasm, ["f"], { determinism: { seed } }).exitCode, 0);
+  assert.deepEqual(deterministic(seed), deterministic(Buffer.alloc(32, 7)));
+  const gone = new Uint8Array(32);
+  structuredClone(gone.buffer, { transfer: [gone.buffer] });
+  for (const call of [() => deterministic(gone), () => runWasm(wasm, ["f"], { determinism: { seed: gone } })]) {
+    throwsWith(call, ERROR_CODES.INVALID, "determinism.seed is a Uint8Array whose memory was detached, which has no bytes to read");
   }
 });
 
@@ -979,7 +994,6 @@ testCase("a_throw_from_the_caller_s_code_is_a_refusal_that_names_the_option", as
     ["mounts", run({ mounts: [trapped({}, "getPrototypeOf")] })],
     ["tools", run({ tools: trapped([], "get") })],
     ["signal", run({ signal: { get aborted() { throw mine; } } })],
-    ["determinism.seed", run({ determinism: { seed: trapped(new Uint8Array(32), "getPrototypeOf") } })],
     ["root", run({ root: trapped({}, "getPrototypeOf") })],
     ["importPath", () => wv.run("python", [], { importPath: trapped(["/x"], "get") })],
     ["packages", () => wv.makeSnapshot("python", { packages: trapped(["x"], "get") })],
@@ -998,6 +1012,11 @@ testCase("a_throw_from_the_caller_s_code_is_a_refusal_that_names_the_option", as
     () => runWasm(trapped(new Uint8Array(8), "getPrototypeOf", "get", "has"), ["m"]),
     ERROR_CODES.INVALID,
     "wasm must be a Buffer, a Uint8Array, or a file's path"
+  );
+  throwsWith(
+    run({ determinism: { seed: trapped(new Uint8Array(32), "getPrototypeOf", "get", "has") } }),
+    ERROR_CODES.INVALID,
+    "determinism.seed must be 32 bytes"
   );
   // A Proxy whose traps answer for an array is that array.
   const told = new Proxy([], {

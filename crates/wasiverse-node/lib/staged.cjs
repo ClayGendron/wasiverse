@@ -14,8 +14,6 @@ const SLICE = 1 << 20;
 // What `whole` gives between two slices of a copy. An async run lets the event loop turn there.
 const PAUSE = Symbol("wasiverse.pause");
 
-const NONE = Buffer.alloc(0);
-
 // The bytes of one file a program holds open on a mount served by path, kept in this process
 // until a sync or a close hands them to the provider.
 //
@@ -47,6 +45,7 @@ class StagedBytes {
   // The bytes from `start` up to `end`, both within the file. They are a view where one piece
   // holds them all, so the caller copies them before the file changes.
   read(start, end) {
+    if (start === end) return Buffer.alloc(0);
     const index = Math.floor(start / PAGE);
     const page = this.pages.get(index);
     const at = index * PAGE;
@@ -138,7 +137,7 @@ class StagedBytes {
       if (length < this.kept) {
         const base = this._base();
         this.kept = length;
-        if (length === 0) this.base = NONE;
+        if (length === 0) this.base = Buffer.alloc(0);
         else if (2 * length < base.length) {
           this.base = Buffer.allocUnsafeSlow(length);
           base.copy(this.base, 0, 0, length);
@@ -153,6 +152,8 @@ class StagedBytes {
   // base in memory that holds more is copied, since that memory may be another part of the
   // process's. The file must not change until the copy is made.
   *whole() {
+    // An empty Buffer has memory too, which a provider may transfer, so each gets one of its own.
+    if (this.length === 0) return Buffer.alloc(0);
     const base = this._base();
     if (this.pages.size === 0 && this.kept === this.length && base.length === this.length && isWhole(base)) return base;
     const out = Buffer.allocUnsafeSlow(this.length);

@@ -62,6 +62,12 @@ windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32
 wat = "1"
 tempfile = "3"
 
+# A worker can end between a look at whether it lives and the answer to its run. Node then refuses
+# the answer, which is right, and napi's own debug checks take that refusal for a fault and end the
+# process from a thread that cannot unwind. A release build has none of those checks.
+[profile.dev.package.napi]
+debug-assertions = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"

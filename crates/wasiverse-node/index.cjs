@@ -16,6 +16,7 @@ const {
   errorMessageOf,
   toBuffer,
   isBytes,
+  lostMemory,
   wholeBuffer,
   fromBase64,
   normalizeU64Opt,
@@ -178,7 +179,9 @@ function determinismToNative(determinism) {
   checkKeys(out, "determinism", "determinism.");
   if (out.seed !== undefined && out.seed !== null) {
     out.seed = reading("determinism.seed", () => {
-      if (!(out.seed instanceof Uint8Array)) throw invalid("determinism.seed must be 32 bytes");
+      if (!isBytes(out.seed)) throw invalid("determinism.seed must be 32 bytes");
+      const lost = lostMemory(out.seed);
+      if (lost !== null) throw invalid(`determinism.seed is a Uint8Array ${lost}, which has no bytes to read`);
       return toBuffer(out.seed).toString("hex");
     });
   }
