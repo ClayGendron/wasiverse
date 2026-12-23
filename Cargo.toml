@@ -44,7 +44,9 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.8"
-sha2 = "0.10"
+# From 0.11 it looks for the SHA-256 instructions of an aarch64 processor at run time on Linux and
+# macOS, as it always has on x86-64. Before that it used them only through a feature that builds C.
+sha2 = "0.11"
 blake3 = "1"
 chacha20 = "0.9"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
