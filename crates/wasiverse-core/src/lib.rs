@@ -18,6 +18,7 @@ mod ending;
 pub mod epoch;
 pub mod error;
 pub mod expiry;
+mod first_writes;
 pub mod grants;
 pub mod imports;
 pub mod limiter;
@@ -36,6 +37,7 @@ use crate::config::{PoolConfig, RunConfig, SessionConfig};
 use crate::door::register_host_door;
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::CoreError;
+use crate::first_writes::{FirstWrites, KnownStart, StartOf};
 use crate::imports::{validate_imports, wasm_has_start_section};
 use crate::process::process;
 use crate::session::{SessionMachine, prepare_snapshot};
@@ -50,8 +52,8 @@ use wasmtime::{Config, Engine, InstancePre, Linker, Module};
 #[cfg(feature = "pooling")]
 use wasmtime::{Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
 
-/// Maximum number of verified start-section-free modules remembered per `SandboxEngine`.
-const MAX_TRACKED_START_FREE_MODULES: usize = 64;
+/// The most modules a `SandboxEngine` remembers.
+const MOST_KNOWN_MODULES: usize = 64;
 
 /// Shared sandbox engine wrapping one trimmed Wasmtime `Engine`, its `EpochTicker` registration,
 /// one shared `Linker` (all 46 WASI preview1 functions + universal Host Door), a guarded
@@ -64,7 +66,16 @@ pub struct SandboxEngine {
     pool_config: PoolConfig,
     module_cache: ModuleCache,
     arbitrary_cache: ArbitraryWasmCache,
-    start_free_modules: Mutex<VecDeque<Module>>,
+    known_modules: Mutex<VecDeque<KnownModule>>,
+}
+
+/// A module that was loaded: whether it is proven to have no `start` section, and what its runs
+/// and its sessions write first.
+struct KnownModule {
+    module: Module,
+    is_start_free: bool,
+    runs: Arc<FirstWrites>,
+    sessions: Arc<FirstWrites>,
 }
 
 impl SandboxEngine {
@@ -122,30 +133,46 @@ impl SandboxEngine {
             pool_config,
             module_cache,
             arbitrary_cache,
-            start_free_modules: Mutex::new(VecDeque::new()),
+            known_modules: Mutex::new(VecDeque::new()),
         })
     }
 
-    fn record_start_status(&self, module: &Module, has_start: bool) {
-        if has_start {
-            return;
-        }
-        if let Ok(mut guard) = self.start_free_modules.lock() {
-            if guard.iter().any(|existing| Module::same(existing, module)) {
+    /// Remember `module`. `has_start` is false only when it is proven to have no `start` section.
+    fn record_module(&self, module: &Module, has_start: bool) {
+        if let Ok(mut known) = self.known_modules.lock() {
+            if let Some(known) = known.iter_mut().find(|k| Module::same(&k.module, module)) {
+                known.is_start_free |= !has_start;
                 return;
             }
-            if guard.len() >= MAX_TRACKED_START_FREE_MODULES {
-                guard.pop_front();
+            if known.len() >= MOST_KNOWN_MODULES {
+                known.pop_front();
             }
-            guard.push_back(module.clone());
+            known.push_back(KnownModule {
+                module: module.clone(),
+                is_start_free: !has_start,
+                runs: Arc::default(),
+                sessions: Arc::default(),
+            });
         }
     }
 
-    fn is_module_start_free(&self, module: &Module) -> bool {
-        self.start_free_modules
-            .lock()
-            .map(|guard| guard.iter().any(|existing| Module::same(existing, module)))
-            .unwrap_or(false)
+    /// What is known of `module` for a run, or for a session. A module that is not remembered may
+    /// have a `start` section.
+    fn known_start(&self, module: &Module, start_of: StartOf) -> KnownStart {
+        let Ok(known) = self.known_modules.lock() else {
+            return KnownStart::default();
+        };
+        known
+            .iter()
+            .find(|known| Module::same(&known.module, module))
+            .map(|known| KnownStart {
+                is_start_free: known.is_start_free,
+                first_writes: Some(Arc::clone(match start_of {
+                    StartOf::Run => &known.runs,
+                    StartOf::Session => &known.sessions,
+                })),
+            })
+            .unwrap_or_default()
     }
 
     pub fn engine(&self) -> &Arc<Engine> {
@@ -174,7 +201,7 @@ impl SandboxEngine {
         let (module, hash) =
             self.module_cache
                 .load_or_compile_wasm(&self.engine, wasm_bytes, expected_sha256)?;
-        self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
+        self.record_module(&module, wasm_has_start_section(wasm_bytes));
         Ok((module, hash))
     }
 
@@ -196,7 +223,7 @@ impl SandboxEngine {
                 expected_sha256,
                 limits,
             )?;
-        self.record_start_status(&module, has_start);
+        self.record_module(&module, has_start);
         Ok((module, hash))
     }
 
@@ -220,14 +247,14 @@ impl SandboxEngine {
         config: RunConfig,
     ) -> Result<StepMachine, CoreError> {
         process().check_not_forked()?;
-        let is_start_free = self.is_module_start_free(pre.module());
+        let known = self.known_start(pre.module(), StartOf::Run);
         StepMachine::start(
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            is_start_free,
+            known,
             config,
         )
     }
@@ -261,7 +288,7 @@ impl SandboxEngine {
         let (module, _) = self
             .arbitrary_cache
             .compile_or_get(&self.engine, wasm_bytes, limits)?;
-        self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
+        self.record_module(&module, wasm_has_start_section(wasm_bytes));
         self.prepare_module(&module, allow_host_call)
     }
 
@@ -294,14 +321,14 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
-        let is_start_free = self.is_module_start_free(pre.module());
+        let known = self.known_start(pre.module(), StartOf::Session);
         SessionMachine::open(
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            is_start_free,
+            known,
             config,
             handler,
         )
@@ -320,14 +347,14 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
-        let is_start_free = self.is_module_start_free(pre.module());
+        let known = self.known_start(pre.module(), StartOf::Session);
         prepare_snapshot(
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
-            is_start_free,
+            known.is_start_free,
             config,
             prelude_code,
             provenance,
@@ -515,6 +542,8 @@ fn build_wasmtime_config(
             .max_memory_size(pool_config.max_memory_size)
             .async_stack_keep_resident(0)
             .linear_memory_keep_resident(pool_config.linear_memory_keep_resident)
+            // Of a table, only the few pages a run wrote are cleared, and none is given back.
+            .table_keep_resident(pool_config.table_elements as usize * size_of::<usize>())
             .decommit_batch_size(1)
             .pagemap_scan(Enabled::Auto);
         cfg.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));

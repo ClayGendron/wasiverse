@@ -1,5 +1,6 @@
 //! A snapshot's memory (`SnapshotMemory`), and how a start puts it under a new instance.
 
+use crate::first_writes::{FirstWrites, StartOf};
 use crate::platform::{is_out_of_files, lay_file_over, sealed_memory_file};
 use std::fs::File;
 use std::io;
@@ -28,6 +29,8 @@ pub const SMALLEST_SHARED_SNAPSHOT: usize = 1 << 20;
 pub struct SnapshotMemory {
     bytes: Vec<u8>,
     file: Mutex<MemoryFile>,
+    runs: Arc<FirstWrites>,
+    sessions: Arc<FirstWrites>,
 }
 
 /// The file the starts of a snapshot map.
@@ -76,7 +79,7 @@ impl Drop for Place {
 
 /// Whether `engine`'s instances take their memory from a pool, which hands the same pages to one
 /// after another.
-fn pools(engine: &Engine) -> bool {
+pub(crate) fn pools(engine: &Engine) -> bool {
     #[cfg(feature = "pooling")]
     {
         engine.pooling_allocator_metrics().is_some()
@@ -98,7 +101,17 @@ impl SnapshotMemory {
         Self {
             bytes,
             file: Mutex::new(file),
+            runs: Arc::default(),
+            sessions: Arc::default(),
         }
+    }
+
+    /// The pages a start from this memory writes first.
+    pub(crate) fn first_writes(&self, start_of: StartOf) -> Arc<FirstWrites> {
+        Arc::clone(match start_of {
+            StartOf::Run => &self.runs,
+            StartOf::Session => &self.sessions,
+        })
     }
 
     fn set(&self, file: MemoryFile) {
@@ -144,11 +157,12 @@ impl SnapshotMemory {
     /// Put this memory at the start of `memory`, which is at least as long. An engine with no pool
     /// makes each memory for one instance and gives its pages back to the system, so there they
     /// may be mapped and not copied. A pool hands the same pages to the next instance, and clears
-    /// them by what it put there itself, so there they are always copied.
+    /// them by what it put there itself, so there they are always copied. The answer is whether
+    /// they are mapped.
     ///
     /// After an error the store must not run the instance.
     #[allow(unsafe_code)]
-    pub(crate) fn put_under<T>(&self, store: &mut Store<T>, memory: Memory) -> io::Result<()> {
+    pub(crate) fn put_under<T>(&self, store: &mut Store<T>, memory: Memory) -> io::Result<bool> {
         let pooled = pools(store.engine());
         let into = &mut memory.data_mut(store)[..self.bytes.len()];
         if !pooled && let Some(made) = self.file_for_a_start() {
@@ -160,13 +174,13 @@ impl SnapshotMemory {
             // drops the store, and `into` is not touched again here.
             let laid = unsafe { lay_file_over(into, &made.file) };
             if matches!(laid, Ok(true)) {
-                return Ok(());
+                return Ok(true);
             }
             self.set(MemoryFile::Refused);
             laid?;
         }
         into.copy_from_slice(&self.bytes);
-        Ok(())
+        Ok(false)
     }
 }
 

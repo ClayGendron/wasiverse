@@ -115,13 +115,96 @@ pub(super) fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
+/// The size of a page of memory.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn page_size() -> usize {
+    // SAFETY: `sysconf` reads a constant of the system.
+    usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub(super) fn copy_pages_ahead(pages: &mut [u8]) -> io::Result<()> {
+    let page = page_size();
+    let whole_pages = page != 0
+        && (pages.as_ptr() as usize).is_multiple_of(page)
+        && pages.len().is_multiple_of(page);
+    if !whole_pages {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    copy_whole_pages(pages, page)
+}
+
+/// Here one instruction reads and writes a byte at once, so the system sees a write to a page it
+/// has not mapped yet, and copies it. The other way, below, takes a lock of the whole process for
+/// each call, and on a busy server its calls wait for one another.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[allow(unsafe_code)]
+fn copy_whole_pages(pages: &mut [u8], page: usize) -> io::Result<()> {
+    for page in pages.chunks_exact_mut(page) {
+        // SAFETY: the address is that of the page's first byte, which the caller holds alone. An
+        // `or` with zero writes back the byte that was there, and changes the flags alone.
+        unsafe {
+            std::arch::asm!("lock or byte ptr [{}], 0", in(reg) page.as_mut_ptr(), options(nostack));
+        }
+    }
+    Ok(())
+}
+
+/// Elsewhere such an instruction may count as a read first, so the system is asked for the copies,
+/// which it makes from Linux 5.14 on.
+#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+#[allow(unsafe_code)]
+fn copy_whole_pages(pages: &mut [u8], _page: usize) -> io::Result<()> {
+    // SAFETY: the range is exactly the whole pages of `pages`, which the caller holds alone. The
+    // call does to each what a write would, and changes no byte.
+    let done = unsafe {
+        libc::madvise(
+            pages.as_mut_ptr().cast(),
+            pages.len(),
+            libc::MADV_POPULATE_WRITE,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn written_pages(memory: &[u8], mut each: impl FnMut(usize)) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    // Of the 64 bits the system tells of a page: that it is in memory, and that it is a file's.
+    const PRESENT: u64 = 1 << 63;
+    const OF_A_FILE: u64 = 1 << 61;
+    let page = page_size();
+    let at = memory.as_ptr() as usize;
+    if page == 0 || !at.is_multiple_of(page) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let told = File::open("/proc/self/pagemap")?;
+    let mut piece = [0u8; 8 * 512];
+    let pages = memory.len() / page;
+    for first in (0..pages).step_by(512) {
+        let piece = &mut piece[..8 * (pages - first).min(512)];
+        told.read_exact_at(piece, 8 * (at / page + first) as u64)?;
+        for (n, bits) in piece.as_chunks::<8>().0.iter().enumerate() {
+            if u64::from_ne_bytes(*bits) & (PRESENT | OF_A_FILE) == PRESENT {
+                each(first + n);
+            }
+        }
+    }
+    Ok(page)
+}
+
 /// # Safety
 /// As for [`crate::platform::lay_file_over`].
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub(super) unsafe fn lay_file_over(pages: &mut [u8], file: &File) -> io::Result<bool> {
-    // SAFETY: `sysconf` reads a constant of the system.
-    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
+    let page = page_size();
     let whole_pages = page != 0
         && !pages.is_empty()
         && (pages.as_ptr() as usize).is_multiple_of(page)

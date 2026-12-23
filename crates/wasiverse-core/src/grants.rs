@@ -318,7 +318,13 @@ pub fn judge_host_grants_with_identities(
     grants: &[HostGrant],
     ctx: &GrantJudgeContext,
 ) -> Result<(ActiveGrantGuard, Vec<JudgedGrant>), CoreError> {
-    let protected = collect_protected_dirs(ctx)?;
+    // Only a writable grant is held against the protected folders, and to walk them takes a
+    // large part of a short run's time.
+    let protected = if grants.iter().any(|g| g.writable) {
+        collect_protected_dirs(ctx)?
+    } else {
+        Vec::new()
+    };
     // A call with no grant has nothing to judge, so a folder that cannot be walked stops no such
     // call.
     let private_roots = if grants.is_empty() {

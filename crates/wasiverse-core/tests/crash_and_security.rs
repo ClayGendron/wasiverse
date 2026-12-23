@@ -678,6 +678,32 @@ fn grant_judge_refuses_cache_and_missing_ancestor_overlap() {
     assert!(judge_host_grants(&[ok_grant], &ctx).is_ok());
 }
 
+/// A folder that no program may write is looked at only for a grant that can be written, so one
+/// that cannot be looked at stops no other call.
+#[test]
+fn only_a_writable_grant_is_held_against_the_protected_folders() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let ctx = GrantJudgeContext {
+        extra_protected_dirs: vec![("of a test".to_string(), file.join("folder"))],
+        ..GrantJudgeContext::default()
+    };
+    let open = tmp.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    let grant = |writable| HostGrant {
+        host_path: open.clone(),
+        guest_path: "/work".to_string(),
+        writable,
+    };
+    assert!(matches!(
+        judge_host_grants(&[grant(true)], &ctx),
+        Err(CoreError::InvalidGrant(_))
+    ));
+    assert!(judge_host_grants(&[grant(false)], &ctx).is_ok());
+    assert!(judge_host_grants(&[], &ctx).is_ok());
+}
+
 /// A compiled module is native code that a run loads, so no writable grant may reach the engine's
 /// own cache folder: not the folder, a folder inside it, one above it, or any of them by a link.
 /// The engine judges every grant against its cache, though the caller names no cache to the judge.

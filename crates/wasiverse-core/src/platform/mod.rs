@@ -114,6 +114,35 @@ pub(crate) unsafe fn lay_file_over(pages: &mut [u8], file: &File) -> io::Result<
     }
 }
 
+/// Copy `pages` now, where they are still shared with their file, and not each at its first write.
+/// They read as before. Only Linux is asked for this, and it may refuse.
+pub(crate) fn copy_pages_ahead(pages: &mut [u8]) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        posix::copy_pages_ahead(pages)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pages;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Call `each` with the number, from 0 on, of every page of `memory` that is this process's own
+/// copy, as a page of a private mapping is once it was written. The answer is the size of a page.
+/// Only Linux tells.
+pub(crate) fn written_pages(memory: &[u8], each: impl FnMut(usize)) -> io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        posix::written_pages(memory, each)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (memory, each);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Compute the default cache directory for this user, honoring `$WASIVERSE_CACHE` if set.
 pub fn default_cache_dir() -> Option<PathBuf> {
     if let Ok(val) = std::env::var("WASIVERSE_CACHE")

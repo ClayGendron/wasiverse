@@ -7,9 +7,10 @@ use crate::door::{DoorHostAccess, DoorState};
 use crate::ending::{Ending, FileAction};
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
+use crate::first_writes::{FirstWrites, KnownStart, StartOf};
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
-use crate::snapshot_memory::SnapshotMemory;
+use crate::snapshot_memory::{SnapshotMemory, pools};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -323,6 +324,8 @@ pub struct StoreState {
     pub(crate) deadline_instant: Option<Instant>,
     pub(crate) fuel_budget: Arc<AtomicU64>,
     pub(crate) fuel_remaining: Arc<AtomicU64>,
+    /// What this run, or this session's first turn, is looked at for as it ends.
+    looked_at_for: Option<Arc<FirstWrites>>,
     /// The caller gave up the event it held for the turn under way, shared with the session.
     pub(crate) abandoned: Arc<AtomicBool>,
     unanswered: Arc<AtomicU64>,
@@ -353,6 +356,7 @@ impl StoreState {
             deadline_instant: None,
             fuel_budget: Arc::new(AtomicU64::new(0)),
             fuel_remaining: Arc::new(AtomicU64::new(0)),
+            looked_at_for: None,
             abandoned: Arc::clone(&cancel.given_up),
             unanswered: Arc::clone(&cancel.unanswered),
         }
@@ -633,34 +637,55 @@ pub(crate) fn arm_guest_fuel(
 }
 
 /// Count a new instance's memory, and restore the starting image over it when there is one. The
-/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped.
+/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped. Then
+/// the pages such a start writes first are copied ahead: those of the image, or with none those
+/// `first_writes` knows of the program's own memory.
 pub(crate) fn start_memory(
     store: &mut Store<StoreState>,
     instance: &Instance,
-    image: Option<Arc<SnapshotMemory>>,
+    image: Option<(Arc<SnapshotMemory>, StartOf)>,
     memory_limit: Option<usize>,
+    mut first_writes: Option<Arc<FirstWrites>>,
 ) -> Result<(), CoreError> {
-    if let Some(mem) = instance.get_memory(&mut *store, "memory") {
+    let memory = instance.get_memory(&mut *store, "memory");
+    if let Some(mem) = memory {
         let size = mem.data_size(&*store);
         store.data_mut().limiter.record_initial_memory(size);
     }
-    if let Some(image) = image {
-        restore_memory_image(store, instance, &image, memory_limit)?;
+    if let Some((image, start_of)) = image {
+        let shared = restore_memory_image(store, instance, &image, memory_limit)?;
+        first_writes = shared.then(|| image.first_writes(start_of));
         crate::process::process()
             .stats
             .snapshot_starts
             .fetch_add(1, Ordering::Relaxed);
     }
+    if let (Some(memory), Some(first_writes)) = (memory, first_writes)
+        && !pools(store.engine())
+        && first_writes.before_a_start(memory.data_mut(&mut *store))
+    {
+        store.data_mut().looked_at_for = Some(first_writes);
+    }
     Ok(())
 }
 
-/// Restore a validated page-aligned linear memory image into `instance` on the setup budget.
+/// Look at the memory a run, or a session's first turn, leaves, if it is one to look at.
+pub(crate) fn look_at_memory(store: &mut Store<StoreState>, instance: &Instance) {
+    if let Some(first_writes) = store.data_mut().looked_at_for.take()
+        && let Some(memory) = instance.get_memory(&mut *store, "memory")
+    {
+        first_writes.after_a_run(memory.data(&*store));
+    }
+}
+
+/// Restore a validated page-aligned linear memory image into `instance` on the setup budget. The
+/// answer is whether the instance shares the image's pages until it writes them.
 fn restore_memory_image(
     store: &mut Store<StoreState>,
     instance: &Instance,
     image: &SnapshotMemory,
     memory_limit: Option<usize>,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     if !image.len().is_multiple_of(65536) {
         return Err(CoreError::SnapshotMismatch(format!(
             "snapshot memory size {} is not a multiple of 64 KiB pages",
@@ -691,10 +716,10 @@ fn restore_memory_image(
             "program memory smaller than the snapshot after grow".to_string(),
         ));
     }
-    image.put_under(store, memory)?;
+    let shared = image.put_under(store, memory)?;
     memory.data_mut(&mut *store)[image.len()..].fill(0);
     store.data_mut().limiter.record_initial_memory(data_len);
-    Ok(())
+    Ok(shared)
 }
 
 /// Do with the files the program left open what `ending` does with them, by the one rule in
@@ -956,7 +981,7 @@ impl StepMachine {
         ticker: EpochTicker,
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
-        is_start_free: bool,
+        known: KnownStart,
         mut config: RunConfig,
     ) -> Result<Self, CoreError> {
         crate::cwd::apply_cwd(config.cwd.as_deref(), &mut config.env, &config.mounts)?;
@@ -1014,7 +1039,7 @@ impl StepMachine {
             // identical across CoW (Linux) and non-CoW (macOS/Windows) platforms. Any module with
             // a `start` section (or unknown provenance, fail-closed) pays directly from guest fuel
             // and yields every `fuel_slice` instructions during instantiation.
-            let pre_budget = if is_start_free {
+            let pre_budget = if known.is_start_free {
                 store
                     .set_fuel(SETUP_FUEL_BUDGET)
                     .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
@@ -1041,7 +1066,13 @@ impl StepMachine {
                     return Ok(run_output(&mut store, term, fuel_opt));
                 }
             };
-            start_memory(&mut store, &instance, snapshot_image, max_memory_bytes)?;
+            start_memory(
+                &mut store,
+                &instance,
+                snapshot_image.map(|image| (image, StartOf::Run)),
+                max_memory_bytes,
+                known.first_writes,
+            )?;
 
             let budget = match pre_budget {
                 Some(b) => b,
@@ -1074,6 +1105,8 @@ impl StepMachine {
                     .await
                     .ok_or_else(|| CoreError::MissingExport(name.clone()))?,
             };
+
+            look_at_memory(&mut store, &instance);
 
             let rem = store.get_fuel().unwrap_or(0);
             store.data().fuel_remaining.store(rem, Ordering::Release);
