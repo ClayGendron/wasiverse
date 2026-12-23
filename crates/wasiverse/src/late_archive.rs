@@ -1,5 +1,6 @@
 //! A program's library archive, mounted unread.
 
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::sync::{Arc, LazyLock};
 
 use wasiverse_wasi_p1::{
@@ -23,6 +24,69 @@ impl LateArchive {
 
     fn archive(&self) -> Result<&ZipFs, FsError> {
         self.0.as_ref().map_err(Clone::clone)
+    }
+}
+
+/// A file that another mount serves, read from its first byte through the handle that mount has
+/// on it. An archive inside such a file needs no handle of its own.
+pub(crate) struct ServedFile {
+    fs: Arc<dyn HandleFs>,
+    handle: FsHandle,
+    size: u64,
+    at: u64,
+}
+
+impl ServedFile {
+    pub(crate) fn open(fs: Arc<dyn HandleFs>, path: &str) -> Result<BufReader<Self>, FsError> {
+        let opened = fs.open(
+            path,
+            false,
+            true,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )?;
+        let file = Self {
+            fs,
+            handle: opened.handle,
+            size: opened.stat.size,
+            at: 0,
+        };
+        // Each read of the mount copies, and a list of an archive's files is read in many small
+        // parts.
+        Ok(BufReader::with_capacity(64 * 1024, file))
+    }
+}
+
+impl Read for ServedFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self
+            .fs
+            .read_at(self.handle, self.at, buf.len())
+            .map_err(|e| std::io::Error::other(e.message))?;
+        buf[..read.len()].copy_from_slice(&read);
+        self.at += read.len() as u64;
+        Ok(read.len())
+    }
+}
+
+impl Seek for ServedFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let (from, by) = match to {
+            SeekFrom::Start(at) => (at, 0),
+            SeekFrom::End(by) => (self.size, by),
+            SeekFrom::Current(by) => (self.at, by),
+        };
+        self.at = from
+            .checked_add_signed(by)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl Drop for ServedFile {
+    fn drop(&mut self) {
+        let _ = self.fs.close(self.handle, false);
     }
 }
 
