@@ -2,9 +2,10 @@
 //! `FILE_SHARE_READ` cache verification, and atomic temp-file publish.
 
 use crate::platform::{FileIdentity, WalkedPath};
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
@@ -21,18 +22,21 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_LIST_DIRECTORY,
     FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, GetDriveTypeW,
-    GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumePathNameW, OPEN_EXISTING,
-    READ_CONTROL, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, GetDriveTypeW,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumePathNameW, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
 };
 
-const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
+const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0x00;
+const ACCESS_ALLOWED_CALLBACK_ACE_TYPE_U8: u8 = 0x09;
+/// The types of an entry that denies: plain, for one kind of object, with a condition, and both.
+const DENIED_ACE_TYPES: [u8; 4] = [0x01, 0x06, 0x0a, 0x0c];
 const WIN_INHERIT_ONLY_ACE: u8 = 0x08;
 const WIN_GENERIC_WRITE: u32 = 0x4000_0000;
 const WIN_GENERIC_ALL: u32 = 0x1000_0000;
@@ -161,6 +165,31 @@ fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Vec<u8>> {
     }
     buf.truncate(size as usize);
     Ok(buf)
+}
+
+/// Whether an access list's entry of type `ace_type` lets someone untrusted write. `trusted` says
+/// whether the user that starts where a plain entry holds its user is a trusted one. An entry
+/// that denies grants nothing, and one only to be inherited says nothing of this file. An entry
+/// with a condition holds its user where a plain one does, and is taken to grant all it could.
+/// Every other type holds something else there, so whom it lets write is not known, and it counts
+/// as someone untrusted.
+fn ace_lets_untrusted_write(
+    ace_type: u8,
+    flags: u8,
+    mask: u32,
+    trusted: impl FnOnce() -> bool,
+) -> bool {
+    if DENIED_ACE_TYPES.contains(&ace_type)
+        || (flags & WIN_INHERIT_ONLY_ACE) != 0
+        || (mask & WIN_UNTRUSTED_WRITE_MASK) == 0
+    {
+        return false;
+    }
+    let holds_a_user = matches!(
+        ace_type,
+        ACCESS_ALLOWED_ACE_TYPE_U8 | ACCESS_ALLOWED_CALLBACK_ACE_TYPE_U8
+    );
+    !(holds_a_user && trusted())
 }
 
 #[allow(unsafe_code)]
@@ -312,19 +341,19 @@ fn verify_handle_security(handle: HANDLE, allow_system_cache: bool) -> io::Resul
         if unsafe { GetAce(dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: Every ACE starts with `ACE_HEADER`; `ACCESS_ALLOWED_ACE` layout matches when `AceType == 0`.
+        // SAFETY: Every ACE a file's list may hold starts with `ACE_HEADER` and then its mask, and
+        // is at least as long as an `ACCESS_ALLOWED_ACE`, whose last field is where a plain
+        // entry's SID starts. The SID is read only for the two types that hold one there.
         let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
-        if ace.Header.AceType == ACCESS_ALLOWED_ACE_TYPE_U8
-            && (ace.Header.AceFlags & WIN_INHERIT_ONLY_ACE) == 0
-            && (ace.Mask & WIN_UNTRUSTED_WRITE_MASK) != 0
-        {
+        let trusted = || {
             let ace_sid: PSID = std::ptr::addr_of!(ace.SidStart) as PSID;
-            if !sid_matches_any(ace_sid, &trusted_writers) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "cache entry DACL grants write permission to an untrusted principal",
-                ));
-            }
+            sid_matches_any(ace_sid, &trusted_writers)
+        };
+        if ace_lets_untrusted_write(ace.Header.AceType, ace.Header.AceFlags, ace.Mask, trusted) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "cache entry DACL grants write permission to an untrusted principal",
+            ));
         }
     }
     Ok(())
@@ -354,6 +383,29 @@ fn info_identity(info: &BY_HANDLE_FILE_INFORMATION) -> FileIdentity {
 pub fn handle_identity(file: &File) -> io::Result<FileIdentity> {
     let info = query_handle_info(file.as_raw_handle() as HANDLE)?;
     Ok(info_identity(&info))
+}
+
+/// The time of the last change of any kind to the file `file` is open on, in the system's own
+/// ticks: a write, or a change of its name, its attributes, its permissions, or its times. No
+/// ordinary call sets it, unlike the time of the last write.
+#[allow(unsafe_code)]
+pub fn change_time(file: &File) -> io::Result<i64> {
+    let mut info = std::mem::MaybeUninit::<FILE_BASIC_INFO>::zeroed();
+    // SAFETY: `file` is an open handle, and `info` is a writable buffer of the size given, which
+    // is the one `FileBasicInfo` fills.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandleEx` succeeded and initialized `info`.
+    Ok(unsafe { info.assume_init() }.ChangeTime)
 }
 
 #[allow(unsafe_code)]
@@ -474,11 +526,15 @@ fn check_no_reparse_ancestors(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Check the cache folder, and hold it open. The handle asks to list the folder, so Windows
+/// applies its sharing to every later open, and it does not share the right to delete. So neither
+/// the folder nor one above it can be renamed or replaced while it is held, and the path returned
+/// names the folder that was checked for as long as the handle is open.
 #[allow(unsafe_code)]
-pub fn verify_existing_cache_dir(
+fn hold_cache_dir(
     cache_dir: &Path,
     allow_system_cache: bool,
-) -> io::Result<PathBuf> {
+) -> io::Result<(PathBuf, OwnedHandle)> {
     let abs = if cache_dir.is_absolute() {
         cache_dir.to_path_buf()
     } else {
@@ -490,8 +546,8 @@ pub fn verify_existing_cache_dir(
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            READ_CONTROL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_LIST_DIRECTORY | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
             std::ptr::null(),
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -514,7 +570,38 @@ pub fn verify_existing_cache_dir(
         ));
     }
     verify_handle_security(handle, allow_system_cache)?;
-    std::fs::canonicalize(&walked.existing_path)
+    let path = PathBuf::from(OsString::from_wide(&final_name(handle)?));
+    Ok((path, owned))
+}
+
+/// The full path of the open file or folder `handle` names, from the system, as UTF-16 text.
+#[allow(unsafe_code)]
+fn final_name(handle: HANDLE) -> io::Result<Vec<u16>> {
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: `handle` is open, and `buf` is a writable buffer of the length given.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            handle,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+    } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= buf.len() {
+        return Err(io::Error::from(io::ErrorKind::InvalidFilename));
+    }
+    buf.truncate(len);
+    Ok(buf)
+}
+
+pub fn verify_existing_cache_dir(
+    cache_dir: &Path,
+    allow_system_cache: bool,
+) -> io::Result<PathBuf> {
+    hold_cache_dir(cache_dir, allow_system_cache).map(|(path, _held)| path)
 }
 
 pub fn verify_or_create_cache_dir(
@@ -597,7 +684,8 @@ pub fn open_verified_cache_file(
             "invalid cache filename",
         ));
     }
-    let dir = verify_existing_cache_dir(cache_dir, allow_system_cache)?;
+    // The folder is held until the file is open, so the file is opened in the one checked.
+    let (dir, _held) = hold_cache_dir(cache_dir, allow_system_cache)?;
     open_verified_file_path(&dir.join(file_name), true, allow_system_cache)
 }
 
@@ -905,20 +993,8 @@ pub fn real_name(path: &Path) -> Option<String> {
     }
     // SAFETY: `raw` is a newly opened valid handle.
     let owned = unsafe { OwnedHandle::from_raw_handle(raw as _) };
-    let mut buf = vec![0u16; 32_768];
-    // SAFETY: `owned` is an open handle, and `buf` is a writable buffer of the length given.
-    let len = unsafe {
-        GetFinalPathNameByHandleW(
-            owned.as_raw_handle() as HANDLE,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
-        )
-    } as usize;
-    if len == 0 || len >= buf.len() {
-        return None;
-    }
-    let full = String::from_utf16(&buf[..len]).ok()?;
+    let name = final_name(owned.as_raw_handle() as HANDLE).ok()?;
+    let full = String::from_utf16(&name).ok()?;
     full.rsplit('\\').next().map(str::to_string)
 }
 
@@ -954,6 +1030,116 @@ mod atomic_write_tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"one");
         write_atomic_private_file(&path, b"two").expect("written once let go");
         assert_eq!(std::fs::read(&path).expect("read"), b"two");
+    }
+}
+
+#[cfg(test)]
+mod access_list_tests {
+    use super::{FILE_GENERIC_READ, FILE_WRITE_DATA, WRITE_DAC, ace_lets_untrusted_write};
+
+    /// Every type of entry that may grant a write counts. A user it names is asked about only
+    /// where the entry holds one, and a type that holds something else is refused unread.
+    #[test]
+    fn each_type_of_entry_that_lets_someone_else_write_counts() {
+        const INHERIT_ONLY: u8 = 0x08;
+        let unread = || panic!("an entry that holds no user where a plain one does was read");
+        for mask in [FILE_WRITE_DATA, WRITE_DAC | FILE_GENERIC_READ] {
+            for plain in [0x00, 0x09] {
+                assert!(
+                    ace_lets_untrusted_write(plain, 0, mask, || false),
+                    "{plain}"
+                );
+                assert!(
+                    !ace_lets_untrusted_write(plain, 0, mask, || true),
+                    "{plain}"
+                );
+                assert!(!ace_lets_untrusted_write(plain, INHERIT_ONLY, mask, || {
+                    false
+                }));
+            }
+            for other in [0x04, 0x05, 0x0b, 0x7f] {
+                assert!(ace_lets_untrusted_write(other, 0, mask, unread), "{other}");
+            }
+            for denies in [0x01, 0x06, 0x0a, 0x0c] {
+                assert!(
+                    !ace_lets_untrusted_write(denies, 0, mask, unread),
+                    "{denies}"
+                );
+            }
+        }
+        for reads in [0x00, 0x05, 0x09, 0x0b] {
+            assert!(!ace_lets_untrusted_write(
+                reads,
+                0,
+                FILE_GENERIC_READ,
+                unread
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod held_cache_dir_tests {
+    use super::{hold_cache_dir, open_verified_cache_file, verify_or_create_cache_dir};
+
+    #[test]
+    fn the_cache_folder_and_those_above_it_stay_in_place_while_it_is_held() {
+        let base = tempfile::tempdir().expect("a folder");
+        let above = base.path().join("above");
+        std::fs::create_dir(&above).expect("a folder");
+        let cache = verify_or_create_cache_dir(&above.join("cache"), false).expect("made");
+        let (path, held) = hold_cache_dir(&cache, false).expect("held");
+        assert_eq!(path, std::fs::canonicalize(&cache).expect("its real path"));
+        for folder in [above.join("cache"), above.clone()] {
+            assert!(
+                std::fs::rename(&folder, base.path().join("moved")).is_err(),
+                "{} was renamed while the cache was held",
+                folder.display()
+            );
+        }
+        // A file in the held folder is made, opened, and removed as before.
+        std::fs::write(cache.join("entry"), b"x").expect("written");
+        drop(open_verified_cache_file(&cache, "entry", false).expect("opened"));
+        std::fs::remove_file(cache.join("entry")).expect("removed");
+        drop(held);
+        std::fs::rename(&above, base.path().join("moved")).expect("renamed once let go");
+    }
+}
+
+#[cfg(test)]
+mod change_time_tests {
+    use super::change_time;
+
+    /// The system sets the time of the last change itself, so it moves when a program puts back
+    /// the time of the last write, and stays when the file is only read.
+    #[test]
+    fn the_time_of_the_last_change_moves_with_a_write_whose_own_time_is_put_back() {
+        let base = tempfile::tempdir().expect("a folder");
+        let path = base.path().join("file");
+        std::fs::write(&path, b"one").expect("written");
+        let read = || {
+            let file = std::fs::File::open(&path).expect("opened");
+            (
+                change_time(&file).expect("its change time"),
+                file.metadata()
+                    .and_then(|m| m.modified())
+                    .expect("its time"),
+            )
+        };
+        let (changed, written) = read();
+        std::fs::read(&path).expect("read");
+        assert_eq!(read(), (changed, written));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&path, b"two").expect("written");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("opened");
+        file.set_modified(written).expect("put back");
+        drop(file);
+        let (later, same) = read();
+        assert_eq!(same, written);
+        assert!(later > changed);
     }
 }
 

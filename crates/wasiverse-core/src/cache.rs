@@ -280,9 +280,10 @@ impl ModuleCache {
     }
 
     /// Whether a module for the program is in memory, or on disk where a load would use it. It
-    /// writes nothing. An entry its record's stamp names is not read; one it does not name, as in
-    /// a copied cache, counts only with `trust_copied_cache`, and is then read whole to check it,
-    /// with its record left as it was for a load to write again.
+    /// writes nothing. An entry its record's stamp names is not read. One changed in some way
+    /// since, if only its owner, is read whole to check it. One the stamp does not name, as in a
+    /// copied cache, counts only with `trust_copied_cache`, and is then read whole too. The
+    /// record is left as it was for a load to write again.
     pub fn has_cached_for(&self, program_sha256: &str) -> bool {
         if self.in_memory.lock().unwrap().contains_key(program_sha256) {
             return true;
@@ -309,6 +310,14 @@ impl ModuleCache {
     /// not read, since no bytes it holds could make it usable: the program is compiled again, and
     /// the refusal says the record names another file and that a copy is used only when trusted.
     ///
+    /// The file the stamp names may have been changed where it is. One with another size or time
+    /// of its last write was, so it is not run either, and the refusal says that it was changed.
+    /// One that differs in the time of its last change alone may have been given only a new owner
+    /// or mode, or been written to and its other times put back. It is read whole. With the
+    /// digest its record holds it is used, and its stamp is written again, so the next run reads
+    /// nothing. With any other it was changed, and is refused as such. A record written before
+    /// the stamp held that time is taken in the same way.
+    ///
     /// With `trust_copied_cache`, the caller vouches for its copies: such a file is read whole and
     /// used when its digest is the record's, and its stamp is written into the record, so the next
     /// run reads nothing, or, where the folder may not be written, every run reads it. Even then a
@@ -332,35 +341,45 @@ impl ModuleCache {
     ) -> std::io::Result<File> {
         let allow_system = self.config.allow_system_cache;
         let reading = read_entry(resolved_dir, filename, program_sha256, allow_system)?;
-        if reading.names_its_file {
+        if reading.named == Named::Unchanged {
             return Ok(reading.file);
         }
         // The entry is not held open while a writer is waited for, so the writer may replace it.
         drop(reading);
         let shared = hold_cache_lock(resolved_dir, allow_system, Hold::Shared);
-        let reading = read_entry(resolved_dir, filename, program_sha256, allow_system)?;
+        let mut reading = read_entry(resolved_dir, filename, program_sha256, allow_system)?;
+        if shared.is_none() && allow_system && reading.named == Named::Another {
+            reading = after_roots_writer(reading, || {
+                read_entry(resolved_dir, filename, program_sha256, allow_system)
+            })?;
+        }
         // The lock is let go before the record may be written below, since a thread that takes
         // the lock while it holds it waits for itself.
         drop(shared);
-        if reading.names_its_file {
-            return Ok(reading.file);
-        }
         let EntryReading {
             mut file,
             record,
             stamp,
-            ..
+            named,
         } = reading;
-        // Without the caller's trust no bytes could make the file usable, so it is not read.
-        if !self.config.trust_copied_cache {
-            return Err(refused(
-                "its record was written for another file, as a copy's is, and a copied cache is \
-                 used only when the caller trusts it",
-            ));
-        }
+        const CHANGED: &str = "it was changed after its record was written";
+        let trusted = self.config.trust_copied_cache;
+        let otherwise = match named {
+            Named::Unchanged => return Ok(file),
+            // Without the caller's trust no bytes could make these two usable, so neither is read.
+            Named::Another if !trusted => {
+                return Err(refused(
+                    "its record was written for another file, as a copy's is, and a copied cache \
+                     is used only when the caller trusts it",
+                ));
+            }
+            Named::Written if !trusted => return Err(refused(CHANGED)),
+            Named::Another => "it is not the bytes its record names",
+            Named::Written | Named::Changed => CHANGED,
+        };
         let digest = record.split_whitespace().next().unwrap_or("");
         if blake3_of_file(&mut file)? != digest {
-            return Err(refused("it is not the bytes its record names"));
+            return Err(refused(otherwise));
         }
         if purpose == Purpose::Ask {
             return Ok(file);
@@ -793,8 +812,10 @@ impl ModuleCache {
                 continue;
             }
             match check_entry_stamp(&record, &f) {
-                Ok((true, _)) => report.verified_with_sidecar += 1,
-                Ok((false, _)) => report.copied.push(name),
+                // Its bytes were just read and are its record's, so a run uses one that differs
+                // in the time of its last change alone.
+                Ok((Named::Unchanged | Named::Changed, _)) => report.verified_with_sidecar += 1,
+                Ok((Named::Written | Named::Another, _)) => report.copied.push(name),
                 Err(e) => {
                     let msg = format!("failed to read file stamp for '{name}': {e}");
                     report.corrupted.push((name, msg));
@@ -821,8 +842,9 @@ impl ModuleCache {
 pub struct CacheVerifyReport {
     pub total_files: usize,
     pub verified_with_sidecar: usize,
-    /// Entries whose bytes match their record's digest but whose `file=` stamp names another file.
-    /// A default run compiles these again; they are used only when the caller trusts copies.
+    /// Entries whose bytes match their record's digest but whose `file=` stamp names another file,
+    /// or this one before it was last written. A default run compiles these again; they are used
+    /// only when the caller trusts copies.
     pub copied: Vec<String>,
     pub missing_sidecar: usize,
     pub corrupted: Vec<(String, String)>,
@@ -841,14 +863,28 @@ fn refused(why: &str) -> std::io::Error {
     )
 }
 
+/// What the stamp in an entry's record says of the entry's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// It names the file, and nothing about the file has changed since.
+    Unchanged,
+    /// It names the file, whose size and time of its last write are the same. The time of its
+    /// last change is another, or the stamp was written before it held one.
+    Changed,
+    /// It names the file, which has another size or time of its last write.
+    Written,
+    /// It names another file, or none.
+    Another,
+}
+
 /// One reading of an entry and its record, taken by [`read_entry`].
 struct EntryReading {
     file: File,
     record: String,
     /// The stamp of `file`.
     stamp: String,
-    /// Whether the record's stamp is `stamp`.
-    names_its_file: bool,
+    /// What the record's stamp says of `file`.
+    named: Named,
 }
 
 /// Open the entry `filename` and read its record, which must name the program `program_sha256`.
@@ -878,13 +914,44 @@ fn read_entry(
     if source != program_sha256 {
         return Err(refused("it was compiled from another program"));
     }
-    let (names_its_file, stamp) = check_entry_stamp(&record, &file)?;
+    let (named, stamp) = check_entry_stamp(&record, &file)?;
     Ok(EntryReading {
         file,
         record,
         stamp,
-        names_its_file,
+        named,
     })
+}
+
+/// How long after a system cache's entry was written its record may still name the one before it.
+/// Root's writer leaves them so for two small writes.
+const ROOTS_WRITER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `reading`, or a later one that `again` takes, once root has written the record of a system
+/// cache's entry. The cache's lock is root's alone, so another user's start cannot wait for the
+/// writer by it. When the entry it found was written a moment ago, it looks again for a short
+/// while instead. An entry written longer ago has no writer to wait for.
+fn after_roots_writer(
+    mut reading: EntryReading,
+    again: impl Fn() -> std::io::Result<EntryReading>,
+) -> std::io::Result<EntryReading> {
+    let just_written = |file: &File| {
+        let written = file.metadata().and_then(|m| m.modified()).ok();
+        written
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < 10 * ROOTS_WRITER)
+    };
+    let give_up = std::time::Instant::now() + ROOTS_WRITER;
+    while reading.named == Named::Another
+        && just_written(&reading.file)
+        && std::time::Instant::now() < give_up
+    {
+        // The entry is not held open meanwhile, so the writer may replace it.
+        drop(reading);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        reading = again()?;
+    }
+    Ok(reading)
 }
 
 /// The name of the cache folder's lock file. No entry or record can have it: an entry's name
@@ -904,20 +971,33 @@ enum Hold {
     Exclusive,
 }
 
-/// Take the lock of the cache folder `resolved_dir`, which is held until the returned file is
+/// The cache folder's lock, held until this is dropped. A process forked meanwhile has a copy of
+/// the descriptor, and closing this one would leave the lock held for as long as that process
+/// lives, so the lock is let go by name, which frees it for every copy.
+struct CacheLock(File);
+
+impl Drop for CacheLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Take the lock of the cache folder `resolved_dir`, which is held until the returned lock is
 /// dropped. A writer holds it alone from before it replaces an entry until the entry's record
 /// names the new file, so a reader that holds it shared never finds one without the other.
 ///
 /// Only a writer makes the lock file, so a reader writes nothing. A writer makes it before the
-/// first entry, so a reader that finds an entry but no lock file has no writer to wait for.
+/// first entry, so a reader that finds an entry but no lock file has no writer to wait for. The
+/// file is its owner's alone, in a system cache too, so no other user can hold the lock and keep
+/// root's writer waiting.
 ///
-/// `None` when the lock cannot be had, as in a folder that may not be written, on a filesystem
-/// that keeps no locks, or from a holder that keeps it past `LOCK_WAIT`. The cache then works as
-/// it would with no lock, and nothing is said.
+/// `None` when the lock cannot be had, as in a folder that may not be written, in a system cache
+/// by any user but root, on a filesystem that keeps no locks, or from a holder that keeps it past
+/// `LOCK_WAIT`. The cache then works as it would with no lock, and nothing is said.
 ///
 /// A thread must not take the lock while it holds it: a second open of the file is a second
 /// holder, and on Unix one waits for the other.
-fn hold_cache_lock(resolved_dir: &Path, allow_system: bool, hold: Hold) -> Option<File> {
+fn hold_cache_lock(resolved_dir: &Path, allow_system: bool, hold: Hold) -> Option<CacheLock> {
     hold_cache_lock_within(resolved_dir, allow_system, hold, LOCK_WAIT)
 }
 
@@ -927,26 +1007,60 @@ fn hold_cache_lock_within(
     allow_system: bool,
     hold: Hold,
     wait: std::time::Duration,
-) -> Option<File> {
+) -> Option<CacheLock> {
+    let give_up = std::time::Instant::now() + wait;
     if hold == Hold::Exclusive {
         let _ = create_cache_file_if_absent(resolved_dir, LOCK_FILE, allow_system);
     }
-    let file = open_verified_cache_file(resolved_dir, LOCK_FILE, allow_system).ok()?;
+    let file = loop {
+        match open_verified_cache_file(resolved_dir, LOCK_FILE, allow_system) {
+            Ok(file) => break file,
+            // Windows refuses this open while the writer that has just made the file still has
+            // it open to write, which is for a moment.
+            Err(e) if in_use_on_windows(&e) && std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    };
+    #[cfg(unix)]
+    if hold == Hold::Exclusive {
+        keep_to_its_owner(&file);
+    }
     // The lock is asked for again and again, not waited on, so a holder that never lets go
     // cannot hold up a start for ever.
-    let give_up = std::time::Instant::now() + wait;
     loop {
         let tried = match hold {
             Hold::Shared => file.try_lock_shared(),
             Hold::Exclusive => file.try_lock(),
         };
         match tried {
-            Ok(()) => return Some(file),
+            Ok(()) => return Some(CacheLock(file)),
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < give_up => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(_) => return None,
         }
+    }
+}
+
+/// Whether an open failed since another process has the file open in a way that shuts this one
+/// out, which only Windows does.
+fn in_use_on_windows(e: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
+/// Take from every other user the right to open the lock file `file`, which an earlier version
+/// made for all to read in a system cache.
+#[cfg(unix)]
+fn keep_to_its_owner(file: &File) {
+    use std::os::unix::fs::PermissionsExt;
+    if file
+        .metadata()
+        .is_ok_and(|m| m.permissions().mode() & 0o077 != 0)
+    {
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
 }
 
@@ -970,12 +1084,26 @@ fn record_field<'a>(record: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|tok| tok.strip_prefix(key))
 }
 
-/// Compare the `file=` stamp in `record` against `file` on disk. Returns `(matches, stamp)` so a
-/// caller that restamps the record computes the stamp once.
-fn check_entry_stamp(record: &str, file: &File) -> std::io::Result<(bool, String)> {
+/// What the `file=` stamp in `record` says of `file` on disk, with the file's stamp now, so a
+/// caller that writes the record again computes the stamp once.
+fn check_entry_stamp(record: &str, file: &File) -> std::io::Result<(Named, String)> {
     let stamp = file_stamp(file)?;
-    let matches = record_field(record, "file=") == Some(stamp.as_str());
-    Ok((matches, stamp))
+    let recorded = record_field(record, "file=").unwrap_or("");
+    if recorded == stamp {
+        return Ok((Named::Unchanged, stamp));
+    }
+    // A stamp is the file's identity, its size, the time of its last write, and the time of its
+    // last change, which a record made by an earlier version does not hold.
+    let was: Vec<&str> = recorded.split(':').collect();
+    let is: Vec<&str> = stamp.split(':').collect();
+    let named = match was.as_slice() {
+        [file, ..] if *file != is[0] => Named::Another,
+        [_, size, written] | [_, size, written, _] if [*size, *written] == is[1..3] => {
+            Named::Changed
+        }
+        _ => Named::Written,
+    };
+    Ok((named, stamp))
 }
 
 #[cfg(test)]
@@ -1488,6 +1616,264 @@ mod tests {
             read + bytes.len() as u64,
             "the entry was read again"
         );
+    }
+
+    /// Flip one byte of `path` where it is, and, with `keep_time`, set back the time of its last
+    /// write, as a tool that hides a change does.
+    fn change_in_place(path: &Path, keep_time: bool) {
+        use std::io::{Seek, SeekFrom, Write};
+        // The clock a filesystem stamps files by moves in steps of some milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let bytes = std::fs::read(path).unwrap();
+        let written = path.metadata().unwrap().modified().unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let at = bytes.len() / 2;
+        file.seek(SeekFrom::Start(at as u64)).unwrap();
+        file.write_all(&[bytes[at] ^ 0x01]).unwrap();
+        if keep_time {
+            file.set_modified(written).unwrap();
+        }
+    }
+
+    /// Set the entry's time of its last write to what it was, which moves only the time of its
+    /// last change, as giving the file another owner or mode does.
+    fn touch_change_time(path: &Path) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let written = path.metadata().unwrap().modified().unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(written).unwrap();
+    }
+
+    /// An entry whose bytes were changed where it is, is not loaded, whether or not its size and
+    /// time were kept, and the caller's trust in copies changes nothing. The refusal says the file
+    /// was changed. It is no copy, and does not say so.
+    #[test]
+    fn an_entry_changed_in_place_is_refused_as_changed() {
+        for (keep_time, trust) in [(true, false), (true, true), (false, false), (false, true)] {
+            let filled = Filled::new();
+            let dir = filled.first();
+            change_in_place(&entry(&dir), keep_time);
+            said();
+            let loaded = filled.loads(&dir, trust);
+            let warned = said().join("; ");
+            assert!(
+                !loaded,
+                "kept time {keep_time}, trust {trust}: it was loaded"
+            );
+            assert!(
+                warned.contains("it was changed after its record was written"),
+                "kept time {keep_time}, trust {trust}: {warned}"
+            );
+            assert!(!warned.contains("cop"), "{warned}");
+        }
+    }
+
+    /// A file whose time of last change alone moved, as after a new owner, may hold other bytes,
+    /// so it is read once. It holds its own, so it is loaded with no trust in copies and no word,
+    /// and recorded again, and the next start reads nothing.
+    #[test]
+    fn an_entry_whose_change_time_alone_moved_is_read_once_and_loaded() {
+        let filled = Filled::new();
+        let dir = filled.first();
+        let size = entry(&dir).metadata().unwrap().len();
+        touch_change_time(&entry(&dir));
+        said();
+        let read = hashed();
+        assert!(cache(&filled.engine, &dir, false).has_cached_for(&filled.sha));
+        assert_eq!(hashed(), read + size, "asking did not read the entry");
+        assert!(filled.loads(&dir, false));
+        assert_eq!(
+            hashed(),
+            read + 2 * size,
+            "the start did not read the entry"
+        );
+        assert!(filled.loads(&dir, false));
+        assert_eq!(
+            hashed(),
+            read + 2 * size,
+            "the record was not written again"
+        );
+        assert_eq!(said(), Vec::<String>::new());
+        let report = cache(&filled.engine, &dir, false)
+            .verify_cache_integrity()
+            .unwrap();
+        assert_eq!(report.verified_with_sidecar, 1, "{report:?}");
+    }
+
+    /// A record written before the stamp held the time of the last change names the file, but
+    /// cannot say it was not changed since. The file is read once, and recorded again.
+    #[test]
+    fn a_record_with_no_change_time_has_the_entry_read_once() {
+        let filled = Filled::new();
+        let dir = filled.first();
+        let text = record(&dir);
+        let stamp = stamp_of(&text).to_string();
+        let (older, _) = stamp.rsplit_once(':').unwrap();
+        assert_eq!(older.split(':').count(), 3, "{stamp}");
+        write_record(&dir, &text.replace(&stamp, older));
+        let size = entry(&dir).metadata().unwrap().len();
+        let read = hashed();
+        assert!(filled.loads(&dir, false));
+        assert_eq!(hashed(), read + size);
+        assert_eq!(stamp_of(&record(&dir)), stamp);
+    }
+
+    /// A process forked while a writer holds the lock has a copy of the writer's descriptor, and
+    /// the lock is held until every copy is closed or one lets it go. The writer lets it go.
+    #[test]
+    fn a_copy_of_the_locks_descriptor_does_not_keep_the_lock() {
+        let filled = Filled::new();
+        let resolved = verify_existing_cache_dir(&filled.first(), false).unwrap();
+        for hold in [Hold::Shared, Hold::Exclusive] {
+            let held = hold_cache_lock(&resolved, false, hold).expect("the cache's lock");
+            let inherited = held.0.try_clone().unwrap();
+            drop(held);
+            let wait = std::time::Duration::from_millis(200);
+            assert!(
+                hold_cache_lock_within(&resolved, false, Hold::Exclusive, wait).is_some(),
+                "{hold:?}: the copy kept the lock"
+            );
+            drop(inherited);
+        }
+    }
+
+    /// A system cache that root fills, for the checks that only root can make: `None` for any
+    /// other user. Every user may pass through the folders above it.
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    fn system_cache() -> Option<(tempfile::TempDir, PathBuf, Engine, String)> {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: `geteuid` takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            return None;
+        }
+        let open_to_all = std::fs::Permissions::from_mode(0o755);
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::set_permissions(tmp.path(), open_to_all.clone()).unwrap();
+        let dir = tmp.path().join("system");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, open_to_all).unwrap();
+        let engine = Engine::default();
+        let wasm = wat::parse_str("(module (func (export \"_start\")))").unwrap();
+        let (_, sha) = in_system(&engine, &dir)
+            .load_or_compile_wasm(&engine, &wasm, None)
+            .unwrap();
+        Some((tmp, dir, engine, sha))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn in_system(engine: &Engine, dir: &Path) -> ModuleCache {
+        let config = CacheConfig {
+            dir: Some(dir.to_path_buf()),
+            allow_system_cache: true,
+            ..CacheConfig::default()
+        };
+        ModuleCache::new(engine, "portable", config).unwrap()
+    }
+
+    /// Run `f` on a thread that is another user, who has none of root's rights.
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    fn as_another_user<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        const NOBODY: libc::c_long = 65534;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // SAFETY: the call made to the kernel itself changes this thread's user alone,
+                // where the C library's changes the whole process's. The thread ends with `f`.
+                let done = unsafe { libc::syscall(libc::SYS_setresuid, -1, NOBODY, -1) };
+                assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+                f()
+            })
+            .join()
+            .unwrap()
+        })
+    }
+
+    /// Whoever may open a lock file may hold its lock, and a held lock keeps root's writer
+    /// waiting. So a system cache's lock file is root's alone, also where an earlier version made
+    /// it for all to read, while every user still loads what the cache holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_other_user_can_hold_a_system_caches_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((_tmp, dir, engine, sha)) = system_cache() else {
+            return;
+        };
+        let lock = dir.join(LOCK_FILE);
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&entry(&dir)), 0o644);
+        assert_eq!(mode(&lock), 0o600);
+
+        let readable = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(&lock, readable).unwrap();
+        drop(hold_cache_lock(&dir, true, Hold::Exclusive).expect("root's lock"));
+        assert_eq!(mode(&lock), 0o600, "the lock file was left for all to read");
+
+        as_another_user(|| {
+            assert!(File::open(&lock).is_err());
+            assert!(hold_cache_lock(&dir, true, Hold::Shared).is_none());
+            let loaded = in_system(&engine, &dir).try_load_cached(&engine, &sha);
+            assert!(loaded.unwrap().is_some());
+        });
+    }
+
+    /// A start by another user cannot wait for root's writer by the lock, so it looks again for a
+    /// moment. It finds the record that names the new entry, and says nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_users_start_in_roots_writers_window_loads_the_new_entry() {
+        let Some((_tmp, dir, engine, sha)) = system_cache() else {
+            return;
+        };
+        let path = entry(&dir);
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let bytes = std::fs::read(&path).unwrap();
+        let old = record(&dir);
+        write_atomic_cache_file(&dir, &name, &bytes, true).unwrap();
+        let stamp = file_stamp(&open_verified_cache_file(&dir, &name, true).unwrap()).unwrap();
+        let new = old.replace(stamp_of(&old), &stamp);
+        assert_ne!(new, old, "the entry was not replaced");
+
+        let (started, start) = std::sync::mpsc::channel();
+        let (dir, name, new) = (&dir, &name, &new);
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                start.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let record_name = format!("{name}.blake3");
+                write_atomic_cache_file(dir, &record_name, new.as_bytes(), true).unwrap();
+            });
+            let (loaded, warned) = as_another_user(move || {
+                said();
+                started.send(()).unwrap();
+                let loaded = in_system(&engine, dir).try_load_cached(&engine, &sha);
+                (loaded.unwrap().is_some(), said())
+            });
+            assert!(loaded, "the start did not load the new entry: {warned:?}");
+            assert!(warned.is_empty(), "the start said {warned:?}");
+        });
+    }
+
+    /// Windows does not open a file to read alone while another process has it open to write, as
+    /// a writer has the lock file it is making. A writer that comes at that moment waits for the
+    /// file, and gets the lock.
+    #[cfg(windows)]
+    #[test]
+    fn a_writer_gets_the_lock_whose_file_another_is_making() {
+        let filled = Filled::new();
+        let resolved = verify_existing_cache_dir(&filled.first(), false).unwrap();
+        let making = std::fs::OpenOptions::new()
+            .write(true)
+            .open(resolved.join(LOCK_FILE))
+            .unwrap();
+        assert!(open_verified_cache_file(&resolved, LOCK_FILE, false).is_err());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                drop(making);
+            });
+            assert!(hold_cache_lock(&resolved, false, Hold::Exclusive).is_some());
+        });
     }
 
     /// Trust reaches only a copy whose bytes and program are the ones its record names.

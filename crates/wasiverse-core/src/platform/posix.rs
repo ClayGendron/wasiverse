@@ -2,7 +2,7 @@
 //! non-TOCTOU `openat` verification, and atomic private writes.
 
 use crate::platform::{FileIdentity, WalkedPath};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
@@ -412,6 +412,114 @@ fn check_one_ancestor(
     Ok(())
 }
 
+/// Where a cache path leads, found by [`cache_way`].
+struct CacheWay {
+    /// The last folder on the way that is there, with every link resolved.
+    folder: PathBuf,
+    /// The names past it that are not there yet.
+    missing: Vec<OsString>,
+    /// Why the way cannot be trusted, when it cannot.
+    refused: Option<io::Error>,
+}
+
+/// Follow `path` to the folder it names. Whoever may change a folder or a link on the way may
+/// choose the folder at its end, so each folder passed must be one [`check_one_ancestor`] takes,
+/// whether `path` names it or a link does, and so must the folders a link leads away from. In a
+/// folder every user may add to, such as `/tmp`, a link counts only when this user or root made
+/// it. The way is followed to its end even when it is refused, so a cache that is not there is
+/// said to be missing.
+///
+/// A folder's mode answers for its access list too on Linux: the group's bits hold the most the
+/// list gives anyone but the owner and the rest.
+fn cache_way(path: &Path) -> io::Result<CacheWay> {
+    fn names(path: &Path) -> impl DoubleEndedIterator<Item = OsString> + '_ {
+        path.components().filter_map(|c| match c {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(OsString::from("..")),
+            _ => None,
+        })
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let euid = current_euid();
+    let root = std::fs::symlink_metadata("/")?;
+    let (root_dev, root_uid) = (root.dev(), root.uid());
+    let mut refused = check_one_ancestor(Path::new("/"), &root, euid, root_dev, root_uid, true);
+    let mut stack = vec![(PathBuf::from("/"), root)];
+    // The names still to follow, the next one last.
+    let mut todo: Vec<OsString> = names(&abs).rev().collect();
+    let mut links = 0;
+    while let Some(name) = todo.pop() {
+        if name == ".." {
+            if stack.len() > 1 {
+                stack.pop();
+            }
+            continue;
+        }
+        let (parent, parent_meta) = stack.last().expect("the root stays");
+        let next = parent.join(&name);
+        let meta = match std::fs::symlink_metadata(&next) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                todo.push(name);
+                todo.reverse();
+                if todo.iter().any(|name| name == "..") {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "parent traversal inside missing path tail",
+                    ));
+                }
+                let folder = parent.clone();
+                return Ok(CacheWay {
+                    folder,
+                    missing: todo,
+                    refused: refused.err(),
+                });
+            }
+            Err(e) => return Err(e),
+        };
+        if meta.file_type().is_symlink() {
+            let anyone_may_add = parent_meta.mode() & 0o022 != 0;
+            let made_by = meta.uid();
+            let by_root = made_by == 0 || (made_by == root_uid && made_by != OVERFLOW_UID);
+            if anyone_may_add && made_by != euid && !by_root {
+                refused = refused.and(Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "the link '{}' on the way to the cache was made by another user, uid {made_by}",
+                        next.display()
+                    ),
+                )));
+            }
+            links += 1;
+            if links > MAX_SYMLINKS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "too many symbolic links encountered",
+                ));
+            }
+            let target = std::fs::read_link(&next)?;
+            if target.is_absolute() {
+                stack.truncate(1);
+            }
+            todo.extend(names(&target).rev());
+            continue;
+        }
+        refused = refused
+            .and_then(|()| check_one_ancestor(&next, &meta, euid, root_dev, root_uid, false));
+        stack.push((next, meta));
+    }
+    let (folder, _) = stack.pop().expect("the root stays");
+    Ok(CacheWay {
+        folder,
+        missing: Vec::new(),
+        refused: refused.err(),
+    })
+}
+
 #[allow(unsafe_code)]
 fn fd_has_posix_acl(fd: i32) -> bool {
     #[cfg(target_os = "linux")]
@@ -480,13 +588,14 @@ fn verify_existing_cache_dir_fd(
     cache_dir: &Path,
     allow_system_cache: bool,
 ) -> io::Result<(PathBuf, OwnedFd)> {
-    let abs = if cache_dir.is_absolute() {
-        cache_dir.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(cache_dir)
-    };
-    let resolved = std::fs::canonicalize(&abs)?;
-    check_ancestor_way(&resolved)?;
+    let way = cache_way(cache_dir)?;
+    if !way.missing.is_empty() {
+        return Err(io::Error::from_raw_os_error(libc::ENOENT));
+    }
+    if let Some(refused) = way.refused {
+        return Err(refused);
+    }
+    let resolved = way.folder;
 
     let dir_fd = open_dir_nofollow(&resolved)?;
     let st = fstat_fd(dir_fd.as_raw_fd())?;
@@ -529,19 +638,15 @@ pub fn verify_or_create_cache_dir(
     cache_dir: &Path,
     allow_system_cache: bool,
 ) -> io::Result<PathBuf> {
-    let abs = if cache_dir.is_absolute() {
-        cache_dir.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(cache_dir)
-    };
-    if !abs.exists() {
-        // Verify nearest existing ancestor BEFORE creating any missing leaf directories,
-        // and create each missing directory atomically with restrictive mode 0700.
-        let walked = walk_host_path(&abs, false, true)?;
-        let base = std::fs::canonicalize(&walked.existing_path)?;
-        check_ancestor_way(&base)?;
-        let mut cur = base;
-        for seg in &walked.missing {
+    let way = cache_way(cache_dir)?;
+    if !way.missing.is_empty() {
+        // The way there is checked BEFORE any missing folder is made, and each is made
+        // atomically with restrictive mode 0700.
+        if let Some(refused) = way.refused {
+            return Err(refused);
+        }
+        let mut cur = way.folder;
+        for seg in &way.missing {
             cur.push(seg);
             match DirBuilder::new().mode(0o700).create(&cur) {
                 Ok(()) => {}
@@ -550,7 +655,7 @@ pub fn verify_or_create_cache_dir(
             }
         }
     }
-    verify_existing_cache_dir(&abs, allow_system_cache)
+    verify_existing_cache_dir(cache_dir, allow_system_cache)
 }
 
 #[allow(unsafe_code)]
@@ -654,7 +759,7 @@ pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
 
 /// The mode a file in the cache folder is made with: `0644` in a system cache written by root,
 /// so every user may read it, and `0600` otherwise.
-pub(crate) fn cache_file_mode(allow_system_cache: bool) -> u32 {
+fn cache_file_mode(allow_system_cache: bool) -> u32 {
     if allow_system_cache && current_euid() == 0 {
         0o644
     } else {
@@ -1430,5 +1535,163 @@ mod posix_open_flags_tests {
                 dir_path
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod cache_way_tests {
+    use super::{verify_existing_cache_dir, verify_or_create_cache_dir};
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+
+    fn folder(path: PathBuf, mode: u32) -> PathBuf {
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    /// The refusal of `cache`, which must be one, both to read it and to write it.
+    fn refusal(cache: &Path) -> String {
+        let read = verify_existing_cache_dir(cache, false).unwrap_err();
+        let write = verify_or_create_cache_dir(cache, false).unwrap_err();
+        assert_eq!(read.kind(), ErrorKind::PermissionDenied, "{read}");
+        assert_eq!(read.to_string(), write.to_string());
+        read.to_string()
+    }
+
+    /// Whoever may change the folder a link is in may point the link at another folder, and so
+    /// choose the cache. The way to the link is checked as the way to the cache is.
+    #[test]
+    fn a_link_others_can_change_does_not_lead_to_a_cache() {
+        let base = tempfile::tempdir().unwrap();
+        let cache = folder(base.path().join("cache"), 0o700);
+        let open = folder(base.path().join("open"), 0o777);
+        symlink(&cache, open.join("link")).unwrap();
+        let said = refusal(&open.join("link"));
+        assert!(
+            said.contains("open' is writable by group or others"),
+            "{said}"
+        );
+
+        // Nor does a link that is safe itself and leads through one that is not.
+        symlink(open.join("link"), base.path().join("first")).unwrap();
+        let said = refusal(&base.path().join("first"));
+        assert!(
+            said.contains("open' is writable by group or others"),
+            "{said}"
+        );
+
+        // Nothing is made past such a link.
+        let made = verify_or_create_cache_dir(&open.join("link/new/cache"), false);
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_link_only_its_owner_can_change_leads_to_the_cache() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().canonicalize().unwrap();
+        let cache = folder(real.join("cache"), 0o700);
+        let mine = folder(real.join("mine"), 0o755);
+        symlink("../cache", mine.join("link")).unwrap();
+        // Others may add to a folder with the sticky bit, but may not change what is not theirs.
+        let shared = folder(real.join("shared"), 0o1777);
+        symlink("../mine/link", shared.join("link")).unwrap();
+        for way in [
+            mine.join("link"),
+            shared.join("link"),
+            mine.join("../cache"),
+        ] {
+            assert_eq!(verify_existing_cache_dir(&way, false).unwrap(), cache);
+            assert_eq!(verify_or_create_cache_dir(&way, false).unwrap(), cache);
+        }
+        let new = verify_or_create_cache_dir(&shared.join("link/a/b"), false).unwrap();
+        assert_eq!(new, cache.join("a/b"));
+    }
+
+    /// In a folder every user may add to, a link another user made is not followed. Only root can
+    /// give a link to another user, so only root can check this.
+    #[test]
+    fn a_link_another_user_made_does_not_lead_to_a_cache() {
+        if super::current_euid() != 0 {
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let cache = folder(base.path().join("cache"), 0o700);
+        let shared = folder(base.path().join("shared"), 0o1777);
+        let link = shared.join("link");
+        symlink(&cache, &link).unwrap();
+        std::os::unix::fs::lchown(&link, Some(1234), None).unwrap();
+        let said = refusal(&link);
+        assert!(said.contains("was made by another user"), "{said}");
+    }
+
+    #[test]
+    fn a_way_that_is_missing_or_goes_round_is_an_error_and_any_name_serves() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().canonicalize().unwrap();
+        let missing = verify_existing_cache_dir(&real.join("none/cache"), false);
+        assert_eq!(missing.unwrap_err().kind(), ErrorKind::NotFound);
+        symlink("round", real.join("round")).unwrap();
+        assert!(verify_existing_cache_dir(&real.join("round"), false).is_err());
+        assert!(verify_or_create_cache_dir(&real.join("none/../../cache"), false).is_err());
+        // macOS keeps no name that is not UTF-8.
+        #[cfg(target_os = "linux")]
+        {
+            let odd = real.join(OsStr::from_bytes(b"caf\xe9")).join("cache");
+            assert_eq!(verify_or_create_cache_dir(&odd, false).unwrap(), odd);
+            assert_eq!(verify_existing_cache_dir(&odd, false).unwrap(), odd);
+        }
+        let _ = OsStr::from_bytes;
+    }
+
+    /// An access list that lets another user write a folder shows in the folder's mode: the
+    /// group's bits hold the most the list gives anyone but the owner and the rest. So the check
+    /// of the mode counts the list, for the folders above the cache too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_folder_above_the_cache_whose_access_list_lets_another_user_write_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let above = folder(base.path().join("above"), 0o755);
+        let cache = folder(above.join("cache"), 0o700);
+        verify_existing_cache_dir(&cache, false).unwrap();
+        // The owner all, user 1234 all, the group and the rest to read, and no more than all.
+        let mut list = 2u32.to_le_bytes().to_vec();
+        for (tag, rights, id) in [
+            (0x01u16, 7u16, u32::MAX),
+            (0x02, 7, 1234),
+            (0x04, 5, u32::MAX),
+            (0x10, 7, u32::MAX),
+            (0x20, 5, u32::MAX),
+        ] {
+            list.extend(tag.to_le_bytes());
+            list.extend(rights.to_le_bytes());
+            list.extend(id.to_le_bytes());
+        }
+        let path = std::ffi::CString::new(above.as_os_str().as_bytes()).unwrap();
+        // SAFETY: both names are NUL-terminated, and `list` is readable for the length given.
+        let set = unsafe {
+            libc::setxattr(
+                path.as_ptr(),
+                c"system.posix_acl_access".as_ptr(),
+                list.as_ptr().cast(),
+                list.len(),
+                0,
+            )
+        };
+        if set != 0 {
+            let e = std::io::Error::last_os_error();
+            assert_eq!(e.raw_os_error(), Some(libc::EOPNOTSUPP), "{e}");
+            return;
+        }
+        let said = refusal(&cache);
+        assert!(
+            said.contains("above' is writable by group or others"),
+            "{said}"
+        );
     }
 }
