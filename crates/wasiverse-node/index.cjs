@@ -2,6 +2,7 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const { types } = require("node:util");
 
 const {
   ERROR_CODES,
@@ -17,6 +18,8 @@ const {
   toBuffer,
   isBytes,
   lostMemory,
+  copyOfView,
+  viewRange,
   wholeBuffer,
   normalizeU64Opt,
   checkMillis,
@@ -369,9 +372,9 @@ function prepareOptions(options, kind, what = kind === "session" ? "a session" :
     }
   }
   // The memory files' bytes and stdin go beside the text, which names each by its place there.
-  const { bytes } = mounts;
-  if (stdin !== undefined) native.stdinAt = bytes.push(stdin) - 1;
-  const text = optionsText(native, what);
+  const input = stdin === undefined ? {} : { stdinAt: mounts.bytes.length };
+  const bytes = stdin === undefined ? mounts.bytes : [...mounts.bytes, stdin];
+  const text = optionsText({ ...native, ...input }, what);
   // The two options the bound comes from go alone, so the rest is never read twice.
   const { maxStagedBytes, maxMemoryBytes } = native;
   const bounds = jsonText({ maxStagedBytes, maxMemoryBytes }, "options");
@@ -396,16 +399,13 @@ function checkEnv(env) {
 // reads. Every value has been checked and copied by then, and the walk refuses anything that was
 // not. An option too long for one string is refused by its name.
 function optionsText(native, what) {
-  const pieces = [];
-  for (const key of Object.keys(native)) {
-    if (native[key] === undefined) continue;
-    pieces.push(
-      withinOneString(() => {
-        const text = jsonText(native[key], `options.${key}`);
-        return joining(() => `${JSON.stringify(key)}:${text}`);
-      }, `options.${key} of ${what}`)
-    );
-  }
+  const given = Object.keys(native).filter((key) => native[key] !== undefined);
+  const pieces = given.map((key) =>
+    withinOneString(() => {
+      const text = jsonText(native[key], `options.${key}`);
+      return joining(() => `${JSON.stringify(key)}:${text}`);
+    }, `options.${key} of ${what}`)
+  );
   return withinOneString(() => joining(() => `{${pieces.join(",")}}`), `the options of ${what}`);
 }
 
@@ -574,11 +574,13 @@ function faultOf(kind, message) {
 // can neither add to an answer nor turn a denial into an allowing. Each lone surrogate is made
 // U+FFFD, as a string reaches the addon in any other way, and a value the walk cannot write
 // fails the call it answers. A read's bytes, and a host call's, go beside the text, as Buffers.
+// The addon copies them as soon as this returns. Their memory was there when they were checked,
+// and an async call may have waited since, so it is looked at once more.
 function wire(answer) {
   const bytes = ownValue(answer, "bytes") ?? ownValue(ownValue(answer, "reply"), "Bytes");
-  if (Buffer.isBuffer(bytes)) return { text: "", bytes };
   try {
-    return { text: jsonText(answer, "the answer", true), bytes: undefined };
+    if (!Buffer.isBuffer(bytes)) return { text: jsonText(answer, "the answer", true), bytes: undefined };
+    return { text: "", bytes: toBuffer(bytes) };
   } catch (err) {
     const fault = faultOf(answer.kind, `the answer cannot be sent: ${describeError(err)}`);
     return { text: jsonText(fault, "the answer", true), bytes: undefined };
@@ -1196,11 +1198,15 @@ function checkWasiverseOptions(options) {
   return o;
 }
 
-// The bytes of a module of the caller's own, or its path, as it is.
+// The bytes of a module of the caller's own, or its path, as it is. A blocking call reads the
+// bytes where they are, so those another thread could change meanwhile are copied first.
 function moduleOf(wasm) {
   if (typeof wasm === "string") return wasm;
   return reading("wasm", () => {
-    if (isBytes(wasm)) return toBuffer(wasm);
+    if (isBytes(wasm)) {
+      const bytes = toBuffer(wasm);
+      return types.isSharedArrayBuffer(viewRange(bytes).buffer) ? copyOfView(bytes) : bytes;
+    }
     throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
   });
 }

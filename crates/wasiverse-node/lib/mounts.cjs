@@ -1449,14 +1449,14 @@ class PathMountAdapter {
     return readAnswer(name, value, check);
   }
 
-  async _askAsync(name, args, check = (v) => v) {
-    let value;
+  // The same call in an async run, its answer not checked yet. The answer goes in an object, so
+  // nothing on its way reads a `then` of it.
+  async _askAsync(name, args) {
     try {
-      value = await settled(this.h[name](...args));
+      return { value: await settled(this.h[name](...args)) };
     } catch (err) {
       throw thrownBy(err, `${name}: `);
     }
-    return readAnswer(name, value, check);
   }
 
   // A removed file's open handles keep their bytes for the program but are not written back,
@@ -1645,7 +1645,11 @@ class PathMountAdapter {
         }
         let got;
         try {
-          got = await this._askAsync(...next.value);
+          // Checked in the step that takes it, since a caller may move a Buffer's memory at any
+          // step before.
+          const [name, args, check = (v) => v] = next.value;
+          const { value } = await this._askAsync(name, args);
+          got = readAnswer(name, value, check);
         } catch (err) {
           next = steps.throw(err);
           continue;

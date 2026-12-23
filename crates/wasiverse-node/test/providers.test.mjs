@@ -994,4 +994,63 @@ testCase("a_buffer_with_no_memory_left_is_a_fault_and_never_an_empty_file", asyn
   }
 });
 
+// A Buffer of "AAA" whose memory is moved so many microtasks from now.
+function movedAfter(steps) {
+  const b = Buffer.from(new Uint8Array(3).fill(65).buffer);
+  const step = (left) => (left > 0 ? queueMicrotask(() => step(left - 1)) : structuredClone(b.buffer, { transfer: [b.buffer] }));
+  step(steps);
+  return b;
+}
+
+// The library checks an async answer, and waits once more before the engine copies it. A caller may
+// move the memory at any step between, and the program never reads that as an empty answer.
+testCase("an_answer_whose_memory_is_moved_at_any_step_is_whole_or_a_fault", async () => {
+  const seen = new Set();
+  for (let steps = 1; steps <= 20; steps++) {
+    const host = await runWasmAsync(loadWasm("host_door"), ["door"], { onHostCall: () => movedAfter(steps) });
+    seen.add(host.stdout.toString("utf8"));
+    let reads = 0;
+    const handle = async (req) => {
+      const [kind] = Object.keys(req);
+      if (kind === "StatPath") return { Stat: handleStat({ file_type: "Directory" }) };
+      if (kind === "Open") return { Opened: { handle: 7, stat: handleStat({ size: 3 }) } };
+      if (kind === "StatHandle") return { Stat: handleStat({ size: 3 }) };
+      if (kind === "ReadAt") return { Bytes: reads++ === 0 ? movedAfter(steps) : Buffer.alloc(0) };
+      return "Unit";
+    };
+    const file = await runWasmAsync(loadWasm("read_named"), ["read", "f"], { mounts: [new Mount({ handle }, "/m")] });
+    const said = file.stdout.toString("utf8");
+    assert.ok(said === "AAA" || file.files.faults.length === 1, `${steps}: ${said}, ${JSON.stringify(file.files)}`);
+  }
+  assert.deepEqual([...seen].sort(), ["AAA", "HOST_FAULT"]);
+});
+
+// The same for a file served by its path, which a program opens and adds to. Taken as empty, it
+// would be written back with only what the program added.
+testCase("a_file_whose_memory_is_moved_at_any_step_keeps_what_it_held", async () => {
+  const here = libraryCopy(false);
+  const ends = new Set();
+  for (let steps = 1; steps <= 20; steps++) {
+    const files = new Map([["/a", Buffer.from("AAA")]]);
+    const provider = { ...keepingProvider(files), read: async () => movedAfter(steps) };
+    const { served, budget } = here.mounts.prepareMounts([new here.api.Mount(provider, "/m", { writable: true })]);
+    budget.limitBytes = 1 << 20;
+    const adapter = served.get("/m");
+    let fault = null;
+    try {
+      const open = { ...CHANGE_REQUESTS.write.Open, path: "/a", open_flags: {}, access: "ReadWrite" };
+      const { handle } = (await adapter.dispatchAsync({ Open: open })).Opened;
+      await adapter.dispatchAsync({ Write: { handle, target: "Append", data: Buffer.from("B") } });
+      await adapter.dispatchAsync({ Close: { handle, commit: true } });
+    } catch (err) {
+      fault = here.errors.fsError(err);
+    }
+    if (fault !== null) assert.deepEqual([fault.errno, fault.is_fault], ["Io", true], `${steps}: ${fault.message}`);
+    const held = files.get("/a").toString();
+    assert.equal(held, fault === null ? "AAAB" : "AAA", `${steps}: ${fault?.message}`);
+    ends.add(held);
+  }
+  assert.ok(ends.has("AAA"));
+});
+
 await main();

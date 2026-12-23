@@ -172,14 +172,25 @@ testCase("a_pending_on_object_prototype_ends_no_call_left_running", () => {
   assert.deepEqual(JSON.parse(proc.stdout.trim().split("\n").pop()), { left: 1 });
 });
 
+// Wait until the process counts `count` calls left running. A call is said to have ended once its
+// promise settles, a few turns of the loop later.
+async function leftRunning(count) {
+  for (let i = 0; i < 1000 && stats().toolCallsLeftRunning !== count; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(stats().toolCallsLeftRunning, count);
+}
+
 testCase("a_tool_past_its_time_limit_is_answered_timeout_in_an_async_run", async () => {
   const wasm = loadWasm("tool_frames");
+  const before = stats().toolCallsLeftRunning;
+  let release;
   const slow = tool({
     name: "slow",
-    description: "Never answers.",
+    description: "Answers once released.",
     inputSchema: EMPTY,
     timeoutMs: 20,
-    fn: () => new Promise(() => {}),
+    fn: () => new Promise((resolve) => (release = resolve)),
   });
   assert.equal(slow.timeoutMs, 20);
   const stdin = frames(
@@ -196,6 +207,10 @@ testCase("a_tool_past_its_time_limit_is_answered_timeout_in_an_async_run", async
   assert.equal(done.tools.outcomes[0].outcome, "timeout");
   assert.equal(done.tools.outcomes[0].abandoned, true);
   assert.equal(done.tools.abandoned, 1);
+  // A call no one ends leaves the process's count whenever its run is collected, which another
+  // check that counts would see.
+  release("late");
+  await leftRunning(before);
 });
 
 testCase("the_process_counts_the_tool_calls_it_left_running", async () => {
@@ -213,11 +228,7 @@ testCase("the_process_counts_the_tool_calls_it_left_running", async () => {
   assert.equal(done.tools.abandoned, 1);
   assert.equal(stats().toolCallsLeftRunning, before + 1);
   release("late");
-  // The call is said to have ended once its promise settles, a few turns of the loop later.
-  for (let i = 0; i < 1000 && stats().toolCallsLeftRunning !== before; i++) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  assert.equal(stats().toolCallsLeftRunning, before);
+  await leftRunning(before);
 });
 
 testCase("tool_specs_are_checked_where_they_are_made", () => {

@@ -415,6 +415,30 @@ testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) =>
   assert.equal(server.hits, 0);
 });
 
+testCase("each_display_and_the_value_have_their_own_bytes", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
+  const out = await child(
+    `const code = [
+       "class P:",
+       "    def __init__(s, b): s.b = b",
+       "    def _repr_png_(s): return s.b",
+       "display(P(b'first')); display('text'); display(P(b'second'))",
+       "P(b'value')",
+     ].join("\\n");
+     const shown = (d) => [d.data["image/png"], d.data["text/plain"]].map((v) => (Buffer.isBuffer(v) ? v.toString() : typeof v));
+     const all = (done) => [...done.displays, done.value].map(shown);
+     const session = api.openSession("python", { results: true });
+     const turn = session.run(code);
+     session.close();
+     const ran = api.run("python", ["-c", code], { results: true });
+     return [ran, await api.runAsync("python", ["-c", code], { results: true }), turn].map(all);`,
+    { store, baseUrl: server.url }
+  );
+  const shown = [["first", "string"], ["undefined", "string"], ["second", "string"], ["value", "string"]];
+  assert.deepEqual(out, [shown, shown, shown]);
+});
+
 async function main() {
   let passed = 0;
   let skipped = 0;

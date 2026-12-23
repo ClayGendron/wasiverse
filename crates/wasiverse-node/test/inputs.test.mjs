@@ -342,6 +342,35 @@ testCase("an_async_run_sends_the_bytes_as_they_were_at_the_call", async () => {
   assert.equal((await pending).stdout.toString("utf8"), "a=1,e=0:before");
 });
 
+// Another thread can change shared memory while a blocking run compiles a module there. The getter
+// makes the change where the check can see it, after the module was read.
+testCase("a_module_in_shared_memory_is_copied_before_it_is_compiled", async () => {
+  const wasm = loadWasm("echo_stdin_args");
+  const kept = Buffer.from(wasm);
+  for (const run of [runWasm, runWasmAsync]) {
+    const module = Buffer.from(new SharedArrayBuffer(wasm.length));
+    module.set(wasm);
+    const args = Object.defineProperty([], 0, { get: () => module.fill(0) && "m", enumerable: true });
+    assert.equal((await run(module, args, { stdin: "hi" })).stdout.toString("utf8"), "a=1,e=0:hi");
+    assert.equal(module[0], 0);
+  }
+  assert.ok(wasm.equals(kept));
+});
+
+// A setter that a change to `Object.prototype` lends every object never takes a run's stdin.
+testCase("a_setter_on_object_prototype_takes_no_stdin", () => {
+  let taken = 0;
+  Object.defineProperty(Object.prototype, "stdinAt", { set: () => (taken += 1), configurable: true });
+  let done;
+  try {
+    done = runWasm(loadWasm("echo_stdin_args"), ["m"], { stdin: "hi" });
+  } finally {
+    delete Object.prototype.stdinAt;
+  }
+  assert.equal(done.stdout.toString("utf8"), "a=1,e=0:hi");
+  assert.equal(taken, 0);
+});
+
 // The runtime refuses a string past the longest with a `RangeError` of no code. Met while the
 // library joins text, it becomes a refusal with a code that names the text, the runtime's error
 // kept as its cause. A `RangeError` the caller's own code throws, from a getter the library reads
