@@ -118,6 +118,28 @@ def test_randomness_and_the_environment_are_each_starts_own(artifacts_ready: Pat
     assert (first[2], second[2], ran[2]) == ("None", "start", "None"), (first, second, ran)
 
 
+# What a module read or drew when it was imported, which a start must read or draw again.
+FRESH = """
+import logging, os, random, secrets, tempfile, uuid
+print(logging.LogRecord("a", 20, "p", 1, "m", (), None).relativeCreated < 60_000)
+print(random.random(), random.Random().random(), secrets.token_hex(8), uuid.uuid4())
+print(next(tempfile._get_candidate_names()), os.urandom(4).hex())
+"""
+
+
+@pytest.mark.parametrize("code", [None, "import logging, random, tempfile, uuid"])
+def test_a_module_the_start_holds_is_as_if_just_imported(
+    artifacts_ready: Path, code: str | None
+) -> None:
+    """The starting image, and a snapshot, hold modules that were imported long before the run. A
+    log record counts from this start, and nothing random is the same in two starts."""
+    made = wasiverse.make_snapshot("python", code) if code is not None else None
+    runs = [_ok(wasiverse.run("python", ["-c", FRESH], snapshot=made)).split() for _ in range(2)]
+    assert runs[0][0] == runs[1][0] == "True"
+    assert len(runs[0]) == 7
+    assert not [a for a, b in zip(runs[0][1:], runs[1][1:], strict=True) if a == b]
+
+
 def test_a_file_left_open_refuses_the_snapshot_and_the_session_goes_on(
     artifacts_ready: Path,
 ) -> None:

@@ -47,9 +47,10 @@ def test_the_build_and_the_suites_name_the_same_litter() -> None:
 
 def preimport(recipe: str) -> tuple[str, ...]:
     """The modules the start recipe's PREIMPORT names, in order."""
-    found = re.search(r'^#define PREIMPORT "import ([^"]+)"$', recipe, re.MULTILINE)
+    found = re.search(r'^#define PREIMPORT((?: \\\n +"[^"]+")+)$', recipe, re.MULTILINE)
     assert found, "the start recipe defines no PREIMPORT"
-    return tuple(name.strip() for name in found.group(1).split(","))
+    statement = "".join(re.findall(r'"([^"]+)"', found.group(1)))
+    return tuple(name.strip() for name in statement.removeprefix("import ").split(","))
 
 
 def test_the_snapshot_imports_what_the_checks_expect_at_a_runs_start() -> None:

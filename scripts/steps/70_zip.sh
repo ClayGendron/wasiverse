@@ -384,6 +384,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --file "$HERE/recipes/reportlab_start_up_stand_in.py=reportlab_mods.py" \
   --file "$HERE/recipes/reportlab_start_up_stand_in.py=reportlab_settings.py" \
   --file "$HERE/recipes/guest/host/__init__.py=host/__init__.py" \
+  --file "$HERE/recipes/guest/host/_calls.py=host/_calls.py" \
   --file "$HERE/recipes/guest/host/tools.py=host/tools.py" \
   --file "$HERE/recipes/guest/host/display.py=host/display.py" \
   --file "$HERE/recipes/guest/host/figures.py=host/figures.py" \

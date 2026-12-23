@@ -1,0 +1,77 @@
+"""What every run of the `python` program starts from: the memory the build saved, in which it ran a
+few small programs of its own. A run finds no trace of those, and writes few of the pages it
+shares with every other run."""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+import pytest
+import wasiverse
+from wasiverse.tools import tool
+
+from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._python_program_cases import python_json
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
+TRACES = """
+import builtins, json, linecache, os, re, sys
+print(json.dumps({
+    "main": sorted(vars(sys.modules["__main__"])),
+    "last echoed": hasattr(builtins, "_"),
+    "last error": [n for n in ("last_exc", "last_value", "last_traceback") if hasattr(sys, n)],
+    "searches": len(re._cache),
+    "source lines": sorted(linecache.cache),
+    "source texts": sorted({code[0] for code in linecache._interactive_cache}),
+    "environment": sorted(os.environ),
+    "arguments": sys.argv,
+}))
+"""
+
+
+def test_a_run_finds_no_trace_of_the_programs_the_build_ran(artifacts_ready: Path) -> None:
+    assert python_json(TRACES) == {
+        "main": [
+            *("__builtins__", "__doc__", "__loader__", "__name__", "__package__", "__spec__"),
+            *("builtins", "json", "linecache", "os", "re", "sys"),
+        ],
+        "last echoed": False,
+        "last error": [],
+        "searches": 0,
+        "source lines": [],
+        "source texts": ["<string>"],
+        "environment": ["HOME", "PYTHONTZPATH", "TMPDIR"],
+        "arguments": ["-c"],
+    }
+
+
+def _own_kib() -> int:
+    """How much of the memory that programs start from this process has copies of its own of. That
+    memory is a part of the compiled program's file, or of one in memory for a program compiled
+    here."""
+    kib, inside = 0, False
+    for line in Path("/proc/self/smaps").read_text("utf-8").splitlines():
+        if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
+            inside = " rw-p " in line and ("wasm-memory-image" in line or ".cwasm" in line)
+        elif inside and line.startswith("Anonymous:"):
+            kib += int(line.split()[1])
+    return kib
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux says which pages were copied")
+def test_a_small_run_writes_few_of_the_pages_it_starts_from(artifacts_ready: Path) -> None:
+    """Each page a run writes is copied for it first, which is most of what a short run costs."""
+
+    @tool
+    def own_kib() -> int:
+        """How much memory is the run's own."""
+        return _own_kib()
+
+    code = "import host.tools; print(host.tools.own_kib())"
+    before = _own_kib()
+    done = wasiverse.run("python", ["-c", code], tools=[own_kib])
+    assert done.exit_code == 0, done
+    assert 100 < int(done.stdout) - before < 1_000

@@ -782,7 +782,7 @@ claim that they are met.
 HOST_FEATURES_RECIPE = "recipes/reactor_bootstrap.py"
 HOST_FEATURE_WORD = re.compile(r"[a-z][a-z0-9-]*")
 PREIMPORT_RECIPE = "recipes/reactor_main.c"
-PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT "import (.*)"\s*$', re.M)
+PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT((?: \\\n    "[^"\\]*")+)$', re.M)
 LICENCE_NAME = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)[^/]*$", re.I)
 # What a program imports to use each distribution: a starting image of every package imports it.
 SNAPSHOT_PACKAGES_RECIPE = "recipes/snapshot-packages.txt"
@@ -816,11 +816,15 @@ def host_features(text: str) -> str:
 
 def preimport_list(text: str) -> str:
     """The modules the snapshot pre-imports, as MANIFEST's x-preimport line names them, read from
-    the recipe's one `#define PREIMPORT "import …"`; none, or more than one, stops the build."""
+    the recipe's one `#define PREIMPORT`, whose strings together are one import statement; none,
+    or more than one, stops the build."""
     found = PREIMPORT_DEFINE.findall(text)
     if len(found) != 1:
         raise SystemExit(f"{PREIMPORT_RECIPE}: {len(found)} '#define PREIMPORT' lines, not one")
-    return found[0]
+    names = re.fullmatch(r"import (.+)", "".join(re.findall('"(.*)"', found[0])))
+    if names is None:
+        raise SystemExit(f"{PREIMPORT_RECIPE}: PREIMPORT is not one import statement")
+    return names[1]
 
 
 def snapshot_packages(text: str, packages: dict[str, str]) -> list[tuple[str, list[str]]]:

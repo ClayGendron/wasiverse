@@ -182,7 +182,7 @@ def _refresh(unbuffered):
     if lg is not None:
         import time
 
-        lg._startTime = time.time()
+        lg._startTime = time.time_ns()
     zi = sys.modules.get("zoneinfo")
     if zi is not None and "PYTHONTZPATH" in os.environ:
         zi.reset_tzpath()
@@ -734,6 +734,51 @@ def prepare(source, environ):
         _image_underscore = builtins.__dict__.get("_", _NOTHING)
         _prepared = True
     return status
+
+
+# What most small programs do, for the rehearsal: text, a search, JSON, and an error of its own.
+_REHEARSAL = """\
+import json, re
+row = json.loads(json.dumps({"name": "a", "sizes": [1, 2.5, None, True]}))
+found = re.search(r"[a-z]+", row["name"])
+print(f"{row['name']}: {len(row['sizes'])}", found.group(0))
+raise ValueError(row["name"])
+"""
+
+
+def _rehearse():
+    """Run a few small programs as the build makes the starting image, and leave no trace of them.
+    CPython fits a function's code to what it meets there the first times it runs, and remembers
+    where it found each attribute. With that done in the image, no run does it again, and the
+    pages it is written on stay shared."""
+    global _own_main
+    import builtins
+    import io
+    import linecache
+    import re
+
+    main = sys.modules["__main__"]
+    kept = sys.argv, sys.orig_argv, sys.stdout, sys.stderr
+    environ = dict(os.environ)
+    sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+    try:
+        for _ in range(4):
+            run(["python", "-c", "pass"], {"PWD": "/", "HOME": "/"})
+            run(["python", "-c", _REHEARSAL], {"PWD": "/", "HOME": "/"})
+            _run_turn("row = [1]\nrow\n", "<turn 1>")
+        said = sys.stdout.getvalue(), sys.stderr.getvalue().splitlines()[-1:]
+    finally:
+        sys.argv, sys.orig_argv, sys.stdout, sys.stderr = kept
+    if said != ("a: 4 a\n[1]\n" * 4, ["ValueError: a"]):
+        raise RuntimeError(f"the rehearsal went wrong: {said}")
+    os.environ.clear()
+    os.environ.update(environ)
+    sys.modules["__main__"] = main
+    _own_main = None
+    del builtins._
+    re.purge()
+    linecache.clearcache()
+    linecache._interactive_cache.clear()
 
 
 def _resume():

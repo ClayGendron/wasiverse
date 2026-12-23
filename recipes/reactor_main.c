@@ -1,8 +1,8 @@
 /* python.wasm's entry points as a WASI reactor.
  *
  *   _initialize       the reactor runtime's constructor pass (registers the builtin modules)
- *   wizer.initialize  run once by Wizer at build time: a live interpreter with the stdlib's
- *                     bootstrap imported and no package (PREIMPORT)
+ *   wizer.initialize  run once by Wizer at build time: a live interpreter with the stdlib modules
+ *                     of PREIMPORT imported and no package
  *   run               one program per instance: argv and the environment from WASI, then the
  *                     call's end (end_call)
  *   turn              one turn of a session: code from host_alloc'd memory, the interpreter kept
@@ -44,6 +44,7 @@
 #include <wasi/libc.h>
 
 #include "finalizers.h"
+#include "image_memory.h"
 #include "reactor_bootstrap.h"
 #include "zip_directory.h"
 #include "zip_resources.h"
@@ -64,12 +65,25 @@ static const struct _frozen recipe_modules[] = {
     {NULL, NULL, 0, 0},
 };
 
-/* What the snapshot pre-imports: the stdlib's bootstrap, no package, for every package now and
- * later. This #define is the list's one source: MANIFEST's x-preimport line is read from it
+/* What the snapshot pre-imports, so that no run pays for it: the stdlib's bootstrap, what the
+ * reactor itself imports for a script and for an error, and the stdlib modules that programs and
+ * the packages import most, then what tools, results, and displays need. No package is here, since
+ * each would raise every run's least memory.
+ * This #define is the list's one source: MANIFEST's x-preimport line is read from it
  * (scripts/assemble_artifacts.py). The #ifndef is for stand-ins built by hand; no build step
  * overrides it. */
 #ifndef PREIMPORT
-#define PREIMPORT "import encodings, io, os, sys, json, csv, re, _colorize"
+#define PREIMPORT \
+    "import encodings, io, os, sys, json, csv, re, _colorize, " \
+    "argparse, ast, asyncio, base64, bisect, calendar, cmath, concurrent.futures, configparser, " \
+    "contextlib, copy, dataclasses, datetime, decimal, difflib, email.message, email.policy, " \
+    "enum, fractions, functools, glob, gzip, hashlib, heapq, hmac, html.parser, http.client, " \
+    "importlib.metadata, importlib.resources, inspect, itertools, linecache, logging, math, " \
+    "numbers, operator, pathlib, pickle, pkgutil, platform, pprint, queue, random, runpy, " \
+    "secrets, shutil, signal, sqlite3, statistics, string, struct, tarfile, tempfile, textwrap, " \
+    "threading, time, tokenize, tomllib, traceback, types, typing, unicodedata, urllib.request, " \
+    "uuid, warnings, weakref, xml.etree.ElementTree, zipfile, zlib, zoneinfo, " \
+    "host._calls, host.display"
 #endif
 
 /* While pinned, the C runtime's reads of the clocks, of entropy (PIN_CLOCKS) and of file metadata
@@ -261,7 +275,8 @@ clear_unused_stack(void)
  * not held, and let go only when a turn's compile or code raises MemoryError (_reactor._let_go)
  * and at the call's end, so a turn on a heap with room never takes it again. A turn's parse and run
  * after a heap filled to its last bytes needed 64 KiB in the measurement; this is four times that.
- * malloc, not a Python object: nothing zeroes it, and every allocator in this build is malloc's. */
+ * malloc, not a Python object: nothing zeroes it, and Python's own allocator turns to malloc for
+ * each object once it can have no more memory. */
 #define RESERVE_BYTES ((size_t)256 * 1024)
 static void *reserve = NULL;
 
@@ -473,10 +488,18 @@ wizer_initialize(void)
 {
     init_interpreter(1);
     run_private(PREIMPORT);
-    /* Then what the imports left behind is frozen out of the collector's way, so a program runs
-     * and ends without the collector walking it. run() reseeds random and numpy.random from WASI
-     * entropy on every call, for whichever of them a program has imported. */
+    run_private("import _reactor\n_reactor._rehearse()\n");
+    /* Then what the imports left behind is made immortal and frozen out of the collector's way, so
+     * a program runs and ends without the collector walking it, and writes to few of its pages.
+     * run() reseeds random and numpy.random from WASI entropy on every call, for whichever of them
+     * a program has imported. */
+    if (keep_image_objects() < 0) {
+        PyErr_Print();
+        abort();
+    }
     freeze_for_image();
+    fill_image_holes();
+    clear_unused_stack();
     imageable = 1;
 }
 
