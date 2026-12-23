@@ -3,6 +3,8 @@
 //! a run ended.
 
 use crate::convert::{MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, invalid, js_count, text};
+use napi::bindgen_prelude::Buffer;
+use napi::{Env, JsObject};
 use serde_json::{Value, json};
 use wasiverse::results::{Display, DisplayData};
 use wasiverse::tools::{ToolCall, ToolRecord, Value as ToolValue};
@@ -109,13 +111,54 @@ fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
     })
 }
 
+/// What a step came to, on its way to JavaScript: its fields, and the bytes of a file write
+/// beside them, which JSON would hold as an array of numbers.
+pub struct Message {
+    pub fields: Value,
+    pub write: Option<Vec<u8>>,
+}
+
+impl Message {
+    fn of(fields: Value) -> Self {
+        Self {
+            fields,
+            write: None,
+        }
+    }
+
+    /// The object JavaScript is handed, a write's bytes a Buffer in its request. The Buffer has
+    /// memory of its own. One over this memory would be freed by a callback of Node's event loop,
+    /// which a blocking run never lets turn.
+    pub fn into_object(self, env: &Env) -> napi::Result<JsObject> {
+        let mut holder = env.create_object()?;
+        holder.set("event", self.fields)?;
+        let event: JsObject = holder.get_named_property("event")?;
+        if let Some(data) = self.write {
+            let request: JsObject = event.get_named_property("request")?;
+            let mut write: JsObject = request.get_named_property("Write")?;
+            if data.is_empty() {
+                write.set("data", Buffer::from(data))?;
+            } else {
+                write.set("data", env.create_buffer_copy(data)?.into_raw())?;
+            }
+        }
+        Ok(event)
+    }
+}
+
 /// A file event as JavaScript reads it: the mount's name and the request.
-pub fn file_event_json(mount: &str, request: &FsRequest) -> Value {
-    json!({
+pub fn file_event(mount: &str, mut request: FsRequest) -> Message {
+    let write = match &mut request {
+        FsRequest::Write { data, .. } => Some(std::mem::take(data)),
+        _ => None,
+    };
+    let request = serde_json::to_value(&request).unwrap_or(Value::Null);
+    let fields = json!({
         "kind": "file",
         "mount": mount,
-        "request": one_type_a_field(serde_json::to_value(request).unwrap_or(Value::Null), false),
-    })
+        "request": one_type_a_field(request, false),
+    });
+    Message { fields, write }
 }
 
 /// A count as `{"$bigint": "<digits>"}`, which JavaScript reads as a BigInt.
@@ -125,10 +168,8 @@ fn big(n: u64) -> Value {
 
 /// `v` with each field of one type whatever its size. A time in nanoseconds, the value of a
 /// `TimestampNs`, is always tagged as a BigInt. Any other count is a number up to 2^53 - 1, held
-/// as a float past 2^32 - 1, and tagged past 2^53 - 1, which JavaScript refuses before a provider
-/// sees it. A step hands JavaScript an integer up to 2^53 - 1 as a number, but a close hands the
-/// event over through the bridge's serializer, which makes a BigInt of any integer past
-/// 2^32 - 1; a float is a number in both, and a tag a BigInt in both.
+/// as a float past 2^32 - 1, which the bridge always makes a number, and tagged past 2^53 - 1,
+/// which JavaScript refuses before a provider sees it.
 fn one_type_a_field(v: Value, time: bool) -> Value {
     match v {
         Value::Number(n) => match n.as_u64() {
@@ -157,10 +198,11 @@ fn one_type_a_field(v: Value, time: bool) -> Value {
 }
 
 /// What a step came to, for JavaScript.
-pub fn next_json(next: Next) -> Value {
+pub fn message_of(next: Next) -> Message {
     match next {
-        Next::Done(done) => json!({ "kind": "done", "result": completed_json(done) }),
-        Next::Event(event) => event_json(event),
+        Next::Done(done) => Message::of(json!({ "kind": "done", "result": completed_json(done) })),
+        Next::Event(Event::File { mount, request, .. }) => file_event(&mount, request),
+        Next::Event(event) => Message::of(event_json(event)),
     }
 }
 
@@ -175,7 +217,6 @@ fn event_json(event: Event) -> Value {
         Event::HostCall { request, .. } => {
             json!({ "kind": "raw", "requestB64": b64_encode(&request) })
         }
-        Event::File { mount, request, .. } => file_event_json(&mount, &request),
         Event::Gate { call, .. } => json!({ "kind": "gate", "call": call_json(&call) }),
         Event::Tool { call, .. } => json!({ "kind": "tool", "call": call_json(&call) }),
         _ => json!({ "kind": "unknown" }),
@@ -194,7 +235,7 @@ fn refusal(e: &Value) -> Error {
 }
 
 /// `v` with each number a file reply may hold read as an integer. Every number in a reply is a
-/// count from 0 to 2^64 - 1 (a byte of a read from 0 to 255). A whole JavaScript number up to
+/// count from 0 to 2^64 - 1. A whole JavaScript number up to
 /// 2^53 - 1 is exact, and the bridge reads one past 32 bits as a float, so it is made an integer
 /// here. A larger count comes as a BigInt, which the library sends as `{"$bigint": "<digits>"}`.
 /// Anything else, a fraction, a number past 2^53 - 1, a negative, or digits past 2^64 - 1, is
@@ -370,9 +411,13 @@ mod tests {
             .unwrap()
     }
 
-    /// A count from 2^32 to 2^53 - 1 is a float in a file event, so the bridge's serializer, which
-    /// a close uses, makes it a number as a step does. A smaller one is an integer, which is a
-    /// number either way, and a larger one is tagged, which JavaScript reads as a BigInt.
+    fn file_event_json(mount: &str, request: &FsRequest) -> Value {
+        file_event(mount, request.clone()).fields
+    }
+
+    /// A count from 2^32 to 2^53 - 1 is a float in a file event, which the bridge always makes a
+    /// number. A smaller one is an integer, which is a number too, and a larger one is tagged,
+    /// which JavaScript reads as a BigInt.
     #[test]
     fn a_count_past_32_bits_that_a_number_holds_is_a_float_in_a_file_event() {
         let cases = [
@@ -443,12 +488,20 @@ mod tests {
             let event = file_event_json("/m", &request(under));
             assert!(event["request"].pointer(at).unwrap().is_f64(), "{at}");
         }
-        let write = file_event_json(
-            "/m",
-            &request(json!({"Write": {"mount_id": 0, "handle": 1,
-            "target": "Append", "data": [0, 255]}})),
-        );
-        assert_eq!(write["request"]["Write"]["data"], json!([0, 255]));
+    }
+
+    /// A write's bytes go beside its other fields, never as an array of numbers, and no other
+    /// request has any.
+    #[test]
+    fn a_write_s_bytes_go_beside_its_fields() {
+        let write = request(json!({"Write": {"mount_id": 0, "handle": 1,
+            "target": "Append", "data": [0, 255]}}));
+        let event = file_event("/m", write);
+        assert_eq!(event.write, Some(vec![0, 255]));
+        let fields = &event.fields["request"]["Write"];
+        assert_eq!(fields["data"], json!([]));
+        assert_eq!(fields["target"], json!("Append"));
+        assert_eq!(file_event("/m", close_of(1)).write, None);
     }
 
     /// An open answered with a BigInt handle is the mount's fault, however small, and the reason

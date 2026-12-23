@@ -412,22 +412,22 @@ testCase("what_is_sent_as_one_string_is_checked_against_one_limit_before_any_tex
 // The other options share the one string with the memory files and stdin. What they take is
 // counted with those before the files and stdin are written, so a text past the longest string,
 // whatever made it long, is refused with a code that names the largest option, and nothing
-// past it is built.
+// past it is built. The refusal offers a provider of the caller's own only where the files or
+// stdin are a large part of the text, and less in the option only where the rest is one.
 testCase("the_other_options_count_toward_the_one_string_sent", () => {
   const LIMIT = Symbol.for("wasiverse.testSendableChars");
   const api = createRequire(import.meta.url)(CJS_PATH);
   const wasm = loadWasm("exit_code");
   // The limit a check sets on the memory files and stdin, and the room the rest keep beside it.
   const most = 4000 + 2 ** 20;
-  const refusal = (what, key) => (err) => {
+  const refusal = (what, key, remedy = `Pass less in ${key}`, most = 4000 + 2 ** 20) => (err) => {
     assert.equal(err.code, ERROR_CODES.INVALID, err.stack);
     assert.match(
       err.message,
       new RegExp(
         `^${what} would send the engine \\d+ characters of text, more than the ${most} that one ` +
-          "JavaScript string may hold: the memory files and stdin take \\d+, and the other " +
-          `options \\d+, of which ${key} takes \\d+\\. Pass less in ${key}, or serve a large input or ` +
-          "file from a provider of your own\\.$"
+          "JavaScript string may hold: the memory files take \\d+, stdin \\d+, and the other " +
+          `options \\d+, of which ${key} takes \\d+\\. ${remedy}\\.$`
       )
     );
     return true;
@@ -463,6 +463,18 @@ testCase("the_other_options_count_toward_the_one_string_sent", () => {
     } finally {
       fs.rmSync(store.dir, { recursive: true, force: true });
     }
+    const serve = "erve a large input or file from a provider of your own";
+    const file = (size) => [new Mount(new MemorySource({ s: Buffer.alloc(size) }), "/m")];
+    for (const [limit, rest, size, remedy] of [
+      [2 ** 20, 2 ** 20 + 300_000, 600_000, `Pass less in env, or s${serve}`],
+      [2 ** 23, 2 ** 20 + 150_000, 6_250_000, `S${serve}`],
+    ]) {
+      api[LIMIT] = limit;
+      const env = { BIG: "x".repeat(rest) };
+      for (const large of [{ stdin: Buffer.alloc(size) }, { mounts: file(size) }]) {
+        assert.throws(() => runWasm(wasm, ["m"], { env, ...large }), refusal("a run", "env", remedy, limit + 2 ** 20));
+      }
+    }
   } finally {
     api[LIMIT] = null;
   }
@@ -471,7 +483,8 @@ testCase("the_other_options_count_toward_the_one_string_sent", () => {
 // The runtime refuses a string past the longest with a `RangeError` of no code. Met while the
 // library joins text, it becomes a refusal with a code that names the text, the runtime's error
 // kept as its cause. A `RangeError` the caller's own code throws, from a getter the library reads
-// on the way, is the caller's own, and comes back as it was thrown.
+// on the way, is never called that. It is a refusal that says what could not be read, with the
+// caller's error as its cause.
 testCase("only_text_too_long_for_one_string_is_refused_as_too_long", () => {
   const { errors } = libraryCopy(false);
   const runtime = new RangeError("Invalid string length");
@@ -488,8 +501,19 @@ testCase("only_text_too_long_for_one_string_is_refused_as_too_long", () => {
   const mine = new RangeError("mine");
   assert.throws(() => errors.withinOneString(() => { throw mine; }, "the options of a run"), (err) => err === mine);
   const throwing = { type: "object", get properties() { throw mine; } };
-  for (const schemas of [{ inputSchema: throwing }, { inputSchema: { type: "object" }, outputSchema: throwing }]) {
-    assert.throws(() => tool({ name: "t", description: "T.", fn: () => 1, ...schemas }), (err) => err === mine);
+  for (const [field, schemas] of [
+    ["inputSchema", { inputSchema: throwing }],
+    ["outputSchema", { inputSchema: { type: "object" }, outputSchema: throwing }],
+  ]) {
+    assert.throws(
+      () => tool({ name: "t", description: "T.", fn: () => 1, ...schemas }),
+      (err) => {
+        assert.equal(err.code, ERROR_CODES.INVALID);
+        assert.equal(err.message, `t: ${field} cannot be read: RangeError: mine`);
+        assert.equal(err.cause, mine);
+        return true;
+      }
+    );
   }
 });
 

@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { Wasiverse, Mount, Errno, runWasm, runWasmAsync } from "../index.mjs";
 import {
   __dirname, CJS_PATH, tmpWasmDir, loadWasm, testCase, moduleUrl, INDEX_URL, runChild, frontSource,
-  sessionPrograms, handleStat, missing, libraryCopy, main,
+  sessionPrograms, handleStat, missing, keepingProvider, drivenMount, libraryCopy, main,
 } from "./helpers.mjs";
 
 // The answer a mount's path adapter gives one request, the way a run of the library `copy`
@@ -140,7 +140,7 @@ testCase("a_path_provider_s_answers_are_read_by_their_own_keys_alone", async () 
   assert.ok(fault("plain object")(seen.getters), JSON.stringify(seen.getters));
   assert.deepEqual(seen.hidden, { size: 0, mtim: 0, dir: "RegularFile" });
   assert.deepEqual(seen.symbol, { size: 2, mtim: 0, dir: "RegularFile" });
-  assert.ok(fault("has the name")(seen.entryNoName), JSON.stringify(seen.entryNoName));
+  assert.ok(fault("has a name that is text, not nothing")(seen.entryNoName), JSON.stringify(seen.entryNoName));
   assert.ok(fault("plain object")(seen.entryInherited), JSON.stringify(seen.entryInherited));
   assert.ok(fault("hole")(seen.hole), JSON.stringify(seen.hole));
   assert.deepEqual(seen.entry, [["y", "Directory"]]);
@@ -222,7 +222,7 @@ testCase("a_promise_from_a_path_provider_in_a_blocking_run_is_a_fault_and_never_
     prepared.budget.limitBytes = 1024;
     const adapter = prepared.served.get("/m");
     const { handle } = adapter.dispatchSync(requests.write).Opened;
-    adapter.dispatchSync({ Write: { handle, data: [120], target: "Append" } });
+    adapter.dispatchSync({ Write: { handle, data: Buffer.from("x"), target: "Append" } });
     armed = true;
     try {
       seen.close = adapter.dispatchSync({ Close: { handle, commit: true } });
@@ -391,7 +391,7 @@ testCase("a_handle_stat_takes_its_own_keys_and_each_reason_names_what_came", asy
       assert.deepEqual(await served({ Opened: { handle: 1, stat: odd } })(open), fault(`handle: ${takes} ${key}`), key);
     }
     assert.deepEqual(
-      await served(undefined)({ Write: { handle: 1, target: "Append", data: [1] } }),
+      await served(undefined)({ Write: { handle: 1, target: "Append", data: Buffer.from([1]) } }),
       fault(
         "handle: returned nothing for Write. The program got EIO, but the change may stand. " +
           "Answer { Written: n }, n the bytes it wrote, or an Errno."
@@ -529,7 +529,7 @@ testCase("a_change_that_returns_a_value_says_what_came_that_it_may_stand_and_wha
     assert.ok(folders.has("x"), "the folder stands");
     assert.deepEqual(await ask({ Remove: { mount_id: 1, path: "/a" } }), fault(byHandle("Remove", "the boolean true")));
     assert.ok(!held.has("/a"), "the remove stands");
-    const writeRequest = { Write: { mount_id: 1, handle: 1, target: { At: 0 }, data: [104, 105, 33] } };
+    const writeRequest = { Write: { mount_id: 1, handle: 1, target: { At: 0 }, data: Buffer.from("hi!") } };
     written = (p) => held.set("/f", Buffer.from(p.data));
     assert.deepEqual(
       await ask(writeRequest),
@@ -628,9 +628,9 @@ testCase("a_handle_read_answers_with_a_buffer_a_uint8array_or_byte_values", asyn
       [vm.runInNewContext("new Uint8Array([104, 105, 33])"), "another realm's Uint8Array"],
       [[104, 105, 33], "an array of byte values"],
     ]) {
-      assert.deepEqual(await served({ Bytes: bytes }, read), { reply: { Bytes: [104, 105, 33] } }, what);
+      assert.deepEqual(await served({ Bytes: bytes }, read), { reply: { Bytes: Buffer.from("hi!") } }, what);
     }
-    assert.deepEqual(await served({ Bytes: Buffer.alloc(0) }, read), { reply: { Bytes: [] } });
+    assert.deepEqual(await served({ Bytes: Buffer.alloc(0) }, read), { reply: { Bytes: Buffer.alloc(0) } });
     for (const [bytes, what] of [
       ["hi", 'the text "hi"'],
       [new Int8Array(2), "an object of type Int8Array"],
@@ -805,6 +805,110 @@ testCase("every_reason_for_a_provider_s_wrong_answer_fits_the_record", async () 
   const open = { Open: { ...CHANGE_REQUESTS.write.Open, ...fields } };
   fits(await byHandle({ Opened: { handle: 1, stat, [long]: 1 } }, open), "...", "open key");
   fits(await byHandle({ Opened: { handle: 1, stat: { ...stat, [long]: 1 } } }, open), "...", "stat key");
+});
+
+// A count in a provider's answer that is no count is a fault that names the field and what came. A
+// number past 2^53 - 1 may be another than the one the provider meant, so the reason says to give
+// a BigInt, or, for an open's handle, which every later request carries as a number, a smaller
+// one. The same words come in a blocking and an async call.
+testCase("a_count_that_is_no_count_is_a_fault_that_names_its_field", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const stat = handleStat();
+  const byPath = { StatPath: { path: "/a", follow_symlinks: true } };
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "a", open_flags: {}, access: "ReadOnly" } };
+  const list = { ReaddirPage: { handle: 1, cursor: null, max_entries: 9 } };
+  const past = "is the number 1152921504606847000, past 2^53 - 1, where a number is not exact.";
+  const page = (ino) => ({ DirPage: { entries: [{ name: "x", ino: 1, file_type: "RegularFile" }, { name: "y", ino, file_type: "RegularFile" }], next_cursor: null } });
+  for (const how of ["sync", "async"]) {
+    for (const [reply, request, said] of [
+      [{ Stat: { ...stat, ino: 2 ** 60 } }, byPath, "Stat.ino " + past + " Give it as a BigInt."],
+      [{ Stat: { ...stat, size: "5" } }, byPath, 'Stat.size is a count, not the text "5"'],
+      [{ Stat: { ...stat, size: null } }, byPath, "Stat.size is a count, not null"],
+      [{ Stat: { ...stat, nlink: 1.5 } }, byPath, "Stat.nlink is a whole number from 0, not the number 1.5"],
+      [{ Stat: { ...stat, dev: -1n } }, byPath, "Stat.dev is from 0 to 2^64 - 1, not the bigint -1"],
+      [{ Opened: { handle: 7, stat: { ...stat, mtim_ns: 2 ** 60 } } }, open, "Opened.stat.mtim_ns " + past + " Give it as a BigInt."],
+      [{ Opened: { handle: 2 ** 60, stat } }, open, "Opened.handle " + past + " Give a smaller one."],
+      [{ Opened: { handle: "7", stat } }, open, 'Opened.handle is a count, not the text "7"'],
+      [page(2 ** 60), list, "DirPage.entries[1].ino " + past + " Give it as a BigInt."],
+    ]) {
+      assert.deepEqual(await answered(here, () => reply, request, how), fault("handle: " + said), said);
+    }
+    for (const [info, said] of [
+      [{ kind: "file", size: 2 ** 60 }, "a stat's size " + past + " Give it as a BigInt."],
+      [{ kind: "file", mtimeNs: 2 ** 60 }, "a stat's mtimeNs " + past + " Give it as a BigInt."],
+      [{ kind: "file", size: "3" }, 'a stat\'s size is a count, not the text "3"'],
+    ]) {
+      const provider = { ...returning(undefined), stat: () => info };
+      assert.deepEqual(await servedBy(here, provider, byPath, how), fault("stat: TypeError: " + said), said);
+    }
+  }
+});
+
+// A read's answer of a wrong type is a fault that names the type it got. An errno this version of
+// the library does not know, thrown as a system error's code or returned as a later version's
+// Errno, is a fault that names it as an errno.
+testCase("a_fault_names_the_type_or_the_errno_a_provider_gave", async () => {
+  const here = libraryCopy(false);
+  const fault = (message) => ({ errno: "Io", message, is_fault: true });
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "/a", open_flags: {}, access: "ReadOnly" } };
+  const byPath = { StatPath: { path: "/a", follow_symlinks: true } };
+  const full = Object.assign(new Error("too many open files"), { code: "EMFILE", syscall: "open" });
+  const fields = Object.getOwnPropertyDescriptors(Errno.EIO);
+  for (const key of Reflect.ownKeys(fields)) if (fields[key].value === "EIO") fields[key] = { value: "ELATER" };
+  const later = Object.create(null, fields);
+  for (const how of ["sync", "async"]) {
+    for (const [value, what] of [
+      [5, "the number 5"],
+      [undefined, "nothing"],
+      [[104, 105], "an object of type Array"],
+      [new Map(), "an object of type Map"],
+    ]) {
+      const provider = { ...returning(undefined), read: () => value };
+      const said = "read: TypeError: expected a Buffer, a Uint8Array, or a string, not " + what;
+      assert.deepEqual(await servedBy(here, provider, open, how), fault(said), what);
+    }
+    const unknown = (name) => "the errno " + name + ", which this version of wasiverse does not know";
+    const thrower = { ...returning(undefined), stat: () => { throw full; } };
+    assert.deepEqual(await servedBy(here, thrower, byPath, how), fault("stat: " + unknown("EMFILE") + ": Error: too many open files"));
+    const returner = { ...returning(undefined), stat: () => later };
+    assert.deepEqual(await servedBy(here, returner, byPath, how), fault("stat: returned " + unknown("ELATER")));
+    const handler = () => { throw full; };
+    assert.deepEqual(await answered(here, handler, byPath, how), fault(unknown("EMFILE") + ": Error: too many open files"));
+  }
+});
+
+// A provider may transfer a Buffer it gave or was given, which takes the file's bytes from under
+// the program. The next call that needs them is a fault that names the Buffer and the file, never
+// a read of zeros or an error of the runtime's own. What the program had written since is kept.
+testCase("a_buffer_a_provider_detaches_is_named_in_the_fault", () => {
+  const files = new Map([["/f", Buffer.from(new ArrayBuffer(200_000))]]);
+  const provider = keepingProvider(files);
+  const take = () => {
+    const { buffer } = files.get("/f");
+    structuredClone(buffer, { transfer: [buffer] });
+  };
+  const named = (err) =>
+    err.message === 'the memory of the Buffer shared with the provider for "/f" was detached or cut while the file was open';
+  const m = drivenMount(provider);
+  const h = m.open("/f");
+  m.write(h, "kept", 0);
+  take();
+  assert.throws(() => m.read(h, 150_000, 10), named, "a read of the provider's own Buffer");
+  assert.throws(() => m.write(h, "x", 150_000), named, "a write over a part of it");
+  assert.throws(() => m.sync(h), named, "a sync of the whole");
+  assert.equal(m.read(h, 0, 4).toString(), "kept");
+  // The same for a Buffer a sync gave the provider, which the file shares after.
+  const made = m.open("/g", { create: true, truncate: true });
+  m.write(made, "x".repeat(10_000), 0);
+  m.sync(made);
+  const { buffer } = files.get("/g");
+  structuredClone(buffer, { transfer: [buffer] });
+  assert.throws(() => m.read(made, 0, 10), (err) => /for "\/g" was detached/.test(err.message));
+  // A close still lets the file go.
+  assert.throws(() => m.close(h), named);
+  m.close(made, false);
+  assert.deepEqual([m.adapter.handles.size, m.budget.usedBytes], [0, 0]);
 });
 
 await main();

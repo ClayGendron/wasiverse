@@ -25,10 +25,14 @@ use wasiverse::{
 /// shutdown calls this instead, on the thread that closes it. A `close()` from JavaScript sets
 /// the function that serves its own session's mounts for as long as it runs. A drop at a
 /// garbage collection or at the environment's end has no such function, since JavaScript cannot
-/// be called there, and each operation fails with ENOSYS.
+/// be called there, and each operation fails with ENOSYS. A quit that a worker steps has none
+/// either.
 struct ServedByJavaScript {
     mount: String,
     owner: u64,
+    /// The mount is served by path, so its open files are the library's own, and JavaScript lets
+    /// go of them once the session has ended.
+    by_path: bool,
 }
 
 impl HandleFileProvider for ServedByJavaScript {
@@ -42,6 +46,9 @@ impl HandleFileProvider for ServedByJavaScript {
         });
         match server {
             Some(serve) => serve(&self.mount, request),
+            // The turn handed the file's writes over before, and a write since was refused, so
+            // nothing is lost with this close and there is nothing to report.
+            None if self.by_path && matches!(request, FsRequest::Close { .. }) => Ok(FsReply::Unit),
             None => Err(FsError::errno(Errno::NoSys)),
         }
     }
@@ -196,6 +203,7 @@ fn mounts(o: &Value, owner: u64) -> napi::Result<Vec<Mount>> {
             Some("served") => MountSource::Provider(Arc::new(ServedByJavaScript {
                 mount: sandbox_path.clone(),
                 owner,
+                by_path: on(m, "byPath"),
             })),
             _ => return Err(invalid(format!("mount '{sandbox_path}' has no kind"))),
         };

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import vm from "node:vm";
 import { constants as bufferConstants } from "node:buffer";
@@ -14,7 +15,7 @@ import {
 } from "../index.mjs";
 import {
   __dirname, tmpWasmDir, loadWasm, testCase, INDEX_URL, runChild, frontSource, sessionPrograms,
-  missing, EMPTY, frames, answers, sessionStore, storeFront, throwsWith, main,
+  missing, EMPTY, frames, answers, freshFront, sessionStore, storeFront, throwsWith, main,
 } from "./helpers.mjs";
 
 // Every options object is a plain object, its prototype `Object.prototype` or none. A class's
@@ -259,8 +260,14 @@ testCase("a_tojson_on_a_prototype_changes_nothing_the_addon_reads", () => {
       const { tool, runWasm, runWasmAsync } = api;
       const wasm = (n) => ${JSON.stringify(tmpWasmDir)} + "/" + n + ".wasm";
       const sent = [];
-      const limit = native.stagedBytesLimit;
-      native.stagedBytesLimit = (text) => { sent.push(text); return limit(text); };
+      const starts = native.NativeWasiverse.prototype;
+      for (const name of ["startWasm", "startWasmLater"]) {
+        const start = starts[name];
+        starts[name] = function (...args) {
+          sent.push(args.flat().join(" "));
+          return start.apply(this, args);
+        };
+      }
       let given = null;
       const give = tool({ name: "give", description: "Give.", inputSchema: { type: "object", properties: { n: { type: "number" } } },
         fn: (a) => { given = a; return { a: 1, list: [1, "two"], when: new Date(0) }; } });
@@ -289,7 +296,7 @@ testCase("a_tojson_on_a_prototype_changes_nothing_the_addon_reads", () => {
       } finally {
         for (const P of [Object, Array, String, Number, Boolean]) delete P.prototype.toJSON;
       }
-      console.log(JSON.stringify({ clean, polluted, same: cleanSent.length > 0 && cleanSent.join("\\n") === sent.join("\\n"), sent: sent[0] }));
+      console.log(JSON.stringify({ clean, polluted, same: cleanSent.length > 0 && cleanSent.join("\\n") === sent.join("\\n"), sent: sent[0], count: cleanSent.length }));
     `;
     const seen = runChild(script, 120000, { label: name });
     // No grant or mount: the open at fd 3 is EBADF (8), and the tool answers only when allowed.
@@ -299,6 +306,7 @@ testCase("a_tojson_on_a_prototype_changes_nothing_the_addon_reads", () => {
     assert.deepEqual(seen.clean, ["A=1\n", 8, 8, seen.clean[3], null, answered], name);
     assert.match(seen.clean[3], /"ok":false/, name);
     assert.deepEqual(seen.polluted, seen.clean, `${name}: ${seen.sent}`);
+    assert.equal(seen.count, 5, `${name}: every run's options were seen`);
     assert.ok(seen.same, `${name}: the options sent changed: ${seen.sent}`);
   }
   assert.equal(fs.readFileSync(path.join(host, "f"), "utf8"), "host secret");
@@ -428,6 +436,13 @@ testCase("a_lone_surrogate_is_refused_by_the_option_that_holds_it", () => {
   refused(() => wv.runWasm(wasm, ["m", lone]), "args[1] holds a lone surrogate, which is not text");
   refused(() => wv.run("toy", [lone]), "args[0] holds a lone surrogate, which is not text");
   refused(() => wv.runWasm(wasm, ["m"], { stdin: lone }), "stdin holds a lone surrogate, which is not text");
+  const definition = { name: "t", description: "T.", inputSchema: EMPTY, fn: () => 1 };
+  refused(() => tool({ ...definition, name: lone }), "a tool's name holds a lone surrogate, which is not text");
+  refused(() => tool({ ...definition, description: lone }), "t: description holds a lone surrogate, which is not text");
+  refused(
+    () => new Mount(new MemorySource({}), `/${lone}`),
+    "a Mount's sandboxPath holds a lone surrogate, which is not text"
+  );
   const session = wv.openSession("toy");
   refused(() => session.run(lone), "the code holds a lone surrogate, which is not text");
   refused(() => session.run("1", { stdin: lone }), "stdin holds a lone surrogate, which is not text");
@@ -923,6 +938,219 @@ testCase("a_panic_in_the_addon_is_an_error_and_the_process_lives", () => {
     fs.rmSync(store.dir, { recursive: true, force: true });
     fs.rmSync(programs.dir, { recursive: true, force: true });
   }
+});
+
+// The caller's own code can run as the library reads an option: an iterator, a getter, or a trap
+// of a Proxy. What it throws comes back as a refusal with the library's code that names the
+// option, with the caller's error as its cause. A Proxy is read by its traps, so one that says it
+// holds what an option takes is taken.
+testCase("a_throw_from_the_caller_s_code_is_a_refusal_that_names_the_option", async () => {
+  const mine = new Error("mine");
+  const throws = () => {
+    throw mine;
+  };
+  const trapped = (target, ...traps) => new Proxy(target, Object.fromEntries(traps.map((trap) => [trap, throws])));
+  const wasm = loadWasm("exit_code");
+  const wv = freshFront();
+  const run = (options, args = ["m"]) => () => runWasm(wasm, args, options);
+  const paths = { stat() {}, list() {}, read() {} };
+  const definition = { name: "t", description: "T.", fn: () => 1 };
+  for (const [named, call] of [
+    ["a MemorySource's dirs", () => new MemorySource({}, { [Symbol.iterator]: throws })],
+    ["a MemorySource's dirs", () => new MemorySource({}, { [Symbol.iterator]: () => ({ next: throws }) })],
+    ["a MemorySource's dirs", () => new MemorySource({}, trapped([], "get"))],
+    ['a MemorySource\'s file "f"', () => new MemorySource({ get f() { throw mine; } })],
+    ["a MemorySource's files", () => new MemorySource(trapped({}, "ownKeys"))],
+    ["a Mount's source", () => new Mount({ get stat() { throw mine; } }, "/m")],
+    ["a Mount's source", () => new Mount(trapped(paths, "getPrototypeOf"), "/m")],
+    ["args", run({}, trapped(["m"], "get"))],
+    ["args", run({}, trapped(["m"], "ownKeys"))],
+    ["grants", run({ grants: trapped([], "getPrototypeOf") })],
+    ["mounts", run({ mounts: trapped([], "get") })],
+    ["mounts", run({ mounts: [trapped({}, "getPrototypeOf")] })],
+    ["tools", run({ tools: trapped([], "get") })],
+    ["signal", run({ signal: { get aborted() { throw mine; } } })],
+    ["determinism.seed", run({ determinism: { seed: trapped(new Uint8Array(32), "getPrototypeOf") } })],
+    ["root", run({ root: trapped({}, "getPrototypeOf") })],
+    ["wasm", () => runWasm(trapped(new Uint8Array(8), "getPrototypeOf"), ["m"])],
+    ["importPath", () => wv.run("python", [], { importPath: trapped(["/x"], "get") })],
+    ["packages", () => wv.makeSnapshot("python", { packages: trapped(["x"], "get") })],
+    ["snapshot", () => wv.run("python", [], { snapshot: trapped({}, "get", "getPrototypeOf") })],
+    ["download's names", () => wv.download(trapped(["jq"], "get"))],
+    ["t: inputSchema", () => tool({ ...definition, inputSchema: { get type() { throw mine; } } })],
+    ["t: outputSchema", () => tool({ ...definition, inputSchema: {}, outputSchema: { a: trapped([], "get") } })],
+  ]) {
+    const err = await (async () => call())().then(() => assert.fail(named + ": not refused"), (e) => e);
+    assert.deepEqual([err.code, err.message], [ERROR_CODES.INVALID, named + " cannot be read: Error: mine"]);
+    assert.equal(err.cause, mine, named);
+  }
+  // A Proxy whose traps answer for an array is that array.
+  const told = new Proxy([], {
+    get: (_, key) => (key === "length" ? 1 : key === "0" ? "m" : undefined),
+    ownKeys: () => ["0", "length"],
+    has: () => true,
+    getOwnPropertyDescriptor: (target, key) =>
+      key === "length"
+        ? Reflect.getOwnPropertyDescriptor(target, key)
+        : { value: "m", writable: true, enumerable: true, configurable: true },
+  });
+  assert.ok(runWasm(wasm, told).exitCode !== null);
+});
+
+// An array the caller passes is copied by index with its length read once, and the copy is what
+// is checked and what is sent. So an item cannot change between the check and the use, and an
+// array that grows as it is read cannot hold the thread.
+testCase("an_array_s_length_and_items_are_read_once", () => {
+  const env = loadWasm("env_print");
+  const reads = new Map();
+  const counted = (what, items) =>
+    new Proxy(items, {
+      get(target, key, receiver) {
+        if (typeof key === "string") reads.set(what + "." + key, (reads.get(what + "." + key) ?? 0) + 1);
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  const give = tool({
+    name: "give",
+    description: "Give.",
+    inputSchema: { type: "object", properties: {}, required: counted("schema", []) },
+    fn: () => ({ list: counted("answer", [1, 2]) }),
+  });
+  const stat = (p) => (p === "/" ? { kind: "dir" } : missing());
+  const mount = new Mount({ stat, list: () => [], read: missing }, "/m");
+  const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });
+  const done = runWasm(loadWasm("tool_frames"), counted("args", ["t", "x"]), {
+    stdin: call,
+    tools: counted("tools", [give]),
+    mounts: counted("mounts", [mount]),
+    grants: counted("grants", []),
+  });
+  assert.deepEqual(answers(done)[0].value, { list: [1, 2] });
+  for (const what of ["schema", "answer", "args", "tools", "mounts", "grants"]) {
+    assert.equal(reads.get(what + ".length"), 1, what + "'s length");
+  }
+  for (const item of ["args.0", "args.1", "answer.0", "answer.1", "tools.0", "mounts.0"]) assert.equal(reads.get(item), 1, item);
+
+  // An argument that is text when it is checked is the text the program gets.
+  let asked = 0;
+  const shifty = new Proxy(["e"], { get: (t, key) => (key === "0" ? ["e", 5, "changed"][asked++] : Reflect.get(t, key)) });
+  assert.equal(runWasm(env, shifty, { env: { A: "1" } }).stdout.toString(), "A=1\n");
+  assert.equal(asked, 1);
+
+  // An array each of whose items adds another as it is read ends at the length it had.
+  const growing = () => {
+    const list = [];
+    const grow = () =>
+      Object.defineProperty(list, list.length, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if (list.length < 100_000) grow();
+          return 1;
+        },
+      });
+    grow();
+    return list;
+  };
+  const grown = tool({ name: "give", description: "Give.", inputSchema: EMPTY, fn: growing });
+  assert.deepEqual(answers(runWasm(loadWasm("tool_frames"), ["t"], { stdin: call, tools: [grown] }))[0].value, [1]);
+});
+
+// A memory source reads a Map by the walk Map had when the library loaded. A change to Map's
+// methods after can neither hide a file from it nor add one.
+testCase("a_memory_source_reads_a_map_by_its_own_walk", () => {
+  const steps = Object.getPrototypeOf(new Map().entries());
+  const real = { entries: Map.prototype.entries, walk: Map.prototype[Symbol.iterator], next: steps.next };
+  const files = new Map([["a", "1"], ["b", "2"]]);
+  const seen = {};
+  try {
+    Map.prototype.entries = function () {
+      return real.entries.call(this === files ? new Map([["c", "3"]]) : this);
+    };
+    seen.entries = new MemorySource(files);
+    Map.prototype.entries = real.entries;
+    steps.next = function () {
+      let step = real.next.call(this);
+      if (step.value?.[1] === "2") step = real.next.call(this);
+      return step;
+    };
+    seen.next = new MemorySource(files);
+  } finally {
+    Map.prototype.entries = real.entries;
+    steps.next = real.next;
+  }
+  for (const [what, source] of Object.entries(seen)) {
+    assert.deepEqual(Object.entries(source.files).map(([name, data]) => [name, data.toString()]), [["a", "1"], ["b", "2"]], what);
+  }
+});
+
+// A panic's words are in the error the caller gets, and nowhere else: a server's log does not
+// fill with what its code has caught. A one-shot run that ends in one lets go at once of the
+// files the program held open and the bytes staged for them.
+testCase("a_panic_s_words_are_in_its_error_alone_and_its_run_holds_nothing", () => {
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  if (typeof native.plantPanic !== "function") {
+    assert.notEqual(process.env.WASIVERSE_REQUIRE_PLANTED_PANIC, "1", "the addon has no plantPanic");
+    console.log("SKIP a_panic_s_words_are_in_its_error_alone_and_its_run_holds_nothing: no test-panic feature");
+    return;
+  }
+  const script = `
+    import { createRequire } from "node:module";
+    import api from ${INDEX_URL};
+    const native = createRequire(import.meta.url)(${JSON.stringify(path.resolve(__dirname, "../wasiverse.node"))});
+    const { Mount, Wasiverse, runWasm, runWasmAsync } = api;
+    const wasm = (name) => ${JSON.stringify(tmpWasmDir)} + "/" + name + ".wasm";
+    const wv = new Wasiverse({ disableCache: true });
+    const start = wv._startWasm.bind(wv);
+    let held;
+    wv._startWasm = (...args) => {
+      const got = start(...args);
+      held = got.handlers.served.get("/work");
+      return got;
+    };
+    const seen = {};
+    for (const how of ["runWasm", "runWasmAsync"]) {
+      const written = [];
+      const mount = new Mount(
+        {
+          stat: (p) => {
+            if (p === "/") return { kind: "dir" };
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          },
+          list: () => [],
+          read: () => Buffer.alloc(0),
+          write: (p) => {
+            written.push(p);
+            // Two files are open by then, a byte written to each.
+            if (p === "/c.txt") {
+              native.plantPanic("step");
+              seen[how + " held"] = [held.handles.size, held.budget.usedBytes];
+            }
+          },
+          mkdir() {}, remove() {}, rmdir() {}, rename() {},
+        },
+        "/work",
+        { writable: true },
+      );
+      try {
+        await wv[how](wasm("run_trio"), ["trio"], { mounts: [mount] });
+        seen[how] = "returned";
+      } catch (err) {
+        seen[how] = err.message;
+      }
+      seen[how + " after"] = [held.handles.size, held.budget.usedBytes];
+    }
+    console.log(JSON.stringify(seen));
+  `;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: __dirname, encoding: "utf8", timeout: 60_000 });
+  assert.equal(child.status, 0, child.stderr);
+  const seen = JSON.parse(child.stdout);
+  for (const how of ["runWasm", "runWasmAsync"]) {
+    assert.equal(seen[how], "an internal error ended the run: a panic planted at step", how);
+    assert.deepEqual(seen[how + " held"], [2, 2], how);
+    assert.deepEqual(seen[how + " after"], [0, 0], how);
+  }
+  assert.doesNotMatch(child.stderr, /panic/, "the panic is told once, by the error");
 });
 
 await main();

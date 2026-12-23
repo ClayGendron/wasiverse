@@ -143,6 +143,7 @@ impl WorkerPool {
 }
 
 fn worker_loop(state: Arc<(Mutex<PoolInner>, Condvar)>) {
+    crate::panics::keep_for_errors();
     let (lock, cv) = &*state;
     loop {
         let job = {
