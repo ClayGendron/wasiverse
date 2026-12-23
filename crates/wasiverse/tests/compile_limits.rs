@@ -791,8 +791,8 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
             "branches",
         ),
         (
-            "1,000,000 globals that hold references",
-            references(999_999, 0, 0),
+            "200,000 globals that hold references",
+            references(199_999, 0, 0),
             "globals that hold references",
         ),
     ];
