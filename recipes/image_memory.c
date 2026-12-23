@@ -33,12 +33,14 @@ static int keep(PyObject *op, void *unused);
  * instance of a class, and can then let go of it, as it does when it puts a new list where an old
  * one was. Such an object keeps its count, or what the program put into it would never go either.
  * So only these are made immortal: what holds no object, what cannot be changed, and what modules
- * and classes are made of. */
+ * and classes are made of. A type the collector does not know holds no object, but for one made as
+ * a module was imported, such as the link of a full `lru_cache`, which is used again. */
 static int
 may_live_for_good(PyObject *op)
 {
     PyTypeObject *type = Py_TYPE(op);
-    return !PyType_IS_GC(type) || type == &PyTuple_Type || type == &PyFrozenSet_Type ||
+    return (!PyType_IS_GC(type) && !PyType_HasFeature(type, Py_TPFLAGS_HEAPTYPE)) ||
+           type == &PyTuple_Type || type == &PyFrozenSet_Type ||
            PyModule_Check(op) || PyType_Check(op) || type == &PyFunction_Type ||
            type == &PyCFunction_Type || type == &PyMethodDescr_Type ||
            type == &PyClassMethodDescr_Type || type == &PyWrapperDescr_Type ||

@@ -299,6 +299,10 @@ class _ToolThread:
         self._calls.append(call)
         self._more.put(None)
 
+    def holds(self, call: Callable[[], None]) -> bool:
+        """Whether `call` waits or runs."""
+        return call in self._calls
+
     def close(self) -> None:
         """End the thread once the call it runs has ended, without waiting for either."""
         self._calls.append(None)
@@ -347,7 +351,11 @@ class _Call:
         try:
             thread.run(target)
         except BaseException:
-            process().adjust_tool_threads(-1)
+            # A signal's handler raised, and the thread may have the call all the same. A tool that
+            # has not begun is not run, and what is left of the call counts its end.
+            self.began = True
+            if not thread.holds(target) and not self.finished:
+                process().adjust_tool_threads(-1)
             raise
 
     def abandon(self, run: Any, answer: str) -> bool:
@@ -492,7 +500,7 @@ class DoorTools:
 
         try:
             self._start(call, body)
-        except BaseException as e:
+        except Exception as e:
             _tool_failed_to_start(run, event, e)
             return
         while True:
@@ -606,7 +614,7 @@ class DoorTools:
         limit = run.wait_limit()
         try:
             self._start(call, body)
-        except BaseException as e:
+        except Exception as e:
             _tool_failed_to_start(run, event, e)
             return
         try:
@@ -627,7 +635,7 @@ def _set_once(future: asyncio.Future[None]) -> None:
         future.set_result(None)
 
 
-def _tool_failed_to_start(run: Any, event: Mapping[str, Any], e: BaseException) -> None:
+def _tool_failed_to_start(run: Any, event: Mapping[str, Any], e: Exception) -> None:
     """A thread that could not start (the system's limit): the gate fails closed, the tool
     fails as an internal error, each with the reason kept in the record."""
     if event["kind"] == "gate":

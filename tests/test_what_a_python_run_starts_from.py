@@ -62,10 +62,36 @@ print(gone() is None)
 """
 
 
-def test_what_a_program_puts_into_the_start_and_takes_out_is_freed(artifacts_ready: Path) -> None:
+# A cache of `typing` that holds a few entries at the start. Once full, it uses the oldest again.
+CACHED = """
+import gc, typing, weakref
+
+T = typing.TypeVar("T")
+
+class Box(typing.Generic[T]):
+    pass
+
+classes = []
+for n in range(300):
+    made = type(f"C{n}", (), {})
+    Box[made]
+    classes.append(weakref.ref(made))
+del made
+for clear in typing._cleanups:
+    clear()
+gc.collect()
+print(all(one() is None for one in classes))
+"""
+
+
+@pytest.mark.parametrize("code", [LET_GO, CACHED], ids=["a list", "a cache"])
+def test_what_a_program_puts_into_the_start_and_takes_out_is_freed(
+    artifacts_ready: Path, code: str
+) -> None:
     """The start's own objects stay for the whole run. A list of them that the program changes and
-    then drops, as `logging` drops a logger's list of handlers, does not keep the program's."""
-    assert python(LET_GO).stdout == b"True\n"
+    then drops, as `logging` drops a logger's list of handlers, does not keep the program's. Nor
+    does a cache that the program clears."""
+    assert python(code).stdout == b"True\n"
 
 
 # A process that has run nothing else, since the pages that earlier runs wrote are copied ahead for

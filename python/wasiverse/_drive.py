@@ -139,6 +139,10 @@ class Watcher:
             if signal.SIGINT in got and stop is not None:
                 stop()
 
+    def listens(self) -> bool:
+        """Whether its thread runs. The system may have refused it one."""
+        return self._thread.is_alive()
+
     def close(self, *, forked: bool = False) -> None:
         """End the thread. In a forked child there is none, and the sockets are the parent's too."""
         self._writer.close()
@@ -187,17 +191,20 @@ class _Interrupt:
 
     def close(self) -> None:
         """Give the process's Ctrl-C back. Called again, it does what is left of that."""
+        watcher = self._watcher
         if self._prev_fd is not None:
             signal.set_wakeup_fd(self._prev_fd)
+        elif watcher is not None and (fd := signal.set_wakeup_fd(-1)) != watcher.fd:
+            # Not taken yet. Were it the watcher's, a handler had raised just as it was taken.
+            signal.set_wakeup_fd(fd)
         if self._watches:
             signal.signal(signal.SIGINT, self._prev)
-        watcher = self._watcher
         if watcher is None:
             return
         watcher.stop = None
         # Python has run the handler of every Ctrl-C by now. The watcher may still be about to
         # tell of one, and would then stop the next call it served.
-        if self.raised or not process().keep_watcher(watcher):
+        if self.raised or not watcher.listens() or not process().keep_watcher(watcher):
             watcher.close()
         self._watcher = None
 

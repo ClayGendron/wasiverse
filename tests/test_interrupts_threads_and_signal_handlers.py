@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import signal
 import sqlite3
 import threading
 from typing import Any
@@ -196,6 +197,44 @@ def test_a_ctrl_c_as_a_call_begins_stops_that_call_alone() -> None:
     assert out.stdout.splitlines() == ["True None 1"] * 20
 
 
+# A child in which the system once refuses the watcher its thread. Two calls later comes a Ctrl-C.
+NO_THREAD_ONCE = r"""
+import signal, threading, time
+import wasiverse
+signal.signal(signal.SIGINT, signal.default_int_handler)
+start = threading.Thread.start
+def refused(self):
+    if self.name == "wasiverse-interrupt":
+        raise RuntimeError("can't start new thread")
+    start(self)
+threading.Thread.start = refused
+try:
+    wasiverse.run("jq", ["-n", "1"])
+except RuntimeError as e:
+    print(e)
+threading.Thread.start = start
+print(wasiverse.run("jq", ["-n", "1"]).stopped)
+main = threading.main_thread().ident
+sent = []
+def ctrl_c(chunk):
+    sent.append(time.monotonic() + 0.5)
+    threading.Timer(0.5, signal.pthread_kill, (main, signal.SIGINT)).start()
+try:
+    code = "print(flush=True)\nwhile True: pass"
+    wasiverse.run("python", ["-c", code], on_output=ctrl_c, timeout_s=40)
+except KeyboardInterrupt:
+    print("KeyboardInterrupt", time.monotonic() - sent[0] < 20)
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "pthread_kill"), reason="a signal is sent to a thread")
+def test_a_watcher_that_got_no_thread_serves_no_later_call() -> None:
+    """A Ctrl-C that nobody hears of stops nothing, and the program runs on to its time limit."""
+    out = run_child(NO_THREAD_ONCE, timeout=120)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout.splitlines() == ["can't start new thread", "None", "KeyboardInterrupt True"]
+
+
 # A child whose handler raises at each place of a call where Python may run one, which is where a
 # function begins and where one written in C has returned. The call after each says what it left.
 A_HANDLER_THAT_RAISES = r"""
@@ -212,12 +251,13 @@ def call():
     code = "from host import tools; print(tools.one())"
     return wasiverse.run("python", ["-c", code], tools=[one])
 ours = os.path.dirname(wasiverse.__file__)
-places, stop_at = 0, None
+places, stop_at, where = 0, None, []
 def at(frame, event, arg):
     global places
     if event in ("call", "c_return") and frame.f_code.co_filename.startswith(ours):
         places += 1
         if places == stop_at:
+            where[:] = [frame.f_code.co_name, frame.f_lineno, event, str(arg)]
             raise Stop
 def traced():
     global places
@@ -226,9 +266,10 @@ def traced():
     try:
         call()
     except Stop:
-        pass
+        return True
     finally:
         sys.setprofile(None)
+    return False
 def threads():
     return collections.Counter(thread.name for thread in threading.enumerate())
 def settled():
@@ -244,19 +285,18 @@ traced()
 every = places
 left = []
 for stop_at in range(1, every + 1):
-    traced()
-    # Raised between the call that sets this and the one that keeps the old one, it stays set.
-    signal.set_wakeup_fd(-1)
-    if call().stdout.strip() != b"1" or not settled():
-        left.append(stop_at)
+    ok = traced() and signal.set_wakeup_fd(-1) == -1
+    if not ok or call().stdout.strip() != b"1" or not settled():
+        left.extend(where)
         break
 grown = len(os.listdir("/proc/self/fd")) - fds if fds else 0
 print(every > 50, left, grown, dict(threads() - alone))
 """
 
 
-def test_a_handler_that_raises_anywhere_in_a_call_leaves_no_thread() -> None:
-    """A thread that a call kept from closing would stay for the life of the process."""
+def test_a_handler_that_raises_anywhere_in_a_call_leaves_it_and_no_thread() -> None:
+    """What it raises reaches the caller. A thread that a call was kept from closing would stay
+    for the life of the process."""
     out = run_child(A_HANDLER_THAT_RAISES, timeout=300)
     assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
     assert out.stdout == "True [] 0 {}\n"
