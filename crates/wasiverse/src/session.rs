@@ -2,28 +2,29 @@
 //! Sessions of catalog programs at wasiverse: one live instance a program keeps across
 //! turns, its snapshots, and the sessions that start from them.
 
-use crate::drive::{Answer, Callbacks, Event, HostSetup, HostSide, Next, completed};
+use crate::drive::{Answer, Callbacks, Event, HostSetup, HostSide, Next, Unserved, completed};
 use crate::endings::{SessionEnd, ShutdownOutcome};
 use crate::error::{Error, SnapshotUse};
 use crate::front_door::Completed;
-use crate::lower::{self, PythonOptions};
+use crate::lower::{self, MountPanic, PythonOptions};
 use crate::options::{SessionOptions, TurnOptions, invalid_state};
 use crate::private_root::Scratch;
 use crate::program::{self, FileCheck};
 use crate::snapshot::Snapshot;
+use std::collections::BTreeSet;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
-    Closing, SessionEnd as CoreEnd, SessionMachine, SessionPhase, SharedMachine, ShutdownDone,
-    ShutdownOutcome as CoreShutdown, ShutdownWork, TurnConfig, TurnStep, TurnStepFinished,
-    TurnStepMachine,
+    Closing, SessionEnd as CoreEnd, SessionMachine, SessionPhase, SharedMachine, ShutdownWork,
+    TurnConfig, TurnStep, TurnStepFinished, TurnStepMachine,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
-use wasiverse_core::step::HostRequest;
-use wasiverse_core::wasi_p1::{Errno, FsError};
+use wasiverse_core::step::{HostReply, HostRequest};
+use wasiverse_core::wasi_p1::{FileRecord, FsReply, FsRequest};
 
 /// A catalog program kept alive across turns, opened by [`crate::Wasiverse::open_session`].
 ///
@@ -334,15 +335,86 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
 
 /// A handler for the engine's own calls into the host while a session opens or a snapshot is
 /// made: what wasiverse answers, and the callbacks for the rest.
-fn direct(
-    callbacks: &Callbacks,
-) -> impl FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply + '_ {
-    let setup = HostSetup {
-        providers: callbacks.providers.clone(),
-        ..HostSetup::default()
-    };
-    let mut host = HostSide::new(setup, None);
-    move |seq, request| host.reply_now(seq, request, callbacks)
+struct Direct<'a> {
+    host: HostSide,
+    callbacks: &'a Callbacks,
+    /// The handles the caller's mounts opened and were not asked to close, each with its mount.
+    open: BTreeSet<(u32, u64)>,
+}
+
+impl<'a> Direct<'a> {
+    fn new(callbacks: &'a Callbacks) -> Self {
+        let setup = HostSetup {
+            providers: callbacks.providers.clone(),
+            ..HostSetup::default()
+        };
+        Self {
+            host: HostSide::new(setup, None),
+            callbacks,
+            open: BTreeSet::new(),
+        }
+    }
+
+    /// The reply to `request`. A mount that panics ends the work here: every file still open is
+    /// closed with no commit, and the panic unwinds to [`Direct::caught`].
+    fn reply(&mut self, seq: u64, request: HostRequest) -> HostReply {
+        let mount = match &request {
+            HostRequest::Fs(r) => Some(r.mount_id()),
+            _ => None,
+        };
+        if let HostRequest::Fs(FsRequest::Close {
+            mount_id, handle, ..
+        }) = &request
+        {
+            self.open.remove(&(*mount_id, *handle));
+        }
+        let (reply, panicked) = self.host.reply_now(seq, request, self.callbacks);
+        if let Some(panic) = panicked {
+            self.let_go();
+            std::panic::resume_unwind(Box::new(panic));
+        }
+        if let (
+            Some(mount),
+            HostReply::Fs {
+                result: Ok(FsReply::Opened(opened)),
+                ..
+            },
+        ) = (mount, &reply)
+        {
+            self.open.insert((mount, opened.handle));
+        }
+        reply
+    }
+
+    /// Close each file still open on the caller's mounts with no commit.
+    fn let_go(&mut self) {
+        let providers = &self.callbacks.providers;
+        for (mount, handle) in std::mem::take(&mut self.open) {
+            if let Some(path) = providers.path_of(mount) {
+                let _ = providers.serve_caught(path, FsRequest::close(mount, handle, false));
+            }
+        }
+    }
+
+    /// Do `work` of the engine's with `callbacks` answering, and give its error, or the error a
+    /// mount's panic is, once no file of it is left open.
+    fn caught<T>(
+        callbacks: &'a Callbacks,
+        work: impl FnOnce(&mut Self) -> Result<T, wasiverse_core::error::CoreError>,
+    ) -> Result<T, Error> {
+        let mut host = Self::new(callbacks);
+        match std::panic::catch_unwind(AssertUnwindSafe(|| work(&mut host))) {
+            Ok(Ok(done)) => Ok(done),
+            Ok(Err(e)) => {
+                host.let_go();
+                Err(Error::from_core(e))
+            }
+            Err(payload) => match payload.downcast::<MountPanic>() {
+                Ok(panic) => Err(panic.into_error()),
+                Err(other) => std::panic::resume_unwind(other),
+            },
+        }
+    }
 }
 
 impl Session {
@@ -366,10 +438,11 @@ impl Session {
             opened.writable_home,
             check,
         )?;
-        let machine = engine
-            .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))
-            .map_err(Error::from_core)?
-            .with_grant_guard(prepared.program.grant_guard);
+        let (pre, cfg) = (prepared.program.pre, opened.cfg);
+        let machine = Direct::caught(&opened.callbacks, |host| {
+            engine.open_session(pre, cfg, |seq, request| host.reply(seq, request))
+        })?
+        .with_grant_guard(prepared.program.grant_guard);
         Ok(Self {
             machine: SharedMachine::new(machine),
             program: program_name.to_string(),
@@ -456,7 +529,9 @@ impl Session {
     }
 
     /// Run `code` as one turn with this turn's input and limits, and wait for it to end,
-    /// answering each event from the session's callbacks and the turn's `on_output`.
+    /// answering each event from the session's callbacks and the turn's `on_output`. A mount
+    /// that panics ends the session `error`: every file still open on the caller's other mounts
+    /// is closed with no commit, and the panic comes back as an error that names the mount.
     pub fn run(&self, code: &str, opts: TurnOptions) -> Result<Completed, Error> {
         let on_output = opts.on_output.clone();
         self.start(code, opts)?;
@@ -466,12 +541,12 @@ impl Session {
             match self.step()? {
                 Next::Done(done) => return Ok(done),
                 Next::Event(event) => {
-                    if let Err(e) = self.serve(event, &callbacks) {
-                        // `serve` answers each event in its own kind, which the session takes,
-                        // so it fails only if that ever changes. The event is then given up
-                        // here, since a held event must be answered or given up.
-                        self.abandon();
-                        return Err(e);
+                    if let Err(unserved) = self.serve(event, &callbacks) {
+                        // The event is given up here, since a held event must be answered or
+                        // given up, and the files still open are let go of before the caller
+                        // learns that its mount failed.
+                        self.close_and(false, Closer::Failed);
+                        return Err(unserved.into_error());
                     }
                 }
             }
@@ -634,9 +709,12 @@ impl Session {
             wasiverse_core::session::warn(warning);
         }
         if let Some(work) = shutdown {
-            self.shut_down(work);
+            let (record, panicked) = self.shut_down(work);
+            if let Some(panic) = panicked {
+                return Err(panic.into_error());
+            }
             self.machine.with(|m| {
-                wasiverse_core::session::cancelled_in_shutdown(m.ended(), &mut out);
+                wasiverse_core::session::finish_in_shutdown(m.ended(), &mut out, record);
             });
         }
         if closed {
@@ -669,13 +747,13 @@ impl Session {
 
     /// Answer `event` with `callbacks` for [`Session::run`], with the turn out of the slot, so
     /// no lock is held while the caller's functions run.
-    fn serve(&self, event: Event, callbacks: &Callbacks) -> Result<(), Error> {
+    fn serve(&self, event: Event, callbacks: &Callbacks) -> Result<(), Unserved> {
         let me = std::thread::current().id();
         let mut turn = {
             let mut slot = self.slot();
             if let Some(refusal) = slot.work.refusal(Call::Answer) {
                 drop(slot);
-                return Err(self.refused(refusal));
+                return Err(Unserved::Answer(self.refused(refusal)));
             }
             match std::mem::replace(&mut slot.work, Work::Serving(me)) {
                 Work::Parked(turn) => turn,
@@ -704,10 +782,7 @@ impl Session {
             let answer = match event.take().or_else(|| turn.host.take_event()) {
                 Some(Event::Output(_)) => None,
                 Some(Event::File { mount, request, .. }) => Some(Answer::File(
-                    self.callbacks
-                        .providers
-                        .serve_caught(&mount, request)
-                        .unwrap_or_else(|| Err(FsError::errno(Errno::NoSys))),
+                    self.callbacks.providers.serve_caught(&mount, request),
                 )),
                 Some(_) | None => turn.host.closed_answer(),
             };
@@ -801,8 +876,10 @@ impl Session {
         if let Some(warning) = warning {
             wasiverse_core::session::warn(warning);
         }
-        if let Some(work) = shutdown {
-            self.shut_down(work);
+        if let Some(work) = shutdown
+            && let (_, Some(panic)) = self.shut_down(work)
+        {
+            return Err(panic.into_error());
         }
         Ok(Snapshot::of(made.map_err(Error::from_core)?))
     }
@@ -882,22 +959,34 @@ impl Session {
         self.close_and(false, Closer::Leaver);
     }
 
-    /// Close the session for `closer`.
-    fn close_and(&self, wait: bool, closer: Closer) {
+    /// Close the session as [`Session::close`] does, and give what the shutdown, if this call
+    /// ran it, did on the mounts.
+    pub(crate) fn close_recorded(&self) -> FileRecord {
+        self.close_and(true, Closer::Other)
+    }
+
+    /// Close the session for `closer`. The answer is the record of the shutdown this call ran,
+    /// or an empty one when it ran none.
+    fn close_and(&self, wait: bool, closer: Closer) -> FileRecord {
         let me = std::thread::current().id();
         let mut slot = self.slot();
         let worker = match &slot.work {
             Work::Idle => {
                 let closing = slot.with(|m| match closer {
                     Closer::Leaver => m.begin_leave(),
-                    Closer::Other | Closer::Holder => m.begin_close(),
+                    Closer::Other | Closer::Holder | Closer::Failed => m.begin_close(),
                 });
-                if let Closing::Shutdown(work) = closing {
-                    slot.work = Work::Stopping(me);
-                    drop(slot);
-                    self.shut_down(work);
-                }
-                return;
+                let Closing::Shutdown(work) = closing else {
+                    return FileRecord::default();
+                };
+                slot.work = Work::Stopping(me);
+                drop(slot);
+                return match self.shut_down(work) {
+                    (record, None) => record,
+                    // A close gives no error, so the panic goes on from here, with the session
+                    // ended and no file left open.
+                    (_, Some(panic)) => panic.resume(),
+                };
             }
             Work::Parked(turn) if closer == Closer::Other && turn.host.holds_file_event() => {
                 // The caller holds the turn's file event and may be inside its mount for it.
@@ -906,7 +995,7 @@ impl Session {
                 slot.with(|m| {
                     let _ = m.begin_close();
                 });
-                return;
+                return FileRecord::default();
             }
             Work::Parked(_) => {
                 // The turn waits on the caller's tool, gate, or host function, or on nothing,
@@ -918,6 +1007,7 @@ impl Session {
                     let _ = match closer {
                         Closer::Other => m.begin_close(),
                         Closer::Holder | Closer::Leaver => m.begin_abandon(),
+                        Closer::Failed => m.begin_fail(),
                     };
                 });
                 let Work::Parked(mut turn) = std::mem::replace(&mut slot.work, Work::Stepping(me))
@@ -929,7 +1019,7 @@ impl Session {
                 let stepped = self.finish_closed(&mut turn, None);
                 guard.disarm();
                 let _ = self.after_step(turn, stepped);
-                return;
+                return FileRecord::default();
             }
             work => work.worker(),
         };
@@ -940,46 +1030,39 @@ impl Session {
         if wait && worker != Some(me) {
             let _ = self.machine.wait_ended(Duration::MAX);
         }
+        FileRecord::default()
     }
 
     /// Run the shutdown `work` with no lock held, then end the session. The slot names this
     /// thread as the one stopping it. Every shutdown, a close's and a quit's alike, is answered
-    /// by [`Session::shutdown_host`].
-    fn shut_down(&self, work: ShutdownWork) {
-        let reason = work.reason().clone();
-        // A panic in a close made for a shutdown that runs none of the program leaves that
-        // shutdown skipped, as it would be had nothing panicked.
-        let runs = work.runs_the_program();
-        let mut host = self.shutdown_host();
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(&mut host)));
-        let done = match &ran {
-            Ok(done) => ShutdownDone {
-                reason: done.reason.clone(),
-                outcome: done.outcome.clone(),
-            },
-            Err(_) => ShutdownDone {
-                reason,
-                outcome: if runs {
-                    CoreShutdown::Trapped("the host panicked".to_string())
-                } else {
-                    CoreShutdown::Skipped
-                },
-            },
-        };
+    /// by [`Session::shutdown_host`]. A mount that panics in it stops the program there, and
+    /// each file still open is closed with no commit, on the mounts that did not panic. The
+    /// first panic comes back beside what the shutdown did on the mounts.
+    fn shut_down(&self, work: ShutdownWork) -> (FileRecord, Option<MountPanic>) {
+        let stop = work.cancel_handle();
+        let (mut host, callbacks) = self.shutdown_host();
+        let mut panicked = None;
+        let mut done = work.run(&mut |seq, request| {
+            let (reply, panic) = host.reply_now(seq, request, &callbacks);
+            if let Some(panic) = panic {
+                stop.give_up();
+                panicked.get_or_insert(panic);
+            }
+            reply
+        });
+        let record = std::mem::take(&mut done.record);
         let mut slot = self.slot();
         slot.with(|m| m.end_shutdown(done));
         slot.work = Work::Idle;
         drop(slot);
-        if let Err(panic) = ran {
-            std::panic::resume_unwind(panic);
-        }
+        (record, panicked)
     }
 
     /// The host a shutdown runs with. A close may come at a drop, at the process's exit, or on
     /// another thread, at a time the caller did not choose. So a shutdown runs no tool, gate, or
     /// host function of the caller's. A tool call is answered `denied`, and a host call fails as
     /// a host that could not answer. The program's writes still reach the caller's mounts.
-    fn shutdown_host(&self) -> impl FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply {
+    fn shutdown_host(&self) -> (HostSide, Callbacks) {
         let defaults = &self.turn_defaults;
         let setup = HostSetup {
             providers: self.callbacks.providers.clone(),
@@ -988,12 +1071,11 @@ impl Session {
             shutting_down: true,
             ..HostSetup::default()
         };
-        let mut host = HostSide::new(setup, None);
         let callbacks = Callbacks {
             providers: self.callbacks.providers.clone(),
             ..Callbacks::default()
         };
-        move |seq, request| host.reply_now(seq, request, &callbacks)
+        (HostSide::new(setup, None), callbacks)
     }
 }
 
@@ -1054,6 +1136,8 @@ enum Closer {
     Other,
     Holder,
     Leaver,
+    /// The holder, whose own code failed as it answered the event: the session ends `error`.
+    Failed,
 }
 
 /// Ends the session as `reason` if a step, a serve, or a snapshot unwinds with its work out of
@@ -1140,15 +1224,12 @@ pub(crate) fn make_snapshot(
         ..prepared.provenance
     };
     let _guard = prepared.program.grant_guard;
-    let made = engine
-        .prepare_snapshot(
-            prepared.program.pre,
-            opened.cfg,
-            code,
-            provenance,
-            direct(&opened.callbacks),
-        )
-        .map_err(Error::from_core)?;
+    let (pre, cfg) = (prepared.program.pre, opened.cfg);
+    let made = Direct::caught(&opened.callbacks, |host| {
+        engine.prepare_snapshot(pre, cfg, code, provenance, |seq, request| {
+            host.reply(seq, request)
+        })
+    })?;
     drop(opened.scratch);
     Ok(Snapshot::of(made))
 }

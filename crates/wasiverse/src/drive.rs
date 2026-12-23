@@ -11,7 +11,7 @@
 
 use crate::error::Error;
 use crate::front_door::Completed;
-use crate::lower::ProviderTable;
+use crate::lower::{MountPanic, ProviderTable};
 use crate::options::{
     CancelHandle, OnHostCall, OnOutput, OutputChunk, OutputStream, invalid, invalid_state,
 };
@@ -151,8 +151,9 @@ pub(crate) struct Callbacks {
 }
 
 impl Callbacks {
-    /// Answer `event` from the callbacks: a tool by running it within the run's bounds.
-    pub(crate) fn serve(&self, event: Event, host: &mut HostSide) -> Result<(), Error> {
+    /// Answer `event` from the callbacks: a tool by running it within the run's bounds. A mount
+    /// that panics leaves its event unanswered, for the caller to give up.
+    pub(crate) fn serve(&self, event: Event, host: &mut HostSide) -> Result<(), Unserved> {
         let answer = match event {
             Event::Output(chunk) => {
                 self.deliver(&chunk);
@@ -164,15 +165,15 @@ impl Callbacks {
             Event::File { mount, request, .. } => Answer::File(
                 self.providers
                     .serve(&mount, request)
-                    .unwrap_or_else(|| Err(FsError::errno(Errno::NoSys))),
+                    .map_err(Unserved::Mount)?,
             ),
             Event::Gate { call } => match &self.gate {
-                Some(gate) => return host.run_gate(&call, gate),
+                Some(gate) => return host.run_gate(&call, gate).map_err(Unserved::Answer),
                 None => Answer::Gate(Ok(true)),
             },
-            Event::Tool { call } => return host.run_tool(&call),
+            Event::Tool { call } => return host.run_tool(&call).map_err(Unserved::Answer),
         };
-        host.answer(answer)
+        host.answer(answer).map_err(Unserved::Answer)
     }
 
     /// Hand `chunk` to `on_output`. A callback that panics gets no more output, and the run goes
@@ -187,6 +188,24 @@ impl Callbacks {
         let call = std::panic::AssertUnwindSafe(|| (cb.0)(chunk));
         if std::panic::catch_unwind(call).is_err() {
             self.output_failed.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Why an event the callbacks were asked to answer was not.
+pub(crate) enum Unserved {
+    /// The mount it was for panicked.
+    Mount(MountPanic),
+    /// The answer was refused.
+    Answer(Error),
+}
+
+impl Unserved {
+    /// The error the caller gets, once what the event left open is let go of.
+    pub(crate) fn into_error(self) -> Error {
+        match self {
+            Self::Mount(panic) => panic.into_error(),
+            Self::Answer(e) => e,
         }
     }
 }
@@ -682,25 +701,36 @@ impl HostSide {
     }
 
     /// The reply to `request` with no caller in between: what wasiverse answers, and what
-    /// `callbacks` answer of the rest. A maker of snapshots, which the engine drives, uses it.
+    /// `callbacks` answer of the rest. An opening, a snapshot, and a shutdown, which the engine
+    /// drives, use it. A mount that panicked in the call comes back beside the reply.
     pub(crate) fn reply_now(
         &mut self,
         seq: u64,
         request: HostRequest,
         callbacks: &Callbacks,
-    ) -> HostReply {
+    ) -> (HostReply, Option<MountPanic>) {
         let mut event = self.on_request(seq, request);
+        let mut panicked = None;
         while let Some(e) = event {
-            if callbacks.serve(e, self).is_err() {
-                break;
+            match callbacks.serve(e, self) {
+                Ok(()) => event = self.take_event(),
+                Err(Unserved::Mount(panic)) => {
+                    self.reply = Some(HostReply::Fs {
+                        seq,
+                        result: Err(panic.answer()),
+                    });
+                    panicked = Some(panic);
+                    break;
+                }
+                Err(Unserved::Answer(_)) => break,
             }
-            event = self.take_event();
         }
         self.waiting = None;
-        self.reply.take().unwrap_or(HostReply::ToolCall {
+        let reply = self.reply.take().unwrap_or(HostReply::ToolCall {
             seq,
             response: None,
-        })
+        });
+        (reply, panicked)
     }
 
     pub(crate) fn answer(&mut self, answer: Answer) -> Result<(), Error> {
@@ -1000,7 +1030,15 @@ impl Run {
         loop {
             match self.step()? {
                 Next::Done(done) => return Ok(done),
-                Next::Event(event) => self.callbacks.serve(event, &mut self.host)?,
+                Next::Event(event) => {
+                    if let Err(unserved) = self.callbacks.serve(event, &mut self.host) {
+                        // Every other file is closed with no commit before the caller learns
+                        // that its mount failed.
+                        let providers = self.callbacks.providers.clone();
+                        self.leave(|mount, request| providers.serve_caught(mount, request));
+                        return Err(unserved.into_error());
+                    }
+                }
             }
         }
     }

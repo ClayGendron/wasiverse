@@ -92,30 +92,90 @@ impl ProviderTable {
         )
     }
 
-    /// Serve `request` with the mount at `path`, or `None` when no mount the caller serves is
-    /// there. A mount that panicked is not called. A panic in this call marks the mount and
-    /// goes on to the caller.
-    pub(crate) fn serve(&self, path: &str, request: FsRequest) -> Option<Result<FsReply, FsError>> {
-        let provider = self.provider_at(path)?;
-        if self.called_no_more(path) {
-            return Some(Err(Self::refusal(path)));
-        }
-        let served = std::panic::catch_unwind(AssertUnwindSafe(|| provider.serve(request)));
-        Some(served.unwrap_or_else(|panic| {
-            self.mark_panicked(path);
-            std::panic::resume_unwind(panic)
-        }))
-    }
-
-    /// [`Self::serve`], where a panic in the call is caught there: the mount is marked, and the
-    /// call fails with EIO.
-    pub(crate) fn serve_caught(
+    /// Serve `request` with the mount at `path`. A call to a path no mount of the caller's is at
+    /// fails with ENOSYS, and one to a mount that panicked fails without reaching it. A panic
+    /// in this call is caught here and marks the mount.
+    pub(crate) fn serve(
         &self,
         path: &str,
         request: FsRequest,
-    ) -> Option<Result<FsReply, FsError>> {
-        std::panic::catch_unwind(AssertUnwindSafe(|| self.serve(path, request)))
-            .unwrap_or_else(|_| Some(Err(FsError::errno(Errno::Io))))
+    ) -> Result<Result<FsReply, FsError>, MountPanic> {
+        let Some(provider) = self.provider_at(path) else {
+            return Ok(Err(FsError::errno(Errno::NoSys)));
+        };
+        if self.called_no_more(path) {
+            return Ok(Err(Self::refusal(path)));
+        }
+        std::panic::catch_unwind(AssertUnwindSafe(|| provider.serve(request))).map_err(|payload| {
+            let panic = MountPanic {
+                mount: path.to_string(),
+                payload,
+            };
+            if !panic.caller_left() {
+                self.mark_panicked(path);
+            }
+            panic
+        })
+    }
+
+    /// [`Self::serve`] for a caller that is letting a run or a session go, where a panic changes
+    /// nothing but the call, which fails.
+    pub(crate) fn serve_caught(&self, path: &str, request: FsRequest) -> Result<FsReply, FsError> {
+        self.serve(path, request)
+            .unwrap_or_else(|panic| Err(panic.answer()))
+    }
+}
+
+/// What a binding unwinds with out of a mount's call when its own caller left in it, by an
+/// interrupt, say. No code failed, so the mount is called again, to close its files, and what
+/// the binding put here goes on to it.
+pub struct CallerLeft(pub Box<dyn std::any::Any + Send>);
+
+/// The panic of a mount the caller serves, caught where the mount was called, so the other
+/// mounts are told to let their files go before the caller learns of it.
+#[derive(Debug)]
+pub(crate) struct MountPanic {
+    mount: String,
+    payload: Box<dyn std::any::Any + Send>,
+}
+
+impl MountPanic {
+    fn caller_left(&self) -> bool {
+        self.payload.is::<CallerLeft>()
+    }
+
+    /// What the program's call is answered with. A caller that left never answered it, as one
+    /// that gives its event up.
+    pub(crate) fn answer(&self) -> FsError {
+        FsError::errno(if self.caller_left() {
+            Errno::Canceled
+        } else {
+            Errno::Io
+        })
+    }
+
+    /// The error the caller of the run or the session gets, once every other file is let go
+    /// of. A binding whose own caller left gets back what it unwound with.
+    pub(crate) fn into_error(self) -> Error {
+        if self.caller_left() {
+            self.resume()
+        }
+        let said = match self.payload.downcast_ref::<&str>() {
+            Some(text) => (*text).to_string(),
+            None => match self.payload.downcast_ref::<String>() {
+                Some(text) => text.clone(),
+                None => "with no message".to_string(),
+            },
+        };
+        Error::from_core(wasiverse_core::error::CoreError::MountPanicked {
+            mount: self.mount,
+            said,
+        })
+    }
+
+    /// Let the panic go on, where the caller's call gives no error.
+    pub(crate) fn resume(self) -> ! {
+        std::panic::resume_unwind(self.payload)
     }
 }
 
@@ -1112,8 +1172,11 @@ mod tests {
         table.by_id.insert(2, ("/good".into(), good.clone()));
         let copy = table.clone();
         let sync = |id| FsRequest::sync(id, 1, false);
-        let caught = std::panic::catch_unwind(AssertUnwindSafe(|| table.serve("/bad", sync(1))));
-        assert!(caught.is_err(), "the panic goes on to the caller");
+        let caught = table.serve("/bad", sync(1)).unwrap_err();
+        assert_eq!(
+            caught.into_error().to_string(),
+            "the provider of the mount at /bad panicked: this mount panics"
+        );
         assert!(
             copy.called_no_more("/bad"),
             "every copy of the table sees the mark"
@@ -1126,14 +1189,13 @@ mod tests {
         assert!(
             table
                 .serve_caught("/bad", FsRequest::close(1, 1, false))
-                .unwrap()
                 .is_err()
         );
         assert_eq!(bad.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!copy.called_no_more("/good"));
         assert!(matches!(
             copy.serve("/good", sync(2)),
-            Some(Ok(FsReply::Unit))
+            Ok(Ok(FsReply::Unit))
         ));
         assert_eq!(good.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }

@@ -352,6 +352,34 @@ impl StoreState {
         }
     }
 
+    /// Whether a file on a mount the caller serves is still handed over by `ending`. It is not
+    /// once [`Self::files_go_by`] says so, nor once the time is out: a mount that answers slowly
+    /// holds the hand-over up, so the time limit bounds that as it bounds the program.
+    fn hands_over(&self, ending: Ending) -> bool {
+        self.files_go_by(ending) == ending && !self.out_of_time()
+    }
+
+    /// Whether the time the program was given, for its run, its turn, or its shutdown, is out.
+    pub(crate) fn out_of_time(&self) -> bool {
+        self.deadline_tick
+            .is_some_and(|target| self.ticker.current_tick() >= target)
+            || self.deadline_instant.is_some_and(|at| Instant::now() >= at)
+    }
+
+    /// The stop that a program which ended itself ends by all the same, because it came during
+    /// the hand-over of its files: the caller's cancel, or the time limit when it cut the
+    /// hand-over short, as `cut` says. A caller that left ends the turn in its own way.
+    pub(crate) fn stop_in_hand_over(&self, ending: Ending, cut: bool) -> Option<Termination> {
+        if ending == Ending::Stopped {
+            None
+        } else if self.cancel_ends_it() {
+            Some(Termination::Cancelled)
+        } else {
+            (cut && self.files_go_by(ending) == ending && self.out_of_time())
+                .then_some(Termination::Deadline)
+        }
+    }
+
     /// Whether the caller's own cancel came: not a close's, and not one for a caller that
     /// leaves. Such a cancel ends the run or the turn `cancelled` even after the program ended
     /// itself, since it may have cut the hand-over of its files short.
@@ -447,14 +475,7 @@ impl WasiHostAccess for StoreState {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(wasmtime::Error::new(EpochStop::Cancelled));
         }
-        if let Some(target) = self.deadline_tick
-            && self.ticker.current_tick() >= target
-        {
-            return Err(wasmtime::Error::new(EpochStop::Deadline));
-        }
-        if let Some(at) = self.deadline_instant
-            && Instant::now() >= at
-        {
+        if self.out_of_time() {
             return Err(wasmtime::Error::new(EpochStop::Deadline));
         }
         Ok(())
@@ -649,12 +670,17 @@ fn restore_memory_image(
 /// Do with the files the program left open what `ending` does with them, by the one rule in
 /// [`Ending::files`].
 /// A caller that gives up the turn's event as the files are handed over changes the rule for
-/// each file not yet handed over, so each loop reads it again for every file.
-pub(crate) async fn end_open_files(store: &mut Store<StoreState>, ending: Ending) {
+/// each file not yet handed over, and so does the time limit, so each loop reads it again for
+/// every file. The answer is whether the hand-over was cut short: a file whose writes `ending`
+/// would have handed over was not.
+pub(crate) async fn end_open_files(store: &mut Store<StoreState>, ending: Ending) -> bool {
     match store.data().files_go_by(ending).files() {
         FileAction::Commit | FileAction::Discard => finish_open_handles(store, ending).await,
         FileAction::Sync => flush_dirty_host_handles(store, ending).await,
-        FileAction::Leave => leave_open_files(store, ending),
+        FileAction::Leave => {
+            leave_open_files(store, ending);
+            false
+        }
     }
 }
 
@@ -666,29 +692,39 @@ pub(crate) fn leave_open_files(store: &mut Store<StoreState>, ending: Ending) {
 }
 
 /// Flush or discard all open descriptors in ascending descriptor order, as `ending` says for
-/// each, then close each folder handle a preopen on a served mount opened for the program.
-async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) {
+/// each, then close each folder handle a preopen on a served mount opened for the program. The
+/// answer is [`end_open_files`]'s.
+async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) -> bool {
+    let keeps = ending.files() == FileAction::Commit;
+    let mut cut = false;
     let handles = store.data().wasi.open_handles_in_fd_order();
     for info in handles {
-        let commit = store.data().files_go_by(ending).files() == FileAction::Commit;
         if info.is_inline {
+            // The engine closes its own file at once, so the time limit has nothing to bound.
+            let commit = keeps && store.data().files_go_by(ending) == ending;
             store
                 .data_mut()
                 .wasi
                 .close_inline_fd_at_exit(info.fd, commit);
-        } else {
-            if !commit {
-                store.data_mut().wasi.record_stopped_writes(info.fd);
-            }
-            if let HostReply::Fs {
-                result: Err(err), ..
-            } = close_on_host(store.data(), info.mount_id, info.handle, commit).await
-                && commit
-            {
-                store.data_mut().wasi.record_exit_close(info.fd, &err);
-            }
-            store.data_mut().wasi.remove_fd_after_host_close(info.fd);
+            continue;
         }
+        let commit = keeps && store.data().hands_over(ending);
+        let writable = store.data().wasi.is_open_to_write(info.fd);
+        if !commit {
+            store.data_mut().wasi.record_stopped_writes(info.fd);
+        }
+        let reply = close_on_host(store.data(), info.mount_id, info.handle, commit).await;
+        let mut kept = commit;
+        if commit
+            && let HostReply::Fs {
+                result: Err(err), ..
+            } = reply
+        {
+            store.data_mut().wasi.record_exit_close(info.fd, &err);
+            kept = store.data().hands_over(ending);
+        }
+        cut |= keeps && writable && !kept;
+        store.data_mut().wasi.remove_fd_after_host_close(info.fd);
     }
     // A folder's handle holds no writes, so it is closed without committing any, as a program's
     // own close of the preopen does. It has left the table, so no ending closes it again.
@@ -696,17 +732,21 @@ async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) {
     for (mount_id, handle) in preopens {
         let _ = close_on_host(store.data(), mount_id, handle, false).await;
     }
+    cut
 }
 
 /// Close `handle` on its mount, keeping its writes when `commit` says so, and give the answer.
 /// A caller that gives up the turn's event while this close waits on it never lets the close
 /// reach the mount, so the handle is closed again, keeping nothing, and the mount can let go of
-/// it. That second answer changes nothing.
+/// it. That second answer changes nothing. A close the caller had answered before it gave up
+/// reached the mount, and is not made twice.
 async fn close_on_host(state: &StoreState, mount_id: u32, handle: u64, commit: bool) -> HostReply {
     let given_up_before = state.event_given_up();
     let req = HostRequest::Fs(FsRequest::close(mount_id, handle, commit));
     let reply = state.yield_raw(req).await;
-    if !given_up_before && state.event_given_up() {
+    let unanswered = matches!(&reply, HostReply::Fs { result: Err(e), .. }
+        if !e.is_fault && e.errno == wasiverse_wasi_p1::Errno::Canceled);
+    if !given_up_before && state.event_given_up() && unanswered {
         let again = HostRequest::Fs(FsRequest::close(mount_id, handle, false));
         let _ = state.yield_raw(again).await;
     }
@@ -716,12 +756,13 @@ async fn close_on_host(state: &StoreState, mount_id: u32, handle: u64, commit: b
 /// Flush dirty open writable host-mount handles at the end of a clean session turn while keeping
 /// descriptors open across turns. Respects `max_file_calls`, recording a `limit` refusal and
 /// leaving the descriptor dirty for the next turn when the per-turn file-call budget is exhausted.
-/// A file `ending` no longer syncs is left open, for the session's end to close.
-async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending) {
+/// A file `ending` no longer syncs is left open, for the session's end to close. The answer is
+/// [`end_open_files`]'s.
+async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending) -> bool {
     let dirty = store.data().wasi.dirty_host_handles();
     for (fd, mount_id, handle, _, _) in dirty {
-        if store.data().files_go_by(ending).files() != FileAction::Sync {
-            break;
+        if !store.data().hands_over(ending) {
+            return true;
         }
         if !store.data_mut().wasi.try_charge_file_call("sync") {
             store.data_mut().wasi.record_turn_end_limit(fd);
@@ -734,11 +775,21 @@ async fn flush_dirty_host_handles(store: &mut Store<StoreState>, ending: Ending)
             HostReply::Fs {
                 result: Err(err), ..
             } => {
-                store.data_mut().wasi.record_turn_end_sync(fd, &err);
+                // A stop that came as the mount failed closes the file next, and that close
+                // names the lost writes, so they are not named here too.
+                let stopped = !store.data().hands_over(ending);
+                store
+                    .data_mut()
+                    .wasi
+                    .record_turn_end_sync(fd, &err, stopped);
+                if stopped {
+                    return true;
+                }
             }
             _ => {}
         }
     }
+    false
 }
 
 /// Classify a Wasmtime execution error into a `Termination` and optional `fuel_used`.
@@ -1009,18 +1060,19 @@ impl StepMachine {
                 Termination::Exited(_) => Ending::Exited,
                 _ => Ending::Stopped,
             };
-            end_open_files(&mut store, ending).await;
+            let cut = end_open_files(&mut store, ending).await;
             // A cancel that came after the program exited, during the hand-over of its open
-            // files or before the result is made, cut the hand-over short. The run is stopped
-            // `cancelled`, as one cancelled while its program ran: what the caller answered
-            // stays answered, and each file still open is closed with no commit.
-            let (termination, reported_fuel) =
-                if ending != Ending::Stopped && store.data().cancel_ends_it() {
+            // files or before the result is made, cut the hand-over short, and so did a time
+            // limit that left a file not handed over. The run is stopped `cancelled` or
+            // `timeout`, as one stopped while its program ran: what the caller answered stays
+            // answered, and each file still open is closed with no commit.
+            let (termination, reported_fuel) = match store.data().stop_in_hand_over(ending, cut) {
+                Some(stop) => {
                     end_open_files(&mut store, Ending::Stopped).await;
-                    (Termination::Cancelled, None)
-                } else {
-                    (termination, reported_fuel)
-                };
+                    (stop, None)
+                }
+                None => (termination, reported_fuel),
+            };
 
             Ok(run_output(&mut store, termination, reported_fuel))
         });

@@ -527,6 +527,19 @@ impl FileRecord {
     }
 }
 
+/// Add to `record` the faults and the refused writes of `later`, a record of what the program did
+/// after it, within the limits one record has. The calls are not added: a limit on file calls
+/// counts a turn's own.
+pub fn append_failures(record: &mut FileRecord, later: FileRecord) {
+    let faults = MAX_RECORDED_FAULTS.saturating_sub(record.faults.len());
+    record.faults.extend(later.faults.into_iter().take(faults));
+    let refused = MAX_RECORDED_REFUSALS.saturating_sub(record.refused.len());
+    record
+        .refused
+        .extend(later.refused.into_iter().take(refused));
+    record.refused_total += later.refused_total;
+}
+
 /// Special trap sentinel raised internally by WASI preview1 syscalls to end execution cleanly.
 #[derive(Debug, Error)]
 pub enum WasiExit {

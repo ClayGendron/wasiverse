@@ -242,7 +242,8 @@ fn items(code: &str) -> Vec<Item> {
                             matches!(
                                 *w,
                                 "fn" | "impl" | "struct" | "enum" | "trait" | "mod" | "union"
-                            ) || w.starts_with("macro_rules!")
+                            ) || w.starts_with("impl<")
+                                || w.starts_with("macro_rules!")
                         });
                     let valued = words
                         .iter()

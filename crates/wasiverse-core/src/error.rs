@@ -81,6 +81,9 @@ pub enum CoreError {
     },
     #[error("the program lacks the export `{0}`")]
     MissingExport(String),
+    /// The caller's code that serves a mount panicked as it answered a call.
+    #[error("the provider of the mount at {mount} panicked: {said}")]
+    MountPanicked { mount: String, said: String },
     #[error("step machine protocol violation: {0}")]
     ProtocolViolation(String),
     #[error("session has ended: {reason}")]

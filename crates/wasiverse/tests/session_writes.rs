@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use wasiverse::{
     Answer, Errno, Event, FsError, FsReply, FsRequest, HandleFileProvider, Mount, MountSource,
-    Next, Session, SessionOptions, TurnOptions, Wasiverse,
+    Next, RunOptions, Session, SessionOptions, TurnOptions, Wasiverse,
 };
 use wasiverse::{CancelHandle, SessionEnd, ShutdownOutcome, StopReason};
 
@@ -29,8 +29,39 @@ fn scribe() -> Vec<u8> {
 /// `/work/b.txt` and writes "B" to it, and ends as the turn's first byte says: `n` returns
 /// with both files open, `x` calls `proc_exit(3)`, and `q` quits.
 fn duet() -> Vec<u8> {
-    wat::parse_str(
-        r#"(module
+    two_files("/work", "turn")
+}
+
+/// [`duet`], with its second file on the mount at `/burk`.
+fn pair() -> Vec<u8> {
+    two_files("/burk", "turn")
+}
+
+/// [`duet`], except that its shutdown opens and writes the two files, and its turn neither.
+fn late() -> Vec<u8> {
+    two_files("/work", "shutdown")
+}
+
+/// [`pair`]'s two files, opened and written by a program that is run once and exits.
+fn pair_once() -> Vec<u8> {
+    two_files("/burk", "_start")
+}
+
+/// A program that opens and writes its two files in the export `writes_in`, the second on the
+/// mount at `second`, a path of five characters.
+fn two_files(second: &str, writes_in: &str) -> Vec<u8> {
+    let start = u32::from_le_bytes(second.as_bytes()[..4].try_into().unwrap());
+    let puts = "(call $put (i32.const 0x726f772f) (i32.const 64) (i32.const 80))
+    (call $put (i32.const SECOND) (i32.const 72) (i32.const 88))"
+        .replace("SECOND", &start.to_string());
+    let at = |export: &str| {
+        if export == writes_in {
+            puts.as_str()
+        } else {
+            ""
+        }
+    };
+    let text = r#"(module
   (import "wasi_snapshot_preview1" "path_open"
     (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
@@ -51,8 +82,10 @@ fn duet() -> Vec<u8> {
     (global.set $heap (i32.add (local.get $ptr) (local.get $len)))
     (local.get $ptr))
   (func (export "checkpoint") (param $mode i32) (result i32) (i32.const 0))
-  (func (export "shutdown") (result i32) (i32.const 0))
-  (func $work (result i32)
+  (func (export "_start")
+    START
+    (call $proc_exit (i32.const 3)))
+  (func $at (param $start i32) (result i32)
     (local $fd i32)
     (local.set $fd (i32.const 3))
     (block $found
@@ -64,30 +97,34 @@ fn duet() -> Vec<u8> {
                 (drop (call $prestat_name (local.get $fd) (i32.const 220) (i32.const 5)))
                 (br_if $found
                   (i32.and
-                    (i32.eq (i32.load (i32.const 220)) (i32.const 0x726f772f))
+                    (i32.eq (i32.load (i32.const 220)) (local.get $start))
                     (i32.eq (i32.load8_u (i32.const 224)) (i32.const 107))))))))
         (local.set $fd (i32.add (local.get $fd) (i32.const 1)))
         (br_if $next (i32.lt_u (local.get $fd) (i32.const 32)))
         (unreachable)))
     (local.get $fd))
-  (func $put (param $name i32) (param $data i32)
+  (func $put (param $start i32) (param $name i32) (param $data i32)
     (local $fd i32)
-    (drop (call $path_open (call $work) (i32.const 0) (local.get $name) (i32.const 5)
+    (drop (call $path_open (call $at (local.get $start)) (i32.const 0) (local.get $name) (i32.const 5)
       (i32.const 9) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 24)))
     (local.set $fd (i32.load (i32.const 24)))
     (i32.store (i32.const 0) (local.get $data))
     (i32.store (i32.const 4) (i32.const 1))
     (drop (call $fd_write (local.get $fd) (i32.const 0) (i32.const 1) (i32.const 16))))
+  (func (export "shutdown") (result i32)
+    SHUTDOWN
+    (i32.const 0))
   (func (export "turn") (param $ptr i32) (param $len i32) (result i32)
     (local $ch i32)
     (local.set $ch (i32.load8_u (local.get $ptr)))
-    (call $put (i32.const 64) (i32.const 80))
-    (call $put (i32.const 72) (i32.const 88))
+    TURN
     (if (i32.eq (local.get $ch) (i32.const 120)) (then (call $proc_exit (i32.const 3))))
     (if (i32.eq (local.get $ch) (i32.const 113)) (then (return (i32.const 263))))
-    (i32.const 0)))"#,
-    )
-    .unwrap()
+    (i32.const 0)))"#
+    .replace("START", at("_start"))
+    .replace("TURN", at("turn"))
+    .replace("SHUTDOWN", at("shutdown"));
+    wat::parse_str(&text).unwrap()
 }
 
 /// A mount that keeps each write and logs what reaches it: a sync, and each close with whether
@@ -768,10 +805,9 @@ fn an_abandon_keeps_what_was_handed_over_and_closes_the_rest_without_their_write
 
 #[test]
 fn a_mount_that_panics_ends_the_session_and_is_called_no_more() {
-    // A panic in the caller's mount unwinds through the turn to the caller, and the turn's open
-    // files go with it. No file is closed: a close would call the mount that panicked again,
-    // and a second panic while the first unwinds would end the process. The session ends
-    // `error`, its shutdown skipped.
+    // A panic in the caller's mount ends the turn, and the caller gets it as an error. No file
+    // of that mount is closed: a close would call it again, and a mount that panicked may hold
+    // its state half changed. The session ends `error`, its shutdown skipped.
     for at in ["write a", "write b", "sync a", "sync b"] {
         let ledger = Arc::new(Ledger {
             panic_at: Some(at),
@@ -790,9 +826,12 @@ fn a_mount_that_panics_ends_the_session_and_is_called_no_more() {
             })
             .unwrap();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            session.run("n", TurnOptions::default())
+            session.run("n", TurnOptions::default()).map(|_| ())
         }));
-        assert!(ran.is_err(), "{at}: the panic reached the caller");
+        assert!(
+            failure(ran).starts_with("error RUNTIME: the provider of the mount at /work panicked"),
+            "{at}: the panic reached the caller as an error"
+        );
         let log = ledger.entries();
         assert_eq!(log.last().map(String::as_str), Some(at), "{at}: {log:?}");
         assert!(!log.iter().any(|e| e.starts_with("close")), "{at}: {log:?}");
@@ -1166,5 +1205,501 @@ fn an_abandon_of_a_finished_turn_whose_close_panics_ends_with_its_shutdown_skipp
     assert_eq!(
         ledger.entries(),
         ["write a", "write b", "close a keeps=false"]
+    );
+}
+
+#[test]
+fn a_caller_that_leaves_during_a_cancels_closes_sends_no_close_twice() {
+    // The turn is cancelled as it hands its files over, so each file is closed with no commit.
+    // The caller answers the close of `a`, and then leaves. `a` was let go of already, so only
+    // the close of `b` is still to be made.
+    let ledger = Arc::new(Ledger::default());
+    let cancel = CancelHandle::new();
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(
+                MountSource::Provider(ledger.clone()),
+                "/work",
+            )];
+            opts
+        })
+        .unwrap();
+    let mut opts = TurnOptions::default();
+    opts.cancel = Some(cancel.clone());
+    session.start("n", opts).unwrap();
+    loop {
+        match session.step().unwrap() {
+            Next::Event(Event::File { request, .. }) => {
+                let call = Ledger::call(&request);
+                session.answer(Answer::File(ledger.serve(request))).unwrap();
+                match call.as_str() {
+                    "sync a" => cancel.cancel(),
+                    "close a" => break,
+                    _ => {}
+                }
+            }
+            Next::Event(_) => {}
+            Next::Done(_) => panic!("the turn ended before close a"),
+        }
+    }
+    session.abandon();
+    assert_eq!(
+        ledger.entries(),
+        [
+            "write a",
+            "write b",
+            "sync a",
+            "close a keeps=false",
+            "close b keeps=false"
+        ]
+    );
+}
+
+/// A mount that serves as `inner` does, and takes `slow` to answer the call `at` names.
+struct Slow {
+    inner: Arc<Ledger>,
+    at: &'static str,
+    slow: Duration,
+}
+
+impl HandleFileProvider for Slow {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        if Ledger::call(&request) == self.at {
+            std::thread::sleep(self.slow);
+        }
+        self.inner.serve(request)
+    }
+}
+
+#[test]
+fn a_time_limit_during_a_turns_hand_over_stops_the_turn_timeout() {
+    // The program ended its turn in time, and its time limit passes while the caller's mount
+    // answers the hand-over's call for `a`. What the mount answered stays answered. Nothing more
+    // is synced or committed: each file still open is closed with no commit, and the record
+    // names the one whose writes were lost. The turn is stopped `timeout`, and the session with
+    // it. A lifetime that passes there stops the turn too, and the session ends `lifetime`.
+    let rows: [(&str, &str, &[&str]); 3] = [
+        (
+            "n",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        (
+            "q",
+            "sync a",
+            &["close a keeps=false", "close b keeps=false"],
+        ),
+        ("x", "close a", &["close b keeps=false"]),
+    ];
+    for by_lifetime in [false, true] {
+        for (code, at, after) in rows {
+            let ledger = Arc::new(Ledger::default());
+            let slow = Arc::new(Slow {
+                inner: ledger.clone(),
+                at,
+                slow: Duration::from_millis(1200),
+            });
+            let store = TempDir::new().unwrap();
+            let wv = front_door(store.path());
+            let limit = Duration::from_millis(1000);
+            let session = wv
+                .open_session("duet", {
+                    let mut opts = SessionOptions::default();
+                    opts.mounts = vec![Mount::writable(MountSource::Provider(slow), "/work")];
+                    opts.lifetime = by_lifetime.then_some(limit);
+                    opts
+                })
+                .unwrap();
+            let mut opts = TurnOptions::default();
+            if !by_lifetime {
+                opts.timeout = Some(Some(limit));
+            }
+            let done = session.run(code, opts).unwrap();
+            let entries = ledger.entries();
+            let slowed = entries.iter().position(|e| e.starts_with(at)).unwrap();
+            let row = format!("{code} at {at}, lifetime {by_lifetime}: {entries:?}");
+            assert_eq!(entries[slowed + 1..], *after, "{row}");
+            assert_eq!(done.stopped, Some(StopReason::Timeout), "{row}");
+            let lost: Vec<_> = done.files.refused.iter().map(|r| &r.paths[0]).collect();
+            assert_eq!(lost, ["/work/b.txt"], "{row}: {:?}", done.files.refused);
+            let reason = match by_lifetime {
+                true => SessionEnd::Lifetime,
+                false => SessionEnd::Stopped(StopReason::Timeout),
+            };
+            assert_eq!(session.ended_reason(), Some(reason), "{row}");
+            assert_eq!(
+                session.shutdown_outcome(),
+                Some(ShutdownOutcome::Skipped),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_time_limit_that_passes_once_every_file_was_handed_over_stops_nothing() {
+    // The last call of the hand-over answers late, and no file is left. Nothing was cut short,
+    // so the turn ends as its program ended it.
+    let ledger = Arc::new(Ledger::default());
+    let slow = Arc::new(Slow {
+        inner: ledger.clone(),
+        at: "sync b",
+        slow: Duration::from_millis(1200),
+    });
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let session = wv
+        .open_session("duet", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![Mount::writable(MountSource::Provider(slow), "/work")];
+            opts
+        })
+        .unwrap();
+    let mut opts = TurnOptions::default();
+    opts.timeout = Some(Some(Duration::from_millis(1000)));
+    let done = session.run("n", opts).unwrap();
+    assert_eq!((done.stopped, done.exit_code), (None, Some(0)));
+    assert_eq!(session.ended_reason(), None);
+    assert_eq!(ledger.entries(), ["write a", "write b", "sync a", "sync b"]);
+}
+
+#[test]
+fn a_shutdown_is_stopped_exactly_when_a_file_was_closed_without_its_writes() {
+    // The program quits, and its shutdown returns at once. Its files are then closed by the
+    // caller's mount. Each row cuts the closes short at one call, by a cancel or by the
+    // shutdown's own time, and the word says whether a file lost its writes there. The record of
+    // the turn names that file.
+    for (at, by_cancel, lost, word) in [
+        ("close a", true, &["/work/b.txt"][..], "stopped"),
+        ("close b", true, &[], "finished"),
+        ("close a", false, &["/work/b.txt"], "stopped"),
+        ("close b", false, &[], "finished"),
+    ] {
+        let ledger = Arc::new(Ledger::default());
+        let cancel = CancelHandle::new();
+        let mount: Arc<dyn HandleFileProvider> = if by_cancel {
+            Arc::new(Trips {
+                inner: ledger.clone(),
+                at,
+                cancel: cancel.clone(),
+            })
+        } else {
+            Arc::new(Slow {
+                inner: ledger.clone(),
+                at,
+                slow: Duration::from_millis(1200),
+            })
+        };
+        let store = TempDir::new().unwrap();
+        let wv = front_door_of(store.path(), &[("late", late())]);
+        let session = wv
+            .open_session("late", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![Mount::writable(MountSource::Provider(mount), "/work")];
+                opts.shutdown_timeout = Duration::from_millis(1000);
+                opts
+            })
+            .unwrap();
+        let mut opts = TurnOptions::default();
+        opts.cancel = Some(cancel);
+        let done = session.run("q", opts).unwrap();
+        let row = format!("{at}, cancel {by_cancel}: {:?}", ledger.entries());
+        let refused: Vec<_> = done
+            .files
+            .refused
+            .iter()
+            .map(|r| (r.paths[0].as_str(), r.at.as_str(), r.cause.as_str()))
+            .collect();
+        let want: Vec<_> = lost.iter().map(|p| (*p, "end", "stopped")).collect();
+        assert_eq!(refused, want, "{row}");
+        assert_eq!(done.files.refused_total, lost.len() as u64, "{row}");
+        assert_eq!(
+            session
+                .shutdown_outcome()
+                .as_ref()
+                .map(ShutdownOutcome::as_str),
+            Some(word),
+            "{row}"
+        );
+        assert_eq!(
+            done.stopped,
+            by_cancel.then_some(StopReason::Cancelled),
+            "{row}"
+        );
+    }
+}
+
+/// What `caught` panicked with, or the error it gave.
+fn failure(caught: std::thread::Result<Result<(), wasiverse::Error>>) -> String {
+    match caught {
+        Ok(Ok(())) => "none".to_string(),
+        Ok(Err(e)) => format!("error {}: {e}", e.code()),
+        Err(_) => "panic".to_string(),
+    }
+}
+
+#[test]
+fn a_mount_that_panics_leaves_no_file_of_another_mount_open() {
+    // The program holds `a` on the mount at `/work`, which panics, and `b` on the one at
+    // `/burk`, which is well. The panic is caught where the mount was called. The one that
+    // panicked is called no more, and `b` is closed with no commit. The caller gets an error
+    // that names the mount and what it said, and the session ends `error`. A quit's shutdown
+    // that a panic cuts short ends the session as the quit, its shutdown `stopped`.
+    for (code, at, well, reason, word) in [
+        ("n", "write a", &[][..], "error", "skipped"),
+        (
+            "n",
+            "sync a",
+            &["write b", "close b keeps=false"],
+            "error",
+            "skipped",
+        ),
+        (
+            "x",
+            "close a",
+            &["write b", "close b keeps=false"],
+            "error",
+            "skipped",
+        ),
+        (
+            "q",
+            "close a",
+            &["write b", "sync b", "close b keeps=false"],
+            "quit",
+            "stopped",
+        ),
+    ] {
+        let sick = Arc::new(Ledger {
+            panic_at: Some(at),
+            poison: true,
+            ..Ledger::default()
+        });
+        let healthy = Arc::new(Ledger::default());
+        let store = TempDir::new().unwrap();
+        let wv = front_door_of(store.path(), &[("pair", pair())]);
+        let session = wv
+            .open_session("pair", {
+                let mut opts = SessionOptions::default();
+                opts.mounts = vec![
+                    Mount::writable(MountSource::Provider(sick.clone()), "/work"),
+                    Mount::writable(MountSource::Provider(healthy.clone()), "/burk"),
+                ];
+                opts
+            })
+            .unwrap();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            session.run(code, TurnOptions::default()).map(|_| ())
+        }));
+        let row = format!("{code} at {at}");
+        assert_eq!(
+            failure(ran),
+            format!(
+                "error RUNTIME: the provider of the mount at /work panicked: a mount that panics at {at}"
+            ),
+            "{row}"
+        );
+        assert_eq!(healthy.entries(), well, "{row}");
+        assert!(sick.entries().last().unwrap().starts_with(at), "{row}");
+        assert_eq!(
+            session.ended_reason().as_ref().map(SessionEnd::as_str),
+            Some(reason),
+            "{row}"
+        );
+        assert_eq!(
+            session
+                .shutdown_outcome()
+                .as_ref()
+                .map(ShutdownOutcome::as_str),
+            Some(word),
+            "{row}"
+        );
+        drop(session);
+        assert_eq!(healthy.entries(), well, "{row}");
+    }
+}
+
+#[test]
+fn a_mount_that_panics_at_a_close_leaves_no_file_of_another_mount_open() {
+    // The turn returned with both files open, and the shutdown's committing close of `a`
+    // panics. `b` is closed with no commit, and then the panic reaches the caller, since a
+    // close returns no error.
+    let sick = Arc::new(Ledger {
+        panic_at: Some("close a"),
+        poison: true,
+        ..Ledger::default()
+    });
+    let healthy = Arc::new(Ledger::default());
+    let store = TempDir::new().unwrap();
+    let wv = front_door_of(store.path(), &[("pair", pair())]);
+    let session = wv
+        .open_session("pair", {
+            let mut opts = SessionOptions::default();
+            opts.mounts = vec![
+                Mount::writable(MountSource::Provider(sick.clone()), "/work"),
+                Mount::writable(MountSource::Provider(healthy.clone()), "/burk"),
+            ];
+            opts
+        })
+        .unwrap();
+    session.run("n", TurnOptions::default()).unwrap();
+    let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.close()));
+    assert!(closed.is_err(), "the panic reached the caller");
+    assert_eq!(
+        healthy.entries(),
+        ["write b", "sync b", "close b keeps=false"]
+    );
+    assert_eq!(session.ended_reason(), Some(SessionEnd::Closed));
+    assert_eq!(session.shutdown_outcome(), Some(ShutdownOutcome::Stopped));
+}
+
+/// Options that mount `work` at `/work` and `burk` at `/burk`.
+fn both(work: Arc<dyn HandleFileProvider>, burk: Arc<dyn HandleFileProvider>) -> RunOptions {
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![
+        Mount::writable(MountSource::Provider(work), "/work"),
+        Mount::writable(MountSource::Provider(burk), "/burk"),
+    ];
+    opts
+}
+
+#[test]
+fn a_mount_that_panics_in_a_run_leaves_no_file_of_another_mount_open() {
+    // The program exits with `a` and `b` open. The mount of `a` panics as it is closed. The
+    // other mount is told to let `b` go, and the caller gets an error.
+    let sick = Arc::new(Ledger {
+        panic_at: Some("close a"),
+        poison: true,
+        ..Ledger::default()
+    });
+    let healthy = Arc::new(Ledger::default());
+    let opts = both(sick.clone(), healthy.clone());
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        common::front_door()
+            .run_wasm(&pair_once(), &["pair"], opts)
+            .map(|_| ())
+    }));
+    assert_eq!(
+        failure(ran),
+        "error RUNTIME: the provider of the mount at /work panicked: a mount that panics at close a"
+    );
+    assert_eq!(healthy.entries(), ["write b", "close b keeps=false"]);
+    assert_eq!(sick.entries(), ["write a", "close a keeps=true"]);
+}
+
+#[test]
+fn a_time_limit_during_a_runs_hand_over_stops_the_run_timeout() {
+    // The program exited in time, and the time limit passes as the caller's mount takes `a`.
+    // `a` is kept, `b` is closed with no commit, and the run says it was stopped, so a caller
+    // never reads an exit status over a file it did not get.
+    let ledger = Arc::new(Ledger::default());
+    let slow = Arc::new(Slow {
+        inner: ledger.clone(),
+        at: "close a",
+        slow: Duration::from_millis(1700),
+    });
+    let mut opts = both(slow, ledger.clone());
+    opts.timeout = Some(Duration::from_millis(1500));
+    let done = common::front_door()
+        .run_wasm(&pair_once(), &["pair"], opts)
+        .unwrap();
+    assert_eq!(
+        ledger.entries(),
+        [
+            "write a",
+            "write b",
+            "close a keeps=true",
+            "close b keeps=false"
+        ]
+    );
+    assert_eq!(
+        (done.exit_code, done.stopped),
+        (None, Some(StopReason::Timeout))
+    );
+    let lost: Vec<_> = done.files.refused.iter().map(|r| &r.paths[0]).collect();
+    assert_eq!(lost, ["/burk/b.txt"]);
+}
+
+/// A mount whose writes are all answered with one count, and that counts them.
+struct Counts(u64, AtomicUsize);
+
+impl HandleFileProvider for Counts {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        match request {
+            FsRequest::Write { .. } => {
+                self.1.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(FsReply::Written(self.0))
+            }
+            other => Ledger::default().serve(other),
+        }
+    }
+}
+
+#[test]
+fn a_write_answered_with_more_bytes_than_it_was_sent_is_the_mounts_fault() {
+    // The program writes one byte to each file, and the mount says it wrote two.
+    let mount = Arc::new(Counts(2, AtomicUsize::new(0)));
+    let done = common::front_door()
+        .run_wasm(&pair_once(), &["pair"], both(mount.clone(), mount))
+        .unwrap();
+    let faults: Vec<_> = done
+        .files
+        .faults
+        .iter()
+        .map(|f| (f.method.as_str(), f.path.as_str(), f.error.as_str()))
+        .collect();
+    let why = "bad answer: a write's count is at most the 1 bytes given, not 2";
+    assert_eq!(
+        faults,
+        [("write", "/work/a.txt", why), ("write", "/burk/b.txt", why)]
+    );
+}
+
+#[test]
+fn a_mount_that_never_takes_a_byte_is_at_fault_after_ten_writes() {
+    // The program writes one byte until it is stored or refused, as a buffered writer does. A
+    // mount that answers 0 each time would hold it there until a limit stopped it.
+    let program = wat::parse_str(
+        r#"(module
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 64) "a.txt")
+  (data (i32.const 80) "A")
+  (func (export "_start")
+    (local $errno i32)
+    (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 64) (i32.const 5)
+      (i32.const 9) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 24)))
+    (i32.store (i32.const 0) (i32.const 80))
+    (i32.store (i32.const 4) (i32.const 1))
+    (loop $again
+      (local.set $errno
+        (call $fd_write (i32.load (i32.const 24)) (i32.const 0) (i32.const 1) (i32.const 16)))
+      (br_if $again
+        (i32.and (i32.eqz (local.get $errno)) (i32.eqz (i32.load (i32.const 16))))))
+    (call $proc_exit (local.get $errno))))"#,
+    )
+    .unwrap();
+    let mount = Arc::new(Counts(0, AtomicUsize::new(0)));
+    let mut opts = RunOptions::default();
+    opts.mounts = vec![Mount::writable(
+        MountSource::Provider(mount.clone()),
+        "/work",
+    )];
+    opts.timeout = Some(Duration::from_secs(5));
+    let done = common::front_door()
+        .run_wasm(&program, &["writer"], opts)
+        .unwrap();
+    // EIO is 29.
+    assert_eq!((done.exit_code, done.stopped), (Some(29), None));
+    assert_eq!(mount.1.load(AtomicOrdering::SeqCst), 10);
+    let faults: Vec<_> = done.files.faults.iter().map(|f| f.error.as_str()).collect();
+    assert_eq!(
+        faults,
+        ["bad answer: 10 writes in a row took none of their bytes"]
     );
 }

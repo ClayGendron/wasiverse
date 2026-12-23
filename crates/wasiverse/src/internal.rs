@@ -142,6 +142,16 @@ pub fn leave(session: &crate::Session) {
     session.leave();
 }
 
+/// Close `session` as [`crate::Session::close`] does, and give what its shutdown did on the
+/// caller's mounts, for a binding that tells its caller of a mount that failed there. The record
+/// is empty when this call ran no shutdown.
+pub fn close(session: &crate::Session) -> crate::FileRecord {
+    session.close_recorded()
+}
+
+/// What a binding unwinds with out of a mount's call when its own caller left in it.
+pub use crate::lower::CallerLeft;
+
 /// The handle that waits for `session`'s end.
 pub fn end_watch(session: &crate::Session) -> EndWatch {
     EndWatch(session.shared_machine().clone())
