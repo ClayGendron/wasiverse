@@ -373,6 +373,40 @@ fn build_zip_bytes(entries: &[(&str, &[u8], CompressionMethod)]) -> Vec<u8> {
     cursor.into_inner()
 }
 
+/// The archive claims an inner archive of 2^63 bytes. No memory is set aside for a claim: the
+/// bytes that are there are read, and the claim is found false.
+#[test]
+fn an_inner_archive_that_claims_a_size_no_host_has_is_refused() {
+    let inner = build_zip_bytes(&[("a.py", b"x = 1\n", CompressionMethod::Stored)]);
+    let mut outer = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(&mut outer);
+    // A large file's record holds its size as 64 bits, which are changed below.
+    let large = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(true);
+    writer.start_file("inner.zip", large).unwrap();
+    writer.write_all(&inner).unwrap();
+    writer.finish().unwrap();
+    let mut outer = outer.into_inner();
+    let (size, claimed) = (
+        (inner.len() as u64).to_le_bytes(),
+        (1u64 << 63).to_le_bytes(),
+    );
+    let found: Vec<usize> = (0..outer.len() - 8)
+        .filter(|&at| outer[at..at + 8] == size)
+        .collect();
+    assert!(!found.is_empty(), "the size is held as 64 bits");
+    for at in found {
+        outer[at..at + 8].copy_from_slice(&claimed);
+    }
+    let read = ZipFs::from_inner_member_of(
+        std::io::Cursor::new(outer),
+        "inner.zip",
+        StagedByteBudget::new(1 << 20),
+    );
+    assert_eq!(read.err().map(|e| e.errno), Some(Errno::Inval));
+}
+
 #[test]
 fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
     let inner_zip = build_zip_bytes(&[

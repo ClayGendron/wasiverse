@@ -1,6 +1,5 @@
 """Single owner of Python-side process state, locks, wasiverse instances, executors, the
-open sessions the exit hook closes, the async runs stopped as the main thread ends, and fork
-hooks.
+open sessions the exit hook closes, the calls stopped as the main thread ends, and fork hooks.
 
 Documented lock acquisition order (never acquire out of order):
 1. `_process.lock` (wasiverse map, executor, open session weakset)
@@ -16,6 +15,7 @@ import asyncio
 import atexit
 import concurrent.futures
 import contextlib
+import contextvars
 import os
 import threading
 import time
@@ -41,7 +41,7 @@ from wasiverse._types import (
 if TYPE_CHECKING:
     from wasiverse._session import Session
 
-# How long the exit waits for the async calls on daemon threads to end. A stopped program ends
+# How long the exit waits for the calls on daemon threads to end. A stopped program ends
 # in milliseconds. A call that waits on the caller's own code may never end, and one whose
 # program is still being compiled ends only after the compile, so the exit goes on without them.
 _EXIT_WAIT_S = 5.0
@@ -49,12 +49,29 @@ _EXIT_WAIT_S = 5.0
 _EXIT_LOOK_S = 0.05
 
 
+# Set where a tool runs for a call on a thread Python waits for. A tool has a daemon thread of its
+# own, and the call it answers waits for it, so Python waits for the tool as well.
+_ANSWERS_A_WAITED_CALL: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "wasiverse_answers_a_waited_call", default=False
+)
+
+
 def python_waits_for_this_thread() -> bool:
     """Whether Python waits for the calling thread before it shuts down. It waits for no daemon
-    thread, and it ends one where the thread next takes Python's lock. The main thread of a
-    forked child can be marked a daemon, and Python's exit runs on it."""
+    thread, and it ends or freezes one where the thread next takes Python's lock. The main
+    thread of a forked child can be marked a daemon, and Python's exit runs on it. A tool's
+    thread is waited for when the call it answers is."""
     thread = threading.current_thread()
-    return not thread.daemon or thread is threading.main_thread()
+    if not thread.daemon or thread is threading.main_thread():
+        return True
+    return _ANSWERS_A_WAITED_CALL.get()
+
+
+def context_for_a_tool() -> contextvars.Context:
+    """A copy of the calling thread's context for a tool that answers its call."""
+    context = contextvars.copy_context()
+    context.run(_ANSWERS_A_WAITED_CALL.set, python_waits_for_this_thread())
+    return context
 
 
 class _Process:
@@ -76,13 +93,13 @@ class _Process:
         self._warning_installed: bool = False
         # The process that installed the warning bridge; only it clears the bridge at its exit.
         self._warning_pid: int | None = None
-        # The runs whose steps go on an executor. The exit hook stops them, and once it has, a
-        # run that begins stepping is stopped at once.
+        # The runs whose steps go on an executor, or on a thread Python does not wait for. The
+        # exit hook stops them, and once it has, a run that begins stepping is stopped at once.
         self._stepping: set[Any] = set()
         self._exiting = False
-        # The loop of each async call under way on a thread Python does not wait for. The exit
-        # hook waits for these calls.
-        self._unwaited_loops: list[Any] = []
+        # Each call under way on a thread Python does not wait for, as whether it can still end.
+        # The exit hook waits for these calls.
+        self._unwaited_calls: list[Callable[[], bool]] = []
         self._unwaited_call_ended = threading.Condition(self.lock)
 
     def load_native(self) -> Any:
@@ -186,7 +203,7 @@ class _Process:
         return self._tool_threads_running
 
     def stepping(self, run: Any) -> None:
-        """Note that `run` steps on an executor."""
+        """Note that `run` steps where the exit hook must stop it."""
         with self.lock:
             self._stepping.add(run)
             exiting = self._exiting
@@ -194,7 +211,7 @@ class _Process:
             run.cancel()
 
     def exiting(self) -> bool:
-        """Whether the main thread has ended and the runs on executors were stopped."""
+        """Whether the main thread has ended and the exit hook has stopped the runs it stops."""
         with self.lock:
             return self._exiting
 
@@ -207,12 +224,13 @@ class _Process:
         executor's workers then, and a worker in a step of a run with no time limit never returns.
         Every such run is stopped, one awaited on a thread Python waits for included: Python
         takes no more work on any executor from here on, so no run could take its next step.
+        A blocking run is stopped only on a daemon thread, which Python is about to abandon.
 
-        Then wait a while for the stopped calls on daemon threads to end. The executors still
-        take work during the wait, so each call ends as cancelled and lets go of what it holds
-        while Python is whole. A call left on a loop that no longer runs can never end, so it
-        is not waited for. Ctrl-C ends the wait and nothing else. An error raised here would
-        make Python skip its own waits."""
+        Then wait a while for the calls on daemon threads to end. The executors still take work
+        during the wait, so each call ends as cancelled and lets go of what it holds while
+        Python is whole. A call left on a loop that no longer runs can never end, so it is not
+        waited for. Ctrl-C ends the wait and nothing else. An error raised here would make
+        Python skip its own waits."""
         with self.lock:
             self._exiting = True
             runs = list(self._stepping)
@@ -225,33 +243,37 @@ class _Process:
             with self._unwaited_call_ended:
                 # The wait counts its looks, so nothing here reads a clock.
                 for _ in range(round(_EXIT_WAIT_S / _EXIT_LOOK_S)):
-                    if not any(loop.is_running() for loop in self._unwaited_loops):
+                    if not any(can_end() for can_end in self._unwaited_calls):
                         break
                     self._unwaited_call_ended.wait(_EXIT_LOOK_S)
         except KeyboardInterrupt:
             pass
 
     @contextlib.contextmanager
-    def async_call(self) -> Iterator[None]:
-        """Mark an async call as under way on this thread, for its whole length.
+    def call_under_way(self, *, closes: bool = False) -> Iterator[None]:
+        """Mark a call as under way on this thread, for its whole length.
 
-        A thread Python does not wait for is ended where it next takes Python's lock, and a
-        thread ended inside wasiverse can crash the process. So the exit hook waits for the
-        calls on such threads, and a call begun on one after that is refused. A thread Python
-        waits for needs neither."""
+        Python freezes or ends a thread it does not wait for where the thread next takes
+        Python's lock, with the call's files unsaved and its session open. So the exit hook
+        waits for the calls on such threads, and a call begun on one after that is refused. One
+        that only `closes` something is let through, since refusing it would close nothing. A
+        thread Python waits for needs none of this."""
         if python_waits_for_this_thread():
             yield
             return
-        loop = asyncio.get_running_loop()
+        try:
+            can_end = asyncio.get_running_loop().is_running
+        except RuntimeError:
+            can_end = _always
         with self.lock:
-            if self._exiting:
+            if self._exiting and not closes:
                 raise RuntimeError("cannot start a call on a daemon thread as Python exits")
-            self._unwaited_loops.append(loop)
+            self._unwaited_calls.append(can_end)
         try:
             yield
         finally:
             with self._unwaited_call_ended:
-                self._unwaited_loops.remove(loop)
+                self._unwaited_calls.remove(can_end)
                 self._unwaited_call_ended.notify_all()
 
     def shutdown_all(self) -> None:
@@ -276,6 +298,11 @@ class _Process:
                 native.native_set_warning_callback(None)
             except Exception:
                 pass
+
+
+def _always() -> bool:
+    """Whether a blocking call can still end: its own thread runs it, so it can."""
+    return True
 
 
 def _forward_core_warning(category: str, message: str) -> None:

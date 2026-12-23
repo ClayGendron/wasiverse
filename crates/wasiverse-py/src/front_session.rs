@@ -29,10 +29,10 @@ impl HandleFileProvider for PythonMount {
         let Some(serve) = &self.serve else {
             return Err(FsError::errno(Errno::NoSys));
         };
-        Python::with_gil(|py| -> PyResult<Result<FsReply, FsError>> {
+        Python::attach(|py| -> PyResult<Result<FsReply, FsError>> {
             let req = host_request_to_py(py, request)?;
             let reply = serve.call1(py, (req,))?;
-            parse_fs_reply(reply.bind(py).downcast::<PyDict>()?)
+            parse_fs_reply(reply.bind(py).cast::<PyDict>()?)
         })
         .unwrap_or_else(|_| Err(FsError::errno(Errno::Io)))
     }
@@ -142,14 +142,14 @@ fn timeout_named(d: &Bound<'_, PyDict>) -> PyResult<Option<Option<std::time::Dur
 
 /// A turn's own limit as the caller left it: a key the dict lacks is the session's, `None`
 /// lifts the limit for this turn, and a value sets it.
-fn turn_limit<'py, T: FromPyObject<'py>>(
+fn turn_limit<'py, T: FromPyObjectOwned<'py>>(
     d: &Bound<'py, PyDict>,
     key: &str,
 ) -> PyResult<Option<Option<T>>> {
     match d.get_item(key)? {
         None => Ok(None),
         Some(v) if v.is_none() => Ok(Some(None)),
-        Some(v) => Ok(Some(Some(v.extract()?))),
+        Some(v) => v.extract().map(|v| Some(Some(v))).map_err(Into::into),
     }
 }
 
@@ -234,7 +234,7 @@ impl NativeDoorSession {
         let session = self
             .session()
             .ok_or_else(|| PyRuntimeError::new_err("the session is gone"))?;
-        py.allow_threads(|| f(session)).map_err(error_to_py)
+        py.detach(|| f(session)).map_err(error_to_py)
     }
 
     /// Read the session with Python's lock released; `None` once a forked child let go of it.
@@ -244,7 +244,7 @@ impl NativeDoorSession {
         f: impl FnOnce(&Session) -> Option<T> + Send,
     ) -> Option<T> {
         let session = self.session()?;
-        py.allow_threads(|| f(session))
+        py.detach(|| f(session))
     }
 }
 
@@ -264,7 +264,7 @@ impl NativeDoorSession {
     }
 
     /// Run the turn to its next event or its end, as `NativeRun.step` does.
-    fn step(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn step(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let next = self.with(py, |s| s.step())?;
         next_to_py(py, next)
     }
@@ -436,6 +436,6 @@ impl NativeDoorSession {
             Some(session) => wasiverse::internal::end_watch(session),
             None => return Ok(None),
         };
-        Ok(py.allow_threads(move || watch.wait(backstop)))
+        Ok(py.detach(move || watch.wait(backstop)))
     }
 }

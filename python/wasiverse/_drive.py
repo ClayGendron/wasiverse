@@ -160,12 +160,28 @@ class _Interrupt:
         self._watcher.join(timeout=1.0)
 
 
+class _Stop:
+    """How the exit hook stops a blocking run: the program, and the wait for a tool of its."""
+
+    def __init__(self, run: Any, answers: Answers) -> None:
+        self._run, self._answers = run, answers
+
+    def cancel(self) -> None:
+        self._run.cancel()
+        self._answers.cancel_tools()
+
+
 def drive_sync(
     run: Any, answers: Answers, *, cancel: threading.Event | None, leaves: bool = False
 ) -> dict[str, Any]:
     """Step `run` to its end on this thread. Ctrl-C and the caller's `cancel` stop the program,
     and Ctrl-C is raised again once it has stopped. With `leaves`, a session's turn, Ctrl-C is
-    the caller leaving the turn, and its owner ends the session as a leave ends it."""
+    the caller leaving the turn, and its owner ends the session as a leave ends it. On a thread
+    Python does not wait for, the run is stopped as the main thread ends."""
+    state = process()
+    stop = None if python_waits_for_this_thread() else _Stop(run, answers)
+    if stop is not None:
+        state.stepping(stop)
     end_watch = _start_cancel_bridge(cancel, run)
     interrupt = (
         _Interrupt(run, answers, leaves=leaves)
@@ -201,6 +217,8 @@ def drive_sync(
         end_watch()
         if interrupt is not None:
             interrupt.close()
+        if stop is not None:
+            state.stepped(stop)
 
 
 async def drain(in_flight: asyncio.Future[Any], cancel: Callable[[], None] | None) -> None:

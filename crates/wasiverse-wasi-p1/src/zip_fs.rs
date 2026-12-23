@@ -131,7 +131,7 @@ impl ZipFs {
 
         for idx in 0..archive.len() {
             let entry = archive.by_index(idx).map_err(zip_error_to_fs)?;
-            let raw_name = entry.name();
+            let raw_name = entry.name().map_err(zip_error_to_fs)?;
             let is_dir_entry = entry.is_dir() || raw_name.ends_with('/');
 
             if let Some(mode) = entry.unix_mode()
@@ -143,7 +143,7 @@ impl ZipFs {
                 ));
             }
 
-            let segments = validate_zip_entry_name(raw_name)?;
+            let segments = validate_zip_entry_name(&raw_name)?;
             if segments.is_empty() {
                 continue;
             }
@@ -228,7 +228,7 @@ impl ZipFs {
 
             let size = entry.size();
             let stored_range = if entry.compression() == CompressionMethod::Stored {
-                let start = usize::try_from(entry.data_start()).ok();
+                let start = entry.data_start().and_then(|at| usize::try_from(at).ok());
                 let len = usize::try_from(size).ok();
                 match (start, len) {
                     (Some(s), Some(l)) => s
@@ -298,11 +298,20 @@ impl ZipFs {
         budget: StagedByteBudget,
     ) -> Result<Self, FsError> {
         let mut outer = ZipArchive::new(outer).map_err(zip_error_to_fs)?;
-        let mut inner_entry = outer.by_name(member_name).map_err(zip_error_to_fs)?;
-        let mut inner_bytes = Vec::with_capacity(usize::try_from(inner_entry.size()).unwrap_or(0));
+        let inner_entry = outer.by_name(member_name).map_err(zip_error_to_fs)?;
+        let claimed = inner_entry.size();
+        let mut inner_bytes = Vec::with_capacity(set_aside(claimed));
+        // One byte past the claim is enough to find it false.
         inner_entry
+            .take(claimed.saturating_add(1))
             .read_to_end(&mut inner_bytes)
             .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
+        if inner_bytes.len() as u64 != claimed {
+            return Err(FsError::fault(
+                Errno::Inval,
+                format!("zip entry `{member_name}` does not hold the {claimed} bytes it claims"),
+            ));
+        }
         Self::from_bytes_with_budget(inner_bytes, budget)
     }
 
@@ -339,11 +348,7 @@ impl ZipFs {
         let mut archive =
             ZipArchive::new(Cursor::new(self.archive_bytes.as_slice())).map_err(zip_error_to_fs)?;
         let entry = archive.by_index(entry_index).map_err(zip_error_to_fs)?;
-        let prealloc = usize::try_from(expected_size)
-            .unwrap_or(0)
-            .min(remaining)
-            .min(1024 * 1024);
-        let mut out = Vec::with_capacity(prealloc);
+        let mut out = Vec::with_capacity(set_aside(expected_size).min(remaining));
         let max_read = (remaining as u64).saturating_add(1);
         entry
             .take(max_read)
@@ -594,6 +599,12 @@ fn validate_zip_entry_name(raw: &str) -> Result<Vec<&str>, FsError> {
         parts.push(seg);
     }
     Ok(parts)
+}
+
+/// The memory set aside before an entry is read. An archive can claim any size for an entry, so
+/// past 1 MiB memory is taken only as the bytes come.
+fn set_aside(claimed: u64) -> usize {
+    claimed.min(1024 * 1024) as usize
 }
 
 fn zip_error_to_fs(err: ZipError) -> FsError {

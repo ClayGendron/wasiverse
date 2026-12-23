@@ -516,22 +516,23 @@ class Session:
         """
         if cancel is not None and not isinstance(cancel, threading.Event):
             raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
-        turn = self._door_turn(
-            code,
-            max_fuel,
-            timeout_s,
-            max_output_bytes,
-            stdin,
-            on_output,
-            output_keep,
-            cancel,
-            False,
-        )
-        # Only the caller's own `cancel` cancels the run. A close sets the turn's event to end a
-        # wait in Python on a gate or a tool, and stops the program itself, as a close.
-        return self._door_finish(
-            turn, lambda: _drive.drive_sync(*turn[:2], cancel=cancel, leaves=True)
-        )
+        with process().call_under_way():
+            turn = self._door_turn(
+                code,
+                max_fuel,
+                timeout_s,
+                max_output_bytes,
+                stdin,
+                on_output,
+                output_keep,
+                cancel,
+                False,
+            )
+            # Only the caller's own `cancel` cancels the run. A close sets the turn's event to end
+            # a wait in Python on a gate or a tool, and stops the program itself, as a close.
+            return self._door_finish(
+                turn, lambda: _drive.drive_sync(*turn[:2], cancel=cancel, leaves=True)
+            )
 
     async def run_async(
         self,
@@ -558,7 +559,7 @@ class Session:
             cancel=None,
             asynchronous=True,
         )
-        with process().async_call():
+        with process().call_under_way():
             if executor is not None:
                 await loop.run_in_executor(executor, _noop)
             turn = self._door_turn(
@@ -597,14 +598,15 @@ class Session:
             self._native = None
             self._private_root = None
             return
-        active = self._active_turn_cancel
-        if active is not None:
-            active.set()
-        native.close()
-        active = self._active_turn_cancel
-        if active is not None:
-            active.set()
-        self._let_go_of(native)
+        with process().call_under_way(closes=True):
+            active = self._active_turn_cancel
+            if active is not None:
+                active.set()
+            native.close()
+            active = self._active_turn_cancel
+            if active is not None:
+                active.set()
+            self._let_go_of(native)
 
 
 def open_session(

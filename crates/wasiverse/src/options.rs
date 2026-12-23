@@ -313,10 +313,13 @@ impl CancelHandle {
     /// Tie a starting run's own handle to this one, stopping it at once if this one was used.
     pub(crate) fn attach(&self, engine: wasiverse_core::step::CancelHandle) -> u64 {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
+        // The cancel is read under the lock. A cancel that came before it is seen here, and one
+        // that comes after finds the run among those it stops.
+        let mut running = self.running();
         if self.is_cancelled() {
             engine.cancel();
         }
-        self.running().push((id, engine));
+        running.push((id, engine));
         id
     }
 
@@ -838,5 +841,44 @@ mod defaults {
         assert_eq!(d.idle_timeout, Some(Duration::from_secs(900)));
         assert_eq!(d.lifetime, None);
         assert_eq!(d.shutdown_timeout, Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod cancels {
+    use super::*;
+
+    const LOOPS: &str = r#"(module (memory (export "memory") 1)
+        (func (export "_start") (loop $on (br $on))))"#;
+
+    /// The run is added under the same lock the cancel reads the runs under, so the cancel
+    /// finds the run there or the run finds the cancel. The lock is held here as a cancel that
+    /// has found no run yet holds it.
+    #[test]
+    fn a_cancel_that_lands_as_a_run_starts_stops_the_run() {
+        let handle = CancelHandle::new();
+        let opts = RunOptions {
+            cancel: Some(handle.clone()),
+            timeout: Some(Duration::from_secs(10)),
+            ..RunOptions::default()
+        };
+        let no_run_yet = handle.running();
+        let run = std::thread::spawn(move || {
+            let store = tempfile::TempDir::new().unwrap();
+            crate::Wasiverse::with_options(crate::WasiverseOptions {
+                store: Some(store.path().to_path_buf()),
+                ..crate::WasiverseOptions::default()
+            })
+            .and_then(|wv| wv.run_wasm(&wat::parse_str(LOOPS).unwrap(), &[], opts))
+        });
+        while handle.0.next_id.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        // Long enough for a start that reads the cancel before it takes the lock to read it.
+        std::thread::sleep(Duration::from_millis(50));
+        handle.0.cancelled.store(true, Ordering::Release);
+        drop(no_run_yet);
+        let done = run.join().expect("the run's thread ended").unwrap();
+        assert_eq!(done.stopped, Some(crate::StopReason::Cancelled));
     }
 }

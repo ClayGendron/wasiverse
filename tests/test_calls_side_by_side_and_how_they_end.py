@@ -635,6 +635,13 @@ def nested() -> int:
     return 1
 
 
+@tool
+def asleep() -> int:
+    "Wait for something that never comes."
+    inside.set()
+    threading.Event().wait()
+
+
 def work():
     if kind == "run":
         ended.append(wasiverse.run("python", ["-c", LOOP], on_output=seen, **NO_LIMITS).stopped)
@@ -644,8 +651,11 @@ def work():
     elif kind == "tool":
         code = "from host import tools; tools.nested()"
         wasiverse.run("python", ["-c", code], tools=[nested], timeout_s=None)
+    elif kind == "waiting tool":
+        code = "from host import tools; tools.asleep()"
+        ended.append(wasiverse.run("python", ["-c", code], tools=[asleep], timeout_s=None).stopped)
     elif kind == "snapshot":
-        code = "import _host; _host.call(b'x')\nwhile True: pass"
+        code = "import _host\nwhile True: _host.call(b'x')"
         wasiverse.make_snapshot("python", code, on_host_call=host, timeout_s=None)
     else:
         while True:
@@ -662,48 +672,65 @@ atexit.register(lambda: print(ended, flush=True))
 """
 
 
-@pytest.mark.parametrize("kind", ["run", "turn", "tool", "snapshot", "sessions"])
+@pytest.mark.parametrize("kind", ["run", "turn", "tool", "waiting tool", "snapshot", "sessions"])
 def test_a_blocking_call_on_a_daemon_thread_does_not_spoil_the_exit(
     artifacts_ready: Path, kind: str
 ) -> None:
-    """Python ends a daemon thread where it next takes Python's lock, which can be inside
+    """Python abandons a daemon thread where it next takes Python's lock, which can be inside
     wasiverse. The process still exits 0 each time. A run or a turn is stopped first, and has
-    ended as cancelled by the time Python runs its exit handlers."""
-    stopped = "['cancelled']" if kind in ("run", "turn", "tool") else "[]"
+    ended as cancelled by the time Python runs its exit handlers. So has a run whose tool never
+    returns."""
+    stopped = "[]" if kind in ("snapshot", "sessions") else "['cancelled']"
     for _ in range(6):
         assert _child(AT_EXIT_WITH_A_BLOCKING_CALL_ON_A_DAEMON_THREAD, kind) == ["exiting", stopped]
 
 
 A_BLOCKING_CALL_THAT_OUTLIVES_THE_MAIN_THREAD = r"""
-import threading, time
+import sys, threading
 import wasiverse
+from wasiverse.tools import tool
 
 inside = threading.Event()
 
 
-def work():
+def calls():
     code = "import time; print('up', flush=True); time.sleep(1); print('down')"
     done = wasiverse.run("python", ["-c", code], on_output=lambda chunk: inside.set())
     print(done.stopped, done.stdout.split(), flush=True)
-    print(wasiverse.run("python", ["-c", "print('next')"]).stdout, flush=True)
+    # Python marks the main thread as ended once it has run the hooks of its exit.
+    threading.main_thread().join()
+    print(wasiverse.run("python", ["-c", "print('next')"]).stdout.split(), flush=True)
 
 
-threading.Thread(target=work).start()
+@tool
+def nested() -> int:
+    "Make the calls inside a tool."
+    calls()
+    return 1
+
+
+def in_a_tool():
+    code = "from host import tools; tools.nested()"
+    print(wasiverse.run("python", ["-c", code], tools=[nested]).stopped, flush=True)
+
+
+threading.Thread(target=calls if sys.argv[1] == "thread" else in_a_tool).start()
 inside.wait(120)
 print("exiting", flush=True)
 """
 
 
+@pytest.mark.parametrize("where", ["thread", "tool"])
 def test_a_blocking_call_on_a_thread_python_waits_for_outlives_the_main_thread(
-    artifacts_ready: Path,
+    artifacts_ready: Path, where: str
 ) -> None:
     """Python waits for a thread that is no daemon, so its call is not stopped as the main
-    thread ends, and it can make another."""
-    assert _child(A_BLOCKING_CALL_THAT_OUTLIVES_THE_MAIN_THREAD) == [
-        "exiting",
-        "None [b'up', b'down']",
-        "b'next\\n'",
-    ]
+    thread ends, and it can make another. A tool has a daemon thread of its own, but the call
+    it answers waits for it, so a call inside it goes on as well."""
+    ended = ["exiting", "None [b'up', b'down']", "[b'next']"]
+    if where == "tool":
+        ended.append("None")
+    assert _child(A_BLOCKING_CALL_THAT_OUTLIVES_THE_MAIN_THREAD, where) == ended
 
 
 A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS = r"""
@@ -757,7 +784,7 @@ inside = threading.Event()
 
 
 async def stuck():
-    with process().async_call():
+    with process().call_under_way():
         inside.set()
         await asyncio.Event().wait()
 

@@ -11,7 +11,6 @@ finish, and reported to wasiverse's `running_calls()` when it does.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import inspect
 import json
 import threading
@@ -19,7 +18,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from wasiverse import _tool_schema
-from wasiverse._process import process
+from wasiverse._process import context_for_a_tool, process
 
 if TYPE_CHECKING:
     from wasiverse.tools import Tool, ToolCall, ToolRecord
@@ -248,7 +247,7 @@ class _Call:
         self.loop: Any = None
 
     def start(self, work: Callable[[], _Outcome]) -> None:
-        context = contextvars.copy_context()
+        context = context_for_a_tool()
 
         def target() -> None:
             try:

@@ -231,7 +231,8 @@ def _display(raw: tuple[list[tuple[str, str | bytes]], list[str], int, int]) -> 
 def open_session(door: Any, program: str, opts: dict[str, Any], serve: Any) -> Any:
     """Open a session in wasiverse: its WebAssembly file is loaded and its program started."""
     try:
-        return door.open_session(program, opts, serve)
+        with process().call_under_way():
+            return door.open_session(program, opts, serve)
     except BaseException as exc:
         raise translate_native_error(exc) from None
 
@@ -272,13 +273,14 @@ def start(call: Call) -> Any:
 
 
 def run_sync(call: Call, cancel: Any) -> Completed:
-    run = start(call)
-    try:
-        out = _drive.drive_sync(run, call.answers, cancel=cancel)
-        return completed(out)
-    finally:
-        call.answers.close()
-        run.close()
+    with process().call_under_way():
+        run = start(call)
+        try:
+            out = _drive.drive_sync(run, call.answers, cancel=cancel)
+            return completed(out)
+        finally:
+            call.answers.close()
+            run.close()
 
 
 async def run_async(call: Call, executor: concurrent.futures.Executor | None) -> Completed:
@@ -290,7 +292,7 @@ async def run_async(call: Call, executor: concurrent.futures.Executor | None) ->
     # Python exits still ends its feed and its answers below.
     under_way = contextlib.ExitStack()
     try:
-        under_way.enter_context(process().async_call())
+        under_way.enter_context(process().call_under_way())
         starting = loop.run_in_executor(pool, start, call)
         try:
             run = await asyncio.shield(starting)

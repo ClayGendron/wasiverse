@@ -55,7 +55,7 @@ pub fn error_to_py(err: Error) -> PyErr {
             let Some(out) = completed else {
                 return NativeSnapshotFailed::new_err((message, reason));
             };
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 let d = PyDict::new(py);
                 let filled = (|| -> PyResult<()> {
                     d.set_item("exit_code", out.exit_code)?;
@@ -164,7 +164,7 @@ impl NativeWasiverse {
     ) -> PyResult<Vec<(String, String, Vec<String>)>> {
         let wv = Arc::clone(&self.inner);
         let listed = py
-            .allow_threads(move || wv.packages(&program))
+            .detach(move || wv.packages(&program))
             .map_err(error_to_py)?;
         Ok(listed
             .into_iter()
@@ -174,7 +174,7 @@ impl NativeWasiverse {
 
     /// Every catalog program, by tier and then name, and whether the store holds the files a run
     /// of it reads.
-    fn catalog(&self, py: Python<'_>) -> PyResult<Vec<PyObject>> {
+    fn catalog(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
         let mut out = Vec::new();
         for p in self.inner.catalog() {
             let d = PyDict::new(py);
@@ -214,7 +214,7 @@ impl NativeWasiverse {
         let opts = front_session::session_options(options, serve)?;
         let wv = Arc::clone(&self.inner);
         let session = py
-            .allow_threads(move || wv.open_session(&program, opts))
+            .detach(move || wv.open_session(&program, opts))
             .map_err(error_to_py)?;
         Ok(NativeDoorSession::new(session))
     }
@@ -244,7 +244,7 @@ impl NativeWasiverse {
         let mut opts = front_session::session_options(options, serve)?;
         if let Some(host) = on_host_call {
             opts.on_host_call = Some(OnHostCall::new(move |frame| {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     let reply = host.call1(py, (PyBytes::new(py, frame),)).ok()?;
                     reply.extract::<Option<Vec<u8>>>(py).ok().flatten()
                 })
@@ -252,7 +252,7 @@ impl NativeWasiverse {
         }
         let wv = Arc::clone(&self.inner);
         let snap = py
-            .allow_threads(move || wv.make_snapshot(&program, from, opts))
+            .detach(move || wv.make_snapshot(&program, from, opts))
             .map_err(error_to_py)?;
         Ok(NativeSnapshot::from_core(snap))
     }
@@ -262,7 +262,7 @@ impl NativeWasiverse {
     fn check_snapshot(&self, py: Python<'_>, snapshot: &NativeSnapshot) -> PyResult<()> {
         let snap = snapshot.inner.clone();
         let wv = Arc::clone(&self.inner);
-        py.allow_threads(move || wv.check_snapshot(&snap))
+        py.detach(move || wv.check_snapshot(&snap))
             .map_err(error_to_py)
     }
 
@@ -277,7 +277,7 @@ impl NativeWasiverse {
         let opts = run_options(options, Arc::new(ServedByPython))?;
         let wv = Arc::clone(&self.inner);
         let run = py
-            .allow_threads(move || {
+            .detach(move || {
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
                 wv.start(&program, &argv, opts)
             })
@@ -296,7 +296,7 @@ impl NativeWasiverse {
         let opts = run_options(options, Arc::new(ServedByPython))?;
         let wv = Arc::clone(&self.inner);
         let run = py
-            .allow_threads(move || {
+            .detach(move || {
                 let argv: Vec<&str> = args.iter().map(String::as_str).collect();
                 wv.start_wasm(&wasm, &argv, opts)
             })
@@ -389,9 +389,9 @@ impl NativeRun {
 impl NativeRun {
     /// Run the program to its next event or its end: `{"kind": "raw" | "fs" | "output" |
     /// "done", ...}`.
-    fn step(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn step(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let mut run = self.take()?;
-        let (run, next) = py.allow_threads(move || {
+        let (run, next) = py.detach(move || {
             let next = run.step();
             (run, next)
         });
@@ -513,7 +513,7 @@ fn stream_name(stream: OutputStream) -> &'static str {
     }
 }
 
-pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
+pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     match next {
         Next::Done(done) => {
@@ -552,7 +552,7 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
     Ok(d.into_any().unbind())
 }
 
-pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
+pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("exit_code", done.exit_code)?;
     d.set_item("stopped", done.stopped.as_ref().map(StopReason::as_str))?;
@@ -581,7 +581,7 @@ pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
 
 /// One display as `(data, truncated, stdout_at, stderr_at)`, its data a list of pairs in the
 /// order sent, each content a str or bytes.
-fn display_to_py(py: Python<'_>, display: wasiverse::results::Display) -> PyResult<PyObject> {
+fn display_to_py(py: Python<'_>, display: wasiverse::results::Display) -> PyResult<Py<PyAny>> {
     let data = PyList::empty(py);
     for (mime, content) in display.data {
         let content = match content {
@@ -612,19 +612,19 @@ pub(crate) fn get_seconds(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<D
     get::<f64>(d, key)?.map(|s| seconds_of(key, s)).transpose()
 }
 
-pub(crate) fn get<'py, T: FromPyObject<'py>>(
+pub(crate) fn get<'py, T: FromPyObjectOwned<'py>>(
     d: &Bound<'py, PyDict>,
     key: &str,
 ) -> PyResult<Option<T>> {
     match d.get_item(key)? {
-        Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
+        Some(v) if !v.is_none() => v.extract().map(Some).map_err(Into::into),
         _ => Ok(None),
     }
 }
 
 /// A limit as the caller left it. Python sends only the limits its caller named: a key the dict
 /// lacks keeps `default`, which is the front door's own; `None` lifts the limit; a value sets it.
-pub(crate) fn named<'py, T: FromPyObject<'py>>(
+pub(crate) fn named<'py, T: FromPyObjectOwned<'py>>(
     d: &Bound<'py, PyDict>,
     key: &str,
     default: Option<T>,
@@ -632,7 +632,7 @@ pub(crate) fn named<'py, T: FromPyObject<'py>>(
     match d.get_item(key)? {
         None => Ok(default),
         Some(v) if v.is_none() => Ok(None),
-        Some(v) => Ok(Some(v.extract()?)),
+        Some(v) => v.extract().map(Some).map_err(Into::into),
     }
 }
 
@@ -686,7 +686,7 @@ pub(crate) fn shared(
         _ => None,
     };
     let determinism = match d.get_item("determinism")? {
-        Some(v) if !v.is_none() => determinism(v.downcast::<PyDict>()?)?,
+        Some(v) if !v.is_none() => determinism(v.cast::<PyDict>()?)?,
         _ => Determinism::default(),
     };
     let results = match get::<String>(d, "results")?.as_deref() {
@@ -821,7 +821,7 @@ fn determinism(d: &Bound<'_, PyDict>) -> PyResult<Determinism> {
 /// The library's deterministic preset for a 32-byte seed, as the fields `Determinism`
 /// takes.
 #[pyfunction]
-pub fn deterministic_preset(py: Python<'_>, seed: Vec<u8>) -> PyResult<PyObject> {
+pub fn deterministic_preset(py: Python<'_>, seed: Vec<u8>) -> PyResult<Py<PyAny>> {
     let seed = <[u8; 32]>::try_from(seed)
         .map_err(|_| PyValueError::new_err("determinism seed must be 32 bytes"))?;
     let p = Determinism::deterministic(seed);

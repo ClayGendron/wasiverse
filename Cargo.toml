@@ -39,7 +39,7 @@ wasiverse-core = { version = "=0.1.2", path = "crates/wasiverse-core", default-f
 # line is a part of Wasmtime, always at its version, and is read for that version alone.
 wasmtime = { version = "52.0.1", default-features = false, features = ["std", "runtime", "async"] }
 wasmtime-environ = { version = "52.0.1", default-features = false }
-pyo3 = { version = "0.24", features = ["abi3-py311"] }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -47,7 +47,7 @@ toml = "0.8"
 sha2 = "0.10"
 blake3 = "1"
 chacha20 = "0.9"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 cap-std = "3"
 cap-primitives = "3"

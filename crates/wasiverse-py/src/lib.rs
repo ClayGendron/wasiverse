@@ -26,7 +26,7 @@ create_exception!(wasiverse._native, NativePoolExhausted, PyRuntimeError);
 
 /// The process's counters as they stand, all eight.
 #[pyfunction]
-fn native_stats(py: Python<'_>) -> PyResult<PyObject> {
+fn native_stats(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let snap = wasiverse::internal::stats();
     let d = PyDict::new(py);
     d.set_item("compiled", snap.compiled)?;
@@ -54,7 +54,7 @@ fn native_set_tool_threads_delta(delta: i64) -> u64 {
 fn native_set_warning_callback(callback: Option<Py<PyAny>>) {
     wasiverse::internal::on_warning(callback.map(|cb| {
         Box::new(move |category: &str, message: &str| {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 let _ = cb.bind(py).call1((category, message));
             });
         }) as wasiverse::internal::OnWarning
@@ -123,7 +123,7 @@ fn native_download_programs(
     manifest_path: Option<String>,
     from_dir: Option<String>,
     catalog: Option<String>,
-) -> PyResult<Vec<PyObject>> {
+) -> PyResult<Vec<Py<PyAny>>> {
     download_programs(
         py,
         programs,
@@ -158,7 +158,7 @@ fn native_download_test_catalog_modules(
     manifest_path: Option<String>,
     from_dir: Option<String>,
     catalog: Option<String>,
-) -> PyResult<Vec<PyObject>> {
+) -> PyResult<Vec<Py<PyAny>>> {
     download_programs(
         py,
         programs,
@@ -212,7 +212,7 @@ fn download_programs(
     from_dir: Option<String>,
     catalog: Option<String>,
     test_catalog_modules: bool,
-) -> PyResult<Vec<PyObject>> {
+) -> PyResult<Vec<Py<PyAny>>> {
     use std::path::PathBuf;
     use wasiverse::internal::{CacheConfig, PoolConfig};
 
@@ -257,7 +257,7 @@ fn download_programs(
     };
 
     let profile = cpu_profile.to_string();
-    let verified = py.allow_threads(move || -> PyResult<Vec<wasiverse::DownloadedFile>> {
+    let verified = py.detach(move || -> PyResult<Vec<wasiverse::DownloadedFile>> {
         let engine = |e: wasiverse::Error| PyValueError::new_err(e.to_string());
         // A download that may not install compiled modules opens no cache folder at all.
         let cache_cfg = CacheConfig {

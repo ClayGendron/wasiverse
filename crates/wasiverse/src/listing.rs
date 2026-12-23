@@ -184,15 +184,12 @@ pub(crate) fn list_packages<R: Read + std::io::Seek>(
     let mut folders: Vec<String> = Vec::new();
     for i in 0..zip.len() {
         let entry = zip.by_index_raw(i).map_err(|e| e.to_string())?;
-        if let Some((top, _)) = entry.name().split_once('/')
+        let member = entry.name().map_err(|e| e.to_string())?;
+        if let Some((top, _)) = member.split_once('/')
             && top.ends_with(".dist-info")
         {
             if entry.size() > MEMBER_BYTES {
-                return Err(format!(
-                    "{} holds {} bytes, over 1 MiB",
-                    entry.name(),
-                    entry.size()
-                ));
+                return Err(format!("{member} holds {} bytes, over 1 MiB", entry.size()));
             }
             if !folders.iter().any(|f| f == top) {
                 folders.push(top.to_string());
