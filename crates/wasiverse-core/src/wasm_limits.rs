@@ -17,13 +17,19 @@
 //! block ends, the values given by ifs nested in one another, the values the branches carry, the
 //! locals written inside each block a branch joins, the locals written inside each `if` with an
 //! `else` times the ifs nested inside it, the values each call passes and returns, and the
-//! `try_table` blocks and catch clauses squared. The eight bulk operations count as the branches
-//! the engine adds around them to check fuel and the epoch. The weights were set from the shapes
+//! `try_table` blocks and catch clauses squared. The engine makes blocks of its own for a loop, a
+//! bulk operation, and a use of a reference its collector counts. They count with the branches
+//! where the branches are squared and where values are carried across them. The weights were set
+//! from the shapes
 //! measured to grow fastest, then lightened until every large real program measured estimates
 //! under a third of the default.
+//!
+//! The engine writes one more function, which sets up the file's globals, tables, and memory
+//! before the program starts. Its cost is estimated from what it must set up by code.
 
 use wasmtime::wasmparser::{
-    BlockType, Catch, CompositeInnerType, Operator, Parser, Payload, TypeRef,
+    AbstractHeapType, BlockType, Catch, CompositeInnerType, ConstExpr, Data, DataKind, Element,
+    ElementItems, ElementKind, HeapType, Operator, Parser, Payload, TableInit, TypeRef, ValType,
 };
 use wasmtime::wasmparser::{FunctionBody, WasmFeatures};
 
@@ -50,16 +56,24 @@ const PER_UNIT_IF_WRITES: u128 = 1_400;
 const PER_UNIT_CALL_VALUES: u128 = 600;
 const PER_UNIT_HANDLERS_SQUARED: u128 = 1_000_000;
 
-/// For each value a block carries, the compiler keeps a table of 4 bytes for every block compiled
-/// before that value is last set. A function may have this many entries at no cost, since a
-/// generated lexer of the largest size found, with thousands of choices of one value, has nearly
-/// as many and takes 1.7 GiB. The same entries in a plain run of choices take twice that. Past
-/// them each entry counts, so what is accepted stays near that size.
+/// For each value a block carries, the compiler keeps a table of 4 bytes for every block made
+/// before that value is last set, the engine's own blocks among them. The estimate counts those
+/// blocks as the function's branches and the blocks the engine adds to them. A function may have
+/// this many entries at no cost, since a generated lexer of the largest size found, with
+/// thousands of choices of one value, has nearly as many and takes 1.7 GiB. The same entries in
+/// a plain run of choices take twice that. Past them each entry counts, so what is accepted
+/// stays near that size.
 const FREE_VALUE_SPAN: u64 = 400_000_000;
 
-/// The blocks the compiler makes of one loop. The engine checks the fuel and the time limit where
-/// a loop starts, and each check is blocks of its own beside the loop's two.
-const BLOCKS_OF_A_LOOP: u64 = 7;
+/// The blocks of one check of the fuel and the time limit. The engine makes one where a loop
+/// starts, and one after each bulk operation.
+const CHECK: u64 = 5;
+
+/// The blocks the engine makes to read, to overwrite, and to first write a reference the
+/// collector counts.
+const READ: u64 = 5;
+const OVERWRITE: u64 = 6;
+const FIRST_WRITE: u64 = 2;
 
 /// The tables of a block of several values count this many times over. No real function was found
 /// to need the room above for them, so the room they get is about a sixth of it.
@@ -69,12 +83,25 @@ const SEVERAL_VALUES: u64 = 6;
 /// it passes.
 const CALL_ITSELF: u64 = 4;
 
-/// The engine refuses a file with more types, functions, or tags than these before it compiles
-/// any of it. The read keeps one entry for each, so it stops at these counts and leaves the file
-/// to that refusal, which keeps its own memory small whatever the file declares.
+/// The engine refuses a file with more of any of these than this before it compiles any of it.
+/// The read keeps one entry for each, so it stops at these counts and leaves the file to that
+/// refusal, which keeps its own memory small whatever the file declares.
 const MAX_TYPES: usize = 1_000_000;
 const MAX_FUNCTIONS: usize = 1_000_000;
 const MAX_TAGS: usize = 1_000_000;
+const MAX_GLOBALS: usize = 1_000_000;
+const MAX_TABLES: usize = 100_000;
+const MAX_MEMORIES: usize = 100;
+
+/// The largest table the engine fills ahead of a start, from functions the file names.
+const MAX_READY_TABLE: u64 = 1024 * 1024;
+
+/// The engine makes an image of a memory's data when the image is under this size, or under twice
+/// the data it holds. It is the smallest size a pool of the default settings is given.
+const ALWAYS_AN_IMAGE: u64 = 16 * 1024 * 1024;
+
+/// The blocks of one data segment that is placed by code.
+const SEGMENT_BY_CODE: u64 = CHECK + 2;
 
 /// The bounds a file of the caller's own is held to before it is compiled. `None` lifts one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +123,9 @@ impl Default for WasmLimits {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) branches: u64,
-    pub(crate) loops: u64,
+    /// The blocks the engine makes beside the branches counted: for each loop, each bulk
+    /// operation, and each use of a table or of a global that holds a counted reference.
+    pub(crate) extra: u64,
     /// For each branch, how many branches come before it on every path from the function's
     /// start: the depth of its block in the tree of blocks that must run before others.
     pub(crate) depth: u64,
@@ -108,9 +137,9 @@ pub(crate) struct Shape {
     pub(crate) value_blocks: u64,
     /// Those of them that take or give one value alone, as a choice between two values does.
     pub(crate) one_value_blocks: u64,
-    /// For each block that takes or gives values: those values times the branches read before the
-    /// block ended, each loop among them counted as [`BLOCKS_OF_A_LOOP`], and all of it counted
-    /// [`SEVERAL_VALUES`] times over for a block of more than one value.
+    /// For each block that takes or gives values: those values times the blocks made before the
+    /// block ended, the branches and the engine's own, and all of it counted [`SEVERAL_VALUES`]
+    /// times over for a block of more than one value.
     pub(crate) value_span: u64,
     /// For each `if` with an `else`: the values it takes and gives times the ifs nested inside it,
     /// one inside the other. The compiler gathers such values into one list, and copies the list
@@ -137,9 +166,10 @@ pub(crate) struct Shape {
 impl Shape {
     pub(crate) fn terms(&self) -> [u128; 9] {
         let branches = u128::from(self.branches);
+        let blocks = u128::from(self.blocks());
         [
             u128::from(self.depth) / PER_UNIT_DEPTH,
-            branches * branches / PER_UNIT_BRANCHES_SQUARED,
+            blocks * blocks / PER_UNIT_BRANCHES_SQUARED,
             branches * u128::from(self.locals) / PER_UNIT_BRANCH_LOCALS,
             self.block_values(),
             u128::from(self.carried) / PER_UNIT_CARRIED,
@@ -161,6 +191,11 @@ impl Shape {
             + ones / PER_UNIT_ONE_VALUE_BLOCKS
             + u128::from(self.nested_values) / PER_UNIT_NESTED_VALUES
             + span / PER_UNIT_VALUE_SPAN
+    }
+
+    /// The blocks the compiler makes of the function: its branches, and the engine's own.
+    fn blocks(&self) -> u64 {
+        self.branches.saturating_add(self.extra)
     }
 
     /// The places that handle a throw: each `try_table` counts as two, each catch clause as one.
@@ -225,13 +260,22 @@ pub fn check_wasm_limits(wasm: &[u8], limits: &WasmLimits) -> Result<(), String>
 }
 
 /// The tables of a file the read keeps: each function type's parameter and result counts, the
-/// type of each function, imported or defined, and each tag's parameter count.
+/// type of each function, imported or defined, each tag's parameter count, and which globals
+/// hold a counted reference.
 #[derive(Default)]
 struct Tables {
     types: Vec<(u32, u32)>,
+    /// For each type, its parameters that are counted references.
+    type_refs: Vec<u32>,
     /// The type of each function in the function index: the imported ones, then the file's own.
     functions: Vec<u32>,
     tags: Vec<u32>,
+    /// For each tag, its parameters that are counted references.
+    tag_refs: Vec<u32>,
+    /// For each global, imported or defined, whether it holds a counted reference.
+    globals: Vec<bool>,
+    tables: Vec<Table>,
+    memories: Vec<Memory>,
     /// The functions the file imports, which come before its own in the function index.
     imported: u64,
 }
@@ -259,6 +303,238 @@ impl Tables {
     fn tag_params(&self, index: u32) -> u64 {
         self.tags.get(index as usize).copied().map_or(0, u64::from)
     }
+
+    fn tag_refs(&self, index: u32) -> u64 {
+        let refs = self.tag_refs.get(index as usize).copied();
+        refs.map_or(0, u64::from)
+    }
+
+    fn push_tag(&mut self, func_type: u32) {
+        let params = self.func_type(func_type).0;
+        let refs = self.type_refs.get(func_type as usize).copied();
+        self.tags.push(params);
+        self.tag_refs.push(refs.unwrap_or(0));
+    }
+
+    fn counted_global(&self, index: u32) -> bool {
+        self.globals.get(index as usize).copied().unwrap_or(false)
+    }
+}
+
+/// A table, imported or defined.
+#[derive(Clone, Copy)]
+struct Table {
+    defined: bool,
+    /// The elements it starts with.
+    min: u64,
+    /// It holds counted references.
+    counted: bool,
+}
+
+/// A memory, imported or defined, and the data the file places in it.
+#[derive(Clone, Copy)]
+struct Memory {
+    defined: bool,
+    /// The bytes it starts with.
+    min: u64,
+    data: u64,
+    /// Where its data starts and ends.
+    from: u64,
+    to: u64,
+}
+
+impl Memory {
+    fn new(defined: bool, ty: wasmtime::wasmparser::MemoryType) -> Self {
+        let page = 1u64 << ty.page_size_log2.unwrap_or(16).min(16);
+        Self {
+            defined,
+            min: ty.initial.saturating_mul(page),
+            data: 0,
+            from: u64::MAX,
+            to: 0,
+        }
+    }
+
+    /// Whether the engine makes an image of its data, by the rule the engine has.
+    fn has_an_image(&self) -> bool {
+        let size = self.to.saturating_sub(self.from);
+        size < self.data.saturating_mul(2) || size < ALWAYS_AN_IMAGE
+    }
+}
+
+/// The number a constant expression gives, when it is that number alone.
+fn constant(expr: &ConstExpr<'_>) -> Option<u64> {
+    let mut ops = expr.get_operators_reader();
+    let value = match ops.read().ok()? {
+        Operator::I32Const { value } => u64::from(value.cast_unsigned()),
+        Operator::I64Const { value } => value.cast_unsigned(),
+        _ => return None,
+    };
+    matches!(ops.read().ok()?, Operator::End).then_some(value)
+}
+
+/// What the engine sets up by code before the program starts: the count of each kind, and the
+/// blocks that code is made of. All of it is one function, so its blocks are squared as a
+/// function's are.
+#[derive(Default)]
+struct Setup {
+    blocks: u64,
+    globals: u64,
+    tables: u64,
+    elements: u64,
+    segments: u64,
+    /// An element before this one is set by code, and then so is each after it.
+    elements_by_code: bool,
+    /// Setting an element may end the start, and then no image is made of the data.
+    may_trap: bool,
+}
+
+impl Setup {
+    /// The blocks that read the counted references a constant expression names.
+    fn reads(expr: &ConstExpr<'_>, tables: &Tables) -> u64 {
+        let ops = expr.get_operators_reader().into_iter().flatten();
+        let read = ops.filter(|op| match op {
+            Operator::GlobalGet { global_index } => tables.counted_global(*global_index),
+            _ => false,
+        });
+        (read.count() as u64).saturating_mul(READ)
+    }
+
+    fn global(&mut self, holds_counted: bool, init: &ConstExpr<'_>, tables: &Tables) {
+        if holds_counted {
+            self.globals += 1;
+            self.add(FIRST_WRITE.saturating_add(Self::reads(init, tables)));
+        }
+    }
+
+    /// A table that starts with a value of its own is filled by a loop.
+    fn table(&mut self, holds_counted: bool, init: &ConstExpr<'_>, tables: &Tables) {
+        self.tables += 1;
+        let write = if holds_counted { OVERWRITE } else { 0 };
+        self.add((2 + write + CHECK).saturating_add(Self::reads(init, tables)));
+    }
+
+    /// One segment of elements, refused as soon as its count passes the limit.
+    fn element(
+        &mut self,
+        element: &Element<'_>,
+        tables: &Tables,
+        limits: &WasmLimits,
+    ) -> Result<(), String> {
+        let write = match &element.kind {
+            ElementKind::Declared => return Ok(()),
+            ElementKind::Passive => FIRST_WRITE,
+            ElementKind::Active {
+                table_index,
+                offset_expr,
+            } => {
+                let table = tables.tables.get(table_index.unwrap_or(0) as usize);
+                let count = match &element.items {
+                    ElementItems::Functions(items) => items.count(),
+                    ElementItems::Expressions(_, items) => items.count(),
+                };
+                let top = constant(offset_expr).and_then(|at| at.checked_add(u64::from(count)));
+                let fits = table.zip(top).is_some_and(|(table, top)| top <= table.min);
+                self.may_trap |= !fits;
+                self.elements_by_code |= !fits
+                    || top.is_none_or(|top| top > MAX_READY_TABLE)
+                    || table.is_none_or(|table| !table.defined || table.counted)
+                    || matches!(element.items, ElementItems::Expressions(..));
+                if !self.elements_by_code {
+                    return Ok(());
+                }
+                self.add(CHECK);
+                OVERWRITE
+            }
+        };
+        if let ElementItems::Expressions(ty, items) = &element.items
+            && counted(ValType::Ref(*ty))
+        {
+            for expr in items.clone().into_iter().flatten() {
+                self.elements += 1;
+                self.add(write.saturating_add(Self::reads(&expr, tables)));
+                self.over(limits)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The file's data. The engine places it all by an image of each memory, or all by code.
+    fn data<'a>(&mut self, segments: impl Iterator<Item = Data<'a>>, tables: &mut Tables) {
+        let mut count = 0u64;
+        let mut by_code = self.may_trap;
+        for segment in segments {
+            let DataKind::Active {
+                memory_index,
+                offset_expr,
+            } = &segment.kind
+            else {
+                continue;
+            };
+            count += 1;
+            let memory = tables.memories.get_mut(*memory_index as usize);
+            let (Some(memory), Some(from)) = (memory, constant(offset_expr)) else {
+                by_code = true;
+                continue;
+            };
+            let size = segment.data.len() as u64;
+            let to = from.saturating_add(size);
+            by_code |= !memory.defined || to > memory.min;
+            if size > 0 {
+                memory.data = memory.data.saturating_add(size);
+                memory.from = memory.from.min(from);
+                memory.to = memory.to.max(to);
+            }
+        }
+        if by_code || !tables.memories.iter().all(Memory::has_an_image) {
+            self.segments = count;
+            self.add(count.saturating_mul(SEGMENT_BY_CODE));
+        }
+    }
+
+    fn add(&mut self, blocks: u64) {
+        self.blocks = self.blocks.saturating_add(blocks);
+    }
+
+    fn over(&self, limits: &WasmLimits) -> Result<(), String> {
+        let Some(max) = limits.max_function_cost else {
+            return Ok(());
+        };
+        let blocks = u128::from(self.blocks);
+        let cost = u64::try_from(blocks * blocks / PER_UNIT_BRANCHES_SQUARED).unwrap_or(u64::MAX);
+        if cost <= max {
+            return Ok(());
+        }
+        let parts = [
+            (self.globals, "globals that hold references"),
+            (self.tables, "tables filled with a value"),
+            (self.elements, "table elements that hold references"),
+            (self.segments, "data segments placed by code"),
+        ];
+        let (count, what) = parts
+            .into_iter()
+            .max_by_key(|part| part.0)
+            .unwrap_or_default();
+        Err(format!(
+            "the code that sets up the WebAssembly file's globals, tables, and memory has an \
+             estimated compile cost of at least {cost}, over max_wasm_function_cost ({max}), \
+             mostly from {count} {what}"
+        ))
+    }
+}
+
+/// Whether a value of this type is a reference the collector counts. Every reference is, but
+/// one to a function.
+fn counted(ty: ValType) -> bool {
+    let ValType::Ref(reference) = ty else {
+        return false;
+    };
+    match reference.heap_type() {
+        HeapType::Abstract { ty, .. } => {
+            !matches!(ty, AbstractHeapType::Func | AbstractHeapType::NoFunc)
+        }
+        HeapType::Concrete(_) | HeapType::Exact(_) => false,
+    }
 }
 
 /// Measure each function `wasm` defines, in the order of its bodies, and hand each one that is
@@ -272,6 +548,7 @@ pub(crate) fn measure_functions(
     let mut parser = Parser::new(0);
     parser.set_features(WasmFeatures::all());
     let mut tables = Tables::default();
+    let mut setup = Setup::default();
     let mut body = 0u64;
     for payload in parser.parse_all(wasm) {
         let Ok(payload) = payload else {
@@ -284,13 +561,15 @@ pub(crate) fn measure_functions(
                         if tables.types.len() >= MAX_TYPES {
                             return Ok(());
                         }
-                        let counts = match sub.composite_type.inner {
-                            CompositeInnerType::Func(ref f) => {
-                                (f.params().len() as u32, f.results().len() as u32)
-                            }
-                            _ => (0, 0),
+                        let (counts, refs) = match sub.composite_type.inner {
+                            CompositeInnerType::Func(ref f) => (
+                                (f.params().len() as u32, f.results().len() as u32),
+                                f.params().iter().filter(|ty| counted(**ty)).count() as u32,
+                            ),
+                            _ => ((0, 0), 0),
                         };
                         tables.types.push(counts);
+                        tables.type_refs.push(refs);
                     }
                 }
             }
@@ -307,8 +586,29 @@ pub(crate) fn measure_functions(
                         if tables.tags.len() >= MAX_TAGS {
                             return Ok(());
                         }
-                        let params = tables.func_type(tag.func_type_idx).0;
-                        tables.tags.push(params);
+                        tables.push_tag(tag.func_type_idx);
+                    }
+                    if let TypeRef::Global(global) = import.ty {
+                        if tables.globals.len() >= MAX_GLOBALS {
+                            return Ok(());
+                        }
+                        tables.globals.push(counted(global.content_type));
+                    }
+                    if let TypeRef::Table(table) = import.ty {
+                        if tables.tables.len() >= MAX_TABLES {
+                            return Ok(());
+                        }
+                        tables.tables.push(Table {
+                            defined: false,
+                            min: table.initial,
+                            counted: counted(ValType::Ref(table.element_type)),
+                        });
+                    }
+                    if let TypeRef::Memory(memory) = import.ty {
+                        if tables.memories.len() >= MAX_MEMORIES {
+                            return Ok(());
+                        }
+                        tables.memories.push(Memory::new(false, memory));
                     }
                 }
             }
@@ -325,9 +625,54 @@ pub(crate) fn measure_functions(
                     if tables.tags.len() >= MAX_TAGS {
                         return Ok(());
                     }
-                    let params = tables.func_type(tag.func_type_idx).0;
-                    tables.tags.push(params);
+                    tables.push_tag(tag.func_type_idx);
                 }
+            }
+            Payload::GlobalSection(reader) => {
+                for global in reader.into_iter().flatten() {
+                    if tables.globals.len() >= MAX_GLOBALS {
+                        return Ok(());
+                    }
+                    let holds_counted = counted(global.ty.content_type);
+                    setup.global(holds_counted, &global.init_expr, &tables);
+                    tables.globals.push(holds_counted);
+                }
+                setup.over(limits)?;
+            }
+            Payload::TableSection(reader) => {
+                for table in reader.into_iter().flatten() {
+                    if tables.tables.len() >= MAX_TABLES {
+                        return Ok(());
+                    }
+                    let holds_counted = counted(ValType::Ref(table.ty.element_type));
+                    if let TableInit::Expr(init) = &table.init {
+                        setup.table(holds_counted, init, &tables);
+                    }
+                    tables.tables.push(Table {
+                        defined: true,
+                        min: table.ty.initial,
+                        counted: holds_counted,
+                    });
+                }
+                setup.over(limits)?;
+            }
+            Payload::MemorySection(reader) => {
+                for memory in reader.into_iter().flatten() {
+                    if tables.memories.len() >= MAX_MEMORIES {
+                        return Ok(());
+                    }
+                    tables.memories.push(Memory::new(true, memory));
+                }
+            }
+            Payload::ElementSection(reader) => {
+                for element in reader.into_iter().flatten() {
+                    setup.element(&element, &tables, limits)?;
+                }
+                setup.over(limits)?;
+            }
+            Payload::DataSection(reader) => {
+                setup.data(reader.into_iter().flatten(), &mut tables);
+                setup.over(limits)?;
             }
             Payload::CodeSectionEntry(entry) => {
                 let index = tables.imported + body;
@@ -415,9 +760,7 @@ fn block_type(tables: &Tables, ty: BlockType) -> (u64, u64) {
     }
 }
 
-/// Branches each bulk operation compiles to. With fuel or epochs on, the engine checks them
-/// before and after an operation whose length is known only when it runs, and `table.copy`
-/// adds blocks of its own.
+/// Branches each bulk operation counts as.
 fn bulk_branches(op: &Operator<'_>) -> u64 {
     match op {
         Operator::MemoryCopy { .. }
@@ -426,6 +769,35 @@ fn bulk_branches(op: &Operator<'_>) -> u64 {
         | Operator::MemoryGrow { .. } => 2,
         Operator::TableFill { .. } | Operator::TableInit { .. } | Operator::TableGrow { .. } => 4,
         Operator::TableCopy { .. } => 6,
+        _ => 0,
+    }
+}
+
+/// The blocks the engine makes of an operator beyond the branches counted for it. Each line gives
+/// the most blocks the operator makes, less those branches. A table may hold counted references,
+/// so each table operator counts as if its table did.
+fn extra_blocks(op: &Operator<'_>, tables: &Tables) -> u64 {
+    match op {
+        // Its start and its end, and a check.
+        Operator::Loop { .. } => 2 + CHECK - 1,
+        Operator::MemoryCopy { .. } | Operator::MemoryFill { .. } | Operator::MemoryInit { .. } => {
+            CHECK - 2
+        }
+        // A grow that fails skips the check.
+        Operator::MemoryGrow { .. } => 2 + CHECK - 2,
+        Operator::TableGet { .. } => READ - 1,
+        Operator::TableSet { .. } => OVERWRITE - 1,
+        // A loop over the elements, which writes each one.
+        Operator::TableFill { .. } => 2 + OVERWRITE + CHECK - 4,
+        // The same loop, skipped with the check when the grow fails.
+        Operator::TableGrow { .. } => 2 + 2 + FIRST_WRITE + CHECK - 4,
+        // A loop for each direction, which reads and writes each element.
+        Operator::TableInit { .. } => 4 + 2 * (READ + OVERWRITE) + CHECK - 4,
+        Operator::TableCopy { .. } => 4 + 2 * (READ + OVERWRITE) + CHECK - 6,
+        Operator::GlobalGet { global_index } if tables.counted_global(*global_index) => READ - 1,
+        Operator::GlobalSet { global_index } if tables.counted_global(*global_index) => {
+            OVERWRITE - 1
+        }
         _ => 0,
     }
 }
@@ -491,6 +863,7 @@ fn measure(
         let Ok(op) = ops.read() else { break };
         let before = m;
         let mut carried = 0u64;
+        m.extra = m.extra.saturating_add(extra_blocks(&op, tables));
         let branches = match op {
             Operator::LocalSet { .. } | Operator::LocalTee { .. } => {
                 writes = writes.saturating_add(1);
@@ -515,7 +888,6 @@ fn measure(
                 m.values = m.values.saturating_add(values);
                 m.value_blocks += u64::from(values > 0);
                 m.one_value_blocks += u64::from(values == 1);
-                m.loops += u64::from(matches!(kind, Kind::Loop));
                 frames.push(Frame::open(kind, arity, values, writes, at.depth));
                 // A loop's start and an `if`'s arm are blocks of their own below the code
                 // before them.
@@ -527,6 +899,8 @@ fn measure(
             Operator::TryTable { try_table } => {
                 let (params, results) = block_type(tables, try_table.ty);
                 let mut received = 0;
+                // A catch reads each counted reference of its tag out of the exception.
+                let mut read = 0u64;
                 for catch in &try_table.catches {
                     let (depth, payload) = match *catch {
                         Catch::One { tag, label } => (label, tables.tag_params(tag)),
@@ -534,6 +908,9 @@ fn measure(
                         Catch::All { label } => (label, 0),
                         Catch::AllRef { label } => (label, 1),
                     };
+                    if let Catch::One { tag, .. } | Catch::OneRef { tag, .. } = *catch {
+                        read = read.saturating_add(tables.tag_refs(tag));
+                    }
                     received += payload;
                     carried += target(&mut frames, depth, at.depth);
                 }
@@ -547,7 +924,7 @@ fn measure(
                 catching += u64::from(catches);
                 let kind = if catches { Kind::Catching } else { Kind::Block };
                 frames.push(Frame::open(kind, results, values, writes, at.depth));
-                1 + try_table.catches.len() as u64
+                (1 + try_table.catches.len() as u64).saturating_add(read.saturating_mul(READ))
             }
             Operator::End | Operator::Delegate { .. } => {
                 if let Some(frame) = frames.pop() {
@@ -596,7 +973,13 @@ fn measure(
                 1
             }
             Operator::Catch { .. } | Operator::CatchAll => 1,
-            Operator::TableGet { .. } => {
+            Operator::TableGet { .. } | Operator::TableSet { .. } => {
+                at.fall_through(&mut m, 1);
+                1
+            }
+            Operator::GlobalGet { global_index } | Operator::GlobalSet { global_index }
+                if tables.counted_global(global_index) =>
+            {
                 at.fall_through(&mut m, 1);
                 1
             }
@@ -645,7 +1028,8 @@ fn measure(
                 let values = CALL_ITSELF + tables.tag_params(tag_index);
                 m.call_values = m.call_values.saturating_add(values);
                 at.leave(&mut m);
-                u64::from(catching > 0)
+                // A throw writes each counted reference of its tag into the exception.
+                u64::from(catching > 0) + tables.tag_refs(tag_index).saturating_mul(FIRST_WRITE)
             }
             Operator::ThrowRef | Operator::Return | Operator::Unreachable => {
                 if matches!(op, Operator::ThrowRef) {
@@ -704,10 +1088,9 @@ fn end(m: &mut Shape, at: &mut Place, frame: &Frame, writes: u32) {
     } else {
         values
     };
-    let blocks = m
-        .branches
-        .saturating_add(m.loops.saturating_mul(BLOCKS_OF_A_LOOP - 1));
-    m.value_span = m.value_span.saturating_add(tables.saturating_mul(blocks));
+    m.value_span = m
+        .value_span
+        .saturating_add(tables.saturating_mul(m.blocks()));
     // An `if` joins its arms, or its one arm and the path that skips it, where it ends.
     if frame.targeted || is_if {
         m.joins = m.joins.saturating_add(written);
@@ -1083,6 +1466,126 @@ mod tests {
 
     /// The room is what tells a real lexer's thousands of small choices from a function built to
     /// fill the compiler's memory: one is under it, and the other pays for all it has past it.
+    /// The engine makes blocks of its own to check the fuel and the time limit, and to count the
+    /// references a program holds.
+    #[test]
+    fn the_blocks_the_engine_adds_count_beside_the_branches() {
+        let extra = |body: &str| {
+            let m = measured(&format!(
+                r#"(module
+                  (memory 1) (table 1 externref) (data "x") (elem $e externref (ref.null extern))
+                  (global $r (mut externref) (ref.null extern)) (global $i (mut i32) (i32.const 0))
+                  (tag $two (param externref i32 externref))
+                  (func (param i32) {body}))"#
+            ));
+            (m.branches, m.extra)
+        };
+        let three = "(i32.const 0) (i32.const 0) (local.get 0)";
+        let fill = "(i32.const 0) (ref.null extern) (local.get 0)";
+        assert_eq!(extra("(loop)"), (1, 6));
+        assert_eq!(extra(&format!("(memory.copy {three})")), (2, 3));
+        assert_eq!(extra(&format!("(memory.fill {three})")), (2, 3));
+        assert_eq!(extra(&format!("(memory.init 0 {three})")), (2, 3));
+        assert_eq!(extra("(drop (memory.grow (local.get 0)))"), (2, 5));
+        assert_eq!(extra("(drop (table.get (i32.const 0)))"), (1, 4));
+        assert_eq!(extra("(table.set (i32.const 0) (ref.null extern))"), (1, 5));
+        assert_eq!(extra(&format!("(table.fill {fill})")), (4, 9));
+        assert_eq!(
+            extra("(drop (table.grow (ref.null extern) (local.get 0)))"),
+            (4, 7)
+        );
+        assert_eq!(extra(&format!("(table.init $e {three})")), (4, 27));
+        assert_eq!(extra(&format!("(table.copy {three})")), (6, 25));
+        assert_eq!(extra("(drop (global.get $r))"), (1, 4));
+        assert_eq!(extra("(global.set $r (ref.null extern))"), (1, 5));
+        assert_eq!(extra("(global.set $i (global.get $i))"), (0, 0));
+        // A throw writes each reference its tag takes, and a catch reads each.
+        let throw = "(throw $two (ref.null extern) (i32.const 0) (ref.null extern))";
+        assert_eq!(extra(throw), (4, 0));
+        let caught = "(drop (drop (drop (block $b (result externref i32 externref)
+            (try_table (catch $two $b)) (unreachable)))))";
+        assert_eq!(extra(caught), (3 + 2 * 5, 0));
+        let of = |branches, extra| Shape {
+            branches,
+            extra,
+            ..Shape::default()
+        };
+        assert_eq!(of(1_000, 210_000).cost(), of(211_000, 0).cost());
+    }
+
+    /// The code that sets up a file's globals, tables, and memory is one function the engine
+    /// writes. It is estimated by what the engine cannot place ahead of a start.
+    #[test]
+    fn what_the_engine_sets_up_by_code_is_estimated_as_one_function() {
+        let setup = |fields: String| {
+            let wasm = wat::parse_str(format!("(module {fields})")).unwrap();
+            check_wasm_limits(&wasm, &WasmLimits::default())
+        };
+        let mostly = |fields: String, from: &str| {
+            let refused = setup(fields).unwrap_err();
+            let told = "the code that sets up the WebAssembly file's globals, tables, and memory \
+                        has an estimated compile cost of at least 1";
+            let limit = format!(", over max_wasm_function_cost (1000), mostly from {from}");
+            assert!(refused.starts_with(told), "{refused}");
+            assert!(refused.ends_with(&limit), "{refused}");
+        };
+        let refs = |n| "(global externref (ref.null extern))".repeat(n);
+        assert_eq!(setup(refs(100_000)), Ok(()));
+        mostly(refs(106_200), "106200 globals that hold references");
+        assert_eq!(setup("(global i32 (i32.const 1))".repeat(200_000)), Ok(()));
+
+        let elem = |head: &str, n| format!("{head} {})", "(ref.null extern)".repeat(n));
+        let active = "(table 40000 externref) (elem (table 0) (i32.const 0) externref";
+        assert_eq!(setup(elem(active, 35_000)), Ok(()));
+        mostly(
+            elem(active, 40_000),
+            "35373 table elements that hold references",
+        );
+        assert_eq!(setup(elem("(elem externref", 100_000)), Ok(()));
+        mostly(
+            elem("(elem externref", 110_000),
+            "106120 table elements that hold references",
+        );
+        let functions = "(func) (table 200000 funcref) (elem (i32.const 0) func";
+        assert_eq!(
+            setup(format!("{functions} {})", "0 ".repeat(200_000))),
+            Ok(())
+        );
+        let filled = "(func) (elem declare func 0) (table 1 funcref (ref.func 0))".to_string();
+        assert_eq!(setup(filled), Ok(()));
+        mostly(
+            "(table 1 (ref null extern) (ref.null extern))".repeat(16_400),
+            "16400 tables filled with a value",
+        );
+
+        // Data that starts in place is an image, however many segments it has. Data is placed by
+        // code when the engine cannot tell where it goes, or whether the start gets so far, or
+        // when an image of it would be mostly empty.
+        let data = |head: &str, at: &dyn Fn(usize) -> String| {
+            let segments = (0..31_000).map(|i| format!("(data {} \"xy\")", at(i)));
+            format!("{head} {}", segments.collect::<String>())
+        };
+        let close = |i: usize| format!("(i32.const {})", 3 * i);
+        assert_eq!(setup(data("(memory 2)", &close)), Ok(()));
+        let by_code = "31000 data segments placed by code";
+        mostly(data(r#"(import "e" "m" (memory 2))"#, &close), by_code);
+        mostly(data("(memory 1)", &close), by_code);
+        mostly(
+            data("(memory 2)", &|i| {
+                format!("(offset (i32.add (i32.const {i}) (i32.const 1)))")
+            }),
+            by_code,
+        );
+        mostly(
+            data("(memory 1000)", &|i| format!("(i32.const {})", 2_000 * i)),
+            by_code,
+        );
+        let late = "(func) (memory 2) (table 1 funcref) (elem (i32.const 1) func 0)";
+        mostly(data(late, &close), by_code);
+        let passive = r#"(memory 1) "#.to_string() + &r#"(data "x")"#.repeat(90_000);
+        assert_eq!(setup(passive), Ok(()));
+    }
+
     #[test]
     fn values_that_many_branches_come_before_cost_nothing_up_to_the_room_and_much_past_it() {
         let spanning = |value_span: u64| Shape {

@@ -353,7 +353,7 @@ fn a_file_over_a_compile_limit_is_refused_before_it_is_compiled() {
     assert_eq!(
         refusal(&wv, &loops_and_locals(0, 12_501), RunOptions::default()),
         "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
-         max_wasm_function_cost (1000), mostly from 22250 branches that follow one another"
+         max_wasm_function_cost (1000), mostly from 20617 branches that follow one another"
     );
     assert_eq!(
         refusal(&wv, &loops_and_locals(3_000, 3_000), RunOptions::default()),
@@ -575,6 +575,8 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
     block_results.extend(rep(b"\x1a", 1_000));
     let mut grow = UNKNOWN.to_vec();
     grow.extend_from_slice(b"\x40\x00\x1a");
+    let mut grown = rep(&grow, 95_000);
+    grown.extend(rep(b"\x02\x7f\x41\x00\x0b\x1a", 2_000));
     let mut table_copy = b"\x41\x00\x41\x00".to_vec();
     table_copy.extend_from_slice(UNKNOWN);
     table_copy.extend_from_slice(b"\xfc\x0e\x00\x00");
@@ -773,6 +775,26 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
             module(&[], None, false, &[], &rep(b"\x1f\x40\x00\x0b", 100_000)),
             "try_table blocks",
         ),
+        (
+            "200,000 empty loops side by side",
+            module(&[], None, false, &[], &rep(b"\x03\x40\x0b", 200_000)),
+            "branches",
+        ),
+        (
+            "95,000 memory.grow, then 2,000 blocks of one value",
+            module(&[], None, false, &[], &grown),
+            "branches",
+        ),
+        (
+            "60,000 reads and writes of a reference, then 2,000 blocks of one value",
+            references(0, 60_000, 2_000),
+            "branches",
+        ),
+        (
+            "1,000,000 globals that hold references",
+            references(999_999, 0, 0),
+            "globals that hold references",
+        ),
     ];
     for (shape, wasm, from) in shapes {
         let began = Instant::now();
@@ -916,6 +938,19 @@ fn choices(before: usize, count: usize, nested: bool) -> Vec<u8> {
         code.extend(rep(&[&open, &close, &b"\x1a"[..]].concat(), count));
     }
     module(&[], None, false, &[], &code)
+}
+
+/// A module with `globals` globals more than one that hold a reference the engine counts, whose
+/// `_start` reads and writes one of them `count` times, then ends `values` blocks of one value.
+fn references(globals: usize, count: usize, values: usize) -> Vec<u8> {
+    let wat = format!(
+        r#"(module (global $r (mut externref) (ref.null extern)) {} (memory (export "memory") 1)
+          (func (export "_start") {} {}))"#,
+        "(global externref (ref.null extern))".repeat(globals),
+        "(global.set $r (global.get $r))".repeat(count),
+        "(drop (block (result i32) (i32.const 0)))".repeat(values),
+    );
+    wat::parse_str(wat).unwrap()
 }
 
 /// `count` blocks side by side that each give 1,000 values, after `before` empty blocks.
