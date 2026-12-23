@@ -695,90 +695,114 @@ pub trait WasiHostAccess: Send {
     }
 }
 
-/// Run-wide shared byte budget enforcing a hard ceiling on live in-memory staged buffers
-/// across all virtual filesystems, ZIP decompression buffers, and host path adapters.
+/// A count with a limit, which everything that holds a clone shares.
 #[derive(Debug, Clone)]
-pub struct StagedByteBudget {
+struct Counted {
     limit: usize,
     used: Arc<AtomicUsize>,
 }
 
-impl StagedByteBudget {
-    pub fn new(limit: usize) -> Self {
+impl Counted {
+    fn new(limit: usize) -> Self {
         Self {
             limit,
             used: Arc::new(AtomicUsize::new(0)),
         }
     }
 
+    fn change(&self, to: impl Fn(usize) -> Option<usize>) -> bool {
+        self.used
+            .try_update(Ordering::AcqRel, Ordering::Acquire, to)
+            .is_ok()
+    }
+
+    fn try_reserve(&self, bytes: usize) -> bool {
+        bytes == 0 || self.change(|used| used.checked_add(bytes).filter(|&next| next <= self.limit))
+    }
+
+    fn release(&self, bytes: usize) {
+        self.change(|used| Some(used.saturating_sub(bytes)));
+    }
+
+    fn force_add(&self, bytes: usize) {
+        self.change(|used| Some(used.saturating_add(bytes)));
+    }
+}
+
+/// What the mounts of a run or a session that are held in memory may hold together: the bytes
+/// of their files, and apart from those the names a program makes in them.
+#[derive(Debug, Clone)]
+pub struct StagedByteBudget {
+    bytes: Counted,
+    names: Counted,
+}
+
+/// What a name costs beyond its own bytes: its place in its folder and the record of its file.
+const NAME_COST: usize = 256;
+/// What names may take under any limit on bytes. A limit too small for a file's bytes still
+/// lets a program make its folders and empty files.
+const LEAST_NAME_ROOM: usize = 16 * 1024 * 1024;
+
+impl StagedByteBudget {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            bytes: Counted::new(limit),
+            names: Counted::new(limit.max(LEAST_NAME_ROOM)),
+        }
+    }
+
     pub fn limit(&self) -> usize {
-        self.limit
+        self.bytes.limit
     }
 
     pub fn used(&self) -> usize {
-        self.used.load(Ordering::Acquire)
+        self.bytes.used.load(Ordering::Acquire)
     }
 
     pub fn remaining(&self) -> usize {
-        self.limit.saturating_sub(self.used())
+        self.limit().saturating_sub(self.used())
     }
 
     /// Reserve `bytes` against the shared budget, returning `false` if doing so would exceed `limit`.
     pub fn try_reserve(&self, bytes: usize) -> bool {
-        if bytes == 0 {
-            return true;
-        }
-        let mut cur = self.used.load(Ordering::Acquire);
-        loop {
-            let Some(next) = cur.checked_add(bytes) else {
-                return false;
-            };
-            if next > self.limit {
-                return false;
-            }
-            match self
-                .used
-                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return true,
-                Err(actual) => cur = actual,
-            }
-        }
+        self.bytes.try_reserve(bytes)
     }
 
     /// Release `bytes` back to the shared budget.
     pub fn release(&self, bytes: usize) {
-        if bytes == 0 {
-            return;
-        }
-        let mut cur = self.used.load(Ordering::Acquire);
-        loop {
-            let next = cur.saturating_sub(bytes);
-            match self
-                .used
-                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return,
-                Err(actual) => cur = actual,
-            }
-        }
+        self.bytes.release(bytes);
     }
 
     /// Reserve bytes unconditionally (used only for caller-supplied initial fixtures).
     pub(crate) fn force_add(&self, bytes: usize) {
-        if bytes == 0 {
-            return;
+        self.bytes.force_add(bytes);
+    }
+
+    /// Take room for a name of `len` bytes that a program makes, and for `text` bytes kept with
+    /// it, as a link keeps its target. The names a mount starts with take none.
+    pub(crate) fn reserve_name(&self, len: usize, text: usize) -> Result<(), Errno> {
+        match self.names.try_reserve(NAME_COST + len + text) {
+            true => Ok(()),
+            false => Err(Errno::NoSpc),
         }
-        let mut cur = self.used.load(Ordering::Acquire);
-        loop {
-            let next = cur.saturating_add(bytes);
-            match self
-                .used
-                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return,
-                Err(actual) => cur = actual,
-            }
+    }
+
+    /// Give back the room of a name of `len` bytes.
+    pub(crate) fn release_name(&self, len: usize) {
+        self.names.release(NAME_COST + len);
+    }
+
+    /// Give back the room of the text kept with a name that is gone.
+    pub(crate) fn release_text(&self, text: usize) {
+        self.names.release(text);
+    }
+
+    /// Change a name of `old` bytes for one of `new`.
+    pub(crate) fn rename(&self, old: usize, new: usize) -> Result<(), Errno> {
+        self.names.release(old.saturating_sub(new));
+        match self.names.try_reserve(new.saturating_sub(old)) {
+            true => Ok(()),
+            false => Err(Errno::NoSpc),
         }
     }
 }

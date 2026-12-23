@@ -8,6 +8,7 @@
 
 pub mod determinism;
 pub mod fs;
+mod host_file;
 pub mod mem_fs;
 #[cfg(feature = "os-fs")]
 pub mod os_fs;

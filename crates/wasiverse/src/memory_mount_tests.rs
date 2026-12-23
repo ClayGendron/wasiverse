@@ -8,7 +8,11 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use tempfile::TempDir;
+use wasiverse_wasi_p1::{
+    AccessMode, Errno, FdFlags, FsError, FsHandle, HandleFs, MountBackend, OpenFlags,
+};
 
 const ROWS: &str = include_str!("../../../conformance/memory_sources.json");
 
@@ -307,53 +311,194 @@ sha256 = "{sha}"
     }
 }
 
-/// A zip archive at `path` of one compressed file, `z`, of `len` bytes.
-fn zip_of_one(path: &std::path::Path, len: usize) {
+/// A zip archive at `path` of `files`, each a name, its bytes, and whether it is compressed.
+fn zip_of(path: &std::path::Path, files: &[(&str, &[u8], bool)]) {
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    let deflated = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    w.start_file("z", deflated).unwrap();
-    w.write_all(&vec![b'x'; len]).unwrap();
+    for &(name, bytes, compressed) in files {
+        let method = match compressed {
+            true => zip::CompressionMethod::Deflated,
+            false => zip::CompressionMethod::Stored,
+        };
+        let options = zip::write::SimpleFileOptions::default().compression_method(method);
+        w.start_file(name, options).unwrap();
+        w.write_all(bytes).unwrap();
+    }
     w.finish().unwrap();
 }
 
+/// The files a mount of `source` serves, as the engine asks for them, under `limit`.
+fn served(source: MountSource, limit: usize) -> Arc<dyn HandleFs> {
+    let mounts = vec![Mount::read_only(source, "/m")];
+    let (specs, _) = crate::lower::owned_mounts(mounts, limit).unwrap();
+    match specs.into_iter().next().unwrap().backend {
+        MountBackend::Inline(fs) => fs,
+        _ => panic!("the engine serves the mount itself"),
+    }
+}
+
+fn open(fs: &dyn HandleFs, name: &str) -> Result<FsHandle, FsError> {
+    let (flags, access) = (OpenFlags::default(), AccessMode::ReadOnly);
+    fs.open(name, false, true, flags, access, FdFlags::default())
+        .map(|opened| opened.handle)
+}
+
 #[test]
-fn a_zip_mounts_open_file_shares_the_limit_and_one_with_no_room_is_recorded() {
+fn a_zip_mounts_open_files_have_room_of_their_own_and_one_with_none_is_no_fault() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path(), None);
     let zip = store.path().join("one.zip");
-    zip_of_one(&zip, 300);
-    let mounts = |start| {
-        vec![
+    let read = |len, start| {
+        zip_of(&zip, &[("z", &vec![b'x'; len], true)]);
+        let mounts = vec![
             Mount::read_only(MountSource::Zip(zip.clone()), "/m"),
             memory(&[("s", start)], "/n", true),
-        ]
+        ];
+        wv.run_wasm(&read_named(), &["read", "z"], options(mounts))
+            .unwrap()
     };
-    // A compressed file is held whole while it is open, so it needs room for its 300 bytes.
-    let done = wv
-        .run_wasm(&read_named(), &["read", "z"], options(mounts(LIMIT - 300)))
-        .unwrap();
-    assert_eq!((done.exit_code, done.stdout.len()), (Some(0), 300));
-    assert!(done.files.faults.is_empty(), "{:?}", done.files.faults);
-    // With one byte less room, the program's open fails, and the caller reads why in the record.
-    let done = wv
-        .run_wasm(&read_named(), &["read", "z"], options(mounts(LIMIT - 299)))
-        .unwrap();
+    // The memory mount holds all it may, and a compressed file that takes all of the limit opens
+    // beside it.
+    let done = read(LIMIT, LIMIT);
+    assert_eq!((done.exit_code, done.stdout.len()), (Some(0), LIMIT));
+    // One that is larger finds no room. No code of the caller's failed, so the record is empty.
+    let done = read(LIMIT + 1, 0);
     assert_eq!(done.exit_code, Some(ENOMEM));
-    let faults: Vec<_> = done
-        .files
-        .faults
-        .iter()
-        .map(|f| (f.method.as_str(), f.path.as_str(), f.error.as_str()))
-        .collect();
-    assert_eq!(
-        faults,
-        [(
-            "open",
-            "/m/z",
-            "no room to hold its 300 bytes: the mounts held in memory hold 701 of the 1000 \
-             bytes they may"
-        )]
+    assert!(done.files.faults.is_empty(), "{:?}", done.files.faults);
+}
+
+#[test]
+fn a_zip_file_is_held_once_however_often_it_is_open_and_a_stored_one_not_at_all() {
+    let dir = TempDir::new().unwrap();
+    let zip = dir.path().join("two.zip");
+    let bytes = vec![b'x'; LIMIT];
+    zip_of(
+        &zip,
+        &[
+            ("deflated", &bytes, true),
+            ("stored", &bytes, false),
+            ("b", b"b", true),
+        ],
     );
+    let fs = served(MountSource::Zip(zip), LIMIT);
+    let first = open(&*fs, "deflated").unwrap();
+    let again = open(&*fs, "deflated").unwrap();
+    let stored = open(&*fs, "stored").unwrap();
+    for handle in [first, again, stored] {
+        assert_eq!(fs.read_at(handle, 1, 2 * LIMIT).unwrap(), bytes[1..]);
+        assert!(fs.read_at(handle, LIMIT as u64, 1).unwrap().is_empty());
+    }
+    // The file is held until its last close.
+    fs.close(first, false).unwrap();
+    assert_eq!(open(&*fs, "b").unwrap_err().errno, Errno::NoMem);
+    assert_eq!(fs.read_at(again, 0, 1).unwrap(), b"x");
+    fs.close(again, false).unwrap();
+    open(&*fs, "b").unwrap();
+}
+
+#[test]
+fn a_zip_mount_reads_its_archive_as_the_program_asks() {
+    let dir = TempDir::new().unwrap();
+    let zip = dir.path().join("late.zip");
+    zip_of(&zip, &[("stored", b"as it was", false)]);
+    let fs = served(MountSource::Zip(zip.clone()), LIMIT);
+    let handle = open(&*fs, "stored").unwrap();
+    // A mount that held the archive in memory would not see the file's bytes change.
+    let mut archive = std::fs::read(&zip).unwrap();
+    let at = archive.windows(9).position(|w| w == b"as it was").unwrap();
+    archive[at..at + 9].copy_from_slice(b"as it is.");
+    std::fs::write(&zip, archive).unwrap();
+    assert_eq!(fs.read_at(handle, 0, 64).unwrap(), b"as it is.");
+}
+
+#[test]
+fn a_zip_no_program_could_read_is_refused_as_its_mount_is_made() {
+    let dir = TempDir::new().unwrap();
+    let wv = front_door(dir.path(), None);
+    let zip = dir.path().join("odd.zip");
+    let refusal = |path: &std::path::Path| {
+        let mount = Mount::read_only(MountSource::Zip(path.to_path_buf()), "/m");
+        refused(&wv, vec![mount])
+    };
+    zip_of(&zip, &[("a", b"aaaa", true)]);
+    let whole = std::fs::read(&zip).unwrap();
+    // The method and the flags follow each header's mark, at 8 and 6 in a file's own header and
+    // at 10 and 8 in the list.
+    let patched = |method: Option<u16>, flags: u16| {
+        let mut archive = whole.clone();
+        for (mark, at) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] {
+            let header = archive.windows(4).position(|w| w == mark).unwrap() + at;
+            archive[header] |= flags as u8;
+            if let Some(method) = method {
+                archive[header + 2..header + 4].copy_from_slice(&method.to_le_bytes());
+            }
+        }
+        std::fs::write(&zip, archive).unwrap();
+        refusal(&zip)
+    };
+    let by_method = patched(Some(12), 0);
+    assert!(
+        by_method.contains("zip entry `a` is compressed in a way wasiverse does not read"),
+        "{by_method}"
+    );
+    let encrypted = patched(None, 1);
+    assert!(
+        encrypted.contains("zip entry `a` is encrypted"),
+        "{encrypted}"
+    );
+    #[cfg(unix)]
+    {
+        let device = refusal(std::path::Path::new("/dev/null"));
+        assert!(device.contains("/dev/null: not a regular file"), "{device}");
+    }
+}
+
+#[test]
+fn the_names_a_program_makes_have_a_bound_of_their_own() {
+    let mounts = vec![memory(&[("start", 1)], "/m", true), memory(&[], "/n", true)];
+    let (specs, _) = crate::lower::owned_mounts(mounts, LIMIT).unwrap();
+    let fs: Vec<_> = specs
+        .iter()
+        .map(|spec| match &spec.backend {
+            MountBackend::Inline(fs) => Arc::clone(fs),
+            _ => panic!("the engine serves the mount itself"),
+        })
+        .collect();
+    // Each name counts for its bytes and 256 more, and a link for its target too. A small limit
+    // on the bytes still leaves 16 MiB for names, which the memory mounts share.
+    let target = "t".repeat(3817);
+    let each = 256 + 5 + target.len();
+    let room = (16 * 1024 * 1024) / each;
+    for n in 0..room {
+        fs[n % 2].symlink(&target, &format!("l{n:04}")).unwrap();
+    }
+    let left = 16 * 1024 * 1024 - room * each;
+    assert!((257..each).contains(&left), "the rows below need {left}");
+    for refused in [
+        fs[0].symlink(&target, "l9999"),
+        fs[1].mkdir(&"d".repeat(left - 255)),
+        fs[0].link("start", &"h".repeat(left - 255), true),
+        fs[0].rename("start", &"r".repeat(left + 6)),
+    ] {
+        assert_eq!(refused.unwrap_err().errno, Errno::NoSpc);
+    }
+    // What fits is made, and what goes gives its room back.
+    fs[1].mkdir(&"d".repeat(left - 256)).unwrap();
+    let create = |fs: &dyn HandleFs, name: &str| {
+        let mut flags = OpenFlags::default();
+        flags.create = true;
+        fs.open(
+            name,
+            false,
+            true,
+            flags,
+            AccessMode::ReadWrite,
+            FdFlags::default(),
+        )
+    };
+    assert_eq!(create(&*fs[0], "f").unwrap_err().errno, Errno::NoSpc);
+    fs[0].rename("start", "s").unwrap();
+    fs[1].unlink("l0001").unwrap();
+    create(&*fs[0], "f").unwrap();
+    fs[0].symlink(&target[..3000], "l9999").unwrap();
 }

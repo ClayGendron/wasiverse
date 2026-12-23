@@ -2260,8 +2260,8 @@ fn zip_fs_decompressed_buffers_respect_shared_staged_budget() {
         .handle;
     assert!(budget.used() >= 32 * 1024 && budget.used() <= 40 * 1024);
 
-    // Opening a second deflated file at once finds no room: the program gets ENOMEM, and the
-    // failure is a fault, which the run's record keeps with its reason.
+    // Opening a second deflated file at once finds no room: the program gets ENOMEM. No code of
+    // the caller's failed, so it is no fault.
     let err = zfs
         .open(
             "b.txt",
@@ -2272,15 +2272,7 @@ fn zip_fs_decompressed_buffers_respect_shared_staged_budget() {
             FdFlags::default(),
         )
         .unwrap_err();
-    assert_eq!((err.errno, err.is_fault), (Errno::NoMem, true));
-    assert_eq!(
-        err.message,
-        format!(
-            "no room to hold its 32768 bytes: the mounts held in memory hold {} of the 40960 \
-             bytes they may",
-            budget.used()
-        )
-    );
+    assert_eq!((err.errno, err.is_fault), (Errno::NoMem, false));
 
     // Closing the first handle releases its buffer so the second file can now open.
     zfs.close(h1, false).unwrap();

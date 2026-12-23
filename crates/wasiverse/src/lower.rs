@@ -207,6 +207,8 @@ pub(crate) fn owned_mounts(
     staged_bytes: usize,
 ) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
     let budget = StagedByteBudget::new(staged_bytes);
+    // A program's writes to a memory mount take no room from the files of an archive.
+    let zip_budget = StagedByteBudget::new(staged_bytes);
     let mut specs = Vec::with_capacity(mounts.len());
     let mut table = ProviderTable::default();
     for (i, m) in mounts.into_iter().enumerate() {
@@ -222,10 +224,9 @@ pub(crate) fn owned_mounts(
                 MountBackend::Inline(mem.into_arc())
             }
             MountSource::Zip(path) => {
-                let bytes = std::fs::read(&path)
-                    .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
-                let zip = ZipFs::from_bytes_with_budget(bytes, budget.clone())
-                    .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
+                let zip = ZipFs::from_host_path(&path, zip_budget.clone()).map_err(|e| {
+                    invalid(format!("mounts[{i}]: {}: {}", path.display(), e.message))
+                })?;
                 MountBackend::Inline(zip.into_arc())
             }
             MountSource::Provider(provider) => {
