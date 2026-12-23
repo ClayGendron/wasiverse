@@ -8,6 +8,7 @@ These read files alone: they import no `wasiverse` and need nothing built.
 
 from __future__ import annotations
 
+import ast
 import functools
 import re
 import tomllib
@@ -1108,6 +1109,180 @@ def test_every_sentence_on_none_says_what_the_code_does() -> None:
 
 
 # ---------------------------------------------------------------------------------------------
+# A mount served by handle: every request, its fields, and its answers
+
+FILE_LAYER = CRATES / "wasiverse-wasi-p1" / "src"
+NODE_TYPES = CRATES / "wasiverse-node" / "index.d.ts"
+NODE_MOUNTS = CRATES / "wasiverse-node" / "lib" / "mounts.cjs"
+PYTHON_TYPES = REPO_ROOT / "python" / "wasiverse" / "_types.py"
+PYTHON_REQUESTS = CRATES / "wasiverse-py" / "src" / "convert.rs"
+
+# How Node's types write each Rust type a request holds, and the names Python's methods are given
+# for the fields whose values it spreads out. `dsync`, `rsync`, and `sync` reach no Python method.
+NODE_SPELLINGS = {
+    "MountId": "number",
+    "FsHandle": "number",
+    "u64": "number",
+    "usize": "number",
+    "bool": "boolean",
+    "String": "string",
+    "Vec<u8>": "Buffer",
+    "Option<String>": "string | null",
+    "Option<FsHandle>": "number | null",
+    "OpenFlags": "OpenFlags",
+    "FdFlags": "FdFlags",
+    "TimeSpec": "TimeSpec",
+    "AccessMode": '"ReadOnly" | "WriteOnly" | "ReadWrite"',
+    "WriteTarget": '"Append" | { At: number }',
+}
+PYTHON_SPREAD = {
+    ("Open", "open_flags"): ["create", "exclusive", "truncate"],
+    ("Open", "fd_flags"): ["append"],
+    ("SetFlags", "fd_flags"): ["append", "nonblock"],
+    ("Write", "target"): ["append", "offset"],
+}
+
+
+def rust_body(source: str, name: str) -> str:
+    """The body of the Rust struct or enum `name`, without its comments and attributes."""
+    m = re.search(rf"^pub (?:struct|enum) {name} \{{\n(.*?)^\}}", source, re.M | re.S)
+    assert m, f"the file layer has no {name}"
+    return re.sub(r"^\s*(//|#\[).*\n", "", m[1], flags=re.M)
+
+
+def rust_requests() -> dict[str, dict[str, str]]:
+    """Each variant of `FsRequest`: its fields, each with its type."""
+    body = rust_body((FILE_LAYER / "fs.rs").read_text(encoding="utf-8"), "FsRequest")
+    return {
+        m[1]: dict(re.findall(r"(\w+): ([^,{}\n]+?)\s*(?:,|$)", m[2], re.M))
+        for m in re.finditer(r"^    (\w+) \{(.*?)\}", body, re.M | re.S)
+    }
+
+
+def node_requests() -> dict[str, dict[str, str]]:
+    """Each member of Node's `FileRequest`: its fields, each with its type."""
+    text = NODE_TYPES.read_text(encoding="utf-8")
+    union = text[text.index("export type FileRequest =") :]
+    union = " ".join(union[: union.index("/**")].split())
+    found = {}
+    for m in re.finditer(r"\{ (\w+): \{ (mount_id.*?);? \};? \}(?= \||;)", union):
+        found[m[1]] = {
+            field: kind.strip()
+            for field, _, kind in (part.strip().partition(":") for part in m[2].split(";"))
+        }
+    return found
+
+
+def python_methods() -> dict[str, list[str]]:
+    """Each method of Python's `HandleFileProvider` and the parameters it is given."""
+    tree = ast.parse(PYTHON_TYPES.read_text(encoding="utf-8"))
+    protocol = next(
+        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "HandleFileProvider"
+    )
+    return {
+        f.name: [a.arg for a in f.args.args[1:]] + [a.arg for a in f.args.kwonlyargs]
+        for f in protocol.body
+        if isinstance(f, ast.FunctionDef)
+    }
+
+
+def python_name(request: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", request).lower()
+
+
+def answers_by_request() -> dict[str, str]:
+    """The variant of `FsReply` each request takes, as the Node library checks it."""
+    text = NODE_MOUNTS.read_text(encoding="utf-8")
+    unit = text[text.index("const UNIT_REPLIES") :]
+    found = dict.fromkeys(re.findall(r'"(\w+)"', unit[: unit.index("]")]), "Unit")
+    values = text[text.index("const VALUE_REPLIES") :]
+    found.update(re.findall(r'(\w+): \["(\w+)"', values[: values.index("};")]))
+    return {**found, "Write": "Written"}
+
+
+def request_library_findings() -> list[str]:
+    """Each way Node's types or Python's methods and dictionaries part from Rust's requests."""
+    rust, node, methods = rust_requests(), node_requests(), python_methods()
+    dictionaries = PYTHON_REQUESTS.read_text(encoding="utf-8")
+    found = [
+        f"Node's FileRequest and Rust's FsRequest differ in {name}"
+        for name in sorted(set(rust) ^ set(node))
+    ]
+    for name, fields in rust.items():
+        want = {field: NODE_SPELLINGS.get(kind, kind) for field, kind in fields.items()}
+        if name in node and node[name] != want:
+            found.append(f"Node's {name} is {node[name]}, not {want}")
+        given = [f for f in fields if f != "mount_id"]
+        spread = [n for f in given for n in PYTHON_SPREAD.get((name, f), [f])]
+        method = python_name(name)
+        if method in methods and sorted(methods[method]) != sorted(spread):
+            found.append(f"Python's {method} takes {methods[method]}, not {spread}")
+        found += [
+            f"Python's dictionary has no {key}"
+            for key in spread
+            if f'd.set_item("{key}"' not in dictionaries
+            and f'd.set_item(\n                "{key}"' not in dictionaries
+        ]
+    found += [
+        f"Python's {method} answers no request"
+        for method in sorted(set(methods) - {python_name(n) for n in rust})
+    ]
+    return found
+
+
+def request_page_findings(text: str) -> list[str]:
+    """Each way the requests page parts from the requests, methods, answers, and types."""
+    rust, methods, answers = rust_requests(), python_methods(), answers_by_request()
+    found = []
+    rows = {r[0].strip("`"): r for r in table_rows(section(text, "Every Request"))}
+    if list(rows) != list(rust):
+        found.append(f"the page lists {list(rows)}, not {list(rust)}")
+    for name, fields in rust.items():
+        if (row := rows.get(name)) is None:
+            continue
+        want = [f for f in fields if f != "mount_id"]
+        if re.findall(r"`(\w+)`", row[1]) != want:
+            found.append(f"{name}: the page gives {row[1]}, not {want}")
+        method = python_name(name)
+        params = methods.get(method, ["request"])
+        call = re.match(r"`(\w+)\((.*)\)`(, optional)?$", row[3])
+        if (
+            call is None
+            or call[1] != method
+            or [p for p in call[2].split(", ") if p != "*"] != params
+            or (call[3] is None) != (method in methods)
+        ):
+            found.append(f"{name}: the page calls it {row[3]}, not {method}{params}")
+        if row[4] != f"`{answers.get(name)}`":
+            found.append(f"{name}: the page answers {row[4]}, not {answers.get(name)}")
+    replies = re.findall(
+        r"^    (\w+)", rust_body((FILE_LAYER / "fs.rs").read_text("utf-8"), "FsReply"), re.M
+    )
+    listed = [r[0].strip("`") for r in table_rows(section(text, "Every Answer"))]
+    if listed != replies:
+        found.append(f"the page lists the answers {listed}, not {replies}")
+    source = "".join((FILE_LAYER / f).read_text("utf-8") for f in ("fs.rs", "types.rs"))
+    types = {r[0].strip("`"): r[1] for r in table_rows(section(text, "The Values in Them"))}
+    held = {k for fields in rust.values() for k in fields.values() if k not in {"MountId", "u64"}}
+    for name in sorted(held & set(re.findall(r"pub (?:struct|enum) (\w+)", source)) - set(types)):
+        found.append(f"the page has no row for {name}")
+    for name, cell in types.items():
+        want = re.findall(r"^    (?:pub )?(\w+)", rust_body(source, name), re.M)
+        if re.findall(r"`(\w+)`", cell) != want:
+            found.append(f"{name}: the page gives {cell}, not {want}")
+    return found
+
+
+def test_every_library_asks_a_provider_the_same_requests() -> None:
+    assert len(rust_requests()) == 18
+    assert request_library_findings() == []
+
+
+def test_the_requests_page_lists_every_request_field_and_answer() -> None:
+    assert request_page_findings(page("provider-requests.md")) == []
+
+
+# ---------------------------------------------------------------------------------------------
 # Each check still sees a wrong page
 
 
@@ -1122,6 +1297,21 @@ def _with(name: str, old: str, new: str) -> dict[str, str]:
 
 
 PLANTED = {
+    "requests": lambda: request_page_findings(
+        _changed(
+            "provider-requests.md", "`handle`, `offset`, `max_bytes` |", "`handle`, `offset` |"
+        )
+    ),
+    "answers": lambda: request_page_findings(
+        _changed(
+            "provider-requests.md",
+            "`stat_handle(handle)` | `Stat`",
+            "`stat_handle(handle)` | `Unit`",
+        )
+    ),
+    "request-types": lambda: request_page_findings(
+        _changed("provider-requests.md", "`Omit`, `Now`, `TimestampNs`", "`Omit`, `TimestampNs`")
+    ),
     "python-names": lambda: python_page_findings(
         _changed("python.md", "`PoolExhausted`", "`Pool`"), record()
     ),

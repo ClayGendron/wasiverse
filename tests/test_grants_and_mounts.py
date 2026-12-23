@@ -817,6 +817,85 @@ def test_a_handle_provider_that_answers_rightly_is_answered(artifacts_ready: Pat
     assert provider.files["/r"] == b"r"
 
 
+# The most bytes a file holds, and so the largest size and the largest offset.
+LARGEST = 2**63 - 1
+
+
+class _Asked(_RenamingHandles):
+    """A handle provider that keeps each offset and size it is asked for, and holds no bytes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[tuple[str, int]] = []
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        self.asked.append(("read_at", offset))
+        return b""
+
+    def write(self, handle: int, data: bytes, *, offset: Any = None, append: bool = False) -> int:
+        self.asked.append(("write", offset + len(data)))
+        return len(data)
+
+    def set_size(self, handle: int, size: int) -> None:
+        self.asked.append(("set_size", size))
+
+
+def test_a_handle_provider_is_asked_nothing_past_the_largest_file(artifacts_ready: Path) -> None:
+    """A write that would end past the largest file is EFBIG, as on Linux, and reaches no
+    provider, by its offset or after a seek. One that ends at the last byte does."""
+    provider = _Asked()
+    code = f"""
+import errno, os
+fd = os.open("/m/f", os.O_RDWR | os.O_CREAT)
+
+def past(call, *args):
+    try:
+        call(*args)
+    except OSError as e:
+        print(errno.errorcode[e.errno])
+    else:
+        print("taken")
+
+past(os.pwrite, fd, b"ab", {LARGEST - 1})
+os.lseek(fd, {LARGEST}, 0)
+past(os.write, fd, b"a")
+print(os.pwrite(fd, b"a", {LARGEST - 1}))
+os.ftruncate(fd, {LARGEST})
+os.close(fd)
+"""
+    done = wasiverse.run(
+        "python", ["-c", code], mounts=[wasiverse.Mount(provider, "/m", writable=True)]
+    )
+    assert done.stderr == b"", done.stderr.decode()
+    assert done.stdout.decode().split() == ["EFBIG", "EFBIG", "1"]
+    assert provider.asked == [("write", LARGEST), ("set_size", LARGEST)]
+    assert done.files.faults == ()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_request_past_the_largest_file_is_answered_with_no_provider(asynchronous: bool) -> None:
+    """A WebAssembly file may name any offset or size of 64 bits. One past the largest file is
+    answered here: a read finds the file's end, and a write and a change of size are EFBIG."""
+    from wasiverse import _mounts
+
+    provider = _Asked()
+    adapter = _mounts._HandleMountAdapter(wasiverse.Mount(provider, "/m", writable=True))
+
+    def answer(**request: Any) -> dict[str, Any]:
+        if asynchronous:
+            return asyncio.run(adapter.handle_async(1, request))
+        return adapter.handle_sync(1, request)
+
+    for offset in (LARGEST + 1, 2**64 - 1):
+        reply = answer(op="read_at", handle=3, offset=offset, max_bytes=4)
+        assert (reply["reply"], reply["data"]) == ("bytes", b"")
+        reply = answer(op="write", handle=3, data=b"", offset=offset, append=False)
+        assert (reply["errno"], reply["is_fault"]) == (int(wasiverse.Errno.EFBIG), False)
+        reply = answer(op="set_size", handle=3, size=offset)
+        assert (reply["errno"], reply["is_fault"]) == (int(wasiverse.Errno.EFBIG), False)
+    assert provider.asked == []
+
+
 # The record keeps a fault's first 200 characters.
 RECORD = 200
 _LONG = "L" * 300

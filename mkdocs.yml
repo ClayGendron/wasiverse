@@ -74,6 +74,7 @@ nav:
       - Programs: programs.md
       - The Python Program: python-packages.md
       - Grants and Limits: sandbox.md
+      - Provider Requests: provider-requests.md
       - Results and Errors: results.md
       - The Store and the Cache: store.md
       - Tool Protocol: tool-protocol.md

@@ -117,7 +117,7 @@ A provider that serves a mount by path answers the same calls in Python and in N
   - On a mount your code serves, the rule holds for the target of a link the program makes too. A provider that stores a link as a real link on a host might read its target as a host path, and a colon or a backslash names another place there. A grant and a memory mount take such a target, since they keep it as text.
   - Your code must never resolve a link's target against a folder of its own, by either rule. A target that starts with `/` or holds `..` reaches it as the program wrote it.
   - A short name such as `PROGRA~1`, which Windows keeps as a second name for a long one, is not refused, so a provider that allows or refuses by name must know that one file can have two names.
-  - A folder you grant refuses the same names on Windows alone. Elsewhere they are ordinary names of your files.
+  - A folder you grant refuses the same names on Windows alone, except for a backslash. Elsewhere a name with a colon, a device's name, or a last dot or space is an ordinary name of your files. A backslash in a path is refused with EINVAL in every folder on every system, so a program behaves the same on each. A file of yours whose name holds one is listed, and the program cannot open it.
   - A name your `list` gives with one of them is listed, and the program cannot open it. The root of a mount is a folder, and a `stat` that calls it a file is a fault.
 - A stop at a limit, a cancel, or a trap throws away the writes not yet handed over. It leaves what your provider already has, such as an emptied file or a new empty one. The record names each file whose writes were thrown away.
 - Setting a file's times succeeds where `stat` finds the file, and changes nothing, since a provider keeps no times. Reading a link asks `stat`, and fails with EINVAL where the path exists, since a provider serves no links.
@@ -126,7 +126,7 @@ A provider that serves a mount by path answers the same calls in Python and in N
 - A store that cannot rename, such as an object store, returns EXDEV from `rename`, as a disk does for a rename across two disks. A program's `os.rename` then fails with EXDEV, and Python's `shutil.move` copies the file and removes the old one instead.
 - A run that blocks cannot wait. In Python, `run` refuses a provider with an `async def` method before any work, and a method that returns a coroutine there fails its call as a fault, with the coroutine closed. In Node, `run`, a session's `run`, and its `close()` fail the call of any function that returns a promise as a fault, and catch the promise's rejection, so it never ends your process. Any other object with a `then` function fails the same way, and its `then` is never called, since calling it may start the work it stands for.
 
-A provider that serves a mount by handle is asked to close an open file by the file's handle and `commit`. With `commit` it keeps the file's writes, and without it drops them. A close the end of a run or a session makes is asked the same way as the program's own, in Python, Node, and Rust, since a provider does the same for both.
+[Provider Requests](provider-requests.md) lists every request a provider by handle answers, with its fields and its answers. Such a provider is asked to close an open file by the file's handle and `commit`. With `commit` it keeps the file's writes, and without it drops them. A close the end of a run or a session makes is asked the same way as the program's own, in Python, Node, and Rust, since a provider does the same for both.
 
 A provider's `stat` answers `"dir"` for every folder its paths imply. A provider over a flat store, such as an object store with a key `/d/x.txt` and no key `/d`, must still answer `/d` as a folder. Otherwise a program's `..` out of `/d` and a `chdir` into it fail.
 
@@ -200,6 +200,8 @@ Every result has `files`, the record of what the program's file calls did. It me
 | `"limit"` | A limit of the run's. It is either limit, the bytes a mount may hold for its open files or the file calls a run or a turn may make |
 | `"stopped"` | A stop threw the write away |
 
+
+A path in the record is one the program chose, so it can hold any character but a NUL, line ends and a terminal's control characters among them. Escape a path before you print it or write it to a log, as Python's `repr` and JavaScript's `JSON.stringify` do for control characters.
 
 At the program's own call, a write counts as refused when the folder is read-only, says no, or has no room, or when your code fails. An answer such as "exists" or "not found" is the program's to handle, and is not a refusal. Writes handed over at a close, a sync, or the end are refused whatever the error, because the program may never learn of it.
 

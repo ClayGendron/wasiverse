@@ -55,6 +55,26 @@ _OPEN_TAKES = "where it returns an (int, Stat) pair or an Errno"
 _LIST_TAKES = "where it returns (entries, cursor), each entry a (name, kind) pair, or an Errno"
 
 
+# The most bytes a file holds on Linux, and so its largest size and the offset of its end.
+_LARGEST_FILE = 2**63 - 1
+
+
+def _past_the_largest_file(seq: int, req: dict[str, Any]) -> dict[str, Any] | None:
+    """The answer to a request for bytes past the largest file, or `None` for any other. A
+    program names an offset and a size in 64 bits, and may seek anywhere. No provider is asked
+    such a request, as Linux asks no file system one: a read there finds the file's end, and a
+    write or a change of size is EFBIG. So a provider's offsets and sizes all fit an `off_t`."""
+    op = req["op"]
+    if op == "read_at" and int(req["offset"]) > _LARGEST_FILE:
+        return {"seq": seq, "kind": "fs", "reply": "bytes", "data": b""}
+    if op == "set_size" and int(req["size"]) > _LARGEST_FILE:
+        return _err_reply(seq, Errno.EFBIG)
+    if op == "write" and not req["append"]:
+        if int(req["offset"]) + len(req["data"]) > _LARGEST_FILE:
+            return _err_reply(seq, Errno.EFBIG)
+    return None
+
+
 def _items(value: Any) -> str:
     """`value` as a reason names it: a tuple or a list by its length, any other by its type."""
     if isinstance(value, (tuple, list)):
@@ -256,6 +276,9 @@ class _HandleMountAdapter:
         return {"seq": seq, "kind": "fs", "reply": "unit"}
 
     def handle_sync(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
+        past = _past_the_largest_file(seq, req)
+        if past is not None:
+            return past
         op = req["op"]
         try:
             op, path, res = self._invoke_op(req)
@@ -276,6 +299,9 @@ class _HandleMountAdapter:
             return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
 
     async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
+        past = _past_the_largest_file(seq, req)
+        if past is not None:
+            return past
         op = req["op"]
         try:
             op, path, res = self._invoke_op(req)

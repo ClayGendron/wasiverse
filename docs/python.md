@@ -40,7 +40,7 @@ WEST
 
 ## Without Blocking
 
-`run_async` is the same call for `asyncio`. It yields to the event loop while the program runs. `on_output` receives each piece of output as the program writes it, which lets you show progress before the run ends.
+`run_async` is the same call for `asyncio`. It yields to the event loop while the program runs. `on_output` receives each piece of output as the program writes it, which lets you show progress before the run ends. A callback that raises does not fail the run. Python warns with a `RuntimeWarning`, the callback is called no more, and the result holds the output as ever.
 
 ```python
 import asyncio
@@ -276,7 +276,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `make_snapshot(program, code=None, packages=None, **options)` | Runs code, or imports the packages named, or every package with `packages=True`, in a new session and returns its `Snapshot`. Its timeout is 600 seconds by default |
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program, as `Program` |
-| `manual(name)` | Returns a program's manual |
+| `manual(name)` | Returns a program's manual, or raises `UnknownProgram` for an unknown name |
 | `stats()` | Returns the process's counters, as a dictionary |
 
 ### Counters
@@ -363,7 +363,7 @@ A file over one of the two `max_wasm_` limits is refused with `ValueError` befor
 | `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
 | `FileProvider` | The methods of a provider that serves a mount by path, `stat`, `list`, and `read` |
 | `WritableFileProvider` | The methods a writable provider adds, `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Each returns `None` or an `Errno`. A writable `Mount` takes its provider as a `WritableFileProvider` |
-| `HandleFileProvider` | The methods of a provider that serves a mount by open handle. `open`, `read_at`, `write`, `set_size`, `set_flags`, `stat_handle`, `sync`, `close`, and `readdir_page` act on an open handle. `stat_path`, `mkdir`, `remove`, `rmdir`, and `rename` act on a path. `write` takes an `offset`, or `append`, `sync` takes `data_only`, and `set_flags` takes `append` and `nonblock`. A method that changes files or an open file's state returns `None` or an `Errno`, and `write` the count of bytes it wrote, an `int` and not a `bool`. `open` returns an `(int, Stat)` pair, `read_at` bytes, `readdir_page` its entries, each a `(name, kind)` pair, and the next cursor, and `readlink` a `str`. Any other value is a fault that names the method, what came, and what the method returns |
+| `HandleFileProvider` | The methods of a provider that serves a mount by open handle, which [Provider Requests](provider-requests.md) lists. `open`, `read_at`, `write`, `set_size`, `set_flags`, `stat_handle`, `sync`, `close`, and `readdir_page` act on an open handle. `stat_path`, `mkdir`, `remove`, `rmdir`, and `rename` act on a path. `write` takes an `offset`, or `append`, `sync` takes `data_only`, and `set_flags` takes `append` and `nonblock`. A method that changes files or an open file's state returns `None` or an `Errno`, and `write` the count of bytes it wrote, an `int` and not a `bool`. `open` returns an `(int, Stat)` pair, `read_at` bytes, `readdir_page` its entries, each a `(name, kind)` pair, and the next cursor, and `readlink` a `str`. Any other value is a fault that names the method, what came, and what the method returns |
 | `Errno` | The errors a provider may raise for the program to see, by their WASI names, such as `Errno.ENOENT` |
 | `FileRecord` | `files`, [the file record](sandbox.md#the-file-record) of a run or a turn. `calls` counts the program's file calls by name, `faults` lists the calls your code answered wrongly, `refused` lists the writes that did not reach their folder, and `refused_total` counts every refused write |
 | `FileFault` | One call your code answered wrongly, with its `method`, its `path`, and the `error` |

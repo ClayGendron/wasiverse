@@ -182,7 +182,7 @@ The record is `tools` on the result in [Node and Bun](node.md#tools) and in [Rus
 
 Give a tool a time limit with `@tool(timeout_s=...)`, and limit a run's tool requests with `max_tool_requests` and `max_tool_request_bytes`. A program past a limit gets an exception, not a stop. It can carry on without the tool. [Limits](sandbox.md#limits) lists each tool limit and its default.
 
-A call also times out when the run's time limit is near. A timeout answers the program and leaves your function running. A tool's timeout counts from the start of the call and covers its gate too. A call the gate holds past it is answered as timed out, and the tool does not run. Give a tool that can hang a timeout, and make it stop when it is cancelled. [Security Model](security.md#what-the-sandbox-does-not-guard) says how many calls may be left running. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`.
+A call also times out when the run's time limit is near. A timeout answers the program and leaves your function running. A tool's timeout counts from the start of the call and covers its gate too. A call the gate holds past it is answered as timed out, and the tool does not run. Give a tool that can hang a timeout, and make it stop when it is cancelled. [Security Model](security.md#what-the-sandbox-does-not-guard) says how many calls may be left running. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`. In Rust, a call with no timeout, in a run with a `cancel` and no time limit, times out after 3,600 seconds.
 
 Node and Bun name these limits among [the options of a run](node.md#options-of-a-run), and Rust among [the fields of `RunOptions`](rust.md#fields-of-runoptions).
 
