@@ -21,7 +21,8 @@ beside another open file, a read-only mount, the creates, mkdirs, removes, and r
 refuses, which reach no method that changes anything, an open that asks for a folder, what a
 stat gives and what the adapter makes, an errno a lookup returns, and an emptying open whose
 lookup is refused, a promise or a coroutine in a run that blocks, the inode a renamed open file
-keeps on a path mount and on a mount served by handle, at `/h`, over the same files, and a
+keeps on a path mount and on a mount served by handle, at `/h`, over the same files, the inode
+of a file made where an open one was removed and of each file under a renamed folder, and a
 handle provider's answer of the wrong kind or a stat with a key it does not take. The program's
 output, the calls each provider was asked in their order, the providers' trees after the run, and
 the run's file record must be the same in both, and the same each way it runs.
@@ -630,7 +631,7 @@ def test_each_case_names_a_rule_once() -> None:
     """The cases file holds each case once, each with a program and a starting tree, and no case
     is expected to fail."""
     ids = [c["id"] for c in CASES]
-    assert len(ids) == len(set(ids)) == 58
+    assert len(ids) == len(set(ids)) == 60
     assert all({"id", "files", "code"} <= set(c) for c in CASES)
     assert not any("differs" in c for c in CASES)
 

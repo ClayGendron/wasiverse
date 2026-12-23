@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import tracemalloc
 import typing
 from collections.abc import Awaitable
 from pathlib import Path
@@ -908,7 +909,9 @@ def test_a_handle_providers_open_listing_and_count_of_the_wrong_shape_say_what_c
     assert reply["message"] == f"{op}: {reason}"
     for good in ([3, wasiverse.Stat("file")], (3, wasiverse.Stat("file"))):
         assert adapter._encode_result(1, "open", "/a", good, {})["handle"] == 3
-    page = adapter._encode_result(1, "readdir_page", "/d", (iter([["a", "file"]]), "c"), {})
+    page = adapter._encode_result(
+        1, "readdir_page", "/d", (iter([["a", "file"]]), "c"), {"handle": 3}
+    )
     assert [entry[:2] for entry in page["entries"]] == [("a", "file")]
 
 
@@ -1075,6 +1078,54 @@ def test_missing_host_root_overlap_and_atomic_validation(
     raises_both(ValueError, "overlap", minimal_wasm, root=bad_nested)
     assert not bad_nested.exists()
     assert not missing_cache.exists()
+
+
+HAND_OVER_MIB = 24
+HANDS_OVER_A_BIG_FILE = (
+    "import os\n"
+    "f = open('/m/big', 'r+b')\n"
+    "f.seek(5)\n"
+    "f.write(b'new')\n"
+    "f.flush()\n"
+    "os.fsync(f.fileno())\n"
+    "f.write(b'er')\n"
+    "f.close()\n"
+)
+
+
+def test_a_file_handed_over_is_held_once(artifacts_ready: Path) -> None:
+    """The bytes of an open file, and the bytes its provider's `write` is given, are one copy,
+    so a run holds no more than its staged bytes as it hands a file over, at a sync as at a
+    close. The provider still gets `bytes` of its own, which no later write changes."""
+    size = HAND_OVER_MIB << 20
+    held: list[int] = []
+
+    class Measures(MemoryProvider):
+        def read(self, path: str) -> bytes | wasiverse.Errno:
+            return bytes(size)
+
+        def write(self, path: str, data: bytes) -> wasiverse.Errno | None:
+            held.append(tracemalloc.get_traced_memory()[0] - before)
+            assert type(data) is bytes
+            kept.append((len(data), data[:12]))
+            return None
+
+    kept: list[tuple[int, bytes]] = []
+    provider = Measures({"/big": b"x"})
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        done = wasiverse.run(
+            "python",
+            ["-c", HANDS_OVER_A_BIG_FILE],
+            mounts=[wasiverse.Mount(provider, "/m", writable=True)],
+        )
+    finally:
+        tracemalloc.stop()
+    assert done.stderr == b"", done.stderr.decode("utf-8", "replace")
+    head = b"\0" * 5
+    assert kept == [(size, head + b"new" + b"\0" * 4), (size, head + b"newer" + b"\0" * 2)]
+    assert max(held) < size * 1.3, [n / size for n in held]
 
 
 def test_the_staged_bytes_bound_is_the_front_doors() -> None:

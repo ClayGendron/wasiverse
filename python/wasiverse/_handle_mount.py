@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 from typing import TYPE_CHECKING, Any, cast
 
+from wasiverse._inodes import _Inodes
 from wasiverse._mount_common import (
     _CHANGE_MAY_STAND,
     _change_returned,
@@ -13,7 +14,6 @@ from wasiverse._mount_common import (
     _kind,
     _normalize_mount_path,
     _oserror_to_errno,
-    _path_ino,
     _shortened,
     _validate_stat,
 )
@@ -128,72 +128,7 @@ class _HandleMountAdapter:
         self.provider = cast("HandleFileProvider", mount.source)
         self.guest = mount.sandbox_path
         self.writable = mount.writable
-        # The path each open handle names, where it was opened or where a rename moved it.
-        self._opened_at: dict[int, str] = {}
-        # The inode numbers of the paths a rename moved a file to, and of those it left, as the
-        # path adapter keeps them, so a file keeps its number across a rename and a new file at
-        # the old path gets a new one. Any other path's number is made from its full path, the
-        # same number a stat by path gives.
-        self._inos: dict[str, int] = {}
-        self._held: dict[int, str] = {}
-        # The number each handle keeps whose file a rename replaced, so the open file keeps its
-        # own, as on a disk, while its path takes the moved file's.
-        self._replaced: dict[int, int] = {}
-
-    def _taken(self, ino: int) -> bool:
-        """Whether a path or an open file the table holds has the number `ino`."""
-        return ino in self._held or ino in self._replaced.values()
-
-    def _ino(self, path: str) -> int:
-        """The inode number of the file at `path`."""
-        ino = self._inos.get(path)
-        if ino is not None:
-            return ino
-        ino = _path_ino(path)
-        if self._taken(ino):
-            ino = self._fresh_ino(path)
-            self._hold_ino(path, ino)
-        return ino
-
-    def _fresh_ino(self, path: str) -> int:
-        """A number for `path` that the table holds for no path and no open file."""
-        k = 1
-        while self._taken(ino := _path_ino(f"{path}\x00{k}")):
-            k += 1
-        return ino
-
-    def _hold_ino(self, path: str, ino: int) -> None:
-        self._inos[path] = ino
-        self._held[ino] = path
-
-    def _moved(self, src: str, dst: str) -> None:
-        """Carry the inode numbers of `src`, of what is under it, and of the handles open there
-        to their new paths, give `src` a new number for a file made there later, and move the
-        path each of those handles names. A rename of a path onto itself changes nothing, as on
-        Linux, so every number stays."""
-        if src == dst:
-            return
-        src_prefix = f"{src}/"
-        dst_prefix = f"{dst}/"
-        # A file open at `dst`, or under it, that the move replaces keeps the number it had.
-        for handle, at in self._opened_at.items():
-            if (at == dst or at.startswith(dst_prefix)) and handle not in self._replaced:
-                self._replaced[handle] = self._ino(at)
-        moved = {dst: self._ino(src)}
-        for path in [*self._inos, *self._opened_at.values()]:
-            if path.startswith(src_prefix):
-                moved[dst + path[len(src) :]] = self._ino(path)
-        for path in list(self._inos):
-            if path in (src, dst) or path.startswith((src_prefix, dst_prefix)):
-                ino = self._inos.pop(path)
-                if self._held.get(ino) == path:
-                    del self._held[ino]
-        for path, ino in moved.items():
-            self._hold_ino(path, ino)
-        self._hold_ino(src, self._fresh_ino(src))
-        for handle, at in self._opened_at.items():
-            if at == src or at.startswith(src_prefix):
-                self._opened_at[handle] = dst + at[len(src) :]
+        self._inodes = _Inodes()
 
     def _invoke_op(self, req: dict[str, Any]) -> tuple[str, str, Any]:
         op: str = req["op"]
@@ -241,21 +176,16 @@ class _HandleMountAdapter:
             )
         if op == "stat_handle":
             handle = int(req["handle"])
-            return op, self._opened_at.get(handle, ""), p.stat_handle(handle)
+            return op, "", p.stat_handle(handle)
         if op == "sync":
             return op, "", p.sync(int(req["handle"]), data_only=bool(req["data_only"]))
         if op == "close":
             handle = int(req["handle"])
-            self._opened_at.pop(handle, None)
-            self._replaced.pop(handle, None)
+            self._inodes.closed(handle)
             return op, "", p.close(handle, commit=bool(req["commit"]))
         if op == "readdir_page":
             handle = int(req["handle"])
-            return (
-                op,
-                self._opened_at.get(handle, ""),
-                p.readdir_page(handle, req["cursor"], int(req["max_entries"])),
-            )
+            return op, "", p.readdir_page(handle, req["cursor"], int(req["max_entries"]))
         if op == "stat_path":
             return op, path, p.stat_path(path, follow_symlinks=bool(req["follow_symlinks"]))
         if op == "mkdir":
@@ -282,7 +212,9 @@ class _HandleMountAdapter:
         if wrong is not None:
             return _err_reply(seq, Errno.EIO, is_fault=True, message=f"{op}: {wrong}")
         if op == "rename":
-            self._moved(path, _normalize_mount_path(req["new_path"]))
+            self._inodes.renamed(path, _normalize_mount_path(req["new_path"]))
+        if op in ("remove", "rmdir"):
+            self._inodes.removed(path)
         if op == "open":
             handle, stat_obj = res
             st = _validate_stat(stat_obj, path=path)
@@ -290,8 +222,7 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(stat_obj).__name__}"
                 )
-            st["ino"] = self._ino(path)
-            self._opened_at[int(handle)] = path
+            st["ino"] = self._inodes.opened(int(handle), path)
             return {"seq": seq, "kind": "fs", "reply": "opened", "handle": int(handle), "stat": st}
         if op == "read_at":
             return {"seq": seq, "kind": "fs", "reply": "bytes", "data": bytes(res)}
@@ -303,15 +234,16 @@ class _HandleMountAdapter:
                 return _err_reply(
                     seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
                 )
-            kept = self._replaced.get(int(req["handle"])) if op == "stat_handle" else None
-            st["ino"] = self._ino(path) if kept is None else kept
+            held = self._inodes.of_open(int(req["handle"])) if op == "stat_handle" else None
+            st["ino"] = self._inodes.of(path) if held is None else held
             return {"seq": seq, "kind": "fs", "reply": "stat", "stat": st}
         if op == "readdir_page":
             listed = _listed_page(res)
             if isinstance(listed, str):
                 return _err_reply(seq, Errno.EIO, is_fault=True, message=f"{op}: {listed}")
             entries, next_cursor = listed
-            norm = [(n, k, self._ino(f"{path.rstrip('/')}/{n}")) for n, k in entries]
+            handle = int(req["handle"])
+            norm = [(n, k, self._inodes.in_open(handle, n)) for n, k in entries]
             return {
                 "seq": seq,
                 "kind": "fs",
