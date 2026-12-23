@@ -106,6 +106,8 @@ pub fn store_of(root: PathBuf, catalog: Catalog) -> ArtifactStore {
     ArtifactStore::new(root, catalog.into_manifest())
 }
 
+pub use crate::program::held_to;
+
 /// An engine error without the words its message puts first to name its kind, for a binding
 /// that names the kind with an error type of its own: the system's own message when the host's
 /// file system failed, and what was refused when a setting was. For every other kind it is the

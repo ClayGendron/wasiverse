@@ -587,8 +587,8 @@ A program that fails still returns a `Completed`, as [the result](results.md#the
 | `local_imports` | Let a Python script import the files beside it | `false` |
 | `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
 | `entrypoint` | Where a WebAssembly file of your own starts, for `run_wasm` | its command |
-| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles | 128 MiB |
-| `max_wasm_function_cost` | The highest estimated compile cost of one function of that file, as [Limits](sandbox.md#limits) says | 1,000 |
+| `max_wasm_bytes` | The largest WebAssembly file of your own `run_wasm` compiles, and the largest program of a catalog of your own a run compiles | 128 MiB |
+| `max_wasm_function_cost` | The highest estimated compile cost of one function of such a file, as [Limits](sandbox.md#limits) says | 1,000 |
 
 `opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `Determinism::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 

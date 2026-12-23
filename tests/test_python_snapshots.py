@@ -6,13 +6,15 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
+import shutil
 import zipfile
 from pathlib import Path
 
 import pytest
 import wasiverse
 
-from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._fixtures import _wasiverse_test_env, artifacts_ready, release_tag
 from tests._python_session_cases import FUEL
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
@@ -615,6 +617,29 @@ def test_a_saved_snapshot_loads_and_runs(
     here = wasiverse.run("python", ["-c", "print(f())"], snapshot=namespace_snapshot)
     there = wasiverse.run("python", ["-c", "print(f())"], snapshot=loaded)
     assert _ok(there) == _ok(here) == "1\n"
+
+
+def test_a_snapshot_is_checked_in_the_store_it_was_made_from(
+    artifacts_ready: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default store is empty here, so a check that looked there would find no program. A
+    snapshot loaded from a file names no `Wasiverse`, and it is checked in the default store."""
+    program = Path(release_tag("js")) / "js"
+    shutil.copytree(Path(os.environ["WASIVERSE_STORE"]) / program, tmp_path / "own" / program)
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("WASIVERSE_STORE", str(tmp_path / "empty"))
+    own = wasiverse.Wasiverse(store=tmp_path / "own")
+    made = own.make_snapshot("js", "globalThis.n = 7")
+    made.check()
+    with own.open_session("js", snapshot=made) as session:
+        session.run("n += 1")
+        session.snapshot().check()
+    made.save(tmp_path / "js.snapshot")
+    with pytest.raises(wasiverse.NotDownloaded):
+        wasiverse.Snapshot.load(tmp_path / "js.snapshot").check()
+    shutil.rmtree(tmp_path / "own")
+    with pytest.raises(wasiverse.NotDownloaded):
+        made.check()
 
 
 def test_concurrent_runs_share_one_snapshot(

@@ -245,6 +245,7 @@ class Session:
             self._tool_loop = _door_tools._ToolLoop()
         dispatcher = _run.dispatcher(layout.mounts, cl)
         door = _run.front_door(p)
+        self._place = _run.place_of(p)
 
         passing = _CancelPass()
 
@@ -349,7 +350,7 @@ class Session:
 
         native = self._live()
         try:
-            return Snapshot._of(native.snapshot())
+            return Snapshot._of(native.snapshot(), self._place)
         except BaseException as exc:
             raise translate_native_error(exc) from None
         finally:

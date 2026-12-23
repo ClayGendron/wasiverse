@@ -138,11 +138,16 @@ pub use os::verify_existing_cache_dir;
 pub use os::open_verified_cache_file;
 
 /// A stamp of the file `file` is open on, which changes when the file is replaced or written
-/// again: the file's own identity, its size, and the time of its last write. On POSIX the
-/// identity is its inode. On Windows it is its volume's serial number, its index on that volume,
-/// and the time it was made, since a copy there keeps the size and the time of the last write. A
-/// copy of the file elsewhere, or another file renamed into its place, has another stamp, and a
-/// record written with an older shape of stamp matches no file.
+/// again: the file's own identity, its size, the time of its last write, and the time of its last
+/// change of any kind, with a colon between them. On POSIX the identity is its inode. On Windows
+/// it is its volume's serial number, its index on that volume, and the time it was made, since a
+/// copy there keeps the size and the time of the last write. A copy of the file elsewhere, or
+/// another file renamed into its place, has another identity.
+///
+/// A program may set the time of a file's last write to any time it likes. The system alone sets
+/// the time of its last change, at each write and at each change of its name, its owner, its
+/// mode, or its times, so a file changed where it is has another stamp whatever else was put
+/// back. Where Windows cannot give that time, as on some network shares, a dash stands for it.
 pub fn file_stamp(file: &File) -> io::Result<String> {
     let meta = file.metadata()?;
     let written = meta
@@ -152,15 +157,23 @@ pub fn file_stamp(file: &File) -> io::Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok(format!("{}:{}:{written}", meta.ino(), meta.len()))
+        // The seconds and the nanoseconds stand apart, so a time before 1970 is no special case.
+        Ok(format!(
+            "{}:{}:{written}:{}.{}",
+            meta.ino(),
+            meta.len(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         let id = windows::handle_identity(file)?;
         let made = meta.creation_time();
+        let changed = windows::change_time(file).map_or("-".to_string(), |t| t.to_string());
         Ok(format!(
-            "{:x}-{:x}-{made}:{}:{written}",
+            "{:x}-{:x}-{made}:{}:{written}:{changed}",
             id.device,
             id.inode,
             meta.len()
@@ -174,8 +187,9 @@ pub fn file_stamp(file: &File) -> io::Result<String> {
 pub use os::write_atomic_cache_file;
 
 /// Make the empty file `file_name` in the cache folder `cache_dir` when no file there has that
-/// name, with the mode and owner the folder's other files are made with. Whatever is already at
-/// that name, a link included, is left as it is and never followed. Open the file with
+/// name. On Unix it is for this user alone, in a system cache too, whose other files every user
+/// may read: whoever may open a lock file may hold its lock. Whatever is already at that name, a
+/// link included, is left as it is and never followed. Open the file with
 /// [`open_verified_cache_file`], which checks it as it checks every other file of the cache.
 pub fn create_cache_file_if_absent(
     cache_dir: &Path,
@@ -194,7 +208,7 @@ pub fn create_cache_file_if_absent(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(posix::cache_file_mode(allow_system_cache));
+        options.mode(0o600);
         options.custom_flags(posix::create_open_flags());
     }
     match options.open(dir.join(file_name)) {

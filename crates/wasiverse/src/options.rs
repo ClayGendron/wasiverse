@@ -428,7 +428,8 @@ pub struct RunOptions {
     pub snapshot: Option<Snapshot>,
     /// The largest WebAssembly file of the caller's own that `run_wasm` compiles, in bytes;
     /// `None` for no limit. Nothing stops a compile once it starts, so these two refuse a file
-    /// before it does. A catalog program is not measured.
+    /// before it does. A program of a catalog other than the built-in one is held to them too
+    /// when a run is about to compile it. A built-in program is not measured.
     pub max_wasm_bytes: Option<usize>,
     /// The highest estimated compile cost one function of such a file may have; `None` for no
     /// limit. The estimate is computed from the function's shape, and its formula may change

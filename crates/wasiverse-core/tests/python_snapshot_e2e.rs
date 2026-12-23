@@ -148,7 +148,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     .expect("create sandbox engine");
 
     let (module, snap_sha) = sandbox
-        .load_or_compile_wasm_file(&snap_wasm, None)
+        .load_or_compile_wasm_file(&snap_wasm, None, || None)
         .expect("compile or load python-snapshot.wasm");
     let pre = sandbox
         .prepare_module(&module, true)

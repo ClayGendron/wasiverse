@@ -22,6 +22,7 @@ use wasiverse_catalog::{CatalogManifest, ProgramEntry};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
+use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
 use wasiverse_store::ArtifactStore;
 use wasiverse_wasi_p1::{
     Errno, FsError, FsReply, FsRequest, MAX_NAME_BYTES, MAX_PATH_BYTES, MemFs, MountBackend,
@@ -1009,10 +1010,30 @@ pub(crate) fn pre_copy_cap(
 /// it compiles it. The size of `wasm` is checked here, on every call, since it costs nothing.
 /// The rest are checked only when the file is about to be compiled: one compiled before
 /// compiles nothing.
-pub(crate) fn compile_limits(
-    wasm: &[u8],
+pub(crate) fn compile_limits(wasm: &[u8], opts: &RunOptions) -> Result<WasmLimits, Error> {
+    let limits = positive_limits(opts)?;
+    let size = WasmLimits {
+        max_function_cost: None,
+        ..limits
+    };
+    check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;
+    Ok(limits)
+}
+
+/// The compile limits of `opts` for a run of a program of `store`, which holds the programs of
+/// a catalog other than the built-in one to them when it compiles one. A limit that is not
+/// positive is refused for such a catalog alone: the built-in one's programs are held to none.
+pub(crate) fn program_limits(
+    store: &ArtifactStore,
     opts: &RunOptions,
-) -> Result<wasiverse_core::wasm_limits::WasmLimits, Error> {
+) -> Result<WasmLimits, Error> {
+    match positive_limits(opts) {
+        Err(_) if store.has_built_in_catalog() => Ok(WasmLimits::default()),
+        limits => limits,
+    }
+}
+
+fn positive_limits(opts: &RunOptions) -> Result<WasmLimits, Error> {
     let positive = |name: &str| {
         crate::options::invalid(format!("{name} must be positive, or None for no limit"))
     };
@@ -1022,16 +1043,10 @@ pub(crate) fn compile_limits(
     if opts.max_wasm_function_cost == Some(0) {
         return Err(positive("max_wasm_function_cost"));
     }
-    let limits = wasiverse_core::wasm_limits::WasmLimits {
+    Ok(WasmLimits {
         max_bytes: opts.max_wasm_bytes,
         max_function_cost: opts.max_wasm_function_cost,
-    };
-    let size = wasiverse_core::wasm_limits::WasmLimits {
-        max_function_cost: None,
-        ..limits
-    };
-    wasiverse_core::wasm_limits::check_wasm_limits(wasm, &size).map_err(crate::options::invalid)?;
-    Ok(limits)
+    })
 }
 
 /// A run's options, lowered for the engine, until the module is prepared.

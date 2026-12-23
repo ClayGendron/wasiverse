@@ -1921,7 +1921,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
     {
         let eng1 = cached(PoolConfig::on_demand(), cache_dir.clone());
         let (_m1, h1) = eng1
-            .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
+            .load_or_compile_wasm_file(&wasm_path, Some(&start_hash), || None)
             .unwrap();
         assert_eq!(h1, start_hash);
     }
@@ -1932,7 +1932,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
     std::fs::write(&wasm_path, &benign_wasm).unwrap();
     let eng2 = cached(PoolConfig::on_demand(), cache_dir);
     let (m2, h2) = eng2
-        .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
+        .load_or_compile_wasm_file(&wasm_path, Some(&start_hash), || None)
         .unwrap();
     assert_eq!(h2, start_hash);
     let pre2 = eng2.prepare_module(&m2, false).unwrap();

@@ -140,6 +140,11 @@ class Place(NamedTuple):
     trust_copied_cache: bool = False
 
 
+def place_of(p: Mapping[str, Any]) -> dict[str, Any]:
+    """Where a call's programs and compiled modules are, out of what `call_params` gave."""
+    return {name: p[name] for name in Place._fields}
+
+
 def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, Any]:
     """A public call's arguments as the layers below read them: where its programs are, and its
     snapshot, if any, or the program's own start."""

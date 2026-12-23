@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, TryLockResult};
 #[cfg(test)]
 use std::sync::{RwLockReadGuard, RwLockWriteGuard};
@@ -54,11 +55,32 @@ impl Stamp {
     }
 }
 
-/// Each file by its path, with the pin it matched and its state when it did.
-type Checked = BTreeMap<PathBuf, (String, Stamp)>;
+/// What this process knows of the file at one path.
+#[derive(Default)]
+pub(crate) struct Known {
+    /// The pin the file matched, its state when it did, and how many refusals the table had
+    /// missed by then.
+    matched: Option<(String, Stamp, u64)>,
+    /// How many times a check has refused the file.
+    refused: u64,
+}
+
+/// Each file by its path.
+type Checked = BTreeMap<PathBuf, Known>;
 
 /// Lookups share the lock, so starts that arrive together do not make each other read a file again.
 static CHECKED: RwLock<Checked> = RwLock::new(Checked::new());
+
+/// How many refusals found the table held, and so could not be written there. A match is good only
+/// while this stays as it was, so such a refusal has every file read again.
+static MISSED: AtomicU64 = AtomicU64::new(0);
+
+/// How many times a file had been refused at one moment, for [`remember`] to compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refusals {
+    of_the_file: u64,
+    missed: u64,
+}
 
 /// The table as `lock` gives it, or `None` while another thread keeps it. It is tried and never
 /// waited for: a process forked while a thread held the lock would wait for ever.
@@ -72,21 +94,49 @@ fn table<G>(lock: impl Fn() -> TryLockResult<G>) -> Option<G> {
     None
 }
 
-/// Whether the file at `path` was read whole, matched `pin`, and is still in the state `stamp`.
+/// Whether the file at `path` was read whole, matched `pin`, is still in the state `stamp`, and
+/// has been refused by no check since.
 pub(crate) fn remembers(path: &Path, pin: &str, stamp: &Stamp) -> bool {
     table(|| CHECKED.try_read()).is_some_and(|checked| {
         checked
             .get(path)
-            .is_some_and(|(matched, then)| matched == pin && then == stamp)
+            .and_then(|known| known.matched.as_ref())
+            .is_some_and(|(matched, then, missed)| {
+                matched == pin && then == stamp && *missed == MISSED.load(Ordering::SeqCst)
+            })
     })
 }
 
-/// Remember that the file at `path` matched `pin` in the state `stamp`.
-pub(crate) fn remember(path: &Path, pin: &str, stamp: Stamp) {
-    let (path, line) = (path.to_path_buf(), (pin.to_string(), stamp));
+/// How many times the file at `path` has been refused, asked before it is read. `None` while
+/// another thread keeps the table.
+pub(crate) fn refusals(path: &Path) -> Option<Refusals> {
+    table(|| CHECKED.try_read()).map(|checked| Refusals {
+        of_the_file: checked.get(path).map_or(0, |known| known.refused),
+        missed: MISSED.load(Ordering::SeqCst),
+    })
+}
+
+/// Remember that the file at `path` matched `pin` in the state `stamp`, unless a check has refused
+/// it since `seen`, which was asked before the file was read.
+pub(crate) fn remember(path: &Path, pin: &str, stamp: Stamp, seen: Refusals) {
     if let Some(mut checked) = table(|| CHECKED.try_write()) {
-        checked.insert(path, line);
+        let known = checked.entry(path.to_path_buf()).or_default();
+        if known.refused == seen.of_the_file {
+            known.matched = Some((pin.to_string(), stamp, seen.missed));
+        }
     }
+}
+
+/// Forget that the file at `path` matched `pin`, since a check that read it has refused it. A
+/// change the file system records in none of the file's times is found only by such a read.
+pub(crate) fn refuse(path: &Path, pin: &str) {
+    let Some(mut checked) = table(|| CHECKED.try_write()) else {
+        MISSED.fetch_add(1, Ordering::SeqCst);
+        return;
+    };
+    let known = checked.entry(path.to_path_buf()).or_default();
+    known.refused += 1;
+    known.matched.take_if(|(matched, ..)| matched == pin);
 }
 
 /// Hold the table as another thread that writes to it would, for a test of what a check does then.

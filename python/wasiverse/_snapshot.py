@@ -51,6 +51,8 @@ class Snapshot:
 
     _native: Any
     _origin: SnapshotOrigin
+    # Where the call that made it keeps its programs; None for one read from a file.
+    _place: Mapping[str, Any] | None
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         raise TypeError(
@@ -59,10 +61,12 @@ class Snapshot:
         )
 
     @classmethod
-    def _of(cls, native_snapshot: Any) -> Snapshot:
-        """The snapshot wasiverse made, as the library hands it to a caller."""
+    def _of(cls, native_snapshot: Any, place: Mapping[str, Any] | None = None) -> Snapshot:
+        """The snapshot wasiverse made, as the library hands it to a caller, with where the call
+        that made it keeps its programs."""
         snapshot = cls.__new__(cls)
         snapshot._native = native_snapshot
+        snapshot._place = place
         snapshot._origin = _origin_from_dict(native_snapshot.origin())
         return snapshot
 
@@ -90,10 +94,12 @@ class Snapshot:
 
     def check(self) -> None:
         """Verify that the program that made this snapshot is in the store with the same files,
-        so a session can start from it, and a run of any program but `js` and `perl`."""
+        so a session can start from it, and a run of any program but `js` and `perl`. The store is
+        that of the `Wasiverse` that made it, and the default one for a snapshot that `load()`
+        read."""
         from wasiverse import _run
 
-        door = _run.front_door(None)
+        door = _run.front_door(self._place)
         try:
             door.check_snapshot(self._native)
         except BaseException as exc:
@@ -224,7 +230,7 @@ def _make_snapshot(p: Mapping[str, Any]) -> Snapshot:
     source = (checked_code, wanted, packages is True)
     door = _run.front_door(p)
     native = _run.make_snapshot(door, program, source, opts, serve, _raw_host(checked.host))
-    return Snapshot._of(native)
+    return Snapshot._of(native, _run.place_of(p))
 
 
 __all__ = [
