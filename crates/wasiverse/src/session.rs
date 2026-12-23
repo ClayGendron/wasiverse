@@ -721,9 +721,8 @@ impl Session {
             return Err(self.ended_error());
         }
         if out.cwd_not_entered {
-            return Err(Error::SessionEnded {
-                reason: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
-            });
+            // The session keeps the same words as the reason it ended.
+            return Err(self.ended_error());
         }
         let run = wasiverse_core::step::RunOutput {
             termination: out.termination,
@@ -818,8 +817,8 @@ impl Session {
         self.turn_defaults.running.clone()
     }
 
-    /// How long the caller may wait on the gate or the tool the last step handed out, as
-    /// [`crate::Run::wait_limit`] says; `None` unless a turn is parked on such an event.
+    /// How long the caller may wait on what the last step handed out, as
+    /// [`crate::Run::wait_limit`] says; `None` unless a turn is parked on an event.
     pub fn wait_limit(&self) -> Option<Duration> {
         match &self.slot().work {
             Work::Parked(turn) => turn.host.wait_limit(),

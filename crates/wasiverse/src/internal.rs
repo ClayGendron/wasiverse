@@ -152,6 +152,13 @@ pub fn close(session: &crate::Session) -> crate::FileRecord {
 /// What a binding unwinds with out of a mount's call when its own caller left in it.
 pub use crate::lower::CallerLeft;
 
+/// Do `work` once the process's timer has ended `session`, at its idle time or its lifetime, for
+/// a binding that holds bytes of its own for the program's open files. It is done on the timer's
+/// thread, so it must be short. An end by a call does not do it.
+pub fn at_timed_end(session: &crate::Session, work: impl FnOnce() + Send + 'static) {
+    session.shared_machine().at_timed_end(work);
+}
+
 /// The handle that waits for `session`'s end.
 pub fn end_watch(session: &crate::Session) -> EndWatch {
     EndWatch(session.shared_machine().clone())

@@ -50,8 +50,9 @@ pub enum Event {
     #[non_exhaustive]
     Tool { call: ToolCall },
     /// A file operation under a mount the caller serves, by the mount's `sandbox_path`. Answer
-    /// with [`Answer::File`]. A panic that unwinds out of the caller's code while it holds this
-    /// event unanswered marks the mount: no call reaches that mount again.
+    /// with [`Answer::File`], or with [`Answer::Timeout`] when the caller stopped waiting for its
+    /// mount at the end of the time it has. A panic that unwinds out of the caller's code while
+    /// it holds this event unanswered marks the mount: no call reaches that mount again.
     #[non_exhaustive]
     File {
         mount: String,
@@ -101,7 +102,8 @@ pub enum Answer {
     /// refuses with it, and any other error answers "(internal error)".
     Tool(Result<Value, Error>),
     /// The call ran out of time: answered `timeout`, at the run's timeout when that has passed,
-    /// else after the tool's own limit.
+    /// else after the tool's own limit. A file operation has no limit but the run's, so its run
+    /// or its turn is stopped there, `timeout`.
     Timeout,
     /// The call was cancelled: answered `cancelled`.
     Cancelled,
@@ -758,6 +760,16 @@ impl HostSide {
                 }
                 HostReply::Fs { seq, result }
             }
+            (Some((seq, Waiting::File)), Answer::Timeout, _) => {
+                if let Some(held) = self.held.take() {
+                    held.store(true, Ordering::Release);
+                }
+                if let Some(engine) = self.engine_cancel() {
+                    engine.time_out();
+                }
+                let result = Err(FsError::errno(Errno::Canceled));
+                HostReply::Fs { seq, result }
+            }
             (Some((seq, Waiting::Gate)), Answer::Gate(verdict), Some(tools)) => {
                 match tools.gate_answered(verdict) {
                     ToolStep::Tool(_) if time_spent => {
@@ -973,10 +985,10 @@ impl Run {
         self.host.running_calls()
     }
 
-    /// How long the caller may wait on the gate or the tool the last step handed out before
-    /// answering [`Answer::Timeout`]: what is left of the tool's own limit, which its gate and
-    /// the tool share from the call's start, or the run's timeout, whichever comes first.
-    /// `None` when nothing bounds it.
+    /// How long the caller may wait on what the last step handed out before it answers
+    /// [`Answer::Timeout`]. For a gate or a tool it is what is left of the tool's own limit,
+    /// which the two share from the call's start, or the run's timeout, whichever comes first.
+    /// For a file operation it is the run's timeout. `None` when nothing bounds it.
     pub fn wait_limit(&self) -> Option<Duration> {
         self.host.wait_limit()
     }

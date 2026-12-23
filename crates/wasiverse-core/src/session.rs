@@ -199,6 +199,19 @@ pub struct SessionMachine {
     /// The turn under way was given up because the caller's code failed, so the session ends
     /// `error`.
     failed: bool,
+    /// What the session's owner does once the timer has ended it.
+    at_timed_end: Option<AtEnd>,
+}
+
+/// Work done when this is dropped.
+struct AtEnd(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for AtEnd {
+    fn drop(&mut self) {
+        if let Some(work) = self.0.take() {
+            work();
+        }
+    }
 }
 
 impl SessionMachine {
@@ -328,6 +341,7 @@ impl SessionMachine {
             turn_ends_at_lifetime: false,
             opening: Some(opening),
             failed: false,
+            at_timed_end: None,
             close_requested: false,
             abandoned,
             stopping_reason: None,
@@ -415,7 +429,9 @@ impl SessionMachine {
         } else {
             SessionEnd::Idle
         };
-        Expired::Ended(self.mark_ended(reason, ShutdownOutcome::Skipped))
+        let mut released = self.mark_ended(reason, ShutdownOutcome::Skipped);
+        released._at_end = self.at_timed_end.take();
+        Expired::Ended(released)
     }
 
     /// Check idle and lifetime bounds before starting a turn or checkpoint. Only an open session
@@ -703,6 +719,7 @@ impl SessionMachine {
         Released {
             _live: live,
             _grant_guard: grant_guard,
+            _at_end: None,
         }
     }
 
@@ -1013,7 +1030,14 @@ impl SessionMachine {
                 });
                 let reason = if output.cwd_not_entered {
                     let line = String::from_utf8_lossy(&output.stderr);
-                    SessionEnd::CwdNotEntered(line.trim_end().to_string())
+                    let mut line = line.trim_end().to_string();
+                    // The program was told only of an I/O error. What the mount itself said is
+                    // for the caller, who gets no record from a session that did not start.
+                    if let Some(fault) = output.file_record.faults.first() {
+                        let (method, path, error) = (&fault.method, &fault.path, &fault.error);
+                        line.push_str(&format!(" ({method} {path}: {error})"));
+                    }
+                    SessionEnd::CwdNotEntered(line)
                 } else {
                     SessionEnd::Quit
                 };
@@ -1062,6 +1086,7 @@ pub enum Expired {
 pub struct Released {
     _live: Option<LiveInstance>,
     _grant_guard: Option<ActiveGrantGuard>,
+    _at_end: Option<AtEnd>,
 }
 
 /// What [`SessionMachine::begin_close`] did.
@@ -1482,6 +1507,21 @@ impl SharedMachine {
         };
         shared.with(|_| ());
         shared
+    }
+
+    /// Do `work` once the timer has ended the session, on the timer's thread and with none of
+    /// its locks held, so `work` must be short. An end by a call does not do it, since the
+    /// caller knows of that end. A session that has ended already does it now.
+    pub fn at_timed_end(&self, work: impl FnOnce() + Send + 'static) {
+        let work = AtEnd(Some(Box::new(work)));
+        let now = self.with(|m| {
+            if m.phase == SessionPhase::Ended {
+                return Some(work);
+            }
+            m.at_timed_end = Some(work);
+            None
+        });
+        drop(now);
     }
 
     /// The session's number in its timer's queue.

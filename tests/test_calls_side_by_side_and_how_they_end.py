@@ -609,12 +609,30 @@ def test_a_streaming_call_on_a_daemon_thread_ends_cancelled_before_python_shuts_
 
 
 AT_EXIT_WITH_A_BLOCKING_CALL_ON_A_DAEMON_THREAD = r"""
-import atexit, sys, threading
+import atexit, sys, threading, time
+
+kind = sys.argv[1]
+ended = []
+
+
+def look():
+    # A stopped call notes its ending just after wasiverse has let it go.
+    until = time.monotonic() + 5
+    while kind in ("run", "turn", "tool", "waiting tool") and not ended:
+        if time.monotonic() > until:
+            break
+        time.sleep(0.01)
+    print(ended, flush=True)
+
+
+# Handlers run last first, so this one runs once wasiverse's own has.
+atexit.register(look)
+
 import wasiverse
+from wasiverse import Mount, Stat
 from wasiverse.tools import tool
 
 inside = threading.Event()
-ended = []
 LOOP = "while True: print('x' * 64, flush=True)"
 NO_LIMITS = {"timeout_s": None, "max_output_bytes": None}
 
@@ -625,7 +643,29 @@ def seen(chunk):
 
 def host(frame):
     inside.set()
+    if kind == "snapshot and a host that sleeps":
+        time.sleep(0.002)
+    elif kind == "snapshot and a host that computes":
+        until = time.perf_counter() + 0.02
+        while time.perf_counter() < until:
+            pass
     return b""
+
+
+class Slow:
+    # Each call takes a millisecond with Python's lock released.
+
+    def stat(self, path):
+        time.sleep(0.001)
+        return Stat("dir") if path == "/" else Stat("file", size=2)
+
+    def list(self, path):
+        return [("a", "file")]
+
+    def read(self, path):
+        inside.set()
+        time.sleep(0.001)
+        return b"hi"
 
 
 @tool
@@ -654,7 +694,11 @@ def work():
     elif kind == "waiting tool":
         code = "from host import tools; tools.asleep()"
         ended.append(wasiverse.run("python", ["-c", code], tools=[asleep], timeout_s=None).stopped)
-    elif kind == "snapshot":
+    elif kind == "snapshot and a mount":
+        code = "while True: open('/m/a').read()"
+        mounts = [Mount(Slow(), "/m")]
+        wasiverse.make_snapshot("python", code, mounts=mounts, timeout_s=None, max_file_calls=None)
+    elif kind.startswith("snapshot"):
         code = "import _host\nwhile True: _host.call(b'x')"
         wasiverse.make_snapshot("python", code, on_host_call=host, timeout_s=None)
     else:
@@ -664,23 +708,34 @@ def work():
                 inside.set()
 
 
-kind = sys.argv[1]
 threading.Thread(target=work, daemon=True).start()
 inside.wait(120)
 print("exiting", flush=True)
-atexit.register(lambda: print(ended, flush=True))
 """
 
 
-@pytest.mark.parametrize("kind", ["run", "turn", "tool", "waiting tool", "snapshot", "sessions"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "run",
+        "turn",
+        "tool",
+        "waiting tool",
+        "sessions",
+        "snapshot",
+        "snapshot and a host that sleeps",
+        "snapshot and a host that computes",
+        "snapshot and a mount",
+    ],
+)
 def test_a_blocking_call_on_a_daemon_thread_does_not_spoil_the_exit(
     artifacts_ready: Path, kind: str
 ) -> None:
     """Python abandons a daemon thread where it next takes Python's lock, which can be inside
-    wasiverse. The process still exits 0 each time. A run or a turn is stopped first, and has
-    ended as cancelled by the time Python runs its exit handlers. So has a run whose tool never
-    returns."""
-    stopped = "[]" if kind in ("snapshot", "sessions") else "['cancelled']"
+    wasiverse, or inside the caller's code with wasiverse's below it. The process still exits 0
+    each time. A run or a turn is stopped first, and has ended as cancelled once wasiverse's
+    exit handler has run. So has a run whose tool never returns."""
+    stopped = "[]" if kind.startswith("snapshot") or kind == "sessions" else "['cancelled']"
     for _ in range(6):
         assert _child(AT_EXIT_WITH_A_BLOCKING_CALL_ON_A_DAEMON_THREAD, kind) == ["exiting", stopped]
 
@@ -733,6 +788,161 @@ def test_a_blocking_call_on_a_thread_python_waits_for_outlives_the_main_thread(
     assert _child(A_BLOCKING_CALL_THAT_OUTLIVES_THE_MAIN_THREAD, where) == ended
 
 
+A_TOOL_ITS_RUN_GAVE_UP_ON = r"""
+import atexit, threading
+
+ended = []
+done = threading.Event()
+atexit.register(lambda: print(done.wait(5), ended, flush=True))
+
+import wasiverse
+from wasiverse.tools import tool
+
+
+@tool
+def nested() -> int:
+    "Run a program that never ends."
+    ended.append(wasiverse.run("python", ["-c", "while True: pass"], timeout_s=None).stopped)
+    done.set()
+    return 1
+
+
+code = "from host import tools; tools.nested()"
+print(wasiverse.run("python", ["-c", code], tools=[nested], timeout_s=2).stopped, flush=True)
+"""
+
+
+def test_a_call_inside_a_tool_its_run_gave_up_on_ends_cancelled(artifacts_ready: Path) -> None:
+    """The run no longer waits for the tool, so nothing but the exit stops the call inside."""
+    assert _child(A_TOOL_ITS_RUN_GAVE_UP_ON) == ["timeout", "True ['cancelled']"]
+
+
+A_SERVER_THAT_OUTLIVES_THE_MAIN_THREAD = r"""
+import queue, threading
+import wasiverse
+
+asked, answered = queue.Queue(), queue.Queue()
+up = threading.Event()
+
+
+def handler():
+    # Made once and under way as the main thread ends, then again for each request.
+    code = "import time; print('up', flush=True); time.sleep(1); print('down')"
+    done = wasiverse.run("python", ["-c", code], on_output=lambda chunk: up.set())
+    answered.put((done.stopped, done.stdout.split()))
+    session = wasiverse.open_session("python")
+    while True:
+        name = asked.get()
+        try:
+            answered.put(wasiverse.run("python", ["-c", f"print('{name}')"]).stdout.split())
+            answered.put(session.run(f"print('{name} in a session')").stdout.decode().strip())
+        except RuntimeError as e:
+            answered.put(f"RuntimeError: {e}")
+
+
+def serve():
+    threading.Thread(target=handler, daemon=True).start()
+    threading.main_thread().join()
+    print(answered.get(timeout=60), flush=True)
+    asked.put("next")
+    print(answered.get(timeout=60), flush=True)
+    print(answered.get(timeout=60), flush=True)
+
+
+threading.Thread(target=serve).start()
+up.wait(120)
+print("main ends", flush=True)
+"""
+
+
+def test_a_server_whose_main_thread_has_ended_still_makes_calls_on_daemon_threads(
+    artifacts_ready: Path,
+) -> None:
+    """Python lives for as long as a thread it waits for does, and a server on one can have a
+    daemon thread for each request. The end of the main thread stops none of their blocking
+    calls and refuses none."""
+    assert _child(A_SERVER_THAT_OUTLIVES_THE_MAIN_THREAD) == [
+        "main ends",
+        "(None, [b'up', b'down'])",
+        "[b'next']",
+        "next in a session",
+    ]
+
+
+A_PROVIDER_STILL_CALLED_AFTER_THE_WAIT = r"""
+import threading, time
+import wasiverse
+from wasiverse import Mount, Stat
+
+inside = threading.Event()
+
+
+class Slow:
+    def stat(self, path):
+        inside.set()
+        time.sleep(0.01)
+        return Stat("dir")
+
+    def list(self, path):
+        return []
+
+    def read(self, path):
+        raise FileNotFoundError(path)
+
+
+def opens():
+    # Each folder on the way is asked about, so the opening outlasts the exit's wait.
+    deep = "/m" + "/d" * 60
+    while True:
+        wasiverse.open_session("python", mounts=[Mount(Slow(), "/m")], cwd=deep).close()
+
+
+threading.Thread(target=opens, daemon=True).start()
+inside.wait(60)
+print("exiting", flush=True)
+"""
+
+
+def test_no_code_of_the_callers_starts_on_a_thread_python_is_about_to_end(
+    artifacts_ready: Path,
+) -> None:
+    """Sessions that open and close on a daemon thread, one after another, call a mount all the
+    while. The exit lets the call under way end and starts no other, so the process exits 0."""
+    for _ in range(3):
+        assert _child(A_PROVIDER_STILL_CALLED_AFTER_THE_WAIT) == ["exiting"]
+
+
+def test_a_run_whose_watcher_cannot_start_leaves_nothing_behind(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the system's limit of threads the watcher of a cancel event cannot start. The call
+    raises, and the process keeps no hold of the run."""
+    from wasiverse._process import process
+
+    start = threading.Thread.start
+
+    def refuses(thread: threading.Thread) -> None:
+        if thread.name == "wasiverse-cancel-bridge":
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    raised: list[str] = []
+
+    def call() -> None:
+        try:
+            wasiverse.run("python", ["-c", "1"], cancel=threading.Event())
+        except RuntimeError as e:
+            raised.append(str(e))
+
+    before = set(process()._unwaited_runs)
+    monkeypatch.setattr(threading.Thread, "start", refuses)
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    thread.join(60)
+    assert raised == ["can't start new thread"]
+    assert process()._unwaited_runs == before
+
+
 A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS = r"""
 import asyncio, sys, threading
 import wasiverse
@@ -756,27 +966,41 @@ def late():
     asyncio.run(asyncio.wait_for(call(), 60))
 
 
-# What Python calls as the main thread ends.
-process().stop_stepping_runs()
+def blocking():
+    try:
+        wasiverse.run("python", ["-c", "pass"])
+        print("ran")
+    except RuntimeError as e:
+        print("RuntimeError:", e)
+
+
+if sys.argv[2] == "async":
+    # What Python calls as the main thread ends.
+    process().stop_async_runs()
+else:
+    # What Python calls once every thread it waits for has ended.
+    process().shutdown_all()
+    late = blocking
 thread = threading.Thread(target=late, daemon=sys.argv[1] == "daemon")
 thread.start()
 thread.join()
 """
 
 
+@pytest.mark.parametrize("call", ["async", "blocking"])
 def test_a_call_begun_on_a_daemon_thread_as_python_exits_is_refused(
-    artifacts_ready: Path,
+    artifacts_ready: Path, call: str
 ) -> None:
-    """Once the main thread has ended, a daemon thread could be ended by Python inside a new
-    call, so the call is refused. A thread Python waits for still gets its call."""
-    assert _child(A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS, "daemon") == [
+    """Python could end a daemon thread inside a new call, so the call is refused, an async one
+    from the main thread's end on. A thread Python waits for still gets its call."""
+    assert _child(A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS, "daemon", call) == [
         "RuntimeError: cannot start a call on a daemon thread as Python exits"
     ]
-    assert _child(A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS, "waited") == ["ran"]
+    assert _child(A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS, "waited", call) == ["ran"]
 
 
 A_DAEMON_THREADS_CALL_THAT_NEVER_ENDS = r"""
-import asyncio, sys, threading, time
+import asyncio, atexit, sys, threading, time
 import wasiverse
 from wasiverse._process import process
 
@@ -784,7 +1008,7 @@ inside = threading.Event()
 
 
 async def stuck():
-    with process().call_under_way():
+    with process().async_call_under_way():
         inside.set()
         await asyncio.Event().wait()
 
@@ -802,13 +1026,29 @@ def stops():
     threading.Event().wait()
 
 
-target = runs_forever if sys.argv[1] == "running" else stops
+def blocks():
+    with process().call_under_way():
+        inside.set()
+        threading.Event().wait()
+
+
+def after(work):
+    work()
+    print("waited", time.monotonic() - began, flush=True)
+
+
+target = {"running": runs_forever, "stopped": stops, "blocking": blocks}[sys.argv[1]]
 threading.Thread(target=target, daemon=True).start()
 inside.wait(60)
 time.sleep(0.5)
 began = time.monotonic()
-import atexit
-atexit.register(lambda: print("waited", time.monotonic() - began, flush=True))
+if sys.argv[1] == "blocking":
+    # Wasiverse's own exit handler does this wait, and one registered now runs before it.
+    state = process()
+    done = state.shutdown_all
+    state.shutdown_all = lambda: after(done)
+else:
+    atexit.register(lambda: after(int))
 """
 
 
@@ -821,6 +1061,7 @@ def test_a_call_on_a_daemon_thread_that_never_ends_holds_the_exit_only_so_long()
         return float(line.removeprefix("waited "))
 
     assert 4 < waited("running") < 30
+    assert 4 < waited("blocking") < 30
     assert waited("stopped") < 3
 
 

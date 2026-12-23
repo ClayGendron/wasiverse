@@ -292,12 +292,12 @@ async def run_async(call: Call, executor: concurrent.futures.Executor | None) ->
     # Python exits still ends its feed and its answers below.
     under_way = contextlib.ExitStack()
     try:
-        under_way.enter_context(process().call_under_way())
+        under_way.enter_context(process().async_call_under_way())
         starting = loop.run_in_executor(pool, start, call)
         try:
             run = await asyncio.shield(starting)
         except asyncio.CancelledError:
-            await _drive.drain(starting, None)
+            await _mounts.drain(starting, None)
             if starting.done() and not starting.cancelled() and starting.exception() is None:
                 starting.result().close()
             raise

@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 //! PyO3 stable-ABI (`abi3-py311`) native extension module `wasiverse._native`.
 
+mod callers_code;
 mod convert;
 mod front;
 mod front_session;
@@ -54,7 +55,7 @@ fn native_set_tool_threads_delta(delta: i64) -> u64 {
 fn native_set_warning_callback(callback: Option<Py<PyAny>>) {
     wasiverse::internal::on_warning(callback.map(|cb| {
         Box::new(move |category: &str, message: &str| {
-            Python::attach(|py| {
+            callers_code::call(|py| {
                 let _ = cb.bind(py).call1((category, message));
             });
         }) as wasiverse::internal::OnWarning
@@ -359,6 +360,15 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(front::deterministic_preset, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
+    m.add_function(wrap_pyfunction!(callers_code::native_end_callers_code, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        callers_code::native_callers_code_under_way,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        callers_code::native_forget_callers_code,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
