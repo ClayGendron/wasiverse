@@ -1,8 +1,8 @@
 """The eight smaller programs build on the same three hosts as Python: arm64 macOS, arm64 Linux,
-and x86_64 Linux. `guests/download.sh` picks each host's own wasi-sdk and binaryen by its system
-and its processor, and both are pinned in `guests/SHA256SUMS`. The wasi-sdk it picks is the one
-`scripts/line.conf` names for that host, so the two builds compile with the same compiler. An
-Intel Mac is refused in one line.
+and x86_64 Linux. `guests/download.sh` picks each host's own wasi-sdk, binaryen, and Wasmtime by its
+system and its processor, and all are pinned in `guests/SHA256SUMS`. The wasi-sdk it picks is the
+one `scripts/line.conf` names for that host, and the Wasmtime is the one Python's build uses, so
+the two builds use the same tools. An Intel Mac is refused in one line.
 
 The script runs as a copy in a temporary folder, with stand-ins for `uname` and `curl` on its PATH,
 so it reads the host the check names and can reach no network."""
@@ -51,6 +51,12 @@ def line_conf_sdk(key: str) -> str:
     return m[1]
 
 
+def digests(path: Path) -> dict[str, str]:
+    """Each name a file of pins gives, and its digest."""
+    lines = [line.split() for line in path.read_text(encoding="utf-8").splitlines()]
+    return {p[1]: p[0] for p in lines if len(p) >= 2 and not p[0].startswith("#")}
+
+
 def run_download(tmp_path: Path, system: str, machine: str) -> subprocess.CompletedProcess[str]:
     """`guests/download.sh --host-tools`, copied into tmp_path, on a host that says it is
     `system` and `machine`. A curl stand-in fails, so the script fetches nothing."""
@@ -91,10 +97,12 @@ def test_download_picks_the_host_toolchain(tmp_path: Path, key: str) -> None:
     result = run_download(tmp_path, system, machine)
     assert result.returncode == 0, result.stderr
     picked = result.stdout.split()
-    assert len(picked) == 2, f"{key}: expected a wasi-sdk and a binaryen, got {picked}"
-    sdk, binaryen = picked
+    assert len(picked) == 3, f"{key}: expected a wasi-sdk, a binaryen, a wasmtime, got {picked}"
+    sdk, binaryen, wasmtime = picked
     assert sdk == f"{line_conf_sdk(key)}.tar.gz", f"{key}: picks {sdk}"
     assert binaryen.startswith("binaryen-") and binaryen.endswith(".tar.gz"), binaryen
+    pythons = digests(REPO_ROOT / "downloads" / "SHA256SUMS")
+    assert digests(PINS)[wasmtime] == pythons.get(wasmtime), f"{wasmtime}: not Python's"
     names = pinned_names()
     for name in picked:
         assert len(names.get(name, [])) == 1, f"{key}: {name} is not pinned once"
@@ -109,16 +117,8 @@ def test_download_picks_the_host_toolchain(tmp_path: Path, key: str) -> None:
 def test_every_host_links_the_runtime_python_links() -> None:
     """Each host's SDK carries a runtime built on that host's machine; the download replaces it
     with wasi-sdk's host-neutral sysroot and builtins, pinned to the same bytes as Python's."""
-    python_pins = {}
-    for line in (REPO_ROOT / "downloads" / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
-        parts = line.split()
-        if len(parts) == 2:
-            python_pins[parts[1]] = parts[0]
-    ours = {}
-    for line in PINS.read_text(encoding="utf-8").splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and not parts[0].startswith("#"):
-            ours[parts[1]] = parts[0]
+    python_pins = digests(REPO_ROOT / "downloads" / "SHA256SUMS")
+    ours = digests(PINS)
     script = (GUESTS / "download.sh").read_text(encoding="utf-8")
     for name in ("wasi-sysroot-34.0.tar.gz", "libclang_rt-34.0.tar.gz"):
         assert name in ours, f"{name} is not pinned in guests/SHA256SUMS"

@@ -6,6 +6,9 @@ eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1  libclang_rt-34
 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  binaryen-version_133-x86_64-linux.tar.gz  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
 89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8  binaryen-version_133-aarch64-linux.tar.gz  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-aarch64-linux.tar.gz
 ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8  binaryen-version_133-arm64-macos.tar.gz  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-arm64-macos.tar.gz
+a18020674fac4107f329bc9ed720ea9c88e4b30a61e8a527787bcce051123d32  wasmtime-v51.0.0-x86_64-linux.tar.xz  https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz
+a263f34aefad1b24ba4d9ca635ddfea415f4acfe3f3f1bb6d4525c34fc6a7397  wasmtime-v51.0.0-aarch64-linux.tar.xz  https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-linux.tar.xz
+61dd882b44bcf854b301518781f407b9f6db4c6bd157a55f8f44b1f1357f93dc  wasmtime-v51.0.0-aarch64-macos.tar.xz  https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-macos.tar.xz
 96774fce0bc2eb3ba9b984aa36019ab74670ffcd3fd06e8a0cb668ee258c8f2e  byacc-v2_0_20220114.tar.gz  https://github.com/ThomasDickey/byacc-snapshots/archive/refs/tags/v2_0_20220114.tar.gz
 1b354fe6fa0089a959ef912085e7a064236d15a7d3c9e6ce86456c3b87d3f464  onetrueawk-20261106.tar.gz  https://github.com/onetrueawk/awk/archive/refs/tags/20261106.tar.gz
 36f68cc52b5b1188e205cfbd986b81c7d7ecd7aeb2f771304640a1426b0a6dae  freebsd-sed-14.2.0-compile.c  https://raw.githubusercontent.com/freebsd/freebsd-src/c8918d6c7412fce87922e9bd7e4f5c7d7ca96eb7/usr.bin/sed/compile.c

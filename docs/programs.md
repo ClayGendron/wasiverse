@@ -137,6 +137,8 @@ A program loads the files beside it by its own language's rule, through any gran
 - A name that matches two of these files is refused. Name the file with its extension instead.
 - A `.js` name does not load a `.ts` file.
 - An imported `.json` file is parsed as data, with or without `with { type: "json" }`, and a leading byte-order mark is dropped first.
+- `with { type: "text" }` imports any file as its text, and `with { type: "bytes" }` as a `Uint8Array` that cannot be changed. Any other type, and any other attribute, is refused.
+- An `import()` in code given to `eval` or `Function` resolves from the folder of the file the run was given, or from the working directory with `-e`.
 
 **Perl.** `-I <folder>`, `PERL5LIB`, and `use lib` with a path name a folder. `-I.`, `use lib '.'`, `require "./x.pl"`, and `do "./x.pl"` mean the working directory, and they need `cwd`.
 

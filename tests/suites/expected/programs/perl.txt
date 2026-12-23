@@ -1,15 +1,3 @@
-[fault-clock]
-# A fault of the program. POSIX::clock counts nanoseconds in 32 bits, so it is below 0 when a run is
-# 2 seconds old, which a slow machine sees. The sandbox also has no time zones, so 2 more fail.
-shows: tzset
-ext/POSIX/t/time.t 28-29
-
-[fault-empty-name]
-# A fault of the program. An empty file name opens the current folder, where it should name no
-# file.
-shows: isa 'autodie::exception'
-cpan/autodie/t/open.t 14
-
 [other-systems]
 # It is for another system, and says so or needs what only that system has.
 shows: left itself out|FsType|Can't locate Win32|bad salt|telldir
@@ -154,6 +142,7 @@ lib/perl5db.t
 # The sandbox has no time zones, so a change of TZ changes nothing.
 shows: TZ|tzset|-18000
 cpan/Time-Piece/t/02core.t 98
+ext/POSIX/t/time.t 29
 t/op/time.t 71
 
 [unsaid]
@@ -219,20 +208,20 @@ cpan/Encode/t/Unicode_trailing_nul.t
 cpan/ExtUtils-MakeMaker/t/02-xsdynamic.t
 cpan/ExtUtils-MakeMaker/t/03-xsstatic.t
 cpan/ExtUtils-MakeMaker/t/FIRST_MAKEFILE.t 2
-cpan/ExtUtils-MakeMaker/t/INST.t 3
-cpan/ExtUtils-MakeMaker/t/INST_PREFIX.t 3
+cpan/ExtUtils-MakeMaker/t/INST.t 4
+cpan/ExtUtils-MakeMaker/t/INST_PREFIX.t 4
 cpan/ExtUtils-MakeMaker/t/Liblist.t 2
 cpan/ExtUtils-MakeMaker/t/VERSION_FROM.t
 cpan/ExtUtils-MakeMaker/t/WriteEmptyMakefile.t 4
-cpan/ExtUtils-MakeMaker/t/build_man.t 4
+cpan/ExtUtils-MakeMaker/t/build_man.t 5
 cpan/ExtUtils-MakeMaker/t/oneliner.t 1
-cpan/ExtUtils-MakeMaker/t/pm.t 4
-cpan/ExtUtils-MakeMaker/t/postamble.t 3
-cpan/ExtUtils-MakeMaker/t/prereq.t 4
+cpan/ExtUtils-MakeMaker/t/pm.t 5
+cpan/ExtUtils-MakeMaker/t/postamble.t 4
+cpan/ExtUtils-MakeMaker/t/prereq.t 5
 cpan/ExtUtils-MakeMaker/t/prereq_print.t 2
 cpan/ExtUtils-MakeMaker/t/split_command.t
 cpan/ExtUtils-MakeMaker/t/vstrings.t 29
-cpan/ExtUtils-MakeMaker/t/writemakefile_args.t 4
+cpan/ExtUtils-MakeMaker/t/writemakefile_args.t 5
 cpan/Filter-Util-Call/t/call.t
 cpan/Filter-Util-Call/t/rt_54452-rebless.t
 cpan/IO-Compress/t/011-streamzip.t 1
@@ -705,35 +694,27 @@ t/io/shm.t
 t/op/svleak.t
 t/re/regexp_nonull.t
 
-[fault-folders]
-# A fault of the program. After chdir to the folder above, the name of the current folder keeps
-# its "..", and is lost once the folder it went through is removed. File::Path removes a tree in
-# that way, so it stops at a folder in a folder.
-shows: chdir to \.\.|chdir \.\.|non-existent directory|when cwd is
-cpan/Archive-Tar/t/02_methods.t 1
-cpan/AutoLoader/t/01AutoLoader.t 21
-cpan/ExtUtils-Install/t/Install.t 28
-cpan/ExtUtils-Install/t/Installapi2.t 28
-cpan/ExtUtils-MakeMaker/t/fixin.t 24
-cpan/File-Path/t/Path.t 24
-cpan/File-Path/t/taint.t 3
-cpan/File-Temp/t/tempfile.t 27
-cpan/Module-Metadata/t/metadata.t 72
-dist/PathTools/t/cwd.t 20
+[folder-names]
+# WASI has no current folder, so the program keeps the name of one. A folder entered by a link keeps
+# the link's name, and a folder removed while it is the current one still has its name.
+shows: non-existent directory|linktest
+dist/PathTools/t/cwd.t 33
 dist/PathTools/t/cwd_enoent.t 4
-dist/XSLoader/t/XSLoader.t 24
-dist/lib/t/01lib.t 13
-ext/File-Glob/t/basic.t 22
 
 [file-modes]
-# The sandbox keeps no owner, group, or mode for a file, so chmod and chown fail, umask gives
-# nothing, and no file is a command.
-shows: [Ff]unction not implemented|chmod|chown|[Pp]ermission|Can't locate Carp|is a command|expected: '416'|can_write_dir
+# The sandbox keeps no owner, group, or mode for a file, so chmod and chown fail, and no file is a
+# command. File::Path tells of each chmod that fails as it removes a tree.
+shows: [Ff]unction not implemented|chmod|chown|[Pp]ermission|Can't locate Carp|is a command|expected: '416'|can_write_dir|no errors
+cpan/Archive-Tar/t/02_methods.t 218
 cpan/Archive-Tar/t/04_resolved_issues.t 33
+cpan/ExtUtils-Install/t/Install.t 29
+cpan/ExtUtils-Install/t/Installapi2.t 29
 cpan/ExtUtils-Install/t/can_write_dir.t 11
 cpan/ExtUtils-MakeMaker/t/MM_Unix.t 117
 cpan/ExtUtils-MakeMaker/t/eu_command.t 10
-cpan/File-Temp/t/rmtree.t 1
+cpan/File-Path/t/Path.t 144
+cpan/File-Path/t/taint.t 5
+cpan/File-Temp/t/tempfile.t 28
 cpan/IO-Compress/t/109merge-deflate.t 163
 cpan/IO-Compress/t/109merge-gzip.t 163
 cpan/IO-Compress/t/109merge-rawdeflate.t 163
@@ -751,6 +732,7 @@ t/op/tie_fetch_count.t 341
 # The sandbox has no list of users or groups.
 shows: left itself out|tilde expansion
 cpan/File-Path/t/Path_root.t
+ext/File-Glob/t/basic.t 55
 lib/User/
 t/op/grent.t
 t/op/pwent.t
