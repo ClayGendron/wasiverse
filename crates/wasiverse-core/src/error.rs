@@ -124,3 +124,15 @@ pub enum CoreError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+/// The error for `wasm`, whose compile failed with `why`, in words that begin with `what`. The
+/// compiler's own words show the first bytes of a file that is no module at all. A caller may have
+/// named any file of the host's, and the words may reach someone else, so they leave the bytes out.
+#[cfg(feature = "cranelift")]
+pub(crate) fn not_compiled(what: &str, wasm: &[u8], why: &wasmtime::Error) -> CoreError {
+    if wasm.starts_with(b"\0asm") {
+        CoreError::Wasmtime(format!("{what}: {why:#}"))
+    } else {
+        CoreError::Wasmtime(format!("{what}: it is not a WebAssembly module"))
+    }
+}

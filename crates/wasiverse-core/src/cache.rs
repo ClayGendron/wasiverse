@@ -5,6 +5,8 @@
 //! ownership, permission, link-count, and pinned-digest checks have succeeded.
 
 use crate::error::CoreError;
+#[cfg(feature = "cranelift")]
+use crate::error::not_compiled;
 use crate::platform::{
     create_cache_file_if_absent, file_stamp, open_verified_cache_file, verify_existing_cache_dir,
     verify_or_create_cache_dir, write_atomic_cache_file,
@@ -640,7 +642,7 @@ impl ModuleCache {
         #[cfg(feature = "cranelift")]
         {
             let module = Module::new(engine, wasm_bytes).map_err(|e| {
-                CoreError::Wasmtime(format!("failed to compile the WebAssembly file: {e:#}"))
+                not_compiled("failed to compile the WebAssembly file", wasm_bytes, &e)
             })?;
             process().stats.compiled.fetch_add(1, Ordering::Relaxed);
 
@@ -1207,9 +1209,8 @@ impl ArbitraryWasmCache {
 
         #[cfg(feature = "cranelift")]
         {
-            let module = Module::new(engine, wasm_bytes).map_err(|e| {
-                CoreError::Wasmtime(format!("failed to compile arbitrary wasm: {e:#}"))
-            })?;
+            let module = Module::new(engine, wasm_bytes)
+                .map_err(|e| not_compiled("failed to compile arbitrary wasm", wasm_bytes, &e))?;
             process().stats.compiled.fetch_add(1, Ordering::Relaxed);
 
             let weight = wasm_bytes.len().max(1);

@@ -61,16 +61,16 @@ pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Er
     let zip_file = entry
         .file_by_role("stdlib")
         .ok_or_else(|| failed("the Python set has no standard-library zip".to_string()))?;
-    let stdlib = store
-        .verify_file_readonly(entry, zip_file)
+    // The zip is read through the handle its check read, so another file that takes its name
+    // meanwhile is never listed.
+    let (stdlib, file) = store
+        .open_verified(entry, zip_file)
         .map_err(|e| Error::Prepare {
             program: LISTED.to_string(),
             step: crate::PrepareStep::Verify,
             reason: e.to_string(),
         })?;
     let shown = stdlib.path.display();
-    let file = std::fs::File::open(&stdlib.path)
-        .map_err(|e| failed(format!("{shown} cannot be read ({e})")))?;
     let mut zip =
         zip::ZipArchive::new(file).map_err(|e| failed(format!("{shown} cannot be read ({e})")))?;
     list_packages(&mut zip).map_err(|e| failed(format!("{shown}: {e}")))

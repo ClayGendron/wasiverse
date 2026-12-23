@@ -455,6 +455,54 @@ fn compile_out_is_refused_in_a_cache_folder_by_any_spelling() {
     }
 }
 
+/// The file `--wasm` names may be any file of the host's. One that is no WebAssembly module is
+/// refused in words that show none of its bytes, by a run and by a compile.
+#[test]
+fn a_file_that_is_no_module_is_refused_with_none_of_its_bytes() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let secret = tmp.path().join("secret.env");
+    std::fs::write(&secret, "password=hunter2").unwrap();
+    let ran = cmd()
+        .args(["run", "--wasm", secret.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let compiled = compile_to(&secret, &tmp.path().join("x.cwasm"), &[], None);
+    for got in [ran, compiled] {
+        let said = text(&got.stderr);
+        assert_eq!(got.status.code(), Some(1), "{said}");
+        assert!(said.contains("it is not a WebAssembly module"), "{said}");
+        assert!(!said.contains("0x70") && !said.contains("pass"), "{said}");
+    }
+}
+
+/// The folders on the way to `--out` that are not there are made for this user alone, whatever
+/// mask new files get. Many systems let a user's group write a new folder, and a compiled program
+/// is never written where someone else could change it, so a folder made so would be refused.
+#[cfg(unix)]
+#[test]
+fn compile_out_makes_its_folders_for_the_user_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let wasm = tmp.path().join("other.wasm");
+    std::fs::write(&wasm, guest_wasm(7)).unwrap();
+    for mask in ["022", "002", "000"] {
+        let first = tmp.path().join(mask);
+        let out = first.join("deeper").join("x.cwasm");
+        let got = Command::new("sh")
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "sh", mask])
+            .arg(env!("CARGO_BIN_EXE_wasiverse"))
+            .args(["compile", "--wasm", wasm.to_str().unwrap()])
+            .args(["--out", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(got.status.code(), Some(0), "{mask}: {}", text(&got.stderr));
+        for made in [&first, &first.join("deeper")] {
+            let mode = made.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{mask}: {}", made.display());
+        }
+    }
+}
+
 /// A cache folder that does not exist yet is refused by the same rule: `--out` may not make it.
 /// Its nearest existing folder is compared by identity, and the rest of the way by name.
 #[test]

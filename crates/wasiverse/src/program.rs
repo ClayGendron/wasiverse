@@ -936,31 +936,22 @@ mod tests {
     }
 
     /// A start reads nothing of the library's archives, and a file in one is there once asked
-    /// for. Python's archive is inside the library it is served, so the place in that file shows
-    /// whether anything was read. Perl's file is away while the mounts are made.
+    /// for. The library's file holds zeros while the mounts are made and its own bytes from then
+    /// on, so a start that read an archive in it would have failed or served nothing.
     #[test]
     fn a_librarys_archive_is_read_when_the_program_first_asks_for_a_file_in_it() {
-        let (library, at, file) = python_library();
-        let dir = tempfile::TempDir::new().unwrap();
-        let mut place = None;
-        let mounts = library_mounted(dir.path(), "python", &library, |_, handle| {
-            place = Some(handle.try_clone().unwrap());
-        });
-        let place = || std::io::Seek::stream_position(&mut place.as_ref().unwrap()).unwrap();
-        assert_eq!(place(), 0, "Python's library was read at its start");
-        assert!(is_served(&mounts, at, file));
-        assert_ne!(place(), 0);
-
-        let (library, at, file) = perl_library();
-        let dir = tempfile::TempDir::new().unwrap();
-        let away = dir.path().join("away.zip");
-        let mut path = None;
-        let mounts = library_mounted(dir.path(), "perl", &library, |checked, _| {
-            std::fs::rename(checked, &away).unwrap();
-            path = Some(checked.to_path_buf());
-        });
-        std::fs::rename(&away, path.unwrap()).unwrap();
-        assert!(is_served(&mounts, at, file));
+        for (program, (library, at, file)) in
+            [("python", python_library()), ("perl", perl_library())]
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut path = None;
+            let mounts = library_mounted(dir.path(), program, &library, |checked, _| {
+                std::fs::write(checked, vec![0; library.len()]).unwrap();
+                path = Some(checked.to_path_buf());
+            });
+            std::fs::write(path.unwrap(), &library).unwrap();
+            assert!(is_served(&mounts, at, file), "{program}");
+        }
     }
 
     /// The place in the library's file is where some other read left it, and the archive in it is

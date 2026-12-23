@@ -20,6 +20,16 @@ use wasiverse::{RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
 
 use common::empty_wasm;
 
+/// Bytes that are no WebAssembly module may be any file a caller named. They are refused in words
+/// that show none of them.
+#[test]
+fn bytes_that_are_no_module_are_refused_with_none_of_them_shown() {
+    let refused = common::front_door().run_wasm(b"password", &["mine"], RunOptions::default());
+    let said = refused.unwrap_err().to_string();
+    assert!(said.ends_with("it is not a WebAssembly module"), "{said}");
+    assert!(!said.contains("0x70") && !said.contains("pass"), "{said}");
+}
+
 fn reactor() -> Vec<u8> {
     common::node_fixture("session_program.wat")
 }

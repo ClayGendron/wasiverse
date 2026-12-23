@@ -831,7 +831,12 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let walked = walk_host_path(&abs_parent, false, true)?;
         let base = std::fs::canonicalize(&walked.existing_path)?;
         check_ancestor_way(&base)?;
-        std::fs::create_dir_all(&abs_parent)?;
+        // The folders are for this user alone, whatever mask new files get. A mask that lets a
+        // group write them would have them refused as soon as they are made.
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&abs_parent)?;
     }
     let resolved_dir = std::fs::canonicalize(&abs_parent)?;
     check_ancestor_way(&resolved_dir)?;

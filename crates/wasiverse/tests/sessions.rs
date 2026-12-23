@@ -643,16 +643,22 @@ fn a_private_root_lasts_as_long_as_its_session() {
     assert!(plain.private_root().is_none());
 }
 
+/// A standard-library zip that lists the one package `name`.
+fn stdlib_zip(name: &str, version: &str) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let metadata = format!("{name}-{version}.dist-info/METADATA");
+    zip.start_file::<_, ()>(metadata, Default::default())
+        .unwrap();
+    zip.write_all(format!("Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n").as_bytes())
+        .unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
 /// A store holding a `python` entry of a plain module, a standard-library zip with one package,
 /// and the set's MANIFEST, each pinned to the bytes given; the files in `kept` are written.
 fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasiverse {
-    use std::io::Write as _;
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    zip.start_file::<_, ()>("demo-1.0.dist-info/METADATA", Default::default())
-        .unwrap();
-    zip.write_all(b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n")
-        .unwrap();
-    let stdlib = zip.finish().unwrap().into_inner();
+    let stdlib = stdlib_zip("demo", "1.0");
     let guest = empty_wasm();
     let files: [(&str, &str, &[u8]); 3] = [
         ("plain", "python.wasm", &guest),
@@ -692,6 +698,41 @@ fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasivers
         o
     })
     .unwrap()
+}
+
+/// Another file may take the standard library's name between the listing's check and its read.
+/// The listing reads the file it checked, so it never lists what another file holds.
+#[cfg(unix)]
+#[test]
+fn the_package_listing_reads_the_file_it_checked() {
+    let every = ["python.wasm", "python-stdlib.zip", "MANIFEST"];
+    let store = TempDir::new().unwrap();
+    let wv = listing_store(store.path(), b"", &every);
+    let zip = store.path().join("v0.1.0/python/python-stdlib.zip");
+    let good = std::fs::read(&zip).unwrap();
+    let other = stdlib_zip("other", "9.9");
+    let (stop, left) = (std::sync::atomic::AtomicBool::new(false), store.path());
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for bytes in [&other, &good] {
+                    std::fs::write(left.join("next"), bytes).unwrap();
+                    std::fs::rename(left.join("next"), &zip).unwrap();
+                }
+            }
+        });
+        for _ in 0..3000 {
+            let said = match wv.packages("python") {
+                Ok(listed) => listed[0].to_string(),
+                Err(e) => e.to_string(),
+            };
+            if said != "demo 1.0" && !said.contains("SHA-256 mismatch") {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                panic!("{said}");
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
 }
 
 /// The listing finds the Python set as a run does: the guest and the standard-library zip it

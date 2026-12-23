@@ -405,9 +405,8 @@ impl SandboxEngine {
                 ))
             })?;
             engine.precompile_module(wasm_bytes).map_err(|e| {
-                CoreError::Wasmtime(format!(
-                    "precompile_module for target '{target_triple}' failed: {e:#}"
-                ))
+                let what = format!("precompile_module for target '{target_triple}' failed");
+                error::not_compiled(&what, wasm_bytes, &e)
             })
         }
         #[cfg(not(feature = "cranelift"))]
