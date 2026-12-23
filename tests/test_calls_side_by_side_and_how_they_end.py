@@ -608,6 +608,104 @@ def test_a_streaming_call_on_a_daemon_thread_ends_cancelled_before_python_shuts_
         assert out == ["exiting", "['cancelled']"]
 
 
+AT_EXIT_WITH_A_BLOCKING_CALL_ON_A_DAEMON_THREAD = r"""
+import atexit, sys, threading
+import wasiverse
+from wasiverse.tools import tool
+
+inside = threading.Event()
+ended = []
+LOOP = "while True: print('x' * 64, flush=True)"
+NO_LIMITS = {"timeout_s": None, "max_output_bytes": None}
+
+
+def seen(chunk):
+    inside.set()
+
+
+def host(frame):
+    inside.set()
+    return b""
+
+
+@tool
+def nested() -> int:
+    "Run a program inside a tool."
+    ended.append(wasiverse.run("python", ["-c", LOOP], on_output=seen, **NO_LIMITS).stopped)
+    return 1
+
+
+def work():
+    if kind == "run":
+        ended.append(wasiverse.run("python", ["-c", LOOP], on_output=seen, **NO_LIMITS).stopped)
+    elif kind == "turn":
+        session = wasiverse.open_session("python")
+        ended.append(session.run(LOOP, on_output=seen, **NO_LIMITS).stopped)
+    elif kind == "tool":
+        code = "from host import tools; tools.nested()"
+        wasiverse.run("python", ["-c", code], tools=[nested], timeout_s=None)
+    elif kind == "snapshot":
+        code = "import _host; _host.call(b'x')\nwhile True: pass"
+        wasiverse.make_snapshot("python", code, on_host_call=host, timeout_s=None)
+    else:
+        while True:
+            with wasiverse.open_session("python") as session:
+                session.run("1")
+                inside.set()
+
+
+kind = sys.argv[1]
+threading.Thread(target=work, daemon=True).start()
+inside.wait(120)
+print("exiting", flush=True)
+atexit.register(lambda: print(ended, flush=True))
+"""
+
+
+@pytest.mark.parametrize("kind", ["run", "turn", "tool", "snapshot", "sessions"])
+def test_a_blocking_call_on_a_daemon_thread_does_not_spoil_the_exit(
+    artifacts_ready: Path, kind: str
+) -> None:
+    """Python ends a daemon thread where it next takes Python's lock, which can be inside
+    wasiverse. The process still exits 0 each time. A run or a turn is stopped first, and has
+    ended as cancelled by the time Python runs its exit handlers."""
+    stopped = "['cancelled']" if kind in ("run", "turn", "tool") else "[]"
+    for _ in range(6):
+        assert _child(AT_EXIT_WITH_A_BLOCKING_CALL_ON_A_DAEMON_THREAD, kind) == ["exiting", stopped]
+
+
+A_BLOCKING_CALL_THAT_OUTLIVES_THE_MAIN_THREAD = r"""
+import threading, time
+import wasiverse
+
+inside = threading.Event()
+
+
+def work():
+    code = "import time; print('up', flush=True); time.sleep(1); print('down')"
+    done = wasiverse.run("python", ["-c", code], on_output=lambda chunk: inside.set())
+    print(done.stopped, done.stdout.split(), flush=True)
+    print(wasiverse.run("python", ["-c", "print('next')"]).stdout, flush=True)
+
+
+threading.Thread(target=work).start()
+inside.wait(120)
+print("exiting", flush=True)
+"""
+
+
+def test_a_blocking_call_on_a_thread_python_waits_for_outlives_the_main_thread(
+    artifacts_ready: Path,
+) -> None:
+    """Python waits for a thread that is no daemon, so its call is not stopped as the main
+    thread ends, and it can make another."""
+    assert _child(A_BLOCKING_CALL_THAT_OUTLIVES_THE_MAIN_THREAD) == [
+        "exiting",
+        "None [b'up', b'down']",
+        "b'next\\n'",
+    ]
+
+
 A_CALL_BEGUN_ON_A_DAEMON_THREAD_AS_PYTHON_EXITS = r"""
 import asyncio, sys, threading
 import wasiverse
