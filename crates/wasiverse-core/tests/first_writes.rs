@@ -28,11 +28,12 @@ const PROGRAM: &str = r#"(module
   (func (export "shutdown") (result i32) (i32.const 0))
   (func $write (result i32)
     (local $at i32) (local $sum i32)
+    GROW
     (local.set $sum (i32.add (i32.load8_u (i32.const 0)) (i32.load8_u (i32.const 65536))))
     (loop $next
       (i32.store8 (local.get $at) (i32.add (i32.load8_u (local.get $at)) (i32.const 1)))
       (local.set $at (i32.add (local.get $at) (i32.const 4096)))
-      (br_if $next (i32.lt_u (local.get $at) (i32.const 131072))))
+      (br_if $next (i32.lt_u (local.get $at) (i32.const END))))
     (local.get $sum))
   (func (export "run") (result i32)
     (drop (call $call (i32.const 0) (i32.const 2) (i32.const 16) (i32.const 20)))
@@ -57,10 +58,19 @@ fn engine() -> SandboxEngine {
 }
 
 fn program() -> Vec<u8> {
+    program_with("", "", 131_072)
+}
+
+/// The program with a `field` more, whose writes begin with `grow` and end before `end`.
+fn program_with(field: &str, grow: &str, end: usize) -> Vec<u8> {
     let data: String = (0..16)
         .map(|n| format!("(data (i32.const {}) \"\\01\")", n * 65536))
         .collect();
-    wat::parse_str(PROGRAM.replace("DATA", &data)).unwrap()
+    let text = PROGRAM
+        .replace("DATA", &(data + field))
+        .replace("GROW", grow)
+        .replace("END", &end.to_string());
+    wat::parse_str(text).unwrap()
 }
 
 /// How many KiB of the mappings of the file named `file` are the process's own copies.
@@ -84,9 +94,13 @@ fn copied(file: &str) -> usize {
 const OWN: &str = "memfd:wasm-memory-image";
 const SNAPSHOT: &str = "memfd:wasiverse-snapshot";
 
-/// Start the program, and give the run as it waits for the host.
-fn waiting(sandbox: &SandboxEngine, from: Option<&Arc<SnapshotMemory>>) -> StepMachine {
-    let (module, _) = sandbox.load_or_compile_wasm(&program(), None).unwrap();
+/// Start `wasm`, and give the run as it waits for the host.
+fn waiting(
+    sandbox: &SandboxEngine,
+    wasm: &[u8],
+    from: Option<&Arc<SnapshotMemory>>,
+) -> StepMachine {
+    let (module, _) = sandbox.load_or_compile_wasm(wasm, None).unwrap();
     let pre = sandbox.prepare_module(&module, true).unwrap();
     let config = RunConfig {
         entrypoint: Entrypoint::ReactorRun,
@@ -128,7 +142,7 @@ fn copied_at_starts(
     ends_with: u8,
 ) -> Vec<usize> {
     let one = |_| {
-        let run = waiting(sandbox, from);
+        let run = waiting(sandbox, &program(), from);
         let kib = copied(file);
         assert_eq!(finish(run), Termination::Exited(ends_with));
         kib
@@ -143,6 +157,40 @@ fn a_run_starts_with_the_pages_copied_that_the_runs_before_it_wrote() {
     let kib = copied_at_starts(&sandbox, None, OWN, LOOKED_AT + 3, 2);
     assert_eq!(kib[..LOOKED_AT], [0; LOOKED_AT]);
     assert_eq!(kib[LOOKED_AT..], [WRITTEN; 3]);
+}
+
+/// A run's memory may have grown by the time it is looked at, and a later one starts smaller.
+#[test]
+fn a_program_that_grows_its_memory_has_the_pages_copied_that_it_starts_with() {
+    let _alone = alone();
+    let sandbox = engine();
+    let grows = program_with("", "(drop (memory.grow (i32.const 1)))", 17 * 65536);
+    let one = |_| {
+        let run = waiting(&sandbox, &grows, None);
+        let kib = copied(OWN);
+        assert_eq!(finish(run), Termination::Exited(2));
+        kib
+    };
+    let kib: Vec<usize> = (0..LOOKED_AT + 2).map(one).collect();
+    assert_eq!(kib[..LOOKED_AT], [0; LOOKED_AT]);
+    // The program's file ends with the first 4 KiB of the last of the sixteen.
+    assert_eq!(kib[LOOKED_AT..], [15 * 64 + 4; 2]);
+}
+
+/// An engine remembers 64 programs. One that runs now and then is not forgotten for the others.
+#[test]
+fn a_program_that_runs_among_many_others_keeps_its_pages_copied() {
+    let _alone = alone();
+    let sandbox = engine();
+    copied_at_starts(&sandbox, None, OWN, LOOKED_AT, 2);
+    for n in 0..70 {
+        let other = program_with(&format!("(global i32 (i32.const {n}))"), "", 131_072);
+        finish(waiting(&sandbox, &other, None));
+        if n == 40 {
+            assert_eq!(copied_at_starts(&sandbox, None, OWN, 1, 2), [WRITTEN]);
+        }
+    }
+    assert_eq!(copied_at_starts(&sandbox, None, OWN, 1, 2), [WRITTEN]);
 }
 
 #[test]

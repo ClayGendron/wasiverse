@@ -11,11 +11,13 @@ finish, and reported to wasiverse's `running_calls()` when it does.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextvars
 import inspect
 import json
 import queue
 import threading
+import weakref
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -256,24 +258,51 @@ class _ToolThread:
     takes longer than all else a short call does."""
 
     def __init__(self) -> None:
-        self._work: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
+        self._calls: collections.deque[Callable[[], None] | None] = collections.deque()
+        self._more: queue.SimpleQueue[object] = queue.SimpleQueue()
+        # A signal's handler can keep the owner from closing this. The thread is woken then too,
+        # as the owner lets go, with no Python code that a handler could raise in.
+        me = weakref.ref(self, self._more.put)
         thread = threading.Thread(
-            target=self._serve, args=(self._work,), name="wasiverse-tool-call", daemon=True
+            target=self._serve,
+            args=(me, self._calls, self._more),
+            name="wasiverse-tool-call",
+            daemon=True,
         )
         thread.start()
 
     @staticmethod
-    def _serve(calls: queue.SimpleQueue[Callable[[], None] | None]) -> None:
-        while (call := calls.get()) is not None:
-            call()
-            del call  # and what it holds, before the wait for the next one
+    def _serve(
+        me: Callable[[], object],
+        calls: collections.deque[Callable[[], None] | None],
+        more: queue.SimpleQueue[object],
+    ) -> None:
+        """Run each call. Another thread can raise an exception in this one, as some helpers do to
+        end a tool that takes too long, and one may come only after its tool has returned. So a
+        call leaves the line once it is done, and is asked again if it was cut short."""
+        while True:
+            try:
+                while calls:
+                    call = calls[0]
+                    if call is None:
+                        return
+                    call()
+                    del call  # and what it holds, before the wait for the next one
+                    calls.popleft()
+                if me() is None:
+                    return
+                more.get()
+            except BaseException:
+                pass
 
     def run(self, call: Callable[[], None]) -> None:
-        self._work.put(call)
+        self._calls.append(call)
+        self._more.put(None)
 
     def close(self) -> None:
         """End the thread once the call it runs has ended, without waiting for either."""
-        self._work.put(None)
+        self._calls.append(None)
+        self._more.put(None)
 
 
 class _Call:
@@ -286,6 +315,7 @@ class _Call:
         self._lock = threading.Lock()
         self.filled = threading.Event()
         self.outcome: _Outcome | None = None
+        self.began = False
         self.finished = False
         self.abandoned = False
         self.task: Any = None  # the task an awaitable runs as, on the tool loop
@@ -295,18 +325,23 @@ class _Call:
         context = contextvars.copy_context()
 
         def target() -> None:
-            try:
+            # Asked again after it was cut short, it does what is left, and runs no tool twice.
+            if not self.began:
+                self.began = True
                 try:
                     self.outcome = context.run(work)
                 except BaseException as e:
                     self.outcome = _Outcome("answer_tool_failed", False, None, _described(e))
-                self.filled.set()
-            finally:
-                with self._lock:
-                    self.finished = True
-                    if self.abandoned:
-                        self._running.ended()
-                process().adjust_tool_threads(-1)
+            if self.outcome is None:
+                self.outcome = _Outcome("answer_tool_failed", False, None, "it was interrupted")
+            self.filled.set()
+            with self._lock:
+                if self.finished:
+                    return
+                self.finished = True
+                if self.abandoned:
+                    self._running.ended()
+            process().adjust_tool_threads(-1)
 
         process().adjust_tool_threads(1)
         try:

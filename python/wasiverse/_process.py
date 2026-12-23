@@ -95,19 +95,21 @@ class _Process:
         # back, a signal's handler there among it, so each is one step of the list's own.
         self._watchers: list[Watcher] = []
 
-    def take_watcher(self) -> Watcher | None:
-        """The watcher for Ctrl-C that is kept, now the caller's, or None."""
-        try:
-            return self._watchers.pop()
-        except IndexError:
-            return None
+    def kept_watcher(self) -> Watcher | None:
+        """The watcher for Ctrl-C that no call uses, or None."""
+        return self._watchers[0] if self._watchers else None
+
+    def take_watcher(self, watcher: Watcher) -> None:
+        """Keep `watcher` no more. Its new holder has it in hand first, so a signal's handler that
+        raises between the two leaves no watcher that nothing holds."""
+        if watcher in self._watchers:
+            self._watchers.remove(watcher)
 
     def keep_watcher(self, watcher: Watcher) -> bool:
-        """Keep `watcher` for the next call: whether there was room."""
-        if self._watchers or self._exiting:
-            return False
-        self._watchers.append(watcher)
-        return True
+        """Keep `watcher` for the next call: whether it is kept."""
+        if not self._watchers and not self._exiting:
+            self._watchers.append(watcher)
+        return watcher in self._watchers
 
     def load_native(self) -> Any:
         """Lazily import `wasiverse._native` and install the lock-free warning bridge once."""
@@ -344,7 +346,8 @@ class _Process:
             # A close waits for a turn's step, and the step may be in the caller's code. So that
             # code goes on until the sessions are closed.
             self._end_callers_code(max(until, time.monotonic() + _LAST_CODE_WAIT_S))
-        while (watcher := self.take_watcher()) is not None:
+        while (watcher := self.kept_watcher()) is not None:
+            self.take_watcher(watcher)
             watcher.close()
         for ex in executors:
             try:
@@ -446,7 +449,8 @@ def _reset_after_fork() -> None:
     global _STATE
     parent = _STATE
     _STATE = _Process()
-    while (watcher := parent.take_watcher()) is not None:
+    while (watcher := parent.kept_watcher()) is not None:
+        parent.take_watcher(watcher)
         watcher.close(forked=True)
     _STATE._native_mod = parent._native_mod
     if _STATE._native_mod is not None:

@@ -156,6 +156,112 @@ def test_calls_on_the_main_thread_share_one_watcher_for_ctrl_c() -> None:
     assert out.stdout == "True True True\n"
 
 
+# A child in which a Ctrl-C comes as soon as a call hears of signals, and how many watchers the
+# call after it starts. The one that heard of the Ctrl-C may tell of it late, so it serves no more.
+AS_IT_BEGINS = r"""
+import signal, threading
+import wasiverse
+signal.signal(signal.SIGINT, signal.default_int_handler)
+started, start, hear = [], threading.Thread.start, signal.set_wakeup_fd
+def counted(self):
+    started.append(self.name)
+    start(self)
+threading.Thread.start = counted
+def short():
+    return wasiverse.run("jq", ["-n", "1"])
+def heard(fd, **options):
+    before = hear(fd, **options)
+    if options:
+        signal.raise_signal(signal.SIGINT)
+    return before
+def stopped():
+    signal.set_wakeup_fd = heard
+    try:
+        short()
+    except KeyboardInterrupt:
+        return True
+    finally:
+        signal.set_wakeup_fd = hear
+short()
+for _ in range(20):
+    ok = stopped()
+    del started[:]
+    print(ok, short().stopped, started.count("wasiverse-interrupt"), flush=True)
+"""
+
+
+def test_a_ctrl_c_as_a_call_begins_stops_that_call_alone() -> None:
+    out = run_child(AS_IT_BEGINS, timeout=120)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout.splitlines() == ["True None 1"] * 20
+
+
+# A child whose handler raises at each place of a call where Python may run one, which is where a
+# function begins and where one written in C has returned. The call after each says what it left.
+A_HANDLER_THAT_RAISES = r"""
+import collections, os, signal, sys, threading, time
+import wasiverse
+from wasiverse.tools import tool
+class Stop(BaseException):
+    pass
+@tool
+def one() -> int:
+    "Say one."
+    return 1
+def call():
+    code = "from host import tools; print(tools.one())"
+    return wasiverse.run("python", ["-c", code], tools=[one])
+ours = os.path.dirname(wasiverse.__file__)
+places, stop_at = 0, None
+def at(frame, event, arg):
+    global places
+    if event in ("call", "c_return") and frame.f_code.co_filename.startswith(ours):
+        places += 1
+        if places == stop_at:
+            raise Stop
+def traced():
+    global places
+    places = 0
+    sys.setprofile(at)
+    try:
+        call()
+    except Stop:
+        pass
+    finally:
+        sys.setprofile(None)
+def threads():
+    return collections.Counter(thread.name for thread in threading.enumerate())
+def settled():
+    deadline = time.monotonic() + 5
+    while threads() != alone and time.monotonic() < deadline:
+        time.sleep(0.001)
+    return threads() == alone
+call()
+time.sleep(0.5)
+alone = threads()
+fds = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else 0
+traced()
+every = places
+left = []
+for stop_at in range(1, every + 1):
+    traced()
+    # Raised between the call that sets this and the one that keeps the old one, it stays set.
+    signal.set_wakeup_fd(-1)
+    if call().stdout.strip() != b"1" or not settled():
+        left.append(stop_at)
+        break
+grown = len(os.listdir("/proc/self/fd")) - fds if fds else 0
+print(every > 50, left, grown, dict(threads() - alone))
+"""
+
+
+def test_a_handler_that_raises_anywhere_in_a_call_leaves_no_thread() -> None:
+    """A thread that a call kept from closing would stay for the life of the process."""
+    out = run_child(A_HANDLER_THAT_RAISES, timeout=300)
+    assert (out.returncode, out.stderr) == (0, ""), out.stderr[-1500:]
+    assert out.stdout == "True [] 0 {}\n"
+
+
 # A child whose threads have 256 KiB of stack: the program frees a 20,000-deep list, or recurses
 # through __repr__, from a run on such a thread, a session on one, or run_async on an executor
 # of them.

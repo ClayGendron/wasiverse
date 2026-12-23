@@ -17,6 +17,7 @@
 
 use crate::platform::{copy_pages_ahead, written_pages};
 use std::cmp::Reverse;
+use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -83,16 +84,29 @@ impl FirstWrites {
         }
         let chosen = Arc::clone(&self.chosen.lock().unwrap_or_else(PoisonError::into_inner));
         for pages in chosen.iter() {
-            // The memory may be smaller than the one that was looked at.
-            let Some(pages) = memory.get_mut(pages.clone()) else {
+            // The memory may be smaller than those looked at, which had grown by their runs' ends.
+            let end = pages.end.min(memory.len());
+            let Some(pages) = memory.get_mut(pages.start..end) else {
                 break;
             };
-            if copy_pages_ahead(pages).is_err() {
-                self.given_up.store(true, Ordering::Relaxed);
+            if let Err(e) = copy_pages_ahead(pages) {
+                self.failed(&e);
                 break;
             }
         }
         false
+    }
+
+    /// Try no more where the system can never do what was asked. A process with no file number
+    /// left, for one, tries again at a later run.
+    fn failed(&self, e: &io::Error) {
+        use io::ErrorKind::{InvalidInput, NotFound, PermissionDenied, Unsupported};
+        if matches!(
+            e.kind(),
+            InvalidInput | NotFound | PermissionDenied | Unsupported
+        ) {
+            self.given_up.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Whether the run that starts `now` is one to look at.
@@ -116,9 +130,9 @@ impl FirstWrites {
     /// Look at the memory a run leaves.
     pub(crate) fn after_a_run(&self, memory: &[u8]) {
         let mut written = Vec::new();
-        let Ok(page) = written_pages(memory, |n| written.push(n)) else {
-            self.given_up.store(true, Ordering::Relaxed);
-            return;
+        let page = match written_pages(memory, |n| written.push(n)) {
+            Ok(page) => page,
+            Err(e) => return self.failed(&e),
         };
         let mut looked = self.looked.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(last) = written.last()

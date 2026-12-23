@@ -123,6 +123,8 @@ class Watcher:
         self._writer.setblocking(False)
         self.fd = self._writer.fileno()
         self._thread = threading.Thread(target=self._watch, name="wasiverse-interrupt", daemon=True)
+
+    def start(self) -> None:
         self._thread.start()
 
     def _watch(self) -> None:
@@ -141,7 +143,7 @@ class Watcher:
         """End the thread. In a forked child there is none, and the sockets are the parent's too."""
         self._writer.close()
         self._reader.close()
-        if not forked:
+        if not forked and self._thread.ident is not None:
             self._thread.join(timeout=1.0)
 
 
@@ -159,13 +161,21 @@ class _Interrupt:
         self._prev: Any = signal.getsignal(signal.SIGINT)
         self._prev_fd: int | None = None
         self._watcher: Watcher | None = None
+        self._watches = False
 
     def watch(self) -> None:
-        """Take the process's Ctrl-C, which `close` gives back."""
-        self._watcher = watcher = process().take_watcher() or Watcher()
+        """Take the process's Ctrl-C, which `close` gives back. The handler is set first, so each
+        Ctrl-C the watcher hears of is one that this call has marked."""
+        self._watches = True
+        signal.signal(signal.SIGINT, self._on_sigint)
+        self._watcher = watcher = process().kept_watcher()
+        if watcher is None:
+            self._watcher = watcher = Watcher()
+            watcher.start()
+        else:
+            process().take_watcher(watcher)
         watcher.stop = self._stop
         self._prev_fd = signal.set_wakeup_fd(watcher.fd, warn_on_full_buffer=False)
-        signal.signal(signal.SIGINT, self._on_sigint)
 
     def _stop(self) -> None:
         self._cancel()
@@ -179,8 +189,9 @@ class _Interrupt:
         """Give the process's Ctrl-C back. Called again, it does what is left of that."""
         if self._prev_fd is not None:
             signal.set_wakeup_fd(self._prev_fd)
+        if self._watches:
             signal.signal(signal.SIGINT, self._prev)
-        watcher, self._watcher = self._watcher, None
+        watcher = self._watcher
         if watcher is None:
             return
         watcher.stop = None
@@ -188,6 +199,7 @@ class _Interrupt:
         # tell of one, and would then stop the next call it served.
         if self.raised or not process().keep_watcher(watcher):
             watcher.close()
+        self._watcher = None
 
 
 class _Stop:

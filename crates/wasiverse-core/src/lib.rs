@@ -159,12 +159,19 @@ impl SandboxEngine {
     /// What is known of `module` for a run, or for a session. A module that is not remembered may
     /// have a `start` section.
     fn known_start(&self, module: &Module, start_of: StartOf) -> KnownStart {
-        let Ok(known) = self.known_modules.lock() else {
+        let Ok(mut known) = self.known_modules.lock() else {
             return KnownStart::default();
         };
+        // The one asked for last is forgotten last.
+        if let Some(at) = known.iter().position(|k| Module::same(&k.module, module))
+            && at + 1 < known.len()
+            && let Some(this) = known.remove(at)
+        {
+            known.push_back(this);
+        }
         known
-            .iter()
-            .find(|known| Module::same(&known.module, module))
+            .back()
+            .filter(|known| Module::same(&known.module, module))
             .map(|known| KnownStart {
                 is_start_free: known.is_start_free,
                 first_writes: Some(Arc::clone(match start_of {

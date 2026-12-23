@@ -4,15 +4,13 @@ shares with every other run."""
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
 import pytest
-import wasiverse
-from wasiverse.tools import tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
+from tests._hostile_programs import run_child
 from tests._python_program_cases import python, python_json
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
@@ -70,10 +68,19 @@ def test_what_a_program_puts_into_the_start_and_takes_out_is_freed(artifacts_rea
     assert python(LET_GO).stdout == b"True\n"
 
 
-def _own_kib() -> int:
-    """How much of the memory that programs start from this process has copies of its own of. That
-    memory is a part of the compiled program's file, or of one in memory for a program compiled
-    here."""
+# A process that has run nothing else, since the pages that earlier runs wrote are copied ahead for
+# later ones. It says how much of the memory that programs start from it has copies of its own of,
+# as the program runs. That memory is a part of the compiled program's file, or of one in memory
+# for a program compiled there.
+A_SMALL_RUN = r"""
+import re
+from pathlib import Path
+import wasiverse
+from wasiverse.tools import tool
+
+@tool
+def own_kib() -> int:
+    "How much memory is the run's own."
     kib, inside = 0, False
     for line in Path("/proc/self/smaps").read_text("utf-8").splitlines():
         if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
@@ -82,18 +89,14 @@ def _own_kib() -> int:
             kib += int(line.split()[1])
     return kib
 
+code = "import host.tools; print(host.tools.own_kib())"
+print(wasiverse.run("python", ["-c", code], tools=[own_kib]).stdout.decode())
+"""
+
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux says which pages were copied")
 def test_a_small_run_writes_few_of_the_pages_it_starts_from(artifacts_ready: Path) -> None:
     """Each page a run writes is copied for it first, which is most of what a short run costs."""
-
-    @tool
-    def own_kib() -> int:
-        """How much memory is the run's own."""
-        return _own_kib()
-
-    code = "import host.tools; print(host.tools.own_kib())"
-    before = _own_kib()
-    done = wasiverse.run("python", ["-c", code], tools=[own_kib])
-    assert done.exit_code == 0, done
-    assert 100 < int(done.stdout) - before < 1_000
+    out = run_child(A_SMALL_RUN, timeout=120)
+    assert out.returncode == 0, out.stderr[-1500:]
+    assert 100 < int(out.stdout) < 1_000

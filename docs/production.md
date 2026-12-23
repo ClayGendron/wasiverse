@@ -148,7 +148,7 @@ Node and Bun and Rust make, save, and load a snapshot as [Node and Bun](node.md#
 
 A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError`, whose message names the fork and says to make the first call after it or to start the worker with the spawn method.
 
-After its first call that runs a program, a process has threads of wasiverse's own. One keeps time for the limits, and it lives as long as the process. A call that makes a private root may start one more, which removes roots that killed processes left behind, and ends when it is done. Python 3.12 and later warns at `os.fork()` in a process with more than one thread, so a fork after a wasiverse call gives a `DeprecationWarning`. Under `-W error` the warning is an error. The spawn method, or a fork before the first call, avoids both.
+After its first call that runs a program, a process has threads of wasiverse's own. One keeps time for the limits, and it lives as long as the process. In Python, a blocking call on the main thread starts one more, which waits for Ctrl-C and stays for the next such call. A call that makes a private root may start one more, which removes roots that killed processes left behind, and ends when it is done. Python 3.12 and later warns at `os.fork()` in a process with more than one thread, so a fork after a wasiverse call gives a `DeprecationWarning`. Under `-W error` the warning is an error. The spawn method, or a fork before the first call, avoids both.
 
 ## Keep Starts Short
 
@@ -268,7 +268,7 @@ asyncio.run(main())
 
 The memory limit is a limit, not a cost. A program's memory grows only as it asks for more. Plan for the worst case anyway, because a model's code can ask for all of it. Eight runs at once with the default limit of 1 GiB can hold 8 GiB. With a limit of 256 MiB, they hold at most 2 GiB. Add each open session's memory, and the process's own, which holds each program's machine code once.
 
-A `Snapshot` holds its memory in your process until you let go of it, about 40 MiB for one of plain Python. On Linux, without `pooling=True`, the second start from a snapshot of 1 MiB or more makes one more copy, less its zeros, which the later starts share. That copy is one open file of your process, and goes with the `Snapshot`. At most 64 snapshots share their memory at once. A start from any other copies it, as every start on macOS and Windows does. So does every start where a process may not write a file as long as the snapshot, or where Linux is set to refuse more memory than it has (`vm.overcommit_memory` is 2).
+A `Snapshot` holds its memory in your process until you let go of it, about 45 MiB for one of plain Python. On Linux, without `pooling=True`, the second start from a snapshot of 1 MiB or more makes one more copy, less its zeros, which the later starts share. That copy is one open file of your process, and goes with the `Snapshot`. At most 64 snapshots share their memory at once. A start from any other copies it, as every start on macOS and Windows does. So does every start where a process may not write a file as long as the snapshot, or where Linux is set to refuse more memory than it has (`vm.overcommit_memory` is 2).
 
 Measure what a request really uses before you set the limit. Each result carries `peak_memory_bytes`, or `peakMemoryBytes` in Node, the most memory the program held. The command's `--json` prints it too.
 
