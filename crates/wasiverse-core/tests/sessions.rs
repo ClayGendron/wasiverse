@@ -19,6 +19,7 @@ use wasiverse_core::session::{
     TurnConfig, TurnStep, TurnStepFinished,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
+use wasiverse_core::snapshot_memory::SnapshotMemory;
 use wasiverse_core::step::{HostReply, HostRequest, Step};
 use wasiverse_core::wasi_p1::{
     Errno, FileStat, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
@@ -103,7 +104,7 @@ fn a_run_lets_go_of_its_image_once_it_has_started() {
     .unwrap();
     let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
     let pre = sandbox.prepare_module(&module, true).unwrap();
-    let image = Arc::new(vec![7; 65536]);
+    let image = Arc::new(SnapshotMemory::new(vec![7; 65536]));
     let config = RunConfig {
         entrypoint: Entrypoint::ReactorRun,
         host_door_enabled: true,

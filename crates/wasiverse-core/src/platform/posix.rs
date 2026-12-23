@@ -54,6 +54,87 @@ pub fn signal_handler(signum: libc::c_int) -> Option<(usize, bool)> {
     }
 }
 
+/// The piece of a memory that is left out of its file when it holds only zeros.
+#[cfg(target_os = "linux")]
+const MEMORY_FILE_PIECE: usize = 65536;
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub(super) fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
+    use std::os::unix::fs::FileExt;
+    // Said by a file that is never run. Some systems refuse one that does not say it, and one
+    // older than Linux 6.3 refuses the word.
+    const NEVER_RUN: libc::c_uint = 0x0008;
+    let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    let make = |flags| {
+        // SAFETY: the name is a string with a final zero, and the call touches nothing else.
+        let fd = unsafe { libc::memfd_create(c"wasiverse-snapshot".as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call just made `fd`, and nothing else owns it.
+        Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    };
+    let file = make(flags | NEVER_RUN).or_else(|_| make(flags))?;
+    file.set_len(bytes.len() as u64)?;
+    for (n, piece) in bytes.chunks(MEMORY_FILE_PIECE).enumerate() {
+        if piece.iter().any(|b| *b != 0) {
+            file.write_all_at(piece, (n * MEMORY_FILE_PIECE) as u64)?;
+        }
+    }
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+    // SAFETY: `file` is open, and adding seals takes an integer and touches no memory.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
+/// # Safety
+/// As for [`crate::platform::lay_file_over`].
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub(super) unsafe fn lay_file_over(pages: &mut [u8], file: &File) -> io::Result<bool> {
+    // SAFETY: `sysconf` reads a constant of the system.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
+    let whole_pages = page != 0
+        && !pages.is_empty()
+        && (pages.as_ptr() as usize).is_multiple_of(page)
+        && pages.len().is_multiple_of(page);
+    // A page of a mapping past the end of its file ends the process when it is read.
+    if !whole_pages || file.metadata()?.len() != pages.len() as u64 {
+        return Ok(false);
+    }
+    let mut map = |kind: libc::c_int, fd: libc::c_int| {
+        // SAFETY: the range is exactly the whole pages of `pages`, which the caller holds alone,
+        // so no other reference sees them change. The caller promises that they can be read and
+        // written, as the new ones can, and that their maker does not mind which they are. The
+        // file is sealed at this length, so no page of the mapping is past its end and none
+        // changes under a reader.
+        let at = unsafe {
+            libc::mmap(
+                pages.as_mut_ptr().cast(),
+                pages.len(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_FIXED | libc::MAP_PRIVATE | kind,
+                fd,
+                0,
+            )
+        };
+        if at == libc::MAP_FAILED {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    };
+    if map(0, file.as_raw_fd()).is_ok() {
+        return Ok(true);
+    }
+    // The system may have taken the old pages away before it refused the new ones, so empty ones
+    // take their place.
+    map(libc::MAP_ANONYMOUS, -1).map(|()| false)
+}
+
 #[allow(unsafe_code)]
 fn current_euid() -> u32 {
     // SAFETY: `geteuid` has no preconditions and never fails.
@@ -1698,5 +1779,103 @@ mod cache_way_tests {
             said.contains("above' is writable by group or others"),
             "{said}"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod memory_file_tests {
+    use super::{lay_file_over, sealed_memory_file};
+    use std::fs::{File, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::FileExt;
+
+    /// Whole pages on any system the tests run on.
+    const LEN: usize = 4 * 65536;
+
+    /// Call `f` with pages of 9s made for it alone and given back whole.
+    #[allow(unsafe_code)]
+    fn with_pages(f: impl FnOnce(&mut [u8])) {
+        // SAFETY: a new mapping at an address the system chooses, unmapped below once `f` and its
+        // borrow of the pages are over.
+        unsafe {
+            let at = libc::mmap(
+                std::ptr::null_mut(),
+                LEN,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            assert_ne!(at, libc::MAP_FAILED);
+            let pages = std::slice::from_raw_parts_mut(at.cast::<u8>(), LEN);
+            pages.fill(9);
+            f(pages);
+            assert_eq!(libc::munmap(at, LEN), 0);
+        }
+    }
+
+    #[allow(unsafe_code)]
+    fn lay(pages: &mut [u8], file: &File) -> bool {
+        // SAFETY: the pages are `with_pages`'s, made for one test and unmapped whole.
+        unsafe { lay_file_over(pages, file) }.unwrap()
+    }
+
+    fn bytes() -> Vec<u8> {
+        let mut bytes = vec![0; LEN];
+        bytes[1] = 1;
+        bytes[LEN - 1] = 2;
+        bytes
+    }
+
+    #[test]
+    fn a_memory_file_holds_its_bytes_and_takes_no_change() {
+        let bytes = bytes();
+        let mut file = sealed_memory_file(&bytes).unwrap();
+        let mut read = vec![7; LEN];
+        file.read_exact_at(&mut read, 0).unwrap();
+        assert!(read == bytes);
+        assert!(file.write_all(b"x").is_err());
+        assert!(file.set_len(0).is_err());
+        assert!(file.set_len(2 * LEN as u64).is_err());
+    }
+
+    #[test]
+    fn a_write_to_a_laid_page_reaches_neither_the_file_nor_another_mapping() {
+        let bytes = bytes();
+        let file = sealed_memory_file(&bytes).unwrap();
+        with_pages(|one| {
+            with_pages(|other| {
+                assert!(lay(one, &file) && lay(other, &file));
+                assert!(*one == bytes && *other == bytes);
+                one.fill(8);
+                assert!(*other == bytes);
+            });
+        });
+        with_pages(|later| {
+            assert!(lay(later, &file));
+            assert!(*later == bytes);
+        });
+    }
+
+    /// A file the system will not map, and one of another length, leave pages that can be used.
+    #[test]
+    fn a_file_that_cannot_be_laid_leaves_pages_to_copy_into() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        // A mapping reads its file, and this one is open only to be written.
+        let unread = File::create(&path).unwrap();
+        unread.set_len(LEN as u64).unwrap();
+        let short = sealed_memory_file(&bytes()[..LEN / 2]).unwrap();
+        for file in [unread, short] {
+            with_pages(|pages| {
+                assert!(!lay(pages, &file));
+                assert!(pages.iter().all(|b| *b == 9) || pages.iter().all(|b| *b == 0));
+                pages.fill(3);
+                assert!(pages.iter().all(|b| *b == 3));
+            });
+        }
+        // The same file, open to be read, is laid.
+        let read = OpenOptions::new().read(true).open(&path).unwrap();
+        with_pages(|pages| assert!(lay(pages, &read)));
     }
 }

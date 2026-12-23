@@ -216,6 +216,7 @@ impl SessionMachine {
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
         is_start_free: bool,
+        maps_snapshots: bool,
         mut config: SessionConfig,
         mut host_handler: F,
     ) -> Result<Self, CoreError>
@@ -286,7 +287,13 @@ impl SessionMachine {
                         CoreError::Wasmtime(format!("session instantiate failed: {e:#}"))
                     }
                 })?;
-                start_memory(&mut store, &instance, snapshot_image, memory_limit)?;
+                start_memory(
+                    &mut store,
+                    &instance,
+                    snapshot_image,
+                    maps_snapshots,
+                    memory_limit,
+                )?;
                 if is_start_free {
                     let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }

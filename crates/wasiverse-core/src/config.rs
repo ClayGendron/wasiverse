@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Configuration structs and safe defaults for the sandbox engine, runs, sessions, and outputs.
 
+use crate::snapshot_memory::SnapshotMemory;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -200,8 +201,8 @@ pub struct RunConfig {
     /// can emit a structured `too_large` reply; when false, they immediately return `-2`.
     pub yield_oversize_door: bool,
     pub determinism: Determinism,
-    /// Optional raw snapshot linear memory image restored before guest execution.
-    pub snapshot_image: Option<Arc<Vec<u8>>>,
+    /// The snapshot's memory the program starts from.
+    pub snapshot_image: Option<Arc<SnapshotMemory>>,
     /// The guest's working directory, an absolute guest path that a mount of the call's own
     /// serves (`/` always is). The core checks it and sets `PWD`, which the guest enters at its
     /// start; `None` sets nothing, and `env` may never name `PWD` (see [`crate::cwd`]).
@@ -250,7 +251,7 @@ pub struct SessionConfig {
     pub max_host_call_bytes: Option<usize>,
     pub yield_oversize_door: bool,
     pub determinism: Determinism,
-    pub snapshot_image: Option<Arc<Vec<u8>>>,
+    pub snapshot_image: Option<Arc<SnapshotMemory>>,
     pub idle_timeout: Option<Duration>,
     pub lifetime: Option<Duration>,
     pub shutdown_timeout: Duration,

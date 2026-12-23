@@ -6,6 +6,7 @@ use crate::error::CoreError;
 use crate::grants::check_snapshot_dir_against_writable_grants;
 use crate::platform::{open_verified_private_file, write_atomic_private_file};
 use crate::process::process;
+use crate::snapshot_memory::SnapshotMemory;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -125,7 +126,7 @@ struct SnapshotFileHeader {
 /// shares both, since the image can be hundreds of megabytes and the origin holds its code.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    image: Arc<Vec<u8>>,
+    image: Arc<SnapshotMemory>,
     origin: Arc<SnapshotOrigin>,
 }
 
@@ -156,7 +157,7 @@ impl Snapshot {
         origin.memory_sha256 = digest;
         origin.memory_bytes = image.len();
         Ok(Self {
-            image: Arc::new(image),
+            image: Arc::new(SnapshotMemory::new(image)),
             origin: Arc::new(origin),
         })
     }
@@ -177,8 +178,8 @@ impl Snapshot {
         &self.image
     }
 
-    /// The image itself, for a start to read with no copy of its own.
-    pub fn shared_image(&self) -> Arc<Vec<u8>> {
+    /// The image itself, for a start to use with no copy of its own.
+    pub fn shared_image(&self) -> Arc<SnapshotMemory> {
         Arc::clone(&self.image)
     }
 
@@ -358,7 +359,7 @@ impl Snapshot {
             )));
         }
         Ok(Self {
-            image: Arc::new(image),
+            image: Arc::new(SnapshotMemory::new(image)),
             origin: Arc::new(header.origin),
         })
     }

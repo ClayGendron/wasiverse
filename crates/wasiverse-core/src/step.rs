@@ -9,6 +9,7 @@ use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
+use crate::snapshot_memory::SnapshotMemory;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -632,11 +633,13 @@ pub(crate) fn arm_guest_fuel(
 }
 
 /// Count a new instance's memory, and restore the starting image over it when there is one. The
-/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped.
+/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped. `maps`
+/// is [`SnapshotMemory::put_under`]'s.
 pub(crate) fn start_memory(
     store: &mut Store<StoreState>,
     instance: &Instance,
-    image: Option<Arc<Vec<u8>>>,
+    image: Option<Arc<SnapshotMemory>>,
+    maps: bool,
     memory_limit: Option<usize>,
 ) -> Result<(), CoreError> {
     if let Some(mem) = instance.get_memory(&mut *store, "memory") {
@@ -644,7 +647,7 @@ pub(crate) fn start_memory(
         store.data_mut().limiter.record_initial_memory(size);
     }
     if let Some(image) = image {
-        restore_memory_image(store, instance, &image, memory_limit)?;
+        restore_memory_image(store, instance, &image, maps, memory_limit)?;
         crate::process::process()
             .stats
             .snapshot_starts
@@ -657,7 +660,8 @@ pub(crate) fn start_memory(
 fn restore_memory_image(
     store: &mut Store<StoreState>,
     instance: &Instance,
-    image: &[u8],
+    image: &SnapshotMemory,
+    maps: bool,
     memory_limit: Option<usize>,
 ) -> Result<(), CoreError> {
     if !image.len().is_multiple_of(65536) {
@@ -684,17 +688,14 @@ fn restore_memory_image(
             CoreError::SnapshotMismatch(format!("failed growing memory for snapshot: {e:#}"))
         })?;
     }
-    let data = memory.data_mut(&mut *store);
-    let data_len = data.len();
+    let data_len = memory.data_size(&*store);
     if data_len < image.len() {
         return Err(CoreError::SnapshotMismatch(
             "program memory smaller than the snapshot after grow".to_string(),
         ));
     }
-    data[..image.len()].copy_from_slice(image);
-    if data_len > image.len() {
-        data[image.len()..].fill(0);
-    }
+    image.put_under(store, memory, maps)?;
+    memory.data_mut(&mut *store)[image.len()..].fill(0);
     store.data_mut().limiter.record_initial_memory(data_len);
     Ok(())
 }
@@ -959,6 +960,7 @@ impl StepMachine {
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
         is_start_free: bool,
+        maps_snapshots: bool,
         mut config: RunConfig,
     ) -> Result<Self, CoreError> {
         crate::cwd::apply_cwd(config.cwd.as_deref(), &mut config.env, &config.mounts)?;
@@ -1043,7 +1045,13 @@ impl StepMachine {
                     return Ok(run_output(&mut store, term, fuel_opt));
                 }
             };
-            start_memory(&mut store, &instance, snapshot_image, max_memory_bytes)?;
+            start_memory(
+                &mut store,
+                &instance,
+                snapshot_image,
+                maps_snapshots,
+                max_memory_bytes,
+            )?;
 
             let budget = match pre_budget {
                 Some(b) => b,

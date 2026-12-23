@@ -2,8 +2,9 @@
 //! checks, atomic private file creation, and process ID queries.
 //!
 //! All `#[cfg(unix)]` / `#[cfg(windows)]` platform branches and OS FFI `unsafe` calls in the
-//! core crate are confined to this module (and the single `Module::deserialize_open_file` call
-//! in `cache.rs`).
+//! core crate are confined to this module, but for two calls that say why they are sound: the
+//! `Module::deserialize_open_file` in `cache.rs`, and the `lay_file_over` in
+//! `snapshot_memory.rs`.
 
 #[cfg(unix)]
 mod posix;
@@ -58,6 +59,44 @@ pub fn trap_signal_handlers() -> Vec<(&'static str, TrapHandler)> {
     #[cfg(not(unix))]
     {
         Vec::new()
+    }
+}
+
+/// A new file in memory that holds `bytes` and that nothing can change: it is sealed against a
+/// write and against another size, by this process too. It has no name in any folder, a program
+/// this process starts does not get it, and it goes once it is closed and nothing maps it. Only
+/// Linux has such files.
+pub(crate) fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    {
+        posix::sealed_memory_file(bytes)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = bytes;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Lay `file`, from [`sealed_memory_file`] and as long as `pages`, over `pages`, which then read as
+/// the file does. A write to one copies that page and changes no other mapping of the file. The
+/// answer is false when the system would not map it, and then `pages` read as zeros or as they did.
+///
+/// # Safety
+/// - `pages` are private pages of this process that can be read and written, and whoever made them
+///   gives them back to the system and never uses them again as the pages they were.
+/// - After an error `pages` may be gone, and nothing may read or write them.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn lay_file_over(pages: &mut [u8], file: &File) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the caller keeps the same promises.
+        unsafe { posix::lay_file_over(pages, file) }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pages, file);
+        Ok(false)
     }
 }
 

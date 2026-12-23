@@ -156,7 +156,7 @@ A small program can finish in less time than it takes to start. Four habits keep
 
 - **Keep one process.** The first run of a program in a process loads it and reads its files whole to check them. For Python that took 0.7 seconds. On Linux, macOS, and any other Unix, a later run only checks that the files have not changed. A run of `print(1)` then took about 10 milliseconds in Python, 6 in JavaScript, and 1 in Perl. On Windows, every run reads the files whole.
 - **Run each program once before the first request.** The first request then does not pay for that. `wasiverse.run("python", ["-c", "pass"])` is enough for plain runs. A session, and a run from a snapshot, load another file of Python's, so where your requests use one of those, do that once instead.
-- **Put the imports your requests use in a snapshot.** A run that imports pandas took 1.3 seconds from nothing and 10 milliseconds from a snapshot. Each run copies the snapshot's memory, so leave out the packages no request needs.
+- **Put the imports your requests use in a snapshot.** A run that imports pandas took 1.3 seconds from nothing and 10 milliseconds from a snapshot. On Linux, the runs from one snapshot share its memory, and each copies only the parts it writes. On macOS and Windows, and with `pooling=True`, each run copies all of it, so leave out the packages no request needs.
 - **Open a session ahead.** A turn in an open session took less than a millisecond. Where requests must share nothing, give each a session of its own, close it after, and open the next one before it is needed.
 
 ## Limits for Untrusted Code
@@ -228,7 +228,7 @@ out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 
 One process can run many programs at the same time, on threads. How many depends on the kind of call.
 
-- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`.
+- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`. A run from a snapshot starts faster without a pool.
 - **A session.** A session makes its memory when it opens, and takes no slot. There is no fixed number of sessions. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
 - **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. Pass `executor=` with a pool of your own to change the number.
 
