@@ -1,0 +1,33 @@
+diff --git a/lib/matplotlib/__init__.py b/lib/matplotlib/__init__.py
+index ae47101..2a705ac 100644
+--- a/lib/matplotlib/__init__.py
++++ b/lib/matplotlib/__init__.py
+@@ -567,6 +567,15 @@ def _get_config_or_cache_dir(xdg_base_getter):
+     if configdir:
+         # Resolve the path to handle potential issues with inaccessible symlinks.
+         configdir = configdir.resolve()
++        if sys.platform == 'wasi':
++            # A program on WASI has a folder it can write only where its host
++            # gives it one. Without one, this folder is read, if it exists, and
++            # nothing is saved for the next start.
++            try:
++                configdir.mkdir(parents=True, exist_ok=True)
++            except OSError:
++                pass
++            return str(configdir)
+         try:
+             configdir.mkdir(parents=True, exist_ok=True)
+         except OSError as exc:
+diff --git a/lib/matplotlib/font_manager.py b/lib/matplotlib/font_manager.py
+index 0ce5269..dda0747 100644
+--- a/lib/matplotlib/font_manager.py
++++ b/lib/matplotlib/font_manager.py
+@@ -1177,6 +1177,8 @@ def json_dump(data, filename):
+         with cbook._lock_path(filename), open(filename, 'w') as fh:
+             json.dump(data, fh, cls=_JSONEncoder, indent=2)
+     except OSError as e:
++        if sys.platform == 'wasi':  # no folder to write is no fault there
++            return
+         _log.warning('Could not save font_manager cache %s', e)
+ 
+ 

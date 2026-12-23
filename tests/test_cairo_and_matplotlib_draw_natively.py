@@ -1,7 +1,7 @@
 """Drawing in the `python` program: cairocffi draws through the cairo built into the program, its
 text in Matplotlib's DejaVu fonts, and fails by name where the sandbox cannot follow; Matplotlib
 finds its own data, its C++ errors reach Python as native's, and its solvers and contours run on
-one thread.
+one thread; Pillow goes on after a broken JPEG and after a division that overflows.
 """
 
 from __future__ import annotations
@@ -348,3 +348,67 @@ def test_a_broken_jpeg_raises_and_the_next_decodes(artifacts_ready: Path, tmp_pa
         "jpg True\n"
         "savefig JPEG RGB (200, 150)\n"
     )
+
+
+# The lowest 32-bit integer over -1 does not fit in 32 bits, and WebAssembly traps on the
+# instruction that divides them, which ends the run. The second pixel is ordinary arithmetic.
+IMAGE_MATH = """
+from PIL import Image, ImageMath
+low = Image.new("I", (2, 1), -(2**31))
+low.putpixel((1, 0), 7)
+divisor = Image.new("I", (2, 1), -1)
+divisor.putpixel((1, 0), 2)
+for name, compute in {
+    "divide": lambda args: args["a"] / args["b"],
+    "modulo": lambda args: args["a"] % args["b"],
+    "divide by a number": lambda args: args["a"] / -1,
+    "modulo a number": lambda args: args["a"] % -1,
+}.items():
+    out = ImageMath.lambda_eval(compute, a=low, b=divisor)
+    print(name, out.mode, out.getpixel((0, 0)), out.getpixel((1, 0)))
+"""
+
+
+def test_an_image_division_that_overflows_does_not_end_the_run(artifacts_ready: Path) -> None:
+    """ImageMath divides the lowest 32-bit integer by -1, and takes its remainder, in a run that
+    goes on. The quotient stays the lowest integer, and the remainder is 0."""
+    assert printed(python(IMAGE_MATH)) == (
+        "divide I -2147483648 3\n"
+        "modulo I 0 1\n"
+        "divide by a number I -2147483648 -7\n"
+        "modulo a number I 0 0\n"
+    )
+
+
+CHART = """
+import matplotlib, matplotlib.pyplot as plt, os
+plt.bar(["east", "west"], [165, 80])
+plt.show()
+print(matplotlib.rcParams["font.size"], os.path.exists(matplotlib.get_cachedir()))
+"""
+
+
+def test_matplotlib_draws_in_a_run_with_no_folder_to_write(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    """A default run grants no folder. Matplotlib starts there all the same, says nothing, and
+    draws. Settings in a folder that only reads are used, and a folder that can be written keeps
+    the list of fonts for the next start."""
+
+    def drawn(**options: object) -> list[str]:
+        done = wasiverse.run("python", ["-c", CHART], results=True, figures=True, **options)
+        assert (done.exit_code, done.stderr) == (0, b""), done.stderr.decode(errors="replace")
+        images = [d.data["image/png"] for d in done.displays]
+        assert len(images) == 1 and images[0].startswith(b"\x89PNG"), done.displays
+        return done.stdout.decode().split()
+
+    assert drawn() == ["10.0", "False"]
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    (settings / "matplotlibrc").write_text("font.size: 14.0\n", encoding="utf-8")
+    read = wasiverse.Grant(str(settings), "/mpl")
+    assert drawn(grants=[read], env={"MPLCONFIGDIR": "/mpl"}) == ["14.0", "True"]
+    assert [p.name for p in settings.iterdir()] == ["matplotlibrc"]
+    written = wasiverse.Grant(str(settings), "/mpl", writable=True)
+    assert drawn(grants=[written], env={"MPLCONFIGDIR": "/mpl"}) == ["14.0", "True"]
+    assert any(p.name.startswith("fontlist-") for p in settings.iterdir())

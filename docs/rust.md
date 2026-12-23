@@ -412,11 +412,11 @@ fn main() -> Result<(), wasiverse::Error> {
 np.int64(245)
 ```
 
-`Results::Figures` also returns each Matplotlib figure the program shows, as a display whose `image/png` is `DisplayData::Bytes`. Matplotlib needs a folder it can write to. `root: Some(Root::Private)` gives the program a new private folder as `/`, removed when the run ends.
+`Results::Figures` also returns each Matplotlib figure the program shows, as a display whose `image/png` is `DisplayData::Bytes`.
 
 ```rust
 use wasiverse::results::{DisplayData, Results};
-use wasiverse::{Root, RunOptions, Wasiverse};
+use wasiverse::{RunOptions, Wasiverse};
 
 const CODE: &str = r#"
 import matplotlib.pyplot as plt
@@ -428,10 +428,8 @@ plt.show()
 
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
-    // Matplotlib needs a writable folder, and a private root gives it one
     let mut opts = RunOptions::default();
     opts.results = Results::Figures;
-    opts.root = Some(Root::Private);
     let done = wv.run("python", &["-c", CODE], opts)?;
     for display in &done.displays {
         if let Some(DisplayData::Bytes(png)) = display.get("image/png") {
