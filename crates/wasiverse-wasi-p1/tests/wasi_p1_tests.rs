@@ -3453,6 +3453,20 @@ fn normalized_file_times_are_the_fixed_clocks_start_and_never_1970() {
     assert!(FIXED_REALTIME_START_NS > year_1980_ns);
 }
 
+/// A folder holds what is under it, so nothing in it can take its place, a file no more than a
+/// folder. Linux says so before it looks at what the two are.
+#[test]
+fn a_rename_onto_a_folder_that_holds_the_source_is_enotempty() {
+    let fs = MemFs::new(true, 1 << 20);
+    fs.add_file_bytes("d/f", b"f".to_vec());
+    fs.add_file_bytes("d/in/f", b"f".to_vec());
+    for (from, onto) in [("d/f", "d"), ("d/in/f", "d"), ("d/in", "d")] {
+        let refused = fs.rename(from, onto).unwrap_err();
+        assert_eq!(refused.errno, Errno::NotEmpty, "{from} onto {onto}");
+    }
+    assert_eq!(fs.rename("d/none", "d").unwrap_err().errno, Errno::NoEnt);
+}
+
 /// A path call, its paths, and the errno it must give.
 type DotRow = (&'static str, &'static [&'static str], Errno);
 

@@ -174,8 +174,41 @@ const typedGetter = (key) => Object.getOwnPropertyDescriptor(TYPED_ARRAY, key).g
 const viewBuffer = typedGetter("buffer");
 const viewOffset = typedGetter("byteOffset");
 const viewLength = typedGetter("byteLength");
+// "Uint8Array" for one of any realm, a Buffer among them. A Proxy over one, or an object made from
+// its prototype, holds no bytes, and has no such name.
+const typedArrayName = typedGetter(Symbol.toStringTag);
+// Throws for a view with no bytes to read: one whose memory was detached, or one past the end of
+// a resizable buffer that shrank, whose length and offset otherwise read as 0.
+const viewAt = TYPED_ARRAY.at;
+const bufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get;
 const setBytes = TYPED_ARRAY.set;
 const Bytes = Uint8Array;
+
+// Whether `buffer` was detached. Only an ArrayBuffer can shrink; any other buffer whose bytes
+// cannot be read was detached.
+function wasDetached(buffer) {
+  try {
+    return bufferDetached ? bufferDetached.call(buffer) : true;
+  } catch {
+    return true;
+  }
+}
+
+// Whether `value` is a Uint8Array of any realm, a Buffer among them.
+function isBytes(value) {
+  return typedArrayName.call(value) === "Uint8Array";
+}
+
+// What became of the memory of `view`, a view for which `isBytes` holds, or `null` when its bytes
+// are there to read. A view with none left reads as empty, and is never to be taken so.
+function lostMemory(view) {
+  try {
+    viewAt.call(view, 0);
+    return null;
+  } catch {
+    return wasDetached(viewBuffer.call(view)) ? "whose memory was detached" : "whose memory shrank below it";
+  }
+}
 
 // Where the bytes of a view of any realm lie: its buffer, offset, and length, each read once.
 function viewRange(view) {
@@ -202,14 +235,10 @@ function copyOfView(view) {
 // The bytes of a Buffer, as it is, of a Uint8Array, copied, or of text, as UTF-8. Any other value
 // is refused by its type.
 function toBuffer(input) {
-  if (Buffer.isBuffer(input)) return input;
-  if (input instanceof Uint8Array) {
-    // A view whose memory was moved away, by a transfer, has no bytes to read.
-    try {
-      return copyOfView(input);
-    } catch {
-      throw invalid("a Uint8Array whose memory was detached has no bytes to read");
-    }
+  if (isBytes(input)) {
+    const lost = lostMemory(input);
+    if (lost !== null) throw invalid(`a Uint8Array ${lost} has no bytes to read`);
+    return Buffer.isBuffer(input) ? input : copyOfView(input);
   }
   if (typeof input === "string") return Buffer.from(input, "utf8");
   throw invalid(`expected a Buffer, a Uint8Array, or a string, not ${described(input)}`);
@@ -707,6 +736,9 @@ module.exports = {
   fsError,
   FAULT,
   toBuffer,
+  isBytes,
+  lostMemory,
+  wasDetached,
   copyOfView,
   copyOfRange,
   viewRange,

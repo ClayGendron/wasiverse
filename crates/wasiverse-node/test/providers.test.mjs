@@ -905,10 +905,43 @@ testCase("a_buffer_a_provider_detaches_is_named_in_the_fault", () => {
   const { buffer } = files.get("/g");
   structuredClone(buffer, { transfer: [buffer] });
   assert.throws(() => m.read(made, 0, 10), (err) => /for "\/g" was detached/.test(err.message));
+  // The write that failed counts as it was let in, and a close gives all of it back.
+  assert.throws(() => m.write(h, "x".repeat(50_000), 200_000), named, "a write past the end");
   // A close still lets the file go.
   assert.throws(() => m.close(h), named);
   m.close(made, false);
   assert.deepEqual([m.adapter.handles.size, m.budget.usedBytes], [0, 0]);
+});
+
+// A Buffer whose memory was moved to another thread, or cut, reads as empty. Taken so from a
+// provider's `read`, a program that adds to a file would lose what was there.
+testCase("a_buffer_with_no_memory_left_is_a_fault_and_never_an_empty_file", async () => {
+  const taken = () => {
+    const b = Buffer.from(new Uint8Array(8).fill(65).buffer);
+    structuredClone(b.buffer, { transfer: [b.buffer] });
+    return [b, "a Uint8Array whose memory was detached has no bytes to read"];
+  };
+  const cut = () => {
+    const memory = new ArrayBuffer(8, { maxByteLength: 8 });
+    const b = Buffer.from(memory, 4, 4);
+    memory.resize(2);
+    return [b, "a Uint8Array whose memory shrank below it has no bytes to read"];
+  };
+  const here = libraryCopy(false);
+  const open = { Open: { ...CHANGE_REQUESTS.write.Open, path: "/a", open_flags: {}, access: "ReadWrite" } };
+  for (const how of ["sync", "async"]) {
+    for (const [b, why] of [taken(), cut()]) {
+      const provider = { ...returning(undefined), read: () => b };
+      assert.deepEqual(await servedBy(here, provider, open, how), { errno: "Io", message: `read: TypeError: ${why}`, is_fault: true });
+    }
+  }
+  // The program that made a host call reads that the host failed, as after a throw.
+  for (const runner of [runWasm, runWasmAsync]) {
+    for (const [b] of [taken(), cut()]) {
+      const done = await runner(loadWasm("host_door"), ["door"], { onHostCall: () => b });
+      assert.equal(done.stdout.toString("utf8"), "HOST_FAULT");
+    }
+  }
 });
 
 await main();

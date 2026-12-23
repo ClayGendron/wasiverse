@@ -15,6 +15,9 @@ const {
   bigDigits,
   checkPlain,
   toBuffer,
+  isBytes,
+  lostMemory,
+  wasDetached,
   copyOfRange,
   viewRange,
   wholeBuffer,
@@ -90,14 +93,7 @@ function memoryName(key, folder) {
 
 // The engine's own readers of what a value is, which look at the value itself, as no property
 // or prototype of it can say otherwise, and which see a value from another realm as what it is.
-const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype);
 const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
-const typedArrayName = getter(TYPED_ARRAY, Symbol.toStringTag);
-const viewBuffer = getter(TYPED_ARRAY, "buffer");
-// Throws for a view with no bytes to read: one whose memory was detached, or one past the end of
-// a resizable buffer that shrank, whose length and offset otherwise read as 0.
-const viewAt = TYPED_ARRAY.at;
-const bufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached")?.get;
 const mapSize = getter(Map.prototype, "size");
 // A Map's own walk, as it was when the library loaded, so a change to either method after can
 // neither hide a file from a memory source nor add one.
@@ -142,31 +138,17 @@ function refusedKind(value, kind) {
   return claims ? `an object that only claims to be a ${kind}` : named;
 }
 
-// Whether `buffer` was detached. Only an ArrayBuffer can shrink; any other buffer whose bytes
-// cannot be read was detached.
-function wasDetached(buffer) {
-  try {
-    return bufferDetached ? bufferDetached.call(buffer) : true;
-  } catch {
-    return true;
-  }
-}
-
 // Where the bytes of `data`, a Uint8Array of any realm, a Buffer among them, lie, read once, so
 // that a buffer that grows after cannot change what was counted. Any other value, a Proxy over a
 // Uint8Array among them, is refused by what it is. A view with no bytes to read is refused, never
 // read as empty: one whose memory was detached, or one past the end of a resizable buffer that
 // shrank. `what` names `data` in a refusal.
 function viewedRange(data, what) {
-  if (typedArrayName.call(data) !== "Uint8Array") {
+  if (!isBytes(data)) {
     throw invalid(`${what} must be a Buffer, a Uint8Array, or a string, not ${refusedKind(data, "Uint8Array")}`);
   }
-  try {
-    viewAt.call(data, 0);
-  } catch {
-    const why = wasDetached(viewBuffer.call(data)) ? "whose memory was detached" : "whose memory shrank below it";
-    throw invalid(`${what} is a Uint8Array ${why}, which has no bytes to read`);
-  }
+  const lost = lostMemory(data);
+  if (lost !== null) throw invalid(`${what} is a Uint8Array ${lost}, which has no bytes to read`);
   return viewRange(data);
 }
 
@@ -507,7 +489,7 @@ const BYTES_TAKEN = "a Buffer, a Uint8Array, or an array of byte values";
 // over a Uint8Array among them.
 function byteValues(bytes) {
   const refused = (what) => providerFault(`handle: ReadAt's Bytes is ${BYTES_TAKEN}, not ${what}`);
-  if (typedArrayName.call(bytes) === "Uint8Array") {
+  if (isBytes(bytes)) {
     try {
       const { buffer, offset, length } = viewedRange(bytes, "ReadAt's Bytes");
       return Buffer.from(buffer, offset, length);
@@ -1556,6 +1538,13 @@ class PathMountAdapter {
     }
   }
 
+  // Make room for the open file `h` to hold `bytes`. The room is the file's from here on, so a
+  // change that then fails gives it back at the close.
+  _reserve(h, bytes) {
+    this._reserveHandleBytes(h.held, bytes);
+    h.held = bytes;
+  }
+
   // `buf` is the file's bytes, which may be the provider's, and is never changed in place.
   _registerOpened(pathKey, st, buf, fdFlags, wantWrite) {
     const isDir = isDirKind(st);
@@ -1595,7 +1584,9 @@ class PathMountAdapter {
       if (!Number.isSafeInteger(offset) || offset < 0) {
         throw fsErr("invalid write offset", "EINVAL");
       }
-      this._reserveHandleBytes(h.held, Math.max(h.bytes.length, offset + chunk.length));
+      // As on a disk, a write of no bytes changes nothing, wherever it is.
+      if (chunk.length === 0) return { Written: 0 };
+      this._reserve(h, Math.max(h.bytes.length, offset + chunk.length));
       h.bytes.write(chunk, offset);
       this._changed(h);
       return { Written: chunk.length };
@@ -1606,7 +1597,7 @@ class PathMountAdapter {
       if (!Number.isSafeInteger(nextSize) || nextSize < 0) {
         throw fsErr("invalid file size", "EINVAL");
       }
-      this._reserveHandleBytes(h.held, nextSize);
+      this._reserve(h, nextSize);
       h.bytes.resize(nextSize);
       this._changed(h);
       return "Unit";
@@ -1773,14 +1764,21 @@ class PathMountAdapter {
       return "Unit";
     }
     // A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto one that
-    // holds anything ENOTEMPTY. A folder into itself the file layer refuses before this.
+    // holds anything ENOTEMPTY, as is anything onto a folder it is in. A folder into itself the
+    // file layer refuses before this.
     if (kind === "Rename") {
       this._requireWritable("rename");
       const oldPath = normMountPath(p.old_path);
       const newPath = normMountPath(p.new_path);
       const src = yield* this._statOrMissing(oldPath);
-      if (src === null) yield* this._missing(oldPath);
+      if (src === null) {
+        // Linux looks up both folders before it looks for the name.
+        yield* this._parentIsFolder(oldPath);
+        if (parentOf(newPath) !== parentOf(oldPath)) yield* this._parentIsFolder(newPath);
+        throw fsErr("missing", "ENOENT");
+      }
       if (newPath === oldPath) return "Unit";
+      if (oldPath.startsWith(`${newPath}/`)) throw fsErr("folder not empty", "ENOTEMPTY");
       const dst = yield* this._statOrMissing(newPath);
       if (dst === null) {
         // The folder that holds the source is one, since the source is in it.

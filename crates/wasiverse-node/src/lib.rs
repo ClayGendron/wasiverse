@@ -638,12 +638,9 @@ fn step_on_worker(
                 "a worker panicked during a run or turn",
             ))
         });
-        if !guard.is_env_alive() {
-            deferred.reject(coded_error(
-                "ERR_WASIVERSE_RUNTIME",
-                "the Node environment closed during a run or turn",
-            ));
-        } else {
+        // An environment that has ended, or that ends as it waits for this step, has let go of
+        // the promise already, and touching it would end the process.
+        if guard.is_env_alive() {
             match outcome {
                 Ok(message) => deferred.resolve(move |env| message.into_object(&env)),
                 Err(e) => deferred.reject(e),

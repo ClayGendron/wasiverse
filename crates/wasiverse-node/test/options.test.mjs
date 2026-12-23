@@ -170,6 +170,15 @@ testCase("the_small_mistakes_of_a_caller_are_refused_with_a_code", async () => {
       coded("stdin is a Uint8Array whose memory was detached, which has no bytes to read")
     );
     assert.throws(() => deterministic(detached()), coded(gone));
+    // An object that only claims to be a Buffer holds no bytes, and the addon never sees it.
+    for (const claims of [Object.create(Buffer.prototype), new Proxy(Buffer.from("x"), {})]) {
+      assert.throws(() => wv.runWasm(claims, ["0"]), coded("wasm must be a Buffer, a Uint8Array, or a file's path"));
+      await assert.rejects(wv.runWasmAsync(claims, ["0"]), coded("wasm must be a Buffer, a Uint8Array, or a file's path"));
+    }
+    // A Buffer with no bytes left to read is refused as any other view of them is.
+    const buffer = Buffer.from(new Uint8Array(8).buffer);
+    structuredClone(buffer.buffer, { transfer: [buffer.buffer] });
+    assert.throws(() => wv.runWasm(buffer, ["0"]), coded(gone));
     assert.throws(() => wv.run("toy", [], { entrypoint: "command" }), coded("unknown option 'entrypoint'"));
     assert.throws(() => wv.run("toy", [], { allowHostCall: true }), coded("unknown option 'allowHostCall'"));
     const limit = (name) => coded(`${name} must be positive, or null for no limit`);
@@ -972,7 +981,6 @@ testCase("a_throw_from_the_caller_s_code_is_a_refusal_that_names_the_option", as
     ["signal", run({ signal: { get aborted() { throw mine; } } })],
     ["determinism.seed", run({ determinism: { seed: trapped(new Uint8Array(32), "getPrototypeOf") } })],
     ["root", run({ root: trapped({}, "getPrototypeOf") })],
-    ["wasm", () => runWasm(trapped(new Uint8Array(8), "getPrototypeOf"), ["m"])],
     ["importPath", () => wv.run("python", [], { importPath: trapped(["/x"], "get") })],
     ["packages", () => wv.makeSnapshot("python", { packages: trapped(["x"], "get") })],
     ["snapshot", () => wv.run("python", [], { snapshot: trapped({}, "get", "getPrototypeOf") })],
@@ -984,6 +992,13 @@ testCase("a_throw_from_the_caller_s_code_is_a_refusal_that_names_the_option", as
     assert.deepEqual([err.code, err.message], [ERROR_CODES.INVALID, named + " cannot be read: Error: mine"]);
     assert.equal(err.cause, mine, named);
   }
+  // A module is told by what holds its bytes, which asks nothing of the caller's object, so no
+  // trap runs and nothing is thrown.
+  throwsWith(
+    () => runWasm(trapped(new Uint8Array(8), "getPrototypeOf", "get", "has"), ["m"]),
+    ERROR_CODES.INVALID,
+    "wasm must be a Buffer, a Uint8Array, or a file's path"
+  );
   // A Proxy whose traps answer for an array is that array.
   const told = new Proxy([], {
     get: (_, key) => (key === "length" ? 1 : key === "0" ? "m" : undefined),

@@ -859,6 +859,9 @@ impl HandleFs for MemFs {
             if target_ino == old_ino {
                 return Ok(());
             }
+            if guard.is_ancestor_of(target_ino, old_parent) {
+                return Err(FsError::errno(Errno::NotEmpty));
+            }
             match guard.inodes.get(&target_ino) {
                 Some(Inode {
                     kind: NodeKind::Dir(children),

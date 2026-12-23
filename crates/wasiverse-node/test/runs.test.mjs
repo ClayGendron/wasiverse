@@ -788,6 +788,39 @@ testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async 
   assert.equal(after.stdout.readUInt32LE(0), 19900);
 });
 
+// A worker that ends waits five seconds for what it has under way, and a compile can take longer.
+// The answer then comes with no JavaScript left to give it to, and the process lives.
+testCase("a_step_that_outlasts_its_worker_by_far_never_aborts_the_process", () => {
+  if (process.versions.bun) return;
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  if (typeof native.plantWait !== "function") {
+    assert.notEqual(process.env.WASIVERSE_REQUIRE_PLANTED_PANIC, "1", "the addon has no plantWait");
+    return;
+  }
+  const script = `
+    import { createRequire } from "node:module";
+    import { Worker } from "node:worker_threads";
+    const require = createRequire(${JSON.stringify(CJS_PATH)});
+    const wasm = ${JSON.stringify(path.join(tmpWasmDir, "exit_code.wasm"))};
+    const { runWasmAsync } = require(${JSON.stringify(CJS_PATH)});
+    // The pool of workers belongs to the process, and this run keeps it.
+    await runWasmAsync(wasm, ["0"]);
+    const worker = new Worker(
+      \`const [cjs, wasm] = require("node:worker_threads").workerData;
+      const { runWasmAsync } = require(cjs);
+      require("node:module").createRequire(cjs)("./wasiverse.node").plantWait("step", 6500);
+      runWasmAsync(wasm, ["0"]);
+      setTimeout(() => process.exit(5), 100);\`,
+      { eval: true, execArgv: [], workerData: [${JSON.stringify(CJS_PATH)}, wasm] }
+    );
+    const code = await new Promise((resolve) => worker.once("exit", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const after = await runWasmAsync(wasm, ["0"]);
+    console.log(JSON.stringify([code, after.exitCode]));
+  `;
+  assert.deepEqual(runChild(script, 60_000), [5, 42]);
+});
+
 // A module's path that cannot be read is refused with the library's code, as a catalog file that
 // cannot be read is, and the system's error is kept as its cause.
 testCase("a_module_path_that_cannot_be_read_is_refused_with_a_code", async () => {

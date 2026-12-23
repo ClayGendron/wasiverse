@@ -297,7 +297,7 @@ console.log(answers.length, "answers, the last", answers[19]);
 
 ## A WebAssembly File of Your Own
 
-`runWasm` and `runWasmAsync` run a WebAssembly file of your own, from its bytes or its path. The file is trusted to compile, as [The Sandbox](sandbox.md#limits) explains. It starts at `_start` unless `entrypoint` names another place. `"reactor"` calls its `run` export, and any other name calls the export of that name.
+`runWasm` and `runWasmAsync` run a WebAssembly file of your own, from its bytes or its path. The file is trusted to compile, as [The Sandbox](sandbox.md#limits) explains. It starts at `_start` unless `entrypoint` names another place. `"reactor"` calls its `run` export, and any other name calls the export of that name. Neither `signal` nor `timeoutMs` ends the read of a file given by its path, so give a path on a disk, and not a named pipe or a slow network share.
 
 ```js
 import { runWasm } from "wasiverse";

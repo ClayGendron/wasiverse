@@ -121,14 +121,21 @@ def _check_remove(path: str, folder: bool) -> _Lookups:
 
 def _check_rename(src: str, dst: str) -> _Lookups:
     """A file onto a folder is EISDIR, a folder onto a file ENOTDIR, and a folder onto one that
-    holds anything ENOTEMPTY. A folder into itself the file layer refuses before this."""
+    holds anything ENOTEMPTY, as is anything onto a folder it is in. A folder into itself the
+    file layer refuses before this."""
     st, err = yield ("stat", src)
     if err == Errno.ENOENT:
-        return (yield from _missing(src))
+        # Linux looks up both folders before it looks for the name.
+        err = yield from _parent_is_folder(src)
+        if err is None and _parent(dst) != _parent(src):
+            err = yield from _parent_is_folder(dst)
+        return Errno.ENOENT if err is None else err
     if err is not None:
         return err
     if dst == src:
         return None
+    if src.startswith(f"{dst}/"):
+        return Errno.ENOTEMPTY
     dst_st, err = yield ("stat", dst)
     if err == Errno.ENOENT:
         # The folder that holds the source is one, since the source is in it.
@@ -739,8 +746,11 @@ class _PathMountAdapter:
         pos = st.size if req["append"] or st.append else int(req["offset"])
         if pos < 0:
             return _err_reply(seq, Errno.EINVAL)
+        if not data:
+            # As on a disk, a write of no bytes changes nothing, wherever it is.
+            return {"seq": seq, "kind": "fs", "reply": "written", "written": 0}
         end = pos + len(data)
-        if data and end > st.size:
+        if end > st.size:
             if not self.rec.try_reserve(st.held, end):
                 return _err_reply(seq, Errno.EFBIG)
             st.held = end

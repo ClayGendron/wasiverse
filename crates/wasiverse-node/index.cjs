@@ -15,6 +15,7 @@ const {
   normalizeError,
   errorMessageOf,
   toBuffer,
+  isBytes,
   wholeBuffer,
   fromBase64,
   normalizeU64Opt,
@@ -1243,7 +1244,7 @@ function checkWasiverseOptions(options) {
 function moduleOf(wasm) {
   if (typeof wasm === "string") return wasm;
   return reading("wasm", () => {
-    if (Buffer.isBuffer(wasm) || wasm instanceof Uint8Array) return toBuffer(wasm);
+    if (isBytes(wasm)) return toBuffer(wasm);
     throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
   });
 }
