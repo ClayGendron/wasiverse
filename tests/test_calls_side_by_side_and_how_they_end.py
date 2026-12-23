@@ -1065,6 +1065,132 @@ def test_a_call_on_a_daemon_thread_that_never_ends_holds_the_exit_only_so_long()
     assert waited("stopped") < 3
 
 
+A_SHUTDOWN_THAT_NEVER_ENDS_ON_A_DAEMON_THREAD = r"""
+import sys, threading, time
+import wasiverse
+from wasiverse import Errno, Mount, Stat
+from wasiverse._process import process
+
+inside = threading.Event()
+
+
+class Stuck:
+    def stat(self, path):
+        return Stat("dir") if path == "/" else Errno.ENOENT
+
+    def list(self, path):
+        return []
+
+    def read(self, path):
+        return Errno.ENOENT
+
+    def write(self, path, data):
+        if data:
+            inside.set()
+            threading.Event().wait()
+
+    def mkdir(self, path):
+        return Errno.EROFS
+
+    remove = rmdir = mkdir
+
+    def rename(self, old, new):
+        return Errno.EROFS
+
+
+def work():
+    s = wasiverse.open_session("python", mounts=[Mount(Stuck(), "/m", writable=True)])
+    s.run("import atexit\natexit.register(lambda: open('/m/x', 'w').write('late'))")
+    s.close() if sys.argv[1] == "close" else s.run("exit()")
+
+
+threading.Thread(target=work, daemon=True).start()
+inside.wait(60)
+done = process().shutdown_all
+
+
+def timed():
+    began = time.monotonic()
+    done()
+    print("waited", time.monotonic() - began, flush=True)
+
+
+process().shutdown_all = timed
+"""
+
+
+@pytest.mark.parametrize("how", ["close", "quit"])
+def test_a_shutdown_on_a_daemon_thread_that_never_ends_holds_the_exit_only_so_long(
+    artifacts_ready: Path, how: str
+) -> None:
+    """A session ends on a daemon thread, and a mount never answers its shutdown. The exit asks
+    the session to close as it does every open one, waits for the thread in it a few seconds,
+    and goes on. The process ends with its own exit code."""
+    (line,) = _child(A_SHUTDOWN_THAT_NEVER_ENDS_ON_A_DAEMON_THREAD, how)
+    assert 4 < float(line.removeprefix("waited ")) < 30
+
+
+A_WAIT_ON_A_TOOL_AS_THE_MAIN_THREAD_ENDS = r"""
+import asyncio, atexit, sys, threading, time
+import wasiverse
+from wasiverse.tools import tool
+
+kind, thread = sys.argv[1:]
+inside = threading.Event()
+
+
+def say(line):
+    # In one write, since two threads may say something at once.
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+@tool
+async def holds() -> int:
+    "Never answers."
+    inside.set()
+    await asyncio.Event().wait()
+
+
+async def gate(call):
+    if kind == "gate":
+        inside.set()
+        await asyncio.Event().wait()
+    return True
+
+
+CODE = "from host import tools\ntools.holds()"
+
+
+async def main():
+    if kind == "session":
+        s = wasiverse.open_session("python", tools=[holds], timeout_s=None)
+        r = await s.run_async(CODE)
+    else:
+        r = await wasiverse.run_async(
+            "python", ["-c", CODE], tools=[holds], gate=gate, timeout_s=None
+        )
+    say(r.stopped)
+
+
+threading.Thread(target=asyncio.run, args=(main(),), daemon=thread == "daemon").start()
+inside.wait(60)
+began = time.monotonic()
+atexit.register(lambda: say("quick" if time.monotonic() - began < 3 else "slow"))
+"""
+
+
+@pytest.mark.parametrize("thread", ["daemon", "waited"])
+@pytest.mark.parametrize("kind", ["run", "gate", "session"])
+def test_an_async_call_that_waits_on_a_tool_is_stopped_as_the_main_thread_ends(
+    artifacts_ready: Path, kind: str, thread: str
+) -> None:
+    """An async call waits on a tool or a gate that never answers as the main thread ends. The
+    stop ends that wait, so the call ends `cancelled` at once and the process exits, whether the
+    call is on a daemon thread or on one Python waits for."""
+    assert _child(A_WAIT_ON_A_TOOL_AS_THE_MAIN_THREAD_ENDS, kind, thread) == ["cancelled", "quick"]
+
+
 AT_EXIT_FROM_THE_MAIN_LOOP = r"""
 import asyncio, sys, threading
 import wasiverse

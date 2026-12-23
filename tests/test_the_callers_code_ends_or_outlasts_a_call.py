@@ -14,6 +14,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -464,3 +465,87 @@ def test_only_an_end_no_call_made_lets_go_of_the_staged_bytes_on_a_thread_of_its
     gc.collect()
     time.sleep(0.3)
     assert started and set(started) == {threading.current_thread().name}
+
+
+@pytest.mark.parametrize("provider", ["def", "async def"])
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_a_call_whose_executor_takes_no_more_work_closes_its_files(
+    artifacts_ready: Path, kind: str, provider: str
+) -> None:
+    """The caller shuts its own executor down while a call steps on it, so the call can take no
+    further step. It ends with Python's error for that, and each open file is still closed with
+    no commit, once."""
+    source = StagingHandles("") if provider == "def" else AsyncStagingHandles("")
+    code = TWO_FILES_LEFT_OPEN + "print('open', flush=True)\nwhile True: pass"
+    pool = ThreadPoolExecutor(1)
+    options: dict[str, Any] = {"executor": pool, "on_output": lambda _: pool.shutdown(wait=False)}
+
+    async def main() -> None:
+        if kind == "run":
+            await wasiverse.run_async("python", ["-c", code], mounts=_mount(source), **options)
+        else:
+            s = wasiverse.open_session("python", mounts=_mount(source))
+            await s.run_async(code, **options)
+
+    with pytest.raises(RuntimeError, match="cannot schedule new futures after shutdown"):
+        asyncio.run(main())
+    assert _closes(source) == CLOSED_ONCE, source.log
+
+
+OUTLASTS_THE_EXITS_WAIT = """
+import asyncio, sys, threading, time
+import wasiverse
+from wasiverse import _process
+from tests.test_python_session_endings import TWO_FILES_LEFT_OPEN, AsyncStagingHandles
+
+inside = threading.Event()
+_process._EXIT_WAIT_S = 0.3
+
+
+class Slow(AsyncStagingHandles):
+    async def write(self, handle, data, **how):
+        if self.staged[handle][0] == "/b.txt":
+            inside.set()
+            await asyncio.sleep(1.5)
+        return await super().write(handle, data, **how)
+
+
+source = Slow("")
+mounts = [wasiverse.Mount(source, "/w", writable=True)]
+
+
+async def main():
+    if sys.argv[1] == "run":
+        await wasiverse.run_async("python", ["-c", TWO_FILES_LEFT_OPEN], mounts=mounts)
+    else:
+        await wasiverse.open_session("python", mounts=mounts).run_async(TWO_FILES_LEFT_OPEN)
+
+
+def work():
+    try:
+        asyncio.run(main())
+    except RuntimeError as e:
+        print("RuntimeError", e, flush=True)
+    print([e for e in source.log if e[0] == "close"], flush=True)
+
+
+threading.Thread(target=work, daemon=True).start()
+inside.wait(60)
+threading.Thread(target=time.sleep, args=(5,)).start()
+"""
+
+
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_an_async_call_that_outlasts_the_wait_of_the_exit_closes_its_files(
+    artifacts_ready: Path, kind: str
+) -> None:
+    """A daemon thread's call is in an `async def` mount as the main thread ends, and is there
+    for longer than the exit waits, while another thread keeps Python alive. No executor takes
+    its next step by then, so it raises Python's error, and closes its files first."""
+    done = subprocess.run(
+        [sys.executable, "-c", OUTLASTS_THE_EXITS_WAIT, kind], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    raised, closes = done.stdout.splitlines()
+    assert raised.startswith("RuntimeError"), done.stdout
+    assert closes == str(CLOSED_ONCE), done.stdout

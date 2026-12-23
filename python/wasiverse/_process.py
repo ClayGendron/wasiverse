@@ -317,7 +317,9 @@ class _Process:
         try:
             for s in sessions:
                 try:
-                    s.close()
+                    # A daemon thread may be in this session's shutdown, in a mount's method
+                    # that never returns.
+                    s._close(within_s=max(0.0, until - time.monotonic()))
                 except Exception:
                     pass
         finally:

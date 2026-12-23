@@ -400,12 +400,18 @@ impl NativeDoorSession {
     }
 
     /// End the session, running the program's own shutdown within the session's bound. It waits,
-    /// with Python's lock released, for a step or a shutdown under way on another thread; from
-    /// the thread doing it, it records the close and returns. What went wrong on the mounts as
+    /// with Python's lock released, for a step or a shutdown under way on another thread, and no
+    /// longer than `within_s` when that is given; from the thread doing it, it records the close
+    /// and returns. What went wrong on the mounts as
     /// this call ran the shutdown comes back as a turn's record does, or `None` when nothing
     /// did.
-    fn close(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let record = self.with(py, |s| Ok(wasiverse::internal::close(s)))?;
+    #[pyo3(signature = (within_s=None))]
+    fn close(&self, py: Python<'_>, within_s: Option<f64>) -> PyResult<Option<Py<PyAny>>> {
+        let longest = match within_s {
+            Some(secs) => crate::front::seconds_of("within_s", secs)?,
+            None => std::time::Duration::MAX,
+        };
+        let record = self.with(py, |s| Ok(wasiverse::internal::close(s, longest)))?;
         if record.faults.is_empty() && record.refused.is_empty() {
             return Ok(None);
         }

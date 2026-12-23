@@ -508,7 +508,7 @@ class Session:
             pool = executor if executor is not None else process().get_executor()
             await self._dispatcher.leave_async(native.leave, pool)
         except RuntimeError:
-            # Python is exiting and its executors take no more work: `_leave` does it all.
+            # Python is exiting and starts no more threads either: `_leave` does it all.
             pass
 
     def _door_abort(
@@ -621,7 +621,9 @@ class Session:
         each write of the shutdown's that a mount failed to take, since a close returns nothing."""
         self._close()
 
-    def _close(self) -> None:
+    def _close(self, within_s: float | None = None) -> None:
+        """Close the session. Another thread's step or shutdown is waited for, no longer than
+        `within_s` when that is given."""
         native = self._native
         if native is None:
             return
@@ -640,12 +642,15 @@ class Session:
             if active is not None:
                 active.set()
             try:
-                record = native.close()
+                record = native.close(within_s)
             finally:
                 active = self._active_turn_cancel
                 if active is not None:
                     active.set()
-                self._let_go_of(native)
+                # A wait that was cut short leaves the session to the thread still in it, whose
+                # shutdown may yet ask for the files the mounts' adapters hold.
+                if within_s is None or native.wait_ended(0.0) is not None:
+                    self._let_go_of(native)
         lost = [] if record is None else _failures(_run.file_record(record))
         if lost:
             more = f", and {len(lost) - 5} more" if len(lost) > 5 else ""

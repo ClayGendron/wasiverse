@@ -163,7 +163,9 @@ class _Interrupt:
 
 
 class _Stop:
-    """How Python's exit stops a blocking run: the program, and the wait for a tool of its."""
+    """How Python's exit stops a run, from the thread the exit is on: the program, and the wait
+    for a gate or a tool of its. That wait looks at the tools' event by itself, a blocking one and
+    one on a loop alike, so nothing is asked of the thread the run is on."""
 
     def __init__(self, run: Any, answers: Answers) -> None:
         self._run, self._answers = run, answers
@@ -277,11 +279,16 @@ async def _give_up_async(
     answers: Answers,
 ) -> None:
     """As `_give_up`, with each step on the executor and each close on the loop. The caller never
-    takes the run's result, and nothing is written or committed after it left."""
+    takes the run's result, and nothing is written or committed after it left. An executor that
+    takes no more work, one the caller shut down or any as Python exits, may be why the run is
+    given up, so the steps are then taken on the loop's own thread."""
     try:
         while True:
             run.give_up()
-            in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
+            try:
+                in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
+            except RuntimeError:
+                in_flight = _step_here(loop, run)
             await drain(in_flight, None)
             event = in_flight.result()
             if event["kind"] == "done":
@@ -366,8 +373,21 @@ async def drive_async(
     task stops the program and waits for the step in flight before it raises. With `abandons`,
     a session's turn, a task cancelled while it holds a file call raises at once and leaves the
     call held, for its owner to abandon."""
-    with process().stepping(run, asynchronous=True):
+    with process().stepping(_Stop(run, answers), asynchronous=True):
         return await _drive_async(run, answers, executor=executor, abandons=abandons)
+
+
+def _step_here(loop: asyncio.AbstractEventLoop, run: Any) -> asyncio.Future[dict[str, Any]]:
+    """The next step of a run that was stopped, on the loop's own thread. What is left of such a
+    run returns at once. Python can end a daemon thread where a step gives its lock back, so the
+    exit waits for the step, and none begins once that wait is over."""
+    stepped: asyncio.Future[dict[str, Any]] = loop.create_future()
+    try:
+        with process().call_under_way():
+            stepped.set_result(run.step())
+    except Exception as exc:
+        stepped.set_exception(exc)
+    return stepped
 
 
 def _next_step(
@@ -386,12 +406,7 @@ def _next_step(
     # A step may still have handed back output it had queued before it saw the stop. What is
     # left of a stopped run returns at once, so it is taken here, on the loop's own thread.
     run.cancel()
-    stepped: asyncio.Future[dict[str, Any]] = loop.create_future()
-    try:
-        stepped.set_result(run.step())
-    except Exception as exc:
-        stepped.set_exception(exc)
-    return stepped
+    return _step_here(loop, run)
 
 
 async def _drive_async(
@@ -404,7 +419,12 @@ async def _drive_async(
     loop = asyncio.get_running_loop()
     pool = executor if executor is not None else process().get_executor()
     while True:
-        in_flight = _next_step(loop, pool, run)
+        try:
+            in_flight = _next_step(loop, pool, run)
+        except RuntimeError:
+            if not abandons:
+                await drain(loop.create_task(_give_up_async(loop, pool, run, answers)), None)
+            raise
         try:
             event = await asyncio.shield(in_flight)
         except asyncio.CancelledError:

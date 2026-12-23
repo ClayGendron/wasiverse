@@ -153,9 +153,11 @@ pub fn leave(session: &crate::Session) {
 
 /// Close `session` as [`crate::Session::close`] does, and give what its shutdown did on the
 /// caller's mounts, for a binding that tells its caller of a mount that failed there. The record
-/// is empty when this call ran no shutdown.
-pub fn close(session: &crate::Session) -> crate::FileRecord {
-    session.close_recorded()
+/// is empty when this call ran no shutdown. Work under way on another thread is waited for no
+/// longer than `longest`. The session may not have ended after that, and it ends as that work
+/// is done.
+pub fn close(session: &crate::Session, longest: std::time::Duration) -> crate::FileRecord {
+    session.close_recorded(longest)
 }
 
 /// What a binding unwinds with out of a mount's call when its own caller left in it.

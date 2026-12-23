@@ -545,7 +545,7 @@ impl Session {
                         // The event is given up here, since a held event must be answered or
                         // given up, and the files still open are let go of before the caller
                         // learns that its mount failed.
-                        self.close_and(false, Closer::Failed);
+                        self.close_and(None, Closer::Failed);
                         return Err(unserved.into_error());
                     }
                 }
@@ -896,14 +896,14 @@ impl Session {
     /// [`Session::request_close`] does. The shutdown calls no tool, gate, or host function of the
     /// caller's, since a close may come at a drop or at the process's exit.
     pub fn close(&self) {
-        self.close_and(true, Closer::Other);
+        self.close_and(Some(Duration::MAX), Closer::Other);
     }
 
     /// Close the session as [`Session::close`] does, but never wait for another thread: a step,
     /// a snapshot, or a shutdown under way ends the session when it is done. An open session's
     /// shutdown runs here.
     pub fn request_close(&self) {
-        self.close_and(false, Closer::Other);
+        self.close_and(None, Closer::Other);
     }
 
     /// Give up the event the last step handed this thread, which it will never answer, and end
@@ -946,7 +946,7 @@ impl Session {
     /// # Ok::<(), wasiverse::Error>(())
     /// ```
     pub fn abandon(&self) {
-        self.close_and(false, Closer::Holder);
+        self.close_and(None, Closer::Holder);
     }
 
     /// End the session for a caller that left its turn at a moment it did not choose: a cancel
@@ -955,18 +955,19 @@ impl Session {
     /// so the session ends `closed` with its shutdown skipped, and each file still open on a
     /// mount the caller serves is closed with no commit, here, on this thread.
     pub(crate) fn leave(&self) {
-        self.close_and(false, Closer::Leaver);
+        self.close_and(None, Closer::Leaver);
     }
 
-    /// Close the session as [`Session::close`] does, and give what the shutdown, if this call
-    /// ran it, did on the mounts.
-    pub(crate) fn close_recorded(&self) -> FileRecord {
-        self.close_and(true, Closer::Other)
+    /// Close the session as [`Session::close`] does, but wait for another thread's work no
+    /// longer than `longest`, and give what the shutdown, if this call ran it, did on the mounts.
+    pub(crate) fn close_recorded(&self, longest: Duration) -> FileRecord {
+        self.close_and(Some(longest), Closer::Other)
     }
 
-    /// Close the session for `closer`. The answer is the record of the shutdown this call ran,
-    /// or an empty one when it ran none.
-    fn close_and(&self, wait: bool, closer: Closer) -> FileRecord {
+    /// Close the session for `closer`. A step, a snapshot, or a shutdown under way on another
+    /// thread is waited for as long as `wait` says, or not at all. The answer is the record of
+    /// the shutdown this call ran, or an empty one when it ran none.
+    fn close_and(&self, wait: Option<Duration>, closer: Closer) -> FileRecord {
         let me = std::thread::current().id();
         let mut slot = self.slot();
         let worker = match &slot.work {
@@ -1026,8 +1027,10 @@ impl Session {
             let _ = m.begin_close();
         });
         drop(slot);
-        if wait && worker != Some(me) {
-            let _ = self.machine.wait_ended(Duration::MAX);
+        if let Some(longest) = wait
+            && worker != Some(me)
+        {
+            let _ = self.machine.wait_ended(longest);
         }
         FileRecord::default()
     }
@@ -1189,7 +1192,7 @@ impl Drop for Session {
         }
         // No other thread holds the session now, so nothing is in flight to wait for.
         if self.machine.with(|m| m.ended().is_none()) {
-            self.close_and(false, Closer::Holder);
+            self.close_and(None, Closer::Holder);
         }
     }
 }

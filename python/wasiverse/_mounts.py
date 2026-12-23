@@ -13,6 +13,7 @@ import asyncio
 import concurrent.futures
 import inspect
 import io
+import threading
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from typing import Any
@@ -39,6 +40,7 @@ from wasiverse._mount_common import (
 from wasiverse._mount_common import (
     _err_reply as _err_reply,
 )
+from wasiverse._process import process
 from wasiverse._types import Errno, Mount
 
 # The methods `_PathMountAdapter` calls on a `Mount` provider: the first group on every mount, the
@@ -1098,12 +1100,35 @@ class _MountDispatcher:
         self, leave: Callable[[], None], pool: concurrent.futures.Executor
     ) -> None:
         """Do `leave`, which gives a turn up and closes its open files, on `pool`, with each
-        close made on this loop. It goes on to its end whatever cancels come."""
-        self._leaving_on = asyncio.get_running_loop()
+        close made on this loop. It goes on to its end whatever cancels come. An executor that
+        takes no more work may be why the turn is left, so `leave` then gets a thread of its
+        own. On a daemon thread's loop, Python's exit waits for all of it."""
+        self._leaving_on = loop = asyncio.get_running_loop()
         try:
-            await drain(self._leaving_on.run_in_executor(pool, leave), None)
+            with process().call_under_way(closes=True):
+                try:
+                    left: asyncio.Future[None] = loop.run_in_executor(pool, leave)
+                except RuntimeError:
+                    left = _on_a_thread(leave)
+                await drain(left, None)
         finally:
             self._leaving_on = None
+
+
+def _on_a_thread(work: Callable[[], None]) -> asyncio.Future[None]:
+    """Do `work` on a thread of its own, for a loop whose executor takes no more work."""
+    done: concurrent.futures.Future[None] = concurrent.futures.Future()
+
+    def target() -> None:
+        try:
+            work()
+        except BaseException as exc:
+            done.set_exception(exc)
+        else:
+            done.set_result(None)
+
+    threading.Thread(target=target, name="wasiverse-leave").start()
+    return asyncio.wrap_future(done)
 
 
 # The answer to a close with no commit that the mount was asked for and did not answer. It is no
