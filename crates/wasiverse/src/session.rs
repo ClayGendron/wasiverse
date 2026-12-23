@@ -1047,7 +1047,7 @@ impl Session {
         let mut done = work.run(&mut |seq, request| {
             let (reply, panic) = host.reply_now(seq, request, &callbacks);
             if let Some(panic) = panic {
-                stop.give_up();
+                stop.give_up(false);
                 panicked.get_or_insert(panic);
             }
             reply

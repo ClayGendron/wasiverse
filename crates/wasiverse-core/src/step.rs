@@ -49,6 +49,8 @@ pub struct CancelHandle {
     /// The caller gave up the event it held and will answer no more. It is never cleared: the
     /// run, or the session, ends with it.
     given_up: Arc<AtomicBool>,
+    /// How many events the caller gave up with no answer.
+    unanswered: Arc<AtomicU64>,
     /// The time ran out on the caller's own code, as it answered an event.
     timed_out: Arc<AtomicBool>,
     engine: Arc<Engine>,
@@ -61,6 +63,7 @@ impl CancelHandle {
             closing: Arc::new(AtomicBool::new(false)),
             leaving: Arc::new(AtomicBool::new(false)),
             given_up: Arc::new(AtomicBool::new(false)),
+            unanswered: Arc::new(AtomicU64::new(0)),
             timed_out: Arc::new(AtomicBool::new(false)),
             engine,
         }
@@ -85,8 +88,12 @@ impl CancelHandle {
 
     /// Stop the program for a caller that gives up the event it holds and will answer no more.
     /// From here the open files go by [`Ending::Stopped`]: each still open is closed with no
-    /// commit, and a close the caller was inside is sent again, to commit nothing.
-    pub fn give_up(&self) {
+    /// commit, and a close the caller was inside is sent again, to commit nothing. `unanswered`
+    /// says that an event waited for the caller's answer.
+    pub fn give_up(&self, unanswered: bool) {
+        if unanswered {
+            self.unanswered.fetch_add(1, Ordering::Release);
+        }
         self.given_up.store(true, Ordering::Release);
         self.cancel();
     }
@@ -317,6 +324,7 @@ pub struct StoreState {
     pub(crate) fuel_remaining: Arc<AtomicU64>,
     /// The caller gave up the event it held for the turn under way, shared with the session.
     pub(crate) abandoned: Arc<AtomicBool>,
+    unanswered: Arc<AtomicU64>,
 }
 
 impl StoreState {
@@ -345,12 +353,19 @@ impl StoreState {
             fuel_budget: Arc::new(AtomicU64::new(0)),
             fuel_remaining: Arc::new(AtomicU64::new(0)),
             abandoned: Arc::clone(&cancel.given_up),
+            unanswered: Arc::clone(&cancel.unanswered),
         }
     }
 
     /// Whether the caller gave up the event it held for the turn under way.
     pub(crate) fn event_given_up(&self) -> bool {
         self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// How often the caller has given up what it was asked: by the give-up that ends the turn,
+    /// and by each event it left with no answer.
+    fn times_given_up(&self) -> u64 {
+        u64::from(self.event_given_up()) + self.unanswered.load(Ordering::Acquire)
     }
 
     /// The ending the program's open files go by now: `ending`, until the caller gives up the
@@ -498,8 +513,8 @@ impl WasiHostAccess for StoreState {
         Ok(())
     }
 
-    fn event_given_up(&self) -> bool {
-        StoreState::event_given_up(self)
+    fn times_given_up(&self) -> u64 {
+        StoreState::times_given_up(self)
     }
 }
 
@@ -754,18 +769,22 @@ async fn finish_open_handles(store: &mut Store<StoreState>, ending: Ending) -> b
 
 /// Close `handle` on its mount, keeping its writes when `commit` says so, and give the answer.
 /// A caller that gives up the turn's event while this close waits on it never lets the close
-/// reach the mount, so the handle is closed again, keeping nothing, and the mount can let go of
-/// it. That second answer changes nothing. A close the caller had answered before it gave up
-/// reached the mount, and is not made twice.
+/// reach the mount, so the handle is closed again, keeping nothing, until such a close gets an
+/// answer, and the mount can let go of it. Those answers change nothing. A close the caller had
+/// answered before it gave up reached the mount, and is not made twice.
 async fn close_on_host(state: &StoreState, mount_id: u32, handle: u64, commit: bool) -> HostReply {
-    let given_up_before = state.event_given_up();
-    let req = HostRequest::Fs(FsRequest::close(mount_id, handle, commit));
-    let reply = state.yield_raw(req).await;
-    let unanswered = matches!(&reply, HostReply::Fs { result: Err(e), .. }
-        if !e.is_fault && e.errno == wasiverse_wasi_p1::Errno::Canceled);
-    if !given_up_before && state.event_given_up() && unanswered {
-        let again = HostRequest::Fs(FsRequest::close(mount_id, handle, false));
-        let _ = state.yield_raw(again).await;
+    let close = async |commit: bool| {
+        let before = state.times_given_up();
+        let req = HostRequest::Fs(FsRequest::close(mount_id, handle, commit));
+        let reply = state.yield_raw(req).await;
+        let given_up = state.times_given_up() != before
+            && matches!(&reply, HostReply::Fs { result: Err(e), .. }
+                if !e.is_fault && e.errno == wasiverse_wasi_p1::Errno::Canceled);
+        (reply, given_up)
+    };
+    let (reply, mut given_up) = close(commit).await;
+    while given_up {
+        (_, given_up) = close(false).await;
     }
     reply
 }

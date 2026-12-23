@@ -1054,13 +1054,16 @@ class _MountDispatcher:
     ) -> tuple[dict[str, Any], BaseException | None]:
         """Close a file with no commit, for a run that was stopped or that its caller left. The
         run has no time left, so the close has `DISCARD_S` of its own, and a mount whose close
-        takes longer is called no more. Beside the answer comes the `KeyboardInterrupt` or the
-        `SystemExit` the mount raised, which a task cannot raise without ending its loop."""
+        takes longer is called no more. Beside the answer comes what the mount raised that is no
+        `Exception`, such as a `KeyboardInterrupt`, which would end its loop if a task raised it.
+        The mount was asked all the same, so the other files are closed after it."""
 
         async def close() -> tuple[dict[str, Any], BaseException | None]:
             try:
                 return await self.handle_async(0, {**req, "commit": False}), None
-            except (KeyboardInterrupt, SystemExit) as exc:
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
                 return DISCARDED, exc
 
         closing = asyncio.ensure_future(close())

@@ -1019,12 +1019,13 @@ impl Run {
     /// nothing is written, synced, or committed. The next steps hand out only a close with no
     /// commit for each file still open, the one whose close was given up among them.
     pub(crate) fn give_up(&mut self) {
-        if let Some(engine) = self.host.engine_cancel() {
-            engine.give_up();
-        }
         // A tool the gate allowed, and the next step would hand out, waits too.
         let _ = self.host.take_event();
-        if let Some(answer) = self.host.closed_answer() {
+        let answer = self.host.closed_answer();
+        if let Some(engine) = self.host.engine_cancel() {
+            engine.give_up(answer.is_some());
+        }
+        if let Some(answer) = answer {
             let _ = self.host.answer(answer);
         }
     }

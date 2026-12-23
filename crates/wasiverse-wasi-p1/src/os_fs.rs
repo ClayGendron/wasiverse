@@ -10,18 +10,24 @@ use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType};
 use crate::{UnixOpenKind, unix_open_flags};
 #[cfg(windows)]
 use cap_primitives::fs::_WindowsByHandle;
+use cap_primitives::fs::{FollowSymlinks, open_dir_nofollow, read_link_contents, stat};
 use cap_std::ambient_authority;
 #[cfg(any(unix, windows))]
 use cap_std::fs::OpenOptionsExt;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{File as StdFile, FileTimes};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_SYMLINK_DEPTH: usize = 40;
+/// How many names one walk of [`HostDirFs::walk`] looks up. Each `..` in a link starts from the
+/// mount's root again, so links alone do not bound the work.
+const MAX_WALK_STEPS: usize = 4096;
 
 #[cfg(windows)]
 const WIN_FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
@@ -58,16 +64,33 @@ pub struct HostDirFs {
     handles: Mutex<HostHandleTable>,
 }
 
-/// The start, in lower case, of the names a mount hides.
+/// The start, as [`folded`], of the names a mount hides.
 struct HiddenNames(String);
 
+/// `name` with every letter that a disk which ignores case could take for another made that one.
+/// Some letters are alike in lower case only and some in upper case only.
+fn folded(name: &str) -> String {
+    name.to_lowercase().to_uppercase()
+}
+
 impl HiddenNames {
+    /// The names that start with `prefix`, in any case.
+    fn starting(prefix: &str) -> Self {
+        Self(folded(prefix))
+    }
+
     fn hides(&self, name: &str) -> bool {
-        let name = name.to_lowercase();
+        let name = folded(name);
         name.starts_with(&self.0) || (cfg!(windows) && self.is_short_name(&name))
     }
 
-    /// Whether `name`, in lower case, could be the second, short name Windows keeps for a hidden
+    /// Whether a part of `path` is a hidden name.
+    fn hides_part_of(&self, path: &Path) -> bool {
+        path.components()
+            .any(|part| self.hides(&part.as_os_str().to_string_lossy()))
+    }
+
+    /// Whether `name`, folded, could be the second, short name Windows keeps for a hidden
     /// one: its first six letters, or its first two and four digits of a hash, then `~` and a
     /// number.
     fn is_short_name(&self, name: &str) -> bool {
@@ -82,6 +105,15 @@ impl HiddenNames {
                     && stem.starts_with(&start(2))
                     && stem[2..].chars().all(|c| c.is_ascii_hexdigit())))
     }
+}
+
+/// Where a call that reads looks: a folder held open, or the mount's root, and a path from there.
+/// An empty path is the folder itself.
+struct Place<'a> {
+    folder: Option<Dir>,
+    path: Cow<'a, Path>,
+    /// Whether a link at the path's last name is followed.
+    follow: bool,
 }
 
 impl HostDirFs {
@@ -117,38 +149,102 @@ impl HostDirFs {
 
     /// Hide every file and folder whose name starts with `prefix`, in any case, wherever it is
     /// below the root. A path to one, or to anything inside one, finds nothing, and no listing
-    /// names one. A hidden name reached through a link is hidden too.
+    /// names one. A hidden name reached through a link is hidden too. Such a mount is read-only,
+    /// since only the calls that read hide a name.
     pub fn hiding(mut self, prefix: &str) -> Self {
-        self.hidden = Some(HiddenNames(prefix.to_lowercase()));
+        self.hidden = Some(HiddenNames::starting(prefix));
+        self.writable = false;
         self
     }
 
-    /// Refuse `path` as missing where it reaches a hidden name. `follow` says whether a link at
-    /// its last name is followed.
-    fn check_not_hidden(&self, path: &str, follow: bool) -> Result<(), FsError> {
-        let Some(hidden) = &self.hidden else {
-            return Ok(());
-        };
-        let reaches = |path: &Path| {
-            path.components()
-                .any(|part| hidden.hides(&part.as_os_str().to_string_lossy()))
-        };
-        // Where the links on the way lead is looked at too. A path that leads nowhere is left to
-        // the call itself, which gives its own error.
-        let followed = match path.rsplit_once('/') {
-            _ if follow => path,
-            Some((folder, _)) => folder,
-            None => "",
-        };
-        let leads_to_one = !followed.is_empty()
-            && self
-                .root
-                .canonicalize(followed)
-                .is_ok_and(|real| reaches(&real));
-        if leads_to_one || reaches(Path::new(path)) {
-            return Err(FsError::errno(Errno::NoEnt));
+    /// Where a call that reads `path` looks. `follow` says whether a link at its last name is
+    /// followed.
+    fn place<'a>(&self, path: &'a str, follow: bool) -> Result<Place<'a>, FsError> {
+        match &self.hidden {
+            None => Ok(Place {
+                folder: None,
+                path: Cow::Borrowed(Path::new(path)),
+                follow,
+            }),
+            Some(hidden) => self.walk(hidden, path, follow),
         }
-        Ok(())
+    }
+
+    /// The folder `place` starts from.
+    fn folder_of<'a>(&'a self, place: &'a Place<'_>) -> &'a Dir {
+        place.folder.as_ref().unwrap_or(&self.root)
+    }
+
+    /// Go to `path` one name at a time, for a mount that hides names. Each folder is opened by a
+    /// name that was looked at, and each link is read here and never followed by the system. A
+    /// link that another program swaps meanwhile can then lead to no hidden name, where a check
+    /// of the path before the call could pass and the call go elsewhere. Nothing but a folder is
+    /// opened, so a named pipe or a terminal on the way is not.
+    fn walk<'a>(
+        &self,
+        hidden: &HiddenNames,
+        path: &str,
+        follow: bool,
+    ) -> Result<Place<'a>, FsError> {
+        let root = || {
+            let root = self.root.try_clone().map_err(io_error_to_fs_error)?;
+            Ok::<_, FsError>(root.into_std_file())
+        };
+        let mut here = root()?;
+        // The names from the root to `here`, and those still to look up, the next one last.
+        let mut gone: Vec<OsString> = Vec::new();
+        let mut left: Vec<OsString> = path.split('/').rev().map(OsString::from).collect();
+        let (mut links, mut steps) = (0, 0);
+        while let Some(name) = left.pop() {
+            if name.is_empty() || name == "." {
+                continue;
+            }
+            steps += 1;
+            if steps > MAX_WALK_STEPS {
+                return Err(FsError::errno(Errno::Loop));
+            }
+            if name == ".." {
+                // The folder above is reached by its names from the root, since the system's own
+                // `..` can lead out of the mount once a folder has been moved.
+                if gone.pop().is_none() {
+                    return Err(FsError::errno(Errno::Acces));
+                }
+                left.extend(gone.drain(..).rev());
+                here = root()?;
+                continue;
+            }
+            if hidden.hides(&name.to_string_lossy()) {
+                return Err(FsError::errno(Errno::NoEnt));
+            }
+            let last = left.is_empty();
+            let found = stat(&here, name.as_ref(), FollowSymlinks::No);
+            let is_link = found.as_ref().is_ok_and(|meta| meta.is_symlink());
+            if last && !(is_link && follow) {
+                // What is there, if anything is, is for the call to find.
+                return Ok(Place {
+                    folder: Some(Dir::from_std_file(here)),
+                    path: Cow::Owned(PathBuf::from(name)),
+                    follow: false,
+                });
+            }
+            found.map_err(io_error_to_fs_error)?;
+            if !is_link {
+                here = open_dir_nofollow(&here, name.as_ref()).map_err(io_error_to_fs_error)?;
+                gone.push(name);
+                continue;
+            }
+            links += 1;
+            if links > MAX_SYMLINK_DEPTH {
+                return Err(FsError::errno(Errno::Loop));
+            }
+            let target = read_link_contents(&here, name.as_ref()).map_err(io_error_to_fs_error)?;
+            push_target(&mut left, &target)?;
+        }
+        Ok(Place {
+            folder: Some(Dir::from_std_file(here)),
+            path: Cow::Borrowed(Path::new("")),
+            follow: false,
+        })
     }
 
     fn insert_handle(&self, entry: OpenHostHandle) -> FsHandle {
@@ -174,19 +270,24 @@ impl HostDirFs {
         }
     }
 
-    /// Open the folder at `path`, the root itself for an empty path.
-    fn open_dir(&self, path: &str) -> Result<Dir, FsError> {
-        let dir = if path.is_empty() {
-            self.root.try_clone()
+    /// Open the folder at `place`.
+    fn open_dir(&self, place: &Place<'_>) -> Result<Dir, FsError> {
+        let from = self.folder_of(place);
+        let dir = if place.path.as_os_str().is_empty() {
+            from.try_clone()
+        } else if place.follow {
+            from.open_dir(&place.path)
         } else {
-            self.root.open_dir(path)
+            let from = from.try_clone().map(Dir::into_std_file);
+            from.and_then(|from| open_dir_nofollow(&from, &place.path))
+                .map(Dir::from_std_file)
         };
         dir.map_err(io_error_to_fs_error)
     }
 
     fn open_directory_handle(
         &self,
-        path: &str,
+        place: &Place<'_>,
         open_flags: OpenFlags,
         access: AccessMode,
         fd_flags: FdFlags,
@@ -197,7 +298,7 @@ impl HostDirFs {
         if access.allows_write() || open_flags.truncate || fd_flags.append {
             return Err(FsError::errno(Errno::IsDir));
         }
-        let dir = self.open_dir(path)?;
+        let dir = self.open_dir(place)?;
         let meta = dir.dir_metadata().map_err(io_error_to_fs_error)?;
         let stat = cap_metadata_to_stat(&meta);
         let handle = self.insert_handle(OpenHostHandle::Dir(Arc::new(HostDirHandle {
@@ -254,7 +355,12 @@ impl HostDirFs {
     }
 
     fn set_dir_times_by_path(&self, path: &str, times: FileTimes) -> Result<(), FsError> {
-        Self::set_dir_times_on_dir(&self.open_dir(path)?, times)
+        let place = Place {
+            folder: None,
+            path: Cow::Borrowed(Path::new(path)),
+            follow: true,
+        };
+        Self::set_dir_times_on_dir(&self.open_dir(&place)?, times)
     }
 }
 
@@ -269,33 +375,34 @@ impl HandleFs for HostDirFs {
         fd_flags: FdFlags,
     ) -> Result<OpenedHandle, FsError> {
         check_host_path(path)?;
-        self.check_not_hidden(path, follow_symlinks)?;
+        let place = self.place(path, follow_symlinks)?;
+        let (from, path) = (self.folder_of(&place), place.path.as_ref());
         let needs_write =
             access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append;
         if needs_write && !self.writable {
             return Err(FsError::errno(Errno::Perm));
         }
 
-        if path.is_empty() {
-            return self.open_directory_handle(path, open_flags, access, fd_flags);
+        if path.as_os_str().is_empty() {
+            return self.open_directory_handle(&place, open_flags, access, fd_flags);
         }
 
         // Pre-open type inspection rejects FIFOs, sockets, and device nodes before calling open
         // and routes directories through capability-checked `open_dir`.
-        match self.root.symlink_metadata(path) {
+        match from.symlink_metadata(path) {
             Ok(sym_meta) => {
                 if open_flags.create && open_flags.exclusive {
                     return Err(FsError::errno(Errno::Exist));
                 }
                 if sym_meta.is_symlink() {
-                    if !follow_symlinks {
+                    if !place.follow {
                         return Err(FsError::errno(Errno::Loop));
                     }
-                    match self.root.metadata(path) {
+                    match from.metadata(path) {
                         Ok(target_meta) => {
                             if target_meta.is_dir() {
                                 return self
-                                    .open_directory_handle(path, open_flags, access, fd_flags);
+                                    .open_directory_handle(&place, open_flags, access, fd_flags);
                             }
                             if !target_meta.is_file() {
                                 return Err(FsError::errno(Errno::Nxio));
@@ -309,7 +416,7 @@ impl HandleFs for HostDirFs {
                         Err(e) => return Err(io_error_to_fs_error(e)),
                     }
                 } else if sym_meta.is_dir() {
-                    return self.open_directory_handle(path, open_flags, access, fd_flags);
+                    return self.open_directory_handle(&place, open_flags, access, fd_flags);
                 } else if !sym_meta.is_file() {
                     return Err(FsError::errno(Errno::Nxio));
                 }
@@ -340,14 +447,14 @@ impl HandleFs for HostDirFs {
         #[cfg(unix)]
         {
             opts.custom_flags(unix_open_flags(UnixOpenKind::GrantedFile {
-                follow_symlinks,
+                follow_symlinks: place.follow,
             }));
         }
+        if !place.follow {
+            opts._cap_fs_ext_follow(FollowSymlinks::No);
+        }
 
-        let cap_file = self
-            .root
-            .open_with(path, &opts)
-            .map_err(io_error_to_fs_error)?;
+        let cap_file = from.open_with(path, &opts).map_err(io_error_to_fs_error)?;
         let std_file = cap_file.into_std();
 
         // Post-open verification closes any TOCTOU window against non-regular files.
@@ -371,6 +478,12 @@ impl HandleFs for HostDirFs {
             append: Mutex::new(fd_flags.append),
         })));
         Ok(OpenedHandle { handle, stat })
+    }
+
+    fn append_end(&self, handle: FsHandle) -> Option<u64> {
+        let fh = self.file_handle(handle).ok()?;
+        // The append left the file's place at its own end.
+        fh.file.lock().unwrap().stream_position().ok()
     }
 
     fn read_at(&self, handle: FsHandle, offset: u64, max_bytes: usize) -> Result<Vec<u8>, FsError> {
@@ -540,17 +653,16 @@ impl HandleFs for HostDirFs {
 
     fn stat_path(&self, path: &str, follow_symlinks: bool) -> Result<FileStat, FsError> {
         check_host_path(path)?;
-        self.check_not_hidden(path, follow_symlinks)?;
-        let meta = if path.is_empty() {
-            self.root.dir_metadata().map_err(io_error_to_fs_error)?
-        } else if follow_symlinks {
-            self.root.metadata(path).map_err(io_error_to_fs_error)?
+        let place = self.place(path, follow_symlinks)?;
+        let from = self.folder_of(&place);
+        let meta = if place.path.as_os_str().is_empty() {
+            from.dir_metadata()
+        } else if place.follow {
+            from.metadata(&place.path)
         } else {
-            self.root
-                .symlink_metadata(path)
-                .map_err(io_error_to_fs_error)?
+            from.symlink_metadata(&place.path)
         };
-        Ok(cap_metadata_to_stat(&meta))
+        Ok(cap_metadata_to_stat(&meta.map_err(io_error_to_fs_error)?))
     }
 
     fn mkdir(&self, path: &str) -> Result<(), FsError> {
@@ -693,14 +805,18 @@ impl HandleFs for HostDirFs {
 
     fn readlink(&self, path: &str) -> Result<String, FsError> {
         check_host_path(path)?;
-        self.check_not_hidden(path, false)?;
-        if path.is_empty() {
+        let place = self.place(path, false)?;
+        if place.path.as_os_str().is_empty() {
             return Err(FsError::errno(Errno::Inval));
         }
         let target = self
-            .root
-            .read_link_contents(path)
+            .folder_of(&place)
+            .read_link_contents(&place.path)
             .map_err(io_error_to_fs_error)?;
+        // A link's own words would tell the program the name of what is hidden.
+        if (self.hidden.as_ref()).is_some_and(|hidden| hidden.hides_part_of(&target)) {
+            return Err(FsError::errno(Errno::NoEnt));
+        }
         target
             .into_os_string()
             .into_string()
@@ -770,6 +886,27 @@ fn check_host_path(path: &str) -> Result<(), FsError> {
     #[cfg(windows)]
     crate::path::check_host_name_parts(path).map_err(FsError::errno)?;
     let _ = path;
+    Ok(())
+}
+
+/// Put the names of a link's `target` before the names `left` to look up, the next one last. A
+/// target that starts from the host's root leads out of the mount.
+fn push_target(left: &mut Vec<OsString>, target: &Path) -> Result<(), FsError> {
+    let bytes = target.as_os_str().as_encoded_bytes();
+    if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
+        // Such a target names a folder. A name after the last one has it opened as a folder.
+        left.push(OsString::from("."));
+    }
+    for part in target.components().rev() {
+        match part {
+            Component::Normal(_) | Component::ParentDir | Component::CurDir => {
+                left.push(part.as_os_str().to_owned());
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(FsError::errno(Errno::Acces));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1017,18 +1154,238 @@ fn fallback_ino(name: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::HiddenNames;
+    use super::*;
+
+    /// A folder with a hidden folder in it that holds a file, and a mount that hides it.
+    #[cfg(unix)]
+    fn hiding_mount() -> (tempfile::TempDir, HostDirFs) {
+        let top = tempfile::TempDir::new().unwrap();
+        for folder in ["wasiverse-root-1", "open", "open/deep"] {
+            std::fs::create_dir(top.path().join(folder)).unwrap();
+        }
+        std::fs::write(top.path().join("wasiverse-root-1/f"), b"secret").unwrap();
+        std::fs::write(top.path().join("open/f"), b"plain").unwrap();
+        let fs = HostDirFs::open_ambient(top.path(), false).unwrap();
+        (top, fs.hiding("wasiverse-root-"))
+    }
+
+    #[cfg(unix)]
+    fn read_whole(fs: &HostDirFs, path: &str) -> Result<Vec<u8>, Errno> {
+        let (flags, access) = (OpenFlags::default(), AccessMode::ReadOnly);
+        let opened = fs
+            .open(path, false, true, flags, access, FdFlags::default())
+            .map_err(|e| e.errno)?;
+        let read = fs.read_at(opened.handle, 0, 64).map_err(|e| e.errno);
+        fs.close(opened.handle, false).unwrap();
+        read
+    }
+
+    /// Another program can swap a link while a path is looked up. Whichever way it leads as each
+    /// part of the call looks, no call reaches what is hidden.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_meanwhile_leads_to_nothing_hidden() {
+        use std::os::unix::fs::symlink;
+        let (top, fs) = hiding_mount();
+        let secret = std::fs::metadata(top.path().join("wasiverse-root-1/f")).unwrap();
+        let secret = std::os::unix::fs::MetadataExt::ino(&secret);
+        let (at, stop) = (top.path(), std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    for to in ["wasiverse-root-1", "open"] {
+                        symlink(to, at.join("next")).unwrap();
+                        std::fs::rename(at.join("next"), at.join("link")).unwrap();
+                    }
+                }
+            });
+            let mut found = Vec::new();
+            for _ in 0..30_000 {
+                if read_whole(&fs, "link/f") == Ok(b"secret".to_vec()) {
+                    found.push("an open");
+                }
+                if fs.stat_path("link/f", true).is_ok_and(|s| s.ino == secret) {
+                    found.push("a stat");
+                }
+                if !found.is_empty() {
+                    break;
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(found.is_empty(), "{found:?}");
+        });
+    }
+
+    /// A mount that hides names follows each link itself, and answers as one that hides nothing
+    /// does for all that is not hidden.
+    #[cfg(unix)]
+    #[test]
+    fn a_mount_that_hides_names_follows_links_as_another_does() {
+        use std::os::unix::fs::symlink;
+        let (top, hiding) = hiding_mount();
+        let plain = HostDirFs::open_ambient(top.path(), false).unwrap();
+        for (target, link) in [
+            ("f", "open/near"),
+            ("../open/deep/../f", "open/around"),
+            ("..", "open/deep/up"),
+            ("near", "open/twice"),
+            ("open", "folder"),
+            ("open/", "slash"),
+            ("open/f/", "file-slash"),
+            ("./open/./deep/..", "dots"),
+            ("nowhere", "broken"),
+            ("round", "round"),
+            ("../../outside", "open/out"),
+            ("/etc", "absolute"),
+            ("open/f/deeper", "through-a-file"),
+        ] {
+            symlink(target, top.path().join(link)).unwrap();
+        }
+        let of_a_stat = |s: FileStat| (s.ino, s.file_type, s.size);
+        for path in [
+            "",
+            "open",
+            "open/f",
+            "open/f/x",
+            "open/none",
+            "none/f",
+            "open/near",
+            "open/around",
+            "open/deep/up",
+            "open/deep/up/deep/up/f",
+            "open/twice",
+            "folder",
+            "folder/f",
+            "slash",
+            "slash/deep",
+            "file-slash",
+            "dots",
+            "dots/f",
+            "broken",
+            "broken/f",
+            "round",
+            "round/f",
+            "open/out",
+            "absolute",
+            "absolute/passwd",
+            "through-a-file",
+        ] {
+            for follow in [true, false] {
+                let stat = |fs: &HostDirFs| {
+                    let stat = fs.stat_path(path, follow);
+                    stat.map(of_a_stat).map_err(|e| e.errno)
+                };
+                assert_eq!(stat(&hiding), stat(&plain), "stat {path:?} {follow}");
+                let open = |fs: &HostDirFs| {
+                    let (flags, access) = (OpenFlags::default(), AccessMode::ReadOnly);
+                    let opened = fs.open(path, false, follow, flags, access, FdFlags::default());
+                    opened.map(|o| of_a_stat(o.stat)).map_err(|e| e.errno)
+                };
+                assert_eq!(open(&hiding), open(&plain), "open {path:?} {follow}");
+            }
+            let link = |fs: &HostDirFs| fs.readlink(path).map_err(|e| e.errno);
+            assert_eq!(link(&hiding), link(&plain), "readlink {path:?}");
+        }
+    }
+
+    /// A link that names a hidden folder is itself in plain view. Its target is not, since the
+    /// name there would tell the program what is hidden.
+    #[cfg(unix)]
+    #[test]
+    fn a_links_target_does_not_name_what_is_hidden() {
+        let (top, fs) = hiding_mount();
+        for target in ["wasiverse-root-1", "/tmp/WasiVerse-Root-1/f"] {
+            let link = top.path().join("link");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert_eq!(fs.readlink("link").unwrap_err().errno, Errno::NoEnt);
+            assert_eq!(
+                fs.stat_path("link", false).unwrap().file_type,
+                FileType::SymbolicLink
+            );
+            std::fs::remove_file(link).unwrap();
+        }
+    }
+
+    /// A named pipe has no writer here, so an open of it that waits would never return.
+    #[cfg(unix)]
+    #[test]
+    fn a_look_at_a_named_pipe_waits_for_no_writer() {
+        let (top, fs) = hiding_mount();
+        let pipe = top.path().join("open/pipe");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let looked = fs.stat_path("open/pipe", true).map(|s| s.file_type);
+            let _ = said.send((looked, read_whole(&fs, "open/pipe")));
+        });
+        let (looked, read) = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(looked.is_ok());
+        assert_eq!(read, Err(Errno::Nxio));
+    }
+
+    /// A disk that ignores the case of a name takes more than one letter for an `s`.
+    #[test]
+    fn a_hidden_name_is_hidden_however_a_disk_folds_its_letters() {
+        let hidden = HiddenNames::starting("wasiverse-root-");
+        for name in [
+            "wasiverse-root-1",
+            "WASIVERSE-ROOT-1",
+            "wa\u{17f}iverse-root-1",
+            "wasiver\u{17f}e-Root-1",
+        ] {
+            assert!(hidden.hides(name), "{name}");
+        }
+        assert!(!hidden.hides("wasiverse-rooted"));
+    }
+
+    /// The place a program is told its append ended at is where its own bytes ended, whatever
+    /// another writer adds after them.
+    #[test]
+    fn an_append_ends_where_its_own_bytes_do() {
+        let top = tempfile::TempDir::new().unwrap();
+        let fs = HostDirFs::open_ambient(top.path(), true).unwrap();
+        let create = OpenFlags {
+            create: true,
+            ..OpenFlags::default()
+        };
+        let appends = FdFlags {
+            append: true,
+            ..FdFlags::default()
+        };
+        let open = || {
+            fs.open("f", false, false, create, AccessMode::WriteOnly, appends)
+                .unwrap()
+                .handle
+        };
+        let (one, other) = (open(), open());
+        for (handle, bytes, end) in [(one, "abc", 3), (other, "defg", 7), (one, "h", 8)] {
+            fs.write(handle, WriteTarget::Append, bytes.as_bytes())
+                .unwrap();
+            assert_eq!(fs.append_end(handle), Some(end));
+        }
+        fs.write(other, WriteTarget::Append, b"i").unwrap();
+        assert_eq!(
+            (fs.append_end(one), fs.append_end(other)),
+            (Some(8), Some(9))
+        );
+    }
 
     #[test]
     fn a_short_name_windows_could_give_a_hidden_folder_is_known() {
-        let hidden = HiddenNames("wasiverse-root-".to_string());
+        let hidden = HiddenNames::starting("wasiverse-root-");
         for name in ["wasive~1", "wasive~12", "wa3f0b~1", "wa00ff~2"] {
-            assert!(hidden.is_short_name(name), "{name}");
+            assert!(hidden.is_short_name(&folded(name)), "{name}");
         }
         for name in [
             "wasive", "wasive~", "wasive~x", "wasiv~1", "wa3g0b~1", "wé3f0~1", "docume~1", "~1",
         ] {
-            assert!(!hidden.is_short_name(name), "{name}");
+            assert!(!hidden.is_short_name(&folded(name)), "{name}");
         }
         assert!(hidden.hides("Wasiverse-Root-1-2-0"));
         assert!(!hidden.hides("wasiverse-rooms"));

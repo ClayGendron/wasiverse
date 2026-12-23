@@ -20,6 +20,8 @@ from typing import Any
 
 import pytest
 import wasiverse
+from wasiverse import _drive
+from wasiverse._inodes import _Inodes
 from wasiverse.tools import tool
 
 from tests._fixtures import _wasiverse_test_env, artifacts_ready
@@ -290,7 +292,11 @@ def _closes(source: StagingHandles) -> list[tuple[str, str, object]]:
     return [e for e in source.log if e[0] == "close"]
 
 
-@pytest.mark.parametrize("raised", [KeyboardInterrupt, SystemExit])
+class OfItsOwn(BaseException):
+    """An exception that is no `Exception`, as `pytest.fail` raises in a test's own mount."""
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt, SystemExit, OfItsOwn])
 @pytest.mark.parametrize("provider", ["def", "async def"])
 @pytest.mark.parametrize("how", ["blocking", "async"])
 @pytest.mark.parametrize("kind", ["run", "session"])
@@ -331,6 +337,92 @@ def test_an_exception_that_ends_a_program_in_a_close_reaches_the_caller_and_ever
         _ends_by(how, call, *args, timeout_s=1, **options)
     assert _closes(source) == CLOSED_ONCE, source.log
     assert len(asked) == len(set(asked)), asked
+
+
+class RaisesOnce(tuple[Any, ...]):
+    """What an open returns, which raises as it is first looked at. A signal's handler can raise
+    in wasiverse's own code at that point, with the file open and the program not told."""
+
+    raises: BaseException | None
+
+    def __len__(self) -> int:
+        raised, self.raises = self.raises, None
+        if raised is not None:
+            raise raised
+        return super().__len__()
+
+
+@pytest.mark.parametrize("raised", [OfItsOwn, ValueError])
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_a_file_opened_as_the_caller_leaves_is_closed(
+    artifacts_ready: Path, kind: str, raised: type[BaseException]
+) -> None:
+    """The mount has given its handle, and an exception takes the place of the answer. The
+    program never gets the file, so it is closed for it, once."""
+    source = StagingHandles("")
+    opens = source.open
+
+    def first_raises(path: str, **flags: Any) -> tuple[int, wasiverse.Stat]:
+        opened = RaisesOnce(opens(path, **flags))
+        opened.raises = raised() if path == "/a.txt" else None
+        return opened  # type: ignore[return-value]
+
+    source.open = first_raises  # type: ignore[method-assign]
+    code = "try:\n    open('/w/a.txt', 'w')\nexcept OSError as e: print(e.errno)"
+
+    def call() -> Any:
+        if kind == "run":
+            return wasiverse.run("python", ["-c", code], mounts=_mount(source))
+        return wasiverse.open_session("python", mounts=_mount(source)).run(code)
+
+    if raised is OfItsOwn:
+        with pytest.raises(OfItsOwn):
+            call()
+    else:
+        # An ordinary exception in a mount is the mount's fault, wherever it came from.
+        done = call()
+        assert done.stdout.strip() == b"29", done
+        assert [f.method for f in done.files.faults] == ["open"], done.files
+    assert _closes(source) == CLOSED_ONCE[:1], source.log
+
+
+@pytest.mark.parametrize(
+    ("before", "raised"),
+    [
+        ("a close is found", OfItsOwn),
+        ("a close is found", TimeoutError),
+        ("the mount is asked", OfItsOwn),
+        ("the run is given up", OfItsOwn),
+    ],
+)
+def test_more_exceptions_as_a_caller_leaves_end_none_of_the_closes(
+    artifacts_ready: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    raised: type[BaseException],
+) -> None:
+    """The caller leaves its run by an exception, and more signals come as the open files are
+    closed. Each takes the place of a close the run asked for, which it asks for again."""
+    source = StagingHandles("write")
+    left = [3]
+    owner, name = {
+        "a close is found": (_drive, "_keeps_nothing"),
+        "the mount is asked": (_Inodes, "closed"),
+        "the run is given up": (_drive, "_give_up"),
+    }[before]
+    whole = getattr(owner, name)
+
+    def raises_at_first(*args: Any) -> Any:
+        if left[0] and not source.interrupt:
+            left[0] -= 1
+            raise raised
+        return whole(*args)
+
+    monkeypatch.setattr(owner, name, raises_at_first)
+    with pytest.raises(KeyboardInterrupt):
+        wasiverse.run("python", ["-c", TWO_FILES_LEFT_OPEN], mounts=_mount(source))
+    assert left == [0]
+    assert _closes(source) == CLOSED_ONCE, source.log
 
 
 SIGNALLED = """

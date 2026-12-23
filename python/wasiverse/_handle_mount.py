@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 from typing import TYPE_CHECKING, Any, cast
 
@@ -140,6 +141,22 @@ def _wrong_handle_answer(op: str, res: Any, req: dict[str, Any]) -> str | None:
     return _change_returned(res)
 
 
+def _opened_handle(op: str, res: Any) -> int | None:
+    """The handle in `res`, what a provider's method `op` returned, if that is an open's."""
+    if op != "open" or not _is_pair(res):
+        return None
+    handle = res[0]
+    return int(handle) if isinstance(handle, int) and not isinstance(handle, bool) else None
+
+
+def _failed(seq: int, e: Exception) -> dict[str, Any]:
+    """The answer for a provider's method that raised `e`."""
+    code = _oserror_to_errno(e) if isinstance(e, OSError) else None
+    if code is not None:
+        return _err_reply(seq, code)
+    return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+
+
 class _HandleMountAdapter:
     """Direct 18-operation dispatcher for a mount whose provider answers by handle."""
 
@@ -200,9 +217,11 @@ class _HandleMountAdapter:
         if op == "sync":
             return op, "", p.sync(int(req["handle"]), data_only=bool(req["data_only"]))
         if op == "close":
-            handle = int(req["handle"])
+            handle, commit, close = int(req["handle"]), bool(req["commit"]), p.close
             self._inodes.closed(handle)
-            return op, "", p.close(handle, commit=bool(req["commit"]))
+            # Said just before the call, so whoever was cut short here knows whether to ask again.
+            req["asked"] = True
+            return op, "", close(handle, commit=commit)
         if op == "readdir_page":
             handle = int(req["handle"])
             return op, "", p.readdir_page(handle, req["cursor"], int(req["max_entries"]))
@@ -279,39 +298,57 @@ class _HandleMountAdapter:
         past = _past_the_largest_file(seq, req)
         if past is not None:
             return past
-        op = req["op"]
+        op, res = req["op"], None
+        # A signal's handler may raise at any call made here, and not between the provider's
+        # return and the store of what it gave, nor between a good answer and its return.
         try:
-            op, path, res = self._invoke_op(req)
-            if inspect.isawaitable(res):
-                close = getattr(res, "close", None)
-                if callable(close):
-                    close()
-                return _err_reply(
-                    seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
-                )
-            return self._encode_result(seq, op, path, res, req)
-        except OSError as e:
-            code = _oserror_to_errno(e)
-            if code is not None:
-                return _err_reply(seq, code)
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
-        except Exception as e:
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+            try:
+                op, path, res = self._invoke_op(req)
+                if inspect.isawaitable(res):
+                    close = getattr(res, "close", None)
+                    if callable(close):
+                        close()
+                    return _err_reply(
+                        seq, Errno.EIO, is_fault=True, message=f"bad answer: {type(res).__name__}"
+                    )
+                reply = self._encode_result(seq, op, path, res, req)
+            except Exception as e:
+                reply = _failed(seq, e)
+        except BaseException:
+            handle = _opened_handle(op, res)
+            if handle is not None:
+                with contextlib.suppress(BaseException):
+                    self._close_untold(handle)
+            raise
+        if op == "open" and "errno" in reply:
+            handle = _opened_handle(op, res)
+            if handle is not None:
+                with contextlib.suppress(Exception):
+                    self._close_untold(handle)
+        return reply
 
     async def handle_async(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
         past = _past_the_largest_file(seq, req)
         if past is not None:
             return past
-        op = req["op"]
+        op, res = req["op"], None
         try:
             op, path, res = self._invoke_op(req)
             if inspect.isawaitable(res):
                 res = await res
-            return self._encode_result(seq, op, path, res, req)
-        except OSError as e:
-            code = _oserror_to_errno(e)
-            if code is not None:
-                return _err_reply(seq, code)
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+            reply = self._encode_result(seq, op, path, res, req)
         except Exception as e:
-            return _err_reply(seq, Errno.EIO, is_fault=True, message=_described(e))
+            reply = _failed(seq, e)
+        if op == "open" and "errno" in reply:
+            handle = _opened_handle(op, res)
+            if handle is not None:
+                with contextlib.suppress(Exception):
+                    closing: Any = self._close_untold(handle)
+                    if inspect.isawaitable(closing):
+                        await closing
+        return reply
+
+    def _close_untold(self, handle: int) -> object:
+        """Close a file the provider opened and the program is never told of, keeping nothing."""
+        self._inodes.closed(handle)
+        return self.provider.close(handle, commit=False)

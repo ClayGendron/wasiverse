@@ -225,8 +225,14 @@ def _drive_sync(
     except BaseException:
         # The caller leaves the run by an exception of its own code's, a signal's handler among
         # it. A session's owner ends its turn itself.
-        if not leaves:
-            _give_up(run, answers)
+        gives_up = not leaves
+        while gives_up:
+            try:
+                _give_up(run, answers)
+                gives_up = False
+            except BaseException:
+                # Another signal came just as the call began, before it could catch anything.
+                continue
         raise
     finally:
         end_watch()
@@ -236,19 +242,22 @@ def _drive_sync(
 
 def _keeps_nothing(request: dict[str, Any]) -> bool:
     """Whether a file call is the close of a run that was stopped or left. It is made once for
-    each file, so once the mount was asked, it is answered, whatever the mount raised."""
+    each file, so once the mount was `asked`, it is answered, whatever the mount raised. One cut
+    short before that is left to be asked for again."""
     return bool(request["op"] == "close" and not request["commit"])
 
 
 def _answer_file(run: Any, answers: Answers, request: dict[str, Any]) -> None:
-    """Answer a file call with its mount's answer."""
+    """Answer a file call with its mount's answer. No call stands between the two, so a signal's
+    handler cannot raise there and lose a file the mount has opened."""
     try:
-        reply = answers.dispatcher.handle_sync(0, request)
+        run.answer_file(answers.dispatcher.handle_sync(0, request))
     except BaseException:
-        if _keeps_nothing(request):
-            run.answer_file(_mounts.DISCARDED)
+        if "asked" in request and _keeps_nothing(request):
+            # The run may have had its answer just before the exception came.
+            with contextlib.suppress(Exception):
+                run.answer_file(_mounts.DISCARDED)
         raise
-    run.answer_file(reply)
 
 
 def _give_up(run: Any, answers: Answers) -> None:
@@ -256,20 +265,23 @@ def _give_up(run: Any, answers: Answers) -> None:
     file still open is closed with no commit. The run says what the caller held and never
     answered, since the exception of a signal's handler can take the place of the event a step
     gave. Another exception ends none of this."""
-    while True:
+    refused = 0
+    while refused < 3:
         try:
-            run.give_up()
-            event = run.step()
-        except Exception:
-            # The run had ended.
-            return
+            try:
+                run.give_up()
+                event = run.step()
+            except Exception:
+                # A run that has ended refuses each time, and a signal's handler raised once.
+                refused += 1
+                continue
+            refused = 0
+            if event["kind"] == "done":
+                return
+            if event["kind"] == "fs" and _keeps_nothing(event["request"]):
+                _answer_file(run, answers, event["request"])
         except BaseException:
             continue
-        if event["kind"] == "done":
-            return
-        if event["kind"] == "fs" and _keeps_nothing(event["request"]):
-            with contextlib.suppress(BaseException):
-                _answer_file(run, answers, event["request"])
 
 
 async def _give_up_async(

@@ -6,7 +6,7 @@ use super::mem::{
     read_raw_path, write_filestat, write_guest_bytes, write_u32,
 };
 use super::{
-    DirContext, READDIR_PAGE_SIZE, WASI_MODULE, dir_context, dispatch_fs, dispatch_raw,
+    DirContext, READDIR_PAGE_SIZE, WASI_MODULE, dir_context, discard_handle, dispatch_fs,
     record_mount_rofs,
 };
 use crate::fs::{
@@ -607,24 +607,6 @@ async fn new_name_naming_a_folder<T: WasiHostAccess>(
     })
 }
 
-async fn close_abandoned_handle<T: WasiHostAccess>(
-    caller: &mut Caller<'_, T>,
-    mount_idx: usize,
-    mount_id: u32,
-    handle: FsHandle,
-) {
-    let _ = dispatch_raw(
-        caller,
-        mount_idx,
-        FsRequest::Close {
-            mount_id,
-            handle,
-            commit: false,
-        },
-    )
-    .await;
-}
-
 // ---------------------------------------------------------------------------
 // path_open
 // ---------------------------------------------------------------------------
@@ -815,7 +797,7 @@ async fn finalize_opened_fd<T: WasiHostAccess>(
 ) -> WasmtimeResult<i32> {
     let is_dir = opened.stat.file_type == FileType::Directory;
     if folder_only && !is_dir {
-        close_abandoned_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
+        discard_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
         return Ok(Errno::NotDir.as_i32());
     }
     let write_data_bits = rights::FD_WRITE | rights::FD_ALLOCATE | rights::FD_FILESTAT_SET_SIZE;
@@ -834,12 +816,12 @@ async fn finalize_opened_fd<T: WasiHostAccess>(
     let new_fd = match caller.data().wasi().alloc_fd() {
         Ok(f) => f,
         Err(e) => {
-            close_abandoned_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
+            discard_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
             return Ok(e.as_i32());
         }
     };
     if let Err(e) = write_u32(caller, mem, opened_fd_ptr, new_fd, "opened_fd")? {
-        close_abandoned_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
+        discard_handle(caller, ctx.mount_idx, ctx.mount_id, opened.handle).await;
         return Ok(e.as_i32());
     }
     caller.data_mut().wasi_mut().fds.insert(
@@ -1321,7 +1303,7 @@ async fn check_rename_tree_lengths<T: WasiHostAccess>(
             &mut stack,
         )
         .await;
-        close_abandoned_handle(caller, mount_idx, mount_id, opened.handle).await;
+        discard_handle(caller, mount_idx, mount_id, opened.handle).await;
         match scan_res? {
             Ok(()) => {}
             Err(e) => return Ok(Err(e)),

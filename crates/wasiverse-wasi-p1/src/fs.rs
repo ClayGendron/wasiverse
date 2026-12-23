@@ -158,6 +158,13 @@ pub trait HandleFs: Send + Sync {
 
     fn write(&self, handle: FsHandle, target: WriteTarget, data: &[u8]) -> Result<u64, FsError>;
 
+    /// Where the last append through `handle` ended in the file, for a mount that knows. Another
+    /// writer can have added bytes since, so the file's size does not tell.
+    #[doc(hidden)]
+    fn append_end(&self, _handle: FsHandle) -> Option<u64> {
+        None
+    }
+
     fn set_size(&self, handle: FsHandle, size: u64) -> Result<(), FsError>;
 
     fn set_flags(&self, handle: FsHandle, fd_flags: FdFlags) -> Result<(), FsError>;
@@ -688,10 +695,10 @@ pub trait WasiHostAccess: Send {
         Ok(())
     }
 
-    /// Whether the caller gave up the turn's event. A close given up while it waited never
-    /// reached the mount, so it is sent again, keeping nothing.
-    fn event_given_up(&self) -> bool {
-        false
+    /// How often the caller has given up what it was asked. A close given up while it waited
+    /// never reached the mount, so it is sent again, keeping nothing.
+    fn times_given_up(&self) -> u64 {
+        0
     }
 }
 

@@ -27,14 +27,12 @@ getrandom = { workspace = true }
 zip = { workspace = true }
 # The zip crate leaves the choice of a decompressor to its caller, and this names it.
 flate2 = { workspace = true }
+cap-primitives = { workspace = true, optional = true }
 cap-std = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 rustix = { workspace = true, optional = true }
-
-[target.'cfg(windows)'.dependencies]
-cap-primitives = { workspace = true, optional = true }
 
 [dev-dependencies]
 wasmtime = { workspace = true, features = ["cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc"] }
