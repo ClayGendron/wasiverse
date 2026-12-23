@@ -644,7 +644,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `Run::running_calls` | The run's `tools::RunningCalls` |
 | `Run::wait_limit` | How long you may wait on the gate or the tool the last step handed out before you answer `Answer::Timeout`. `None` when nothing bounds it |
 | `Next::Event`, `Next::Done` | What a step came to, an `Event` for your code or the run's `Completed` |
-| `Event::HostCall` | The program sent a raw request. Answer with `Answer::HostCall` |
+| `Event::HostCall` | The program sent a raw request. Answer with `Answer::HostCall`, or with `Answer::Timeout` once you stop waiting at the end of the run's time |
 | `Event::Gate` | A tool call that passed its checks waits for the gate. Answer with `Answer::Gate` |
 | `Event::Tool` | A tool call the gate allowed, or that has no gate, waits for its tool. Answer with `Answer::Tool`, or with `Answer::Timeout` or `Answer::Cancelled` once you stop waiting for it |
 | `Event::File` | A file operation, an `FsRequest`, under a mount your code serves, named by its `sandbox_path`. Answer with `Answer::File` |
@@ -653,7 +653,7 @@ Each limit is an `Option<Option<_>>`. `None` takes the session's, and `Some(None
 | `Answer::File` | The result of a file operation, an `FsReply` or an `FsError` |
 | `Answer::Gate` | The gate's verdict. `Ok(true)` allows the call, `Ok(false)` refuses it, and `Error::ToolDenied` or `Error::ToolError` refuses it with that message |
 | `Answer::Tool` | The tool's result. `Error::ToolError` fails the call with its message, `Error::ToolDenied` refuses it, and any other error answers "(internal error)" |
-| `Answer::Timeout` | The call ran out of time. The program is answered `timeout` |
+| `Answer::Timeout` | The call ran out of time. A tool call is answered `timeout`. A file operation and a raw request have no limit but the run's, so the run or the turn stops there, `timeout` |
 | `Answer::Cancelled` | The call was cancelled. The program is answered `cancelled` |
 | `Answer::Ended` | The call ended with an outcome of your own. It holds `kind`, one of the protocol's kinds of failure, the `message` the program reads, the `fault` the record keeps, and `abandoned`, whether the tool was left running |
 | `Session::start`, `Session::step`, `Session::answer` | The same for a session's turn. `start` begins the turn, and `step` and `answer` go on as a run's do |

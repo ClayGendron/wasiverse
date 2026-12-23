@@ -38,7 +38,9 @@ use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Event {
-    /// The program sent a raw request. Answer with [`Answer::HostCall`].
+    /// The program sent a raw request. Answer with [`Answer::HostCall`], or with
+    /// [`Answer::Timeout`] when the caller stopped waiting for its own code at the end of the
+    /// time it has.
     #[non_exhaustive]
     HostCall { request: Vec<u8> },
     /// A tool call that passed its checks waits for the gate. Answer with [`Answer::Gate`].
@@ -102,8 +104,8 @@ pub enum Answer {
     /// refuses with it, and any other error answers "(internal error)".
     Tool(Result<Value, Error>),
     /// The call ran out of time: answered `timeout`, at the run's timeout when that has passed,
-    /// else after the tool's own limit. A file operation has no limit but the run's, so its run
-    /// or its turn is stopped there, `timeout`.
+    /// else after the tool's own limit. A file operation and a raw request have no limit but the
+    /// run's, so the run or the turn is stopped there, `timeout`.
     Timeout,
     /// The call was cancelled: answered `cancelled`.
     Cancelled,
@@ -735,6 +737,13 @@ impl HostSide {
         (reply, panicked)
     }
 
+    /// Stop the program as its time limit does, before it goes on.
+    fn stop_out_of_time(&self) {
+        if let Some(engine) = self.engine_cancel() {
+            engine.time_out();
+        }
+    }
+
     pub(crate) fn answer(&mut self, answer: Answer) -> Result<(), Error> {
         // The gate allowed a call whose tool event the next step hands out; until then nothing
         // waits for an answer.
@@ -754,6 +763,11 @@ impl HostSide {
             (Some((seq, Waiting::Raw)), Answer::HostCall(response), _) => {
                 HostReply::ToolCall { seq, response }
             }
+            (Some((seq, Waiting::Raw)), Answer::Timeout, _) => {
+                self.stop_out_of_time();
+                let response = None;
+                HostReply::ToolCall { seq, response }
+            }
             (Some((seq, Waiting::File)), Answer::File(result), _) => {
                 if let Some(held) = self.held.take() {
                     held.store(true, Ordering::Release);
@@ -764,9 +778,7 @@ impl HostSide {
                 if let Some(held) = self.held.take() {
                     held.store(true, Ordering::Release);
                 }
-                if let Some(engine) = self.engine_cancel() {
-                    engine.time_out();
-                }
+                self.stop_out_of_time();
                 let result = Err(FsError::errno(Errno::Canceled));
                 HostReply::Fs { seq, result }
             }

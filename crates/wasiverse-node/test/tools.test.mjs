@@ -492,4 +492,93 @@ testCase("an_answer_with_no_json_form_fails_that_call_alone", () => {
   assert.deepEqual(seen["gate leaves a BigInt on the prototype"], [0, true]);
 });
 
+// A tool's arguments are the program's data, and three keys name what JavaScript objects inherit.
+// \`__proto__\` is refused whatever it holds, and \`constructor\` where it holds an object or an
+// array, since a merge of the arguments into an object of the tool's own would follow either to
+// an object every other shares. A \`constructor\` that is text or a number, and a \`prototype\` that
+// is under no \`constructor\`, are data. The gate and the tool get the one answer, at any depth.
+testCase("the_keys_proto_constructor_and_prototype_have_one_rule", async () => {
+  const wasm = loadWasm("tool_frames");
+  const refusedFor = (args) =>
+    args.includes("__proto__")
+      ? "the arguments hold a key named __proto__, which is not taken"
+      : "the arguments hold a key named constructor that holds an object, which is not taken";
+  const refused = [
+    '{"__proto__": 1}',
+    '{"a": [{"__proto__": {"x": 1}}]}',
+    '{"constructor": {"prototype": {"x": 1}}}',
+    '{"a": {"constructor": []}}',
+    '{"constructor": {}}',
+    // A key that reads as one of the library's tags beside it changes nothing.
+    '{"$bigint": "5", "constructor": {"prototype": {}}}',
+    '{"$object": [["a", {"constructor": {"x": 1}}]]}',
+  ];
+  const taken = [
+    '{"constructor": "Red Bull"}',
+    '{"constructor": 5, "a": {"constructor": null}}',
+    '{"constructor": true}',
+    '{"prototype": {"x": 1}}',
+    '{"a": {"prototype": "v2"}}',
+  ];
+  for (const run of [runWasm, runWasmAsync]) {
+    for (const args of [...refused, ...taken]) {
+      const given = [];
+      const give = tool({ name: "give", description: "Give.", inputSchema: { type: "object" }, fn: (a) => (given.push(a), 1) });
+      const asked = [];
+      const gate = (call) => (asked.push(call.arguments), true);
+      const stdin = `{"v":1,"id":1,"op":"call","tool":"give","args":${args}}\n`;
+      for (const options of [{}, { gate }]) {
+        const [answer] = answers(await run(wasm, ["t"], { stdin, tools: [give], ...options }));
+        const label = args + (options.gate ? ", gated" : "");
+        if (taken.includes(args)) {
+          assert.deepEqual(answer, { v: 1, id: 1, ok: true, value: 1 }, label);
+          assert.deepEqual(given.splice(0), [JSON.parse(args)], label);
+        } else {
+          assert.equal(answer.ok, false, label);
+          if (!options.gate) assert.deepEqual(answer.error, { kind: "tool_error", message: refusedFor(args) }, label);
+          assert.deepEqual([given, asked], [[], []], label);
+        }
+        asked.length = 0;
+      }
+    }
+  }
+});
+
+// A whole number past 2^53 crosses exactly both ways. One in the arguments is a BigInt, which
+// holds it, and a number a tool answers with goes by its own digits, not the short ones
+// JavaScript prints, which name another number. A BigInt's digits are the library's to write,
+// whatever a change to its prototype would say.
+testCase("a_number_past_2_53_crosses_exactly", () => {
+  const wasm = loadWasm("tool_frames");
+  let given;
+  const answered = (value, args = "{}") => {
+    const give = tool({ name: "give", description: "Give.", inputSchema: { type: "object" }, fn: (a) => ((given = a), { n: value }) });
+    const stdin = `{"v":1,"id":1,"op":"call","tool":"give","args":${args}}\n`;
+    // The text, since reading it as JavaScript's numbers would round what it says.
+    return /"n":([^}]+)}/.exec(runWasm(wasm, ["t"], { stdin, tools: [give] }).stdout.toString())[1];
+  };
+  for (const digits of ["9007199254740993", "-9007199254740993", "1152921504606846976", "123456789012345678901234567890"]) {
+    answered(1, `{"n":${digits}}`);
+    assert.deepEqual(given, { n: BigInt(digits) });
+  }
+  const real = { toString: BigInt.prototype.toString, toJSON: BigInt.prototype.toJSON };
+  const seen = [];
+  try {
+    BigInt.prototype.toString = () => "5";
+    BigInt.prototype.toJSON = () => "6";
+    for (const value of [2 ** 53, 2 ** 60, -(2 ** 60), 2n ** 70n, -(2n ** 70n), 7n]) seen.push(answered(value));
+  } finally {
+    BigInt.prototype.toString = real.toString;
+    if (real.toJSON === undefined) delete BigInt.prototype.toJSON;
+  }
+  assert.deepEqual(seen, [
+    "9007199254740992",
+    "1152921504606846976",
+    "-1152921504606846976",
+    "1180591620717411303424",
+    "-1180591620717411303424",
+    "7",
+  ]);
+});
+
 await main();

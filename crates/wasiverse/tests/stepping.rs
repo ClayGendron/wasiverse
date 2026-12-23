@@ -89,6 +89,29 @@ fn a_step_before_the_last_event_is_answered_is_refused() {
 }
 
 #[test]
+fn a_caller_that_answers_a_host_call_out_of_time_stops_the_run_timeout() {
+    // A caller that waits for its own code stops a little before the run's time does. The program
+    // here writes and exits 0 when it is told there is no host, so it must not be told so.
+    let wv = front_door();
+    let mut opts = RunOptions::default();
+    opts.on_host_call = Some(pong());
+    opts.timeout = Some(std::time::Duration::from_secs(3600));
+    let mut run = wv
+        .start_wasm(&fixture("host_door.wat"), &["door"], opts)
+        .unwrap();
+    assert!(matches!(
+        run.step().unwrap(),
+        Next::Event(Event::HostCall { .. })
+    ));
+    run.answer(Answer::Timeout).unwrap();
+    let Next::Done(done) = run.step().unwrap() else {
+        panic!("the run went on");
+    };
+    assert_eq!(done.stopped, Some(StopReason::Timeout));
+    assert_eq!((done.exit_code, done.stdout), (None, Vec::new()));
+}
+
+#[test]
 fn a_blocking_run_answers_from_its_callbacks_and_a_missing_host_faults() {
     let wv = front_door();
     let wasm = fixture("host_door.wat");

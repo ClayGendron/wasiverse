@@ -487,4 +487,201 @@ testCase("a_close_at_a_leave_or_a_cancel_that_never_settles_is_given_a_grace_the
   }
 });
 
+// One stop waits one grace in all, however many mounts' calls never settle, so the caller's
+// promise settles in about that time. A mount whose close settles soon still has it made after
+// another took the whole grace.
+testCase("a_stop_s_calls_and_closes_share_one_grace", async () => {
+  const { dir, wv } = sessionPrograms({ pair: "session_pair" });
+  const grace = 600;
+  setGrace(grace);
+  try {
+    for (const closes of ["never", "soon"]) {
+      const log = [];
+      const ac = new AbortController();
+      let closed = false;
+      const one = pairHandles("one", log, { now: 0, most: 0 }, (entry, reply) => {
+        if (entry !== "one close a keeps=false") return reply;
+        if (closes === "never") return new Promise(() => {});
+        return new Promise((resolve) => setTimeout(() => resolve(((closed = true), reply)), 5));
+      });
+      let stopped;
+      const two = pairHandles("two", log, { now: 0, most: 0 }, (entry, reply) => {
+        if (entry !== "two read r") return reply;
+        stopped = performance.now();
+        ac.abort();
+        return new Promise(() => {});
+      });
+      const s = wv.openSession("pair", { mounts: [one, two] });
+      const done = await s.runAsync("n", { signal: ac.signal });
+      const ms = performance.now() - stopped;
+      assert.equal(done.stopped, "cancelled", closes);
+      assert.ok(ms >= grace - 5 && ms < 1.7 * grace, closes + ": settled " + ms + " ms after the stop");
+      assert.deepEqual(log.slice(log.indexOf("two read r") + 1), ["one close a keeps=false"], closes);
+      const late = done.files.faults.filter((f) => /did not settle/.test(f.error)).map((f) => f.path);
+      assert.deepEqual(late, closes === "never" ? ["/two", "/one"] : ["/two"], JSON.stringify(done.files.faults));
+      assert.equal(closed, closes === "soon", closes);
+    }
+  } finally {
+    setGrace(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A signal aborts inside the committing close of \`a\`, the first of three files a run hands over
+// at its exit, and the mount answers it a moment later. The answer is kept: the record says
+// what the mount took, and names \`a\` only where the mount said it took nothing.
+testCase("an_answer_that_settles_after_a_stop_is_kept_in_the_record", async () => {
+  const wv = freshFront();
+  for (const says of ["taken", "no space"]) {
+    const ac = new AbortController();
+    const { handle } = trioHandles([]).source;
+    const mount = new Mount(
+      {
+        handle: async (req) => {
+          const reply = handle(req);
+          if (req.Close?.handle === 1) {
+            ac.abort();
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            if (says === "no space") return Errno.ENOSPC;
+          }
+          return reply;
+        },
+      },
+      "/work",
+      { writable: true },
+    );
+    const done = await wv.runWasmAsync(loadWasm("run_trio"), ["trio"], { mounts: [mount], signal: ac.signal });
+    assert.equal(done.stopped, "cancelled", says);
+    const refused = done.files.refused.map((r) => [r.method, r.paths[0], r.errno]);
+    const lost = [["close", "/work/b.txt", "ECANCELED"], ["close", "/work/c.txt", "ECANCELED"]];
+    assert.deepEqual(refused, says === "taken" ? lost : [["close", "/work/a.txt", "ENOSPC"], ...lost], says);
+    assert.deepEqual(done.files.faults, [], says);
+  }
+});
+
+// The time limit ends a turn or a run that waits on a provider, as it ends one that waits on a
+// tool, while the program runs and while its files are handed over. A call that settles within
+// the grace keeps its answer. Each file still open is closed with no commit.
+testCase("the_time_limit_ends_a_call_that_waits_on_a_provider", async () => {
+  const { dir, wv } = sessionPrograms({ trio: "session_trio" });
+  setGrace(GRACE_MS);
+  try {
+    for (const oneShot of [false, true]) {
+      for (const [at, waits] of [["write a", "never"], ["hand-over", "never"], ["hand-over", "a while"]]) {
+        const row = (oneShot ? "a run" : "a turn") + ", " + at + ", " + waits;
+        const held = at === "hand-over" ? (oneShot ? "close a keeps=true" : "sync a") : at;
+        const log = [];
+        const { handle } = trioHandles(log).source;
+        const mount = new Mount(
+          {
+            handle: async (req) => {
+              const reply = handle(req);
+              if (log.at(-1) === held && !req.StatHandle) {
+                await new Promise((resolve) => waits === "never" || setTimeout(resolve, 400));
+              }
+              return reply;
+            },
+          },
+          "/work",
+          { writable: true },
+        );
+        const started = performance.now();
+        let sess;
+        let done;
+        if (oneShot) {
+          done = await wv.runWasmAsync(loadWasm("run_trio"), ["trio"], { mounts: [mount], timeoutMs: 300 });
+        } else {
+          sess = wv.openSession("trio", { mounts: [mount], timeoutMs: 300 });
+          done = await sess.runAsync("n");
+        }
+        const ms = performance.now() - started;
+        assert.equal(done.stopped, "timeout", row);
+        assert.ok(ms >= 290 && ms < 5000, row + ": ended after " + ms + " ms");
+        if (sess) assert.deepEqual([sess.endedReason, sess.shutdownOutcome], ["timeout", "skipped"], row);
+        const after = log.slice(log.indexOf(held) + 1);
+        const open = at === "hand-over" ? (oneShot ? "bc" : "abc") : "a";
+        const closes = waits === "never" ? [] : [...open].map((f) => "close " + f + " keeps=false");
+        assert.deepEqual(after, closes, row + ": " + JSON.stringify(log));
+        const never = done.files.faults.filter((f) => /did not settle/.test(f.error));
+        assert.equal(never.length, waits === "never" ? 1 : 0, row + ": " + JSON.stringify(done.files.faults));
+      }
+    }
+  } finally {
+    setGrace(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The wait on a mount ends a little before the run's own time does. A call that gave no answer by
+// then stops the run there: a program that is given an errno goes on, and one that takes no
+// notice of it could end by itself in what is left. The wait here ends far ahead of the limit, so
+// a program that goes on is seen to. A call the mount did answer is answered with that, and the
+// program has the rest of its time.
+testCase("a_wait_that_ends_at_the_time_limit_stops_a_program_that_takes_no_notice_of_errnos", async () => {
+  const { dir, wv } = sessionPrograms({ duo: "session_duo" });
+  setGrace(GRACE_MS);
+  try {
+    const waitOnce = (stepper) => Object.defineProperty(stepper, "waitMs", { get: () => 20 });
+    const start = wv._startWasm.bind(wv);
+    wv._startWasm = (...args) => {
+      const got = start(...args);
+      waitOnce(got.stepper);
+      return got;
+    };
+    for (const oneShot of [false, true]) {
+      for (const [held, waits, stops] of [
+        // An open that creates a file asks for more than its first stat, so the stop cuts it.
+        ["stat /b.txt", "a while", true],
+        ["stat /b.txt", "never", true],
+        ["write /b.txt", "never", true],
+        // The write is the open's last call, so the mount's answer is the open's.
+        ["write /b.txt", "a while", false],
+      ]) {
+        const row = (oneShot ? "a run" : "a turn") + ", " + held + ", " + waits;
+        const log = [];
+        const files = new Map();
+        const kept = keepingProvider(files);
+        let first = true;
+        const answer = async (call, reply) => {
+          log.push(call);
+          if (call === held && first) {
+            first = false;
+            await new Promise((resolve) => waits === "never" || setTimeout(resolve, 60));
+          }
+          return reply();
+        };
+        const source = Object.fromEntries(
+          Object.entries(kept)
+            .filter(([, fn]) => typeof fn === "function")
+            .map(([method, fn]) => [method, (p, ...rest) => answer(method + " " + p, () => fn(p, ...rest))]),
+        );
+        const mount = new Mount(source, "/work", { writable: true });
+        let done;
+        let sess;
+        if (oneShot) {
+          done = await wv.runWasmAsync(loadWasm("run_trio"), ["trio"], { mounts: [mount], timeoutMs: 60_000 });
+        } else {
+          sess = wv.openSession("duo", { mounts: [mount], timeoutMs: 60_000 });
+          waitOnce(sess._native);
+          done = await sess.runAsync("n");
+        }
+        assert.equal(done.stopped, stops ? "timeout" : null, row);
+        if (stops) {
+          assert.equal(done.exitCode, null, row);
+          assert.equal(log.at(-1), held, row + ": the mount is asked no more: " + JSON.stringify(log));
+          if (sess) assert.equal(sess.endedReason, "timeout", row);
+        } else {
+          assert.equal(files.get("/b.txt").toString(), "B", row);
+          sess?.close();
+        }
+        const faults = done.files.faults.map((x) => /did not settle/.test(x.error));
+        assert.deepEqual(faults, waits === "never" ? [true] : [], row + ": " + JSON.stringify(done.files.faults));
+      }
+    }
+  } finally {
+    setGrace(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 await main();

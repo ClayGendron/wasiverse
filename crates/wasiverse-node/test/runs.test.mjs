@@ -575,6 +575,16 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   assert.equal(stuckRes.exitCode, null);
   assert.equal(stuckRes.stopped, "cancelled");
 
+  // Nor past the time limit, where the program is told nothing: told there is no host, this one
+  // would write and exit 0 in the time that is left.
+  for (let i = 0; i < 20; i++) {
+    const late = await runWasmAsync(doorWasm, ["door"], {
+      timeoutMs: 60,
+      onHostCall: async () => new Promise(() => {}),
+    });
+    assert.deepEqual([late.exitCode, late.stopped, late.stdout.toString()], [null, "timeout", ""]);
+  }
+
   // 64-bit BigInt maxFuel above u32::MAX must work without truncation or error.
   const fuelWasm = loadWasm("fuel_loop");
   const bigFuelRes = runWasm(fuelWasm, ["fuel"], { maxFuel: 10_000_000_000_000n });
@@ -921,6 +931,49 @@ testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () =>
   const exitCode = loadWasm("exit_code");
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "command" }).exitCode, 42);
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "_start" }).exitCode, 42);
+});
+
+// The package's JavaScript and its addon are made for each other, so an addon of another version
+// is refused by name before anything of it is called, whether or not it says which it is.
+testCase("an_addon_of_another_version_is_refused_by_name", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-version-"));
+  const pkg = path.resolve(__dirname, "..");
+  const { version } = JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8"));
+  try {
+    for (const file of ["index.cjs", "lib"]) fs.cpSync(path.join(pkg, file), path.join(dir, file), { recursive: true });
+    fs.symlinkSync(path.join(pkg, "wasiverse.node"), path.join(dir, "wasiverse.node"));
+    const load = (named, setup = "") => {
+      fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "wasiverse", version: named }));
+      return runChild(
+        `
+        import { createRequire } from "node:module";
+        const require = createRequire(${JSON.stringify(path.join(dir, "index.cjs"))});
+        ${setup}
+        let seen;
+        try {
+          seen = [typeof require("./index.cjs").PROTOCOL_VERSION, new (require("./index.cjs").Wasiverse)({ disableCache: true }) !== null];
+        } catch (err) {
+          seen = [err.code, err.message];
+        }
+        console.log(JSON.stringify(seen));
+        `,
+        60_000
+      );
+    };
+    assert.deepEqual(load(version), ["number", true]);
+    const refused = (which) => [
+      ERROR_CODES.RUNTIME,
+      "the native wasiverse addon in " + dir + " is " + which + ", and this package is version 0.0.9: install both at one version",
+    ];
+    assert.deepEqual(load("0.0.9"), refused("version " + version));
+    const addon = JSON.stringify(path.join(dir, "wasiverse.node"));
+    const real = JSON.stringify(path.join(pkg, "wasiverse.node"));
+    // An addon made before it said its version.
+    const silent = `for (const id of [${addon}, ${real}]) require.cache[id] = { id, filename: id, loaded: true, exports: {} };`;
+    assert.deepEqual(load("0.0.9", silent), refused("another version, which it does not name"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 await main();
