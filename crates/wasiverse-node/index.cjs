@@ -831,7 +831,7 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
           if (!(await settlesInGrace(pending, handlers))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
           return { kind: "file", reply: await pending };
         }
-        const stop = { now: false };
+        const stop = { now: false, cut: false };
         const out = await race(() => adapter.dispatchAsync(ev.request, stop), fileSignal, limitMs);
         if (out.unasked) return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         if (out.stopped) {
@@ -839,8 +839,13 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
           // call the stop cut short is awaited first, for the grace at most. One that settles is
           // answered with what the mount said, so the record names what the mount took.
           stop.now = true;
-          if (!(await settlesInGrace(out.pending, handlers))) return { kind: "file", error: leftUnsettled(adapter, ev, handlers) };
-          return { kind: "file", reply: await out.pending };
+          const settled = await settlesInGrace(out.pending, handlers);
+          const error = settled ? null : leftUnsettled(adapter, ev, handlers);
+          // The wait ends a little before the run's own time does. A call with no answer of the
+          // mount's to give stops the run there, since a program given an errno would go on for
+          // what is left, and could end by itself.
+          if (out.stopped === "timeout" && (!settled || stop.cut)) return { kind: "timeout" };
+          return settled ? { kind: "file", reply: await out.pending } : { kind: "file", error };
         }
         return { kind: "file", reply: out.value };
       } catch (err) {

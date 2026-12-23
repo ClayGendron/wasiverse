@@ -1052,16 +1052,14 @@ fn read_answer(kind: &str, text: &str, bytes: Option<&[u8]>) -> Result<Answer> {
 
 /// Whether `answer` is one an event of `kind` takes.
 fn answers(kind: &str, answer: &Answer) -> bool {
-    let stopped = matches!(
-        answer,
-        Answer::Timeout | Answer::Cancelled | Answer::Ended { .. }
-    );
     match answer {
         Answer::File(_) => kind == "file",
         Answer::HostCall(_) => kind == "raw",
         Answer::Gate(_) => kind == "gate",
         Answer::Tool(_) => kind == "tool",
-        _ => stopped && (kind == "gate" || kind == "tool"),
+        Answer::Timeout => matches!(kind, "gate" | "tool" | "file"),
+        Answer::Cancelled | Answer::Ended { .. } => matches!(kind, "gate" | "tool"),
+        _ => false,
     }
 }
 

@@ -1565,6 +1565,7 @@ class PathMountAdapter {
       while (!next.done) {
         if (next.value === PAUSE) await new Promise(setImmediate);
         if (stop?.now) {
+          stop.cut = true;
           next = steps.throw(fsErr("interrupted", "ECANCELED"));
           continue;
         }
