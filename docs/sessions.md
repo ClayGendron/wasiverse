@@ -112,7 +112,7 @@ fork     3.9 million instructions 125
 fork     4.0 million instructions 210
 ```
 
-A session started from a snapshot is a fork. Each fork has its own copy of the memory. The second fork prints 210 because it never sees the first fork's change.
+A session started from a snapshot is a fork. What one fork changes in its memory, no other fork sees. The second fork prints 210 because it never sees the first fork's change.
 
 A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working directory it was opened with. Its tools are the ones it was opened with too, not the ones the snapshot's session had. A tool function the program saved in a variable before the snapshot still calls by its name, and the call fails as an unknown tool if the fork was not given that tool.
 

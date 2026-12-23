@@ -4,10 +4,13 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig};
+use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::Termination;
-use wasiverse_core::snapshot_memory::SnapshotMemory;
+use wasiverse_core::session::{SessionMachine, TurnConfig};
+use wasiverse_core::snapshot_memory::{
+    MOST_SHARED_SNAPSHOTS, SMALLEST_SHARED_SNAPSHOT, SnapshotMemory,
+};
 use wasiverse_core::step::{HostReply, HostRequest, Step, StepMachine};
 
 const PAGE: usize = 65536;
@@ -30,6 +33,18 @@ const PROGRAM: &str = r#"(module
     (i32.add (i32.load8_u (local.get $end))
              (i32.load8_u (i32.add (local.get $end) (i32.const 65535))))))"#;
 
+/// The turn of a session's program whose own memory is one page: it exits with the first byte of
+/// its memory, and leaves a 9 there.
+const SESSION: &str = r#"(module
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "host_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "checkpoint") (param i32) (result i32) (i32.const 0))
+  (func (export "shutdown") (result i32) (i32.const 0))
+  (func (export "turn") (param i32 i32) (result i32)
+    (i32.load8_u (i32.const 0))
+    (i32.store8 (i32.const 0) (i32.const 9))))"#;
+
 /// The tests look at the whole process's mappings, so they take turns.
 fn alone() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
@@ -44,17 +59,32 @@ fn engine(pool: PoolConfig) -> SandboxEngine {
     SandboxEngine::with_ticker(pool, cache, EpochTicker::manual()).unwrap()
 }
 
-/// A snapshot of three pages: a 5, zeros, and a 6 at its very end.
+/// The length of [`snapshot`], in bytes.
+const LEN: usize = SMALLEST_SHARED_SNAPSHOT;
+
+/// The smallest snapshot whose starts share its memory: a 5, zeros, and a 6 at its very end.
 fn snapshot() -> Arc<SnapshotMemory> {
-    let mut bytes = vec![0; 3 * PAGE];
+    snapshot_of(LEN)
+}
+
+fn snapshot_of(len: usize) -> Arc<SnapshotMemory> {
+    let mut bytes = vec![0; len];
     bytes[0] = 5;
-    bytes[3 * PAGE - 1] = 6;
+    bytes[len - 1] = 6;
     Arc::new(SnapshotMemory::new(bytes))
 }
 
 /// Start the program, and give the run as it waits for the host with the two bytes it sent.
 fn started(sandbox: &SandboxEngine, from: Option<&Arc<SnapshotMemory>>) -> (StepMachine, Vec<u8>) {
-    let wasm = wat::parse_str(PROGRAM).unwrap();
+    started_as(PROGRAM, sandbox, from)
+}
+
+fn started_as(
+    program: &str,
+    sandbox: &SandboxEngine,
+    from: Option<&Arc<SnapshotMemory>>,
+) -> (StepMachine, Vec<u8>) {
+    let wasm = wat::parse_str(program).unwrap();
     let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
     let pre = sandbox.prepare_module(&module, true).unwrap();
     let config = RunConfig {
@@ -87,9 +117,37 @@ fn finished(mut run: StepMachine) -> (Termination, usize) {
     }
 }
 
+fn session(sandbox: &SandboxEngine, from: Option<&Arc<SnapshotMemory>>) -> SessionMachine {
+    let wasm = wat::parse_str(SESSION).unwrap();
+    let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
+    let pre = sandbox.prepare_module(&module, true).unwrap();
+    let config = SessionConfig {
+        snapshot_image: from.map(Arc::clone),
+        ..SessionConfig::default()
+    };
+    let slept = |seq, _: HostRequest| HostReply::Slept { seq };
+    sandbox.open_session(pre, config, slept).unwrap()
+}
+
+/// What a turn of `session` exits with.
+fn turn(session: &mut SessionMachine) -> i32 {
+    let config = TurnConfig {
+        code: b"x".to_vec(),
+        ..TurnConfig::default()
+    };
+    let slept = |seq, _: HostRequest| HostReply::Slept { seq };
+    match session.run_turn(config, slept).unwrap().termination {
+        Termination::Exited(code) => i32::from(code),
+        other => panic!("the turn exits: {other:?}"),
+    }
+}
+
 /// How many of the process's mappings are of a snapshot's file, and how many such files it holds.
-#[cfg(target_os = "linux")]
+/// Only Linux has such files.
 fn mapped_and_held() -> (usize, usize) {
+    if !cfg!(target_os = "linux") {
+        return (0, 0);
+    }
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
     let held = std::fs::read_dir("/proc/self/fd")
         .unwrap()
@@ -97,6 +155,15 @@ fn mapped_and_held() -> (usize, usize) {
         .filter(|to| to.to_string_lossy().contains("wasiverse-snapshot"))
         .count();
     (maps.matches("wasiverse-snapshot").count(), held)
+}
+
+/// `shared` on Linux, and no mapping and no file elsewhere, where every start copies.
+fn where_shared(shared: (usize, usize)) -> (usize, usize) {
+    if cfg!(target_os = "linux") {
+        shared
+    } else {
+        (0, 0)
+    }
 }
 
 fn pools() -> [PoolConfig; 2] {
@@ -118,23 +185,19 @@ fn each_start_has_the_snapshots_memory_and_its_writes_reach_no_other() {
             for run in [second, first] {
                 let (termination, peak) = finished(run);
                 assert_eq!(termination, Termination::Exited(0), "a new page is zeros");
-                assert_eq!(peak, 4 * PAGE);
+                assert_eq!(peak, LEN + PAGE);
             }
             // A run with no snapshot has the program's own memory, in a pool's used pages too.
             let (plain, sent) = started(&sandbox, None);
             assert_eq!(sent, [1, 0]);
             assert_eq!(finished(plain), (Termination::Exited(0), 2 * PAGE));
         }
-        assert_eq!(
-            (snapshot[0], snapshot[1], snapshot[3 * PAGE - 1]),
-            (5, 0, 6)
-        );
+        assert_eq!((snapshot[0], snapshot[1], snapshot[LEN - 1]), (5, 0, 6));
     }
 }
 
 /// A snapshot started from once is copied, and has no second copy of its memory made for it. A
 /// pool clears its pages by what it put there itself, so there every start copies.
-#[cfg(target_os = "linux")]
 #[test]
 fn from_the_second_start_on_a_snapshot_is_mapped_and_not_copied() {
     let _alone = alone();
@@ -143,11 +206,17 @@ fn from_the_second_start_on_a_snapshot_is_mapped_and_not_copied() {
     let (first, _) = started(&sandbox, Some(&snapshot));
     assert_eq!(mapped_and_held(), (0, 0));
     let (second, _) = started(&sandbox, Some(&snapshot));
-    assert_eq!(mapped_and_held(), (1, 1));
+    assert_eq!(mapped_and_held(), where_shared((1, 1)));
     let (third, _) = started(&sandbox, Some(&snapshot));
-    assert_eq!(mapped_and_held(), (2, 1), "the starts share one file");
+    let one_file = where_shared((2, 1));
+    assert_eq!(mapped_and_held(), one_file, "the starts share one file");
     drop(snapshot);
-    assert_eq!(mapped_and_held(), (2, 0), "the file goes with the snapshot");
+    let no_file = where_shared((2, 0));
+    assert_eq!(
+        mapped_and_held(),
+        no_file,
+        "the file goes with the snapshot"
+    );
     for run in [first, second, third] {
         assert_eq!(finished(run).0, Termination::Exited(0));
     }
@@ -181,4 +250,163 @@ fn starts_at_the_same_time_from_one_snapshot_are_all_right() {
             });
         }
     });
+}
+
+/// Sessions start as runs do: mapped from the second on where each has memory of its own, and
+/// always copied in a pool, whose next program must find nothing of the snapshot.
+#[test]
+fn sessions_from_one_snapshot_share_it_outside_a_pool_alone() {
+    let _alone = alone();
+    let snapshot = snapshot();
+    let sandbox = engine(PoolConfig::on_demand());
+    let mut open = Vec::new();
+    for mapped in [(0, 0), (1, 1), (2, 1)] {
+        open.push(session(&sandbox, Some(&snapshot)));
+        assert_eq!(mapped_and_held(), where_shared(mapped));
+    }
+    for session in &mut open {
+        assert_eq!((turn(session), turn(session)), (5, 9));
+    }
+    drop((open, snapshot));
+    assert_eq!(mapped_and_held(), (0, 0));
+
+    let pooled = engine(PoolConfig {
+        total_core_instances: 1,
+        ..PoolConfig::default()
+    });
+    let snapshot = self::snapshot();
+    for _ in 0..3 {
+        let mut one = session(&pooled, Some(&snapshot));
+        assert_eq!(mapped_and_held(), (0, 0));
+        assert_eq!(turn(&mut one), 5);
+        drop(one);
+        // The next program in the one slot has its own memory, and zeros in a page it adds.
+        let (plain, sent) = started(&pooled, None);
+        assert_eq!(sent, [1, 0]);
+        assert_eq!(finished(plain), (Termination::Exited(0), 2 * PAGE));
+    }
+}
+
+/// A snapshot under a program whose own memory is longer leaves nothing of the program's past it.
+#[test]
+fn memory_past_a_shorter_snapshot_is_zeros() {
+    let _alone = alone();
+    let longer = PROGRAM
+        .replace("(export \"memory\") 1)", "(export \"memory\") 17)")
+        .replace(
+            "(data (i32.const 0) \"\\01\")",
+            "(data (i32.const 1114111) \"\\01\")",
+        );
+    let sandbox = engine(PoolConfig::on_demand());
+    let snapshot = snapshot();
+    assert_eq!(17 * PAGE, LEN + PAGE);
+    assert_eq!(started_as(&longer, &sandbox, None).1, [0, 1]);
+    for _ in 0..3 {
+        assert_eq!(started_as(&longer, &sandbox, Some(&snapshot)).1, [5, 0]);
+    }
+}
+
+/// Each shared snapshot holds an open file, so only so many are shared at once, and never a small
+/// one. A start past them copies, until a shared one is dropped.
+#[test]
+fn only_so_many_snapshots_hold_a_file() {
+    let _alone = alone();
+    let sandbox = engine(PoolConfig::on_demand());
+    let start = |snapshot: &Arc<SnapshotMemory>| {
+        let (run, sent) = started(&sandbox, Some(snapshot));
+        assert_eq!(sent, [5, 6]);
+        drop(run);
+    };
+    let small = snapshot_of(LEN - PAGE);
+    let mut snapshots: Vec<_> = (0..MOST_SHARED_SNAPSHOTS + 2).map(|_| snapshot()).collect();
+    for snapshot in std::iter::once(&small).chain(&snapshots) {
+        for _ in 0..3 {
+            start(snapshot);
+        }
+    }
+    let held = |files| assert_eq!(mapped_and_held(), where_shared((0, files)));
+    held(MOST_SHARED_SNAPSHOTS);
+    let last = snapshots.pop().unwrap();
+    snapshots.remove(0);
+    held(MOST_SHARED_SNAPSHOTS - 1);
+    start(&last);
+    held(MOST_SHARED_SNAPSHOTS);
+    drop((snapshots, last));
+    held(0);
+}
+
+/// Run the test `name` of this file again in a process of its own, under the shell's `limit`.
+#[cfg(target_os = "linux")]
+fn again_under(limit: &str, name: &str) {
+    let done = std::process::Command::new("sh")
+        .args(["-c", &format!("{limit} && exec \"$0\" --exact {name}")])
+        .arg(std::env::current_exe().unwrap())
+        .env("WASIVERSE_TEST_UNDER_A_LIMIT", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(
+        done.status.success() && said.contains("1 passed"),
+        "{:?}\n{said}\n{}",
+        done.status,
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn under_a_limit() -> bool {
+    std::env::var_os("WASIVERSE_TEST_UNDER_A_LIMIT").is_some()
+}
+
+/// The kernel ends a process that makes a file past its limit, so under a limit below the
+/// snapshot every start copies.
+#[cfg(target_os = "linux")]
+#[test]
+fn starts_copy_where_no_file_may_be_as_large_as_the_snapshot() {
+    if !under_a_limit() {
+        // Half of the snapshot, whichever of the two units a shell counts in.
+        return again_under(
+            "ulimit -f 512",
+            "starts_copy_where_no_file_may_be_as_large_as_the_snapshot",
+        );
+    }
+    let sandbox = engine(PoolConfig::on_demand());
+    let snapshot = snapshot();
+    for _ in 0..4 {
+        let (run, sent) = started(&sandbox, Some(&snapshot));
+        assert_eq!(sent, [5, 6]);
+        assert_eq!(mapped_and_held(), (0, 0));
+        drop(run);
+    }
+}
+
+/// With no open file left a start copies, and a later one shares once there is one again.
+#[cfg(target_os = "linux")]
+#[test]
+fn starts_copy_while_no_file_can_be_opened_and_share_after() {
+    if !under_a_limit() {
+        return again_under(
+            "ulimit -n 64",
+            "starts_copy_while_no_file_can_be_opened_and_share_after",
+        );
+    }
+    let sandbox = engine(PoolConfig::on_demand());
+    let snapshot = snapshot();
+    let start = || {
+        let (run, sent) = started(&sandbox, Some(&snapshot));
+        assert_eq!(sent, [5, 6]);
+        run
+    };
+    drop(start());
+    let mut taken = Vec::new();
+    while let Ok(file) = std::fs::File::open("/dev/null") {
+        taken.push(file);
+    }
+    for _ in 0..3 {
+        drop(start());
+    }
+    drop(taken);
+    assert_eq!(mapped_and_held(), (0, 0));
+    let _shares = start();
+    assert_eq!(mapped_and_held(), (1, 1));
 }

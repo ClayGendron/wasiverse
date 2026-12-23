@@ -62,6 +62,20 @@ pub fn trap_signal_handlers() -> Vec<(&'static str, TrapHandler)> {
     }
 }
 
+/// Whether `e` says that this process, or the system, has as many files open as it may, which
+/// passes once some are closed.
+pub(crate) fn is_out_of_files(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
 /// A new file in memory that holds `bytes` and that nothing can change: it is sealed against a
 /// write and against another size, by this process too. It has no name in any folder, a program
 /// this process starts does not get it, and it goes once it is closed and nothing maps it. Only

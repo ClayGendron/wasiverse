@@ -58,10 +58,35 @@ pub fn signal_handler(signum: libc::c_int) -> Option<(usize, bool)> {
 #[cfg(target_os = "linux")]
 const MEMORY_FILE_PIECE: usize = 65536;
 
+/// Whether this process may make a file of `len` bytes. One past its limit is not only refused: the
+/// kernel sends a signal, which ends a process that does not ignore it.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn may_make_a_file_of(len: u64) -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the call writes the limit into `limit`, a value of the right type.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } == 0;
+    read && (limit.rlim_cur == libc::RLIM_INFINITY || len <= limit.rlim_cur)
+}
+
+/// Whether the system hands out no more memory than it has set aside for it. A page left out of a
+/// memory file is set aside only when it is first read, and a program that reads one when none is
+/// left ends the process.
+#[cfg(target_os = "linux")]
+fn memory_is_strictly_counted() -> bool {
+    std::fs::read_to_string("/proc/sys/vm/overcommit_memory").is_ok_and(|mode| mode.trim() == "2")
+}
+
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub(super) fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
     use std::os::unix::fs::FileExt;
+    if !may_make_a_file_of(bytes.len() as u64) || memory_is_strictly_counted() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     // Said by a file that is never run. Some systems refuse one that does not say it, and one
     // older than Linux 6.3 refuses the word.
     const NEVER_RUN: libc::c_uint = 0x0008;
@@ -102,7 +127,8 @@ pub(super) unsafe fn lay_file_over(pages: &mut [u8], file: &File) -> io::Result<
         && (pages.as_ptr() as usize).is_multiple_of(page)
         && pages.len().is_multiple_of(page);
     // A page of a mapping past the end of its file ends the process when it is read.
-    if !whole_pages || file.metadata()?.len() != pages.len() as u64 {
+    let as_long = file.metadata().is_ok_and(|m| m.len() == pages.len() as u64);
+    if !whole_pages || !as_long {
         return Ok(false);
     }
     let mut map = |kind: libc::c_int, fd: libc::c_int| {
@@ -1787,6 +1813,7 @@ mod memory_file_tests {
     use super::{lay_file_over, sealed_memory_file};
     use std::fs::{File, OpenOptions};
     use std::io::Write;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::FileExt;
 
     /// Whole pages on any system the tests run on.
@@ -1837,6 +1864,28 @@ mod memory_file_tests {
         assert!(file.write_all(b"x").is_err());
         assert!(file.set_len(0).is_err());
         assert!(file.set_len(2 * LEN as u64).is_err());
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_program_started_here_does_not_get_a_memory_file() {
+        let file = sealed_memory_file(&bytes()).unwrap();
+        // SAFETY: the call reads the flags of a file that is open.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+    }
+
+    /// The system maps whole pages, so a range that starts or ends inside one is copied into.
+    #[test]
+    fn a_range_that_is_not_whole_pages_is_left_alone() {
+        let whole = LEN - 65536;
+        let [of_pages, of_more] =
+            [whole, whole + 8].map(|n| sealed_memory_file(&bytes()[..n]).unwrap());
+        with_pages(|pages| {
+            assert!(!lay(&mut pages[8..whole + 8], &of_pages));
+            assert!(!lay(&mut pages[..whole + 8], &of_more));
+            assert!(pages.iter().all(|b| *b == 9));
+        });
     }
 
     #[test]

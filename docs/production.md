@@ -228,8 +228,8 @@ out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 
 One process can run many programs at the same time, on threads. How many depends on the kind of call.
 
-- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`. A run from a snapshot starts faster without a pool.
-- **A session.** A session makes its memory when it opens, and takes no slot. There is no fixed number of sessions. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
+- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`. On Linux, a run from a snapshot starts faster without a pool.
+- **A session.** A session makes its memory when it opens, and there is no fixed number of sessions. With `pooling=True`, a session takes one of the 16 slots for as long as it is open, and an opening past them raises `PoolExhausted`. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
 - **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. Pass `executor=` with a pool of your own to change the number.
 
 Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer.
@@ -267,6 +267,8 @@ asyncio.run(main())
 ### Planning Memory
 
 The memory limit is a limit, not a cost. A program's memory grows only as it asks for more. Plan for the worst case anyway, because a model's code can ask for all of it. Eight runs at once with the default limit of 1 GiB can hold 8 GiB. With a limit of 256 MiB, they hold at most 2 GiB. Add each open session's memory, and the process's own, which holds each program's machine code once.
+
+A `Snapshot` holds its memory in your process until you let go of it, about 42 MiB for one of plain Python. On Linux, without `pooling=True`, the second start from a snapshot of 1 MiB or more makes one more copy, less its zeros, which the later starts share. That copy is one open file of your process, and goes with the `Snapshot`. At most 64 snapshots share their memory at once. A start from any other copies it, as every start on macOS and Windows does.
 
 Measure what a request really uses before you set the limit. Each result carries `peak_memory_bytes`, or `peakMemoryBytes` in Node, the most memory the program held. The command's `--json` prints it too.
 

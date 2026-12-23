@@ -148,12 +148,6 @@ impl SandboxEngine {
             .unwrap_or(false)
     }
 
-    /// Whether this engine's instances take their memory from a pool, which hands the same pages to
-    /// one after another.
-    fn pools(&self) -> bool {
-        cfg!(feature = "pooling") && self.pool_config.enabled
-    }
-
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
     }
@@ -234,7 +228,6 @@ impl SandboxEngine {
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
             is_start_free,
-            !self.pools(),
             config,
         )
     }
@@ -309,7 +302,6 @@ impl SandboxEngine {
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
             is_start_free,
-            !self.pools(),
             config,
             handler,
         )

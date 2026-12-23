@@ -85,7 +85,7 @@ Step three prints 155. That is wrong. Step two replaced `sales`, and the session
 
 ## Copies From a Snapshot
 
-A snapshot is a session's memory, saved. A session opened from a snapshot is a fork. It starts with that memory in place, and it has its own copy. Nothing one fork does reaches another fork or the snapshot.
+A snapshot is a session's memory, saved. A session opened from a snapshot is a fork. It starts with that memory in place. Nothing one fork does reaches another fork or the snapshot.
 
 `make_snapshot` runs the load once and returns the snapshot. Each step then runs in a fork of its own.
 
@@ -127,7 +127,7 @@ A session holds its program's memory from the moment it opens until it ends. Tha
 
 wasiverse sets no limit on how many sessions one process holds. Each one holds its own memory, up to its memory limit, 1 GiB by default. `wasiverse.stats()["sessions_open"]` counts the sessions open now.
 
-A snapshot holds a copy of the session's memory in your process for as long as you keep the `Snapshot`. For this task that is about 66 MiB. Each fork holds its own memory while it is open, and frees it when it closes. On Linux, the forks of one snapshot share the parts none of them has written. The second fork makes that shared copy, as large as the snapshot, and it goes with the `Snapshot`. `snapshot.save(path)` writes the snapshot to a file, and `Snapshot.load(path)` reads it back in a later process.
+A snapshot holds a copy of the session's memory in your process for as long as you keep the `Snapshot`. For this task that is about 66 MiB. Each fork holds its own memory while it is open, and frees it when it closes. On Linux, the forks of one snapshot share the parts none of them has written, except with `pooling=True`. The second fork makes that shared copy, and it goes with the `Snapshot`, as [Planning Memory](production.md#planning-memory) says. `snapshot.save(path)` writes the snapshot to a file, and `Snapshot.load(path)` reads it back in a later process.
 
 ## When a Turn Is Stopped
 

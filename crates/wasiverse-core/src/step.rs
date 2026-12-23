@@ -633,13 +633,11 @@ pub(crate) fn arm_guest_fuel(
 }
 
 /// Count a new instance's memory, and restore the starting image over it when there is one. The
-/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped. `maps`
-/// is [`SnapshotMemory::put_under`]'s.
+/// image is let go of here, so a program that runs on keeps no snapshot its caller dropped.
 pub(crate) fn start_memory(
     store: &mut Store<StoreState>,
     instance: &Instance,
     image: Option<Arc<SnapshotMemory>>,
-    maps: bool,
     memory_limit: Option<usize>,
 ) -> Result<(), CoreError> {
     if let Some(mem) = instance.get_memory(&mut *store, "memory") {
@@ -647,7 +645,7 @@ pub(crate) fn start_memory(
         store.data_mut().limiter.record_initial_memory(size);
     }
     if let Some(image) = image {
-        restore_memory_image(store, instance, &image, maps, memory_limit)?;
+        restore_memory_image(store, instance, &image, memory_limit)?;
         crate::process::process()
             .stats
             .snapshot_starts
@@ -661,7 +659,6 @@ fn restore_memory_image(
     store: &mut Store<StoreState>,
     instance: &Instance,
     image: &SnapshotMemory,
-    maps: bool,
     memory_limit: Option<usize>,
 ) -> Result<(), CoreError> {
     if !image.len().is_multiple_of(65536) {
@@ -694,7 +691,7 @@ fn restore_memory_image(
             "program memory smaller than the snapshot after grow".to_string(),
         ));
     }
-    image.put_under(store, memory, maps)?;
+    image.put_under(store, memory)?;
     memory.data_mut(&mut *store)[image.len()..].fill(0);
     store.data_mut().limiter.record_initial_memory(data_len);
     Ok(())
@@ -960,7 +957,6 @@ impl StepMachine {
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
         is_start_free: bool,
-        maps_snapshots: bool,
         mut config: RunConfig,
     ) -> Result<Self, CoreError> {
         crate::cwd::apply_cwd(config.cwd.as_deref(), &mut config.env, &config.mounts)?;
@@ -1045,13 +1041,7 @@ impl StepMachine {
                     return Ok(run_output(&mut store, term, fuel_opt));
                 }
             };
-            start_memory(
-                &mut store,
-                &instance,
-                snapshot_image,
-                maps_snapshots,
-                max_memory_bytes,
-            )?;
+            start_memory(&mut store, &instance, snapshot_image, max_memory_bytes)?;
 
             let budget = match pre_budget {
                 Some(b) => b,
