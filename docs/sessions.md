@@ -138,6 +138,8 @@ snapshot = wasiverse.make_snapshot("python", setup)
 snapshot.save("sales.snapshot")
 ```
 
+For `python`, `make_snapshot` can import packages in place of code. `packages=["pandas", "scikit-learn"]` names them, and `packages=True` imports all 90. A large package loads its parts only when they are asked for, so the program lists the parts to import with each one, such as `sklearn.linear_model`. A snapshot of every package holds about 290 MB of memory and takes about 10 seconds to make. Each start from it uses that much of the memory limit, so name the packages you need.
+
 [Run in Production](production.md) covers where to keep snapshots and the store when you deploy.
 
 A snapshot is made, saved, and loaded the same way in [Node and Bun](node.md#sessions-and-snapshots) and [Rust](rust.md#sessions-and-snapshots).

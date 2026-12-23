@@ -404,25 +404,12 @@ impl PythonOptions<'_> {
 /// Refuse local imports for a Python in the store whose start step cannot take them: the store's
 /// files, not the caller's argument, are what fall short.
 fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<(), Error> {
-    // The MANIFEST is a file of the store like any other: its bytes are read once and checked
-    // against its pin before a word of them is trusted.
     // A set with no MANIFEST names no feature.
-    let text = match entry.file_by_role("manifest") {
-        Some(file) if store.local_path_for(entry, file).exists() => Some(
-            store
-                .read_verified(entry, file)
-                .map_err(Error::from_store)?,
-        ),
-        _ => None,
-    };
-    let named = text
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .is_some_and(|text| {
-            text.lines().any(|line| {
-                let mut words = line.split_whitespace();
-                words.next() == Some("x-host-features") && words.any(|w| w == "local-imports")
-            })
-        });
+    let text = crate::listing::manifest_text(store, entry)?;
+    let named = text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("x-host-features") && words.any(|w| w == "local-imports")
+    });
     if named {
         return Ok(());
     }

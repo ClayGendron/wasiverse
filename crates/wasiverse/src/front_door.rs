@@ -593,7 +593,9 @@ impl Wasiverse {
         let call = crate::lower::Call::of_session(opts);
         let target = Target::Snapshot(program, None);
         crate::lower::refuse_program_call(self.store.manifest(), target, &call)?;
-        listing::package_imports(&self.packages(program)?, packages)
+        let listed = self.packages(program)?;
+        let starts = listing::snapshot_imports(&self.store)?;
+        listing::package_imports(&listed, &starts, packages)
     }
 
     /// Check that `image` can start a session here, and a run of any program but `js` and `perl`,

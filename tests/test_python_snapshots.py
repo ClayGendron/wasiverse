@@ -683,7 +683,8 @@ PLOT = (
 def test_a_snapshot_of_every_package_runs_a_hello_and_a_plot(artifacts_ready: Path) -> None:
     """A snapshot that imports every package the program lists, made with a writable root for
     Matplotlib's cache: a hello from it costs only its own work, and pyplot draws. A snapshot
-    of one distribution imports the modules the program's package listing names for it."""
+    of one distribution holds the modules a caller meets, which the package itself loads only
+    when they are asked for."""
     every = wasiverse.make_snapshot("python", packages=True, root=True, max_fuel=10**13)
     hello = wasiverse.run(
         "python", ["-c", "print('hello')"], snapshot=every, root=True, max_fuel=FUEL
@@ -694,7 +695,7 @@ def test_a_snapshot_of_every_package_runs_a_hello_and_a_plot(artifacts_ready: Pa
     [listed] = [p for p in wasiverse.packages("python") if p.name == "scikit-learn"]
     assert listed.imports, listed
     learn = wasiverse.make_snapshot("python", packages=["scikit-learn"])
-    names = repr(list(listed.imports))
+    names = repr([*listed.imports, "sklearn.linear_model", "sklearn.model_selection"])
     imported = wasiverse.run(
         "python",
         ["-c", f"import sys; print(all(n in sys.modules for n in {names}))"],
