@@ -564,9 +564,13 @@ static void fresh_stdin(void)
     }
 }
 
-/* The status Perl gives a die nothing caught: errno if set, else $? >> 8 if set, else 255. */
+int perl_linux_errno(int eno); /* sandbox-refusals.c */
+
+/* The status Perl gives a die nothing caught: errno, as Linux numbers it, if set, else $? >> 8 if
+ * set, else 255. */
 static int die_status(int eno)
 {
+    eno = perl_linux_errno(eno);
     if (eno & 255)
         return eno & 255;
     if ((PL_statusvalue >> 8) & 255)

@@ -322,16 +322,23 @@ static const unsigned char linux_errno[] = {
     [ENOTCAPABLE] = 13,
 };
 
+/* `eno` as Linux numbers it. A number the table does not know is passed on unchanged. */
+int perl_linux_errno(int eno);
+int perl_linux_errno(int eno)
+{
+    if (eno > 0 && (size_t)eno < sizeof linux_errno && linux_errno[eno])
+        return linux_errno[eno];
+    return eno;
+}
+
 /* The exit of an uncaught die: Perl_my_failure_exit, as in perl.c for every platform but VMS,
  * with errno turned into its Linux number for the status. errno itself, and so $! in END
- * blocks, is left as it is. A number the table does not know is passed on unchanged. */
+ * blocks, is left as it is. */
 __typeof__(Perl_my_failure_exit) __wrap_Perl_my_failure_exit;
 void __wrap_Perl_my_failure_exit(pTHX)
 {
-    int eno = errno;
+    int eno = perl_linux_errno(errno);
     U32 status;
-    if (eno > 0 && (size_t)eno < sizeof linux_errno && linux_errno[eno])
-        eno = linux_errno[eno];
     if (eno & 255)
         status = (U32)eno;
     else {

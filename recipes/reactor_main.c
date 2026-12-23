@@ -43,6 +43,7 @@
 #include <wasi/api.h>
 #include <wasi/libc.h>
 
+#include "finalizers.h"
 #include "reactor_bootstrap.h"
 #include "zip_directory.h"
 #include "zip_resources.h"
@@ -258,9 +259,9 @@ clear_unused_stack(void)
 /* Memory kept back while a program runs, so a turn after one that filled the heap can still parse
  * its code, and a call can end with the heap full. It is taken at a run's or a turn's start when
  * not held, and let go only when a turn's compile or code raises MemoryError (_reactor._let_go)
- * and at the call's end, so a turn on a heap with room never takes it again. A turn's parse and run after a heap filled to its last bytes needed 64 KiB in
- * the measurement; this is four times that. malloc, not a Python object: nothing zeroes it, and
- * every allocator in this build is malloc's. */
+ * and at the call's end, so a turn on a heap with room never takes it again. A turn's parse and run
+ * after a heap filled to its last bytes needed 64 KiB in the measurement; this is four times that.
+ * malloc, not a Python object: nothing zeroes it, and every allocator in this build is malloc's. */
 #define RESERVE_BYTES ((size_t)256 * 1024)
 static void *reserve = NULL;
 
@@ -296,9 +297,12 @@ forget_cwd(PyObject *module, PyObject *unused)
 /* Flush sys.stdout and sys.stderr as Py_FinalizeEx does (Python/pylifecycle.c, flush_std_files):
  * one that is closed is passed over, a stdout that fails is reported as an exception ignored, and
  * either that fails makes this False. The interpreter's own two follow when the program put others
- * in their place, for what it wrote to them before. */
+ * in their place, for what it wrote to them before. A program can take the buffer out of one of
+ * those for a stream of its own, and there is nothing left in it to flush then. That is a failure
+ * only of the stream the program left as sys.stdout or sys.stderr, told once: with `again` true,
+ * the interpreter's own are back there. */
 static PyObject *
-flush_standard(PyObject *module, PyObject *unused)
+flush_standard(PyObject *module, PyObject *again)
 {
     static const char *const names[] = {"stdout", "stderr", "__stdout__", "__stderr__"};
     int ok = 1;
@@ -310,7 +314,8 @@ flush_standard(PyObject *module, PyObject *unused)
         }
         Py_INCREF(stream); /* its own flush can put another in its place */
         PyObject *closed = PyObject_GetAttrString(stream, "closed");
-        int shut_already = closed != NULL ? PyObject_IsTrue(closed) : 0;
+        int detached = closed == NULL && (i >= 2 || again == Py_True);
+        int shut_already = closed != NULL ? PyObject_IsTrue(closed) : detached;
         Py_XDECREF(closed);
         PyErr_Clear();
         if (shut_already <= 0) {
@@ -331,7 +336,8 @@ flush_standard(PyObject *module, PyObject *unused)
 
 static PyMethodDef reactor_functions[] = {
     {"_let_go", let_go, METH_NOARGS, "Let the reserve go: True if one was held."},
-    {"_flush_standard", flush_standard, METH_NOARGS, "Flush the standard streams: False if one failed."},
+    {"_flush_standard", flush_standard, METH_O, "Flush the standard streams: False if one failed."},
+    {"_finalize", finalize_made, METH_O, "Run the finalizers of all the call made."},
     {"_forget_cwd", forget_cwd, METH_NOARGS, "Put the working directory back to '/', no file call."},
     {NULL, NULL, 0, NULL},
 };
@@ -432,7 +438,7 @@ init_interpreter(int fixed_hash_seed)
     }
     turn_function = PyObject_GetAttrString(module, "turn");
     end_function = PyObject_GetAttrString(module, "_end");
-    if (turn_function == NULL || end_function == NULL
+    if (turn_function == NULL || end_function == NULL || finalizers_ready() < 0
         || PyModule_AddFunctions(module, reactor_functions) < 0) {
         PyErr_Print();
         abort();

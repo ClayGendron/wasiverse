@@ -169,8 +169,8 @@ done
 # F_DUPFD_CLOEXEC with ENOTSUP, which wasi-libc 34 answers EINVAL on preview1
 # (recipes/fcntl_dup_refusal.c). It wraps chdir and the C library's look-up of a path's folder too, so
 # os.getcwd gives the working folder's plain name and an empty path names nothing
-# (guests/common/folders.c). Each guard is compiled by the reactor's own command into its own
-# object. Only the reactor carries them: the interpreter `make all` links
+# (guests/common/folders.c). Each guard, and the finalizing of a call's own objects
+# (recipes/finalizers.c), is compiled by the reactor's own command into its own object. Only the reactor carries them: the interpreter `make all` links
 # above is CPython's own build, never shipped.
 rm -f python.wasm Programs/python.o
 make -n python.wasm LDFLAGS_NODIST="-fwasm-exceptions" > "$L/make-n.txt"
@@ -181,7 +181,7 @@ compile=$(printf '%s' "$compile" | sed "s#[^ ]*Programs/python\.c#$HERE/recipes/
 # freopen refused: qhull's `TI` option is its one caller, and wasi-libc's freopen is the
 # one user of fd_renumber, which the runner shadows; refusing it keeps the import list as
 # it is (recipes/freopen_refusal.c).
-GUARDS="recipes/iconv_refusals recipes/fcntl_dup_refusal recipes/freopen_refusal guests/common/folders"
+GUARDS="recipes/finalizers recipes/iconv_refusals recipes/fcntl_dup_refusal recipes/freopen_refusal guests/common/folders"
 guards=""
 guard_objects=""
 for g in $GUARDS; do

@@ -45,8 +45,8 @@ static int is_real_folder(char *path, size_t len)
     return found;
 }
 
-/* Rewrite the absolute `path` in place with no "." and with each ".." taken away beside the real
- * folder before it. The text only gets shorter. */
+/* Rewrite the absolute `path` in place with no ".", no doubled or last "/", and with each ".."
+ * taken away beside the real folder before it. The text only gets shorter. */
 static void plain_name(char *path)
 {
     size_t out = 0;     /* what is written so far, which ends in no slash */
@@ -90,7 +90,7 @@ int __wrap_chdir(const char *path)
         return -1;
     }
     int failed = __real_chdir(path);
-    if (failed == 0 && strstr(__wasilibc_cwd, "/.") != NULL)
+    if (failed == 0)
         plain_name(__wasilibc_cwd);
     return failed;
 }

@@ -1,5 +1,5 @@
 /* Text and bytes for TextEncoder, TextDecoder, and Buffer: UTF-8, base64, and hexadecimal, each
- * with the meaning Node gives it. In C, since each loops over every byte. */
+ * turned from one to the other as Node does it. In C, since each loops over every byte. */
 #include "quickjs.h"
 #include <stdint.h>
 #include <stdlib.h>

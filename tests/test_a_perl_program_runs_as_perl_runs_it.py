@@ -67,6 +67,19 @@ def test_an_empty_name_names_nothing(tmp_path: Path) -> None:
     assert _said(code, root=tmp_path).split() == ["ENOENT"] * 4
 
 
+def test_the_current_folders_name_has_no_slash_too_many(tmp_path: Path) -> None:
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    code = "use Cwd; for ('/a/', '/a//b', '../', '/') { chdir $_ or die; print getcwd, qq{\\n} }"
+    assert _said(code, root=tmp_path) == "/a\n/a/b\n/a\n/\n"
+
+
+def test_a_die_after_a_failed_call_ends_with_linuxs_number_for_it() -> None:
+    code = "open my $h, '<', '/nope' or die 'no file'"
+    assert wasiverse.run("perl", ["-e", code]).exit_code == 2
+    with wasiverse.open_session("perl") as session:
+        assert session.run(code).exit_code == 2
+
+
 def test_umask_gives_back_the_mask_that_was_set() -> None:
     assert _said("printf '%o ', umask; printf '%o ', umask 0777; printf '%o', umask") == "22 22 777"
 

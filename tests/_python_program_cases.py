@@ -22,7 +22,7 @@ from tests._fixtures import require_staged_python_set
 STDLIB_ZIP = "/usr/local/lib/python315.zip"
 JOBS_DIR = Path(__file__).resolve().parent / "python_jobs"
 
-# A job that imports Matplotlib needs a writable folder for its settings and font cache.
+# Where a job that imports Matplotlib keeps its settings and font cache.
 MPL_ENV = {"MPLCONFIGDIR": "/mplconfig"}
 
 

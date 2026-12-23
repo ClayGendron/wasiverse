@@ -289,8 +289,8 @@ print(matplotlib.rcParams["backend"], matplotlib.matplotlib_fname())
 
 
 def test_matplotlib_finds_its_data(artifacts_ready: Path) -> None:
-    """With the writable folder Matplotlib needs, it finds its data beside its package: its 40
-    bundled fonts and the `matplotlibrc` that sets the Agg backend."""
+    """Matplotlib finds its data beside its package: its 40 bundled fonts and the
+    `matplotlibrc` that sets the Agg backend."""
     data = "/usr/local/lib/python315.zip/matplotlib/mpl-data"
     assert printed(python(DATA, root=True)) == f"{data}\n40\nAgg {data}/matplotlibrc\n"
 

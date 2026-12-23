@@ -3,17 +3,20 @@
 A program can leave work for its own end: files open and unflushed, finalizers that write,
 atexit handlers, generators suspended in a try, a database mid-transaction. Each of those happens
 as it would natively, and the run never traps at its end, even with the memory limit filled to its
-last bytes. A run differs from CPython in one way: it leaves its modules as they are, since the
-whole instance is discarded. An object that a module still holds is not finalized. A file one
-holds is flushed all the same.
+last bytes. The finalizers run on the objects where they are, wherever they are held, and nothing is
+taken apart before them. An object is finalized before those it reaches, so a file writes its last
+bytes to one that is still open.
 """
 
 from __future__ import annotations
 
+import bz2
 import gzip
+import lzma
 import sqlite3
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
@@ -171,7 +174,7 @@ PROBES = {
     ),
     "__del__ hung on a pre-imported module": (
         D + "import json\njson.hung = D('json-hung')",
-        "",
+        "del json-hung",
         0,
         "",
         "",
@@ -182,11 +185,11 @@ PROBES = {
         "",
         0,
         "",
-        "a.zip:BAD",  # what was written, without the list its close would add
+        "a.zip:ok",
     ),
     "__del__ hung on a module imported later": (
         D + "import fractions\nfractions.hung = D('fractions-hung')",
-        "",
+        "del fractions-hung",
         0,
         "",
         "",
@@ -194,7 +197,7 @@ PROBES = {
     "a weakref callback on a pre-imported class": (
         "import weakref, json\nclass K(json.JSONEncoder): pass\n"
         "r = weakref.ref(K, lambda r: print('cb class'))\njson.keep = r",
-        "cb class",
+        "",
         0,
         "",
         "",
@@ -212,6 +215,68 @@ PROBES = {
         0,
         "",
         "out.txt:3",
+    ),
+    "stdout wrapped again": (
+        "import sys, io\nsys.stdout = io.TextIOWrapper(sys.stdout.detach(), encoding='utf-8')\n"
+        "print('hi')",
+        "hi",
+        0,
+        "",
+        "",
+    ),
+    "stdout and stderr given to a codec": (
+        "import sys, codecs\nw = codecs.getwriter('utf-8')\n"
+        "sys.stdout, sys.stderr = w(sys.stdout.detach()), w(sys.stderr.detach())\n"
+        "print('hi'); print('Error', file=sys.stderr)",
+        "hi",
+        0,
+        "Error",
+        "",
+    ),
+    "stdout left detached": (
+        "import sys\nkept = sys.stdout.detach()",
+        "",
+        120,
+        "Exception ignored,Error",
+        "",
+    ),
+    "a last write that fails": (
+        "import io\nclass R(io.RawIOBase):\n    def writable(s): return True\n"
+        "    def write(s, b): raise OSError('no room')\nf = io.BufferedWriter(R()); f.write(b'x')",
+        "",
+        0,
+        "Exception ignored,OSError,Error",
+        "",
+    ),
+    "a finalizer opens a file and hangs it on a module": (
+        "import json\nclass E:\n    def __del__(s):\n"
+        "        json.f = open('a.txt', 'w'); json.f.write('x' * 100)\ne = E()",
+        "",
+        0,
+        "",
+        "a.txt:100",
+    ),
+    "a finalizer writes to a file opened before": (
+        "log = open('a.txt', 'w')\nclass E:\n    def __del__(s): log.write('x' * 100)\ne = E()",
+        "",
+        0,
+        "",
+        "a.txt:100",  # where CPython closes the file first
+    ),
+    "__main__ renamed, and its function on a module": (
+        D + "import json\n__name__ = 'other'\ndef g(): pass\njson.g = g\nd = D('main')",
+        "del main",
+        0,
+        "",
+        "",
+    ),
+    "a function threading was given": (
+        "import threading\nthreading._register_atexit(print, 'threading')\n"
+        "import atexit\natexit.register(print, 'atexit')",
+        "threading/atexit",
+        0,
+        "",
+        "",
     ),
     "SystemExit('bye')": ("raise SystemExit('bye')", "", 1, "bye", ""),
     "a stdout whose flush fails": (
@@ -367,7 +432,7 @@ PROBES = {
         SCANDIR + "json.it = os.scandir('.')\nnext(json.it, None)\nprint('ok')",
         "ok",
         0,
-        "",
+        "",  # where CPython warns of it: no collector tracks the iterator, and none finds it here
         "x.txt:0 y.txt:0",
     ),
     "tracemalloc tracing at the end": (
@@ -532,3 +597,129 @@ def test_a_file_the_programs_own_module_holds_is_flushed(tmp_path: Path) -> None
     with wasiverse.open_session("python", root=tmp_path) as session:
         assert session.run(code).exit_code == 0
     assert (tmp_path / "log.txt").read_text(encoding="utf-8") == "kept\nkept\n"
+
+
+# What a program's own module leaves open, in a file each, with what must be found in it.
+MINE = """
+import bz2, dbm.dumb, gzip, lzma, shelve, tempfile, zipfile
+log = open("log.txt", "w"); log.write("kept")
+b = bz2.open("a.bz2", "wt"); b.write("kept")
+g = gzip.open("a.gz", "wt"); g.write("kept")
+x = lzma.open("a.xz", "wt"); x.write("kept")
+z = zipfile.ZipFile("a.zip", "w"); z.writestr("m", "kept")
+y = zipfile.ZipFile("b.zip", "w"); part = y.open("m", "w"); part.write(b"kept")
+s = shelve.open("a.db", writeback=True); s["a"] = []; s["a"].append("kept")
+d = shelve.Shelf(dbm.dumb.open("b"), writeback=True); d["a"] = []; d["a"].append("kept")
+t = tempfile.NamedTemporaryFile(dir=".", prefix="gone")
+class Rows:
+    def __init__(self): self.f = open("rows.txt", "w"); self.rows = ["kept"]
+    def __del__(self): self.f.write(self.rows[0]); self.f.close()
+rows = Rows()
+def steps():
+    try: yield
+    finally:
+        with open("steps.txt", "w") as f: f.write("kept")
+running = steps(); next(running)
+"""
+READ = """
+import dbm.dumb, shelve
+with shelve.open("a.db", "r") as s, shelve.Shelf(dbm.dumb.open("b", "r")) as d:
+    print(s["a"], d["a"])
+"""
+
+
+def _in_a_run(code: str, root: Path) -> None:
+    done = wasiverse.run("python", ["-c", code], root=root)
+    assert (done.exit_code, done.stderr) == (0, b""), done
+
+
+def _in_a_session(code: str, root: Path) -> None:
+    with wasiverse.open_session("python", root=root) as session:
+        done = session.run(code)
+    assert (done.exit_code, done.stderr) == (0, b""), done
+
+
+def _from_a_snapshot(code: str, root: Path) -> None:
+    snapshot = wasiverse.make_snapshot("python", "import json")
+    done = wasiverse.run("python", ["-c", code], root=root, snapshot=snapshot)
+    assert (done.exit_code, done.stderr) == (0, b""), done
+
+
+@pytest.mark.parametrize("held", ["by a module", "by __main__"])
+@pytest.mark.parametrize("way", [_in_a_run, _in_a_session, _from_a_snapshot])
+def test_what_a_program_leaves_open_is_finished(tmp_path: Path, way: Any, held: str) -> None:
+    """A program, or a module of its own, leaves a compressed file of each kind, an archive, a file
+    within an archive, a shelf, an object that writes its rows as it goes, and a generator within
+    a try. Each is whole after a run, a session, and a run from a snapshot."""
+    code = MINE
+    if held == "by a module":
+        (tmp_path / "mine.py").write_text(MINE, encoding="utf-8")
+        code = "import sys; sys.path.insert(0, '/'); import mine"
+    way(code, tmp_path)
+    assert bz2.decompress((tmp_path / "a.bz2").read_bytes()) == b"kept"
+    assert gzip.decompress((tmp_path / "a.gz").read_bytes()) == b"kept"
+    assert lzma.decompress((tmp_path / "a.xz").read_bytes()) == b"kept"
+    for name in ("a.zip", "b.zip"):
+        assert zipfile.ZipFile(tmp_path / name).read("m") == b"kept", name
+    for name in ("log.txt", "rows.txt", "steps.txt"):
+        assert (tmp_path / name).read_text(encoding="utf-8") == "kept", name
+    assert not list(tmp_path.glob("gone*"))
+    read = wasiverse.run("python", ["-c", READ], root=tmp_path)
+    assert read.stdout == b"['kept'] ['kept']\n", read
+
+
+# 300 objects, each with a finalizer, that hold others made before and after them, straight, in a
+# list, in a dict, or closed over by a function. An edge to a later object makes no circle: it
+# goes from an odd one to an even one, and an even one holds only earlier even ones.
+GRAPH = """
+import json, os, random
+random.seed(7)
+class N:
+    def __init__(self, n): self.n = n
+    def __del__(self, write=os.write): write(1, b"%d " % self.n)
+nodes = [N(n) for n in range(300)]
+for a in nodes:
+    others = nodes if a.n % 2 else nodes[: a.n]
+    for b in random.sample(others[::2], min(3, len(others[::2]))):
+        way = random.randrange(4)
+        if way == 0: setattr(a, f"to{b.n}", b)
+        elif way == 1: a.items = [getattr(a, "items", None), b]
+        elif way == 2: a.names = {"b": b, "more": getattr(a, "names", None)}
+        else: a.call = lambda b=b, old=getattr(a, "call", None): (b, old)
+        os.write(2, b"%d %d\\n" % (a.n, b.n))
+random.shuffle(nodes)
+for n, a in enumerate(nodes[:100]): globals()[f"v{n}"] = a
+json.some = nodes[50:150]
+del nodes, a, b, others
+"""
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_an_object_is_finalized_once_and_before_those_it_reaches(full: bool) -> None:
+    """Objects that hold each other in every way are finalized each before those it holds, and each
+    once. With the heap full there is no room to find the order, and each is finalized all the
+    same."""
+    code = GRAPH + (_filled(0, "") if full else "")
+    done = wasiverse.run("python", ["-c", code], max_memory_bytes=LIMIT)
+    assert done.stopped is None
+    assert done.exit_code == 0, done.stderr[-500:]
+    order = [int(n) for n in done.stdout.split()]
+    assert sorted(order) == list(range(300))
+    if not full:
+        turn = {n: at for at, n in enumerate(order)}
+        edges = [tuple(map(int, line.split())) for line in done.stderr.splitlines()]
+        assert len(edges) > 800
+        assert not [(a, b) for a, b in edges if a != b and turn[a] > turn[b]]
+
+
+@pytest.mark.parametrize("caught", [False, True])
+def test_a_heap_full_of_lists_loses_no_open_file(tmp_path: Path, caught: bool) -> None:
+    """A program fills its memory with small lists, millions of objects the end of a run looks
+    through. Its open file is written, and its own MemoryError is all it tells."""
+    code = "f = open('a.txt', 'w'); f.write('hello')\nhold = []\n"
+    code += "try:\n    while True: hold.append([])\n" if caught else "while True: hold.append([])\n"
+    code += "except MemoryError: pass\n" if caught else ""
+    done = wasiverse.run("python", ["-c", code], root=tmp_path, max_memory_bytes=LIMIT)
+    assert done.exit_code == (0 if caught else 1), done.stderr[-500:]
+    assert done.stderr.count(b"MemoryError") == (0 if caught else 1), done.stderr[-500:]
+    assert (tmp_path / "a.txt").read_bytes() == b"hello"
