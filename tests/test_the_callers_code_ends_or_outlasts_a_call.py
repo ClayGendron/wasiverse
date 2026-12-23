@@ -6,7 +6,11 @@ that failed, and each file a call leaves open is closed once, within a bounded w
 from __future__ import annotations
 
 import asyncio
+import gc
+import subprocess
+import sys
 import textwrap
+import threading
 import time
 import warnings
 from collections.abc import Callable
@@ -275,3 +279,188 @@ def test_a_provider_that_never_ends_its_close_holds_a_leave_only_so_long(
 
     assert 0.9 < asyncio.run(main()) < 10
     assert (source.waited, source.cancelled) == (1, 1)
+
+
+SPIN = TWO_FILES_LEFT_OPEN + "while True: pass"
+CLOSED_ONCE = [("close", "/a.txt", False), ("close", "/b.txt", False)]
+
+
+def _closes(source: StagingHandles) -> list[tuple[str, str, object]]:
+    return [e for e in source.log if e[0] == "close"]
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("provider", ["def", "async def"])
+@pytest.mark.parametrize("how", ["blocking", "async"])
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_an_exception_that_ends_a_program_in_a_close_reaches_the_caller_and_every_file_is_closed(
+    artifacts_ready: Path, kind: str, how: str, provider: str, raised: type[BaseException]
+) -> None:
+    """The time limit stops the program, and the provider raises as it is told to keep nothing.
+    The caller gets the exception, and each file is still closed, once."""
+    if (how, provider) == ("blocking", "async def"):
+        pytest.skip("a blocking call takes no `async def` provider")
+
+    asked: list[int] = []
+
+    def close(handle: int, *, commit: bool = True) -> None:
+        asked.append(handle)
+        folder = source.staged.get(handle, ("/",))[0] == "/"
+        StagingHandles.close(source, handle, commit=commit)
+        if not folder:
+            raise raised("from the close")
+
+    async def close_async(handle: int, *, commit: bool = True) -> None:
+        await asyncio.sleep(0)
+        close(handle, commit=commit)
+
+    if provider == "def":
+        source = StagingHandles("")
+        source.close = close  # type: ignore[method-assign]
+    else:
+        source = AsyncStagingHandles("")
+        source.close = close_async  # type: ignore[method-assign,assignment]
+    if kind == "run":
+        call, args = wasiverse.run, ("python", ["-c", SPIN])
+        options: dict[str, Any] = {"mounts": _mount(source)}
+    else:
+        call, args = wasiverse.open_session("python", mounts=_mount(source)).run, (SPIN,)  # type: ignore[assignment]
+        options = {}
+    with pytest.raises(raised, match="from the close"):
+        _ends_by(how, call, *args, timeout_s=1, **options)
+    assert _closes(source) == CLOSED_ONCE, source.log
+    assert len(asked) == len(set(asked)), asked
+
+
+SIGNALLED = """
+import signal, sys, threading, time, wasiverse
+from tests.test_python_session_endings import TWO_FILES_LEFT_OPEN, StagingHandles
+def stop(*_): raise SystemExit(7)
+signal.signal(signal.SIGTERM, stop)
+code = TWO_FILES_LEFT_OPEN + "import time; time.sleep(0.6); os.write(a, b'more')\\nwhile True: pass"
+class Source(StagingHandles):
+    def write(self, *args, **how):
+        done = super().write(*args, **how)
+        if len(self.log) == 2:
+            later = threading.Timer(0.3, signal.raise_signal, [signal.SIGTERM])
+            later.start()
+        return done
+source = Source("")
+mounts = [wasiverse.Mount(source, "/w", writable=True)]
+try:
+    if sys.argv[1] == "run":
+        wasiverse.run("python", ["-c", code], mounts=mounts, timeout_s=20)
+    else:
+        wasiverse.open_session("python", mounts=mounts).run(code, timeout_s=20)
+except SystemExit as e:
+    print(e.code, [x for x in source.log if x[0] == "close"], source.log[2:3])
+"""
+
+
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_a_signal_handler_that_raises_as_the_program_asks_for_something_leaves_no_file_open(
+    artifacts_ready: Path, kind: str
+) -> None:
+    """Python runs the handler of a signal that came while the program ran as the program next
+    asks the caller for something. The exception takes the place of what was asked, and each
+    file is closed all the same."""
+    done = subprocess.run(
+        [sys.executable, "-c", SIGNALLED, kind], capture_output=True, text=True, timeout=60
+    )
+    assert done.stdout.split("\n")[0] == f"7 {CLOSED_ONCE} {CLOSED_ONCE[:1]}", done
+
+
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_a_cancel_as_a_stopped_calls_files_are_closed_makes_no_close_twice(
+    artifacts_ready: Path, kind: str
+) -> None:
+    """The time limit stops the program, and the caller's task is cancelled in the first of the
+    closes that follow. That close goes on to its end, and nothing runs on after the call."""
+
+    class Counted(AsyncStagingHandles):
+        now = most = 0
+
+        async def close(self, handle: int, *, commit: bool = True) -> None:  # type: ignore[override]
+            if self.staged.get(handle, ("/",))[0] == "/":
+                return
+            self.log.append(("begin", self.staged[handle][0], commit))
+            self.now += 1
+            self.most = max(self.most, self.now)
+            try:
+                await asyncio.sleep(0.4)
+            finally:
+                self.now -= 1
+            StagingHandles.close(self, handle, commit=commit)
+
+    source = Counted("")
+
+    async def main() -> None:
+        if kind == "run":
+            call = wasiverse.run_async("python", ["-c", SPIN], mounts=_mount(source), timeout_s=1)
+        else:
+            s = wasiverse.open_session("python", mounts=_mount(source))
+            call = s.run_async(SPIN, timeout_s=1)
+        task = asyncio.ensure_future(call)
+        while not source.now:
+            await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (source.now, source.most) == (0, 1), source.log
+
+    asyncio.run(main())
+    assert _closes(source) == CLOSED_ONCE, source.log
+    assert len([e for e in source.log if e[0] == "begin"]) == 2, source.log
+
+
+@pytest.mark.parametrize("kind", ["run", "session"])
+def test_a_commit_the_time_limit_cuts_short_is_followed_by_a_close_that_keeps_nothing(
+    artifacts_ready: Path, kind: str
+) -> None:
+    """The provider's commit is cancelled where it waits, with its work half done. It is told to
+    let the file go, as it is for every other file."""
+    asked: list[tuple[str, bool]] = []
+
+    class StuckCommit(AsyncStagingHandles):
+        async def close(self, handle: int, *, commit: bool = True) -> None:  # type: ignore[override]
+            path = self.staged.get(handle, ("/",))[0]
+            if path != "/":
+                asked.append((path, commit))
+            if commit:
+                await asyncio.sleep(600)
+            StagingHandles.close(self, handle, commit=commit)
+
+    source = StuckCommit("")
+    code = TWO_FILES_LEFT_OPEN + "os._exit(0)"
+    if kind == "run":
+        call = wasiverse.run_async("python", ["-c", code], mounts=_mount(source), timeout_s=3)
+        out = asyncio.run(call)
+    else:
+        s = wasiverse.open_session("python", mounts=_mount(source))
+        out = asyncio.run(s.run_async(code, timeout_s=3))
+    assert out.stopped == "timeout", out
+    assert asked == [("/a.txt", True), ("/a.txt", False), ("/b.txt", False)]
+    assert _closes(source) == CLOSED_ONCE, source.log
+
+
+def test_only_an_end_no_call_made_lets_go_of_the_staged_bytes_on_a_thread_of_its_own(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A close, and a turn that ends the session, let go of them on the caller's thread, and
+    start no other."""
+    started: list[str] = []
+    end = wasiverse._mounts._MountDispatcher.end
+
+    def noted(self: Any) -> None:
+        started.append(threading.current_thread().name)
+        end(self)
+
+    monkeypatch.setattr(wasiverse._mounts._MountDispatcher, "end", noted)
+    for last in (lambda s: s.close(), lambda s: s.run("exit()")):
+        s = wasiverse.open_session("python", mounts=_mount(LoggingSource()))
+        s.run("f = open('/w/a.txt', 'wb', buffering=0); f.write(b'x')")
+        last(s)
+        del s
+    gc.collect()
+    time.sleep(0.3)
+    assert started and set(started) == {threading.current_thread().name}

@@ -50,6 +50,14 @@ pub fn leave_run(
     run.leave(serve);
 }
 
+/// Give up the event `run` waits on, for a binding whose caller left at a moment it did not
+/// choose, and that may not know what it held: an exception can take the place of the event a
+/// step gave. The binding steps the run to its end from there, and makes each close it is asked
+/// for. No other call is to be made.
+pub fn give_up(run: &mut crate::Run) {
+    run.give_up();
+}
+
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
 /// alias it does: what a binding raises for a manual of a name it does not know.
 pub fn unknown_name(wv: &Wasiverse, name: &str) -> Error {

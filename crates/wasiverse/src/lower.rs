@@ -106,10 +106,12 @@ impl ProviderTable {
         if self.called_no_more(path) {
             return Ok(Err(Self::refusal(path)));
         }
+        let keeps_nothing = matches!(request, FsRequest::Close { commit: false, .. });
         std::panic::catch_unwind(AssertUnwindSafe(|| provider.serve(request))).map_err(|payload| {
             let panic = MountPanic {
                 mount: path.to_string(),
                 payload,
+                keeps_nothing,
             };
             if !panic.caller_left() {
                 self.mark_panicked(path);
@@ -137,6 +139,8 @@ pub struct CallerLeft(pub Box<dyn std::any::Any + Send>);
 pub(crate) struct MountPanic {
     mount: String,
     payload: Box<dyn std::any::Any + Send>,
+    /// The call was a close with no commit.
+    keeps_nothing: bool,
 }
 
 impl MountPanic {
@@ -145,9 +149,10 @@ impl MountPanic {
     }
 
     /// What the program's call is answered with. A caller that left never answered it, as one
-    /// that gives its event up.
+    /// that gives its event up, so the file it was for is closed next with no commit. A close
+    /// that was one already reached the mount, and is not made again.
     pub(crate) fn answer(&self) -> FsError {
-        FsError::errno(if self.caller_left() {
+        FsError::errno(if self.caller_left() && !self.keeps_nothing {
             Errno::Canceled
         } else {
             Errno::Io

@@ -479,6 +479,21 @@ impl NativeRun {
         self.answer(front_tools::ended_answer(kind, message, fault, abandoned))
     }
 
+    /// Give up what the last step handed out, if it has no answer yet, and stop the program. The
+    /// steps after this ask only for a close with no commit for each file still open.
+    fn give_up(&self) -> PyResult<()> {
+        self.refuse_a_child()?;
+        let mut slot = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("the run's lock is poisoned"))?;
+        let run = slot
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("the run has ended"))?;
+        wasiverse::internal::give_up(run);
+        Ok(())
+    }
+
     /// Stop the run from any thread; it ends with `stopped` set to `"cancelled"`. A forked
     /// child stops nothing: the run is its parent's.
     fn cancel(&self) {

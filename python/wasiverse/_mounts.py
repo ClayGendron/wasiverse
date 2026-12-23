@@ -1047,28 +1047,35 @@ class _MountDispatcher:
     def serves_handles(self) -> bool:
         return any(isinstance(a, _HandleMountAdapter) for a in self._adapters.values())
 
-    async def discard_async(self, req: dict[str, Any]) -> dict[str, Any]:
+    async def discard_async(
+        self, req: dict[str, Any]
+    ) -> tuple[dict[str, Any], BaseException | None]:
         """Close a file with no commit, for a run that was stopped or that its caller left. The
         run has no time left, so the close has `DISCARD_S` of its own, and a mount whose close
-        takes longer is called no more."""
+        takes longer is called no more. Beside the answer comes the `KeyboardInterrupt` or the
+        `SystemExit` the mount raised, which a task cannot raise without ending its loop."""
 
-        async def close() -> dict[str, Any]:
+        async def close() -> tuple[dict[str, Any], BaseException | None]:
             try:
-                return await self.handle_async(0, {**req, "commit": False})
-            except (KeyboardInterrupt, SystemExit):
-                # The caller is leaving already, with an exception of its own.
-                return _err_reply(0, Errno.ECANCELED)
+                return await self.handle_async(0, {**req, "commit": False}), None
+            except (KeyboardInterrupt, SystemExit) as exc:
+                return DISCARDED, exc
 
         closing = asyncio.ensure_future(close())
-        done, _ = await asyncio.wait({closing}, timeout=DISCARD_S)
+        try:
+            done, _ = await asyncio.wait({closing}, timeout=DISCARD_S)
+        except asyncio.CancelledError:
+            closing.cancel()
+            raise
         if done:
-            return closing.result() if not closing.cancelled() else _err_reply(0, Errno.ECANCELED)
+            return closing.result() if not closing.cancelled() else (DISCARDED, None)
         closing.cancel()
         mount = int(req["mount_id"])
         self._unsettled.add(mount)
         at = self._adapters[mount].guest
         why = f"the mount at {at} did not end its close within {DISCARD_S:g} s of the stop"
-        return _err_reply(0, Errno.EIO, is_fault=True, message=f"{why}, and is called no more")
+        why = f"{why}, and is called no more"
+        return _err_reply(0, Errno.EIO, is_fault=True, message=why), None
 
     def serve_beside_a_turn(self, req: dict[str, Any]) -> dict[str, Any]:
         """Answer a call wasiverse makes with no turn to hand it to, as a session opens, closes,
@@ -1079,9 +1086,13 @@ class _MountDispatcher:
             return self.handle_sync(0, req)
         closing = asyncio.run_coroutine_threadsafe(self.discard_async(req), loop)
         try:
-            return closing.result(DISCARD_S * 2)
+            reply, _ = closing.result(DISCARD_S * 2)
+            return reply
         except Exception:
-            return _err_reply(0, Errno.ECANCELED)
+            # The loop is held by other code, or it has ended. The close is not to run beside
+            # the next one once the loop goes on.
+            closing.cancel()
+            return DISCARDED
 
     async def leave_async(
         self, leave: Callable[[], None], pool: concurrent.futures.Executor
@@ -1093,6 +1104,11 @@ class _MountDispatcher:
             await drain(self._leaving_on.run_in_executor(pool, leave), None)
         finally:
             self._leaving_on = None
+
+
+# The answer to a close with no commit that the mount was asked for and did not answer. It is no
+# cancelled call, which would have the close asked for again.
+DISCARDED = _err_reply(0, Errno.EIO)
 
 
 async def drain(in_flight: asyncio.Future[Any], cancel: Callable[[], None] | None) -> None:

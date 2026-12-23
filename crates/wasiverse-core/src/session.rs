@@ -203,16 +203,8 @@ pub struct SessionMachine {
     at_timed_end: Option<AtEnd>,
 }
 
-/// Work done when this is dropped.
-struct AtEnd(Option<Box<dyn FnOnce() + Send>>);
-
-impl Drop for AtEnd {
-    fn drop(&mut self) {
-        if let Some(work) = self.0.take() {
-            work();
-        }
-    }
-}
+/// Work a session's owner has done once the timer has ended the session.
+type AtEnd = Box<dyn FnOnce() + Send>;
 
 impl SessionMachine {
     /// Instantiate a reactor module and open a persistent session.
@@ -430,7 +422,7 @@ impl SessionMachine {
             SessionEnd::Idle
         };
         let mut released = self.mark_ended(reason, ShutdownOutcome::Skipped);
-        released._at_end = self.at_timed_end.take();
+        released.at_end = self.at_timed_end.take();
         Expired::Ended(released)
     }
 
@@ -717,9 +709,9 @@ impl SessionMachine {
                 .fetch_sub(1, Ordering::Relaxed);
         }
         Released {
-            _live: live,
-            _grant_guard: grant_guard,
-            _at_end: None,
+            live,
+            grant_guard,
+            at_end: None,
         }
     }
 
@@ -1084,9 +1076,20 @@ pub enum Expired {
 /// drops it once it has let the session's lock go, so a read of the session's reason can see it
 /// ended a moment before its memory is back; [`SharedMachine::wait_ended`] returns only after.
 pub struct Released {
-    _live: Option<LiveInstance>,
-    _grant_guard: Option<ActiveGrantGuard>,
-    _at_end: Option<AtEnd>,
+    live: Option<LiveInstance>,
+    grant_guard: Option<ActiveGrantGuard>,
+    /// What the owner has done after, when the timer ended the session.
+    at_end: Option<AtEnd>,
+}
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        drop(self.live.take());
+        drop(self.grant_guard.take());
+        if let Some(work) = self.at_end.take() {
+            work();
+        }
+    }
 }
 
 /// What [`SessionMachine::begin_close`] did.
@@ -1513,7 +1516,7 @@ impl SharedMachine {
     /// its locks held, so `work` must be short. An end by a call does not do it, since the
     /// caller knows of that end. A session that has ended already does it now.
     pub fn at_timed_end(&self, work: impl FnOnce() + Send + 'static) {
-        let work = AtEnd(Some(Box::new(work)));
+        let work: AtEnd = Box::new(work);
         let now = self.with(|m| {
             if m.phase == SessionPhase::Ended {
                 return Some(work);
@@ -1521,7 +1524,9 @@ impl SharedMachine {
             m.at_timed_end = Some(work);
             None
         });
-        drop(now);
+        if let Some(work) = now {
+            work();
+        }
     }
 
     /// The session's number in its timer's queue.
