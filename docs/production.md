@@ -154,7 +154,7 @@ After its first call that runs a program, a process has threads of wasiverse's o
 
 A small program can finish in less time than it takes to start. Four habits keep the start short. The times here were measured in Python on an M1 Pro Mac.
 
-- **Keep one process.** The first run of a program in a process loads it and reads its files whole to check them. For Python that took 0.7 seconds. On Linux and macOS, a later run only checks that the files have not changed. A run of `print(1)` then took about 10 milliseconds in Python, 6 in JavaScript, and 1 in Perl. On Windows, every run reads the files whole.
+- **Keep one process.** The first run of a program in a process loads it and reads its files whole to check them. For Python that took 0.7 seconds. On Linux, macOS, and any other Unix, a later run only checks that the files have not changed. A run of `print(1)` then took about 10 milliseconds in Python, 6 in JavaScript, and 1 in Perl. On Windows, every run reads the files whole.
 - **Run each program once before the first request.** The first request then does not pay for that. `wasiverse.run("python", ["-c", "pass"])` is enough for plain runs. A session, and a run from a snapshot, load another file of Python's, so where your requests use one of those, do that once instead.
 - **Put the imports your requests use in a snapshot.** A run that imports pandas took 1.3 seconds from nothing and 10 milliseconds from a snapshot. Each run copies the snapshot's memory, so leave out the packages no request needs.
 - **Open a session ahead.** A turn in an open session took less than a millisecond. Where requests must share nothing, give each a session of its own, close it after, and open the next one before it is needed.
