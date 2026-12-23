@@ -58,6 +58,19 @@ pub fn give_up(run: &mut crate::Run) {
     run.give_up();
 }
 
+/// Step `run` as [`crate::Run::step`] does, for a binding that waits for the program's sleeps
+/// itself, so that a program that sleeps holds none of its threads. Each longer sleep is an
+/// [`crate::Event::Sleep`], answered with [`crate::Answer::Slept`] once its time has passed, or
+/// sooner when the run was stopped.
+pub fn step_handing_out_sleeps(run: &mut crate::Run) -> Result<crate::Next, Error> {
+    run.step_as(true)
+}
+
+/// As [`step_handing_out_sleeps`], for the turn `session` is in.
+pub fn step_turn_handing_out_sleeps(session: &crate::Session) -> Result<crate::Next, Error> {
+    session.step_as(true)
+}
+
 /// The refusal of `name`, which the catalog of `wv` does not answer to, listing every name and
 /// alias it does: what a binding raises for a manual of a name it does not know.
 pub fn unknown_name(wv: &Wasiverse, name: &str) -> Error {

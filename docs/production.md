@@ -230,7 +230,7 @@ One process can run many programs at the same time, on threads. How many depends
 
 - **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`. On Linux, a run from a snapshot starts faster without a pool.
 - **A session.** A session makes its memory when it opens, and there is no fixed number of sessions. With `pooling=True`, a session takes one of the 16 slots for as long as it is open, and an opening past them raises `PoolExhausted`. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
-- **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. Pass `executor=` with a pool of your own to change the number.
+- **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. A program that sleeps holds none while it does. Pass `executor=` with a pool of your own to change the number.
 
 Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer.
 
@@ -262,7 +262,7 @@ asyncio.run(main())
 20 answers, the last 361
 ```
 
-[Node and Bun](node.md#many-calls-at-once) and [Rust](rust.md#many-calls-at-once) put the same limit in front of their calls. Node's `runAsync` has a pool of at most 16 workers and a queue of 256 waits, past which a call fails. Rust is blocking, as [Install](rust.md#install) says.
+[Node and Bun](node.md#many-calls-at-once) and [Rust](rust.md#many-calls-at-once) put the same limit in front of their calls. Node's `runAsync` has a pool of at most 16 workers and a queue of 256 calls yet to start, past which a call fails. Rust is blocking, as [Install](rust.md#install) says.
 
 ### Planning Memory
 

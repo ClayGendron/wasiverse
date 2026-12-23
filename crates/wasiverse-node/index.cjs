@@ -752,6 +752,21 @@ function race(work, signal, limitMs) {
   });
 }
 
+// Resolves once `ms` have passed, or once the signal aborts. A timer that ends a little early is
+// waited out by the program's next step.
+function slept(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, Math.min(ms, TIMER_MAX_MS));
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 // The answer to an event off the JavaScript thread's step, awaiting the caller's functions within
 // the time the run gives the event. A gate or a tool stopped early is answered with how it
 // stopped and the work it left running.
@@ -781,6 +796,10 @@ async function serveAsync(ev, handlers, signal, limitMs, fileSignal = signal) {
       } catch {
         return rawAnswer(null);
       }
+    // A program that sleeps holds none of the threads that step programs.
+    case "sleep":
+      await slept(ev.ms, signal);
+      return { kind: "sleep" };
     case "file": {
       const adapter = handlers.served.get(ev.mount);
       if (unsettled.has(adapter)) return { kind: "file", error: cutOff(ev) };

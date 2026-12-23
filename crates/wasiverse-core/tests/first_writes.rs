@@ -234,3 +234,147 @@ fn a_session_opens_with_the_pages_copied_that_first_turns_wrote() {
     assert_eq!(kib[..LOOKED_AT], [0; LOOKED_AT]);
     assert_eq!(kib[LOOKED_AT..], [WRITTEN; 2]);
 }
+
+/// A session's program whose memory is ten pages of 64 KiB. Each turn adds one to a byte in every
+/// 4 KiB of the next of them, and exits with the turn's number.
+const NEXT_PAGE: &str = r#"(module
+  (memory (export "memory") 10)
+  (global $turns (mut i32) (i32.const 0))
+  DATA
+  (func (export "host_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "checkpoint") (param i32) (result i32) (i32.const 0))
+  (func (export "shutdown") (result i32) (i32.const 0))
+  (func (export "turn") (param i32 i32) (result i32)
+    (local $at i32) (local $end i32)
+    (local.set $at (i32.mul (global.get $turns) (i32.const 65536)))
+    (local.set $end (i32.add (local.get $at) (i32.const 65536)))
+    (loop $next
+      (i32.store8 (local.get $at) (i32.add (i32.load8_u (local.get $at)) (i32.const 1)))
+      (local.set $at (i32.add (local.get $at) (i32.const 4096)))
+      (br_if $next (i32.lt_u (local.get $at) (local.get $end))))
+    (global.set $turns (i32.add (global.get $turns) (i32.const 1)))
+    (global.get $turns)))"#;
+
+/// How many KiB of a new session's memory are copies as it opens, and after each of `turns` turns.
+fn copied_by_turn(sandbox: &SandboxEngine, wasm: &[u8], turns: u8) -> Vec<usize> {
+    let (module, _) = sandbox.load_or_compile_wasm(wasm, None).unwrap();
+    let pre = sandbox.prepare_module(&module, true).unwrap();
+    let slept = |seq, _: HostRequest| HostReply::Slept { seq };
+    let mut session = sandbox
+        .open_session(pre, SessionConfig::default(), slept)
+        .unwrap();
+    let mut kib = vec![copied(OWN)];
+    for turn in 1..=turns {
+        let out = session.run_turn(TurnConfig::default(), slept).unwrap();
+        assert_eq!(out.termination, Termination::Exited(turn));
+        kib.push(copied(OWN));
+    }
+    kib
+}
+
+/// [`NEXT_PAGE`] with a byte at each 4 KiB, so that every page of its memory is a page of the
+/// program's file.
+fn next_page() -> Vec<u8> {
+    let data: String = (0..160)
+        .map(|n| format!("(data (i32.const {}) \"\\01\")", n * 4096 + 9))
+        .collect();
+    wat::parse_str(NEXT_PAGE.replace("DATA", &data)).unwrap()
+}
+
+#[test]
+fn a_first_turn_begins_with_the_pages_copied_that_later_turns_wrote_when_most_have_them() {
+    let _alone = alone();
+    let (sandbox, wasm) = (engine(), next_page());
+    for _ in 0..LOOKED_AT {
+        assert_eq!(copied_by_turn(&sandbox, &wasm, 3), [0, 64, 128, 192]);
+    }
+    for _ in 0..2 {
+        assert_eq!(copied_by_turn(&sandbox, &wasm, 3), [64, 192, 192, 192]);
+    }
+}
+
+#[test]
+fn a_first_turn_begins_with_its_own_pages_alone_when_most_sessions_have_no_other() {
+    let _alone = alone();
+    let (sandbox, wasm) = (engine(), next_page());
+    for _ in 0..LOOKED_AT {
+        copied_by_turn(&sandbox, &wasm, 3);
+    }
+    // The sessions change, and have one turn each.
+    let kib: Vec<usize> = (0..24)
+        .map(|_| copied_by_turn(&sandbox, &wasm, 1)[1])
+        .collect();
+    assert_eq!(kib[0], 192);
+    assert_eq!(kib[12..], [64; 12], "{kib:?}");
+}
+
+/// The program's memory with a snapshot's bytes in two of its pieces of 4 KiB.
+fn nearly_the_programs_own() -> Arc<SnapshotMemory> {
+    let mut bytes = vec![0; 16 * 65536];
+    for n in 0..16 {
+        bytes[n * 65536] = 1;
+    }
+    (bytes[0], bytes[5 * 65536 + 5000]) = (5, 6);
+    Arc::new(SnapshotMemory::new(bytes))
+}
+
+#[test]
+fn a_start_that_copies_a_snapshot_leaves_out_what_the_program_holds_already() {
+    let _alone = alone();
+    let cache = CacheConfig {
+        dir: None,
+        ..CacheConfig::default()
+    };
+    let pool = PoolConfig::single_slot();
+    let pooled = SandboxEngine::with_ticker(pool, cache, EpochTicker::manual()).unwrap();
+    let snapshot = nearly_the_programs_own();
+    let kib = copied_at_starts(&pooled, Some(&snapshot), OWN, 3, 6);
+    assert_eq!(kib, [8; 3]);
+    // Another program of the same snapshot starts with other bytes, and has them all replaced.
+    let other = program_with("(data (i32.const 720896) \"\\07\\08\")", "", 131_072);
+    for _ in 0..2 {
+        let run = waiting(&pooled, &other, Some(&snapshot));
+        assert_eq!(copied(OWN), 12);
+        assert_eq!(finish(run), Termination::Exited(6));
+    }
+}
+
+/// Each instance of this program marks a page that chance chose, before anything is put under it.
+#[test]
+fn a_program_with_a_start_section_has_the_whole_snapshot_copied_each_time() {
+    let _alone = alone();
+    let marks = r#"(module
+      (import "wasi_snapshot_preview1" "random_get" (func $random (param i32 i32) (result i32)))
+      (memory (export "memory") 17)
+      (func $mark
+        (drop (call $random (i32.const 1114110) (i32.const 1)))
+        (i32.store8 (i32.mul (i32.load8_u (i32.const 1114110)) (i32.const 4096)) (i32.const 1)))
+      (func (export "run") (result i32)
+        (local $at i32) (local $sum i32)
+        (loop $next
+          (local.set $sum (i32.add (local.get $sum) (i32.load8_u (local.get $at))))
+          (local.set $at (i32.add (local.get $at) (i32.const 4096)))
+          (br_if $next (i32.lt_u (local.get $at) (i32.const 1048576))))
+        (local.get $sum))
+      (start $mark))"#;
+    let cache = CacheConfig {
+        dir: None,
+        ..CacheConfig::default()
+    };
+    let pool = PoolConfig::single_slot();
+    let pooled = SandboxEngine::with_ticker(pool, cache, EpochTicker::manual()).unwrap();
+    let wasm = wat::parse_str(marks).unwrap();
+    let (module, _) = pooled.load_or_compile_wasm(&wasm, None).unwrap();
+    let snapshot = Arc::new(SnapshotMemory::new(vec![0; 17 * 65536]));
+    for _ in 0..12 {
+        let config = RunConfig {
+            entrypoint: Entrypoint::ReactorRun,
+            snapshot_image: Some(Arc::clone(&snapshot)),
+            ..RunConfig::default()
+        };
+        let pre = pooled.prepare_module(&module, false).unwrap();
+        let slept = |seq, _: HostRequest| HostReply::Slept { seq };
+        let out = pooled.run_sync(pre, config, slept).unwrap();
+        assert_eq!(out.termination, Termination::Exited(0));
+    }
+}

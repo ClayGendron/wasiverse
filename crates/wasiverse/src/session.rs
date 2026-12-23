@@ -633,6 +633,11 @@ impl Session {
     /// working folder cannot be entered ran no code: it ends the session and is refused with
     /// [`Error::SessionEnded`], the program's one line as the reason.
     pub fn step(&self) -> Result<Next, Error> {
+        self.step_as(false)
+    }
+
+    /// As [`Session::step`], and with `hands_out_sleeps` a sleep of the program's is an event too.
+    pub(crate) fn step_as(&self, hands_out_sleeps: bool) -> Result<Next, Error> {
         let me = std::thread::current().id();
         let mut turn = {
             let mut slot = self.slot();
@@ -646,6 +651,7 @@ impl Session {
                 }
                 // The turn stays parked until its event is answered.
                 turn.host.ready_to_step()?;
+                turn.host.hand_out_sleeps(hands_out_sleeps);
             }
             match std::mem::replace(&mut slot.work, Work::Stepping(me)) {
                 Work::Parked(turn) => turn,

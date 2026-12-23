@@ -43,8 +43,9 @@ use crate::process::process;
 use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
     CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET, SharedStepSlot, StepPhase,
-    StoreState, arm_guest_fuel, arm_store_epoch, classify_error, end_open_files,
-    is_pool_exhausted_error, leave_open_files, look_at_memory, run_output, start_memory,
+    StoreState, after_a_turn, after_the_last_turn, arm_guest_fuel, arm_store_epoch, before_a_turn,
+    classify_error, end_open_files, is_pool_exhausted_error, leave_open_files, run_output,
+    start_memory,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -273,7 +274,8 @@ impl SessionMachine {
         let mut live = poll_sync_future(
             &slot_for_poll,
             Box::pin(async move {
-                if known.is_start_free {
+                let is_start_free = known.is_start_free;
+                if is_start_free {
                     store.set_fuel(SETUP_FUEL_BUDGET).map_err(|e| {
                         CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}"))
                     })?;
@@ -290,11 +292,12 @@ impl SessionMachine {
                 start_memory(
                     &mut store,
                     &instance,
-                    snapshot_image.map(|image| (image, StartOf::Session)),
+                    snapshot_image,
+                    StartOf::Session,
                     memory_limit,
-                    known.first_writes,
+                    known,
                 )?;
-                if known.is_start_free {
+                if is_start_free {
                     let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }
                 if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
@@ -575,10 +578,8 @@ impl SessionMachine {
         self.live = Some(live);
         self.phase = SessionPhase::Open;
         self.last_activity = Instant::now();
-        let made = captured.and_then(|image| {
-            let origin = provenance.checkpoint_origin(&image);
-            Snapshot::made(image, origin)
-        });
+        let made = captured
+            .and_then(|image| Snapshot::made(image, |image| provenance.checkpoint_origin(image)));
         let shutdown = self
             .close_requested
             .then(|| self.begin_shutdown(SessionEnd::Closed));
@@ -703,6 +704,7 @@ impl SessionMachine {
             // Whatever is still open here no other ending dealt with: the session ended with
             // none of its program running.
             leave_open_files(&mut live.store, Ending::Lapsed);
+            after_the_last_turn(&mut live.store, &live.instance);
         }
         let grant_guard = self.grant_guard.take();
         self.ended_reason = Some(reason);
@@ -821,6 +823,7 @@ impl SessionMachine {
             // Arm the turn's real fuel limit and yield interval BEFORE calling ANY guest export
             // (`host_alloc`, `turn_input`, or `turn`) so guest helpers cannot bypass `max_fuel`.
             let budget = arm_guest_fuel(&mut live.store, max_fuel, fuel_slice)?;
+            before_a_turn(&mut live.store, &live.instance);
 
             let host_alloc = live
                 .instance
@@ -858,7 +861,7 @@ impl SessionMachine {
                     .map_err(TurnGuestError::Wasm)
             }
             .await;
-            look_at_memory(&mut live.store, &live.instance);
+            after_a_turn(&mut live.store, &live.instance);
 
             let rem = live.store.get_fuel().unwrap_or(0);
             let used = budget.saturating_sub(rem);
@@ -1153,10 +1156,14 @@ impl ShutdownWork {
 
     /// Run the program's shutdown, forwarding its host requests to `host_handler`, and free the
     /// session's store after it.
-    pub fn run<F>(self, host_handler: &mut F) -> ShutdownDone
+    pub fn run<F>(mut self, host_handler: &mut F) -> ShutdownDone
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
+        // What the shutdown writes is no turn's.
+        if let Some(live) = self.live.as_mut() {
+            after_the_last_turn(&mut live.store, &live.instance);
+        }
         let unrun = match self.unrun {
             Some(ending) => Some(ending),
             None => self.timeout.is_zero().then_some(Ending::ClosedUnrun),
@@ -1945,8 +1952,9 @@ where
         &mut host_handler,
     )?;
 
-    let origin = provenance.prelude_origin(&image, prelude_code, Some(used_fuel));
-    Snapshot::made(image, origin)
+    Snapshot::made(image, |image| {
+        provenance.prelude_origin(image, prelude_code, Some(used_fuel))
+    })
 }
 
 /// The last line the program wrote to standard error that says anything.

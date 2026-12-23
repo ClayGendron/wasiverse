@@ -243,6 +243,9 @@ fn event_json(event: Event, buffers: &mut Vec<Vec<u8>>) -> Value {
         }
         Event::Gate { call, .. } => json!({ "kind": "gate", "call": call_json(&call) }),
         Event::Tool { call, .. } => json!({ "kind": "tool", "call": call_json(&call) }),
+        Event::Sleep { duration, .. } => {
+            json!({ "kind": "sleep", "ms": duration.as_secs_f64() * 1000.0 })
+        }
         _ => json!({ "kind": "unknown" }),
     }
 }

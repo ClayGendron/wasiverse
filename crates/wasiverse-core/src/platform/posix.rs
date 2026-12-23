@@ -80,6 +80,226 @@ fn memory_is_strictly_counted() -> bool {
     std::fs::read_to_string("/proc/sys/vm/overcommit_memory").is_ok_and(|mode| mode.trim() == "2")
 }
 
+/// How many files this process may have open, or `None` when it cannot be told.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(unsafe_code)]
+pub(super) fn most_open_files() -> Option<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the call writes to `limit` alone, which is one `rlimit`.
+    let failed = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0;
+    (!failed).then_some(limit.rlim_cur)
+}
+
+/// The most stacks that wait to be used again. Each holds little memory but what is kept of it.
+#[cfg(target_os = "linux")]
+const MOST_WAITING_STACKS: usize = 64;
+
+/// The stacks that wait to be used again, each cleared. The last one given back is at the end.
+#[cfg(target_os = "linux")]
+type WaitingStacks = std::sync::Arc<std::sync::Mutex<Vec<StackPages>>>;
+
+/// The pages of one stack, with a page below them that nothing can read or write.
+#[cfg(target_os = "linux")]
+struct StackPages {
+    /// Where the unreadable page starts. The stack is the rest.
+    base: *mut u8,
+    /// The length of all of them, that page included.
+    len: usize,
+    page: usize,
+}
+
+// SAFETY: the pages are this value's own, and an address means the same on every thread.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+unsafe impl Send for StackPages {}
+// SAFETY: as above, and nothing is read or written through a shared `StackPages`.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+unsafe impl Sync for StackPages {}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+impl StackPages {
+    fn new(size: usize) -> io::Result<Self> {
+        // SAFETY: the call reads a setting of the system.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .ok()
+            .filter(|page| page.is_power_of_two())
+            .ok_or_else(io::Error::last_os_error)?;
+        let len = size
+            .max(1)
+            .checked_next_multiple_of(page)
+            .and_then(|stack| stack.checked_add(page))
+            .ok_or(io::ErrorKind::OutOfMemory)?;
+        // SAFETY: a new mapping at a place the system picks touches no other memory.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK,
+                -1,
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let pages = Self {
+            base: base.cast(),
+            len,
+            page,
+        };
+        // SAFETY: the range is the mapping just made, less its first page.
+        let failed = unsafe {
+            libc::mprotect(
+                pages.stack().cast(),
+                len - page,
+                libc::PROT_READ | libc::PROT_WRITE,
+            )
+        } != 0;
+        if failed {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pages)
+    }
+
+    /// The lowest address of the stack, above the unreadable page.
+    fn stack(&self) -> *mut u8 {
+        self.base.wrapping_add(self.page)
+    }
+
+    fn size(&self) -> usize {
+        self.len - self.page
+    }
+
+    /// Make every byte of the stack zero. The top `kept` bytes stay in memory, and the rest is
+    /// given back to the system.
+    fn clear(&mut self, kept: usize) -> io::Result<()> {
+        let kept = kept.min(self.size()).next_multiple_of(self.page);
+        let rest = self.size() - kept;
+        // SAFETY: both ranges are within the stack, which nothing uses while `self` is held for
+        // writing. The system gives a private page with no file as zeros after this advice.
+        unsafe {
+            if rest > 0 && libc::madvise(self.stack().cast(), rest, libc::MADV_DONTNEED) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            std::ptr::write_bytes(self.stack().add(rest), 0, kept);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+impl Drop for StackPages {
+    fn drop(&mut self) {
+        // SAFETY: the mapping is this value's own, and nothing uses it any more.
+        unsafe {
+            libc::munmap(self.base.cast(), self.len);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct UsedAgainStacks {
+    waiting: WaitingStacks,
+    kept: usize,
+}
+
+/// A stack a program runs on, which goes back to wait for the next.
+#[cfg(target_os = "linux")]
+struct LentStack {
+    /// `None` only as it is dropped.
+    pages: Option<StackPages>,
+    waiting: WaitingStacks,
+    kept: usize,
+}
+
+// SAFETY: every stack is a mapping of its own of at least the size asked for, aligned to a page
+// at both ends, with an unreadable page below. One that is given again was cleared, and is held by
+// nothing else.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+unsafe impl wasmtime::StackCreator for UsedAgainStacks {
+    fn new_stack(
+        &self,
+        size: usize,
+        _zeroed: bool,
+    ) -> wasmtime::Result<Box<dyn wasmtime::StackMemory>> {
+        // Every stack here has one size, as an engine asks for one.
+        let waiting = self
+            .waiting
+            .lock()
+            .ok()
+            .and_then(|mut waiting| waiting.pop())
+            .filter(|pages| pages.size() >= size);
+        let pages = match waiting {
+            Some(pages) => pages,
+            None => StackPages::new(size)?,
+        };
+        Ok(Box::new(LentStack {
+            pages: Some(pages),
+            waiting: self.waiting.clone(),
+            kept: self.kept,
+        }))
+    }
+}
+
+// SAFETY: the three describe one mapping, which stays as it is until this value is dropped.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+unsafe impl wasmtime::StackMemory for LentStack {
+    fn top(&self) -> *mut u8 {
+        self.pages
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |p| p.stack().wrapping_add(p.size()))
+    }
+
+    fn range(&self) -> std::ops::Range<usize> {
+        self.pages
+            .as_ref()
+            .map_or(0..0, |p| p.stack() as usize..p.stack() as usize + p.size())
+    }
+
+    fn guard_range(&self) -> std::ops::Range<*mut u8> {
+        self.pages
+            .as_ref()
+            .map_or(std::ptr::null_mut()..std::ptr::null_mut(), |p| {
+                p.base..p.stack()
+            })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LentStack {
+    fn drop(&mut self) {
+        let Some(mut pages) = self.pages.take() else {
+            return;
+        };
+        // One that cannot be cleared is not used again.
+        if pages.clear(self.kept).is_ok()
+            && let Ok(mut waiting) = self.waiting.lock()
+            && waiting.len() < MOST_WAITING_STACKS
+        {
+            waiting.push(pages);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn used_again_stacks(kept: usize) -> Option<std::sync::Arc<dyn wasmtime::StackCreator>> {
+    (!memory_is_strictly_counted()).then(|| {
+        std::sync::Arc::new(UsedAgainStacks {
+            waiting: WaitingStacks::default(),
+            kept,
+        }) as std::sync::Arc<dyn wasmtime::StackCreator>
+    })
+}
+
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub(super) fn sealed_memory_file(bytes: &[u8]) -> io::Result<File> {
@@ -2009,5 +2229,56 @@ mod memory_file_tests {
         // The same file, open to be read, is laid.
         let read = OpenOptions::new().read(true).open(&path).unwrap();
         with_pages(|pages| assert!(lay(pages, &read)));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[allow(unsafe_code)]
+mod stack_tests {
+    use super::*;
+    use wasmtime::StackCreator;
+
+    const SIZE: usize = 1 << 20;
+    const KEPT: usize = 64 << 10;
+
+    fn stacks() -> UsedAgainStacks {
+        UsedAgainStacks {
+            waiting: WaitingStacks::default(),
+            kept: KEPT,
+        }
+    }
+
+    #[test]
+    fn a_stack_is_given_again_with_nothing_the_last_program_left_on_it() {
+        let stacks = stacks();
+        let first = stacks.new_stack(SIZE, true).unwrap();
+        let range = first.range();
+        assert!(range.len() >= SIZE);
+        assert_eq!(first.top() as usize, range.end);
+        assert_eq!(first.guard_range().end as usize, range.start);
+        assert!(!first.guard_range().is_empty());
+        // SAFETY: the range is a stack that only this test holds.
+        unsafe { std::ptr::write_bytes(range.start as *mut u8, 0xa5, range.len()) };
+        drop(first);
+
+        let again = stacks.new_stack(SIZE, true).unwrap();
+        assert_eq!(again.range(), range, "the stack is not used again");
+        // SAFETY: as above, and the system or `clear` has written every byte of it.
+        let bytes = unsafe { std::slice::from_raw_parts(range.start as *const u8, range.len()) };
+        assert!(bytes.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn two_programs_at_once_have_two_stacks_and_few_wait_to_be_used_again() {
+        let stacks = stacks();
+        let lent: Vec<_> = (0..MOST_WAITING_STACKS + 8)
+            .map(|_| stacks.new_stack(SIZE, true).unwrap())
+            .collect();
+        let mut places: Vec<_> = lent.iter().map(|stack| stack.range().start).collect();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), lent.len());
+        drop(lent);
+        assert_eq!(stacks.waiting.lock().unwrap().len(), MOST_WAITING_STACKS);
     }
 }

@@ -13,17 +13,74 @@ use crate::platform::{
 };
 use crate::process::process;
 use crate::wasm_limits::{WasmLimits, check_wasm_limits};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::sync::{Condvar, Mutex, PoisonError};
 use wasiverse_catalog::{current_host_platform, sha256_hex, verify_bytes_sha256};
 use wasmtime::{Engine, Module};
 
 /// Default byte budget for the process-private in-memory arbitrary `.wasm` LRU cache (128 MiB).
 pub const DEFAULT_ARBITRARY_LRU_BYTES: usize = 128 * 1024 * 1024;
+
+/// The most modules of the caller's own files that are kept, however small the files. Each takes
+/// two of the 65,530 ranges of memory that Linux lets a process have.
+const MOST_KEPT_MODULES: usize = 4096;
+
+/// What is being made now, by its key. A caller who wants what another is making waits for it,
+/// so many first requests for one program compile it once, and hold the memory of one compile.
+struct UnderWay<K: Ord> {
+    keys: Mutex<BTreeSet<K>>,
+    ended: Condvar,
+}
+
+/// The right to make what has this key. The callers who wait for it go on when it is dropped.
+struct Making<'a, K: Ord> {
+    of: &'a UnderWay<K>,
+    key: K,
+}
+
+impl<K: Ord> Default for UnderWay<K> {
+    fn default() -> Self {
+        Self {
+            keys: Mutex::new(BTreeSet::new()),
+            ended: Condvar::new(),
+        }
+    }
+}
+
+impl<K: Ord + Clone> UnderWay<K> {
+    /// The right to make what has `key`. When another caller is making it, wait until that one
+    /// ends, well or not, and give nothing. A caller given nothing that still does not find the
+    /// thing made makes it at once, so a file that does not compile is not refused to one caller
+    /// after the other.
+    fn begin(&self, key: K) -> Option<Making<'_, K>> {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        if keys.insert(key.clone()) {
+            return Some(Making { of: self, key });
+        }
+        while keys.contains(&key) {
+            keys = self
+                .ended
+                .wait(keys)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        None
+    }
+}
+
+impl<K: Ord> Drop for Making<'_, K> {
+    fn drop(&mut self) {
+        self.of
+            .keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+        self.of.ended.notify_all();
+    }
+}
 
 #[cfg(feature = "cranelift")]
 struct Sha256Hasher(sha2::Sha256);
@@ -245,6 +302,7 @@ pub struct ModuleCache {
     cpu_profile: String,
     config: CacheConfig,
     in_memory: Mutex<BTreeMap<String, (Module, bool)>>,
+    under_way: UnderWay<String>,
 }
 
 impl ModuleCache {
@@ -259,6 +317,7 @@ impl ModuleCache {
             cpu_profile: cpu_profile.into(),
             config,
             in_memory: Mutex::new(BTreeMap::new()),
+            under_way: UnderWay::default(),
         })
     }
 
@@ -517,6 +576,12 @@ impl ModuleCache {
             .map(|(m, _)| m))
     }
 
+    /// The module of the program and whether it may have a `start` section, when this process
+    /// holds it.
+    fn loaded(&self, program_sha256: &str) -> Option<(Module, bool)> {
+        self.in_memory.lock().unwrap().get(program_sha256).cloned()
+    }
+
     /// Load a cached module together with its verified `has_start_section` flag (fail-closed `true`
     /// when a legacy or sidecar-less `.cwasm` lacks explicit `start=0` metadata).
     pub(crate) fn try_load_cached_with_start_info(
@@ -524,8 +589,8 @@ impl ModuleCache {
         engine: &Engine,
         program_sha256: &str,
     ) -> Result<Option<(Module, bool)>, CoreError> {
-        if let Some((m, has_start)) = self.in_memory.lock().unwrap().get(program_sha256).cloned() {
-            return Ok(Some((m, has_start)));
+        if let Some(loaded) = self.loaded(program_sha256) {
+            return Ok(Some(loaded));
         }
         let Some(dir) = self.config.dir.as_deref() else {
             return Ok(None);
@@ -624,6 +689,13 @@ impl ModuleCache {
         }
 
         let has_start = crate::imports::wasm_has_start_section(wasm_bytes);
+        if look && let Some((loaded, _)) = self.loaded(&actual_sha256) {
+            return Ok((loaded, actual_sha256, has_start));
+        }
+        // A caller that has looked already has waited its turn too.
+        let _making = look
+            .then(|| self.under_way.begin(actual_sha256.clone()))
+            .flatten();
         if look
             && let Some((cached, _cached_start)) =
                 self.try_load_cached_with_start_info(engine, &actual_sha256)?
@@ -715,6 +787,13 @@ impl ModuleCache {
         expected_sha256: Option<&str>,
         limits: impl FnOnce() -> Option<WasmLimits>,
     ) -> Result<(Module, String, bool), CoreError> {
+        let loaded = expected_sha256.and_then(|expected| self.loaded(expected));
+        if let (Some(expected), Some((module, has_start))) = (expected_sha256, loaded) {
+            return Ok((module, expected.to_string(), has_start));
+        }
+        // Another caller may load or make it while this one waits, so the look comes after.
+        let _making =
+            expected_sha256.and_then(|expected| self.under_way.begin(expected.to_string()));
         if let Some(expected) = expected_sha256
             && let Some((cached, has_start)) =
                 self.try_load_cached_with_start_info(engine, expected)?
@@ -1162,21 +1241,89 @@ fn verify_sidecar_for_file(
     Ok(has_start_section)
 }
 
-/// Process-private byte-bounded in-memory LRU cache for WebAssembly files of the caller's own.
-/// Such a file is trusted to compile: no limit stops the compile. It is never written to the
-/// disk `.cwasm` cache.
+/// Process-private in-memory LRU cache for WebAssembly files of the caller's own, bounded by the
+/// bytes of the files and by their number. Such a file is trusted to compile: no limit stops the
+/// compile. It is never written to the disk `.cwasm` cache.
 pub struct ArbitraryWasmCache {
     #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     max_bytes: usize,
     inner: Mutex<LruInner>,
+    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
+    under_way: UnderWay<[u8; 32]>,
 }
 
 #[derive(Default)]
 struct LruInner {
-    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
     total_bytes: usize,
-    order: VecDeque<String>,
-    entries: BTreeMap<String, (Module, usize)>,
+    /// Counts the uses, so the entry used last has the highest number.
+    uses: u64,
+    entries: HashMap<[u8; 32], KeptModule>,
+}
+
+struct KeptModule {
+    module: Module,
+    may_have_start: bool,
+    bytes: usize,
+    used: u64,
+}
+
+/// A module the [`ArbitraryWasmCache`] gave.
+pub struct OwnModule {
+    pub module: Module,
+    /// False only when the file is proven to have no `start` section.
+    pub may_have_start: bool,
+    /// The modules the cache let go of to keep this one.
+    pub let_go: Vec<Module>,
+}
+
+impl LruInner {
+    fn used_now(&mut self, key: &[u8; 32]) -> Option<OwnModule> {
+        self.uses += 1;
+        let kept = self.entries.get_mut(key)?;
+        kept.used = self.uses;
+        Some(OwnModule {
+            module: kept.module.clone(),
+            may_have_start: kept.may_have_start,
+            let_go: Vec::new(),
+        })
+    }
+
+    /// Keep `module`, and let go of those used longest ago until there is room.
+    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
+    fn keep(&mut self, key: [u8; 32], module: KeptModule, max: (usize, usize)) -> Vec<Module> {
+        let (max_bytes, max_modules) = max;
+        let mut let_go = Vec::new();
+        if module.bytes > max_bytes {
+            return let_go;
+        }
+        while self.total_bytes.saturating_add(module.bytes) > max_bytes
+            || self.entries.len() >= max_modules.max(1)
+        {
+            let oldest = self.entries.iter().min_by_key(|(_, kept)| kept.used);
+            let Some(oldest) = oldest.map(|(key, _)| *key) else {
+                break;
+            };
+            if let Some(kept) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(kept.bytes);
+                let_go.push(kept.module);
+            }
+        }
+        self.uses += 1;
+        self.total_bytes += module.bytes;
+        let used = self.uses;
+        self.entries.insert(key, KeptModule { used, ..module });
+        let_go
+    }
+}
+
+/// How many modules may be kept. On Linux, a module compiled in memory holds an open file for as
+/// long as it is kept, so they take at most half of the files the process may have open, and
+/// leave the rest to the sockets and files of the program around it.
+#[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
+fn most_kept_modules() -> usize {
+    crate::platform::most_open_files()
+        .and_then(|most| usize::try_from(most / 2).ok())
+        .map_or(MOST_KEPT_MODULES, |half| half.min(MOST_KEPT_MODULES))
 }
 
 impl ArbitraryWasmCache {
@@ -1184,62 +1331,67 @@ impl ArbitraryWasmCache {
         Self {
             max_bytes,
             inner: Mutex::new(LruInner::default()),
+            under_way: UnderWay::default(),
         }
     }
 
     /// The module compiled from `wasm_bytes`, from the cache when these bytes were compiled
     /// before. A miss is checked against `limits` first, when they are given, and a file over one
     /// is refused uncompiled. A hit is not checked: it compiles nothing, and the limits bound
-    /// compiling, not running.
+    /// compiling, not running. Callers who want the same bytes at the same time have one of them
+    /// compile, and the others wait for it.
     pub fn compile_or_get(
         &self,
         engine: &Engine,
         wasm_bytes: &[u8],
         limits: Option<&WasmLimits>,
-    ) -> Result<(Module, String), CoreError> {
-        let key = sha256_hex(wasm_bytes);
-        {
-            let mut guard = self.inner.lock().unwrap();
-            if let Some((module, _)) = guard.entries.get(&key).cloned() {
-                if let Some(pos) = guard.order.iter().position(|k| k == &key) {
-                    guard.order.remove(pos);
-                }
-                guard.order.push_back(key.clone());
-                return Ok((module, key));
-            }
-        }
-
-        if let Some(limits) = limits {
-            check_wasm_limits(wasm_bytes, limits).map_err(CoreError::OverCompileLimit)?;
+    ) -> Result<OwnModule, CoreError> {
+        // Every run of such a file hashes it, and this digest takes a fraction of the time of
+        // SHA-256. It is as sound a name for the bytes.
+        let key = *blake3::hash(wasm_bytes).as_bytes();
+        let kept = || self.inner.lock().unwrap().used_now(&key);
+        if let Some(kept) = kept() {
+            return Ok(kept);
         }
 
         #[cfg(feature = "cranelift")]
         {
+            let _making = self.under_way.begin(key);
+            // Another caller may have made it while this one waited, or just before its turn.
+            if let Some(kept) = kept() {
+                return Ok(kept);
+            }
+            if let Some(limits) = limits {
+                check_wasm_limits(wasm_bytes, limits).map_err(CoreError::OverCompileLimit)?;
+            }
             let module = Module::new(engine, wasm_bytes)
                 .map_err(|e| not_compiled("failed to compile arbitrary wasm", wasm_bytes, &e))?;
             process().stats.compiled.fetch_add(1, Ordering::Relaxed);
 
-            let weight = wasm_bytes.len().max(1);
-            if weight <= self.max_bytes {
-                let mut guard = self.inner.lock().unwrap();
-                while guard.total_bytes.saturating_add(weight) > self.max_bytes {
-                    let Some(evict_key) = guard.order.pop_front() else {
-                        break;
-                    };
-                    if let Some((_, evicted_bytes)) = guard.entries.remove(&evict_key) {
-                        guard.total_bytes = guard.total_bytes.saturating_sub(evicted_bytes);
-                    }
-                }
-                if !guard.entries.contains_key(&key) {
-                    guard.total_bytes += weight;
-                    guard.order.push_back(key.clone());
-                    guard.entries.insert(key.clone(), (module.clone(), weight));
-                }
-            }
-            Ok((module, key))
+            let may_have_start = crate::imports::wasm_has_start_section(wasm_bytes);
+            let kept = KeptModule {
+                module: module.clone(),
+                may_have_start,
+                bytes: wasm_bytes.len().max(1),
+                used: 0,
+            };
+            let mut inner = self.inner.lock().unwrap();
+            let let_go = if inner.entries.contains_key(&key) {
+                Vec::new()
+            } else {
+                inner.keep(key, kept, (self.max_bytes, most_kept_modules()))
+            };
+            Ok(OwnModule {
+                module,
+                may_have_start,
+                let_go,
+            })
         }
         #[cfg(not(feature = "cranelift"))]
         {
+            if let Some(limits) = limits {
+                check_wasm_limits(wasm_bytes, limits).map_err(CoreError::OverCompileLimit)?;
+            }
             let _ = engine;
             Err(CoreError::EngineConfig(
                 "cranelift feature is disabled; arbitrary .wasm compilation is unavailable"
@@ -2252,5 +2404,116 @@ mod engine_version_tests {
             engine_compat_hash(&Engine::default()).unwrap(),
             sha256_hex(expected.as_bytes())[..16]
         );
+    }
+}
+
+#[cfg(all(test, feature = "cranelift"))]
+mod under_way_tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    const CALLERS: usize = 8;
+
+    /// A file that takes long enough to compile for all the callers to ask before it is done.
+    fn long_to_compile() -> Vec<u8> {
+        let body = "(local.set 0 (i32.mul (i32.add (local.get 0) (i32.const 7)) (local.get 0)))";
+        let function = format!("(func (param i32) {})", body.repeat(400));
+        wat::parse_str(format!("(module {})", function.repeat(100))).unwrap()
+    }
+
+    /// What `call` gives each of the callers, who all ask at the same moment.
+    fn at_once<T: Send>(call: impl Fn() -> T + Sync) -> Vec<T> {
+        let start = Barrier::new(CALLERS);
+        std::thread::scope(|threads| {
+            let callers: Vec<_> = (0..CALLERS)
+                .map(|_| {
+                    threads.spawn(|| {
+                        start.wait();
+                        call()
+                    })
+                })
+                .collect();
+            callers.into_iter().map(|c| c.join().unwrap()).collect()
+        })
+    }
+
+    #[test]
+    fn callers_who_want_one_file_of_their_own_at_once_have_it_compiled_once() {
+        let (engine, wasm) = (Engine::default(), long_to_compile());
+        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let got = at_once(|| cache.compile_or_get(&engine, &wasm, None).unwrap().module);
+        assert!(got.iter().all(|module| Module::same(module, &got[0])));
+    }
+
+    #[test]
+    fn callers_who_want_one_program_at_once_have_it_compiled_once() {
+        let (engine, wasm) = (Engine::default(), long_to_compile());
+        let named = sha256_hex(&wasm);
+        let folder = tempfile::TempDir::new().unwrap();
+        let path = folder.path().join("program.wasm");
+        std::fs::write(&path, &wasm).unwrap();
+        let kept = folder.path().join("cache");
+        for expected in [None, Some(named.as_str())] {
+            // In memory alone, then into a cache's folder, and then from that folder.
+            for dir in [None, Some(kept.clone()), Some(kept.clone())] {
+                let config = CacheConfig {
+                    dir: dir.clone(),
+                    ..CacheConfig::default()
+                };
+                let cache = ModuleCache::new(&engine, "portable", config).unwrap();
+                let got = at_once(|| {
+                    cache
+                        .load_or_compile_wasm_file(&engine, &path, expected)
+                        .unwrap()
+                        .0
+                });
+                assert!(
+                    got.iter().all(|module| Module::same(module, &got[0])),
+                    "{expected:?} {dir:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_does_not_compile_is_refused_to_every_caller_who_waited() {
+        let engine = Engine::default();
+        let mut wasm = long_to_compile();
+        wasm.extend([200, 1, 0]);
+        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let got = at_once(|| cache.compile_or_get(&engine, &wasm, None).is_err());
+        assert_eq!(got, [true; CALLERS]);
+        assert!(cache.under_way.keys.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_module_used_longest_ago_is_let_go_of_first() {
+        let engine = Engine::default();
+        let cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+        let get = |name: &str| {
+            let wasm = wat::parse_str(format!(r#"(module (func (export "{name}")))"#)).unwrap();
+            cache.compile_or_get(&engine, &wasm, None).unwrap().module
+        };
+        let (a, b) = (get("a"), get("b"));
+        assert!(Module::same(&a, &get("a")));
+        let kept = |module: Module| KeptModule {
+            module,
+            may_have_start: true,
+            bytes: 1,
+            used: 0,
+        };
+        let most = (DEFAULT_ARBITRARY_LRU_BYTES, 2);
+        let mut inner = cache.inner.lock().unwrap();
+        let let_go = inner.keep([1; 32], kept(a.clone()), most);
+        assert_eq!(let_go.len(), 1);
+        assert!(Module::same(&let_go[0], &b));
+        assert_eq!(inner.entries.len(), 2);
+        // One too large for the cache is given, not kept, and nothing is let go of for it.
+        let large = KeptModule {
+            bytes: DEFAULT_ARBITRARY_LRU_BYTES + 1,
+            ..kept(b)
+        };
+        assert!(inner.keep([2; 32], large, most).is_empty());
+        assert_eq!(inner.entries.len(), 2);
     }
 }

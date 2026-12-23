@@ -378,7 +378,27 @@ pub(crate) fn open_named(path: &Path) -> std::io::Result<File> {
 }
 
 fn open(path: &Path) -> Result<File, Error> {
-    open_named(path).map_err(|e| Error::Artifact(format!("missing file '{}': {e}", path.display())))
+    let shown = path.display();
+    open_named(path).map_err(|e| match is_out_of_files(&e) {
+        true => Error::Io(std::io::Error::other(format!(
+            "opening '{shown}' failed: this process has as many files open as it may"
+        ))),
+        false => Error::Artifact(format!("missing file '{shown}': {e}")),
+    })
+}
+
+/// Whether `e` says that this process, or the system, has as many files open as it may. It says
+/// nothing of the file, and passes once some are closed.
+fn is_out_of_files(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
 }
 
 /// Read the file `handle` is open on whole, check it against its pin, and give the handle back at
@@ -430,6 +450,31 @@ pub fn read_again(checked: &DownloadedFile) -> Result<Vec<u8>, Error> {
         check_read(&checked.path, &checked.sha256, &actual)?;
     }
     Ok(bytes)
+}
+
+/// What `read` makes of a file that a start has checked, or `None` unless this process remembers
+/// the file in the state it is in both before the read and after it. What it gives is then of
+/// the pinned bytes, and may outlive the start.
+#[doc(hidden)]
+pub fn read_as_checked<T>(
+    checked: &DownloadedFile,
+    read: impl FnOnce(&File) -> Option<T>,
+) -> Option<T> {
+    #[cfg(unix)]
+    {
+        let file = open(&checked.path).ok()?;
+        let same =
+            || Stamp::of(&file).is_some_and(|now| remembers(&checked.path, &checked.sha256, &now));
+        if !same() {
+            return None;
+        }
+        read(&file).filter(|_| same())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (checked, read);
+        None
+    }
 }
 
 /// Whether `actual`, the digest of the bytes just read from the file at `path`, is its `pin`. When

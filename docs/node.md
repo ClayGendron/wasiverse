@@ -222,7 +222,7 @@ closed
 
 [A JavaScript session](programs.md#a-javascript-session) gives the rules of a turn in `js`.
 
-`makeSnapshot` makes a snapshot without a session of your own. It runs `{ code }` in a new session. For `python` it can instead import `{ packages }`, a list of names, or every package when the list is `null`.
+`makeSnapshot` makes a snapshot without a session of your own. It runs `{ code }` in a new session. For `python` it can instead import `{ packages }`, a list of names, or every package when the list is `null`. The code cannot call your tools, your `onHostCall`, or a mount you serve, since JavaScript's thread waits for it. A session opened from the snapshot calls the ones it was opened with.
 
 `snapshot.check()` checks that the program that made a snapshot is still in the store with the same files. It checks the store of the `Wasiverse` that made it, and the default store for a snapshot loaded from a file.
 
@@ -272,7 +272,7 @@ wasiverse: cannot enter working directory /work/nowhere: No such file or directo
 
 ## Many Calls at Once
 
-`runAsync`, `runWasmAsync`, and a session's `runAsync` share one pool of worker threads in your process. It has a worker for each processor, at least 2 and at most 16. A call reads its options and returns its promise at once. A worker starts the program, and compiles it where the cache does not hold it, so neither holds JavaScript's thread. Reading the options does hold it, and copies a run's memory files once and its stdin twice. A path provider's file is copied only as the program asks for it. A call waits in the pool's queue when it starts, and again after each call of a function of yours. At most 256 waits are queued at once. A call that would add one more fails with `ERR_WASIVERSE_RUNTIME`, whose message says the queue is full. Put a limit of your own in front of the calls, such as a fixed number of workers that take the requests in turn. A pooled `Wasiverse` also keeps 16 slots, so keep the limit at 16 or fewer with `pooling`.
+`runAsync`, `runWasmAsync`, and a session's `runAsync` share one pool of worker threads in your process. It has a worker for each processor, at least 2 and at most 16. A call reads its options and returns its promise at once. A worker starts the program, and compiles it where the cache does not hold it, so neither holds JavaScript's thread. Reading the options does hold it, and copies a run's memory files once and its stdin twice. A path provider's file is copied only as the program asks for it. A program that sleeps holds no worker. A call waits in the pool's queue when it starts, and again after each sleep and each call of a function of yours. A call under way goes ahead of those yet to start. At most 256 calls wait to start at once. One more fails with `ERR_WASIVERSE_RUNTIME`, whose message says the queue is full. Put a limit of your own in front of the calls, such as a fixed number of workers that take the requests in turn. A pooled `Wasiverse` also keeps 16 slots, so keep the limit at 16 or fewer with `pooling`.
 
 ```js
 import { runAsync } from "wasiverse";

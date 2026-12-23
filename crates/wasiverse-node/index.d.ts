@@ -702,7 +702,7 @@ export declare class Wasiverse {
   runWasmAsync(wasm: Buffer | Uint8Array | string, args?: string[], options?: WasmRunOptions): Promise<Completed>;
   /** Open a session of a downloaded catalog program by name or alias; it never downloads. */
   openSession(program: string, options?: SessionOptions): Session;
-  /** Make a snapshot of `program` from code, or from the packages to import. */
+  /** Make a snapshot of `program` from code, or from the packages to import. The code cannot call your tools, your host function, or a mount you serve. */
   makeSnapshot(program: string, from: SnapshotFrom, options?: SessionOptions): Snapshot;
   /** The packages a program carries, read without starting it. Only Python has a listing. */
   packages(program: string): Package[];

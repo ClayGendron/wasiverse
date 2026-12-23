@@ -76,6 +76,28 @@ pub(crate) fn is_out_of_files(e: &io::Error) -> bool {
     }
 }
 
+/// How many files this process may have open, on a system where a module compiled in memory holds
+/// one open.
+pub(crate) fn most_open_files() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        posix::most_open_files()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        None
+    }
+}
+
+/// Stacks for programs that are cleared and used again, and not mapped for each run and unmapped
+/// after it. Both change what this process has mapped, for which its other threads wait. The top
+/// `kept` bytes of a stack stay in memory. The answer is `None` where the system counts every
+/// page a process may write, since a stack is 16 MiB of such pages of which little is ever used.
+#[cfg(target_os = "linux")]
+pub(crate) fn used_again_stacks(kept: usize) -> Option<std::sync::Arc<dyn wasmtime::StackCreator>> {
+    posix::used_again_stacks(kept)
+}
+
 /// A new file in memory that holds `bytes` and that nothing can change: it is sealed against a
 /// write and against another size, by this process too. It has no name in any folder, a program
 /// this process starts does not get it, and it goes once it is closed and nothing maps it. Only

@@ -21,7 +21,7 @@ use crate::panics::{barrier, panic_text};
 use crate::planted::planted;
 use crate::process::{acquire_worker_pool, begin_env_task};
 use crate::snapshots::NativeSnapshot;
-use crate::worker::WorkerPool;
+use crate::worker::{Stage, WorkerPool};
 use napi::bindgen_prelude::{AsyncTask, BufferSlice, Either};
 use napi::{Env, JsFunction, JsObject, Result, Task};
 use napi_derive::napi;
@@ -440,7 +440,8 @@ impl Task for DownloadTask {
 
 /// Something that steps: a run.
 trait Stepper: Send + 'static {
-    fn step_once(&mut self) -> Result<Next>;
+    /// Take the next step. With `sleeps`, a sleep of the program's is handed out as an event.
+    fn step_once(&mut self, sleeps: bool) -> Result<Next>;
     fn wait_limit(&self) -> Option<std::time::Duration>;
     /// End it, as a close asked for during a step does once the step returns. `true` when the
     /// value is spent and is dropped.
@@ -470,7 +471,7 @@ impl Begun {
 }
 
 impl Stepper for Begun {
-    fn step_once(&mut self) -> Result<Next> {
+    fn step_once(&mut self, sleeps: bool) -> Result<Next> {
         if let Self::NotYet(..) = self
             && let Self::NotYet(start, cancel) = std::mem::replace(self, Self::Spent)
         {
@@ -478,7 +479,11 @@ impl Stepper for Begun {
         }
         let run = self.started()?;
         planted("step");
-        run.step().map_err(lib_err)
+        match sleeps {
+            true => wasiverse::internal::step_handing_out_sleeps(run),
+            false => run.step(),
+        }
+        .map_err(lib_err)
     }
 
     fn wait_limit(&self) -> Option<std::time::Duration> {
@@ -511,6 +516,26 @@ struct Stepped<T> {
     in_flight: Arc<AtomicBool>,
     /// A close asked for while a step was in flight, done when the step returns.
     close_requested: Arc<AtomicBool>,
+    stage: Steps,
+}
+
+/// Whether a run or a turn has taken a step yet.
+#[derive(Default)]
+struct Steps(AtomicBool);
+
+impl Steps {
+    /// The stage of the step to be taken now.
+    fn next(&self) -> Stage {
+        match self.0.swap(true, Ordering::AcqRel) {
+            true => Stage::GoesOn,
+            false => Stage::Starts,
+        }
+    }
+
+    /// The next step is a new turn's first.
+    fn begin_again(&self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl<T: Stepper> Stepped<T> {
@@ -519,6 +544,7 @@ impl<T: Stepper> Stepped<T> {
             inner: Arc::new(Mutex::new(Some(value))),
             in_flight: Arc::new(AtomicBool::new(false)),
             close_requested: Arc::new(AtomicBool::new(false)),
+            stage: Steps::default(),
         }
     }
 
@@ -565,7 +591,7 @@ impl<T: Stepper> Stepped<T> {
     fn step_sync(&self, done_ends: bool) -> Result<Message> {
         self.claim()?;
         let out = run_or_end(&self.inner, || {
-            step_locked(&self.inner, done_ends, &self.close_requested)
+            step_locked(&self.inner, false, done_ends, &self.close_requested)
         });
         step_ended(&self.inner, &self.in_flight, &self.close_requested);
         out
@@ -587,11 +613,12 @@ impl<T: Stepper> Stepped<T> {
         let in_flight = Arc::clone(&self.in_flight);
         let close = Arc::clone(&self.close_requested);
         let step = move || {
-            let outcome = run_or_end(&inner, || step_locked(&inner, done_ends, &close));
+            let outcome = run_or_end(&inner, || step_locked(&inner, true, done_ends, &close));
             step_ended(&inner, &in_flight, &close);
             Ok(outcome)
         };
-        step_on_worker(env, pool, cancel, step).map_err(release)
+        let stage = self.stage.next();
+        step_on_worker(env, pool, stage, cancel, step).map_err(release)
     }
 }
 
@@ -638,12 +665,13 @@ fn session_or_end<R>(session: &Session, f: impl FnOnce() -> Result<R>) -> Result
 fn step_on_worker(
     env: &mut Env,
     pool: &WorkerPool,
+    stage: Stage,
     cancel: CancelHandle,
     step: impl FnOnce() -> std::thread::Result<Result<Message>> + Send + 'static,
 ) -> Result<JsObject> {
     let guard = begin_env_task(env, cancel)?;
     let ticket = pool
-        .reserve()
+        .reserve(stage)
         .map_err(|r| coded_error("ERR_WASIVERSE_RUNTIME", r))?;
     let (deferred, promise) = env.create_deferred::<JsObject, _>()?;
     ticket.submit(move || {
@@ -677,6 +705,7 @@ fn step_on_worker(
 
 fn step_locked<T: Stepper>(
     inner: &Mutex<Option<T>>,
+    sleeps: bool,
     done_ends: bool,
     close: &AtomicBool,
 ) -> Result<Message> {
@@ -685,7 +714,7 @@ fn step_locked<T: Stepper>(
     let Some(value) = guard.as_mut() else {
         return Err(ran_out());
     };
-    let next = value.step_once();
+    let next = value.step_once(sleeps);
     if done_ends && matches!(&next, Ok(Next::Done(_)) | Err(_)) {
         *guard = None;
     }
@@ -835,6 +864,7 @@ pub struct NativeSession {
     session: Arc<Session>,
     program: String,
     turn_cancel: Mutex<CancelHandle>,
+    stage: Steps,
     running: RunningCalls,
     /// Waits for the session's end, off JavaScript's thread.
     end: wasiverse::internal::EndWatch,
@@ -873,6 +903,7 @@ impl NativeSession {
             running: session.running_calls(),
             session: Arc::new(session),
             turn_cancel: Mutex::new(CancelHandle::new()),
+            stage: Steps::default(),
         }
     }
 
@@ -943,6 +974,7 @@ impl NativeSession {
         session_or_end(&self.session, || {
             self.session.start(&code, opts).map_err(lib_err)
         })?;
+        self.stage.begin_again();
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = cancel;
         }
@@ -985,10 +1017,13 @@ impl NativeSession {
         let step = move || {
             Ok(session_or_end(&session, || {
                 planted("step");
-                session.step().map(message_of).map_err(lib_err)
+                wasiverse::internal::step_turn_handing_out_sleeps(&session)
+                    .map(message_of)
+                    .map_err(lib_err)
             }))
         };
-        step_on_worker(&mut env, &pool, self.cancel_handle(), step)
+        let stage = self.stage.next();
+        step_on_worker(&mut env, &pool, stage, self.cancel_handle(), step)
     }
 
     /// Answer the event the last step handed JavaScript. `bytes` are a file read's or a host
@@ -1060,6 +1095,7 @@ fn read_answer(kind: &str, text: &str, bytes: Option<&[u8]>) -> Result<Answer> {
     match (kind, bytes) {
         ("file", Some(bytes)) => return Ok(Answer::File(Ok(FsReply::Bytes(bytes.to_vec())))),
         ("raw", Some(bytes)) => return Ok(Answer::HostCall(Some(bytes.to_vec()))),
+        ("sleep", _) => return Ok(Answer::Slept),
         _ => {}
     }
     let why = match answer_json(text).and_then(|v| answer_of(&v)) {
@@ -1165,7 +1201,7 @@ mod tests {
     struct Toy(Arc<std::sync::atomic::AtomicUsize>);
 
     impl Stepper for Toy {
-        fn step_once(&mut self) -> Result<Next> {
+        fn step_once(&mut self, _sleeps: bool) -> Result<Next> {
             Err(invalid("toy"))
         }
         fn wait_limit(&self) -> Option<std::time::Duration> {
@@ -1271,7 +1307,7 @@ mod tests {
         let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stepped = Stepped::new(Toy(Arc::clone(&closes)));
         stepped.claim().unwrap();
-        let _ = step_locked(&stepped.inner, false, &stepped.close_requested);
+        let _ = step_locked(&stepped.inner, true, false, &stepped.close_requested);
         stepped.close();
         assert_eq!(
             closes.load(Ordering::SeqCst),
@@ -1288,7 +1324,7 @@ mod tests {
         let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stepped = Stepped::new(Toy(Arc::clone(&closes)));
         stepped.claim().unwrap();
-        let _ = step_locked(&stepped.inner, false, &stepped.close_requested);
+        let _ = step_locked(&stepped.inner, true, false, &stepped.close_requested);
         stepped.close();
         {
             // JavaScript reads a getter at the instant the step ends.

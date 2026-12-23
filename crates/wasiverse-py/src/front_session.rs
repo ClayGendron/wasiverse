@@ -308,9 +308,25 @@ impl NativeDoorSession {
     }
 
     /// Run the turn to its next event or its end, as `NativeRun.step` does.
-    fn step(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let next = self.with(py, |s| s.step())?;
+    #[pyo3(signature = (sleeps=false))]
+    fn step(&self, py: Python<'_>, sleeps: bool) -> PyResult<Py<PyAny>> {
+        let next = self.with(py, move |s| match sleeps {
+            true => wasiverse::internal::step_turn_handing_out_sleeps(s),
+            false => s.step(),
+        })?;
         next_to_py(py, next)
+    }
+
+    /// The time of the sleep the last step handed out has passed, or the turn was stopped.
+    fn answer_slept(&self, py: Python<'_>) -> PyResult<()> {
+        self.with(py, |s| s.answer(Answer::Slept))
+    }
+
+    /// Whether the turn was told to stop, or the session has ended.
+    fn is_cancelled(&self, py: Python<'_>) -> bool {
+        let told = (self.turn_cancel.lock())
+            .is_ok_and(|slot| slot.as_ref().is_some_and(CancelHandle::is_cancelled));
+        told || self.read(py, Session::ended_reason).is_some()
     }
 
     #[pyo3(signature = (response=None))]

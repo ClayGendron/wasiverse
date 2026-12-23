@@ -18,6 +18,7 @@ wasiverse::Answer
     Timeout
     Cancelled
     Ended { kind: String, message: String, fault: Option<String>, abandoned: bool }
+    #[doc(hidden)] Slept
 wasiverse::Cache
   #[derive(Debug, Clone, Default, PartialEq, Eq)]
   #[non_exhaustive]
@@ -243,6 +244,7 @@ wasiverse::Event
     #[non_exhaustive] Tool { call: ToolCall }
     #[non_exhaustive] File { mount: String, request: FsRequest, #[doc(hidden)] held: HeldCall }
     Output(OutputChunk)
+    #[doc(hidden)] #[non_exhaustive] Sleep { duration: Duration }
 wasiverse::FdFlags = wasiverse_wasi_p1::FdFlags
   #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
   #[non_exhaustive]

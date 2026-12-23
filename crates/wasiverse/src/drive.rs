@@ -64,7 +64,16 @@ pub enum Event {
     },
     /// Output as it was written, when the options ask for it with `on_output`. It needs no answer.
     Output(OutputChunk),
+    /// The program sleeps for so long. Only [`crate::internal`] asks for it. Answer with
+    /// [`Answer::Slept`]. An answer that comes early is waited out by the next step.
+    #[doc(hidden)]
+    #[non_exhaustive]
+    Sleep { duration: Duration },
 }
+
+/// The shortest sleep that is handed out. A shorter one takes less time than a caller's event
+/// loop does to come back to it.
+const SHORTEST_HANDED_OUT: Duration = Duration::from_millis(1);
 
 /// The guard of a file event the caller holds. Dropped while a panic unwinds, with the event
 /// still unanswered, it marks the event's mount, so a caller that catches the panic and keeps
@@ -119,6 +128,9 @@ pub enum Answer {
         fault: Option<String>,
         abandoned: bool,
     },
+    /// The time of an [`Event::Sleep`] has passed, or the program was stopped.
+    #[doc(hidden)]
+    Slept,
 }
 
 /// The kinds of failure a caller may end a call with: the protocol's own.
@@ -176,6 +188,8 @@ impl Callbacks {
                 None => Answer::Gate(Ok(true)),
             },
             Event::Tool { call } => return host.run_tool(&call).map_err(Unserved::Answer),
+            // The next step waits for what is left of it.
+            Event::Sleep { .. } => Answer::Slept,
         };
         host.answer(answer).map_err(Unserved::Answer)
     }
@@ -221,6 +235,7 @@ enum Waiting {
     File,
     Gate,
     Tool,
+    Sleep,
 }
 
 /// Output delivered as it is written, cut at the stream's byte limit as the collected output is.
@@ -275,6 +290,10 @@ pub(crate) struct HostSide {
     results: Option<ResultHost>,
     /// An event to hand out before the program runs on: a tool the gate allowed.
     next_event: Option<Event>,
+    /// Whether the caller waits for the program's sleeps, so that no thread does.
+    hands_out_sleeps: bool,
+    /// When the program is to wake from the sleep handed out last.
+    wakes_at: Option<Instant>,
     /// The door's new pre-copy cap, for the engine, once the tool limit moved it.
     door_cap: Option<usize>,
     running: RunningCalls,
@@ -332,6 +351,8 @@ impl HostSide {
             tools: setup.tools,
             results: setup.results,
             next_event: None,
+            hands_out_sleeps: false,
+            wakes_at: None,
             door_cap: None,
             running: setup.running,
             call_started: None,
@@ -533,12 +554,23 @@ impl HostSide {
             Waiting::Raw => Answer::HostCall(None),
             Waiting::File => Answer::File(Err(FsError::errno(Errno::Canceled))),
             Waiting::Gate | Waiting::Tool => Answer::Cancelled,
+            Waiting::Sleep => Answer::Slept,
         })
+    }
+
+    /// Whether the steps from here on hand out the program's sleeps.
+    pub(crate) fn hand_out_sleeps(&mut self, hands_out: bool) {
+        self.hands_out_sleeps = hands_out;
     }
 
     /// The reply the engine resumes with. A step while an event waits for its answer is refused.
     pub(crate) fn take_reply(&mut self) -> Result<Option<HostReply>, Error> {
         self.ready_to_step()?;
+        // A timer may fire a little early, and the program would then wake with time left.
+        if let (Some(at), Some(cancel)) = (self.wakes_at.take(), &self.engine_cancel) {
+            let left = at.saturating_duration_since(Instant::now());
+            sleep_bounded(u64::try_from(left.as_nanos()).unwrap_or(u64::MAX), cancel);
+        }
         Ok(self.reply.take())
     }
 
@@ -555,10 +587,24 @@ impl HostSide {
     pub(crate) fn on_request(&mut self, seq: u64, request: HostRequest) -> Option<Event> {
         let (reply, event) = match request {
             HostRequest::Sleep { duration_ns } => {
-                if let Some(cancel) = &self.engine_cancel {
-                    sleep_bounded(duration_ns, cancel);
+                let asked = Duration::from_nanos(duration_ns);
+                // The next step waits out the last moments before a time limit, where the engine
+                // is stopped, so the caller is not kept past it.
+                let limit = self.bound().wait_limit(None);
+                let duration = limit.map_or(asked, |left| asked.min(left));
+                let handed_out = self.hands_out_sleeps && duration >= SHORTEST_HANDED_OUT;
+                match (&self.engine_cancel, Instant::now().checked_add(asked)) {
+                    (Some(_), Some(at)) if handed_out => {
+                        self.wakes_at = Some(at);
+                        self.waiting = Some((seq, Waiting::Sleep));
+                        (None, Some(Event::Sleep { duration }))
+                    }
+                    (Some(cancel), _) => {
+                        sleep_bounded(duration_ns, cancel);
+                        (Some(HostReply::Slept { seq }), None)
+                    }
+                    (None, _) => (Some(HostReply::Slept { seq }), None),
                 }
-                (Some(HostReply::Slept { seq }), None)
             }
             HostRequest::OutputFlush { stream, bytes } => {
                 let chunk = self.relay.as_mut().and_then(|r| r.chunk(stream, bytes));
@@ -836,6 +882,7 @@ impl HostSide {
                 }
                 tool_reply(seq, tools.ended(&kind, message, fault, abandoned))
             }
+            (Some((seq, Waiting::Sleep)), Answer::Slept, _) => HostReply::Slept { seq },
             (None, _, _) => return Err(invalid_state("no event waits for an answer")),
             (Some(_), _, _) => return Err(invalid_state("the answer is not of the event's kind")),
         };
@@ -931,6 +978,12 @@ impl Run {
 
     /// Run the program until it asks for something the caller answers, or until it ends.
     pub fn step(&mut self) -> Result<Next, Error> {
+        self.step_as(false)
+    }
+
+    /// As [`Run::step`], and with `hands_out_sleeps` a sleep of the program's is an event too.
+    pub(crate) fn step_as(&mut self, hands_out_sleeps: bool) -> Result<Next, Error> {
+        self.host.hand_out_sleeps(hands_out_sleeps);
         // A forked child is refused before it is handed anything: an event that waited here
         // would otherwise reach the child's caller, and its tool would run in both processes.
         process().check_not_forked().map_err(Error::from_core)?;
@@ -1111,7 +1164,8 @@ pub(crate) fn completed(
 
 #[cfg(test)]
 mod tests {
-    use crate::{RunOptions, StopReason, Wasiverse, WasiverseOptions};
+    use crate::internal::step_handing_out_sleeps;
+    use crate::{Answer, Event, Next, Run, RunOptions, StopReason, Wasiverse, WasiverseOptions};
     use std::time::{Duration, Instant};
 
     /// A program that sleeps ten seconds and does nothing after.
@@ -1123,6 +1177,51 @@ mod tests {
         (i32.store (i32.const 16) (i32.const 1))
         (i64.store (i32.const 24) (i64.const 10000000000))
         (drop (call $poll (i32.const 0) (i32.const 64) (i32.const 1) (i32.const 128)))))"#;
+
+    /// A run of [`SLEEPS`] with its sleep `nanoseconds` long.
+    fn sleeper(nanoseconds: u64) -> (tempfile::TempDir, Run) {
+        let store = tempfile::TempDir::new().unwrap();
+        let door = Wasiverse::with_options(WasiverseOptions {
+            store: Some(store.path().to_path_buf()),
+            ..WasiverseOptions::default()
+        })
+        .unwrap();
+        let wasm = SLEEPS.replace("10000000000", &nanoseconds.to_string());
+        let run = door.start_wasm(&wat::parse_str(wasm).unwrap(), &[], RunOptions::default());
+        (store, run.unwrap())
+    }
+
+    #[test]
+    fn a_sleep_is_no_event_to_a_caller_that_did_not_ask_for_it() {
+        let (_store, mut run) = sleeper(50_000_000);
+        let began = Instant::now();
+        assert!(matches!(run.step().unwrap(), Next::Done(done) if done.exit_code == Some(0)));
+        assert!(began.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_sleep_answered_too_early_is_slept_to_its_end() {
+        let (_store, mut run) = sleeper(200_000_000);
+        let began = Instant::now();
+        let next = step_handing_out_sleeps(&mut run).unwrap();
+        assert!(
+            matches!(next, Next::Event(Event::Sleep { duration }) if duration == Duration::from_millis(200))
+        );
+        assert!(began.elapsed() < Duration::from_millis(200));
+        // Nothing runs until the sleep is answered.
+        assert!(step_handing_out_sleeps(&mut run).is_err());
+        run.answer(Answer::Slept).unwrap();
+        let next = step_handing_out_sleeps(&mut run).unwrap();
+        assert!(matches!(next, Next::Done(done) if done.exit_code == Some(0)));
+        assert!(began.elapsed() >= Duration::from_millis(200));
+    }
+
+    #[test]
+    fn a_sleep_too_short_to_hand_out_is_slept_here() {
+        let (_store, mut run) = sleeper(500_000);
+        let next = step_handing_out_sleeps(&mut run).unwrap();
+        assert!(matches!(next, Next::Done(done) if done.exit_code == Some(0)));
+    }
 
     #[test]
     fn a_sleep_the_time_limit_cuts_is_stopped_for_time_when_this_side_s_clock_is_early() {

@@ -10,14 +10,11 @@ use crate::host_file::{ArchiveBytes, ArchiveReader, HostFile};
 use crate::state::DEFAULT_MAX_STAGED_BYTES;
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufReader, Read, Seek};
+use std::io::{Read, Seek};
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive};
-
-/// How much of the archive a read of its list or of a file's header takes at once.
-const READ_AHEAD: usize = 32 * 1024;
 
 /// How many folders an archive may have for each of its entries, past the first 1,000. A folder
 /// that only a path names takes 2 bytes of the archive and about a hundred times that here, so
@@ -122,11 +119,18 @@ struct ZipHandleTable {
     held: HashMap<usize, Weak<Held>>,
 }
 
+/// An archive and what it lists. Nothing changes it, so any number of mounts share one.
+struct ReadArchive {
+    bytes: Arc<ArchiveBytes>,
+    /// Copied to read a file's header or its bytes. A copy shares the list and has a place of its
+    /// own, so no reader waits for another.
+    archive: ZipArchive<ArchiveReader>,
+    tree: ZipTree,
+}
+
 /// Read-only virtual filesystem serving entries from a validated ZIP archive.
 pub struct ZipFs {
-    bytes: Arc<ArchiveBytes>,
-    archive: Mutex<ZipArchive<BufReader<ArchiveReader>>>,
-    tree: ZipTree,
+    read: Arc<ReadArchive>,
     budget: StagedByteBudget,
     table: Mutex<ZipHandleTable>,
 }
@@ -169,23 +173,34 @@ impl ZipFs {
 
     fn over(bytes: ArchiveBytes, budget: StagedByteBudget) -> Result<Self, FsError> {
         let bytes = Arc::new(bytes);
-        let reader = ArchiveReader {
-            bytes: Arc::clone(&bytes),
-            at: 0,
-        };
-        let archive = ZipArchive::new(BufReader::with_capacity(READ_AHEAD, reader))
-            .map_err(zip_error_to_fs)?;
-        Ok(Self {
-            tree: tree_of(&archive)?,
+        let archive =
+            ZipArchive::new(ArchiveReader::new(Arc::clone(&bytes))).map_err(zip_error_to_fs)?;
+        let tree = tree_of(&archive)?;
+        let read = Arc::new(ReadArchive {
             bytes,
-            archive: Mutex::new(archive),
+            archive,
+            tree,
+        });
+        Ok(Self::of(read, budget))
+    }
+
+    fn of(read: Arc<ReadArchive>, budget: StagedByteBudget) -> Self {
+        Self {
+            read,
             budget,
             table: Mutex::new(ZipHandleTable {
                 next_handle: 1,
                 handles: BTreeMap::new(),
                 held: HashMap::new(),
             }),
-        })
+        }
+    }
+
+    /// The same archive for another run, whose open files and budget are its own. Neither the
+    /// archive nor its list is read or held again.
+    #[doc(hidden)]
+    pub fn again(&self, budget: StagedByteBudget) -> Self {
+        Self::of(Arc::clone(&self.read), budget)
     }
 
     /// Read a nested ZIP member from `outer_zip_path` and build a validated `ZipFs`.
@@ -252,7 +267,7 @@ impl ZipFs {
         if claimed > room as u64 {
             return Err(FsError::errno(Errno::NoMem));
         }
-        let mut archive = self.archive.lock().unwrap();
+        let mut archive = self.read.archive.clone();
         let entry = archive.by_index(entry).map_err(zip_error_to_fs)?;
         let mut data = Vec::with_capacity(set_aside(claimed).min(room));
         entry
@@ -272,14 +287,14 @@ impl ZipFs {
     /// Where the bytes of the entry `entry` lie in the archive when they are stored as they are,
     /// or `None` when they are compressed.
     fn stored_at(&self, entry: usize, size: u64) -> Result<Option<u64>, FsError> {
-        let mut archive = self.archive.lock().unwrap();
+        let mut archive = self.read.archive.clone();
         let entry = archive.by_index(entry).map_err(zip_error_to_fs)?;
         if entry.compression() != CompressionMethod::Stored {
             return Ok(None);
         }
         let start = entry.data_start().filter(|start| {
             let end = start.checked_add(size);
-            entry.compressed_size() == size && end.is_some_and(|end| end <= self.bytes.len())
+            entry.compressed_size() == size && end.is_some_and(|end| end <= self.read.bytes.len())
         });
         match start {
             Some(start) => Ok(Some(start)),
@@ -323,9 +338,9 @@ impl HandleFs for ZipFs {
         if access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append {
             return Err(FsError::errno(Errno::Perm));
         }
-        let node = self.tree.find(path)?;
+        let node = self.read.tree.find(path)?;
         let mut table = self.table.lock().unwrap();
-        let file = match self.tree.nodes[node] {
+        let file = match self.read.tree.nodes[node] {
             ZipNode::Dir => None,
             ZipNode::File { .. } if folder_only => return Err(FsError::errno(Errno::NotDir)),
             ZipNode::File { entry, size } => Some(self.open_file(&mut table, node, entry, size)?),
@@ -335,7 +350,7 @@ impl HandleFs for ZipFs {
         table.handles.insert(handle, OpenZipHandle { node, file });
         Ok(OpenedHandle {
             handle,
-            stat: self.tree.stat(node),
+            stat: self.read.tree.stat(node),
         })
     }
 
@@ -351,13 +366,14 @@ impl HandleFs for ZipFs {
                 Ok(data[start..end].to_vec())
             }
             Some(OpenZipFile::Stored { start }) => {
-                let left = self.tree.stat(open.node).size.saturating_sub(offset);
+                let left = self.read.tree.stat(open.node).size.saturating_sub(offset);
                 let count = usize::try_from(left).map_or(max_bytes, |left| left.min(max_bytes));
                 let mut read = vec![0u8; count];
                 // Past the end nothing is left, so the sum is within the archive.
                 let filled = match count {
                     0 => 0,
                     _ => self
+                        .read
                         .bytes
                         .read_at(start + offset, &mut read)
                         .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?,
@@ -388,7 +404,7 @@ impl HandleFs for ZipFs {
     fn stat_handle(&self, handle: FsHandle) -> Result<FileStat, FsError> {
         let table = self.table.lock().unwrap();
         let open = table.handles.get(&handle).ok_or(Errno::Badf)?;
-        Ok(self.tree.stat(open.node))
+        Ok(self.read.tree.stat(open.node))
     }
 
     fn sync(&self, handle: FsHandle, _data_only: bool) -> Result<(), FsError> {
@@ -418,16 +434,16 @@ impl HandleFs for ZipFs {
             let table = self.table.lock().unwrap();
             table.handles.get(&handle).ok_or(Errno::Badf)?.node
         };
-        if !matches!(self.tree.nodes[node], ZipNode::Dir) {
+        if !matches!(self.read.tree.nodes[node], ZipNode::Dir) {
             return Err(FsError::errno(Errno::NotDir));
         }
-        let rest = self.tree.list(node, cursor);
+        let rest = self.read.tree.list(node, cursor);
         let page = &rest[..rest.len().min(max_entries.max(1))];
         let entries: Vec<_> = page
             .iter()
             .map(|found| DirEntry {
                 name: found.name.to_string(),
-                file_type: self.tree.file_type(found.node),
+                file_type: self.read.tree.file_type(found.node),
                 ino: ino(found.node),
             })
             .collect();
@@ -442,7 +458,7 @@ impl HandleFs for ZipFs {
     }
 
     fn stat_path(&self, path: &str, _follow_symlinks: bool) -> Result<FileStat, FsError> {
-        Ok(self.tree.stat(self.tree.find(path)?))
+        Ok(self.read.tree.stat(self.read.tree.find(path)?))
     }
 
     fn mkdir(&self, _path: &str) -> Result<(), FsError> {

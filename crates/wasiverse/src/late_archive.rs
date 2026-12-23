@@ -1,11 +1,13 @@
 //! A program's library archive, mounted unread.
 
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
+use wasiverse_store::DownloadedFile;
 use wasiverse_wasi_p1::{
     AccessMode, DirPage, FdFlags, FileStat, FsError, FsHandle, HandleFs, OpenFlags, OpenedHandle,
-    WriteTarget, ZipFs,
+    StagedByteBudget, WriteTarget, ZipFs,
 };
 
 type ReadArchive = Box<dyn FnOnce() -> Result<ZipFs, FsError> + Send>;
@@ -25,6 +27,37 @@ impl LateArchive {
     fn archive(&self) -> Result<&ZipFs, FsError> {
         self.0.as_ref().map_err(Clone::clone)
     }
+}
+
+/// An archive this process has read, once a run or a session has asked for it.
+type Kept = Arc<Mutex<Option<ZipFs>>>;
+
+/// The archives in the programs' libraries that this process has read, each by its library's pin
+/// and its name there. To read one takes milliseconds and holds it whole, and no program can
+/// change it, so every run and session is served the same one.
+static KEPT: Mutex<BTreeMap<(String, &str), Kept>> = Mutex::new(BTreeMap::new());
+
+/// The archive `name` of the library file `library`, with a budget of the caller's own for the
+/// files its program opens. `read` reads it from the library's file, which is kept only when the
+/// file is still the one that matched its pin. `None` when the file is not, or cannot be read.
+pub(crate) fn kept_archive(
+    library: &DownloadedFile,
+    name: &'static str,
+    budget: &StagedByteBudget,
+    read: impl FnOnce(&std::fs::File) -> Option<ZipFs>,
+) -> Option<ZipFs> {
+    let kept = KEPT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry((library.sha256.clone(), name))
+        .or_default()
+        .clone();
+    // Those that ask for it meanwhile wait, since each would read the same.
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    if kept.is_none() {
+        *kept = wasiverse_store::read_as_checked(library, read);
+    }
+    kept.as_ref().map(|archive| archive.again(budget.clone()))
 }
 
 /// A file that another mount serves, read from its first byte through the handle that mount has

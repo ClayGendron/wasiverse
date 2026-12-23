@@ -489,7 +489,7 @@ def _next_step(
 ) -> asyncio.Future[dict[str, Any]]:
     """The run's next step, on the executor."""
     try:
-        return loop.run_in_executor(pool, run.step)
+        return loop.run_in_executor(pool, run.step, True)
     except RuntimeError:
         # A step releases Python's lock. Python waits for no daemon thread, so it could shut
         # down during a step on one and end the thread inside wasiverse. The call ends with
@@ -501,6 +501,34 @@ def _next_step(
     # left of a stopped run returns at once, so it is taken here, on the loop's own thread.
     run.cancel()
     return _step_here(loop, run)
+
+
+# How often, in seconds, the wait for a sleep looks whether another thread stopped the program.
+_LOOK_EVERY = 0.05
+
+
+async def _sleep(
+    loop: asyncio.AbstractEventLoop,
+    pool: concurrent.futures.Executor,
+    run: Any,
+    seconds: float,
+    *,
+    abandons: bool,
+) -> None:
+    """Wait on the loop while the program sleeps, so that it holds none of the executor's
+    threads. The step after waits for what is left when this ends early."""
+    wakes_at = loop.time() + seconds
+    try:
+        while (left := wakes_at - loop.time()) > 0 and not run.is_cancelled():
+            await asyncio.sleep(min(left, _LOOK_EVERY))
+    except asyncio.CancelledError:
+        # The caller of a session's turn leaves it as it would during a step.
+        if abandons:
+            run.cancel_leaving()
+            run.answer_slept()
+            await drain(_next_step(loop, pool, run), run.cancel_leaving)
+        raise
+    run.answer_slept()
 
 
 async def _drive_async(
@@ -543,6 +571,8 @@ async def _drive_async(
                 run.answer_raw(answers.raw(bytes(event["request"])))
             elif kind == "fs":
                 await _answer_file_async(run, answers, event["request"])
+            elif kind == "sleep":
+                await _sleep(loop, pool, run, event["seconds"], abandons=abandons)
             elif kind in ("gate", "tool") and answers.tools is not None:
                 try:
                     await answers.tools.answer_async(run, event)

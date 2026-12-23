@@ -995,6 +995,24 @@ testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () =>
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "_start" }).exitCode, 42);
 });
 
+// A program that sleeps holds no worker, so more sleepers than the pool has workers leave room for
+// a run that has work to do. They stop where they are told to while they sleep.
+testCase("a_run_goes_ahead_while_more_programs_sleep_than_there_are_workers", async () => {
+  const sleeper = loadWasm("sleep_10s");
+  const started = performance.now();
+  const stop = new AbortController();
+  const asleep = Array.from({ length: 20 }, () => runWasmAsync(sleeper, ["s"], { signal: stop.signal }));
+  const timed = runWasmAsync(sleeper, ["s"], { timeoutMs: 500 });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await runWasmAsync(loadWasm("exit_code"), ["x"])).exitCode, 42);
+  assert.equal((await timed).stopped, "timeout");
+  stop.abort();
+  const stopped = (await Promise.all(asleep)).map((done) => done.stopped);
+  assert.deepEqual(stopped, Array(20).fill("cancelled"));
+  const ms = performance.now() - started;
+  assert.ok(ms >= 500 && ms < 8000, `it took ${ms} ms`);
+});
+
 // The package's JavaScript and its addon are made for each other, so an addon of another version
 // is refused by name before anything of it is called, whether or not it says which it is.
 testCase("an_addon_of_another_version_is_refused_by_name", () => {

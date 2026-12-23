@@ -78,15 +78,65 @@ impl ArchiveBytes {
     }
 }
 
-/// A reader of an archive's bytes with a place of its own.
+/// How much of an archive a read of its list or of a file's header takes at once.
+const READ_AHEAD: usize = 32 * 1024;
+
+/// A reader of an archive's bytes with a place of its own. It reads some way ahead, since an
+/// archive's list is read in many small parts.
 pub(crate) struct ArchiveReader {
-    pub(crate) bytes: Arc<ArchiveBytes>,
-    pub(crate) at: u64,
+    bytes: Arc<ArchiveBytes>,
+    at: u64,
+    /// What was read ahead, and where in the archive it begins.
+    ahead: Vec<u8>,
+    ahead_from: u64,
+}
+
+impl ArchiveReader {
+    pub(crate) fn new(bytes: Arc<ArchiveBytes>) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            ahead: Vec::new(),
+            ahead_from: 0,
+        }
+    }
+
+    /// What was read ahead from the place of the next read on.
+    fn read_already(&self) -> &[u8] {
+        self.at
+            .checked_sub(self.ahead_from)
+            .and_then(|skip| self.ahead.get(usize::try_from(skip).ok()?..))
+            .unwrap_or_default()
+    }
+}
+
+/// A copy reads from the same place, and has read nothing ahead yet.
+impl Clone for ArchiveReader {
+    fn clone(&self) -> Self {
+        Self {
+            at: self.at,
+            ..Self::new(Arc::clone(&self.bytes))
+        }
+    }
 }
 
 impl Read for ArchiveReader {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        let count = self.bytes.read_at(self.at, buf)?;
+        if self.read_already().is_empty() {
+            if buf.len() >= READ_AHEAD {
+                let count = self.bytes.read_at(self.at, buf)?;
+                self.at += count as u64;
+                return Ok(count);
+            }
+            let mut ahead = std::mem::take(&mut self.ahead);
+            ahead.resize(READ_AHEAD, 0);
+            let count = self.bytes.read_at(self.at, &mut ahead)?;
+            ahead.truncate(count);
+            (self.ahead, self.ahead_from) = (ahead, self.at);
+        }
+        let ahead = self.read_already();
+        let count = ahead.len().min(buf.len());
+        buf[..count].copy_from_slice(&ahead[..count]);
         self.at += count as u64;
         Ok(count)
     }

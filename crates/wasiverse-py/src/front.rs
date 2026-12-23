@@ -388,11 +388,15 @@ impl NativeRun {
 #[pymethods]
 impl NativeRun {
     /// Run the program to its next event or its end: `{"kind": "raw" | "fs" | "output" |
-    /// "done", ...}`.
-    fn step(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    /// "done", ...}`. With `sleeps`, a sleep of the program's is an event too.
+    #[pyo3(signature = (sleeps=false))]
+    fn step(&self, py: Python<'_>, sleeps: bool) -> PyResult<Py<PyAny>> {
         let mut run = self.take()?;
         let (run, next) = py.detach(move || {
-            let next = run.step();
+            let next = match sleeps {
+                true => wasiverse::internal::step_handing_out_sleeps(&mut run),
+                false => run.step(),
+            };
             (run, next)
         });
         if matches!(next, Ok(Next::Event(_))) {
@@ -405,6 +409,16 @@ impl NativeRun {
     #[pyo3(signature = (response=None))]
     fn answer_raw(&self, response: Option<Vec<u8>>) -> PyResult<()> {
         self.answer(Answer::HostCall(response))
+    }
+
+    /// The time of the sleep the last step handed out has passed, or the run was stopped.
+    fn answer_slept(&self) -> PyResult<()> {
+        self.answer(Answer::Slept)
+    }
+
+    /// Whether the run was told to stop.
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 
     /// Answer a file operation with the reply Python's mount gave.
@@ -557,6 +571,10 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<Py<PyAny>> {
         Next::Event(Event::Tool { call, .. }) => {
             d.set_item("kind", "tool")?;
             front_tools::call_to_py(py, &d, &call)?;
+        }
+        Next::Event(Event::Sleep { duration, .. }) => {
+            d.set_item("kind", "sleep")?;
+            d.set_item("seconds", duration.as_secs_f64())?;
         }
         Next::Event(other) => {
             return Err(PyRuntimeError::new_err(format!(

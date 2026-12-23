@@ -1,13 +1,13 @@
 //! A snapshot's memory (`SnapshotMemory`), and how a start puts it under a new instance.
 
-use crate::first_writes::{FirstWrites, StartOf};
+use crate::first_writes::Writes;
 use crate::platform::{is_out_of_files, lay_file_over, sealed_memory_file};
 use std::fs::File;
 use std::io;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use wasmtime::{Engine, Memory, Store};
+use wasmtime::{Engine, Memory, Module, Store};
 
 /// The most snapshots of one process whose starts share their memory. Each holds an open file, and
 /// a process may have few of those, which its own connections need. The starts of a snapshot past
@@ -25,13 +25,26 @@ pub const SMALLEST_SHARED_SNAPSHOT: usize = 1 << 20;
 /// needs the memory in a file, which the second start makes and the later ones share. It is a file
 /// in memory, with no name in any folder, and it is as large as the snapshot, less its zeros. A
 /// snapshot started from once never pays for it.
+///
+/// A start that copies leaves out what the program's own starting memory holds already. That is
+/// most of a snapshot of a small script.
 #[derive(Debug)]
 pub struct SnapshotMemory {
     bytes: Vec<u8>,
     file: Mutex<MemoryFile>,
-    runs: Arc<FirstWrites>,
-    sessions: Arc<FirstWrites>,
+    differs: Mutex<Option<Differs>>,
+    writes: Writes,
 }
+
+/// Where a snapshot's memory differs from the one its program starts with.
+#[derive(Debug)]
+struct Differs {
+    from: Module,
+    at: Arc<[Range<usize>]>,
+}
+
+/// The piece of memory that is copied whole or not at all, in bytes.
+const PIECE: usize = 4096;
 
 /// The file the starts of a snapshot map.
 #[derive(Debug)]
@@ -101,17 +114,14 @@ impl SnapshotMemory {
         Self {
             bytes,
             file: Mutex::new(file),
-            runs: Arc::default(),
-            sessions: Arc::default(),
+            differs: Mutex::default(),
+            writes: Writes::default(),
         }
     }
 
-    /// The pages a start from this memory writes first.
-    pub(crate) fn first_writes(&self, start_of: StartOf) -> Arc<FirstWrites> {
-        Arc::clone(match start_of {
-            StartOf::Run => &self.runs,
-            StartOf::Session => &self.sessions,
-        })
+    /// What is known of the pages that starts from this memory write.
+    pub(crate) fn writes(&self) -> Writes {
+        self.writes.clone()
     }
 
     fn set(&self, file: MemoryFile) {
@@ -160,9 +170,19 @@ impl SnapshotMemory {
     /// them by what it put there itself, so there they are always copied. The answer is whether
     /// they are mapped.
     ///
+    /// Nothing has run in `memory` yet. Its first `own` bytes are as the instance was made, and
+    /// what it grew by since holds zeros. `starts_as` is the instance's module when every instance
+    /// of it is made with the same memory, which one with a `start` section need not be.
+    ///
     /// After an error the store must not run the instance.
     #[allow(unsafe_code)]
-    pub(crate) fn put_under<T>(&self, store: &mut Store<T>, memory: Memory) -> io::Result<bool> {
+    pub(crate) fn put_under<T>(
+        &self,
+        store: &mut Store<T>,
+        memory: Memory,
+        own: usize,
+        starts_as: Option<Module>,
+    ) -> io::Result<bool> {
         let pooled = pools(store.engine());
         let into = &mut memory.data_mut(store)[..self.bytes.len()];
         if !pooled && let Some(made) = self.file_for_a_start() {
@@ -178,10 +198,58 @@ impl SnapshotMemory {
             }
             self.set(MemoryFile::Refused);
             laid?;
+            // The pages laid before the refusal, or empty ones, may be there now.
+            into.copy_from_slice(&self.bytes);
+            return Ok(false);
         }
-        into.copy_from_slice(&self.bytes);
+        match starts_as {
+            Some(module) => self.copy_what_differs(into, own, module),
+            None => into.copy_from_slice(&self.bytes),
+        }
         Ok(false)
     }
+
+    /// Make `into`, a new memory of `module`'s, this one. The first time each piece is compared,
+    /// and those that differ are remembered.
+    fn copy_what_differs(&self, into: &mut [u8], own: usize, module: Module) {
+        let known = || self.differs.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = (known().as_ref())
+            .filter(|differs| Module::same(&differs.from, &module))
+            .map(|differs| Arc::clone(&differs.at));
+        if let Some(at) = at {
+            for piece in at.iter() {
+                into[piece.clone()].copy_from_slice(&self.bytes[piece.clone()]);
+            }
+            return;
+        }
+        let at = copy_and_list_what_differs(&self.bytes, into, own);
+        *known() = Some(Differs { from: module, at });
+    }
+}
+
+/// Copy `from` over `into`, but for the pieces that are the same already, and list the ranges that
+/// were copied. The bytes of `into` past the first `own` are zeros, and are not read: a page that
+/// is read before it is written is made twice.
+fn copy_and_list_what_differs(from: &[u8], into: &mut [u8], own: usize) -> Arc<[Range<usize>]> {
+    const ZEROS: [u8; PIECE] = [0; PIECE];
+    let mut copied: Vec<Range<usize>> = Vec::new();
+    for (n, (from, into)) in from.chunks(PIECE).zip(into.chunks_mut(PIECE)).enumerate() {
+        let start = n * PIECE;
+        let is_same = match start < own {
+            true => from == &*into,
+            false => *from == ZEROS[..from.len()],
+        };
+        if is_same {
+            continue;
+        }
+        into.copy_from_slice(from);
+        let end = start + from.len();
+        match copied.last_mut() {
+            Some(last) if last.end == start => last.end = end,
+            _ => copied.push(start..end),
+        }
+    }
+    copied.into()
 }
 
 impl Deref for SnapshotMemory {
@@ -189,5 +257,31 @@ impl Deref for SnapshotMemory {
 
     fn deref(&self) -> &[u8] {
         &self.bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pieces_that_differ_are_copied_and_listed() {
+        let own = 6 * PIECE;
+        let mut from = vec![0u8; 10 * PIECE];
+        from[..own].fill(5);
+        let mut into = from.clone();
+        // Two neighbours and one alone in the program's own part, and one past it.
+        for at in [PIECE, 3 * PIECE - 1, 5 * PIECE + 9, 8 * PIECE + 1] {
+            from[at] = 7;
+        }
+        let listed = copy_and_list_what_differs(&from, &mut into, own);
+        assert_eq!(into, from);
+        let pieces = |a: usize, b: usize| a * PIECE..b * PIECE;
+        assert_eq!(*listed, [pieces(1, 3), pieces(5, 6), pieces(8, 9)]);
+        // Zeros in the program's own part are copied where it holds something else.
+        from[..PIECE].fill(0);
+        let listed = copy_and_list_what_differs(&from, &mut into, own);
+        assert_eq!(into, from);
+        assert_eq!(listed[0], pieces(0, 1));
     }
 }

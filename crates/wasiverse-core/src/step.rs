@@ -7,7 +7,7 @@ use crate::door::{DoorHostAccess, DoorState};
 use crate::ending::{Ending, FileAction};
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
-use crate::first_writes::{FirstWrites, KnownStart, StartOf};
+use crate::first_writes::{KnownStart, Looks, StartOf};
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
 use crate::snapshot_memory::{SnapshotMemory, pools};
@@ -22,7 +22,7 @@ use wasiverse_wasi_p1::{
     FileRecord, FsError, FsReply, FsRequest, OutputStream, WasiConfig, WasiExit, WasiHostAccess,
     WasiHostReply, WasiHostRequest, WasiState,
 };
-use wasmtime::{Engine, Instance, InstancePre, Store, Trap, UpdateDeadline};
+use wasmtime::{Engine, Instance, InstancePre, Module, Store, Trap, UpdateDeadline};
 
 /// Internal fuel budget used exclusively for non-turn host-managed shutdown/checkpoint hooks
 /// when no explicit guest fuel limit is configured.
@@ -324,8 +324,8 @@ pub struct StoreState {
     pub(crate) deadline_instant: Option<Instant>,
     pub(crate) fuel_budget: Arc<AtomicU64>,
     pub(crate) fuel_remaining: Arc<AtomicU64>,
-    /// What this run, or this session's first turn, is looked at for as it ends.
-    looked_at_for: Option<Arc<FirstWrites>>,
+    /// The looks at the pages this run, or this session's turns, write.
+    looks: Looks,
     /// The caller gave up the event it held for the turn under way, shared with the session.
     pub(crate) abandoned: Arc<AtomicBool>,
     unanswered: Arc<AtomicU64>,
@@ -356,7 +356,7 @@ impl StoreState {
             deadline_instant: None,
             fuel_budget: Arc::new(AtomicU64::new(0)),
             fuel_remaining: Arc::new(AtomicU64::new(0)),
-            looked_at_for: None,
+            looks: Looks::default(),
             abandoned: Arc::clone(&cancel.given_up),
             unanswered: Arc::clone(&cancel.unanswered),
         }
@@ -639,42 +639,72 @@ pub(crate) fn arm_guest_fuel(
 /// Count a new instance's memory, and restore the starting image over it when there is one. The
 /// image is let go of here, so a program that runs on keeps no snapshot its caller dropped. Then
 /// the pages such a start writes first are copied ahead: those of the image, or with none those
-/// `first_writes` knows of the program's own memory.
+/// `known` says of the program's own memory.
 pub(crate) fn start_memory(
     store: &mut Store<StoreState>,
     instance: &Instance,
-    image: Option<(Arc<SnapshotMemory>, StartOf)>,
+    image: Option<Arc<SnapshotMemory>>,
+    start_of: StartOf,
     memory_limit: Option<usize>,
-    mut first_writes: Option<Arc<FirstWrites>>,
+    known: KnownStart,
 ) -> Result<(), CoreError> {
     let memory = instance.get_memory(&mut *store, "memory");
     if let Some(mem) = memory {
         let size = mem.data_size(&*store);
         store.data_mut().limiter.record_initial_memory(size);
     }
-    if let Some((image, start_of)) = image {
-        let shared = restore_memory_image(store, instance, &image, memory_limit)?;
-        first_writes = shared.then(|| image.first_writes(start_of));
+    let mut writes = known.writes;
+    if let Some(image) = image {
+        let starts_as = known
+            .is_start_free
+            .then(|| instance.module(&*store).clone());
+        let shared = restore_memory_image(store, instance, &image, memory_limit, starts_as)?;
+        writes = shared.then(|| image.writes());
         crate::process::process()
             .stats
             .snapshot_starts
             .fetch_add(1, Ordering::Relaxed);
     }
-    if let (Some(memory), Some(first_writes)) = (memory, first_writes)
+    if let (Some(memory), Some(writes)) = (memory, writes)
         && !pools(store.engine())
-        && first_writes.before_a_start(memory.data_mut(&mut *store))
     {
-        store.data_mut().looked_at_for = Some(first_writes);
+        let looks = Looks::before_a_start(writes, start_of, memory.data_mut(&mut *store));
+        store.data_mut().looks = looks;
     }
     Ok(())
 }
 
-/// Look at the memory a run, or a session's first turn, leaves, if it is one to look at.
-pub(crate) fn look_at_memory(store: &mut Store<StoreState>, instance: &Instance) {
-    if let Some(first_writes) = store.data_mut().looked_at_for.take()
-        && let Some(memory) = instance.get_memory(&mut *store, "memory")
-    {
-        first_writes.after_a_run(memory.data(&*store));
+/// Do `what` with the looks at the memory of `instance`, and with that memory.
+fn with_looks(
+    store: &mut Store<StoreState>,
+    instance: &Instance,
+    what: impl FnOnce(&mut Looks, &mut [u8]),
+) {
+    if let Some(memory) = instance.get_memory(&mut *store, "memory") {
+        let (memory, state) = memory.data_and_store_mut(store);
+        what(&mut state.looks, memory);
+    }
+}
+
+/// A session's turn is about to begin.
+pub(crate) fn before_a_turn(store: &mut Store<StoreState>, instance: &Instance) {
+    if store.data_mut().looks.is_due_before_a_turn() {
+        with_looks(store, instance, Looks::before_a_turn);
+    }
+}
+
+/// Look at the memory a run, or a session's turn, leaves, if it is one to look at.
+pub(crate) fn after_a_turn(store: &mut Store<StoreState>, instance: &Instance) {
+    if store.data_mut().looks.is_due_after_a_turn() {
+        with_looks(store, instance, |looks, memory| looks.after_a_turn(memory));
+    }
+}
+
+/// Look at the memory a session's turns leave as it ends, if it is one to look at, and count
+/// whether it had more than one.
+pub(crate) fn after_the_last_turn(store: &mut Store<StoreState>, instance: &Instance) {
+    if store.data().looks.is_due_at_the_end() {
+        with_looks(store, instance, |looks, memory| looks.at_the_end(memory));
     }
 }
 
@@ -685,6 +715,7 @@ fn restore_memory_image(
     instance: &Instance,
     image: &SnapshotMemory,
     memory_limit: Option<usize>,
+    starts_as: Option<Module>,
 ) -> Result<bool, CoreError> {
     if !image.len().is_multiple_of(65536) {
         return Err(CoreError::SnapshotMismatch(format!(
@@ -716,7 +747,7 @@ fn restore_memory_image(
             "program memory smaller than the snapshot after grow".to_string(),
         ));
     }
-    let shared = image.put_under(store, memory)?;
+    let shared = image.put_under(store, memory, current_bytes, starts_as)?;
     memory.data_mut(&mut *store)[image.len()..].fill(0);
     store.data_mut().limiter.record_initial_memory(data_len);
     Ok(shared)
@@ -1069,9 +1100,10 @@ impl StepMachine {
             start_memory(
                 &mut store,
                 &instance,
-                snapshot_image.map(|image| (image, StartOf::Run)),
+                snapshot_image,
+                StartOf::Run,
                 max_memory_bytes,
-                known.first_writes,
+                known,
             )?;
 
             let budget = match pre_budget {
@@ -1106,7 +1138,7 @@ impl StepMachine {
                     .ok_or_else(|| CoreError::MissingExport(name.clone()))?,
             };
 
-            look_at_memory(&mut store, &instance);
+            after_a_turn(&mut store, &instance);
 
             let rem = store.get_fuel().unwrap_or(0);
             store.data().fuel_remaining.store(rem, Ordering::Release);

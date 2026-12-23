@@ -27,7 +27,7 @@ use wasiverse_wasi_p1::{
     ZipFs,
 };
 
-use crate::late_archive::{LateArchive, ServedFile};
+use crate::late_archive::{LateArchive, ServedFile, kept_archive};
 use crate::lower::PYTHON_ARGV0;
 
 /// Python's home when no starting image names one: an empty, read-only folder.
@@ -417,7 +417,10 @@ fn verified_guest(
             FileCheck::Whole => store.open_verified(entry, file),
             FileCheck::Remembered => store.open_checked(entry, file),
         }
-        .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
+        .map_err(|e| match e {
+            wasiverse_store::Error::Io(e) => Error::Io(e),
+            e => failed(PrepareStep::Verify, &e.to_string()),
+        })
     };
     let (guest, _) = open(wanted)?;
     let library = entry
@@ -583,6 +586,7 @@ fn attach_python_library(
         _ => "315".to_string(),
     };
     let zip_name = format!("python{ver_tag}.zip");
+    let library = whole_path(stdlib.file)?;
     // The library is served through the handle that was checked, never opened again by its path.
     let lib_fs = MemFs::new(false, 256 * 1024 * 1024);
     lib_fs
@@ -612,8 +616,18 @@ fn attach_python_library(
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
     let outer = zip_name.clone();
     let mpl_fs = LateArchive::mount(move || {
-        let outer = ServedFile::open(lib_fs, &outer)?;
-        ZipFs::from_inner_member_of(outer, "matplotlib/mpl-data.zip", shared_budget)
+        let name = "matplotlib/mpl-data.zip";
+        let kept = kept_archive(&library, name, &shared_budget, |file| {
+            let outer = std::io::BufReader::with_capacity(64 * 1024, file);
+            ZipFs::from_inner_member_of(outer, name, shared_budget.clone()).ok()
+        });
+        match kept {
+            Some(archive) => Ok(archive),
+            None => {
+                let outer = ServedFile::open(lib_fs, &outer)?;
+                ZipFs::from_inner_member_of(outer, name, shared_budget)
+            }
+        }
     });
     parts.mounts.push(MountSpec::builtin(
         format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
@@ -631,6 +645,12 @@ fn attach_python_library(
     Ok(())
 }
 
+/// `file` by its whole path, since the caller may move to another folder before it is read.
+fn whole_path(mut file: DownloadedFile) -> Result<DownloadedFile, String> {
+    file.path = std::path::absolute(&file.path).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 fn attach_perl_library(
     stdlib: CheckedLibrary,
     grants: &[HostGrant],
@@ -638,10 +658,16 @@ fn attach_perl_library(
 ) -> Result<(), String> {
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
     if !grant_overlaps_mount(grants, "/usr/local") {
-        // The caller may move to another folder before the library is read.
-        let mut library = stdlib.file;
-        library.path = std::path::absolute(&library.path).map_err(|e| e.to_string())?;
+        let library = whole_path(stdlib.file)?;
         let perl_fs = LateArchive::mount(move || {
+            let kept = kept_archive(&library, "", &shared_budget, |mut file| {
+                let mut bytes = Vec::with_capacity(usize::try_from(library.size_bytes).ok()?);
+                std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+                ZipFs::from_bytes_with_budget(bytes, shared_budget.clone()).ok()
+            });
+            if let Some(archive) = kept {
+                return Ok(archive);
+            }
             let zip_bytes = wasiverse_store::read_again(&library)
                 .map_err(|e| FsError::fault(Errno::Io, e.to_string()))?;
             ZipFs::from_bytes_with_budget(zip_bytes, shared_budget)
@@ -993,6 +1019,58 @@ mod tests {
             assert_eq!(open, held, "{program}");
             drop(mounts);
         }
+    }
+
+    /// The runs of one library are served one copy of an archive in it, each with open files of
+    /// its own. A library no longer in the state it was checked in is not kept for a later run.
+    #[test]
+    #[cfg(unix)]
+    fn an_archive_is_read_once_for_every_run_of_its_library() {
+        let budget = || StagedByteBudget::new(1 << 20);
+        let reads = std::cell::Cell::new(0);
+        let read = |mut file: &std::fs::File| {
+            reads.set(reads.get() + 1);
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+            ZipFs::from_bytes(bytes).ok()
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let bytes = archive_of("kept.txt", b"kept once for every run");
+        let store = store_of(
+            dir.path(),
+            "perl",
+            &[("plain", "p.wasm", b"\0asm"), ("stdlib", "l.zip", &bytes)],
+        );
+        let entry = resolve(store.manifest(), "perl").unwrap();
+        let checked = || {
+            let check = FileCheck::Remembered;
+            let (_, library) = verified_guest(&store, &entry, false, check).unwrap();
+            whole_path(library.unwrap().file).unwrap()
+        };
+        let library = checked();
+        let written = std::fs::File::options().write(true).open(&library.path);
+        // A file written moments ago is not remembered, since it may be written again unseen.
+        assert!(kept_archive(&library, "", &budget(), read).is_none());
+        assert_eq!(reads.get(), 0);
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        written.unwrap().set_modified(long_ago).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2_100));
+        let library = checked();
+        let first = kept_archive(&library, "", &budget(), read).unwrap();
+        let second = kept_archive(&library, "", &budget(), read).unwrap();
+        assert_eq!(reads.get(), 1);
+        let open = |fs: &ZipFs| {
+            use wasiverse_wasi_p1::{AccessMode, FdFlags, HandleFs, OpenFlags};
+            let (flags, fd) = (OpenFlags::default(), FdFlags::default());
+            fs.open("kept.txt", false, true, flags, AccessMode::ReadOnly, fd)
+                .unwrap()
+                .handle
+        };
+        use wasiverse_wasi_p1::HandleFs;
+        let (a, b) = (open(&first), open(&second));
+        first.close(a, false).unwrap();
+        assert!(first.read_at(a, 0, 4).is_err());
+        assert_eq!(second.read_at(b, 0, 4).unwrap(), b"kept");
     }
 
     /// Perl's library is opened again when it is first read, so its bytes are checked again.

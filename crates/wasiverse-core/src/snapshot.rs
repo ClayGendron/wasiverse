@@ -133,9 +133,19 @@ pub struct Snapshot {
 impl Snapshot {
     /// A snapshot just made from a program's memory, counted once in the process's
     /// `snapshots_made`. Only the code that makes a snapshot calls this: a session's snapshot
-    /// between two turns and a snapshot made by running code once.
-    pub fn made(image: Vec<u8>, origin: SnapshotOrigin) -> Result<Self, CoreError> {
-        let snapshot = Self::from_raw(image, origin)?;
+    /// between two turns and a snapshot made by running code once. `origin` tells where the
+    /// memory it is given came from. Its digest of that memory is kept, not taken again, since
+    /// the digest of a large memory is most of the time a snapshot takes.
+    pub fn made(
+        image: Vec<u8>,
+        origin: impl FnOnce(&[u8]) -> SnapshotOrigin,
+    ) -> Result<Self, CoreError> {
+        validate_snapshot_bytes(&image)?;
+        let origin = Arc::new(origin(&image));
+        let snapshot = Self {
+            image: Arc::new(SnapshotMemory::new(image)),
+            origin,
+        };
         process()
             .stats
             .snapshots_made
