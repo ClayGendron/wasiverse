@@ -351,6 +351,32 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
   assert.equal(server.hits, 0);
 });
 
+// A writable grant over the folder that serves an entry of the import path is refused in words
+// that name the entry as Node writes the option, with the caller's own paths as they are.
+testCase("a_grant_over_an_import_path_entry_is_named_as_node_writes_it", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
+  const host = fs.mkdtempSync(path.join(scratch, "import_path[0]-"));
+  fs.mkdirSync(path.join(host, "lib"));
+  const [code, message] = await child(
+    `try {
+       api.run("python", ["-c", "pass"], {
+         importPath: ["/lib"],
+         grants: [
+           { hostPath: ${JSON.stringify(path.join(host, "lib"))}, sandboxPath: "/lib" },
+           { hostPath: ${JSON.stringify(host)}, sandboxPath: "/work", writable: true },
+         ],
+       });
+     } catch (e) { return [e.code, e.message]; }`,
+    { store, baseUrl: server.url }
+  );
+  assert.equal(code, "ERR_WASIVERSE_INVALID_GRANT");
+  assert.equal(
+    message,
+    "invalid grant or mount configuration: writable grant '" + host + "' overlaps importPath[0] '/lib' (served by grants[0], whose folder holds it)"
+  );
+});
+
 testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) => {
   const store = pythonStore();
   if (store === null) return "skipped";
