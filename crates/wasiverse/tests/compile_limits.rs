@@ -7,10 +7,10 @@ mod common;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
-use wasiverse::{Error, RunOptions, StopReason, Wasiverse};
+use wasiverse::{Cache, Error, RunOptions, SessionOptions, StopReason, Wasiverse};
 use wasiverse_core::wasm_limits::{DEFAULT_MAX_WASM_FUNCTION_COST, WasmLimits, check_wasm_limits};
 
-use common::{front_door, repo_root};
+use common::{front_door, private_dir, repo_root};
 
 fn leb(mut n: u64, out: &mut Vec<u8>) {
     loop {
@@ -447,6 +447,90 @@ fn a_file_compiled_once_runs_from_the_cache_under_stricter_limits() {
     assert!(refusal(&wv, &module, small).contains("over max_wasm_bytes (10)"));
     // Another front door keeps a cache of its own, so there the file is refused again.
     assert!(refusal(&front_door(), &module, strict()).contains("max_wasm_function_cost (1)"));
+}
+
+/// A function over the default that compiles at once with the limit lifted: its branches follow a
+/// return, so the compiler skips them.
+fn many_branches() -> Vec<u8> {
+    let mut code = b"\x0f".to_vec();
+    code.extend(rep(BR_IF, 30_000));
+    module(&[], None, false, &[(1, I32)], &code)
+}
+
+/// A catalog of the caller's own names programs wasiverse has never measured, so each is held to
+/// the limits a file of the caller's own is, by a run's options or by the defaults. A program
+/// compiled before is not: a run of it compiles nothing.
+#[test]
+fn a_program_of_another_catalog_is_held_to_the_compile_limits_until_it_is_compiled() {
+    let store = tempfile::TempDir::new().unwrap();
+    let costly = many_branches();
+    let small = loops_and_locals(10, 1_000);
+    let programs: Vec<String> = [("costly", &costly), ("small", &small)]
+        .into_iter()
+        .map(|(name, wasm)| {
+            common::install(store.path(), name, wasm);
+            common::program_toml(name, "", "plain", wasm)
+        })
+        .collect();
+    let cache = store.path().join("cache");
+    private_dir(&cache);
+    let door = || {
+        let mut o = common::options(store.path());
+        o.catalog = Some(common::catalog(&programs));
+        o.cache = Cache::Folder(cache.clone());
+        Wasiverse::with_options(o).unwrap()
+    };
+    let refused = |wv: &Wasiverse, name: &str, opts: RunOptions| match wv.run(name, &[], opts) {
+        Err(Error::Invalid { message }) => message,
+        other => panic!("{name} was not refused as invalid: {other:?}"),
+    };
+    let sized = |max: Option<usize>| {
+        let mut opts = cost_limit(None);
+        opts.max_wasm_bytes = max;
+        opts
+    };
+    let wv = door();
+    assert_eq!(
+        refused(&wv, "costly", RunOptions::default()),
+        "function 0 of the WebAssembly file has an estimated compile cost of at least 1001, over \
+         max_wasm_function_cost (1000), mostly from 22216 branches that follow one another"
+    );
+    assert!(refused(&wv, "small", cost_limit(Some(1))).contains("max_wasm_function_cost (1)"));
+    assert_eq!(
+        refused(&wv, "small", sized(Some(100))),
+        format!(
+            "the WebAssembly file is {} bytes, over max_wasm_bytes (100)",
+            small.len()
+        )
+    );
+    for zero in [sized(Some(0)), cost_limit(Some(0))] {
+        assert!(refused(&wv, "small", zero).contains("must be positive"));
+    }
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+    let lifted = wv.run("costly", &[], sized(None)).unwrap();
+    assert_eq!(lifted.exit_code, Some(0));
+    for wv in [wv, door()] {
+        let again = wv.run("costly", &[], cost_limit(Some(1))).unwrap();
+        assert_eq!(again.exit_code, Some(0));
+    }
+}
+
+#[test]
+fn a_session_of_another_catalogs_program_is_held_to_the_default_compile_limits() {
+    let store = tempfile::TempDir::new().unwrap();
+    let costly = many_branches();
+    common::install(store.path(), "costly", &costly);
+    let program = common::program_toml("costly", "sessions = true", "reactor", &costly);
+    let wv = common::catalog_door(store.path(), &[program]);
+    match wv.open_session("costly", SessionOptions::default()) {
+        Err(Error::Invalid { message }) => {
+            assert!(
+                message.contains("over max_wasm_function_cost (1000)"),
+                "{message}"
+            );
+        }
+        other => panic!("not refused as invalid: {:?}", other.err()),
+    }
 }
 
 /// Each shape here is a small file whose compile, with no limit, takes from a second to minutes

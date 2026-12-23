@@ -15,9 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use wasiverse_catalog::{CatalogManifest, ExecModel, ProgramEntry};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
+use wasiverse_core::error::CoreError;
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::StoreState;
+use wasiverse_core::wasm_limits::WasmLimits;
 use wasiverse_core::wasmtime::InstancePre;
 use wasiverse_store::{ArtifactStore, DownloadedFile};
 use wasiverse_wasi_p1::{
@@ -146,6 +148,7 @@ pub fn prepare_run_judged(
     cfg: &mut RunConfig,
     start: Option<&Snapshot>,
     writable_home: bool,
+    limits: WasmLimits,
 ) -> Result<PreparedProgram, Error> {
     let mut parts = GuestParts {
         args: &mut cfg.args,
@@ -155,6 +158,7 @@ pub fn prepare_run_judged(
         max_memory_bytes: cfg.max_memory_bytes,
         writable_home,
         check: FileCheck::Remembered,
+        limits,
     };
     let use_ = start.map(|_| SnapshotUse::StartRun);
     let (prepared, guest_role, _) =
@@ -211,6 +215,7 @@ pub fn prepare_session_judged(
         max_memory_bytes: cfg.max_memory_bytes,
         writable_home,
         check,
+        limits: WasmLimits::default(),
     };
     let use_ = Some(SnapshotUse::StartSession);
     let (prepared, _, provenance) =
@@ -280,6 +285,15 @@ struct GuestParts<'a> {
     max_memory_bytes: Option<usize>,
     writable_home: bool,
     check: FileCheck,
+    /// What a program of a catalog other than the built-in one is held to before it is compiled.
+    limits: WasmLimits,
+}
+
+/// What a program of `store` not compiled yet is held to: `limits`, or nothing for one of the
+/// built-in catalog, whose programs were measured when they were pinned. A catalog of the
+/// caller's own names programs no one has measured, and nothing stops a compile once it starts.
+pub fn held_to(store: &ArtifactStore, limits: WasmLimits) -> Option<WasmLimits> {
+    (!store.has_built_in_catalog()).then_some(limits)
 }
 
 /// Resolve, verify, load and mount a catalog program, for a run (`use_` is `None`) or for a
@@ -329,9 +343,14 @@ fn prepare_guest(
             parts.max_memory_bytes,
         )?;
     }
+    let limits = parts.limits;
     let (module, _) = engine
-        .load_or_compile_wasm_file(&guest.path, Some(&guest.sha256))
-        .map_err(|e| failed(PrepareStep::Load(guest.path.clone()), e.to_string()))?;
+        .load_or_compile_wasm_file(&guest.path, Some(&guest.sha256), || held_to(store, limits))
+        .map_err(|e| match e {
+            // The caller's own limit refused it, so it reads as a refusal of the caller's own file.
+            CoreError::OverCompileLimit(_) => Error::from_core(e),
+            e => failed(PrepareStep::Load(guest.path.clone()), e.to_string()),
+        })?;
     let pre = engine
         .prepare_module(&module, entry.tools)
         .map_err(|e| failed(PrepareStep::Module, e.to_string()))?;
@@ -786,6 +805,7 @@ mod tests {
             max_memory_bytes: None,
             writable_home: false,
             check: FileCheck::Remembered,
+            limits: WasmLimits::default(),
         };
         attach_program_library(&entry, library, &[], &mut parts, "/home").unwrap();
         let lib = mounts
@@ -875,6 +895,7 @@ mod tests {
             max_memory_bytes: None,
             writable_home: false,
             check: FileCheck::Remembered,
+            limits: WasmLimits::default(),
         };
         attach_program_library(&entry, Some(library), &[], &mut parts, "/home").unwrap();
         mounts
@@ -1027,7 +1048,19 @@ mod tests {
         let start = Some(&image);
 
         let mut run = RunConfig::default();
-        prepare_run_judged(&engine, &store, "toy", &[], &judge, &mut run, start, false).unwrap();
+        let limits = WasmLimits::default();
+        prepare_run_judged(
+            &engine,
+            &store,
+            "toy",
+            &[],
+            &judge,
+            &mut run,
+            start,
+            false,
+            limits,
+        )
+        .unwrap();
         let mut session = SessionConfig::default();
         prepare_session_judged(
             &engine,

@@ -177,16 +177,24 @@ impl SandboxEngine {
         Ok((module, hash))
     }
 
-    /// Load a module from a `.wasm` file on disk using the guarded cache.
+    /// Load a module from a `.wasm` file on disk using the guarded cache. When the file is about
+    /// to be compiled, and only then, `limits` is asked for the limits to hold it to first, by
+    /// [`wasm_limits::check_wasm_limits`].
     pub fn load_or_compile_wasm_file(
         &self,
         wasm_path: &Path,
         expected_sha256: Option<&str>,
+        limits: impl FnOnce() -> Option<wasm_limits::WasmLimits>,
     ) -> Result<(Module, String), CoreError> {
         process().check_not_forked()?;
         let (module, hash, has_start) = self
             .module_cache
-            .load_or_compile_wasm_file_with_start_info(&self.engine, wasm_path, expected_sha256)?;
+            .load_or_compile_wasm_file_with_start_info(
+                &self.engine,
+                wasm_path,
+                expected_sha256,
+                limits,
+            )?;
         self.record_start_status(&module, has_start);
         Ok((module, hash))
     }

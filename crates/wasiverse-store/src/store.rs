@@ -86,6 +86,12 @@ impl ArtifactStore {
         &self.manifest
     }
 
+    /// Whether the store's catalog is the one built in. It reads the built-in one to compare, so
+    /// it is for a download or a compile, not for each start.
+    pub fn has_built_in_catalog(&self) -> bool {
+        CatalogManifest::embedded().is_ok_and(|built_in| built_in == self.manifest)
+    }
+
     /// Resolve the local storage path for a program file, scoped by `<release_tag>/<local_path>`.
     pub fn local_path_for(&self, program: &ProgramEntry, file: &ArtifactFile) -> PathBuf {
         let tag = program

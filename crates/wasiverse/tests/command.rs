@@ -64,8 +64,12 @@ impl Demo {
 
     /// A catalog whose `demo` prints a line and exits with `code`.
     fn with_code(code: u32) -> Self {
+        Self::of(guest_wasm(code))
+    }
+
+    /// A catalog whose `demo` is `wasm`.
+    fn of(wasm: Vec<u8>) -> Self {
         let tmp = TempDir::new().unwrap();
-        let wasm = guest_wasm(code);
         let asset = zstd::stream::encode_all(wasm.as_slice(), 3).unwrap();
         let wasm_sha = sha256_hex(&wasm);
         let asset_sha = sha256_hex(&asset);
@@ -1511,6 +1515,46 @@ fn each_command_that_compiles_a_file_of_your_own_holds_it_to_the_compile_limits(
                 text(&got.stderr)
             );
         }
+    }
+}
+
+/// Each command that may compile a program of a catalog of the caller's own holds it to the
+/// limits, and `compile` with a limit lifted puts it where every later run finds it.
+#[test]
+fn each_command_that_compiles_another_catalogs_program_holds_it_to_the_compile_limits() {
+    let demo = Demo::of(many_branches());
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+    let from = folder.to_str().unwrap().to_string();
+    let download = |more: &[&str]| {
+        let mut c = demo.cmd("download", &["demo", "--from", &from]);
+        c.args(more).output().unwrap()
+    };
+    let compile = |limits: &[&str]| {
+        let mut c = demo.cmd("compile", &["--program", "demo"]);
+        c.args(limits).output().unwrap()
+    };
+    let run = |limits: &[&str]| demo.cmd("run", limits).arg("demo").output().unwrap();
+
+    assert_eq!(download(&[]).status.code(), Some(0));
+    for got in [download(&["--compile"]), compile(&[]), run(&[])] {
+        assert_eq!(got.status.code(), Some(1), "{}", text(&got.stderr));
+        let said = text(&got.stderr);
+        assert!(
+            said.contains("over --max-wasm-function-cost (1000)"),
+            "{said}"
+        );
+    }
+    let small = ["--max-wasm-bytes", "100"];
+    for got in [compile(&small), run(&small)] {
+        let said = text(&got.stderr);
+        assert!(said.contains("over --max-wasm-bytes (100)"), "{said}");
+    }
+    let lifted = compile(&["--max-wasm-function-cost", "none"]);
+    assert_eq!(lifted.status.code(), Some(0), "{}", text(&lifted.stderr));
+    for got in [download(&["--compile"]), compile(&[]), run(&[])] {
+        assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
     }
 }
 

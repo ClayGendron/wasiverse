@@ -43,7 +43,7 @@ const PER_UNIT_BRANCH_LOCALS: u128 = 4_500;
 const PER_UNIT_BLOCK_VALUES: u128 = 50_000;
 const PER_UNIT_ONE_VALUE_BLOCKS: u128 = 1_200_000;
 const PER_UNIT_NESTED_VALUES: u128 = 30_000;
-const PER_UNIT_VALUE_SPAN: u128 = 100_000;
+const PER_UNIT_VALUE_SPAN: u128 = 25_000;
 const PER_UNIT_CARRIED: u128 = 10_000;
 const PER_UNIT_JOINS: u128 = 500;
 const PER_UNIT_IF_WRITES: u128 = 1_400;
@@ -51,9 +51,10 @@ const PER_UNIT_CALL_VALUES: u128 = 600;
 const PER_UNIT_HANDLERS_SQUARED: u128 = 1_000_000;
 
 /// For each value a block carries, the compiler keeps a table of 4 bytes for every block compiled
-/// before that value is last set. A function may have this many entries at no cost, about 1.7 GiB
-/// of memory, since a generated lexer of the largest size found, with thousands of choices of one
-/// value, has nearly as many. Past it each entry counts, so what is accepted stays near that size.
+/// before that value is last set. A function may have this many entries at no cost, since a
+/// generated lexer of the largest size found, with thousands of choices of one value, has nearly
+/// as many and takes 1.7 GiB. The same entries in a plain run of choices take twice that. Past
+/// them each entry counts, so what is accepted stays near that size.
 const FREE_VALUE_SPAN: u64 = 400_000_000;
 
 /// The tables of a block of several values count this many times over. No real function was found

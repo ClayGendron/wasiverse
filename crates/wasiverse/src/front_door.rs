@@ -16,8 +16,6 @@ use crate::snapshot::Snapshot;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
-#[cfg(feature = "download")]
-use wasiverse_catalog::CatalogManifest;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, PoolConfig};
@@ -350,7 +348,7 @@ impl Wasiverse {
         if self.engine.module_cache().cache_dir().is_none() {
             return false;
         }
-        let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
+        let attested = self.store.has_built_in_catalog();
         #[cfg(feature = "test-switches")]
         let attested = attested || self.test_catalog_cache;
         attested
@@ -470,6 +468,7 @@ impl Wasiverse {
             results: opts.results,
         };
         python.check_store(&self.store, &entry)?;
+        let limits = crate::lower::program_limits(&self.store, &opts)?;
         let mut guest_args = python.run_args();
         guest_args.extend(argv);
         let python_judge = python.judge(&opts.grants);
@@ -485,6 +484,7 @@ impl Wasiverse {
             &mut started.cfg,
             started.snapshot.as_ref(),
             started.writable_home,
+            limits,
         )?;
         started.into_run(engine, prepared.pre, Some(prepared.grant_guard))
     }
@@ -685,6 +685,7 @@ fn download_failed(program: &str, e: wasiverse_store::Error) -> Error {
 #[cfg(all(test, feature = "download"))]
 mod tests {
     use super::*;
+    use wasiverse_catalog::CatalogManifest;
 
     fn front_door(manifest: CatalogManifest, cache_dir: Option<&std::path::Path>) -> Wasiverse {
         let store = tempfile::TempDir::new().unwrap();

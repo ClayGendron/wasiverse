@@ -11,7 +11,7 @@ use serde_json::json;
 
 const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--store <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--max-wasm-bytes <N|none>] [--max-wasm-function-cost <N|none>] [--catalog <path>] [--json]";
 use std::path::{Path, PathBuf};
-use wasiverse::internal::ArtifactStore;
+use wasiverse::internal::{self, ArtifactStore};
 use wasiverse_catalog::sha256_hex;
 use wasiverse_core::platform::write_atomic_private_file;
 use wasiverse_core::wasm_limits::{WasmLimits, check_wasm_limits};
@@ -27,7 +27,8 @@ struct CompileOpts {
     cpu_profile: String,
     target: Option<String>,
     out: Option<PathBuf>,
-    /// The limits a file of the caller's own is held to before it is compiled.
+    /// The limits a file of the caller's own is held to before it is compiled, and a program of a
+    /// catalog of the caller's own.
     limits: WasmLimits,
     json: bool,
     help: bool,
@@ -148,8 +149,10 @@ fn compile_catalog_program(opts: &CompileOpts) -> Result<u8, (u8, String)> {
     let engine = SandboxEngine::new(pool_config(&opts.cpu_profile), cache_cfg)
         .map_err(|e| failed(format!("engine init failed: {e}")))?;
     engine
-        .load_or_compile_wasm_file(&guest.path, Some(&guest.sha256))
-        .map_err(|e| failed(format!("compile failed: {e}")))?;
+        .load_or_compile_wasm_file(&guest.path, Some(&guest.sha256), || {
+            internal::held_to(&store, opts.limits)
+        })
+        .map_err(|e| failed(format!("compile failed: {}", in_flag_words(&e.to_string()))))?;
     let compat = engine.module_cache().engine_compat_hash();
     let written = if opts.json {
         outln!(

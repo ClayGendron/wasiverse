@@ -10,6 +10,7 @@ use crate::platform::{
     verify_or_create_cache_dir, write_atomic_cache_file,
 };
 use crate::process::process;
+use crate::wasm_limits::{WasmLimits, check_wasm_limits};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::Read;
@@ -576,19 +577,21 @@ impl ModuleCache {
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
         let (module, hash, _has_start) =
-            self.load_or_compile_bytes(engine, wasm_bytes, expected_sha256, true)?;
+            self.load_or_compile_bytes(engine, wasm_bytes, expected_sha256, true, || None)?;
         Ok((module, hash))
     }
 
     /// Load or compile `wasm_bytes`, looking in the cache first only when `look` is set. A caller
     /// that has just looked for the same program passes `false`, so an entry it refused is not
-    /// read again and its warning is given once.
+    /// read again and its warning is given once. `limits` is asked only when the bytes are about
+    /// to be compiled, and bytes over a limit it gives are refused uncompiled.
     fn load_or_compile_bytes(
         &self,
         engine: &Engine,
         wasm_bytes: &[u8],
         expected_sha256: Option<&str>,
         look: bool,
+        limits: impl FnOnce() -> Option<WasmLimits>,
     ) -> Result<(Module, String, bool), CoreError> {
         let actual_sha256 = sha256_hex(wasm_bytes);
         if let Some(expected) = expected_sha256
@@ -609,6 +612,10 @@ impl ModuleCache {
                 .unwrap()
                 .insert(actual_sha256.clone(), (cached.clone(), has_start));
             return Ok((cached, actual_sha256, has_start));
+        }
+
+        if let Some(limits) = limits() {
+            check_wasm_limits(wasm_bytes, &limits).map_err(CoreError::OverCompileLimit)?;
         }
 
         #[cfg(feature = "cranelift")]
@@ -669,16 +676,23 @@ impl ModuleCache {
         wasm_path: &Path,
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
-        let (module, hash, _has_start) =
-            self.load_or_compile_wasm_file_with_start_info(engine, wasm_path, expected_sha256)?;
+        let (module, hash, _has_start) = self.load_or_compile_wasm_file_with_start_info(
+            engine,
+            wasm_path,
+            expected_sha256,
+            || None,
+        )?;
         Ok((module, hash))
     }
 
+    /// As [`GuardedModuleCache::load_or_compile_wasm_file`], and whether the module has a start
+    /// function. A program not compiled yet is first held to the `limits` given, if any.
     pub(crate) fn load_or_compile_wasm_file_with_start_info(
         &self,
         engine: &Engine,
         wasm_path: &Path,
         expected_sha256: Option<&str>,
+        limits: impl FnOnce() -> Option<WasmLimits>,
     ) -> Result<(Module, String, bool), CoreError> {
         if let Some(expected) = expected_sha256
             && let Some((cached, has_start)) =
@@ -688,7 +702,8 @@ impl ModuleCache {
         }
         let bytes = crate::platform::read_file_bytes(wasm_path)?;
         // With a hash given, the cache was just asked for it, so it is not asked again.
-        self.load_or_compile_bytes(engine, &bytes, expected_sha256, expected_sha256.is_none())
+        let look = expected_sha256.is_none();
+        self.load_or_compile_bytes(engine, &bytes, expected_sha256, look, limits)
     }
 
     /// Verify all `.cwasm` entries in the configured cache directory against their `.blake3`
@@ -1044,7 +1059,7 @@ impl ArbitraryWasmCache {
         &self,
         engine: &Engine,
         wasm_bytes: &[u8],
-        limits: Option<&crate::wasm_limits::WasmLimits>,
+        limits: Option<&WasmLimits>,
     ) -> Result<(Module, String), CoreError> {
         let key = sha256_hex(wasm_bytes);
         {
@@ -1059,8 +1074,7 @@ impl ArbitraryWasmCache {
         }
 
         if let Some(limits) = limits {
-            crate::wasm_limits::check_wasm_limits(wasm_bytes, limits)
-                .map_err(CoreError::OverCompileLimit)?;
+            check_wasm_limits(wasm_bytes, limits).map_err(CoreError::OverCompileLimit)?;
         }
 
         #[cfg(feature = "cranelift")]
