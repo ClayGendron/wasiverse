@@ -906,10 +906,28 @@ testCase("each_file_keeps_a_number_of_its_own_through_any_calls", () => {
     }
     for (const handle of open.keys()) m.close(handle);
     while (ids.size > 0) steps.remove();
-    const tables = Object.entries(m.adapter.inodes).map(([name, table]) => [name, table.size]);
-    assert.ok(tables.length > 0);
-    assert.deepEqual(tables.filter(([, size]) => size > 0), [], "entries no file needs");
+    assert.equal(m.adapter.inodes.size, 0, "entries no file needs");
   }
+});
+
+// A folder moved into the place of the one it was made in keeps its number, so what is made in it
+// next is named under it, and so on each time round. No name may be held whole for each round.
+testCase("a_folder_moved_round_and_round_costs_what_one_folder_costs", () => {
+  const { inodes } = drivenMount(treeProvider()).adapter;
+  const seen = new Set([inodes.of("/a")]);
+  const begun = performance.now();
+  for (let i = 0; i < 5000; i++) {
+    seen.add(inodes.of("/a/b"));
+    inodes.renamed("/a/b", "/t");
+    inodes.removed("/a");
+    inodes.renamed("/t", "/a");
+  }
+  assert.ok(performance.now() - begun < 10_000, `took ${performance.now() - begun} ms`);
+  assert.equal(seen.size, 5001);
+  // A name the folder goes by has at most as many parts as its bound, and a few names beside it.
+  assert.ok(inodes.size < 2100, `the table holds ${inodes.size}`);
+  inodes.removed("/a");
+  assert.equal(inodes.size, 0);
 });
 
 await main();

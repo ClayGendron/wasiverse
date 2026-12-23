@@ -2,29 +2,68 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass
+import hashlib
+from typing import Any
 
-from wasiverse._mount_common import _path_ino
+from wasiverse._mount_common import _digest_ino, _ino_bytes
 
-
-def _with_parents(name: str) -> Iterator[str]:
-    """`name` and each folder over it, the mount's own folder left out."""
-    while name and name != "/":
-        yield name
-        name = name.rpartition("/")[0]
+# The most folders deep a name may lead before a file that moves is given a new one. No path a
+# program can spell is as deep, so only a file moved into place after place reaches it.
+_DEEPEST = 2048
 
 
-@dataclass(slots=True)
-class _Place:
-    """A path whose file goes by a name that is not the path's own."""
+class _Name:
+    """One part of a name files go by, under the parts before it. It is kept while a file goes by
+    the name it ends, or by a longer one that begins with it."""
 
-    name: str
-    # The name a file here would go by without this entry.
-    own: str
-    # Whether a file here was given the name. An entry made for a path with no file waits for
-    # one, and is dropped once the path's own name is free.
-    used: bool
+    __slots__ = ("copies", "deep", "hashed", "held", "over", "part", "parts", "waits")
+
+    def __init__(self, over: _Name | None, part: str) -> None:
+        self.over = over
+        self.part = part
+        self.parts: dict[str, _Name] = {}
+        # How many entries, open files, and longer names keep this one.
+        self.held = 0
+        self.deep: int = 0 if over is None else over.deep + 1
+        # The hash of the whole name to here, so a number costs what comes after it alone.
+        self.hashed: Any = hashlib.sha256() if over is None else over.hashed.copy()
+        if over is not None:
+            self.hashed.update(_ino_bytes(f"/{part}"))
+        # The entry that waits for a file, at the path whose own name this is.
+        self.waits: _Spot | None = None
+        # How many names were made from this one for other files at its path.
+        self.copies = 0
+
+    def number(self, rest: str = "") -> int:
+        """The number of the file whose name is this one with `rest` after it."""
+        hashed = self.hashed.copy()
+        hashed.update(_ino_bytes(rest))
+        return _digest_ino(hashed.digest())
+
+    def find(self, rest: str) -> _Name | None:
+        """The name that is this one with `rest` after it, if a file goes by it or under it."""
+        name: _Name | None = self
+        for part in rest.split("/")[1:]:
+            if name is None:
+                break
+            name = name.parts.get(part)
+        return name
+
+
+class _Spot:
+    """One part of a path that has an entry, or that leads to one. The entry gives the file there
+    a name that is not the path's own."""
+
+    __slots__ = ("name", "over", "own", "part", "spots")
+
+    def __init__(self, over: _Spot | None, part: str) -> None:
+        self.over = over
+        self.part = part
+        self.spots: dict[str, _Spot] = {}
+        self.name: _Name | None = None
+        # The path's own name, while the entry waits for a file. An entry made for a path with no
+        # file is dropped once that name is free.
+        self.own: _Name | None = None
 
 
 class _Inodes:
@@ -35,42 +74,40 @@ class _Inodes:
     that never moves needs no entry here, and neither does what is under a folder that moved: it
     goes by the folder's name. An entry is held for a file or a folder that moved, and for a path
     whose own name a file that moved or an open file still goes by. It is dropped once no file
-    and no open file needs it."""
+    and no open file needs it.
+
+    Names and paths are each a tree of their parts, so a program that moves one folder over and
+    over costs each call no more than the parts of its own path."""
 
     def __init__(self) -> None:
-        self._places: dict[str, _Place] = {}
-        # How many entries are at each path or under it, so a rename of a path with none under
-        # it looks through no table.
-        self._under: dict[str, int] = {}
-        # How many entries and open files go by each name, or by one under it.
-        self._going_by: dict[str, int] = {}
-        # The path of each entry that waits for a file, by the name it keeps out of use.
-        self._waiting: dict[str, str] = {}
+        self._names = _Name(None, "")
+        self._spots = _Spot(None, "")
+        self._renewed = 0
         # Each open file's path, `None` once it has none, and its name.
-        self._open: dict[int, tuple[str | None, str]] = {}
+        self._open: dict[int, tuple[str | None, _Name]] = {}
 
     def of(self, path: str) -> int:
         """The number of the file at `path`, which is there."""
-        return _path_ino(self._name(path, used=True))
+        name, rest = self._name(path, used=True)
+        return name.number(rest)
 
     def opened(self, handle: int, path: str) -> int:
         """The number of the file at `path`, which `handle` now holds open."""
         self.closed(handle)
-        name = self._name(path, used=True)
-        self._hold(name)
+        name = self._keep(*self._name(path, used=True))
         self._open[handle] = (path, name)
-        return _path_ino(name)
+        return name.number()
 
     def of_open(self, handle: int) -> int | None:
         """The number of the file `handle` holds open, or `None` for a handle not seen opened."""
         held = self._open.get(handle)
-        return None if held is None else _path_ino(held[1])
+        return None if held is None else held[1].number()
 
     def in_open(self, handle: int, entry: str) -> int:
         """The number of `entry` in the folder `handle` holds open."""
-        path, name = self._open.get(handle, ("", ""))
+        path, name = self._open.get(handle, ("", self._names))
         if path is None:
-            return _path_ino(f"{name}/{entry}")
+            return name.number(f"/{entry}")
         return self.of(f"{path.rstrip('/')}/{entry}")
 
     def closed(self, handle: int) -> None:
@@ -87,104 +124,156 @@ class _Inodes:
         """What was at `src` is now at `dst`, in place of what was there."""
         if src == dst:
             return
-        name = self._name(src, used=True)
+        name, rest = self._name(src, used=True)
+        if name.deep + rest.count("/") > _DEEPEST:
+            # Nothing else goes by a name with a NUL, which no path can hold.
+            self._renewed += 1
+            name, rest = self._names, f"/\x00{self._renewed}"
         # Held while its entry moves, so the name is not given to a file made at `src` later.
-        self._hold(name)
+        name = self._keep(name, rest)
         self._leave(dst)
-        moved = [(dst + at[len(src) :], self._take(at)) for at in self._at_or_under(src)]
+        moved = self._cut(src)
         for handle, (at, held) in self._open.items():
             if at is not None and _is_at_or_under(at, src):
                 self._open[handle] = (dst + at[len(src) :], held)
         own = self._name(dst)
-        for at, place in moved:
-            if at != dst:
-                self._put(at, place)
-            else:
-                self._let_go(place.name)
-        if name != own:
-            self._hold(name)
-            self._put(dst, _Place(name, own, used=True))
+        if moved is None and own[0].find(own[1]) is not name:
+            moved = _Spot(None, "")
+        if moved is not None:
+            before, moved.name = moved.name, None
+            if own[0].find(own[1]) is not name:
+                name.held += 1
+                moved.name = name
+            if moved.name is not None or moved.spots:
+                self._graft(dst, moved)
+            if before is not None:
+                self._let_go(before)
         self._settle(src)
         self._let_go(name)
 
-    def _name(self, path: str, *, used: bool = False) -> str:
-        """What the file at `path` goes by: the name of the nearest entry over it, with the rest
-        of the path. With `used`, a file is there."""
-        if self._places:
-            for at in _with_parents(path):
-                place = self._places.get(at)
-                if place is not None:
-                    if used and not place.used:
-                        place.used = True
-                        self._waiting.pop(place.own, None)
-                    return place.name + path[len(at) :]
-        return path
+    def _name(self, path: str, *, used: bool = False) -> tuple[_Name, str]:
+        """What the file at `path` goes by: the name of the nearest entry over it, and the rest
+        of the path after it. With `used`, a file is there."""
+        spot, name, rest = self._spots, self._names, path
+        if not spot.spots:
+            return name, rest
+        nearest: _Spot | None = None
+        at = 0
+        for part in path.split("/")[1:]:
+            under = spot.spots.get(part)
+            if under is None:
+                break
+            spot, at = under, at + 1 + len(part)
+            if spot.name is not None:
+                nearest, name, rest = spot, spot.name, path[at:]
+        if used and nearest is not None and nearest.own is not None:
+            nearest.own.waits = None
+            nearest.own = None
+        return name, rest
 
-    def _at_or_under(self, path: str) -> list[str]:
-        """The path of each entry at `path` or under it."""
-        here = self._under.get(path, 0)
-        if here == 0:
-            return []
-        if here == 1 and path in self._places:
-            return [path]
-        return [at for at in self._places if _is_at_or_under(at, path)]
+    def _cut(self, path: str) -> _Spot | None:
+        """Take the entries at `path` and under it out of the tree, as they are."""
+        spot = self._spots
+        for part in path.split("/")[1:]:
+            under = spot.spots.get(part)
+            if under is None:
+                return None
+            spot = under
+        self._prune(spot)
+        return spot
 
-    def _put(self, path: str, place: _Place) -> None:
-        self._places[path] = place
-        if not place.used:
-            self._waiting[place.own] = path
-        for over in _with_parents(path):
-            self._under[over] = self._under.get(over, 0) + 1
+    def _prune(self, spot: _Spot) -> None:
+        """Take `spot` out of the tree, and each part over it that then leads to no entry."""
+        while spot.over is not None:
+            over = spot.over
+            del over.spots[spot.part]
+            spot.over = None
+            if over.spots or over.name is not None:
+                break
+            spot = over
 
-    def _take(self, path: str) -> _Place:
-        place = self._places.pop(path)
-        if not place.used:
-            del self._waiting[place.own]
-        for over in _with_parents(path):
-            _count_down(self._under, over)
-        return place
+    def _graft(self, path: str, spot: _Spot) -> None:
+        """Put `spot`, which is in no tree, at `path`, which has no entry at it or under it."""
+        over = self._spots
+        *folders, spot.part = path.split("/")[1:]
+        for part in folders:
+            under = over.spots.get(part)
+            if under is None:
+                under = over.spots[part] = _Spot(over, part)
+            over = under
+        over.spots[spot.part] = spot
+        spot.over = over
 
     def _leave(self, path: str) -> None:
         """No file is at `path` or under it any more, but for those held open."""
-        for at in self._at_or_under(path):
-            self._let_go(self._take(at).name)
-        for handle, (at_open, name) in self._open.items():
-            if at_open is not None and _is_at_or_under(at_open, path):
+        for handle, (at, name) in self._open.items():
+            if at is not None and _is_at_or_under(at, path):
                 self._open[handle] = (None, name)
+        left = self._cut(path)
+        under = [] if left is None else [left]
+        names = []
+        while under:
+            spot = under.pop()
+            under.extend(spot.spots.values())
+            if spot.name is not None:
+                names.append(spot.name)
+                spot.name = None
+            if spot.own is not None:
+                spot.own.waits = None
+                spot.own = None
+        for name in names:
+            self._let_go(name)
 
     def _settle(self, path: str) -> None:
         """Give `path`, which has no file and no entry, a name of its own for a file made there
         later, while another file goes by the one it would have."""
         own = self._name(path)
-        if own not in self._going_by:
+        taken = own[0].find(own[1])
+        if taken is None or taken.over is None:
             return
-        k = 1
-        while (name := f"{own}\x00{k}") in self._going_by:
-            k += 1
-        self._hold(name)
-        self._put(path, _Place(name, own, used=False))
+        beside = taken.over
+        while True:
+            taken.copies += 1
+            part = f"{taken.part}\x00{taken.copies}"
+            if part not in beside.parts:
+                break
+        spot = _Spot(None, "")
+        spot.name, spot.own = self._keep(beside, f"/{part}"), taken
+        taken.waits = spot
+        self._graft(path, spot)
 
-    def _hold(self, name: str) -> None:
-        for over in _with_parents(name):
-            self._going_by[over] = self._going_by.get(over, 0) + 1
+    def _keep(self, name: _Name, rest: str) -> _Name:
+        """The name that is `name` with `rest` after it, kept for one more."""
+        for part in rest.split("/")[1:]:
+            under = name.parts.get(part)
+            if under is None:
+                under = name.parts[part] = _Name(name, part)
+                name.held += 1
+            name = under
+        name.held += 1
+        return name
 
-    def _let_go(self, name: str) -> None:
-        free = [over for over in _with_parents(name) if _count_down(self._going_by, over)]
-        for own in free:
-            waiting = self._waiting.get(own)
-            if waiting is not None:
-                self._let_go(self._take(waiting).name)
+    def _let_go(self, name: _Name) -> None:
+        """Keep `name` for one fewer. Each part no file goes by any more is dropped, with the
+        entry that waits at the path whose own name it was."""
+        going = [name]
+        while going:
+            free: _Name | None = going.pop()
+            while free is not None:
+                free.held -= 1
+                if free.held or free.over is None:
+                    break
+                del free.over.parts[free.part]
+                spot, free.waits = free.waits, None
+                if spot is not None:
+                    spot.own = None
+                    if spot.name is not None:
+                        going.append(spot.name)
+                    spot.name = None
+                    if not spot.spots:
+                        self._prune(spot)
+                free = free.over
 
 
 def _is_at_or_under(path: str, folder: str) -> bool:
     return path == folder or path.startswith(f"{folder}/")
-
-
-def _count_down(counts: dict[str, int], key: str) -> bool:
-    """Take one from `key`'s count, and say whether none is left."""
-    left = counts[key] - 1
-    if left:
-        counts[key] = left
-        return False
-    del counts[key]
-    return True

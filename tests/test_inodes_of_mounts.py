@@ -10,6 +10,7 @@ empty again.
 from __future__ import annotations
 
 import random
+import tracemalloc
 
 import pytest
 from wasiverse._inodes import _Inodes
@@ -148,8 +149,8 @@ def test_every_file_keeps_one_number_of_its_own_and_the_table_empties(seed: int)
             model.check_all()
     model.empty()
     table = model.table
-    assert (table._places, table._under, table._going_by) == ({}, {}, {})
-    assert (table._waiting, table._open) == ({}, {})
+    assert (table._spots.spots, table._names.parts, table._open) == ({}, {}, {})
+    assert (table._names.held, table._names.copies) == (0, 0)
 
 
 def test_a_program_that_writes_a_file_and_renames_it_into_place_leaves_no_trail() -> None:
@@ -160,4 +161,50 @@ def test_a_program_that_writes_a_file_and_renames_it_into_place_leaves_no_trail(
         table.closed(1)
         table.renamed(f"/new{n}", "/state")
         assert table.of("/state")
-    assert len(table._places) <= 2
+    assert len(table._spots.spots) <= 2
+
+
+def test_a_folder_moved_round_and_round_costs_what_one_folder_costs() -> None:
+    """A folder moved into the place of the one it was made in keeps its number, so what is made
+    in it next is named under it, and so on each time round. What the table holds for that grows
+    by one part of a name a round, up to a bound, and no name is held whole for each."""
+    table = _Inodes()
+    number = table.of("/a")
+    tracemalloc.start()
+    try:
+        for _ in range(3000):
+            number = table.of("/a/b")
+            table.renamed("/a/b", "/t")
+            table.removed("/a")
+            table.renamed("/t", "/a")
+        held, _most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert held < 3_000_000
+    # The folder there and one made beside it are told apart, however far it has moved.
+    assert table.of("/a") != table.of("/a/b") != table.of("/t") != table.of("/a")
+    assert number != table.of("/t")
+
+
+def test_a_file_moved_past_the_deepest_name_gets_a_number_no_other_file_has() -> None:
+    table = _Inodes()
+    seen = [table.of("/a")]
+    for _ in range(5000):
+        seen.append(table.of("/a/b"))
+        table.renamed("/a/b", "/t")
+        table.removed("/a")
+        table.renamed("/t", "/a")
+    assert len(set(seen)) == len(seen)
+    table.removed("/a")
+    assert (table._spots.spots, table._names.parts) == ({}, {})
+
+
+def test_one_path_used_again_and_again_finds_a_free_name_at_once() -> None:
+    """Each file made at one path and moved away keeps that path's name, so the next made there
+    needs another. The names already given out are not all tried again to find it."""
+    table = _Inodes()
+    numbers = {table.of("/new")}
+    for n in range(20_000):
+        table.renamed("/new", f"/kept{n}")
+        numbers.add(table.of("/new"))
+    assert len(numbers) == 20_001

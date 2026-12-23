@@ -874,11 +874,14 @@ function notACount(value, field) {
   return ` is ${described(value)}, past 2^53 - 1, where a number is not exact. ${instead}`;
 }
 
-// A path's inode number: the low 53 bits of the SHA-256 of its path, little-endian, or 1 where
+// A path's inode number, from the SHA-256 of the path: its low 53 bits, little-endian, or 1 where
 // those are 0. A number holds an integer exactly up to 53 bits, and Python computes the same.
-function pathIno(pathKey) {
-  const digest = crypto.createHash("sha256").update(pathKey, "utf8").digest();
+function digestIno(digest) {
   return (digest[6] & 0x1f) * 2 ** 48 + digest.readUIntLE(0, 6) || 1;
+}
+
+function pathIno(pathKey) {
+  return digestIno(crypto.createHash("sha256").update(pathKey, "utf8").digest());
 }
 
 // Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", as Python's
@@ -1174,19 +1177,55 @@ class Listing {
 
 const checkedList = (items) => new Listing(items);
 
-// `name` and each folder over it, the mount's own folder left out.
-function withParents(name) {
-  const out = [];
-  for (; name !== "" && name !== "/"; name = name.slice(0, name.lastIndexOf("/"))) out.push(name);
-  return out;
+// The most folders deep a name may lead before a file that moves is given a new one. No path a
+// program can spell is as deep, so only a file moved into place after place reaches it.
+const DEEPEST_NAME = 2048;
+
+// One part of a name files go by, under the parts before it. It is kept while a file goes by the
+// name it ends, or by a longer one that begins with it.
+class NamePart {
+  constructor(over, part) {
+    this.over = over;
+    this.part = part;
+    this.parts = new Map();
+    // How many entries, open files, and longer names keep this one.
+    this.held = 0;
+    this.deep = over === null ? 0 : over.deep + 1;
+    // The hash of the whole name to here, so a number costs what comes after it alone.
+    this.hashed = over === null ? crypto.createHash("sha256") : over.hashed.copy().update(`/${part}`, "utf8");
+    // The entry that waits for a file, at the path whose own name this is.
+    this.waits = null;
+    // How many names were made from this one for other files at its path.
+    this.copies = 0;
+  }
+
+  // The number of the file whose name is this one with `rest` after it.
+  number(rest = "") {
+    return digestIno(this.hashed.copy().update(rest, "utf8").digest());
+  }
+
+  // The name that is this one with `rest` after it, if a file goes by it or under it, or null.
+  find(rest) {
+    let name = this;
+    for (const part of rest.split("/").slice(1)) {
+      name = name.parts.get(part);
+      if (name === undefined) return null;
+    }
+    return name;
+  }
 }
 
-// Take one from `key`'s count, and say whether none is left.
-function countDown(counts, key) {
-  const left = counts.get(key) - 1;
-  if (left > 0) counts.set(key, left);
-  else counts.delete(key);
-  return left === 0;
+// One part of a path that has an entry, or that leads to one. The entry gives the file there a
+// name that is not the path's own. `own` is the path's own name while the entry waits for a file.
+// An entry made for a path with no file is dropped once that name is free.
+class Spot {
+  constructor(over, part) {
+    this.over = over;
+    this.part = part;
+    this.spots = new Map();
+    this.name = null;
+    this.own = null;
+  }
 }
 
 // Gives each file one number for as long as the program can tell it apart: across a rename of the
@@ -1197,42 +1236,42 @@ function countDown(counts, key) {
 // the folder's name. An entry is held for a file or a folder that moved, and for a path whose own
 // name a file that moved or an open file still goes by. It is dropped once no file and no open
 // file needs it.
+//
+// Names and paths are each a tree of their parts, so a program that moves one folder over and over
+// costs each call no more than the parts of its own path.
 class Inodes {
   constructor() {
-    // The paths whose file goes by a name that is not the path's own, each `{ name, own, used }`.
-    // `own` is the name a file there would go by without the entry. `used` says whether a file
-    // there was given the name. An entry made for a path with no file waits for one, and is
-    // dropped once the path's own name is free.
-    this._places = new Map();
-    // How many entries are at each path or under it, so a rename of a path with none under it
-    // looks through no table.
-    this._under = new Map();
-    // How many entries and open files go by each name, or by one under it.
-    this._goingBy = new Map();
-    // The path of each entry that waits for a file, by the name it keeps out of use.
-    this._waiting = new Map();
+    this._names = new NamePart(null, "");
+    this._spots = new Spot(null, "");
+    this._renewed = 0;
     // Each open file's path, `null` once it has none, and its name.
     this._open = new Map();
   }
 
+  // How many entries, names, and open files the table holds.
+  get size() {
+    const under = (map, key) => [...map.values()].reduce((sum, one) => sum + 1 + under(one[key], key), 0);
+    return under(this._spots.spots, "spots") + under(this._names.parts, "parts") + this._open.size;
+  }
+
   // The number of the file at `path`, which is there.
   of(path) {
-    return pathIno(this._name(path, true));
+    const [name, rest] = this._name(path, true);
+    return name === this._names ? pathIno(rest) : name.number(rest);
   }
 
   // The number of the file at `path`, which `handle` now holds open.
   opened(handle, path) {
     this.closed(handle);
-    const name = this._name(path, true);
-    this._hold(name);
+    const name = this._keep(...this._name(path, true));
     this._open.set(handle, { path, name });
-    return pathIno(name);
+    return name.number();
   }
 
   // The number of `entry` in the folder `handle` holds open.
   inOpen(handle, entry) {
     const { path, name } = this._open.get(handle);
-    if (path === null) return pathIno(`${name}/${entry}`);
+    if (path === null) return name.number(`/${entry}`);
     return this.of(`${path === "/" ? "" : path}/${entry}`);
   }
 
@@ -1252,94 +1291,161 @@ class Inodes {
   // What was at `src` is now at `dst`, in place of what was there.
   renamed(src, dst) {
     if (src === dst) return;
-    const name = this._name(src, true);
+    let [name, rest] = this._name(src, true);
+    if (name.deep + rest.split("/").length - 1 > DEEPEST_NAME) {
+      // Nothing else goes by a name with a NUL, which no path can hold.
+      this._renewed += 1;
+      [name, rest] = [this._names, `/\0${this._renewed}`];
+    }
     // Held while its entry moves, so the name is not given to a file made at `src` later.
-    this._hold(name);
+    name = this._keep(name, rest);
     this._leave(dst);
-    const moved = this._atOrUnder(src).map((at) => [dst + at.slice(src.length), this._take(at)]);
+    let moved = this._cut(src);
     for (const held of this._open.values()) {
       if (held.path !== null && isUnder(held.path, src)) held.path = dst + held.path.slice(src.length);
     }
-    const own = this._name(dst, false);
-    for (const [at, place] of moved) {
-      if (at !== dst) this._put(at, place);
-      else this._letGo(place.name);
-    }
-    if (name !== own) {
-      this._hold(name);
-      this._put(dst, { name, own, used: true });
+    const [ownName, ownRest] = this._name(dst, false);
+    const isOwn = ownName.find(ownRest) === name;
+    if (moved === null && !isOwn) moved = new Spot(null, "");
+    if (moved !== null) {
+      const before = moved.name;
+      moved.name = null;
+      if (!isOwn) {
+        name.held += 1;
+        moved.name = name;
+      }
+      if (moved.name !== null || moved.spots.size > 0) this._graft(dst, moved);
+      if (before !== null) this._letGo(before);
     }
     this._settle(src);
     this._letGo(name);
   }
 
-  // What the file at `path` goes by: the name of the nearest entry over it, with the rest of the
-  // path. With `used`, a file is there.
+  // What the file at `path` goes by: the name of the nearest entry over it, and the rest of the
+  // path after it. With `used`, a file is there.
   _name(path, used) {
-    if (this._places.size === 0) return path;
-    for (const at of withParents(path)) {
-      const place = this._places.get(at);
-      if (place === undefined) continue;
-      if (used && !place.used) {
-        place.used = true;
-        this._waiting.delete(place.own);
-      }
-      return place.name + path.slice(at.length);
+    let spot = this._spots;
+    if (spot.spots.size === 0) return [this._names, path];
+    let nearest = null;
+    let [name, rest] = [this._names, path];
+    let at = 0;
+    for (const part of path.split("/").slice(1)) {
+      spot = spot.spots.get(part);
+      if (spot === undefined) break;
+      at += 1 + part.length;
+      if (spot.name !== null) [nearest, name, rest] = [spot, spot.name, path.slice(at)];
     }
-    return path;
+    if (used && nearest !== null && nearest.own !== null) {
+      nearest.own.waits = null;
+      nearest.own = null;
+    }
+    return [name, rest];
   }
 
-  // The path of each entry at `path` or under it.
-  _atOrUnder(path) {
-    const here = this._under.get(path) ?? 0;
-    if (here === 0) return [];
-    if (here === 1 && this._places.has(path)) return [path];
-    return [...this._places.keys()].filter((at) => isUnder(at, path));
+  // Take the entries at `path` and under it out of the tree, as they are.
+  _cut(path) {
+    let spot = this._spots;
+    for (const part of path.split("/").slice(1)) {
+      spot = spot.spots.get(part);
+      if (spot === undefined) return null;
+    }
+    this._prune(spot);
+    return spot;
   }
 
-  _put(path, place) {
-    this._places.set(path, place);
-    if (!place.used) this._waiting.set(place.own, path);
-    for (const over of withParents(path)) this._under.set(over, (this._under.get(over) ?? 0) + 1);
+  // Take `spot` out of the tree, and each part over it that then leads to no entry.
+  _prune(spot) {
+    while (spot.over !== null) {
+      const { over } = spot;
+      over.spots.delete(spot.part);
+      spot.over = null;
+      if (over.spots.size > 0 || over.name !== null) return;
+      spot = over;
+    }
   }
 
-  _take(path) {
-    const place = this._places.get(path);
-    this._places.delete(path);
-    if (!place.used) this._waiting.delete(place.own);
-    for (const over of withParents(path)) countDown(this._under, over);
-    return place;
+  // Put `spot`, which is in no tree, at `path`, which has no entry at it or under it.
+  _graft(path, spot) {
+    const folders = path.split("/").slice(1);
+    spot.part = folders.pop();
+    let over = this._spots;
+    for (const part of folders) {
+      let under = over.spots.get(part);
+      if (under === undefined) over.spots.set(part, (under = new Spot(over, part)));
+      over = under;
+    }
+    over.spots.set(spot.part, spot);
+    spot.over = over;
   }
 
   // No file is at `path` or under it any more, but for those held open.
   _leave(path) {
-    for (const at of this._atOrUnder(path)) this._letGo(this._take(at).name);
     for (const held of this._open.values()) {
       if (held.path !== null && isUnder(held.path, path)) held.path = null;
     }
+    const left = this._cut(path);
+    const under = left === null ? [] : [left];
+    const names = [];
+    while (under.length > 0) {
+      const spot = under.pop();
+      under.push(...spot.spots.values());
+      if (spot.name !== null) names.push(spot.name);
+      if (spot.own !== null) spot.own.waits = null;
+      spot.name = spot.own = null;
+    }
+    for (const name of names) this._letGo(name);
   }
 
   // Give `path`, which has no file and no entry, a name of its own for a file made there later,
   // while another file goes by the one it would have.
   _settle(path) {
-    const own = this._name(path, false);
-    if (!this._goingBy.has(own)) return;
-    let k = 1;
-    while (this._goingBy.has(`${own}\0${k}`)) k += 1;
-    const name = `${own}\0${k}`;
-    this._hold(name);
-    this._put(path, { name, own, used: false });
+    const [name, rest] = this._name(path, false);
+    const taken = name.find(rest);
+    if (taken === null || taken.over === null) return;
+    const beside = taken.over;
+    let part;
+    do {
+      taken.copies += 1;
+      part = `${taken.part}\0${taken.copies}`;
+    } while (beside.parts.has(part));
+    const spot = new Spot(null, "");
+    spot.name = this._keep(beside, `/${part}`);
+    spot.own = taken;
+    taken.waits = spot;
+    this._graft(path, spot);
   }
 
-  _hold(name) {
-    for (const over of withParents(name)) this._goingBy.set(over, (this._goingBy.get(over) ?? 0) + 1);
+  // The name that is `name` with `rest` after it, kept for one more.
+  _keep(name, rest) {
+    for (const part of rest.split("/").slice(1)) {
+      let under = name.parts.get(part);
+      if (under === undefined) {
+        name.parts.set(part, (under = new NamePart(name, part)));
+        name.held += 1;
+      }
+      name = under;
+    }
+    name.held += 1;
+    return name;
   }
 
+  // Keep `name` for one fewer. Each part no file goes by any more is dropped, with the entry that
+  // waits at the path whose own name it was.
   _letGo(name) {
-    const free = withParents(name).filter((over) => countDown(this._goingBy, over));
-    for (const own of free) {
-      const waiting = this._waiting.get(own);
-      if (waiting !== undefined) this._letGo(this._take(waiting).name);
+    const going = [name];
+    while (going.length > 0) {
+      for (let free = going.pop(); free !== null; free = free.over) {
+        free.held -= 1;
+        if (free.held > 0 || free.over === null) break;
+        free.over.parts.delete(free.part);
+        const spot = free.waits;
+        if (spot === null) continue;
+        free.waits = null;
+        spot.own = null;
+        if (spot.name !== null) going.push(spot.name);
+        spot.name = null;
+        if (spot.spots.size === 0) this._prune(spot);
+      }
     }
   }
 }
