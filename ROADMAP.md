@@ -32,7 +32,16 @@ Version 0.1.1 is an overhaul of how wasiverse is built, tested, and released. A 
 
 ## 0.1.2
 
-Version 0.1.2 fixes faults and edges a caller can meet, hardens the sandbox, and completes the pages. It changes no public name, type, default, or message format, and it adds no public name.
+Version 0.1.2 moves to Wasmtime 52.0.1. It changes no public name, type, or default.
+
+- **Wasmtime 52.0.1.** The engine moves from 51.0.2, which already held the security fixes that 52.0.1 lists. A Rust program that makes Wasmtime engines of its own beside wasiverse's moves them to Wasmtime 52 too, or its runs can fail.
+- **Rust 1.98.** The crates build with Rust 1.98 or later, since Wasmtime needs it. The wheel, the npm package, and the release archives need no Rust.
+- **Compiled programs are made again.** A compiled program works with one version of Wasmtime. After the upgrade, `download` fetches the new compiled file and leaves the program itself in place. A first run without it compiles the program once.
+- **Fuel as a file starts.** A WebAssembly file of your own that has a start section can use a little more fuel before its first instruction, since Wasmtime now counts the functions it puts in some tables. A program's own instructions cost what they did.
+
+## 0.1.3
+
+Version 0.1.3 fixes faults and edges a caller can meet, hardens the sandbox, and completes the pages. It changes no public name, type, default, or message format, and it adds no public name.
 
 - **Python's exit.** A blocking run or a session's turn on a daemon thread is stopped and waited for as the main thread ends, as an async call is. So is a session closed on a daemon thread, a snapshot being made, and a call made from inside a tool. A cancel that lands as a run attaches is never missed. An async session turn that outlasts the wait lets go of the session without releasing Python's lock. Until then, on Linux with Python 3.13 or earlier, Python can end such a thread inside wasiverse and crash the process as it exits.
 - **Compile limits.** The `max_wasm_function_cost` estimate tells an honest block of one value from a hostile one. It counts the product of joins and block values, so no function under the default takes more than about 1 GiB to compile. A program of a catalog other than the built-in one is held to `max_wasm_bytes` and `max_wasm_function_cost`, as a caller's own file is. That holds at a run, at `compile --program`, and at `download --compile`.
@@ -59,9 +68,9 @@ Version 0.1.2 fixes faults and edges a caller can meet, hardens the sandbox, and
 - **To confirm.** Check whether two descriptors on one path-mount file see each other's writes before a sync and a reopen, and whether a zero-length `pwrite` past the end extends the file. Check whether a missing `compile --out` folder should be made for the user alone. Check whether `Answer::Ended` needs a constructor before a field is added. Check `manual()` for an unknown name, which raises `UnknownProgram` in Python and returns `None` in Rust and `null` in Node. Check that `runWasm(path)` shows the first four bytes of a host file in its error, and stop it.
 - **Dependencies with known faults.** The `zip` crate moves to 9.0.5 or later and `pyo3` to 0.29 or later. Each older version has published faults, and wasiverse calls none of the functions they are in. An archive inside an archive is read with no memory set aside for the size it claims. A nightly job reads the advisories for every locked crate and package.
 
-## 0.1.3
+## 0.1.4
 
-Version 0.1.3 changes nothing a caller sees. It gives each rule one home, splits code by job, and widens the tests.
+Version 0.1.4 changes nothing a caller sees. It gives each rule one home, splits code by job, and widens the tests.
 
 - **Notices.** One module owns the SPDX parser, the approved list, the licence texts, the zip writer, and the check. Each program's build packs its notices and then checks them, and the inline zip step leaves the release workflow. A crate that ships no licence file gets its upstream file, pinned by URL and SHA-256, in place of a written text. The notices rule asks a crate folder for a licence file or the file its `Cargo.toml` names, and a CPAN distribution for a licence or notice file or a README beside a META file.
 - **The release's tools.** The Rust toolchain and Node are pinned by digest, as every other tool of a release is. A second run of wasi-python's release finishes a GitHub release that an earlier run left made. Its page on how it is released describes the shorter workflow it now has.

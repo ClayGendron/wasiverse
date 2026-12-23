@@ -57,8 +57,8 @@ pub fn engine_compat_hash(engine: &Engine) -> Result<String, CoreError> {
     #[cfg(not(feature = "cranelift"))]
     {
         let _ = engine;
-        // Wasmtime's own check of a compiled module reads its major version alone, so the full
-        // version stands here: a patch release can fix the compiler that made the module.
+        // A patch release can fix the compiler that made a module, so the full version stands
+        // here, and code an earlier patch made is never looked for.
         let tag = format!("wasiverse-wasmtime-{}-aot", wasmtime_environ::VERSION);
         Ok(sha256_hex(tag.as_bytes())[..16].to_string())
     }
@@ -1794,8 +1794,8 @@ mod engine_version_tests {
         assert!(name.contains(&version), "{name}");
     }
 
-    /// Wasmtime's own check of a compiled module reads the major version alone, so a build with no
-    /// compiler has only this tag to refuse code from an earlier patch.
+    /// A build with no compiler cannot ask Wasmtime for its compatibility hash, so this tag alone
+    /// sets its code apart from an earlier patch's.
     #[cfg(not(feature = "cranelift"))]
     #[test]
     fn a_build_with_no_compiler_tags_the_full_version_of_wasmtime() {
