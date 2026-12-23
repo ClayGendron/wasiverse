@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducibly build js.wasm (QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1) for wasm32-wasip1, and
+# Reproducibly build js.wasm (QuickJS-ng 0.18.0 + OXC + SQLite 3.55.0) for wasm32-wasip1, and
 # js-reactor.wasm, the same program linked as a reactor whose turns a session calls.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ JS_ROOT="$REPO_ROOT/guests/js"
 SDK="$REPO_ROOT/build/tools/wasi-sdk"
 SYSROOT="$SDK/share/wasi-sysroot"
 QJS_TARBALL="$REPO_ROOT/downloads/quickjs-ng-v0.18.0.tar.gz"
-SQLITE_TARBALL="$REPO_ROOT/downloads/sqlite-autoconf-3540100.tar.gz"
+SQLITE_TARBALL="$REPO_ROOT/downloads/sqlite-autoconf-3550000.tar.gz"
 OUT_DIR="$REPO_ROOT/build/guests"
 mkdir -p "$OUT_DIR"
 # The Rust these builds use, the release's, and a stop in one line when it is not installed.
@@ -71,7 +71,7 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
     "$workdir/obj/quickjs.o" "$workdir/obj/dtoa.o" \
     "$workdir/obj/libregexp.o" "$workdir/obj/libunicode.o"
 
-  # 3. Compile SQLite 3.54.1 amalgamation with unix-none
+  # 3. Compile SQLite 3.55.0 amalgamation with unix-none
   "$SDK/bin/clang" "${cflags[@]}" \
     -DSQLITE_OS_UNIX=1 \
     '-DSQLITE_DEFAULT_UNIX_VFS="unix-none"' \

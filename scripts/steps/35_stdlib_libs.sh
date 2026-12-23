@@ -1,7 +1,7 @@
 #!/bin/sh
 # Step 35: the C libraries behind four stdlib modules CPython's WASI build lacks, as static
 # archives for wasm32-wasip1 under build/stdlib-libs/: bzip2 1.0.8 (_bz2), liblzma from xz 5.8.4
-# (_lzma), SQLite 3.54.1 (_sqlite3) and libzstd from zstd 1.5.7 (_zstd). Each is unpacked from its
+# (_lzma), SQLite 3.55.0 (_sqlite3) and libzstd from zstd 1.5.7 (_zstd). Each is unpacked from its
 # pinned tarball and compiled outside its source tree, so the tree stays byte-identical to the
 # tarball.
 # Every option is written here, and every tool (clang, llvm-ar, xz's configure and make) runs in an
@@ -19,9 +19,9 @@ RANLIB="$SDK/bin/llvm-ranlib"
 LIBDIR="$B/stdlib-libs"
 BZIP2_TGZ=$(pinned bzip2-1.0.8.tar.gz)
 XZ_TGZ=$(pinned xz-5.8.4.tar.gz)
-SQLITE_TGZ=$(pinned sqlite-autoconf-3540100.tar.gz)
+SQLITE_TGZ=$(pinned sqlite-autoconf-3550000.tar.gz)
 ZSTD_TGZ=$(pinned zstd-1.5.7.tar.gz)
-remove "$B/bzip2-1.0.8" "$B/xz-5.8.4" "$B/sqlite-autoconf-3540100" "$B/zstd-1.5.7" \
+remove "$B/bzip2-1.0.8" "$B/xz-5.8.4" "$B/sqlite-autoconf-3550000" "$B/zstd-1.5.7" \
   "$B/bzip2-build" "$B/xz-build" "$B/sqlite-build" "$B/zstd-build" "$LIBDIR"
 mkdir -p "$LIBDIR/include" "$LIBDIR/lib"
 
@@ -65,15 +65,15 @@ cd "$HERE"
 # (python-build-standalone 3.15.2's `PRAGMA compile_options`, 3.15.0's the same), so results
 # compare with native.
 tar -xzf "$SQLITE_TGZ" -C "$B"
-patch_tree "$B/sqlite-autoconf-3540100"
+patch_tree "$B/sqlite-autoconf-3550000"
 mkdir -p "$B/sqlite-build"
 SQLITE_OPTS="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_MAX_MMAP_SIZE=0
   -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4
   -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_GEOPOLY
   -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_PERCENTILE"
-clean $CC -O2 $SQLITE_OPTS -c "$B/sqlite-autoconf-3540100/sqlite3.c" -o "$B/sqlite-build/sqlite3.o"
+clean $CC -O2 $SQLITE_OPTS -c "$B/sqlite-autoconf-3550000/sqlite3.c" -o "$B/sqlite-build/sqlite3.o"
 clean "$AR" rcD "$LIBDIR/lib/libsqlite3.a" "$B/sqlite-build/sqlite3.o"
-cp "$B/sqlite-autoconf-3540100/sqlite3.h" "$B/sqlite-autoconf-3540100/sqlite3ext.h" "$LIBDIR/include/"
+cp "$B/sqlite-autoconf-3550000/sqlite3.h" "$B/sqlite-autoconf-3550000/sqlite3ext.h" "$LIBDIR/include/"
 [ -s "$LIBDIR/lib/libsqlite3.a" ] || die "no libsqlite3.a"
 
 # libzstd: every C file of the library's four parts, compiled directly in sorted order with the

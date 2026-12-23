@@ -1,4 +1,4 @@
-// Wasiverse JS/TS sandbox runtime bootstrap (QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1).
+// Wasiverse JS/TS sandbox runtime bootstrap (QuickJS-ng 0.18.0 + OXC + SQLite 3.55.0).
 (function initWasiverseJs(G) {
   "use strict";
 

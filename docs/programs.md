@@ -10,7 +10,7 @@ wasiverse ships nine programs. Each is a command-line tool you may know, compile
 | `jq` | `jaq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | MIT |
 | `awk` | | POSIX AWK with CSV, from onetrueawk | 20261106 | Lucent and MIT |
 | `utils` | 16 command names | 16 POSIX text and file utilities in one program | 0.1.0 | Apache-2.0 |
-| `sqlite3` | | The SQLite shell | 3.54.1 | Public domain |
+| `sqlite3` | | The SQLite shell | 3.55.0 | Public domain |
 | `rg` | `ripgrep` | ripgrep, a fast text search | 16.0.0 | MIT or Unlicense |
 | `sed` | | FreeBSD's sed | 14.2.0 | BSD-3-Clause |
 
@@ -34,7 +34,7 @@ It differs from CPython on your machine in a few ways, such as one thread and no
 
 ## JavaScript
 
-`js` runs JavaScript and TypeScript on QuickJS-ng 0.18.0. It transpiles TypeScript and JSX with OXC before it runs them, and it includes SQLite 3.54.1. It also answers to `node`, `bun`, and `qjs`. Use it when a model writes JavaScript or TypeScript more readily than Python, or for JSON-heavy work.
+`js` runs JavaScript and TypeScript on QuickJS-ng 0.18.0. It transpiles TypeScript and JSX with OXC before it runs them, and it includes SQLite 3.55.0. It also answers to `node`, `bun`, and `qjs`. Use it when a model writes JavaScript or TypeScript more readily than Python, or for JSON-heavy work.
 
 It is not Node.js, V8, or Bun. It provides a curated set of their interfaces.
 
@@ -91,7 +91,7 @@ It is not GNU gawk. It has no `gensub`, `strftime`, `systime`, `asort`, `BEGINFI
 
 ## sqlite3
 
-`sqlite3` is the SQLite 3.54.1 shell, with FTS5, JSON1, R-Tree, the math functions, and `STRICT` tables. Use it to query a database file in a granted folder, or to load CSV and answer questions with SQL.
+`sqlite3` is the SQLite 3.55.0 shell, with FTS5, JSON1, R-Tree, the math functions, and `STRICT` tables. Use it to query a database file in a granted folder, or to load CSV and answer questions with SQL.
 
 It has no file locking. Two runs must not write one database at the same time. A database in a read-only folder can be read and not written. `.shell`, `.system`, and output pipes fail with a message that names the sandbox, and it cannot load extensions. There is no home folder. It reads no `~/.sqliterc` and says so on standard error.
 

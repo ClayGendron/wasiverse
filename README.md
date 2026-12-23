@@ -114,7 +114,7 @@ Remaining examples on this page will be written in Python, but are also supporte
 | `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.5 MiB |
 | `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 | 165.5 KiB |
 | `utils` | 16 POSIX text and file utilities in one program | 0.1.0 | 363.5 KiB |
-| `sqlite3` | The SQLite shell | 3.54.1 | 645.9 KiB |
+| `sqlite3` | The SQLite shell | 3.55.0 | 645.9 KiB |
 | `rg` | ripgrep, a fast text search | 16.0.0 | 1.2 MiB |
 | `sed` | FreeBSD's sed | 14.2.0 | 133.6 KiB |
 
