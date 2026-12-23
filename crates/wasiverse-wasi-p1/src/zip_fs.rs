@@ -9,9 +9,8 @@ use crate::fs::{
 use crate::host_file::{ArchiveBytes, ArchiveReader, HostFile};
 use crate::state::DEFAULT_MAX_STAGED_BYTES;
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, Read, Seek};
-use std::ops::Bound;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use zip::result::ZipError;
@@ -20,14 +19,31 @@ use zip::{CompressionMethod, ZipArchive};
 /// How much of the archive a read of its list or of a file's header takes at once.
 const READ_AHEAD: usize = 32 * 1024;
 
+/// How many folders an archive may have for each of its entries, past the first 1,000. A folder
+/// that only a path names takes 2 bytes of the archive and about a hundred times that here, so
+/// without a bound a small archive could take gigabytes.
+const FOLDERS_FOR_AN_ENTRY: usize = 16;
+
+#[derive(Clone, Copy)]
 enum ZipNode {
-    Dir(BTreeMap<String, usize>),
+    Dir,
     File { entry: usize, size: u64 },
+}
+
+/// A name in the folder at `dir`, and the node it is the name of.
+struct ZipName {
+    dir: usize,
+    name: Box<str>,
+    node: usize,
 }
 
 /// The files and folders of an archive. A node's place is its inode number less 1, and the
 /// first is the root.
-struct ZipTree(Vec<ZipNode>);
+struct ZipTree {
+    nodes: Vec<ZipNode>,
+    /// The name of each node but the root, by its folder and then its name.
+    names: Vec<ZipName>,
+}
 
 impl ZipTree {
     /// The place of the file or folder at `path`, relative to the root.
@@ -37,34 +53,35 @@ impl ZipTree {
             return Ok(at);
         }
         for name in path.split('/') {
-            let ZipNode::Dir(children) = &self.0[at] else {
+            if !matches!(self.nodes[at], ZipNode::Dir) {
                 return Err(Errno::NotDir);
-            };
-            at = *children.get(name).ok_or(Errno::NoEnt)?;
+            }
+            let found = (self.names).binary_search_by(|n| (n.dir, &*n.name).cmp(&(at, name)));
+            at = self.names[found.map_err(|_| Errno::NoEnt)?].node;
         }
         Ok(at)
     }
 
-    /// Add `node` as `name` in the folder at `dir`, and give its place.
-    fn add(&mut self, dir: usize, name: &str, node: ZipNode) -> usize {
-        let at = self.0.len();
-        self.0.push(node);
-        if let ZipNode::Dir(children) = &mut self.0[dir] {
-            children.insert(name.to_string(), at);
-        }
-        at
+    /// The names in the folder at `dir`, in order, from the first one past `after`.
+    fn list(&self, dir: usize, after: Option<&str>) -> &[ZipName] {
+        let from = self.names.partition_point(|n| match after {
+            Some(after) => (n.dir, &*n.name) <= (dir, after),
+            None => n.dir < dir,
+        });
+        let rest = &self.names[from..];
+        &rest[..rest.partition_point(|n| n.dir == dir)]
     }
 
     fn file_type(&self, at: usize) -> FileType {
-        match self.0[at] {
-            ZipNode::Dir(_) => FileType::Directory,
+        match self.nodes[at] {
+            ZipNode::Dir => FileType::Directory,
             ZipNode::File { .. } => FileType::RegularFile,
         }
     }
 
     fn stat(&self, at: usize) -> FileStat {
-        match self.0[at] {
-            ZipNode::Dir(_) => FileStat::directory(ino(at), 0),
+        match self.nodes[at] {
+            ZipNode::Dir => FileStat::directory(ino(at), 0),
             ZipNode::File { size, .. } => FileStat::regular(ino(at), size, 0),
         }
     }
@@ -308,8 +325,8 @@ impl HandleFs for ZipFs {
         }
         let node = self.tree.find(path)?;
         let mut table = self.table.lock().unwrap();
-        let file = match self.tree.0[node] {
-            ZipNode::Dir(_) => None,
+        let file = match self.tree.nodes[node] {
+            ZipNode::Dir => None,
             ZipNode::File { .. } if folder_only => return Err(FsError::errno(Errno::NotDir)),
             ZipNode::File { entry, size } => Some(self.open_file(&mut table, node, entry, size)?),
         };
@@ -401,23 +418,22 @@ impl HandleFs for ZipFs {
             let table = self.table.lock().unwrap();
             table.handles.get(&handle).ok_or(Errno::Badf)?.node
         };
-        let ZipNode::Dir(children) = &self.tree.0[node] else {
+        if !matches!(self.tree.nodes[node], ZipNode::Dir) {
             return Err(FsError::errno(Errno::NotDir));
-        };
-        let from = cursor.map_or(Bound::Unbounded, Bound::Excluded);
-        let mut rest = children.range::<str, _>((from, Bound::Unbounded));
-        let entries: Vec<_> = rest
-            .by_ref()
-            .take(max_entries.max(1))
-            .map(|(name, &at)| DirEntry {
-                name: name.clone(),
-                file_type: self.tree.file_type(at),
-                ino: ino(at),
+        }
+        let rest = self.tree.list(node, cursor);
+        let page = &rest[..rest.len().min(max_entries.max(1))];
+        let entries: Vec<_> = page
+            .iter()
+            .map(|found| DirEntry {
+                name: found.name.to_string(),
+                file_type: self.tree.file_type(found.node),
+                ino: ino(found.node),
             })
             .collect();
-        let next_cursor = match rest.next() {
-            Some(_) => entries.last().map(|entry| entry.name.clone()),
-            None => None,
+        let next_cursor = match page.last() {
+            Some(last) if page.len() < rest.len() => Some(last.name.to_string()),
+            _ => None,
         };
         Ok(DirPage {
             entries,
@@ -448,10 +464,17 @@ impl HandleFs for ZipFs {
 
 /// The files and folders an archive lists, each checked. Its files are not read.
 fn tree_of<R: Read + Seek>(archive: &ZipArchive<R>) -> Result<ZipTree, FsError> {
-    let mut tree = ZipTree(vec![ZipNode::Dir(BTreeMap::new())]);
-    // Each path with its letters' case folded, as it was spelled, and whether the archive has an
-    // entry for it. A folder may only be named in the paths of its files.
-    let mut seen: HashMap<String, (String, bool)> = HashMap::new();
+    let mut tree = ZipTree {
+        nodes: vec![ZipNode::Dir],
+        names: Vec::new(),
+    };
+    // Each node by its folder and its name with the letters' case folded.
+    let mut seen: HashMap<(usize, Box<str>), usize> = HashMap::new();
+    // The folders the archive has an entry for. A folder may only be named in the paths of its
+    // files.
+    let mut listed: HashSet<usize> = HashSet::new();
+    let most_folders = 1000 + FOLDERS_FOR_AN_ENTRY * archive.len();
+    let mut folders = 0;
     for index in 0..archive.len() {
         let entry = archive.by_index_data(index).map_err(zip_error_to_fs)?;
         let raw = entry.name().map_err(zip_error_to_fs)?;
@@ -468,39 +491,48 @@ fn tree_of<R: Read + Seek>(archive: &ZipArchive<R>) -> Result<ZipTree, FsError> 
         let is_dir = entry.is_dir() || raw.ends_with('/');
         let leaf = if is_dir { None } else { parents.pop() };
 
-        let (mut dir, mut path) = (0, String::new());
-        for name in &parents {
-            push_name(&mut path, name);
-            dir = match seen.get(&path.to_lowercase()) {
+        let mut dir = 0;
+        for (depth, name) in parents.iter().enumerate() {
+            let place = (dir, Box::from(name.to_lowercase()));
+            dir = match seen.get(&place) {
                 None => {
-                    seen.insert(path.to_lowercase(), (path.clone(), false));
-                    tree.add(dir, name, ZipNode::Dir(BTreeMap::new()))
+                    folders += 1;
+                    if folders > most_folders {
+                        return Err(invalid(format!(
+                            "the zip archive names more than {most_folders} folders for its {} \
+                             entries",
+                            archive.len()
+                        )));
+                    }
+                    tree.add(&mut seen, place, name, ZipNode::Dir)
                 }
-                Some((spelled, _)) if *spelled != path => {
+                Some(&at) if *tree.names[at - 1].name != **name => {
+                    let (path, spelled) = both_paths(&parents[..depth], name, &tree.names[at - 1]);
                     return Err(invalid(format!(
                         "case-folded duplicate zip path `{path}` collides with `{spelled}`"
                     )));
                 }
-                Some(_) => match tree.find(&path) {
-                    Ok(at) if matches!(tree.0[at], ZipNode::Dir(_)) => at,
-                    _ => {
-                        return Err(invalid(format!(
-                            "zip path `{path}` collides with a file entry"
-                        )));
-                    }
-                },
+                Some(&at) if matches!(tree.nodes[at], ZipNode::Dir) => at,
+                Some(_) => {
+                    return Err(invalid(format!(
+                        "zip path `{}` collides with a file entry",
+                        parents[..=depth].join("/")
+                    )));
+                }
             };
         }
         let Some(leaf) = leaf else {
-            if let Some((_, has_entry)) = seen.get_mut(&path.to_lowercase())
-                && std::mem::replace(has_entry, true)
-            {
-                return Err(invalid(format!("duplicate zip directory entry `{path}`")));
+            if dir != 0 && !listed.insert(dir) {
+                return Err(invalid(format!(
+                    "duplicate zip directory entry `{}`",
+                    parents.join("/")
+                )));
             }
             continue;
         };
-        push_name(&mut path, leaf);
-        if let Some((spelled, _)) = seen.get(&path.to_lowercase()) {
+        let place = (dir, Box::from(leaf.to_lowercase()));
+        if let Some(&at) = seen.get(&place) {
+            let (path, spelled) = both_paths(&parents, leaf, &tree.names[at - 1]);
             return Err(invalid(format!(
                 "case-folded duplicate zip entry `{path}` collides with `{spelled}`"
             )));
@@ -518,17 +550,41 @@ fn tree_of<R: Read + Seek>(archive: &ZipArchive<R>) -> Result<ZipTree, FsError> 
             entry: index,
             size: entry.size(),
         };
-        tree.add(dir, leaf, file);
-        seen.insert(path.to_lowercase(), (path, true));
+        tree.add(&mut seen, place, leaf, file);
     }
+    drop(seen);
+    (tree.names).sort_unstable_by(|a, b| (a.dir, &*a.name).cmp(&(b.dir, &*b.name)));
+    tree.names.shrink_to_fit();
+    tree.nodes.shrink_to_fit();
     Ok(tree)
 }
 
-fn push_name(path: &mut String, name: &str) {
-    if !path.is_empty() {
-        path.push('/');
+impl ZipTree {
+    /// Add `node` as `name`, at the place `seen` finds it by, and give its own place. Until the
+    /// names are sorted, a node's name lies one before the node.
+    fn add(
+        &mut self,
+        seen: &mut HashMap<(usize, Box<str>), usize>,
+        place: (usize, Box<str>),
+        name: &str,
+        node: ZipNode,
+    ) -> usize {
+        let at = self.nodes.len();
+        self.nodes.push(node);
+        self.names.push(ZipName {
+            dir: place.0,
+            name: name.into(),
+            node: at,
+        });
+        seen.insert(place, at);
+        at
     }
-    path.push_str(name);
+}
+
+/// The paths of `name` and of `other`, both in the folder that `parents` name.
+fn both_paths(parents: &[&str], name: &str, other: &ZipName) -> (String, String) {
+    let path_of = |name| [parents, &[name]].concat().join("/");
+    (path_of(name), path_of(&other.name))
 }
 
 fn invalid(why: String) -> FsError {

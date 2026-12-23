@@ -407,6 +407,33 @@ fn an_inner_archive_that_claims_a_size_no_host_has_is_refused() {
     assert_eq!(read.err().map(|e| e.errno), Some(Errno::Inval));
 }
 
+/// A name of 4 KB can hold 2,000 folders, each of which takes memory, so an archive of a few
+/// megabytes could take gigabytes as its list is read. One whose names hold far more folders than
+/// it has entries is refused, and a deep one with a few is not.
+#[test]
+fn a_zip_of_many_more_folders_than_entries_is_refused() {
+    let deep = |entries: usize| {
+        let names: Vec<String> = (0..entries)
+            .map(|i| format!("{i}/{}f", "a/".repeat(998)))
+            .collect();
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), &b"x"[..], CompressionMethod::Stored))
+            .collect();
+        ZipFs::from_bytes(build_zip_bytes(&files))
+    };
+    let one = deep(1).unwrap();
+    let path = format!("0/{}f", "a/".repeat(998));
+    assert_eq!(one.stat_path(&path, false).unwrap().size, 1);
+    let refused = deep(3).err().unwrap();
+    assert_eq!(refused.errno, Errno::Inval);
+    let said = refused.message;
+    assert!(
+        said.contains("more than 1048 folders for its 3 entries"),
+        "{said}"
+    );
+}
+
 #[test]
 fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
     let inner_zip = build_zip_bytes(&[
