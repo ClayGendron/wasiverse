@@ -13,13 +13,14 @@
 //! it must come after on every path from the function's start, so a long run of branches one
 //! after another costs the square of its length, and a dispatch to many short cases does not.
 //! The branches squared count too, far more lightly. Then come the branches times the locals,
-//! the blocks that carry values times those values, the values the branches carry, the locals
-//! written inside each block a branch joins, the locals written inside each `if` with an `else`
-//! times the ifs nested inside it, the values each call passes and returns, and the `try_table`
-//! blocks and catch clauses squared. The eight bulk operations count as the branches the engine
-//! adds around them to check fuel and the epoch. The weights were set from the shapes measured to
-//! grow fastest, then lightened until every large real program measured estimates under a third
-//! of the default.
+//! the blocks that carry values times those values, those values times the branches before their
+//! block ends, the values given by ifs nested in one another, the values the branches carry, the
+//! locals written inside each block a branch joins, the locals written inside each `if` with an
+//! `else` times the ifs nested inside it, the values each call passes and returns, and the
+//! `try_table` blocks and catch clauses squared. The eight bulk operations count as the branches
+//! the engine adds around them to check fuel and the epoch. The weights were set from the shapes
+//! measured to grow fastest, then lightened until every large real program measured estimates
+//! under a third of the default.
 
 use wasmtime::wasmparser::{
     BlockType, Catch, CompositeInnerType, Operator, Parser, Payload, TypeRef,
@@ -41,11 +42,23 @@ const PER_UNIT_BRANCHES_SQUARED: u128 = 45_000_000;
 const PER_UNIT_BRANCH_LOCALS: u128 = 4_500;
 const PER_UNIT_BLOCK_VALUES: u128 = 50_000;
 const PER_UNIT_ONE_VALUE_BLOCKS: u128 = 1_200_000;
+const PER_UNIT_NESTED_VALUES: u128 = 30_000;
+const PER_UNIT_VALUE_SPAN: u128 = 100_000;
 const PER_UNIT_CARRIED: u128 = 10_000;
 const PER_UNIT_JOINS: u128 = 500;
 const PER_UNIT_IF_WRITES: u128 = 1_400;
 const PER_UNIT_CALL_VALUES: u128 = 600;
 const PER_UNIT_HANDLERS_SQUARED: u128 = 1_000_000;
+
+/// For each value a block carries, the compiler keeps a table of 4 bytes for every block compiled
+/// before that value is last set. A function may have this many entries at no cost, about 1.7 GiB
+/// of memory, since a generated lexer of the largest size found, with thousands of choices of one
+/// value, has nearly as many. Past it each entry counts, so what is accepted stays near that size.
+const FREE_VALUE_SPAN: u64 = 400_000_000;
+
+/// The tables of a block of several values count this many times over. No real function was found
+/// to need the room above for them, so the room they get is about a sixth of it.
+const SEVERAL_VALUES: u64 = 6;
 
 /// A call or a throw costs the compiler about as much as four values passed, before any value
 /// it passes.
@@ -89,6 +102,13 @@ pub(crate) struct Shape {
     pub(crate) value_blocks: u64,
     /// Those of them that take or give one value alone, as a choice between two values does.
     pub(crate) one_value_blocks: u64,
+    /// For each block that takes or gives values: those values times the branches read before the
+    /// block ended, counted [`SEVERAL_VALUES`] times over for a block of more than one.
+    pub(crate) value_span: u64,
+    /// For each `if` with an `else`: the values it takes and gives times the ifs nested inside it,
+    /// one inside the other. The compiler gathers such values into one list, and copies the list
+    /// for each `if` it adds.
+    pub(crate) nested_values: u64,
     /// The values its branches carry, each branch counted with the values its target takes, and
     /// each entry of a `br_table` that returns from the function with the function's results.
     pub(crate) carried: u64,
@@ -123,12 +143,17 @@ impl Shape {
         ]
     }
 
-    /// The blocks that carry values times those values. Blocks of one value each, as a generated
-    /// parser holds thousands of, cost less among themselves than blocks of many values.
+    /// The blocks that carry values times those values, the values of nested ifs, and the tables
+    /// kept for all of them. Blocks of one value each, as a generated parser holds thousands of,
+    /// cost less among themselves than blocks of many values.
     fn block_values(&self) -> u128 {
         let all = u128::from(self.value_blocks) * u128::from(self.values);
         let ones = u128::from(self.one_value_blocks) * u128::from(self.one_value_blocks);
-        (all - ones.min(all)) / PER_UNIT_BLOCK_VALUES + ones / PER_UNIT_ONE_VALUE_BLOCKS
+        let span = u128::from(self.value_span.saturating_sub(FREE_VALUE_SPAN));
+        (all - ones.min(all)) / PER_UNIT_BLOCK_VALUES
+            + ones / PER_UNIT_ONE_VALUE_BLOCKS
+            + u128::from(self.nested_values) / PER_UNIT_NESTED_VALUES
+            + span / PER_UNIT_VALUE_SPAN
     }
 
     /// The places that handle a throw: each `try_table` counts as two, each catch clause as one.
@@ -329,8 +354,10 @@ struct Frame {
     has_else: bool,
     /// The values a branch to this block carries.
     arity: u32,
-    /// The function's local writes when this block opened.
-    writes_before: u64,
+    /// The values this block takes and gives, and its catches receive.
+    values: u32,
+    /// The function's local writes when this block opened. A body is under 4 GiB.
+    writes_before: u32,
     /// A branch targets this block.
     targeted: bool,
     /// The depth of the code where this block opened, and the least depth of any code that
@@ -344,12 +371,13 @@ struct Frame {
 }
 
 impl Frame {
-    fn open(kind: Kind, arity: u64, writes: u64, depth: u64) -> Self {
+    fn open(kind: Kind, arity: u64, values: u64, writes: u32, depth: u64) -> Self {
         Self {
             table: 0,
             kind,
             has_else: false,
             arity: u32::try_from(arity).unwrap_or(u32::MAX),
+            values: u32::try_from(values).unwrap_or(u32::MAX),
             writes_before: writes,
             targeted: false,
             depth,
@@ -442,13 +470,14 @@ fn measure(
     let Ok(mut ops) = entry.get_operators_reader() else {
         return Ok(m);
     };
-    let mut writes = 0u64;
+    let mut writes = 0u32;
     let mut at = Place {
         depth: 0,
         live: true,
     };
     // The function's own body is the outermost block a branch may target.
-    let mut frames = vec![Frame::open(Kind::Block, u64::from(own.1), writes, 0)];
+    let results = u64::from(own.1);
+    let mut frames = vec![Frame::open(Kind::Block, results, results, writes, 0)];
     let mut catching = 0u64;
     let mut tables_seen = 0u32;
     while !ops.eof() {
@@ -457,7 +486,7 @@ fn measure(
         let mut carried = 0u64;
         let branches = match op {
             Operator::LocalSet { .. } | Operator::LocalTee { .. } => {
-                writes += 1;
+                writes = writes.saturating_add(1);
                 0
             }
             Operator::Block { blockty }
@@ -475,10 +504,11 @@ fn measure(
                 } else {
                     results
                 };
-                m.values = m.values.saturating_add(params + results);
-                m.value_blocks += u64::from(params + results > 0);
-                m.one_value_blocks += u64::from(params + results == 1);
-                frames.push(Frame::open(kind, arity, writes, at.depth));
+                let values = params + results;
+                m.values = m.values.saturating_add(values);
+                m.value_blocks += u64::from(values > 0);
+                m.one_value_blocks += u64::from(values == 1);
+                frames.push(Frame::open(kind, arity, values, writes, at.depth));
                 // A loop's start and an `if`'s arm are blocks of their own below the code
                 // before them.
                 if !matches!(kind, Kind::Block) {
@@ -499,15 +529,16 @@ fn measure(
                     received += payload;
                     carried += target(&mut frames, depth, at.depth);
                 }
-                m.values = m.values.saturating_add(params + results + received);
-                m.value_blocks += u64::from(params + results + received > 0);
-                m.one_value_blocks += u64::from(params + results + received == 1);
+                let values = params + results + received;
+                m.values = m.values.saturating_add(values);
+                m.value_blocks += u64::from(values > 0);
+                m.one_value_blocks += u64::from(values == 1);
                 m.try_tables += 1;
                 m.catches = m.catches.saturating_add(try_table.catches.len() as u64);
                 let catches = !try_table.catches.is_empty();
                 catching += u64::from(catches);
                 let kind = if catches { Kind::Catching } else { Kind::Block };
-                frames.push(Frame::open(kind, results, writes, at.depth));
+                frames.push(Frame::open(kind, results, values, writes, at.depth));
                 1 + try_table.catches.len() as u64
             }
             Operator::End | Operator::Delegate { .. } => {
@@ -654,19 +685,30 @@ fn call(m: &mut Shape, at: &mut Place, op: &Operator<'_>, catching: u64) -> u64 
     }
 }
 
-/// Close `frame` at its `end`: count the locals joined there and the ifs nested inside, and
-/// move the read to the block that follows.
-fn end(m: &mut Shape, at: &mut Place, frame: &Frame, writes: u64) {
-    let written = writes.saturating_sub(frame.writes_before).min(m.locals);
+/// Close `frame` at its `end`: count the values it carried, the locals joined there and the ifs
+/// nested inside, and move the read to the block that follows.
+fn end(m: &mut Shape, at: &mut Place, frame: &Frame, writes: u32) {
+    let written = u64::from(writes.saturating_sub(frame.writes_before)).min(m.locals);
     let is_if = frame.kind == Kind::If;
+    let values = u64::from(frame.values);
+    let tables = if values > 1 {
+        values.saturating_mul(SEVERAL_VALUES)
+    } else {
+        values
+    };
+    m.value_span = m
+        .value_span
+        .saturating_add(tables.saturating_mul(m.branches));
     // An `if` joins its arms, or its one arm and the path that skips it, where it ends.
     if frame.targeted || is_if {
         m.joins = m.joins.saturating_add(written);
     }
     if is_if && frame.has_else {
-        m.if_writes = m
-            .if_writes
-            .saturating_add(written.saturating_mul(u64::from(frame.nested_ifs)));
+        let nested = u64::from(frame.nested_ifs);
+        m.if_writes = m.if_writes.saturating_add(written.saturating_mul(nested));
+        m.nested_values = m
+            .nested_values
+            .saturating_add(values.saturating_mul(nested));
     }
     // A loop's end, and the end of a block no branch reaches, go on in the block before them.
     if frame.kind == Kind::Loop || !(frame.targeted || is_if) {
@@ -995,6 +1037,56 @@ mod tests {
             2_000 * 2_000 / PER_UNIT_ONE_VALUE_BLOCKS
         );
         assert_eq!(many.block_values(), 2_000 * 2_000 / PER_UNIT_BLOCK_VALUES);
+    }
+
+    #[test]
+    fn a_blocks_values_count_the_branches_before_its_end() {
+        // Three branches, then an if and its else around one more: the one value's block ends
+        // after six. A block of two values ends after seven and counts several times over. The
+        // function's own one value ends after seven too.
+        let m = measured(
+            r#"(module
+              (type $two (func (result i32 i32)))
+              (func (param i32) (result i32)
+                (block) (block) (block)
+                (if (result i32) (local.get 0) (then (block) (i32.const 1)) (else (i32.const 2)))
+                (drop)
+                (block (type $two) (i32.const 1) (i32.const 2))
+                (drop)))"#,
+        );
+        assert_eq!(m.value_span, 6 + SEVERAL_VALUES * 2 * 7 + 7);
+    }
+
+    /// The room is what tells a real lexer's thousands of small choices from a function built to
+    /// fill the compiler's memory: one is under it, and the other pays for all it has past it.
+    #[test]
+    fn values_that_many_branches_come_before_cost_nothing_up_to_the_room_and_much_past_it() {
+        let spanning = |value_span: u64| Shape {
+            value_span,
+            ..Shape::default()
+        };
+        assert_eq!(spanning(FREE_VALUE_SPAN).cost(), 0);
+        let half_again = FREE_VALUE_SPAN + FREE_VALUE_SPAN / 2;
+        assert!(spanning(half_again).cost() > DEFAULT_MAX_WASM_FUNCTION_COST);
+    }
+
+    #[test]
+    fn the_values_of_ifs_count_by_how_deep_the_ifs_nest() {
+        let nest = |depth: usize, inner: &str| {
+            let open = "(drop (if (result i32) (local.get 0) (then ".repeat(depth);
+            let close = " (i32.const 1)) (else (i32.const 2))))".repeat(depth);
+            measured(&format!("(module (func (param i32) {open}{inner}{close}))"))
+        };
+        assert_eq!(nest(10, "").nested_values, (0..10).sum::<u64>());
+        // Side by side inside the innermost, ifs add one level, however many there are.
+        let beside = "(if (local.get 0) (then))".repeat(50);
+        assert_eq!(nest(10, &beside).nested_values, (1..11).sum::<u64>());
+        // An `if` that gives no value adds nothing of its own.
+        let bare = measured(
+            "(module (func (param i32) (if (local.get 0) \
+             (then (if (local.get 0) (then) (else))) (else))))",
+        );
+        assert_eq!(bare.nested_values, 0);
     }
 
     #[test]

@@ -660,6 +660,21 @@ fn each_shape_that_makes_a_compile_grow_faster_than_the_file_is_refused_uncompil
             "values passed to and returned by calls",
         ),
         (
+            "8,500 nested choices of one value, each arm with its own",
+            choices(0, 8_500, true),
+            "blocks that carry",
+        ),
+        (
+            "20,000 choices of one value side by side, after 60,000 blocks",
+            choices(60_000, 20_000, false),
+            "blocks that carry",
+        ),
+        (
+            "20 blocks of 1,000 values side by side, after 60,000 blocks",
+            late_values(60_000, 20),
+            "blocks that carry",
+        ),
+        (
             "100,000 empty try_table blocks side by side",
             module(&[], None, false, &[], &rep(b"\x1f\x40\x00\x0b", 100_000)),
             "try_table blocks",
@@ -759,6 +774,39 @@ fn the_refusal_names_a_function_as_the_file_numbers_it() {
         refused.starts_with("function 3 of the WebAssembly file "),
         "{refused}"
     );
+}
+
+/// `count` choices of one value, each an `if` with an `else`, side by side or one inside the
+/// first arm of another, after `before` empty blocks. A value nothing else can work out is loaded
+/// in each arm.
+fn choices(before: usize, count: usize, nested: bool) -> Vec<u8> {
+    let mut code = rep(b"\x02\x40\x0b", before);
+    let mut open = UNKNOWN.to_vec();
+    open.extend_from_slice(b"\x04\x7f");
+    let mut close = UNKNOWN.to_vec();
+    close.push(0x05);
+    close.extend_from_slice(UNKNOWN);
+    close.push(0x0b);
+    if nested {
+        code.extend(rep(&open, count));
+        code.extend_from_slice(b"\x41\x00");
+        code.extend(rep(&[&b"\x1a"[..], &close].concat(), count));
+        code.push(0x1a);
+    } else {
+        code.extend(rep(&[&open, &close, &b"\x1a"[..]].concat(), count));
+    }
+    module(&[], None, false, &[], &code)
+}
+
+/// `count` blocks side by side that each give 1,000 values, after `before` empty blocks.
+fn late_values(before: usize, count: usize) -> Vec<u8> {
+    let mut code = rep(b"\x02\x40\x0b", before);
+    let mut block = b"\x02\x01".to_vec();
+    block.extend(rep(b"\x41\x00", 1_000));
+    block.push(0x0b);
+    block.extend(rep(b"\x1a", 1_000));
+    code.extend(rep(&block, count));
+    module(&[(0, 1_000)], None, false, &[], &code)
 }
 
 /// A generated lexer's shape, as a parser generator writes one: a loop around one `br_table` over
