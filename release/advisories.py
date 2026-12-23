@@ -2,11 +2,12 @@
 
     uv run --no-project python -I release/advisories.py
 
-It asks GitHub's list of advisories about every crate and Python package that a lock file or
-`downloads/SHA256SUMS` names, at the version named there. It fails when one has an advisory that
-`release/accepted_advisories.txt` does not accept, and when that file accepts one that no longer
-applies. C libraries and CPython are in no list GitHub keeps by version, so it names them as not
-checked. It runs `gh`, and otherwise uses the standard library only.
+It asks GitHub's list of advisories about every crate and Python package that a lock file, a
+pinned list in `release/`, or `downloads/SHA256SUMS` names, at the version named there. It fails
+when one has an advisory that `release/accepted_advisories.txt` does not accept, and when that
+file accepts one that no longer applies. C libraries and CPython are in no list GitHub keeps by
+version, so it names them as not checked. It runs `gh`, and otherwise uses the standard library
+only.
 """
 
 from __future__ import annotations
@@ -41,9 +42,11 @@ def packages(root: Path) -> dict[Package, set[str]]:
     found: dict[Package, set[str]] = {}
 
     def add(ecosystem: str, name: str, version: str, file: str) -> None:
-        if ecosystem == "pip":
-            name = re.sub(r"[-_.]+", "-", name).lower()
-        found.setdefault((ecosystem, name, version), set()).add(file)
+        # PyPI takes `-`, `_`, and `.` in a name for one another, and an advisory names a package
+        # as its own project spells it. A lock and a file name keep no spelling, so each is asked.
+        names = {re.sub(r"[-_.]+", mark, name).lower() for mark in "-_."}
+        for spelling in names if ecosystem == "pip" else (name,):
+            found.setdefault((ecosystem, spelling, version), set()).add(file)
 
     for file, ecosystem in (*((lock, "rust") for lock in CARGO_LOCKS), ("uv.lock", "pip")):
         for package in tomllib.loads((root / file).read_text(encoding="utf-8"))["package"]:
@@ -51,9 +54,10 @@ def packages(root: Path) -> dict[Package, set[str]]:
             source = package.get("source")
             if source and not (isinstance(source, dict) and "registry" not in source):
                 add(ecosystem, package["name"], package["version"], file)
-    pinned = (root / "release/maturin.txt").read_text(encoding="utf-8")
-    for name, version in re.findall(r"^([\w.-]+)==([\w.+!]+)", pinned, re.M):
-        add("pip", name, version, "release/maturin.txt")
+    for pinned in sorted((root / "release").glob("*.txt")):
+        text = pinned.read_text(encoding="utf-8")
+        for name, version in re.findall(r"^([\w.-]+)==([\w.+!]+)", text, re.M):
+            add("pip", name, version, f"release/{pinned.name}")
     for archive in _archives(root):
         if crate := re.fullmatch(r"(.+?)-(\d[\w.+-]*)\.crate", archive):
             add("rust", *crate.groups(), SUMS)
@@ -108,7 +112,8 @@ def faults(found: Iterable[Package], ask: Ask) -> dict[str, str]:
     for ecosystem, names in by_ecosystem.items():
         for at in range(0, len(names), AT_ONCE):
             for advisory in ask(ecosystem, names[at : at + AT_ONCE]):
-                lines[str(advisory["ghsa_id"])] = _line(ecosystem, advisory)
+                if not advisory.get("withdrawn_at"):
+                    lines[str(advisory["ghsa_id"])] = _line(ecosystem, advisory)
     return lines
 
 
@@ -136,7 +141,7 @@ def main(root: Path = ROOT, ask: Ask = ask_github) -> None:
         print(f"ERROR: {ACCEPTED} accepts what no longer applies: {', '.join(gone)}")
     if new or gone:
         sys.exit(f"ERROR: {len(new)} new advisories, {len(gone)} to remove from {ACCEPTED}")
-    print(f"ok: {len(found)} packages, {len(applies)} accepted advisories. C libraries, CPython")
+    print(f"ok: {len(found)} names, {len(applies)} accepted advisories. C libraries, CPython")
     print("and the compilers are in no list by version, so they are not checked here.")
 
 
