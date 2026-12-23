@@ -1,12 +1,10 @@
 """A run's memory limit holds through the end of a `python` program, and the end costs no more
 memory than the program's own work did.
 
-At its end, the program stops giving memory back, since the instance is about to be thrown
-away. A small allowance bounds what it keeps that way: past it, what was kept is given back and
-memory is reused as before. So a finalizer that makes and drops a large buffer many times ends
-under a limit far smaller than the sum of its buffers, as it would if the same loop ran before
-the end. And the limit is not lifted at the end: a finalizer that keeps more than the limit
-allows meets MemoryError, as Python does, and the run still ends normally.
+Memory a finalizer gives back at the program's end is used again, as it is before the end. So a
+finalizer that makes and drops a large buffer many times ends under a limit far smaller than the
+sum of its buffers. And the limit is not lifted at the end: a finalizer that keeps more than the
+limit allows meets MemoryError, as Python does, and the run still ends normally.
 """
 
 from __future__ import annotations

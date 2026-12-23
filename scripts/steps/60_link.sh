@@ -167,12 +167,10 @@ done
 # whose wrapper refuses GB18030, which wasi-libc decodes wrongly without an error
 # (recipes/iconv_refusals.c), and fcntl, whose wrapper answers F_DUPFD and
 # F_DUPFD_CLOEXEC with ENOTSUP, which wasi-libc 34 answers EINVAL on preview1
-# (recipes/fcntl_dup_refusal.c). It also wraps the C library's allocators (malloc, calloc,
-# realloc, aligned_alloc, posix_memalign, and musl's __libc_malloc and __libc_calloc, which its
-# locale and time-zone code calls), so the reactor counts every allocation a call's teardown makes
-# while it skips frees, and frees what it skipped before teardown could take more than its budget
-# (recipes/reactor_main.c, "Teardown frees nothing"). Each guard is compiled by the reactor's own
-# command into its own object. Only the reactor carries them: the interpreter `make all` links
+# (recipes/fcntl_dup_refusal.c). It wraps chdir and the C library's look-up of a path's folder too, so
+# os.getcwd gives the working folder's plain name and an empty path names nothing
+# (guests/common/folders.c). Each guard is compiled by the reactor's own command into its own
+# object. Only the reactor carries them: the interpreter `make all` links
 # above is CPython's own build, never shipped.
 rm -f python.wasm Programs/python.o
 make -n python.wasm LDFLAGS_NODIST="-fwasm-exceptions" > "$L/make-n.txt"
@@ -183,17 +181,17 @@ compile=$(printf '%s' "$compile" | sed "s#[^ ]*Programs/python\.c#$HERE/recipes/
 # freopen refused: qhull's `TI` option is its one caller, and wasi-libc's freopen is the
 # one user of fd_renumber, which the runner shadows; refusing it keeps the import list as
 # it is (recipes/freopen_refusal.c).
-GUARDS="iconv_refusals fcntl_dup_refusal freopen_refusal"
+GUARDS="recipes/iconv_refusals recipes/fcntl_dup_refusal recipes/freopen_refusal guests/common/folders"
 guards=""
 guard_objects=""
 for g in $GUARDS; do
-  guards="$guards$(printf '%s' "$compile" | sed "s#[^ ]*/reactor_main\.c#$HERE/recipes/$g.c#; s#-o Modules/reactor_main\.o#-o Modules/$g.o#")
+  o="Modules/${g##*/}.o"
+  guards="$guards$(printf '%s' "$compile" | sed "s#[^ ]*/reactor_main\.c#$HERE/$g.c#; s#-o Modules/reactor_main\.o#-o $o#")
 "
-  guard_objects="$guard_objects Modules/$g.o"
+  guard_objects="$guard_objects $o"
 done
 WRAP="-Wl,--wrap=__wasi_clock_time_get -Wl,--wrap=__wasi_poll_oneoff -Wl,--wrap=__wasi_random_get -Wl,--wrap=__wasi_path_filestat_get -Wl,--wrap=__wasi_fd_filestat_get -Wl,--wrap=iconv_open -Wl,--wrap=iconv -Wl,--wrap=iconv_close -Wl,--wrap=fcntl -Wl,--wrap=freopen"
-WRAP="$WRAP -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=aligned_alloc"
-WRAP="$WRAP -Wl,--wrap=posix_memalign -Wl,--wrap=__libc_malloc -Wl,--wrap=__libc_calloc"
+WRAP="$WRAP -Wl,--wrap=chdir -Wl,--wrap=__wasilibc_find_relpath_alloc"
 link=$(printf '%s' "$link" | sed "s#-o python\.wasm Programs/python\.o#-mexec-model=reactor $WRAP -Wl,--Map=$L/python.map -o $OUT/python.wasm Modules/reactor_main.o$guard_objects#")
 host_from_source
 "$HOSTPY" "$HERE/scripts/freeze_bootstrap.py" "$HERE/recipes/reactor_bootstrap.py" "$L/reactor_bootstrap.h" \
@@ -209,8 +207,9 @@ host_from_source
 printf '%s\n%s%s\n' "$compile" "$guards" "$link" > "$L/reactor-commands.txt"
 eval "$compile" > "$L/reactor-compile.log" 2>&1 || { tail -n 20 "$L/reactor-compile.log"; die "the reactor's compile failed"; }
 for g in $GUARDS; do
-  guard=$(printf '%s' "$guards" | grep -F -- "-o Modules/$g.o")
-  eval "$guard" > "$L/guard-$g.log" 2>&1 || { tail -n 20 "$L/guard-$g.log"; die "recipes/$g.c did not compile"; }
+  guard=$(printf '%s' "$guards" | grep -F -- "-o Modules/${g##*/}.o")
+  log="$L/guard-${g##*/}.log"
+  eval "$guard" > "$log" 2>&1 || { tail -n 20 "$log"; die "$g.c did not compile"; }
 done
 eval "$link" > "$L/reactor-link.log" 2>&1 || { tail -n 20 "$L/reactor-link.log"; die "the reactor's link failed"; }
 clashes "$L/reactor-link.log"

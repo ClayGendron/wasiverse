@@ -213,6 +213,8 @@ compute_step_cache_key() {
     if [ -d "$REPO_ROOT/recipes" ]; then
       (cd "$REPO_ROOT" && find recipes -type f | LC_ALL=C sort | xargs "${SHA256[@]}")
     fi
+    # The one source the link takes from the other programs' folder.
+    (cd "$REPO_ROOT" && "${SHA256[@]}" guests/common/folders.c)
   } | "${SHA256[@]}" | awk '{print $1}'
 }
 

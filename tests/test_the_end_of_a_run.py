@@ -1,9 +1,11 @@
-"""The end of a run: every finalizer, atexit handler, flush and warning runs, in CPython's order.
+"""The end of a run: exit handlers, finalizers, flushes, and warnings, in CPython's order.
 
 A program can leave work for its own end: files open and unflushed, finalizers that write,
-atexit handlers, generators suspended in a try, a database mid-transaction. A run ends Python as
-CPython ends it, so each of those happens as it would natively, and the run never traps at its
-end, even with the memory limit filled to its last bytes.
+atexit handlers, generators suspended in a try, a database mid-transaction. Each of those happens
+as it would natively, and the run never traps at its end, even with the memory limit filled to its
+last bytes. A run differs from CPython in one way: it leaves its modules as they are, since the
+whole instance is discarded. An object that a module still holds is not finalized. A file one
+holds is flushed all the same.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ LIMIT = 64 * MIB  # the memory limit of the checks that fill the heap
 
 def _filled(room: int, code: str) -> str:
     """`code`, then the heap filled to its last bytes under the memory limit, `room` bytes of it
-    given back as one block. The filler is a global, so teardown frees it."""
+    given back as one block. The filler is a global, so the end of the run frees it."""
     return (
         code + "_hold = []\n"
         "def _fill(room):\n"
@@ -120,8 +122,8 @@ PROBES = {
         "import gzip\ng = gzip.open('a.gz', 'wb'); g.write(b'x' * 1000)\ndef h(): pass",
         "",
         0,
-        "Exception ignored,Error",
-        "a.gz:BAD",
+        "",
+        "a.gz:ok",  # where CPython's own end leaves a broken one
     ),
     "atexit order": (
         "import atexit\nfor c in 'abc': atexit.register(print, c)",
@@ -169,7 +171,7 @@ PROBES = {
     ),
     "__del__ hung on a pre-imported module": (
         D + "import json\njson.hung = D('json-hung')",
-        "del json-hung",
+        "",
         0,
         "",
         "",
@@ -180,11 +182,11 @@ PROBES = {
         "",
         0,
         "",
-        "a.zip:ok",
+        "a.zip:BAD",  # what was written, without the list its close would add
     ),
     "__del__ hung on a module imported later": (
         D + "import fractions\nfractions.hung = D('fractions-hung')",
-        "del fractions-hung",
+        "",
         0,
         "",
         "",
@@ -192,7 +194,7 @@ PROBES = {
     "a weakref callback on a pre-imported class": (
         "import weakref, json\nclass K(json.JSONEncoder): pass\n"
         "r = weakref.ref(K, lambda r: print('cb class'))\njson.keep = r",
-        "",
+        "cb class",
         0,
         "",
         "",
@@ -262,12 +264,12 @@ PROBES = {
     "__del__ sees sys.modules": (
         "import sys\nclass E:\n"
         "    def __del__(s): print('json is', type(sys.modules.get('json')).__name__)\ne = E()",
-        "json is NoneType",
+        "json is module",
         0,
         "",
         "",
     ),
-    "__del__ imports": (IMPORTS + "e = E()", "import failed ImportError", 0, "", ""),
+    "__del__ imports": (IMPORTS + "e = E()", "import ok", 0, "", ""),
     "__del__ of a cycle that imports": (
         IMPORTS + "e = E(); e.me = e; del e",
         "import ok",
@@ -365,7 +367,7 @@ PROBES = {
         SCANDIR + "json.it = os.scandir('.')\nnext(json.it, None)\nprint('ok')",
         "ok",
         0,
-        "ResourceWarning",
+        "",
         "x.txt:0 y.txt:0",
     ),
     "tracemalloc tracing at the end": (
@@ -452,10 +454,9 @@ def _left(root: Path) -> str:
 
 @pytest.mark.parametrize("probe", list(PROBES))
 def test_a_program_ends_as_cpython_ends(tmp_path: Path, probe: str) -> None:
-    """Every finalizer, atexit handler, flush and warning of a program's end runs, in CPython's
-    order: its
-    stdout, exit code, the kinds of thing stderr says, and the files it leaves are native
-    CPython's."""
+    """What a program leaves to its end happens in CPython's order: its stdout, exit code, the
+    kinds of thing stderr says, and the files it leaves are native CPython's, but for what a module
+    still holds."""
     code, stdout, rc, kinds, files = PROBES[probe]
     root = tmp_path / "root"
     root.mkdir()
@@ -510,12 +511,24 @@ def test_a_failed_cpp_new_at_the_end_never_traps(tmp_path: Path) -> None:
 def test_a_sessions_end_runs_as_cpythons(tmp_path: Path) -> None:
     """A session's turns leave an unclosed file beside a function, an atexit handler that writes
     a file, a finalizer that writes one, and a file hung on a module imported before. Closing the
-    session ends Python as the same code's native end does: three files kept, written whole, and
-    the finalizer's open gone with the builtins it ran after."""
+    session ends Python as a run ends: all four files are written whole."""
     session = wasiverse.open_session("python", root=tmp_path)
     for code in SESSION:
         assert session.run(code).exit_code == 0
     assert session.close() is None
     assert session.ended_reason == "closed"
     left = {p.name: p.stat().st_size for p in tmp_path.iterdir() if p.suffix == ".txt"}
-    assert left == {"a.txt": 100, "b.txt": 6, "e.txt": 50}, left
+    assert left == {"a.txt": 100, "b.txt": 6, "c.txt": 3, "e.txt": 50}, left
+
+
+def test_a_file_the_programs_own_module_holds_is_flushed(tmp_path: Path) -> None:
+    """A module beside the program keeps a log open, as many do. Its last lines are written at the
+    end of a run and of a session, and the text layer over it is written first."""
+    (tmp_path / "mine.py").write_text(
+        "log = open('/log.txt', 'a')\ndef say(x): log.write(x + '\\n')\n", encoding="utf-8"
+    )
+    code = "import sys; sys.path.insert(0, '/'); import mine; mine.say('kept')"
+    assert wasiverse.run("python", ["-c", code], root=tmp_path).exit_code == 0
+    with wasiverse.open_session("python", root=tmp_path) as session:
+        assert session.run(code).exit_code == 0
+    assert (tmp_path / "log.txt").read_text(encoding="utf-8") == "kept\nkept\n"
