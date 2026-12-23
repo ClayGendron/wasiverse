@@ -155,7 +155,7 @@ GATED = {
 
 # The same for the Node addon's feature that lets a check plant a panic.
 PANIC_GATED = {
-    "crates/wasiverse-node/src/planted.rs": (4, ("a panic planted at",)),
+    "crates/wasiverse-node/src/planted.rs": (5, ("a panic planted at",)),
 }
 
 

@@ -53,7 +53,7 @@ except Exception as e:
 @pytest.mark.parametrize(
     ("way", "said"),
     [
-        ("a WebAssembly file", "magic header"),
+        ("a WebAssembly file", "it is not a WebAssembly module"),
         ("a release's file", "SHA-256 mismatch"),
         ("a catalog", "invalid catalog"),
     ],
