@@ -333,7 +333,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, `pooling`, and `trustCopiedCache`. A pooled `Wasiverse` keeps 16 slots ready, each for a run of at most 1 GiB. `trustCopiedCache: true` loads a cache copied from another folder or host, which is otherwise compiled again. Copy only a cache you made, as [Run in Production](production.md#the-store-and-the-cache) explains. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
+`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, `pooling`, and `trustCopiedCache`. A pooled `Wasiverse` keeps 16 slots ready, each for a run or an open session of at most 1 GiB. `trustCopiedCache: true` loads a cache copied from another folder or host, which is otherwise compiled again. Copy only a cache you made, as [Run in Production](production.md#the-store-and-the-cache) explains. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 
@@ -492,7 +492,7 @@ The shutdown calls none of your tools, gates, or host functions, as [When a Sess
 | `store` | The folder of [the store](store.md#the-store) | `$WASIVERSE_STORE`, or your platform's folder |
 | `cacheDir` | The folder of [the cache](store.md#the-cache) of compiled programs | the default cache |
 | `disableCache` | Keep no compiled programs | `false` |
-| `pooling` | Keep 16 slots ready, each for a run of at most 1 GiB | `false` |
+| `pooling` | Keep 16 slots ready, each for a run or an open session of at most 1 GiB | `false` |
 | `trustCopiedCache` | Load a cache copied from another folder or host, which is otherwise compiled again, as [A copied cache](security.md#downloads-and-the-cache) says | `false` |
 
 ### Types of a Result

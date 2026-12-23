@@ -254,7 +254,7 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made. Once a close is under way, the session raises `SessionEnded` instead |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
 | `SnapshotFailed` | A snapshot could not be made, because a file was left open, the code failed, or no turn of the session has returned yet |
-| `PoolExhausted` | A run of a `Wasiverse` made with `pooling=True` while every slot of its pool is in use |
+| `PoolExhausted` | A run or a session of a `Wasiverse` made with `pooling=True` while every slot of its pool is in use |
 | `TypeError`, `ValueError` | An argument of the wrong type or value |
 
 [When a Run Fails](when-a-run-fails.md) shows each failure and what to do about it.

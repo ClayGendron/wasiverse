@@ -158,10 +158,12 @@ impl SnapshotMemory {
             // The mapping is of that instance alone, is unmapped whole when the store is dropped,
             // and is readable and writable up to the memory's size. After an error the caller
             // drops the store, and `into` is not touched again here.
-            if unsafe { lay_file_over(into, &made.file) }? {
+            let laid = unsafe { lay_file_over(into, &made.file) };
+            if matches!(laid, Ok(true)) {
                 return Ok(());
             }
             self.set(MemoryFile::Refused);
+            laid?;
         }
         into.copy_from_slice(&self.bytes);
         Ok(())

@@ -84,6 +84,15 @@ fn started_as(
     sandbox: &SandboxEngine,
     from: Option<&Arc<SnapshotMemory>>,
 ) -> (StepMachine, Vec<u8>) {
+    try_started_as(program, sandbox, from).unwrap()
+}
+
+/// As `started_as`, or why the program did not start.
+fn try_started_as(
+    program: &str,
+    sandbox: &SandboxEngine,
+    from: Option<&Arc<SnapshotMemory>>,
+) -> Result<(StepMachine, Vec<u8>), String> {
     let wasm = wat::parse_str(program).unwrap();
     let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
     let pre = sandbox.prepare_module(&module, true).unwrap();
@@ -94,11 +103,11 @@ fn started_as(
         ..RunConfig::default()
     };
     let mut run = sandbox.start_step_machine(pre, config).unwrap();
-    match run.step(None).unwrap() {
+    match run.step(None).map_err(|e| format!("{e:?}"))? {
         Step::NeedsHost {
             request: HostRequest::ToolCall { frame },
             ..
-        } => (run, frame),
+        } => Ok((run, frame)),
         other => panic!("the program calls the host first: {other:?}"),
     }
 }
@@ -409,4 +418,77 @@ fn starts_copy_while_no_file_can_be_opened_and_share_after() {
     assert_eq!(mapped_and_held(), (0, 0));
     let _shares = start();
     assert_eq!(mapped_and_held(), (1, 1));
+}
+
+/// Have the kernel refuse this thread, and no other, each mapping of `len` bytes at a set address
+/// with these `flags`.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn refuse_mappings(len: usize, flags: &[i32]) {
+    const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+    const SAME: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+    const GIVE: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
+    let op = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+    let others = u8::try_from(flags.len()).unwrap();
+    // The call's number, then the low half of its second and of its fourth argument.
+    let mut filter = vec![
+        op(LOAD, 0, 0, 0),
+        op(SAME, 0, 3 + others, u32::try_from(libc::SYS_mmap).unwrap()),
+        op(LOAD, 0, 0, 24),
+        op(SAME, 0, 1 + others, u32::try_from(len).unwrap()),
+        op(LOAD, 0, 0, 40),
+    ];
+    for (at, flags) in flags.iter().enumerate() {
+        let to_refusal = others - u8::try_from(at).unwrap();
+        filter.push(op(SAME, to_refusal, 0, flags.cast_unsigned()));
+    }
+    filter.push(op(GIVE, 0, 0, libc::SECCOMP_RET_ALLOW));
+    filter.push(op(
+        GIVE,
+        0,
+        0,
+        libc::SECCOMP_RET_ERRNO | libc::ENOMEM.cast_unsigned(),
+    ));
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).unwrap(),
+        filter: filter.as_mut_ptr(),
+    };
+    let (on, off): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
+    // SAFETY: both calls change this thread alone, and `program` names a filter of its length.
+    let set = unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off) == 0
+            && libc::prctl(libc::PR_SET_SECCOMP, mode, &raw const program) == 0
+    };
+    assert!(set, "{}", std::io::Error::last_os_error());
+}
+
+/// Where the kernel does not lay the file under a start, that start and the later ones copy. Where
+/// it then gives no fresh pages in the file's place either, that one start ends with an error.
+#[cfg(target_os = "linux")]
+#[test]
+fn starts_copy_once_the_kernel_refused_a_mapping() {
+    let _alone = alone();
+    let fixed = libc::MAP_PRIVATE | libc::MAP_FIXED;
+    for refused in [&[fixed][..], &[fixed, fixed | libc::MAP_ANONYMOUS][..]] {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let sandbox = engine(PoolConfig::on_demand());
+                let snapshot = snapshot();
+                drop(started(&sandbox, Some(&snapshot)));
+                refuse_mappings(LEN, refused);
+                let second = try_started_as(PROGRAM, &sandbox, Some(&snapshot));
+                let fault = second.err().unwrap_or_default();
+                let no_memory = format!("code: {}", libc::ENOMEM);
+                assert_eq!(fault.contains(&no_memory), refused.len() == 2, "{fault}");
+                assert_eq!(fault.is_empty(), refused.len() == 1, "{fault}");
+                for _ in 0..2 {
+                    let (run, sent) = started(&sandbox, Some(&snapshot));
+                    assert_eq!(sent, [5, 6]);
+                    assert_eq!(mapped_and_held(), (0, 0));
+                    drop(run);
+                }
+            });
+        });
+    }
 }
