@@ -24,7 +24,7 @@ OPTIONS
     -version       Print the version.
 
 DIFFERENCES
-    This is the SQLite 3.54.1 command-line shell built for WebAssembly
+    This is the SQLite 3.55.0 command-line shell built for WebAssembly
     with no file locking, so two runs must not write one database at
     once. It reads and writes only files in folders granted to the run;
     a database in a read-only folder can be read, not written. It

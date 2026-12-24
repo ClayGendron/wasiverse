@@ -71,9 +71,9 @@ tools = true
 sessions = true
 snapshots = true
 release_tag = "wasiverse-v0.1.0"
-description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
+description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.55.0, and curated Web/Node/Bun APIs."
 manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
-manual_sha256 = { "bun.txt" = "dcd91bdb69b0b751d367de01cb12837b003a5b7d2c2cd82532b6ddb105db0b48", "js.txt" = "f51566b5943af69c1d64c7fbe5f9fc108802f0912c8f7d5dcd860899e466f899", "node.txt" = "4f45082211016b9389493f5c210fe1f46616e87c1962ef5a373286e34d3ed5fd" }
+manual_sha256 = { "bun.txt" = "7618d319ed07d37415986c972828f98812269c8cfcbd590f7015a07cee8d38f2", "js.txt" = "a37f9c09abefaad8a5a15d7f1a6d7769cd0944cd50ac549e9b82ef77306de692", "node.txt" = "9088b7e0b65f2ff13d2ea74332e0b379122355b99adc7db7e02c1a466d21e17c" }
 
 [[programs.files]]
 role = "plain"
@@ -252,16 +252,16 @@ size_bytes = 301998
 name = "sqlite3"
 aliases = []
 tier = 4
-version = "3.54.1"
+version = "3.55.0"
 license = "Public-Domain"
 exec_model = "command"
 tools = false
 sessions = false
 snapshots = false
 release_tag = "wasiverse-v0.1.0"
-description = "SQLite 3.54.1 CLI shell compiled with unix-none locking, FTS5, JSON1, RTree, and math functions."
+description = "SQLite 3.55.0 CLI shell compiled with unix-none locking, FTS5, JSON1, RTree, and math functions."
 manuals = { "sqlite3" = "sqlite3.txt" }
-manual_sha256 = { "sqlite3.txt" = "62c550494899ef5db1bdfe66ae5609e086e94942d5204a15c44f7fee7de55387" }
+manual_sha256 = { "sqlite3.txt" = "65b07e986c86c962707a6995353e9365b3e22632df234ed1ef089a8e049d6c92" }
 
 [[programs.files]]
 role = "plain"

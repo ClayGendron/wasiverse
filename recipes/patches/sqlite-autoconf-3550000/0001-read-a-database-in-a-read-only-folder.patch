@@ -1,8 +1,8 @@
 diff --git a/sqlite3.c b/sqlite3.c
-index ac75490..f23fbf8 100644
+index 597f0ff..9ba5dcc 100644
 --- a/sqlite3.c
 +++ b/sqlite3.c
-@@ -43081,6 +43081,11 @@ static int nolockClose(sqlite3_file *id) {
+@@ -44345,6 +44345,11 @@ static int nolockClose(sqlite3_file *id) {
  **    (2)  An application crash or power loss can leave stale lock files
  **         sitting around that need to be cleared manually.
  **
@@ -14,7 +14,7 @@ index ac75490..f23fbf8 100644
  ** Nevertheless, a dotlock is an appropriate locking mode for use if no
  ** other locking strategy is available.
  **
-@@ -43096,6 +43101,15 @@ static int nolockClose(sqlite3_file *id) {
+@@ -44360,6 +44365,15 @@ static int nolockClose(sqlite3_file *id) {
  */
  #define DOTLOCK_SUFFIX ".lock"
  
@@ -30,7 +30,7 @@ index ac75490..f23fbf8 100644
  /*
  ** This routine checks if there is a RESERVED lock held on the specified
  ** file by this or any other process. If the caller holds a SHARED
-@@ -43170,13 +43184,15 @@ static int dotlockLock(sqlite3_file *id, int eFileLock) {
+@@ -44434,13 +44448,15 @@ static int dotlockLock(sqlite3_file *id, int eFileLock) {
      int tErrno = errno;
      if( EEXIST == tErrno ){
        rc = SQLITE_BUSY;
@@ -47,7 +47,7 @@ index ac75490..f23fbf8 100644
    }
  
    /* got it, set the type and return ok */
-@@ -43221,13 +43237,10 @@ static int dotlockUnlock(sqlite3_file *id, int eFileLock) {
+@@ -44485,13 +44501,10 @@ static int dotlockUnlock(sqlite3_file *id, int eFileLock) {
    rc = osRmdir(zLockFile);
    if( rc<0 ){
      int tErrno = errno;

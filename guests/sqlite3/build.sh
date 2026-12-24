@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducibly build sqlite3.wasm (SQLite 3.54.1, zero upstream source patches) for wasm32-wasip1.
+# Reproducibly build sqlite3.wasm (SQLite 3.55.0, zero upstream source patches) for wasm32-wasip1.
 set -euo pipefail
 
 export SOURCE_DATE_EPOCH=1767225600
@@ -9,7 +9,7 @@ export ZERO_AR_DATE=1
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SDK="$REPO_ROOT/build/tools/wasi-sdk"
-TARBALL="$REPO_ROOT/downloads/sqlite-autoconf-3540100.tar.gz"
+TARBALL="$REPO_ROOT/downloads/sqlite-autoconf-3550000.tar.gz"
 RECIPES="$REPO_ROOT/guests/sqlite3/recipes"
 OUT_DIR="$REPO_ROOT/build/guests"
 mkdir -p "$OUT_DIR"
@@ -52,7 +52,7 @@ build_one() {
       "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common"
     )
     "$SDK/bin/clang" "${cflags[@]}" -c sqlite3.c -o sqlite3.o
-    "$SDK/bin/clang" "${cflags[@]}" -c shell.c -o shell.o
+    "$SDK/bin/clang" "${cflags[@]}" -include "$RECIPES/wasi_pipes.h" -c shell.c -o shell.o
     "$SDK/bin/clang" "${cflags[@]}" -c "$RECIPES/wasi_stubs.c" -o wasi_stubs.o
     # The working-directory step every guest takes before main: the function and its constructor.
     "$SDK/bin/clang" "${cflags[@]}" -c "$REPO_ROOT/guests/common/start_dir.c" -o start_dir.o

@@ -37,7 +37,7 @@ OPTIONS
 
 DIFFERENCES
     This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to transpile
-    TypeScript and JSX, SQLite 3.54.1, and a curated set of Node and Bun
+    TypeScript and JSX, SQLite 3.55.0, and a curated set of Node and Bun
     interfaces. It is not Node.js, V8 or Bun. It runs in a WebAssembly
     sandbox with one thread. It can read and write only files in folders
     granted to the run. It refuses processes, threads, sockets and the

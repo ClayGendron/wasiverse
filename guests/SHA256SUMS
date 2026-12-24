@@ -18,7 +18,7 @@ bc3b5c5bbac017b71d36fc6487b793e6d95c1dd40ad6ed7b9785fc0118379116  freebsd-sed-14
 fcda1d51da70e76eadbaacc491460447ffe07e70c05c02402594c0e7883db959  freebsd-sed-14.2.0-misc.c  https://raw.githubusercontent.com/freebsd/freebsd-src/c8918d6c7412fce87922e9bd7e4f5c7d7ca96eb7/usr.bin/sed/misc.c
 435c114e56285ce15e4e62684e33f51f47f184ae6136c6c62d0276fb21ffd544  freebsd-sed-14.2.0-process.c  https://raw.githubusercontent.com/freebsd/freebsd-src/c8918d6c7412fce87922e9bd7e4f5c7d7ca96eb7/usr.bin/sed/process.c
 8b879b6c6618af44e25e065c39e5d8c9e0f24bae6df42cbf88def002bf45b7ba  freebsd-sed-14.2.0-POSIX  https://raw.githubusercontent.com/freebsd/freebsd-src/c8918d6c7412fce87922e9bd7e4f5c7d7ca96eb7/usr.bin/sed/POSIX
-926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e  sqlite-autoconf-3540100.tar.gz  https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz
+1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8  sqlite-autoconf-3550000.tar.gz  https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
 17e7a1a0db80ed9618a0963c7ae4aecb8fce25c70cf7ebed514daf2b38a0d153  ripgrep-16.0.0.tar.gz  https://github.com/BurntSushi/ripgrep/archive/refs/tags/16.0.0.tar.gz
 5478dd880f98abe4fdf13e7c38289aaa98b25e063ba40e8b9e69b22e2dc64ce7  jaq-v3.2.0.tar.gz  https://github.com/01mf02/jaq/archive/refs/tags/v3.2.0.tar.gz
 c9387e1473a1866935cb047ece7c2e0a80767a3acdecb79d4a375f8a95970ddc  perl-5.42.3.tar.xz  https://www.cpan.org/src/5.0/perl-5.42.3.tar.xz

@@ -35,7 +35,7 @@ from buildcheck import notices  # noqa: E402
 # A MANIFEST of four packages, two of them named as their pins name them, and the one crate
 # the set links into Rust's own notice. Every set links Rust, so every MANIFEST lists a crate.
 MANIFEST = (
-    "python 3.15.2\npackage numpy 2.5.4\npackage sqlite-autoconf 3540100\npackage tqdm 4.70.1\n"
+    "python 3.15.2\npackage numpy 2.5.4\npackage sqlite-autoconf 3550000\npackage tqdm 4.70.1\n"
     "package rust-std 1.100.0\nx-rust 1.100.0 panic=unwind\nx-rust-crate cfg-if 1.0.4 rust\n"
 )
 
@@ -52,7 +52,7 @@ def _wheel() -> bytes:
 
 
 # Each package's notice opens with a part naming the package and the version the set ships.
-VERSIONS = {"numpy": "2.5.4", "sqlite": "3540100", "tqdm": "4.70.1", "rust": "1.100.0"}
+VERSIONS = {"numpy": "2.5.4", "sqlite": "3550000", "tqdm": "4.70.1", "rust": "1.100.0"}
 
 
 def _python_notices() -> dict[str, bytes]:
@@ -119,7 +119,7 @@ BROKEN = {
         ),
         [
             "numpy.txt is not numpy 2.5.4's notice: its first part is 'numpy 2.4.0'",
-            "sqlite.txt is not sqlite 3540100's notice: its first part is 'sqlite LICENSE'",
+            "sqlite.txt is not sqlite 3550000's notice: its first part is 'sqlite LICENSE'",
         ],
     ),
 }
